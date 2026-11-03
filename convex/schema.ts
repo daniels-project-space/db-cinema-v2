@@ -701,7 +701,8 @@ export default defineSchema({
     freeAccessoryUsed: v.optional(v.number()),
     stripeSubscriptionId: v.optional(v.string()),
     createdAt: v.number(),
-  }).index("by_email", ["email"]).index("by_referral_code",["referralCode"]).index("by_subscription", ["stripeSubscriptionId"]),
+  }).index("by_email", ["email"]).index("by_referral_code",["referralCode"]).index("by_subscription", ["stripeSubscriptionId"])
+    .index("by_renter_person_key", ["renterPersonKey"]),
 
   account_admin_notes: defineTable({ accountId: v.id("accounts"), text: v.string(), at: v.number() }).index("by_account", ["accountId"]),
   account_admin_changes: defineTable({
@@ -709,6 +710,23 @@ export default defineSchema({
     kind: v.union(v.literal("level"), v.literal("block"), v.literal("unblock"),v.literal("credit_grant")),
     before: v.string(), after: v.string(), reason: v.string(),
   }).index("by_account", ["accountId"]),
+  account_admin_email_deliveries: defineTable({
+    accountId: v.id("accounts"), recipientEmail: v.string(), blockedAt: v.number(),
+    state: v.union(v.literal("pending"), v.literal("sending"), v.literal("sent"), v.literal("skipped"), v.literal("failed")),
+    attempts: v.number(), generation: v.number(), dueAt: v.number(), createdAt: v.number(), updatedAt: v.number(),
+    sentAt: v.optional(v.number()), lastError: v.optional(v.string()),
+  }).index("by_account", ["accountId"]).index("by_state_due", ["state", "dueAt"]),
+  renter_blacklist: defineTable({
+    accountId: v.id("accounts"), personKey: v.string(), reason: v.string(), createdAt: v.number(),
+    updatedAt: v.number(), active: v.boolean(), deactivatedAt: v.optional(v.number()),
+  }).index("by_person_active", ["personKey", "active"]).index("by_account_active", ["accountId", "active"]),
+  renter_blacklist_alerts: defineTable({
+    attemptedAccountId: v.id("accounts"), blockedAccountId: v.id("accounts"), bookingId: v.id("bookings"),
+    blacklistId: v.id("renter_blacklist"), createdAt: v.number(), status: v.union(v.literal("open"), v.literal("reviewed")),
+    reviewedAt: v.optional(v.number()), notificationId: v.optional(v.id("admin_notifications")),
+  }).index("by_booking_blacklist", ["bookingId", "blacklistId"])
+    .index("by_attempted_created", ["attemptedAccountId", "createdAt"])
+    .index("by_status_created", ["status", "createdAt"]),
 
   sessions: defineTable({
     token: v.string(),
@@ -731,7 +749,8 @@ export default defineSchema({
     .index("by_unread", ["sender", "readByOwner"])
     .index("by_booking_at", ["bookingId", "at"])
     .index("by_booking_account_sender_at", ["bookingId", "accountId", "sender", "at"])
-    .index("by_account_at", ["accountId", "at"]),
+    .index("by_account_at", ["accountId", "at"])
+    .searchIndex("search_text", { searchField: "text", filterFields: ["sender"] }),
 
   renter_push_subscriptions: defineTable({
     accountId: v.id("accounts"), sessionId: v.id("sessions"), deviceId: v.string(), endpoint: v.string(), p256dh: v.string(), auth: v.string(),
@@ -940,6 +959,7 @@ export default defineSchema({
     .index("by_tgMessageId", ["tgMessageId"])
     .index("by_account_booking", ["accountId", "bookingId"])
     .index("by_account_updated", ["accountId", "updatedAt"])
+    .index("by_account_unread_owner", ["accountId", "unreadOwner"])
     .index("by_updated", ["updatedAt"]),
 
   // Fixed-window API rate limiting (per IP + bucket) for the public endpoints.

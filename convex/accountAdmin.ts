@@ -1,12 +1,38 @@
-import { query, mutation } from "./_generated/server";
+import { query, mutation, internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
+import { internal } from "./_generated/api";
 import { membershipActiveNow, membershipTierFor } from "../shared/membership";
 import { rentalsForAccount, belongsToRentalAccount } from "./lib/rentalAccount";
 import { availableCreditRows } from "./lib/checkoutCredit";
 import { listingImages } from "./lib/catalogImages";
 import { paginationOptsValidator } from "convex/server";
 import { accountVerificationReady } from "./lib/accountVerificationReady";
+import { updateRenterBlacklist } from "./lib/renterBlacklist";
+import { queueOwnerNotification } from "./lib/adminPush";
+
+const BLOCK_EMAIL_LEASE_MS = 10 * 60_000;
+const MAX_BLOCK_EMAIL_ATTEMPTS = 8;
+
+function paidSubscriptionTier(account: any): string | null {
+  if (!account.stripeSubscriptionId || !account.membershipActive || account.membershipSource === "collective-comp") return null;
+  if (account.membershipStatus !== "active" || (account.membershipPaidThrough ?? 0) <= Date.now()) return null;
+  return ["plus", "pro", "studio"].includes(account.membershipTier) ? account.membershipTier : null;
+}
+
+async function accountSummary(ctx: any, account: any, verified: boolean, matchedMessage?: { text: string; at: number }) {
+  const subscriptionTier = paidSubscriptionTier(account);
+  const level = account.loyaltyPolicyVersion === "review-earned-v1" ? account.loyaltyLevel ?? 0 : 0;
+  return {
+    id: account._id, email: account.email, name: account.name ?? "", createdAt: account.createdAt,
+    tier: membershipActiveNow(account) ? membershipTierFor(account) ?? "standard" : "standard",
+    override: account.adminMembershipTier ?? "automatic", blocked: account.blockedAt != null,
+    blockedReason: account.blockedReason ?? "", hasSubscription: subscriptionTier !== null,
+    subscriptionTier, loyaltyLevel: level, verified,
+    avatarUrl: account.avatarStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : account.googleAvatarUrl ?? null,
+    ...(matchedMessage ? { matchedMessage: matchedMessage.text.slice(0, 150), matchedAt: matchedMessage.at } : {}),
+  };
+}
 
 export const directoryAccess = query({
   args: { token: v.string() },
@@ -19,7 +45,7 @@ export const directory = query({
   args: {
     token: v.string(), search: v.string(), paginationOpts: paginationOptsValidator,
     filter: v.union(v.literal("all"), v.literal("members"), v.literal("verified"), v.literal("pending")),
-    tier: v.union(v.literal("all"), v.literal("standard"), v.literal("plus"), v.literal("pro"), v.literal("studio")),
+    subscriptionTier: v.union(v.literal("all"), v.literal("none"), v.literal("plus"), v.literal("pro"), v.literal("studio")),
     verification: v.optional(v.union(v.literal("all"), v.literal("verified"), v.literal("pending"))),
   },
   handler: async (ctx, args) => {
@@ -32,20 +58,49 @@ export const directory = query({
     const checked=await Promise.all(result.page.map(async account=>({account,verified:!!await accountVerificationReady(ctx,account)})));
     const matches = checked.filter(({account,verified}) => {
       const tier = membershipActiveNow(account) ? membershipTierFor(account) ?? "standard" : "standard";
+      const subscription = paidSubscriptionTier(account);
       return (!search || `${account.name ?? ""} ${account.email}`.toLocaleLowerCase("en-GB").includes(search)) &&
-        (args.tier === "all" || tier === args.tier) &&
+        (args.subscriptionTier === "all" || args.subscriptionTier === "none" ? args.subscriptionTier === "all" || subscription === null : subscription === args.subscriptionTier) &&
         (!args.verification || args.verification === "all" || (args.verification === "verified" ? verified : !verified)) &&
         (args.filter === "all" || args.filter === "members" && tier !== "standard" || args.filter === "verified" && verified || args.filter === "pending" && !verified);
     });
-    return { ...result, page: await Promise.all(matches.map(async ({account,verified}) => ({
-      id: account._id, email: account.email, name: account.name ?? "", createdAt: account.createdAt,
-      tier: membershipActiveNow(account) ? membershipTierFor(account) ?? "standard" : "standard",
-      override: account.adminMembershipTier ?? "automatic", blocked: account.blockedAt != null,
-      blockedReason: account.blockedReason ?? "", hasSubscription: !!account.stripeSubscriptionId,
-      subscriptionTier: account.membershipTier ?? null,
-      verified,
-      avatarUrl: account.avatarStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : account.googleAvatarUrl ?? null,
-    }))) };
+    return { ...result, page: await Promise.all(matches.map(({account,verified}) => accountSummary(ctx,account,verified))) };
+  },
+});
+
+export const searchMessages = query({
+  args: {
+    token: v.string(), search: v.string(),
+    filter: v.union(v.literal("all"), v.literal("members"), v.literal("verified"), v.literal("pending")),
+    subscriptionTier: v.union(v.literal("all"), v.literal("none"), v.literal("plus"), v.literal("pro"), v.literal("studio")),
+    verification: v.optional(v.union(v.literal("all"), v.literal("verified"), v.literal("pending"))),
+  },
+  handler: async (ctx, args) => {
+    if (!checkAdminToken(args.token)) return { items: [] };
+    const search = args.search.trim();
+    if (search.length < 2) return { items: [] };
+    if (search.length > 254) throw Error("Customer search is too long.");
+    const messages = await ctx.db.query("messages")
+      .withSearchIndex("search_text", q => q.search("text", search))
+      .take(100);
+    const seen = new Set<string>();
+    const items = [];
+    for (const message of messages) {
+      const accountId = String(message.accountId);
+      if (seen.has(accountId)) continue;
+      seen.add(accountId);
+      const account = await ctx.db.get(message.accountId);
+      if (!account) continue;
+      const verified = !!await accountVerificationReady(ctx, account);
+      const tier = membershipActiveNow(account) ? membershipTierFor(account) ?? "standard" : "standard";
+      const subscription = paidSubscriptionTier(account);
+      if (args.subscriptionTier !== "all" && (args.subscriptionTier === "none" ? subscription !== null : subscription !== args.subscriptionTier)) continue;
+      if (args.verification && args.verification !== "all" && (args.verification === "verified" ? !verified : verified)) continue;
+      if (!(args.filter === "all" || args.filter === "members" && tier !== "standard" || args.filter === "verified" && verified || args.filter === "pending" && !verified)) continue;
+      items.push(await accountSummary(ctx, account, verified, { text: message.text, at: message.at }));
+      if (items.length >= 50) break;
+    }
+    return { items };
   },
 });
 
@@ -58,17 +113,13 @@ export const directoryMetrics = query({
     if (args.accountIds.length > 10) throw Error("Invalid customer metrics page.");
     return Promise.all([...new Set(args.accountIds)].map(async id => {
       const account = await ctx.db.get(id);
-      if (!account) return { id, activeRentals: 0, activeRentalsMore: false, credit: 0 };
-      const active = (q: any) => q.or(q.eq(q.field("status"), "active"), q.eq(q.field("status"), "confirmed"));
-      const [owned, legacy, credits] = await Promise.all([
-        ctx.db.query("bookings").withIndex("by_account", q => q.eq("accountId", id)).filter(active).take(101),
-        ctx.db.query("bookings").withIndex("by_guestEmail", q => q.eq("guestEmail", account.email.trim().toLowerCase()))
-          .filter(q => q.and(active(q), q.eq(q.field("accountId"), undefined))).take(101),
-        availableCreditRows(ctx, id),
-      ]);
-      const count = owned.length + legacy.length;
-      return { id, activeRentals: Math.min(count, 100), activeRentalsMore: count > 100,
-        credit: credits.reduce((n: number, c: any) => n + c.availablePence, 0) / 100 };
+      if (!account) return { id, unreadMessages: 0 };
+      const unreadThreads = await ctx.db.query("chat_threads")
+        .withIndex("by_account_unread_owner", q => q.eq("accountId", id).gt("unreadOwner", 0)).take(100);
+      const unreadMessages = unreadThreads.length >= 100
+        ? 100
+        : unreadThreads.reduce((n: number, thread: any) => n + (thread.unreadOwner ?? 0), 0);
+      return { id, unreadMessages };
     }));
   },
 });
@@ -98,26 +149,8 @@ export const search = query({
     return {
       authorized: true,
       more: rows.length > 50,
-      items: await Promise.all(
-        rows.slice(0, 50).map(async (a) => ({
-          id: a._id,
-          email: a.email,
-          name: a.name ?? "",
-          createdAt: a.createdAt,
-          tier: membershipActiveNow(a)
-            ? (membershipTierFor(a) ?? "standard")
-            : "standard",
-          override: a.adminMembershipTier ?? "automatic",
-          blocked: a.blockedAt != null,
-          blockedReason: a.blockedReason ?? "",
-          hasSubscription: !!a.stripeSubscriptionId,
-          subscriptionTier: a.membershipTier ?? null,
-          verified: !!await accountVerificationReady(ctx,a),
-          avatarUrl: a.avatarStorageId
-            ? await ctx.storage.getUrl(a.avatarStorageId)
-            : (a.googleAvatarUrl ?? null),
-        })),
-      ),
+      items: await Promise.all(rows.slice(0, 50).map(async account =>
+        accountSummary(ctx, account, !!await accountVerificationReady(ctx, account)))),
     };
   },
 });
@@ -168,11 +201,10 @@ export const setBlocked = mutation({
     if (!reason || reason.length > 500)
       throw Error("Add a reason of up to 500 characters.");
     if ((account.blockedAt != null) === a.blocked) return;
-    await ctx.db.patch(account._id, {
-      blockedAt: a.blocked ? Date.now() : undefined,
-      blockedReason: a.blocked ? reason : undefined,
-    });
     if (a.blocked) {
+      const blockedAt = Date.now();
+      await ctx.db.patch(account._id, { blockedAt, blockedReason: reason });
+      await updateRenterBlacklist(ctx, account, true, reason);
       for (const session of await ctx.db
         .query("sessions")
         .withIndex("by_account", (q) => q.eq("accountId", account._id))
@@ -183,6 +215,20 @@ export const setBlocked = mutation({
         .withIndex("by_account", (q) => q.eq("accountId", account._id))
         .collect())
         await ctx.db.delete(link._id);
+      const deliveryId = await ctx.db.insert("account_admin_email_deliveries", {
+        accountId: account._id, recipientEmail: account.email, blockedAt, state: "pending",
+        attempts: 0, generation: 0, dueAt: Date.now(), createdAt: Date.now(), updatedAt: Date.now(),
+      });
+      await ctx.scheduler.runAfter(0, internal.accountAdminEmail.deliver, { deliveryId });
+    } else {
+      await ctx.db.patch(account._id, { blockedAt: undefined, blockedReason: undefined });
+      await updateRenterBlacklist(ctx, account, false, reason);
+      const deliveries = await ctx.db.query("account_admin_email_deliveries")
+        .withIndex("by_account", q => q.eq("accountId", account._id)).take(20);
+      for (const delivery of deliveries) {
+        if (["pending", "sending"].includes(delivery.state))
+          await ctx.db.patch(delivery._id, { state: "skipped", updatedAt: Date.now(), lastError: "Account was unblocked before the notice was sent" });
+      }
     }
     await ctx.db.insert("account_admin_changes", {
       accountId: account._id,
@@ -192,6 +238,53 @@ export const setBlocked = mutation({
       after: a.blocked ? "blocked" : "active",
       reason,
     });
+  },
+});
+
+export const claimBlockEmail = internalMutation({
+  args: { deliveryId: v.id("account_admin_email_deliveries") },
+  handler: async (ctx, { deliveryId }) => {
+    const row = await ctx.db.get(deliveryId);
+    const now = Date.now();
+    if (!row || !["pending", "sending"].includes(row.state) || row.dueAt > now) return null;
+    const account = await ctx.db.get(row.accountId);
+    if (!account || account.blockedAt !== row.blockedAt) {
+      await ctx.db.patch(deliveryId, { state: "skipped", updatedAt: now, lastError: "Account is no longer restricted" });
+      return null;
+    }
+    if (row.attempts >= MAX_BLOCK_EMAIL_ATTEMPTS) {
+      await ctx.db.patch(deliveryId, { state: "failed", updatedAt: now, lastError: "Delivery attempts exhausted; requires support" });
+      await queueOwnerNotification(ctx, { eventKey: `account-block-email-failed:${deliveryId}`, kind: "email_failure", accountId: row.accountId,
+        title: "Customer restriction email needs attention", body: "A customer access notice could not be delivered after several attempts." });
+      return null;
+    }
+    const generation = row.generation + 1;
+    await ctx.db.patch(deliveryId, { state: "sending", attempts: row.attempts + 1, generation, dueAt: now + BLOCK_EMAIL_LEASE_MS, updatedAt: now });
+    await ctx.scheduler.runAfter(BLOCK_EMAIL_LEASE_MS, internal.accountAdminEmail.deliver, { deliveryId });
+    return { deliveryId, generation, accountId: row.accountId, recipientEmail: row.recipientEmail, blockedAt: row.blockedAt };
+  },
+});
+
+export const finishBlockEmail = internalMutation({
+  args: { deliveryId: v.id("account_admin_email_deliveries"), generation: v.number(), sent: v.boolean(), error: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    const row = await ctx.db.get(args.deliveryId);
+    if (!row || row.state !== "sending" || row.generation !== args.generation) return;
+    const now = Date.now();
+    if (args.sent) {
+      await ctx.db.patch(row._id, { state: "sent", sentAt: now, dueAt: now, updatedAt: now, lastError: undefined });
+      return;
+    }
+    const error = (args.error ?? "Email provider did not accept the notice").slice(0, 400);
+    if (row.attempts >= MAX_BLOCK_EMAIL_ATTEMPTS) {
+      await ctx.db.patch(row._id, { state: "failed", updatedAt: now, lastError: error });
+      await queueOwnerNotification(ctx, { eventKey: `account-block-email-failed:${row._id}`, kind: "email_failure", accountId: row.accountId,
+        title: "Customer restriction email needs attention", body: "A customer access notice could not be delivered after several attempts." });
+      return;
+    }
+    const delay = Math.min(60_000 * 2 ** Math.max(0, row.attempts - 1), 15 * 60_000);
+    await ctx.db.patch(row._id, { state: "pending", dueAt: now + delay, updatedAt: now, lastError: error });
+    await ctx.scheduler.runAfter(delay, internal.accountAdminEmail.deliver, { deliveryId: row._id });
   },
 });
 export const history = query({
@@ -213,7 +306,7 @@ export const detail = query({
     if (!checkAdminToken(args.token)) throw Error("unauthorized");
     const account = await ctx.db.get(args.accountId);
     if (!account) return null;
-    const [bookings, credits, threads, notes] = await Promise.all([
+    const [bookings, credits, threads, notes, blacklistAlerts] = await Promise.all([
       rentalsForAccount(ctx, account, 101),
       availableCreditRows(ctx, account._id),
       ctx.db
@@ -226,6 +319,9 @@ export const detail = query({
         .withIndex("by_account", (q) => q.eq("accountId", account._id))
         .order("desc")
         .take(20),
+      ctx.db.query("renter_blacklist_alerts")
+        .withIndex("by_attempted_created", (q) => q.eq("attemptedAccountId", account._id))
+        .order("desc").take(5),
     ]);
     const rentalRows = await Promise.all(
       bookings.slice(0, 100).map(async (booking) => {
@@ -269,6 +365,12 @@ export const detail = query({
       createdAt: account.createdAt,
       membershipStatus: account.membershipStatus ?? null,
       membershipActive: membershipActiveNow(account),
+      identityMatchable: !!account.renterPersonKey,
+      blacklistMatches: await Promise.all(blacklistAlerts.filter(alert => alert.status === "open").map(async alert => {
+        const blockedAccount = await ctx.db.get(alert.blockedAccountId);
+        return { id: alert._id, bookingId: alert.bookingId, blockedAccountName: blockedAccount?.name ?? "Restricted account",
+          blockedAccountEmail: blockedAccount?.email ?? "Unavailable", createdAt: alert.createdAt };
+      })),
       paidThrough: account.membershipPaidThrough ?? null,
       cancelAtPeriodEnd: !!account.membershipCancelAtPeriodEnd,
       verificationExpiresAt: account.rentalVerification?.expiresAt ?? null,

@@ -53,6 +53,7 @@ import { inspectionInput } from "./lib/returnInspectionFields";
 import { returnInspectionSchedule } from "./lib/returnInspection";
 import { normalizeReturnInspection } from "../shared/returnInspection";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
+import { recordRenterBlacklistIdentity } from "./lib/renterBlacklist";
 import { VERIFICATION_REUSE_DAYS, validReuse, verificationDetail, verificationUpdateMessage, saveAccountDiditVerification, verificationReuseOwnerMatches } from "./lib/verificationReuse";
 import { assertCreditOffer } from "./lib/rentalCreditPolicy";
 import { rentalCancellationStart, bookingCancelKind,CANCELLATION_CREDIT_DAYS } from "../src/lib/cancellationPolicy";
@@ -1724,6 +1725,10 @@ export const setDiditResult = internalMutation({
       try { await attachRenterPerson(ctx, b, personKey); }
       catch { status = "manual_review"; note = "The verified person needs a team identity review before handover."; personKey = undefined; }
     }
+    if (personKey) {
+      try { await recordRenterBlacklistIdentity(ctx, b, personKey); }
+      catch { console.error("Renter identity saved; blacklist match check needs recovery"); }
+    }
     if (status === "verified") {
       try { await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? b.renterPersonKey }); }
       catch { status = "manual_review"; note = "Your overlapping equipment allocation needs a team review against the £15,000 per-person limit. Handover remains blocked."; }
@@ -1809,7 +1814,12 @@ export const setDiditManualReview = internalMutation({
     if (decision === "approve" && !["manual_review", "rejected", "verified"].includes(previous)) return false;
     if (decision !== "approve" && !["manual_review", "rejected", "requires_input"].includes(previous)) return false;
     const status = decision === "approve" ? "verified" : decision === "resubmit" ? "requires_input" : "rejected";
-    if (status === "verified") { await attachRenterPerson(ctx, b, personKey); await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? b.renterPersonKey }); }
+    if (status === "verified") {
+      await attachRenterPerson(ctx, b, personKey);
+      try { if (personKey) await recordRenterBlacklistIdentity(ctx, b, personKey); }
+      catch { console.error("Manual renter identity saved; blacklist match check needs recovery"); }
+      await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? b.renterPersonKey });
+    }
     await ctx.db.patch(bookingId, {
       idVerifyStatus: status,
       idVerificationSource: "manual",
@@ -2087,6 +2097,8 @@ export const applyVerificationReuse = internalMutation({
     const record = account?.rentalVerification;
     if (!record || source.accountId !== account?._id || !belongsToRentalAccount(source,account) || record.sourceBookingId !== sourceBookingId || !validReuse(record, b) || documentExpiresAt <= Date.now() || b.lineItems.some(li => !Number.isFinite(li.start) || documentExpiresAt <= li.start)) return false;
     await attachRenterPerson(ctx, b, personKey ?? source.renterPersonKey);
+    try { await recordRenterBlacklistIdentity(ctx, b, personKey ?? source.renterPersonKey); }
+    catch { console.error("Reused renter identity saved; blacklist match check needs recovery"); }
     await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? source.renterPersonKey });
     await ctx.db.patch(bookingId, { renterPersonKey: personKey ?? source.renterPersonKey, verificationChecks: source.verificationChecks, idVerifyStatus: "verified", idVerificationSource: "reused_didit", idVerifiedAt: record.verifiedAt,
       verificationExpiresAt: Math.min(record.expiresAt, documentExpiresAt), verificationReusedFrom: sourceBookingId,

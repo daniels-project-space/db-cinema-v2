@@ -107,6 +107,14 @@ const db = {
         fn(q);
         return query;
       },
+      withSearchIndex(_, fn) {
+        let field = "", search = "";
+        const q = { search(key, value) { field = key; search = value.toLocaleLowerCase("en-GB"); return q; } };
+        fn(q);
+        const terms = search.split(/\s+/).filter(Boolean);
+        rows = rows.filter(row => terms.every(word => String(row[field] ?? "").toLocaleLowerCase("en-GB").includes(word)));
+        return query;
+      },
       filter(fn) {
         const q = { field: (k) => k, eq: (k, v) => (r) => r[k] === v, neq: (k,v) => r => r[k] !== v,
           or: (...conditions) => r => conditions.some(c=>c(r)),

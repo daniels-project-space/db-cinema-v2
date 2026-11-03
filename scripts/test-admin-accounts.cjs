@@ -7,6 +7,7 @@ const {membershipActiveNow, membershipTierFor, paidDepositExempt} = load('shared
 const {calculateRentalPrice} = load('convex/lib/rentalPrice.ts');
 const {fundEntryPence} = load('shared/filmFund.ts');
 const bookings = load('convex/bookings.ts'), catalog = load('convex/catalog.ts');
+const blacklist = load('convex/lib/renterBlacklist.ts');
 const ctx = {db, scheduler:{runAfter:async()=>{}}, runQuery:async(ref,args)=>{
   if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);
   if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);
@@ -14,7 +15,7 @@ const ctx = {db, scheduler:{runAfter:async()=>{}}, runQuery:async(ref,args)=>{
   if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);
   throw Error('Unexpected query '+ref);
 }};
-const account = put('accounts',{email:'person@example.invalid',name:'QA Renter',salt:'private-salt',hash:'private-hash',createdAt:1});
+const account = put('accounts',{email:'person@example.invalid',name:'QA Renter',salt:'private-salt',hash:'private-hash',renterPersonKey:'verified-person-key',createdAt:1});
 const session = put('sessions',{accountId:account._id,token:'person-session',expiresAt:Date.now()+3600000});
 const emailLink = put('account_access_links',{accountId:account._id,secretHash:'private-link',createdAt:1,expiresAt:Date.now()+3600000});
 const change = (level,token='fixture-admin')=>admin.setLevel.handler(ctx,{token,accountId:account._id,level,reason:'QA access change'});
@@ -53,6 +54,18 @@ const block = blocked=>admin.setBlocked.handler(ctx,{token:'fixture-admin',accou
   const rental=put('bookings',{guestEmail:account.email,status:'confirmed',total:100});
   const balance=(tables.get('credits')??[]).map(c=>({...c}));
   await block(true);assert.equal(docs.has(session._id),false);assert.equal(docs.has(emailLink._id),false);
+  assert.equal(tables.get('renter_blacklist').filter(row=>row.active).length,1,'Restriction registers the verified identity key');
+  const delivery=tables.get('account_admin_email_deliveries')[0];assert.equal(delivery.state,'pending','Restriction queues an email for reliable delivery');
+  const emailClaim=await admin.claimBlockEmail.handler(ctx,{deliveryId:delivery._id});assert.equal(emailClaim.recipientEmail,account.email);
+  await admin.finishBlockEmail.handler(ctx,{deliveryId:delivery._id,generation:emailClaim.generation,sent:true});assert.equal(delivery.state,'sent');
+  const attempted=put('accounts',{email:'new-person@example.invalid',name:'New QA Renter',createdAt:2});
+  const attemptedBooking=put('bookings',{accountId:attempted._id,guestEmail:attempted.email,status:'confirmed'});
+  await blacklist.recordRenterBlacklistIdentity(ctx,attemptedBooking,'verified-person-key');
+  assert.equal(attempted.blockedAt,undefined,'An identity match must never automatically block a new account');
+  const alerts=tables.get('renter_blacklist_alerts');assert.equal(alerts.length,1);assert.equal(alerts[0].status,'open');
+  assert.equal(tables.get('admin_notifications').at(-1).kind,'blacklist_match','Staff receives an admin alert for a potential match');
+  await blacklist.recordRenterBlacklistIdentity(ctx,attemptedBooking,'verified-person-key');assert.equal(tables.get('renter_blacklist_alerts').length,1,'Repeat webhook delivery is idempotent');
+  const matchDetail=await admin.detail.handler(ctx,{token:'fixture-admin',accountId:attempted._id});assert.equal(matchDetail.blacklistMatches[0].blockedAccountName,account.name);
   assert.equal(await accounts.me.handler(ctx,{token:session.token}),null);
   assert.equal(await accounts._authFor.handler(ctx,{token:session.token}),null);
   await assert.rejects(accounts._session.handler(ctx,{accountId:account._id,token:'replacement'}),/blocked/);
@@ -66,11 +79,14 @@ const block = blocked=>admin.setBlocked.handler(ctx,{token:'fixture-admin',accou
   assert.equal(rental.status,'confirmed','Block preserves owner-manageable rentals');
   assert.deepEqual(tables.get('credits'),balance,'Block never erases balances');
   await block(false);assert.equal(account.blockedAt,undefined);
+  assert.equal(tables.get('renter_blacklist').some(row=>row.active),false,'Unblocking removes the identity from the active match set');
+  const laterBooking=put('bookings',{accountId:attempted._id,guestEmail:attempted.email,status:'confirmed'});
+  await blacklist.recordRenterBlacklistIdentity(ctx,laterBooking,'verified-person-key');assert.equal(tables.get('renter_blacklist_alerts').length,1,'A deactivated restriction does not create future match alerts');
   assert.equal(await accounts.me.handler(ctx,{token:session.token}),null,'Unblocking never revives revoked sessions');
   await accounts._session.handler(ctx,{accountId:account._id,token:'new-session'});
   assert(await accounts.me.handler(ctx,{token:'new-session'}),'A new sign-in works after unblocking');
   for(let i=0;i<60;i++)put('accounts',{email:`other${i}@example.invalid`,createdAt:1});
   const bounded=await admin.search.handler(ctx,{token:'fixture-admin',email:'other'});assert.equal(bounded.items.length,50);assert.equal(bounded.more,true);
   assert((await admin.history.handler(ctx,{token:'fixture-admin',accountId:account._id})).length>0,'Changes retain an account audit history');
-  console.log('PASS admin accounts: authorized/private email search, level overrides, real rental perks, unchanged billing/credit, password/Google/email/session/guest-booking blocks, revocation, unblocking and audit history.');
+  console.log('PASS admin accounts: authorized/private email search, level overrides, real rental perks, email outbox, blacklist alerts without auto-blocking, unchanged billing/credit, account revocation, unblocking and audit history.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -5,15 +5,16 @@ process.env.ADMIN_TOKEN = "fixture-admin";
 process.env.VERIFICATION_ARCHIVE_REUSE_ENABLED = "true";
 let scans = 0, avatarReads = 0;
 const ctx = { db: { ...db, query(table) { scans++; return db.query(table); } }, storage: { getUrl: async () => { avatarReads++; return "https://example.invalid/avatar"; } } };
-const old = put("accounts", { email: "older+camera@example.invalid", name: "Older Cinematographer", address:"1 Example Road", createdAt: 1, adminMembershipTier: "pro", avatarStorageId: "old-avatar", hash: "private-hash", stripeCustomerId: "private-provider" });
+const old = put("accounts", { email: "older+camera@example.invalid", name: "Older Cinematographer", address:"1 Example Road", createdAt: 1, adminMembershipTier: "pro", membershipTier:"pro", membershipActive:true, membershipStatus:"active", membershipPaidThrough:Date.now()+86400000, stripeSubscriptionId:"sub-paid-fixture", avatarStorageId: "old-avatar", hash: "private-hash", stripeCustomerId: "private-provider" });
+put("messages", { accountId:old._id, sender:"renter", text:"Could you recommend a quiet cinema lens for Thursday?", at:Date.now(), readByOwner:false });
 const source=put('bookings',{accountId:old._id,accountAccessRequired:false,status:'returned',returnedAt:Date.now(),diditSessionId:'directory-session',idVerifyStatus:'verified',idVerificationSource:'didit',renterPersonKey:'fixture',documentExpiresAt:Date.now()+200000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
 old.rentalVerification={sourceBookingId:source._id,name:'older cinematographer',address:'1 example road',expiresAt:Date.now()+100000};
 const proof=put('verification_archives',{accountId:old._id,bookingId:source._id,sessionId:source.diditSessionId,status:'complete'});require('./lib/verificationFiles.cjs').seedVerificationFiles(put,proof);
 for (let i = 0; i < 220; i++) put("accounts", { email: `customer${i}@example.invalid`, name: `Customer ${i}`, createdAt: i + 2, idVerified: true, ...(i === 3 ? { rentalVerification: { expiresAt: 1 } } : {}) });
-async function find(search, filter = "all", tier = "all", verification = "all") {
+async function find(search, filter = "all", subscriptionTier = "all", verification = "all") {
  let cursor = null, pageCount = 0; const rows = [];
  do {
-  const result = await admin.directory.handler(ctx, { token: "fixture-admin", search, filter, tier, verification, paginationOpts: { numItems: 100, cursor } });
+  const result = await admin.directory.handler(ctx, { token: "fixture-admin", search, filter, subscriptionTier, verification, paginationOpts: { numItems: 100, cursor } });
   pageCount++; rows.push(...result.page);
   if (result.isDone) break;
   assert.notEqual(result.continueCursor, cursor); cursor = result.continueCursor;
@@ -22,7 +23,7 @@ async function find(search, filter = "all", tier = "all", verification = "all") 
  return { rows, pageCount };
 }
 (async () => {
- const denied = await admin.directory.handler(ctx, { token: "wrong", search: "", filter: "all", tier: "all", paginationOpts: { numItems: 100, cursor: null } });
+ const denied = await admin.directory.handler(ctx, { token: "wrong", search: "", filter: "all", subscriptionTier: "all", paginationOpts: { numItems: 100, cursor: null } });
  assert.deepEqual(denied, { page: [], isDone: true, continueCursor: "" }); assert.equal(scans, 0); assert.equal(avatarReads, 0);
  assert.equal(await admin.directoryAccess.handler(ctx, { token: "wrong" }), false);
  const all = await find(""); assert.equal(all.rows.length, 221); assert.equal(new Set(all.rows.map(a => a.id)).size, 221);
@@ -34,24 +35,23 @@ async function find(search, filter = "all", tier = "all", verification = "all") 
  const pending = await find("", "pending"); assert.equal(pending.rows.length, 220); assert(pending.rows.some(row=>row.email==='customer3@example.invalid'));
  assert.equal((await find("", "members", "pro", "verified")).rows.length, 1);
  assert.equal((await find("", "members", "pro", "pending")).rows.length, 0, "Membership and verification filters must compose");
+ const byMessage = await admin.searchMessages.handler(ctx, { token:"fixture-admin", search:"quiet cinema", filter:"all", subscriptionTier:"all", verification:"all" });
+ assert.equal(byMessage.items.length, 1); assert.equal(byMessage.items[0].id, old._id); assert.match(byMessage.items[0].matchedMessage, /quiet cinema/i);
+ assert.equal((await admin.searchMessages.handler(ctx, { token:"fixture-admin", search:"quiet cinema", filter:"all", subscriptionTier:"none", verification:"all" })).items.length, 0, "Message matches honor the paid subscription filter");
  proof.status='deleted';assert.equal((await find('Cinematographer')).rows[0].verified,false,'deleted archives cannot retain an admin directory verification badge');
  assert.equal((await admin.search.handler(ctx,{token:'fixture-admin',email:old.email})).items[0].verified,false,'admin search shares the same archive gate');proof.status='complete';
- put("bookings", { accountId: old._id, guestEmail: "different@example.invalid", status: "active" });
- put("bookings", { guestEmail: old.email, status: "confirmed" });
- put("bookings", { accountId: "foreign-account", guestEmail: old.email, status: "active" });
- put("bookings", { accountId: old._id, guestEmail: old.email, status: "returned" });
- const credit = put("credits", { accountId: old._id, amount: 25, remaining: 25, status: "active", expiresAt: Date.now() + 100000, reason: "rental_refund:test" });
- put("credits", { accountId: old._id, amount: 100, remaining: 100, status: "active", expiresAt: 1 });
- put("bookings", { guestEmail: old.email, status: "pending_payment", creditAllocations: [{ creditId: credit._id, amount: 5 }] });
+ put("chat_threads", { accountId:old._id, unreadOwner:2, updatedAt:Date.now(), escalated:false });
+ put("chat_threads", { accountId:old._id, unreadOwner:3, updatedAt:Date.now(), escalated:false });
+ put("chat_threads", { accountId:old._id, unreadOwner:0, updatedAt:Date.now(), escalated:false });
  const beforeMetrics = scans;
  assert.deepEqual(await admin.directoryMetrics.handler(ctx, { token: "wrong", accountIds: [old._id] }), []);
  assert.equal(scans, beforeMetrics, "Unauthorized metrics must not query data");
  const [metric] = await admin.directoryMetrics.handler(ctx, { token: "fixture-admin", accountIds: [old._id, old._id] });
- assert.deepEqual(metric, { id: old._id, activeRentals: 2, activeRentalsMore: false, credit: 20 }, "Count owned and unclaimed legacy rentals; exclude foreign links, past rentals, expired and reserved credit");
+ assert.deepEqual(metric, { id: old._id, unreadMessages: 5 }, "Unread counters sum renter messages across the customer's chat threads");
  await assert.rejects(admin.directoryMetrics.handler(ctx, { token: "fixture-admin", accountIds: Array(11).fill(old._id) }), /metrics page/);
- for (let i = 0; i < 105; i++) put("bookings", { accountId: old._id, status: "active" });
+ for (let i = 0; i < 105; i++) put("chat_threads", { accountId:old._id, unreadOwner:1, updatedAt:Date.now(), escalated:false });
  const capped = (await admin.directoryMetrics.handler(ctx, { token: "fixture-admin", accountIds: [old._id] }))[0];
- assert.equal(capped.activeRentals, 100); assert.equal(capped.activeRentalsMore, true, "A bounded count must disclose that more rentals exist");
- for (const size of [0, 101, 1.5]) await assert.rejects(admin.directory.handler(ctx, { token: "fixture-admin", search: "", filter: "all", tier: "all", paginationOpts: { numItems: size, cursor: null } }), /page size/);
- console.log("PASS full customer directory: bounded cursors, older name/email matches, sparse pages, live membership/verification filters, no duplicate accounts and admin-only safe projection.");
+ assert.equal(capped.unreadMessages, 100, "Unread counts are bounded before display");
+ for (const size of [0, 101, 1.5]) await assert.rejects(admin.directory.handler(ctx, { token: "fixture-admin", search: "", filter: "all", subscriptionTier: "all", paginationOpts: { numItems: size, cursor: null } }), /page size/);
+ console.log("PASS full customer directory: bounded cursors, name/email/chat-message matches, subscription/verification filters, unread counts and admin-only safe projection.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

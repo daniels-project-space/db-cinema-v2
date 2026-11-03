@@ -43,7 +43,7 @@ export function AccountAdmin({
     [confirmBlock, setConfirmBlock] = useState(false);
   const [message, setMessage] = useState("");
   const [filter, setFilter] = useState<"all" | "members" | "verified" | "pending">("all"),
-    [tierFilter, setTierFilter] = useState<"all" | "standard" | "plus" | "pro" | "studio">("all"),
+    [tierFilter, setTierFilter] = useState<"all" | "none" | "plus" | "pro" | "studio">("all"),
     [page, setPage] = useState(0);
   const [verificationFilter, setVerificationFilter] = useState<"all" | "verified" | "pending">("all");
   const [checked, setChecked] = useState<string[]>([]);
@@ -59,12 +59,22 @@ export function AccountAdmin({
   const authorized = useQuery(api.accountAdmin.directoryAccess, { token });
   const { results: visible, status, loadMore } = usePaginatedQuery(
     api.accountAdmin.directory,
-    authorized ? { token, search: email, filter, tier: tierFilter, verification: verificationFilter } : "skip",
+    authorized ? { token, search: email, filter, subscriptionTier: tierFilter, verification: verificationFilter } : "skip",
     { initialNumItems: 100 },
   );
-  const searchPending = input !== email || authorized === undefined || status === "LoadingFirstPage";
+  const messageSearch = useQuery(api.accountAdmin.searchMessages,
+    authorized && email.trim().length >= 2
+      ? { token, search: email, filter, subscriptionTier: tierFilter, verification: verificationFilter }
+      : "skip");
+  const messageMatches = messageSearch?.items ?? [];
+  const messageByAccount = new Map(messageMatches.map(account => [account.id, account]));
+  const matchingAccounts = [
+    ...visible.map(account => ({ ...account, matchedMessage: messageByAccount.get(account.id)?.matchedMessage })),
+    ...messageMatches.filter(account => !visible.some(row => row.id === account.id)),
+  ];
+  const searchPending = input !== email || authorized === undefined || status === "LoadingFirstPage" || email.trim().length >= 2 && messageSearch === undefined;
   const selected = !authorized || searchPending ? undefined :
-    visible.find((a) => a.id === selectedId) ?? visible[0];
+    matchingAccounts.find((a) => a.id === selectedId) ?? matchingAccounts[0];
   // Replaced during render so a result cannot reach a different profile,
   // including closing and reopening the same account or changing admin session.
   const scope = useRef<{ token: string; accountId: string | undefined; panelClosed: boolean }>({ token, accountId: selected?.id, panelClosed });
@@ -94,9 +104,9 @@ export function AccountAdmin({
     setNoteBusy(false);
   }, [currentScope]);
   useEffect(() => setPage(0), [email, filter, tierFilter, verificationFilter]);
-  const pages = Math.max(1, Math.ceil(visible.length / 10));
+  const pages = Math.max(1, Math.ceil(matchingAccounts.length / 10));
   const currentPage = page;
-  const displayRows = searchPending ? [] : visible.slice(page * 10, page * 10 + 10);
+  const displayRows = searchPending ? [] : matchingAccounts.slice(page * 10, page * 10 + 10);
   const metrics = useQuery(api.accountAdmin.directoryMetrics, authorized && !searchPending
     ? { token, accountIds: displayRows.map(a => a.id) } : "skip");
   useEffect(() => setChecked([]), [token, page, email, filter, tierFilter, verificationFilter]);
@@ -169,7 +179,7 @@ export function AccountAdmin({
           ? "Account level updated."
           : selected.blocked
             ? "Account unblocked. They can sign in again."
-            : "Account blocked. Sessions and sign-in links revoked.",
+            : `Account restricted and email queued. ${detail?.identityMatchable ? "Future verification matches will alert the team." : "No verified identity match key is available yet."}`,
       );
       setConfirmBlock(false);
     } catch (error) {
@@ -261,7 +271,7 @@ export function AccountAdmin({
   return (
     <section data-testid="admin-accounts" className={styles.root}>
       <div className={styles.pageTools}>
-        <label><span aria-hidden>⌕</span><span className={styles.srOnly}>Search all customers</span><input type="search" maxLength={254} placeholder="Search customers, name or email…" value={input} onChange={e => { setInput(e.target.value); setSelectedId(null); setPanelClosed(false); }} /></label>
+        <label><span aria-hidden>⌕</span><span className={styles.srOnly}>Search customers and chat messages</span><input data-testid="account-email-search" type="search" maxLength={254} placeholder="Search names, emails, or chat messages…" value={input} onChange={e => { setInput(e.target.value); setSelectedId(null); setPanelClosed(false); }} /></label>
         <button type="button" className={styles.filterButton} onClick={() => verificationRef.current?.focus()}>☷ <span>Filters</span></button>
         {authorized === true && <CustomerInvite />}
         {checked.length > 0 && <button type="button" className={styles.filterButton} onClick={() => {
@@ -285,39 +295,22 @@ export function AccountAdmin({
               onClick={() => { setFilter(key as typeof filter); setPage(0); setSelectedId(null); }}
               className={filter === key ? styles.active : ""}
             >
-              {name}{filter === key && !searchPending ? <span> ({visible.length}{exhausted ? "" : " loaded"})</span> : null}
+              {name}{filter === key && !searchPending ? <span> ({matchingAccounts.length}{exhausted ? "" : " loaded"})</span> : null}
             </button>
           ))}
         </nav>
         <div className={styles.filters}>
           <label>
-            <span className={styles.srOnly}>Search customers by name or email</span>
-            <input
-              type="search"
-              maxLength={254}
-              value={input}
-              onChange={(e) => {
-                setInput(e.target.value);
-                setSelectedId(null);
-                setPanelClosed(false);
-              }}
-              placeholder="Search name or email…"
-              data-testid="account-email-search"
-            />
-          </label>
-          <label>
-            <span className={styles.srOnly}>Membership filter</span>
+            <span className={styles.srOnly}>Subscription tier filter</span>
             <select
               value={tierFilter}
               onChange={(e) => { setTierFilter(e.target.value as typeof tierFilter); setPage(0); setSelectedId(null); }}
+              data-testid="account-subscription-filter"
             >
-              <option value="all">All membership tiers</option>
-              {LEVELS.filter(([key]) => key !== "automatic").map(
-                ([key, name]) => (
-                  <option key={key} value={key}>
-                    {name}
-                  </option>
-                ),
+              <option value="all">All subscription tiers</option>
+              <option value="none">No paid subscription</option>
+              {LEVELS.filter(([key]) => ["plus", "pro", "studio"].includes(key)).map(([key, name]) =>
+                <option key={key} value={key}>{name} subscription</option>,
               )}
             </select>
           </label>
@@ -330,103 +323,51 @@ export function AccountAdmin({
             </select>
           </label>
         </div>
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <colgroup><col style={{width:"4%"}}/><col style={{width:"23%"}}/><col style={{width:"21%"}}/><col style={{width:"14%"}}/><col style={{width:"13%"}}/><col style={{width:"8%"}}/><col style={{width:"12%"}}/><col style={{width:"5%"}}/></colgroup>
-            <thead>
-              <tr>
-                <th className={styles.checkColumn}><input type="checkbox" aria-label="Select customers on this page" checked={displayRows.length > 0 && displayRows.every(a => checked.includes(a.id))} onChange={e => setChecked(e.target.checked ? displayRows.map(a => a.id) : [])} /></th>
-                <th>Customer</th>
-                <th className={styles.emailColumn}>Email</th>
-                <th>Membership</th>
-                <th className={styles.verificationColumn}>Verified</th>
-                <th className={styles.metricColumn}>Active<br />rentals</th>
-                <th className={styles.metricColumn}>Account<br />credit</th>
-                <th>
-                  <span className={styles.srOnly}>Open account</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {displayRows.map((account) => (
-                <tr
-                  key={account.id}
-                  className={
-                    !panelClosed && selected?.id === account.id
-                      ? styles.selectedRow
-                      : ""
-                  }
+        <div className={styles.customerListHeader}>
+          <span>Customer</span>
+          <label><input type="checkbox" aria-label="Select customers on this page" checked={displayRows.length > 0 && displayRows.every(account => checked.includes(account.id))} onChange={event => setChecked(event.target.checked ? displayRows.map(account => account.id) : [])} /> Select page</label>
+        </div>
+        <div className={styles.customerList}>
+          {displayRows.map(account => {
+            const unreadMessages = metrics?.find(metric => metric.id === account.id)?.unreadMessages ?? 0;
+            const glow = account.subscriptionTier
+              ? styles.subscriberGlow
+              : account.loyaltyLevel > 0
+                ? account.loyaltyLevel === 1 ? styles.encoreGlowOne : account.loyaltyLevel === 2 ? styles.encoreGlowTwo : styles.encoreGlowThree
+                : styles.guestTile;
+            const labelText = account.subscriptionTier
+              ? `${label(account.subscriptionTier)} subscriber`
+              : account.loyaltyLevel > 0
+                ? `Encore · Level ${account.loyaltyLevel}`
+                : account.tier !== "standard" ? `Granted · ${label(account.tier)}` : "Guest";
+            return (
+              <div key={account.id} className={styles.customerEntry}>
+                <input className={styles.customerCheck} type="checkbox" aria-label={`Select ${account.name || account.email}`} checked={checked.includes(account.id)} onChange={event => setChecked(old => event.target.checked ? [...old, account.id] : old.filter(id => id !== account.id))} />
+                <button
+                  type="button"
+                  data-testid="admin-account-row"
+                  onClick={() => selectAccount(account.id)}
+                  className={`${styles.customer} ${glow} ${!panelClosed && selected?.id === account.id ? styles.selectedCustomer : ""}`}
                 >
-                  <td className={styles.checkColumn}><input type="checkbox" aria-label={`Select ${account.name || account.email}`} checked={checked.includes(account.id)} onChange={e => setChecked(old => e.target.checked ? [...old, account.id] : old.filter(id => id !== account.id))} /></td>
-                  <td>
-                    <button
-                      type="button"
-                      data-testid="admin-account-row"
-                      onClick={() => selectAccount(account.id)}
-                      className={styles.customer}
-                    >
-                      {account.avatarUrl ? (
-                        <SmartImage
-                          src={account.avatarUrl}
-                          alt=""
-                          className={styles.avatarSmall}
-                        />
-                      ) : (
-                        <span className={styles.initials}>
-                          {(account.name || account.email)
-                            .slice(0, 1)
-                            .toUpperCase()}
-                        </span>
-                      )}
-                      <span>
-                        <strong>{account.name || "DB Cinema renter"}</strong>
-                        <small className={styles.mobileEmail}>{account.email}</small>
-                        <small className={styles.mobileVerification}>
-                          {account.blocked
-                            ? "Blocked"
-                            : account.verified
-                              ? "✓ Verified"
-                              : "◷ Verification pending"}
-                        </small>
+                  {account.avatarUrl ? <SmartImage src={account.avatarUrl} alt="" className={styles.avatarSmall} /> :
+                    <span className={styles.initials}>{(account.name || account.email).slice(0, 1).toUpperCase()}</span>}
+                  <span className={styles.customerIdentity}>
+                    <strong>{account.name || "DB Cinema renter"}</strong>
+                    <small>{account.email}</small>
+                    <span className={styles.customerBadges}>
+                      <span className={styles.customerLabel}>{labelText}</span>
+                      <span className={account.blocked ? styles.blocked : account.verified ? styles.verified : styles.pending}>
+                        {account.blocked ? "Restricted" : account.verified ? "Verified" : "Verification pending"}
                       </span>
-                    </button>
-                  </td>
-                  <td className={styles.emailColumn}><span>{account.email}</span></td>
-                  <td>
-                    <span className={styles.tier}>{label(account.tier)}</span>
-                  </td>
-                  <td className={styles.verificationColumn}>
-                    <span
-                      className={
-                        account.blocked
-                          ? styles.blocked
-                          : account.verified
-                            ? styles.verified
-                            : styles.pending
-                      }
-                    >
-                      {account.blocked
-                        ? "Blocked"
-                        : account.verified
-                          ? "✓ Verified"
-                          : "◷ Pending"}
                     </span>
-                  </td>
-                  <td className={styles.metricColumn}>{metrics?.find(m => m.id === account.id)?.activeRentals ?? "…"}{metrics?.find(m => m.id === account.id)?.activeRentalsMore ? "+" : ""}</td>
-                  <td className={styles.metricColumn}>{metrics?.some(m => m.id === account.id) ? formatGbp(metrics.find(m => m.id === account.id)!.credit) : "…"}</td>
-                  <td>
-                    <button
-                      type="button"
-                      aria-label={`Open ${account.name || account.email}`}
-                      onClick={() => selectAccount(account.id)}
-                    >
-                      ›
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                    {account.matchedMessage && <small className={styles.messageMatch}>Message · {account.matchedMessage}</small>}
+                  </span>
+                  {unreadMessages > 0 && <span className={styles.unreadBadge} aria-label={`${unreadMessages > 99 ? "99 or more" : unreadMessages} unread messages`} title={`${unreadMessages} unread messages`}>{unreadMessages > 99 ? "99+" : unreadMessages}</span>}
+                  <span className={styles.customerArrow} aria-hidden>›</span>
+                </button>
+              </div>
+            );
+          })}
         </div>
         {authorized === false ? (
           <p role="alert" className={styles.empty}>Admin access required.</p>
@@ -434,17 +375,17 @@ export function AccountAdmin({
           <p role="status" className={styles.empty}>
             Loading customers…
           </p>
-        ) : !displayRows.length && exhausted ? (
+          ) : !displayRows.length && exhausted && (!email.trim() || messageSearch !== undefined) ? (
           <p className={styles.empty}>No accounts match these filters.</p>
         ) : null}
         <footer className={styles.directoryFooter}>
           <p>
             {email ? "Customer search" : "All accounts"} ·{" "}
             {displayRows.length
-              ? `${currentPage * 10 + 1}–${Math.min((currentPage + 1) * 10, visible.length)} of ${visible.length}${exhausted ? "" : " loaded"}`
+              ? `${currentPage * 10 + 1}–${Math.min((currentPage + 1) * 10, matchingAccounts.length)} of ${matchingAccounts.length}${exhausted ? "" : " loaded"}`
               : loading ? "Searching…" : "0 results"}
             <small>
-              {exhausted ? "All matching accounts loaded." : "Continue through the pages to search the rest of the directory."}
+              {exhausted ? "Customer names, emails and message matches are up to date." : "Continue through the pages to search the rest of the directory."}
             </small>
           </p>
           <div>
@@ -514,6 +455,14 @@ export function AccountAdmin({
               ×
             </button>
           </header>
+          {!!detail?.blacklistMatches.length && (
+            <div className={styles.identityMatchAlert} role="alert">
+              <strong>Possible identity match — review required</strong>
+              {detail.blacklistMatches.map(match => (
+                <p key={match.id}>This verification matches the restricted account {match.blockedAccountName} ({match.blockedAccountEmail}). No account or rental was blocked automatically.</p>
+              ))}
+            </div>
+          )}
           <div className={styles.summary}>
             <div className={styles.membershipSummary}>
               <span>Membership</span>
@@ -820,15 +769,20 @@ export function AccountAdmin({
                         }
                         className="rounded-full border border-rose-300/25 px-5 py-2 text-xs text-rose-200 disabled:opacity-40"
                       >
-                        {selected.blocked ? "Unblock account" : "Block account"}
+                        {selected.blocked ? "Unblock account" : "Restrict & blacklist"}
                       </button>
                     </div>
                     {confirmBlock && (
                       <div className="mt-4 rounded-xl border border-rose-300/25 p-4 text-xs leading-5 text-white/65">
                         <p>
-                          Block {selected.email}? They will be signed out and
-                          cannot create new bookings. Existing rentals, balances
-                          and owner refund controls are retained.
+                          Restrict {selected.email}? They will be signed out and
+                          cannot create new rentals. We’ll email them after you
+                          confirm; existing rentals, balances and refund controls
+                          stay unchanged. A secure identity match key is retained
+                          for future checks, but verification document files keep
+                          their existing retention period. Any later identity
+                          match alerts the team and never blocks a new account automatically.
+                          {!detail?.identityMatchable && " No verified identity key is available yet, so cross-account matching can only start after one is recorded."}
                         </p>
                         <div className="mt-3 flex gap-3">
                           <button
@@ -838,7 +792,7 @@ export function AccountAdmin({
                             disabled={busy}
                             className="text-rose-200"
                           >
-                            Confirm block
+                            Confirm restriction & email
                           </button>
                           <button
                             type="button"

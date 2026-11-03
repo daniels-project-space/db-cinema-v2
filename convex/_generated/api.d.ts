@@ -10,6 +10,7 @@
 
 import type * as accountAccess from "../accountAccess.js";
 import type * as accountAdmin from "../accountAdmin.js";
+import type * as accountAdminEmail from "../accountAdminEmail.js";
 import type * as accountClaims from "../accountClaims.js";
 import type * as accountCodeClaims from "../accountCodeClaims.js";
 import type * as accountCodes from "../accountCodes.js";
@@ -196,6 +197,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   accountAccess: typeof accountAccess;
   accountAdmin: typeof accountAdmin;
+  accountAdminEmail: typeof accountAdminEmail;
   accountClaims: typeof accountClaims;
   accountCodeClaims: typeof accountCodeClaims;
   accountCodes: typeof accountCodes;
