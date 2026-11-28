@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { getSessionId } from "@/lib/session";
+import { trackGenerateLead } from "@/lib/analytics";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { BookingPanel } from "@/components/booking/BookingPanel";
@@ -332,6 +333,14 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
                       qty: 1,
                       sessionId: getSessionId(),
                     }).catch(() => {});
+                    trackGenerateLead({
+                      form_name: "quote",
+                      form_id: "gear-detail-interest",
+                      item_id: listing._id,
+                      item_name: listing.title,
+                      price: listing.pricing.daily,
+                      quantity: 1,
+                    });
                   }}
                   disabled={registered}
                   className={`mt-5 flex w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold transition ${registered ? "bg-emerald-500/85 text-white" : "btn-primary"}`}

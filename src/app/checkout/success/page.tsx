@@ -3,14 +3,17 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { IconTicket, IconArrowRight } from "@/components/icons";
 import { useSearchParams } from "next/navigation";
-import { useAction } from "convex/react";
+import { useAction, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/cart/CartProvider";
+import { useAccount } from "@/components/account/AccountProvider";
 import { VerificationProgress } from "@/components/rentals/VerificationProgress";
 import { tierByKey } from "@/lib/membership";
 import { loadStripe } from "@stripe/stripe-js";
+import { ANALYTICS_CONSENT_EVENT, trackPurchase } from "@/lib/analytics";
+import { rentalPricingDays } from "../../../../shared/rentalDuration";
 
 function SuccessInner() {
   const params = useSearchParams();
@@ -24,6 +27,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
   const [additionId,setAdditionId]=useState<string|null>(null);
   const syncHold = useAction(api.checkout.syncHold);
   const { clear } = useCart();
+  const account = useAccount();
 
   const [state, setState] = useState<"working" | "paid" | "unpaid" | "cancelled" | "error">(
     "working",
@@ -79,6 +83,43 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
     }).catch(() => { if (alive) setHoldStatus("failed"); });
     return () => { alive = false; };
   }, [sessionId, holdSecret, holdStatus, syncHold,additionId,syncAddition]);
+
+  const purchaseEligible = state === "paid" && !!bookingId && !!sessionId && !swapStatus && !additionId && !cardSaved;
+  const purchaseBooking = useQuery(
+    api.bookings.verificationProgress,
+    purchaseEligible
+      ? { bookingId: bookingId as any, checkoutSessionId: sessionId!, token: account.token ?? undefined }
+      : "skip",
+  );
+  useEffect(() => {
+    if (!purchaseEligible || !sessionId || !purchaseBooking || !Number.isFinite(purchaseBooking.total)) return;
+    const items = purchaseBooking.lineItems.map((line) => {
+      const quantity = line.qty > 0 ? line.qty : 1;
+      let rental_days: number | undefined;
+      try {
+        rental_days = rentalPricingDays(line.start, line.end, line.pickupTime, line.returnTime);
+      } catch {
+        rental_days = undefined;
+      }
+      return {
+        item_id: line.listingId ? String(line.listingId) : line.title,
+        item_name: line.title,
+        price: line.lineTotal / quantity,
+        quantity,
+        rental_days,
+      };
+    });
+    const send = () => trackPurchase({
+      transactionId: bookingId || sessionId,
+      dedupeId: sessionId,
+      value: purchaseBooking.total,
+      currency: purchaseBooking.currency,
+      items,
+    });
+    send();
+    window.addEventListener(ANALYTICS_CONSENT_EVENT, send);
+    return () => window.removeEventListener(ANALYTICS_CONSENT_EVENT, send);
+  }, [purchaseEligible, sessionId, bookingId, purchaseBooking]);
 
   if (!sessionId)
     return <Msg title="No session" body="Missing checkout session." />;

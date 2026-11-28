@@ -17,6 +17,9 @@ import { CursorGlow } from "@/components/CursorGlow";
 import { SpotlightEffect } from "@/components/SpotlightEffect";
 import { ScrollProgress } from "@/components/ScrollProgress";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
+import { GoogleAnalytics } from "@/components/GoogleAnalytics";
+import { CookieConsent } from "@/components/CookieConsent";
+import { gaBootstrapScript } from "@/lib/analytics";
 import { BotBubble } from "@/components/BotBubble";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
@@ -136,7 +139,10 @@ export default function RootLayout({
         <SpotlightEffect />
         <ScrollProgress />
         <ConvexClientProvider>
+          <script id="ga4-bootstrap" dangerouslySetInnerHTML={{ __html: gaBootstrapScript() }} />
           <AnalyticsTracker />
+          <GoogleAnalytics />
+          <CookieConsent />
           <AccountProvider>
             <CartProvider>
               {/* Outside the session provider on purpose: gear tiles subscribe
