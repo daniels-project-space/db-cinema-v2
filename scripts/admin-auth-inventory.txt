@@ -86,6 +86,7 @@ call src/app/checkout/page.tsx:checkout.priceQuote
 call src/app/checkout/page.tsx:checkout.start
 call src/app/checkout/page.tsx:delivery.quote
 call src/app/checkout/page.tsx:settings.get
+call src/app/checkout/success/page.tsx:bookings.verificationProgress
 call src/app/checkout/success/page.tsx:checkout.finalize
 call src/app/checkout/success/page.tsx:checkout.syncHold
 call src/app/checkout/success/page.tsx:rentalAdditions.sync
