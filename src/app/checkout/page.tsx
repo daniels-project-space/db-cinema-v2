@@ -31,6 +31,7 @@ import { ReplacementSets } from "@/components/cart/ReplacementSets";
 import { dayMs as ms } from "@/lib/dates";
 import { HOURS_SENTENCE } from "@/lib/site";
 import { groupDeliveryItems } from "../../../shared/deliveryGroups";
+import { ANALYTICS_CONSENT_EVENT, trackBeginCheckout } from "@/lib/analytics";
 
 import {useCreditBalance} from "@/components/account/useCreditBalance";
 import {CancellationProtection} from "@/components/cart/CancellationProtection";
@@ -251,6 +252,26 @@ export default function CheckoutPage() {
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [quoteKey, getPriceQuote, draftReady]);
+
+  const beginCheckoutSent = useRef(false);
+  useEffect(() => {
+    if (!currentQuote || !items.length) return;
+    const value = currentQuote.combinedTotalDue;
+    const lines = items.map((item, index) => ({
+      item_id: item.listingId,
+      item_name: currentQuote.items[index]?.title ?? item.title,
+      price: currentQuote.items[index]?.total ?? item.total,
+      quantity: 1,
+      rental_days: item.days,
+    }));
+    const send = () => {
+      if (beginCheckoutSent.current) return;
+      if (trackBeginCheckout({ value, items: lines })) beginCheckoutSent.current = true;
+    };
+    send();
+    window.addEventListener(ANALYTICS_CONSENT_EVENT, send);
+    return () => window.removeEventListener(ANALYTICS_CONSENT_EVENT, send);
+  }, [currentQuote, items]);
 
   // Reading the documents and signing the current order are separate. Changes
   // to the order invalidate the signature/attempt. Changed security amounts or

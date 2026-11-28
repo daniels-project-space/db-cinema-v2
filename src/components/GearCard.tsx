@@ -11,6 +11,7 @@ import { SmartImage } from "@/components/SmartImage";
 import { IconHeart, IconCheck } from "@/components/icons";
 import { formatRate } from "@/lib/pricing";
 import { getSessionId } from "@/lib/session";
+import { trackGenerateLead } from "@/lib/analytics";
 
 export type GearListing = {
   _id: string;
@@ -56,6 +57,14 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
     e.stopPropagation();
     setRegistered(true);
     track({ type: "register_interest", path: slug, listingId: listing._id, title, qty: 1, sessionId: getSessionId() }).catch(() => {});
+    trackGenerateLead({
+      form_name: "request",
+      form_id: "gear-card-interest",
+      item_id: listing._id,
+      item_name: title,
+      price: pricing.daily,
+      quantity: 1,
+    });
   }
 
   function toggleFav(e: React.MouseEvent) {

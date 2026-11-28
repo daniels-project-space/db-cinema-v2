@@ -7,6 +7,7 @@ import { GafferCall } from "@/components/GafferCall";
 import {HIRE_CATEGORIES} from "@/lib/hireCategories";
 import { HOURS_LABEL } from "@/lib/site";
 import { EmailLink } from "@/components/EmailLink";
+import { CookieSettingsButton } from "@/components/CookieConsent";
 
 export async function Footer() {
   let cfg: any = {};
@@ -98,6 +99,7 @@ export async function Footer() {
         </span>
         <span className="flex items-center gap-4 font-mono text-[11px] text-white/20">
           <span className="hidden sm:inline">51.5072°N 0.1276°W</span>
+          <CookieSettingsButton className="transition-colors hover:text-white/50" />
           <Link href="/admin" className="transition-colors hover:text-white/50">
             Owner login
           </Link>

@@ -19,6 +19,7 @@ import {
   type MembershipSelection,
 } from "../../../shared/membershipSelection";
 import { getSessionId } from "@/lib/session";
+import { trackAddToCart } from "@/lib/analytics";
 import { switchCartSet, addCartReplacement } from "../../../shared/cartReplacementSet";
 
 export type CartItem = {
@@ -211,11 +212,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const add = useCallback(
     (item: Omit<CartItem, "key">) => {
       const key = `${item.listingId}|${item.start}|${item.days}|${item.offerType ?? ""}|${item.pickupTime??""}|${item.returnTime??""}`;
+      const duplicate = latestItems.current.some((p) => p.listingId === item.listingId && p.start === item.start && p.end === item.end && p.pickupTime === item.pickupTime && p.returnTime === item.returnTime && p.offerType === item.offerType);
       setItems((prev) =>
         prev.some((p) => p.listingId === item.listingId && p.start === item.start && p.end === item.end && p.pickupTime === item.pickupTime && p.returnTime === item.returnTime && p.offerType === item.offerType)
           ? prev
           : [...prev, { ...item, key }],
       );
+      if (!duplicate) {
+        trackAddToCart({
+          item_id: item.listingId,
+          item_name: item.title,
+          price: item.total,
+          quantity: 1,
+          rental_days: item.days,
+        });
+      }
       setToast(`${item.title.slice(0, 40)} added to your kit`);
       track({
         type: "add_to_cart",

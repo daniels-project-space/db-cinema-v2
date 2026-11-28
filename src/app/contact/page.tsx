@@ -12,6 +12,7 @@ import { HOURS_WINDOWS } from "@/lib/site";
 import { EmailLink } from "@/components/EmailLink";
 import { AskGaffer } from "@/components/gaffer/AskGaffer";
 import { OpenGafferChat } from "@/components/gaffer/OpenGafferChat";
+import { trackGenerateLead } from "@/lib/analytics";
 
 export default function ContactPage() {
   const submit = useMutation(api.contact.submit);
@@ -45,6 +46,7 @@ export default function ContactPage() {
     setErr(null);
     try {
       await submit({ name, email, message, hp });
+      trackGenerateLead({ form_name: "enquiry", form_id: "contact" });
       setSent(true);
     } catch (e: any) {
       const m = String(e?.message || "").match(/Uncaught Error:\s*(.+?)(?:\n|$)/);
