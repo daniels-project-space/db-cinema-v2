@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { applyConsent, isAdminPath, readConsent, trackPageView, type ConsentChoice } from "@/lib/analytics";
@@ -21,6 +21,7 @@ export function CookieSettingsButton({ className = "" }: { className?: string })
 
 export function CookieConsent() {
   const path = usePathname() || "/";
+  const banner = useRef<HTMLDivElement>(null);
   const [choice, setChoice] = useState<ConsentChoice | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
 
@@ -31,7 +32,12 @@ export function CookieConsent() {
     return () => window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, show);
   }, []);
 
-  if (isAdminPath(path) || choice === undefined || (choice !== null && !open)) return null;
+  const visible = !isAdminPath(path) && choice !== undefined && (choice === null || open);
+  useEffect(() => {
+    if (open) banner.current?.scrollIntoView({ block: "start" });
+  }, [open]);
+
+  if (!visible) return null;
 
   function choose(next: ConsentChoice) {
     applyConsent(next);
@@ -41,7 +47,7 @@ export function CookieConsent() {
   }
 
   return (
-    <div className="fixed inset-x-0 bottom-0 z-[80] px-4 pb-4 sm:px-6">
+    <div ref={banner} className="relative z-[15] px-4 pt-4 sm:px-6">
       <div
         role="dialog"
         aria-labelledby="cookie-consent-title"
