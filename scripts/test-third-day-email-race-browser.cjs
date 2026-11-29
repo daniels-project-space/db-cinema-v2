@@ -1,0 +1,41 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+
+const fixture = path.join(__dirname, 'test-checkout-third-day-browser.cjs');
+let source = fs.readFileSync(fixture, 'utf8');
+const anchor = 'const marker = "  assert.equal(await browser.evaluate(`document.querySelectorAll';
+const index = source.indexOf(anchor);
+if (index < 0) throw Error('Third-day test fixture changed');
+source = source.slice(0, index) + `
+replaceOnce("import React from 'react';import{createRoot}", "import React,{useState} from 'react';import{CartThirdDayOffer}from './src/components/cart/CartThirdDayOffer';import{useCart}from '@/components/cart/CartProvider';import{createRoot}");
+replaceOnce("createRoot(document.getElementById('root')).render(", "function RaceHarness(){const [email,setEmail]=useState('first@example.invalid');window.__raceSetEmail=setEmail;const cart=useCart();return <CartThirdDayOffer item={cart.items[0]} currentTotal={cart.items[0].total} customerEmail={email}/>};window.__mountRace=()=>{const element=document.createElement('div');element.id='race-fixture';document.body.append(element);createRoot(element).render(<RaceHarness/>)};createRoot(document.getElementById('root')).render(");
+` + source.slice(index);
+const start = source.indexOf('  await until(\\`document.querySelector(\'[data-testid="cart-duration-preview"]\')');
+const end = source.indexOf('  console.log(\'PASS real checkout three-day offer:', start);
+if (start < 0 || end < 0) throw Error('Third-day assertions changed');
+const assertions = `
+  await browser.evaluate(\`(()=>{const previous=window.__action;window.__raceCalls=[];window.__action=ref=>ref==='checkout.priceQuote'?async args=>{const result=await previous(ref)(args);if(args.customerEmail==='first@example.invalid'){window.__raceCalls.push('first');await new Promise(resolve=>window.__releaseFirst=resolve);return {...result,items:result.items.map(line=>({...line,total:111}))}}if(args.customerEmail==='second@example.invalid'){window.__raceCalls.push('second');return {...result,items:result.items.map(line=>({...line,total:222}))}}return result}:previous(ref);window.__mountRace()})()\`);
+  await until(\`!!window.__releaseFirst\`,'First email preview remains in flight');
+  await browser.evaluate(\`window.__raceSetEmail('second@example.invalid')\`);
+  await wait(100);
+  assert.equal(await browser.evaluate(\`!!document.querySelector('#race-fixture [data-testid="cart-duration-preview"]')\`),false,'A pending first-email quote is not shown after the email changes');
+  await browser.evaluate(\`window.__releaseFirst()\`);
+  await until(\`document.querySelector('#race-fixture [data-testid="cart-duration-preview"]')?.innerText.includes('£222.00')\`,'A fresh offer uses the second email after the first completes');
+  assert.equal(await browser.evaluate(\`document.querySelector('#race-fixture').innerText.includes('£111.00')\`),false,'The stale first-email price never replaces the fresh offer');
+  assert.deepEqual(await browser.evaluate(\`window.__raceCalls\`),['first','second'],'Each quote uses its corresponding guest email');
+  await browser.evaluate(\`window.__delayDateMutation=true;document.querySelector('#race-fixture [data-testid="cart-duration-preview"] button:last-child').click()\`);
+  await until(\`!!window.__releaseDateMutation\`,'The confirmed duration update is queued');
+  await browser.evaluate(\`window.__raceSetEmail('third@example.invalid')\`);
+  await wait(100);
+  await browser.evaluate(\`window.__releaseDateMutation()\`);
+  await until(\`document.querySelector('#race-fixture [role="alert"]')?.textContent.includes('pricing options changed')\`,'The queued update rejects its stale customer');
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].end\`),'2030-11-07','An old guest quote cannot change the basket after the email changes');
+  console.log('PASS real third-day component rejects an in-flight quote for a previous guest email');
+  return;
+`;
+source = source.slice(0, start) + assertions.replaceAll('`', '\\`') + source.slice(end);
+const testModule = new Module(fixture, module);
+testModule.filename = fixture;
+testModule.paths = Module._nodeModulePaths(path.dirname(fixture));
+testModule._compile(source, fixture);

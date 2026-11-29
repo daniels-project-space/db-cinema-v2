@@ -54,6 +54,7 @@ export function gearSearchIntent(query: string, available: SearchDepartment[]) {
       // search. Keep it in the text query so "Remus lenses" finds that range
       // instead of falling back to the department's most popular items.
       if (word === "remus") terms.push(word);
+      if (rule.category === "Lenses" && /^(?:prime|primes|zoom|zooms)$/.test(word)) terms.push(word.replace(/s$/, ""));
       continue;
     }
     const direct = available.find(item => normalize(item.name) === word);
@@ -61,7 +62,7 @@ export function gearSearchIntent(query: string, available: SearchDepartment[]) {
     if (/^(?:red|arri|canon|sony|blackmagic|komodo|venice|bmpcc|fx[369]|a7s(?:iii|3))$/.test(word)) {
       cameraHint = true;
     }
-    terms.push(word);
+    terms.push(word === "sets" ? "set" : word);
   }
   // A brand does not turn "Sony lens" or "RED light" into a camera search.
   if (!categories.length && cameraHint) {

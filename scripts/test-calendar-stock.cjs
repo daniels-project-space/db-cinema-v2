@@ -1,8 +1,8 @@
 const assert=require('node:assert/strict');
-const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
+const {load,db,put,tables,putFreshSharedStock}=require('./lib/rentalTestHarness.cjs');
 const availability=load('convex/availability.ts'),sync=load('convex/sync.ts');
 const day=86400000,monthStart=Date.UTC(2030,0,1),ctx={db};
-put("rmv2_sync_state",{key:"shared-stock-v1",status:"ok",cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()})});
+putFreshSharedStock();
 const unit=put('inventory_units',{name:'PavoTube',quantityOwned:4,active:true});
 const make=(qty,title='Kit')=>put('listings',{title,slug:title+qty,active:true,components:[{inventoryUnitId:unit._id,qty}],unavailableDates:[]});
 const single=make(1),pair=make(2),four=make(4);
@@ -20,6 +20,14 @@ const check=(id,items=[],extra={})=>availability.forCalendar.handler(ctx,{listin
  result=await check(single._id,[],{monthStart:Date.UTC(2030,1,1),rangeStart:monthStart});assert.equal(result['2030-02-01'].ok,false,'Cross-month endpoints cannot bridge a blocked earlier month');
  single.unavailableDates=['2030-01-07'];assert.equal((await check(single._id))['2030-01-07'].ok,false);assert.equal((await check(single._id,[],{rangeStart:monthStart+4*day}))['2030-01-08'].ok,false,'Explicit block inside range remains enforced');
  reservation.status='cancelled';single.unavailableDates=[];assert.equal((await check(four._id))['2030-01-02'].ok,true,'Cancelled bookings release quantity');
+ const oldRows=[];for(let index=0;index<1001;index++)oldRows.push(put('reservations',{source:'hygglo',stockWindowVersion:2,turnaroundBufferMinutes:60,inventoryUnitId:unit._id,start:monthStart-100*day,end:monthStart-99*day,qty:1,status:'confirmed',endExclusive:true}));
+ assert.equal((await check(four._id))['2030-01-02'].ok,true,'Old history must not exhaust the calendar read budget');
+ const spanning=put('reservations',{source:'hygglo',stockWindowVersion:2,turnaroundBufferMinutes:60,inventoryUnitId:unit._id,start:monthStart-200*day,end:monthStart+3*day,qty:4,status:'confirmed',endExclusive:true});
+ assert.equal((await check(single._id))['2030-01-02'].ok,false,'Long reservations starting far before the calendar still occupy stock');
+ await db.delete(spanning._id);for(const row of oldRows)await db.delete(row._id);
+ const many=[];for(let index=0;index<1001;index++)many.push(put('reservations',{source:'hygglo',stockWindowVersion:2,turnaroundBufferMinutes:60,inventoryUnitId:unit._id,start:monthStart+day,end:monthStart+2*day,qty:1,status:'confirmed',endExclusive:true}));
+ result=await check(single._id);assert.equal(result['2030-01-02'].stockStatus,'refresh_required','Oversized reservation sets fail closed, never return a partial available count');assert.equal(result['2030-01-02'].ok,false);
+ for(const row of many)await db.delete(row._id);
  single.marketingOnly=true;assert.equal((await check(single._id))['2030-01-02'].ok,false,'Marketing remains nonrentable in backend; client separately permits demand requests');
  await assert.rejects(check(pair._id,[],{rangeStart:monthStart+3600000}),/Invalid calendar/);
  await assert.rejects(check(pair._id,[],{monthStart:monthStart+day}),/Invalid calendar/);await assert.rejects(check(pair._id,Array(101).fill({listingId:pair._id,start:monthStart,end:monthStart})),/Invalid calendar/);

@@ -1,6 +1,8 @@
-import { ASSESSMENT_SECURITY_POLICY_VERSION, depositForBookingPolicy, hasCashDepositPolicy, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, SETUP_INTENT_SECURITY_POLICY_VERSION } from "./rentalSecurity";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, depositForBookingPolicy, hasCashDepositPolicy, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, setupIntentSecurityLimit, immediateClaimSecurityLimit, SETUP_INTENT_SECURITY_POLICY_VERSION, PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, isImmediateClaimSecurityPolicy, isScaledImmediateClaimSecurityPolicy } from "./rentalSecurity";
 import { readAgreementSnapshot } from "./rentalAgreement";
-import { ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION } from "../src/lib/legal";
+import { replacementValueForLine } from "./replacementValueSnapshot";
+import { cashDepositSettlementConfirmed } from "./depositRefundStatus";
+import { ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS, PREVIOUS_IMMEDIATE_CLAIM_LEGAL_VERSIONS, SCALED_IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
 
 export const SECURITY_COLLECTION_NOTICE_HOURS = 7 * 24;
 export const SECURITY_COLLECTION_DAYS = 30;
@@ -15,11 +17,21 @@ export function setupIntentConsentText(limit: number) {
   if (![50,100,200].includes(limit)) throw Error("Invalid future security payment limit.");
   return `I authorise DB Cinema Rentals to save my card through Stripe for later off-session, one-time payments for itemised and evidenced late-return charges or material, permanent cosmetic damage or loss beyond fair wear, up to £${limit.toFixed(2)} combined for this rental. No security deposit is charged and no funds are reserved at checkout or pickup. A saved card is not a bank hold or a guarantee that a later payment will be approved; my bank may decline it or require authentication. No amount is automatically charged on an on-time return without a reported issue. An authorised team member must record the specific reason and evidence, send an itemised notice, allow at least seven days to query or dispute it, and make any permitted collection within 30 days after the recorded return. Fair wear, pre-existing defects, minor removable marks and damage attributable to DB are excluded. Insurance claims or excess are separate under the insurance terms and are not charged under this permission. Any amount above this limit requires a separate agreement; statutory and bank dispute rights remain unchanged.`;
 }
-export function isSavedCardRental(b: any) { return [SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, ASSESSMENT_SECURITY_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION].includes(b?.securityPolicyVersion); }
+export function immediateClaimConsentText(limit:number,legalVersion=IMMEDIATE_CLAIM_LEGAL_VERSION) {
+ if(!Number.isSafeInteger(Math.round(limit*100))||limit<50||!(IMMEDIATE_CLAIM_LEGAL_VERSIONS as readonly string[]).includes(legalVersion))throw Error("Invalid future security payment limit.");
+ if(!(SCALED_IMMEDIATE_CLAIM_LEGAL_VERSIONS as readonly string[]).includes(legalVersion)){
+  if(![50,100,200].includes(limit))throw Error("Invalid historical future security payment limit.");
+  return `I authorise DB Cinema Rentals to save my card through Stripe for later off-session, one-time payments for itemised and evidenced late-return charges or material, permanent cosmetic damage or loss beyond fair wear, up to £${limit.toFixed(2)} combined for this rental. No security deposit is charged and no funds are reserved at checkout or pickup. A saved card is not a bank hold or a guarantee that a later payment will be approved; my bank may decline it or require authentication. No amount is automatically charged on an on-time return without a reported issue. If an authorised team member records a permitted amount, reason and supporting evidence after return, DB Cinema will send an itemised notice and may attempt that amount immediately using this saved card. Fair wear, pre-existing defects, minor removable marks and damage attributable to DB are excluded. Insurance claims or excess are separate under the insurance terms and are not charged under this permission. Any amount above this limit requires a separate agreement; statutory and bank dispute rights remain unchanged.`;
+ }
+ return `I authorise DB Cinema Rentals to save my card through Stripe for later off-session, one-time payments for itemised and evidenced late-return charges or material, permanent cosmetic damage or loss beyond fair wear, up to £${limit.toFixed(2)} combined for this rental. No security deposit is charged and no funds are reserved at checkout or pickup. A saved card is not a bank hold or a guarantee that a later payment will be approved; my bank may decline it or require authentication. No amount is automatically charged on an on-time return without a reported issue. DB may decide at its discretion whether to pursue a permitted claim and how much to claim, but only for a supported amount actually due under the agreed rental terms and never above this ceiling. Before any card attempt, DB will send a final itemised claim invoice describing the late fee or damage, loss, repair or reasonable replacement, showing its calculation and including supporting evidence. An authorised team member records the reason, evidence and amount. After sending that invoice, DB may make one off-session collection attempt using this saved card within 30 days after the recorded return. You may query or dispute the assessment at any time. Fair wear, pre-existing defects, minor removable marks and damage attributable to DB are excluded. Insurance claims or excess are separate under the insurance terms and are not charged under this permission. Any amount above this limit requires a separate agreement; statutory and bank dispute rights remain unchanged.`;
+}
+export function isSavedCardRental(b: any) { return [SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, ASSESSMENT_SECURITY_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(b?.securityPolicyVersion); }
 export function savedCardRentalValue(b: any) {
+  const identified=b.lineItems.filter((line:any)=>line.lineInstanceId!==undefined).map((line:any)=>line.lineInstanceId);
+  if(new Set(identified).size!==identified.length)throw Error("The retained equipment replacement value needs review.");
   return b.lineItems.reduce((sum:number,line:any)=>{
-    const value=b.replacementValues?.find((row:any)=>row.listingId===line.listingId)?.unitPence;
-    if(!Number.isSafeInteger(value)||value<0||!Number.isSafeInteger(line.qty)||line.qty<1)throw Error("The retained equipment replacement value needs review.");
+    const value=replacementValueForLine(b.replacementValues,line);
+    if(typeof value!=="number"||!Number.isSafeInteger(value)||value<0||!Number.isSafeInteger(line.qty)||line.qty<1)throw Error("The retained equipment replacement value needs review.");
     return sum+value*line.qty/100;
   },0);
 }
@@ -53,13 +65,27 @@ function assertAssessmentConsent(b:any){
 
 export function assertSavedCardConsent(b:any) {
   if(b?.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION)return assertAssessmentConsent(b);
-  if(b?.securityPolicyVersion===SETUP_INTENT_SECURITY_POLICY_VERSION){
+  if(b?.securityPolicyVersion===SETUP_INTENT_SECURITY_POLICY_VERSION||isImmediateClaimSecurityPolicy(b?.securityPolicyVersion)){
     const fail=()=>{throw Error("The retained SetupIntent saved-card consent is missing or inconsistent. No charge is permitted.")};
     const snapshot=readAgreementSnapshot(b.agreementSnapshot);
-    if(!snapshot||!b.laterChargeConsentAt||!b.agreementSignedAt||snapshot.acceptedAt!==b.agreementSignedAt||snapshot.signer!==b.agreementName||snapshot.particulars.securityPolicyVersion!==SETUP_INTENT_SECURITY_POLICY_VERSION||(b.depositAmount??0)!==0||(b.depositHoldAmount??0)!==0||(b.securityAmendments??[]).length)return fail();
+    if(!snapshot||!b.laterChargeConsentAt||!b.agreementSignedAt||snapshot.acceptedAt!==b.agreementSignedAt||snapshot.signer!==b.agreementName||snapshot.particulars.securityPolicyVersion!==b.securityPolicyVersion||(b.depositAmount??0)!==0||(b.depositHoldAmount??0)!==0||(b.securityAmendments??[]).length)return fail();
+    const legalVersion=String(snapshot.version??"");
+    const immediateClaim=isImmediateClaimSecurityPolicy(b.securityPolicyVersion),scaledImmediateClaim=isScaledImmediateClaimSecurityPolicy(b.securityPolicyVersion);
+    const allowedImmediateLegalVersions=scaledImmediateClaim?SCALED_IMMEDIATE_CLAIM_LEGAL_VERSIONS:PREVIOUS_IMMEDIATE_CLAIM_LEGAL_VERSIONS;
+    if(immediateClaim?!(allowedImmediateLegalVersions as readonly string[]).includes(legalVersion):!SETUP_INTENT_LEGAL_VERSIONS.includes(legalVersion))return fail();
     const limit=snapshot.particulars.savedCardLimit;
-    if(typeof limit!=="number"||![50,100,200].includes(limit))return fail();
-    const consent=setupIntentConsentText(limit);
+    if(typeof limit!=="number"||!Number.isSafeInteger(Math.round(limit*100))||limit<50)return fail();
+    if(immediateClaim){
+      if(scaledImmediateClaim){
+        let expected:number;try{
+          const originalValues=snapshot.particulars.replacementValues;
+          expected=immediateClaimSecurityLimit(savedCardRentalValue(originalValues ? {lineItems:snapshot.particulars.lineItems,replacementValues:originalValues} : b));
+          if(originalValues && immediateClaimSecurityLimit(savedCardRentalValue(b))>limit)return fail();
+        }catch{return fail();}
+        if(Math.round(expected*100)!==Math.round(limit*100))return fail();
+      }else if(![50,100,200].includes(limit))return fail();
+    }else if(![50,100,200].includes(limit))return fail();
+    const consent=immediateClaim?immediateClaimConsentText(limit,legalVersion):setupIntentConsentText(limit);
     if(snapshot.particulars.savedCardConsent!==consent||b.savedCardLimit!==limit||b.savedCardConsentText!==consent)return fail();
     return limit;
   }
@@ -79,6 +105,14 @@ export function assertSavedCardConsent(b:any) {
   if(b.savedCardLimit!==limit||b.depositAmount!==deposit||b.savedCardConsentText!==(rows.length?rows[rows.length-1].consentText:savedCardConsentText(limit,cashPolicy?deposit:undefined)))return fail();
   return limit;
 }
+export function assertScaledEquipmentChangeConsent(b:any, replacementValue:number) {
+  if(!isScaledImmediateClaimSecurityPolicy(b?.securityPolicyVersion))return;
+  const limit=assertSavedCardConsent(b);
+  const candidateLimit=immediateClaimSecurityLimit(replacementValue);
+  const original=readAgreementSnapshot(b.agreementSnapshot)?.particulars.replacementValues;
+  if(candidateLimit>limit || !original && candidateLimit!==limit)
+    throw Error("The revised card permission requires separate renter consent.");
+}
 /** Cash retained is already collected; it consumes the combined allowance permanently. */
 export function retainedDepositPence(b: any) {
   if (!hasCashDepositPolicy(b?.securityPolicyVersion)) return 0;
@@ -91,9 +125,10 @@ export function retainedDepositPence(b: any) {
 export function assertSavedCardCollection(b: any, now = Date.now()) {
   assertSavedCardConsent(b);
   retainedDepositPence(b);
-  if (hasCashDepositPolicy(b.securityPolicyVersion) && b.depositAmount > 0 && !b.depositRefunded)
+  if (hasCashDepositPolicy(b.securityPolicyVersion) && b.depositAmount > 0 && !cashDepositSettlementConfirmed(b))
     throw Error("Finish the refundable deposit settlement before preparing or collecting a later card charge.");
-  if (b.status !== "returned" || !b.actualReturnedAt || !b.pickedUpAt || b.actualReturnedAt < b.pickedUpAt || b.cancellationDecision ||
+  if (b.status !== "returned" || !Number.isSafeInteger(b.actualReturnedAt) || b.actualReturnedAt <= 0 || b.actualReturnedAt > now ||
+      !Number.isSafeInteger(b.pickedUpAt) || b.pickedUpAt <= 0 || b.pickedUpAt > now || b.actualReturnedAt < b.pickedUpAt || b.cancellationDecision ||
       now > b.actualReturnedAt + SECURITY_COLLECTION_DAYS * 86400000)
     throw Error("Saved-card collection is only available within 30 days after this rental's recorded return.");
   if (b.savedCardStatus !== "saved" || !b.savedCardCustomerId || !b.savedCardPaymentMethodId)

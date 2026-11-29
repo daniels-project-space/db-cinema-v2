@@ -3,6 +3,11 @@ import { v } from "convex/values";
 import { internal } from "./_generated/api";
 
 export const seed = mutation({ args: {}, handler: async ctx => ctx.db.insert("items", { name_canonical: "Synthetic camera", name_input: "Synthetic camera", slug: `synthetic-${Date.now()}`, kind: "camera_body", qty: 1, unit_kind: "unit", is_marketing_only: false, status: "active", created_at: 1, updated_at: 1 }) });
+export const seedRecoveryFence = mutation({ args: { bookingId: v.string(), fingerprint: v.string() }, handler: async (ctx, args) => {
+  await ctx.db.insert("dbcinema_stock_review_epoch", { key: "shared-stock", epoch: 3 });
+  await ctx.db.insert("dbcinema_stock_fence_qualification", { key: "shared-stock", state: "qualified", scan_epoch: 3, cursor: null, scanned: 1, certified_epoch: 3, updated_at: Date.now() });
+  await ctx.db.insert("dbcinema_stock_review_fences", { booking_id: args.bookingId, revision: 2, evidence_fingerprint: args.fingerprint, updated_at: Date.now() });
+} });
 export const inspect = query({ args: {}, handler: async ctx => { const [claims,reservations]=await Promise.all([ctx.db.query("dbcinema_shared_stock_claims").collect(),ctx.db.query("reservations").collect()]); return { claims: claims.map(row=>({...row,requestId:row.request_id,state:row.status,holdsStock:row.holds_stock,items:row.items.map(item=>({...item,itemId:item.item_id,start:item.start,end:item.end,quantity:item.qty}))})), requests: claims.map(row=>({_id:row.request_id,state:row.status})), reservations }; } });
 export const debugAcquire = action({ args: { request: v.any() }, handler: async (ctx, args) => { try { return { result: await ctx.runMutation(internal.shared_stock_authority.acquire, { source: "website", ...args.request.args }) }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; } } });
 export const reorderStoredReceipt = mutation({ args: { id: v.string() }, handler: async (ctx, args) => { const row=await ctx.db.query("dbcinema_shared_stock_claims").withIndex("by_request_id",q=>q.eq("request_id",args.id)).unique(); if(!row||row.status!=="converted"||!row.evidence_hash)throw Error("Missing synthetic converted evidence."); const evidence=JSON.parse(row.evidence_hash); await ctx.db.patch(row._id,{evidence_hash:JSON.stringify(Object.fromEntries(Object.entries(evidence).reverse()))}); } });

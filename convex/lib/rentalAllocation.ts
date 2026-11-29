@@ -1,5 +1,18 @@
 import {stockWindow} from "./stockWindows";
 import {bookingStockLines,rentalWindow} from "../../shared/rentalWindow";
+import { authorizeCompleteAllocationLines, createBookingAllocationReader, storedBookingComponents } from "./bookingComponentAllocation";
+import { assertSignedSubstitutionEvidence, readAgreementSnapshot } from "../../shared/rentalAgreement";
+export function assertScheduleInventoryResolved(reservations: any[]) {
+  if (reservations.some(row => row.status === "hold"))
+    throw Error("Resolve the open stock hold before changing this rental.");
+  if (reservations.some(row => ["confirmed", "active"].includes(row.status) && (row.extensionRequestId !== undefined || row.externalRef !== undefined)))
+    throw Error("This rental has an unresolved inventory reference. Reconcile the physical allocation before changing it.");
+}
+export function stockAllocationFingerprint(booking:any,rows:any[]) {
+ const lines=bookingStockLines<any>(booking).map(li=>[String(li.listingId),li.start,li.end,li.pickupTime??null,li.returnTime??null,li.qty]).map(line=>JSON.stringify(line)).sort();
+ const physical=rows.map(r=>JSON.stringify([String(r.inventoryUnitId),String(r.listingId),r.start,r.end,r.qty,r.endExclusive===true,r.turnaroundBufferMinutes??0])).sort();
+ return JSON.stringify({lines,physical});
+}
 /** Verify the current catalogue still describes the physical units reserved for this hire.
  * Aggregate equal periods/components; do not guess a replacement for missing legacy evidence. */
 export async function assertRentalAllocation(ctx: any, booking: any, reservations: any[]) {
@@ -11,10 +24,15 @@ export async function assertRentalAllocation(ctx: any, booking: any, reservation
     map.set(key, total);
   };
   if (!booking.lineItems?.length) throw Error("The kit inventory mapping needs a team check.");
-  for (const line of bookingStockLines<any>(booking)) {
+  assertSignedSubstitutionEvidence(booking.lineItems, readAgreementSnapshot(booking.agreementSnapshot), booking.retiredLineInstanceIds);
+  const allocationReader = createBookingAllocationReader(ctx, booking._id);
+  const lines = bookingStockLines<any>(booking);
+  await authorizeCompleteAllocationLines(ctx, booking._id, allocationReader, lines);
+  for (const line of lines) {
     const listing = await ctx.db.get(line.listingId);
-    if (!listing?.components?.length || !Number.isSafeInteger(line.qty) || line.qty < 1) throw Error("The kit inventory mapping needs a team check.");
-    for (const component of listing.components) {
+    const components = await storedBookingComponents(ctx, line, booking._id, allocationReader) ?? listing?.components;
+    if (!components?.length || !Number.isSafeInteger(line.qty) || line.qty < 1) throw Error("The kit inventory mapping needs a team check.");
+    for (const component of components) {
       if (!Number.isSafeInteger(component.qty) || component.qty < 1) throw Error("The kit inventory mapping needs a team check.");
       add(expected, line.listingId, component.inventoryUnitId, line.start, line.end, component.qty * line.qty);
       const precise=stockWindow(line,true),full=stockWindow(line,false);
@@ -28,7 +46,9 @@ export async function assertRentalAllocation(ctx: any, booking: any, reservation
   }
   const fingerprint = (map: Map<string, number>) => JSON.stringify([...map.entries()].sort(([a], [b]) => a.localeCompare(b)));
   const preciseLedger=reservations.some(r=>!r.extensionRequestId&&["confirmed","active"].includes(r.status)&&r.endExclusive);
-  const wanted=preciseLedger?[exact,days]:[expected];
+  const hasSubstitution=bookingStockLines<any>(booking).some(line=>!!line.physicalAllocation?.substitution);
+  if(hasSubstitution&&!preciseLedger)throw Error("The replacement kit needs a precise inventory window before it can proceed.");
+  const wanted=preciseLedger?(hasSubstitution?[exact]:[exact,days]):[expected];
   if (!wanted.some(map=>fingerprint(map)===fingerprint(actual))) throw Error("The kit inventory mapping changed. The team must reconcile the current rental before changing it.");
   return preciseLedger?(fingerprint(exact)===fingerprint(actual)?"precise":"day"):"legacy";
 }

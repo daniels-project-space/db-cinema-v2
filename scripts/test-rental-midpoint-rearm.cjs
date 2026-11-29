@@ -1,0 +1,60 @@
+const assert = require('node:assert/strict');
+const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
+const reminders = load('convex/rentalChatReminders.ts');
+const { londonRentalInstant } = load('shared/rentalWindow.ts');
+const jobs = [];
+const ctx = { db, scheduler: { runAfter: async (delay, ref, args) => { jobs.push({delay, ref, args}); } } };
+const originalNow = Date.now;
+const day = Date.UTC(2031, 5, 1);
+const pickup = londonRentalInstant(day, '10:00');
+let clock = pickup - 86400000;
+Date.now = () => clock;
+const account = put('accounts', {email:'midpoint@example.invalid', emailVerifiedAt:1});
+function booking(id) {
+  return put('bookings', {_id:id, accountId:account._id, guestEmail:account.email, status:'confirmed', fulfilment:'pickup', paidConfirmedAt:clock, verificationProvider:'didit', idVerificationSource:'didit', idVerifyStatus:'verified', idVerifiedAt:clock, verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}, lineItems:[{listingId:'camera',title:'Camera',qty:1,start:day,end:day+86400000,pickupTime:'10:00',returnTime:'18:00'}]});
+}
+async function suppressed(id) {
+  clock = pickup - 86400000;
+  const rental = booking(id);
+  await reminders.scheduleRentalChatReminders(ctx, rental);
+  const row = tables.get('rental_chat_reminders').find(value => value.bookingId === id && value.kind === 'halfway');
+  clock = row.dueAt;
+  await reminders.deliver.handler(ctx, {reminderId:row._id});
+  assert.equal(row.state, 'suppressed');
+  return {rental, row};
+}
+(async () => { try {
+  const first = await suppressed('midpoint-activation');
+  await db.patch(first.rental._id, {status:'active',pickedUpAt:clock});
+  await reminders.scheduleRentalChatReminders(ctx, first.rental);
+  await reminders.scheduleRentalChatReminders(ctx, first.rental);
+  await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:first.rental._id});
+  assert.equal(first.row.state, 'scheduled', 'activation rearms a suppressed midpoint');
+  assert.equal(jobs.filter(job => job.ref === 'rentalChatReminders.deliver' && job.args.reminderId === first.row._id && job.delay === 0).length, 1, 'replays enqueue one recovery');
+  await reminders.deliver.handler(ctx, {reminderId:first.row._id});
+  await reminders.deliver.handler(ctx, {reminderId:first.row._id});
+  await reminders.scheduleRentalChatReminders(ctx, first.rental);
+  assert.equal(tables.get('messages').filter(message => message.bookingId === first.rental._id).length, 1, 'already-sent midpoint never repeats');
+  const handover = await suppressed('midpoint-handover');
+  await db.patch(handover.rental._id, {status:'active',pickedUpAt:clock});
+  await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:handover.rental._id});
+  assert.equal(handover.row.state, 'scheduled', 'handover correction also rearms the midpoint');
+  await reminders.deliver.handler(ctx, {reminderId:handover.row._id});
+  const prior = await suppressed('midpoint-prior-sent');
+  put('rental_chat_reminders', {bookingId:prior.rental._id,key:'older-plan',kind:'halfway',dueAt:clock-1000,state:'sent',finishedAt:clock-1000});
+  await db.patch(prior.rental._id, {status:'active',pickedUpAt:clock});
+  await reminders.scheduleRentalChatReminders(ctx, prior.rental);
+  await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:prior.rental._id});
+  assert.equal(prior.row.state, 'suppressed', 'a sent midpoint from an older plan blocks another check-in');
+  const expired = await suppressed('midpoint-expired');
+  clock += 5 * 60000 + 1;
+  await db.patch(expired.rental._id, {status:'active',pickedUpAt:clock});
+  await reminders.scheduleRentalChatReminders(ctx, expired.rental);
+  await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:expired.rental._id});
+  assert.equal(expired.row.state, 'suppressed', 'outside grace is not rearmed');
+  const stale = await suppressed('midpoint-stale');
+  await db.patch(stale.rental._id, {status:'active',pickedUpAt:clock,lineItems:stale.rental.lineItems.map(line=>({...line,returnTime:'19:00'}))});
+  await reminders.rearmCorrectedPickup.handler(ctx, {bookingId:stale.rental._id});
+  assert.equal(stale.row.state, 'suppressed', 'superseded midpoint is not rearmed');
+  console.log('PASS midpoint recovery: activation, replay, deduplication, grace and stale plans');
+} finally { Date.now = originalNow; } })().catch(error => { console.error(error); process.exitCode = 1; });

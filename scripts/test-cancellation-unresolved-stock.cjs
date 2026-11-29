@@ -1,0 +1,22 @@
+const assert = require('node:assert/strict');
+const {load,db,put} = require('./lib/rentalTestHarness.cjs');
+const bookings=load('convex/bookings.ts');
+const ctx={db,scheduler:{runAfter:async()=>{}}};
+const account=put('accounts',{email:'stock-cancel@example.invalid'});
+const booking=put('bookings',{accountId:account._id,guestEmail:account.email,status:'confirmed',lineItems:[],total:0,depositAmount:0,currency:'GBP'});
+const amendment=put('booking_change_requests',{bookingId:booking._id,type:'extend',status:'awaiting_payment'});
+const hold=put('reservations',{bookingId:booking._id,extensionRequestId:amendment._id,source:'site',status:'hold'});
+const args={bookingId:booking._id,accountId:account._id,mode:'none',refundAmount:0,creditAmount:0,currency:'GBP'};
+(async()=>{
+ await assert.rejects(bookings._finalizeCancellation.handler(ctx,args),/unresolved.*inventory/i);
+ await assert.rejects(bookings.prepareCancellation.handler(ctx,{bookingId:booking._id,expectedAccountId:account._id}),/unresolved.*inventory/i);
+ assert.equal(booking.status,'confirmed');assert.equal(booking.cancellationDecision,undefined);assert.equal(hold.status,'hold');
+ await db.patch(amendment._id,{status:'expired'});
+ const baseHold=put('reservations',{bookingId:booking._id,source:'site',status:'hold'});
+ const returned=put('reservations',{bookingId:booking._id,source:'site',status:'returned'});
+ await bookings._finalizeCancellation.handler(ctx,args);
+ assert.equal(booking.status,'cancelled');assert.equal(await db.get(baseHold._id),null);
+ assert.equal((await db.get(hold._id)).status,'hold','A separate terminal amendment record is left to its own cleanup');
+ assert.equal(returned.status,'returned','Cancellation does not rewrite previously returned stock history');
+ console.log('PASS cancellation fences unresolved amendment stock before freezing or finalizing; no provider calls.');
+})().catch(error=>{console.error(error);process.exitCode=1});

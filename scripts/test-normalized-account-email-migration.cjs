@@ -1,0 +1,37 @@
+const assert = require("node:assert/strict");
+const {load, db, put} = require("./lib/rentalTestHarness.cjs");
+const {backfill} = load("convex/normalizedAccountEmailMigration.ts");
+const {hasUniqueVerifiedRentalEmail, rentalOwnedByAccount, accountForRental} = load("convex/lib/rentalAccount.ts");
+const ctx = {db};
+const now = Date.now();
+const owner = put("accounts", {email:"owner@example.invalid",emailVerifiedAt:now});
+const guest = put("bookings", {guestEmail:owner.email});
+const linked = put("bookings", {accountId:owner._id,guestEmail:owner.email});
+put("accounts", {email:"Dupe@example.invalid",emailVerifiedAt:now});
+const duplicate = put("accounts", {email:"dupe@example.invalid",emailVerifiedAt:now});
+for(let index=0;index<110;index++) put("accounts",{email:`migration-${index}@example.invalid`});
+
+(async()=>{
+  assert.equal(await rentalOwnedByAccount(ctx,guest,owner),false,"unlinked access fails closed before backfill");
+  assert.equal(await rentalOwnedByAccount(ctx,linked,owner),true,"explicit links survive an unfinished migration");
+  assert.equal((await backfill.handler(ctx,{})).complete,false);
+  assert.equal(await hasUniqueVerifiedRentalEmail(ctx,owner),false,"partial scans never enable legacy ownership");
+  put("accounts",{email:"OWNER@example.invalid",normalizedEmail:"owner@example.invalid",emailVerifiedAt:now});
+  assert.equal((await backfill.handler(ctx,{})).complete,true);
+  assert.equal((await backfill.handler(ctx,{})).processed,0,"completed backfill is replay safe");
+  assert.equal(await hasUniqueVerifiedRentalEmail(ctx,owner),false,"new normalized duplicate during migration is detected");
+  assert.equal(await hasUniqueVerifiedRentalEmail(ctx,duplicate),false,"historic mixed-case duplicates are detected");
+  assert.equal(await accountForRental(ctx,guest),null);
+  assert.equal(await rentalOwnedByAccount(ctx,linked,owner),true);
+  const clean = put("accounts", {email:"clean@example.invalid",normalizedEmail:"clean@example.invalid",emailVerifiedAt:now});
+  const cleanRental = put("bookings", {guestEmail:clean.email});
+  assert.equal(await rentalOwnedByAccount(ctx,cleanRental,clean),true);
+  clean.emailVerifiedAt = Date.now() + 60_000;
+  assert.equal(await rentalOwnedByAccount(ctx,cleanRental,clean),false,"future email verification cannot grant legacy ownership");
+  const accessRequired = put("bookings", {accountId:clean._id,accountAccessRequired:true,accountAccessEmailVerifiedAt:Date.now()+60_000});
+  assert.equal(await rentalOwnedByAccount(ctx,accessRequired,clean),false,"future booking-specific verification cannot grant ownership");
+  clean.emailVerifiedAt = now;
+  clean.normalizedEmail = undefined;
+  assert.equal(await rentalOwnedByAccount(ctx,cleanRental,clean),false,"stale owner index cannot authorize access");
+  console.log("PASS normalized email backfill and legacy rental ownership");
+})().catch(error=>{console.error(error);process.exitCode=1});

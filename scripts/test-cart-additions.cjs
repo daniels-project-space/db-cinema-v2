@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+const { load } = require('./lib/rentalTestHarness.cjs');
+const { planCartAdditions } = load('shared/cartAdditions.ts');
+const line = index => ({ listingId: `item-${index}`, start: '2030-01-01', end: '2030-01-02', days: 2, pickupTime: '10:00', returnTime: '11:00' });
+const full = Array.from({ length: 100 }, (_, index) => ({ ...line(index), pickupTime: undefined, returnTime: undefined, key: `key-${index}` }));
+assert.equal(planCartAdditions(full.slice(0, 99), [line(100)]).ok, true);
+assert.deepEqual(planCartAdditions(full, [line(100)]), { ok: false, reason: 'limit' });
+assert.deepEqual(planCartAdditions([...full, { ...line(101), key: 'legacy-extra' }], [line(102)]), { ok: false, reason: 'limit' });
+assert.deepEqual(planCartAdditions(full.slice(0, 99), [line(100), line(101)]), { ok: false, reason: 'limit' });
+assert.deepEqual(planCartAdditions(full.slice(0, 1), [line(2), line(0)]), { ok: false, reason: 'duplicate' });
+assert.deepEqual(planCartAdditions([], [line(1), line(1)]), { ok: false, reason: 'duplicate' });
+const result = planCartAdditions([], [line(1), line(2)]);
+assert.equal(result.ok, true); assert.equal(result.lines.length, 2); assert.equal(result.lines[0].pickupTime, undefined);
+const collision = planCartAdditions([], [line(5), { ...line(5), end: '2030-01-03' }]);
+assert.equal(collision.ok, true); assert.equal(new Set(collision.lines.map(item => item.key)).size, 2, 'Different periods never receive the same key');
+assert.equal(full.length, 100, 'Planning never mutates the existing basket');
+console.log('PASS atomic basket additions: exact limit, oversized and duplicate batches, date-only lines and no mutation.');

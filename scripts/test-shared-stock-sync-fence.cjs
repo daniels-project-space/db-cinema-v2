@@ -1,0 +1,30 @@
+const assert = require("node:assert/strict");
+const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
+process.env.SHARED_STOCK_RELEASE_WRITE_FENCE_EXPERIMENTAL = "true";
+const sync = load("convex/sync.ts");
+
+(async () => {
+  const fence = put("shared_stock_release_write_fence", { key: "shared-stock", state: "locked", generation: 1, updatedAt: 1 });
+  const unit = put("inventory_units", { rmv2ItemId: "camera", quantityOwned: 1, active: true });
+  const snapshot = { version: 2, turnaroundBufferMinutes: 60, checkedAt: Date.now(), units: [{ masterItemId: "camera", active: true, quantityOwned: 2, windows: [{ start: 1000, end: 2000, qty: 1 }] }] };
+  const ctx = { db };
+  await assert.rejects(sync.applySharedStock.handler(ctx, { snapshot }), /recovery is in progress/);
+  assert.equal(unit.quantityOwned, 1);
+  assert.equal((tables.get("reservations") ?? []).length, 0);
+  fence.state = "open";
+  const applied = await sync.applySharedStock.handler(ctx, { snapshot });
+  assert.equal(applied.mirrored, 1);
+  assert.equal(unit.quantityOwned, 2);
+  const reservation = (tables.get("reservations") ?? [])[0];
+  assert.equal((await sync.applySharedStock.handler(ctx, { snapshot })).alreadyApplied, true);
+  fence.state = "locked";
+  assert.equal((await sync.applySharedStock.handler(ctx, { snapshot })).alreadyApplied, true, "a read-only identical replay remains safe");
+  const changed = { ...snapshot, checkedAt: snapshot.checkedAt + 1, units: [{ ...snapshot.units[0], quantityOwned: 3 }] };
+  await assert.rejects(sync.applySharedStock.handler(ctx, { snapshot: changed }), /recovery is in progress/);
+  assert.equal(unit.quantityOwned, 2);
+  assert.equal((await db.get(reservation._id)).status, "confirmed");
+  fence.state = "open";
+  await sync.applySharedStock.handler(ctx, { snapshot: changed });
+  assert.equal(unit.quantityOwned, 3);
+  console.log("PASS shared stock snapshot handler blocks locked writes and safely replays identical receipts.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

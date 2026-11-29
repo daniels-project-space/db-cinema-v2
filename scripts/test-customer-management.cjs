@@ -8,6 +8,8 @@ const ctx = {
 };
 const account = put("accounts", {
   email: "customer@example.invalid",
+  normalizedEmail: "customer@example.invalid",
+  emailVerifiedAt: Date.now() - 1000,
   name: "Customer",
   phone: "0123",
   address: "Test address",
@@ -18,6 +20,7 @@ const account = put("accounts", {
   membershipActive: true,
   membershipPaidThrough: Date.now() + 86400000,
 });
+put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
 const other = put("accounts", { email: "other@example.invalid", createdAt: 1 });
 const listing = put("listings", {
   r2Images: ["https://example.invalid/camera-art.png"],
@@ -77,6 +80,7 @@ const credit = put("credits", {
   status: "active",
   kind: "refund",
   remaining: 25,
+  createdAt: Date.now() - 1000,
   expiresAt: Date.now() + 86400000,
 });
 put("credits", {
@@ -84,6 +88,7 @@ put("credits", {
   status: "active",
   kind: "earned",
   remaining: 10,
+  createdAt: Date.now() - 1000,
   expiresAt: Date.now() + 86400000,
   revokedPendingPence: 100,
 });
@@ -92,12 +97,14 @@ put("credits", {
   status: "active",
   kind: "refund",
   remaining: 999,
+  createdAt: 0,
   expiresAt: 1,
 });
 put("credits", {
   accountId: other._id,
   status: "active",
   remaining: 999,
+  createdAt: Date.now() - 1000,
   expiresAt: Date.now() + 86400000,
 });
 put("bookings", {
@@ -112,7 +119,7 @@ put("bookings", {
 (async () => {
   assert.equal(await admin.directoryAccess.handler(ctx, { token: "renter-session" }), false);
   assert.deepEqual(await admin.directory.handler(ctx, { token: "renter-session", search: "", paginationOpts: { numItems: 10, cursor: null }, filter: "all", tier: "all" }), { page: [], isDone: true, continueCursor: "" });
-  assert.deepEqual(await admin.searchMessages.handler(ctx, { token: "renter-session", search: "Owned", filter: "all", tier: "all" }), { items: [], truncated: false });
+  assert.deepEqual(await admin.searchMessages.handler(ctx, { token: "renter-session", search: "Owned", filter: "all", tier: "all" }), { page: [], isDone: true, continueCursor: "" });
   assert.deepEqual(await admin.directoryMetrics.handler(ctx, { token: "renter-session", accountIds: [account._id] }), []);
   assert.deepEqual(await admin.possibleRestrictedIdentityMatches.handler(ctx, { token: "renter-session", bookingId: owned._id }), { matches: [], more: false });
   await assert.rejects(() => admin.setStarred.handler(ctx, { token: "renter-session", accountId: account._id, starred: true }), /unauthorized/);

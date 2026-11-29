@@ -2,21 +2,26 @@ import { internalMutation, internalQuery, query } from "./_generated/server";
 import { v } from "convex/values";
 import { cancellationReceipt } from "./lib/cancellationFields";
 import { checkAdminToken } from "./adminAuth";
+import { hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
 import { accountForToken, ownedBooking } from "./lib/rentalChat";
+import { isRejectedPendingDiditBooking } from "./lib/paidCheckoutReceipt";
+import { approvedRequest, cancellationRequestKey } from "./lib/rentalRequestExecution";
+import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import {stripeApprovalLink} from "../shared/stripeApprovalLink";
 
 export const inventoryConflictStatus=query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args)=>{
  if(!checkAdminToken(args.token))throw Error("unauthorized");
  const b=await ctx.db.get(args.bookingId);
- if(process.env.INVENTORY_CONFLICT_REFUND_ENABLED!=="true"||!b||b.status!=="pending_verification"||b.verificationConfirmationIssue!=="inventory_unavailable"||!b.stripePaymentIntentId||!b.stripeCheckoutSessionId)return null;
+ if(process.env.INVENTORY_CONFLICT_REFUND_ENABLED!=="true"||!b||b.status!=="pending_verification"||!(b.verificationConfirmationIssue==="inventory_unavailable"||b.verificationConfirmationIssue==="manager_capacity_conflict")||!b.stripePaymentIntentId||!b.stripeCheckoutSessionId)return null;
  const job=await ctx.db.query("rental_cancellations").withIndex("by_booking",q=>q.eq("bookingId",args.bookingId)).unique();
  return {amount:b.total,unspentCredit:b.checkoutCreditState==="unspent"&&!b.paidConfirmedAt&&!b.membershipCheckoutId?(b.creditApplied??0):0,reason:b.cancellationDecision?.inventoryConflictReason??"",started:!!b.cancellationDecision?.inventoryConflictRefund,status:job?.status??null};
 }});
 
 export const ownerStatus = query({ args: { token: v.string(), bookingId: v.id("bookings") }, handler: async (ctx, args) => {
-  if (!checkAdminToken(args.token)) throw Error("unauthorized");
+  if (!await hasRentalFinanceReadAccess(ctx, args.token)) throw Error("unauthorized");
   const job = await ctx.db.query("rental_cancellations").withIndex("by_booking", q => q.eq("bookingId", args.bookingId)).unique();
   return job ? { status: job.status, refunds: job.receipts.map(r => ({ amount: r.amountPence / 100, status: r.status,
-    approvalUrl: r.approvalUrl && /^https:\/\/dashboard\.stripe\.com\/(?:acct_[A-Za-z0-9]+\/)?settings\/approvals\/requests\/apreq_[A-Za-z0-9]+$/.test(r.approvalUrl) ? r.approvalUrl : null })) } : null;
+    approvalUrl: r.status==="awaiting_approval"?stripeApprovalLink(r.approvalUrl,r.approvalRequestId)??null:null })) } : null;
 }});
 export const renterStatus = query({ args: { token: v.string(), bookingId: v.id("bookings") }, handler: async (ctx, args) => {
   const account = await accountForToken(ctx, args.token); if (!account) return null;
@@ -30,7 +35,16 @@ export const claim = internalMutation({ args: { bookingId: v.id("bookings"),
   accountId: v.optional(v.id("accounts")), adminReason: v.optional(v.string()), legacy: v.boolean() },
 handler: async (ctx, args) => {
   const b = await ctx.db.get(args.bookingId), now = Date.now();
-  if (!b?.cancellationDecision?.quote || !(["pending_payment", "confirmed"].includes(b.status)||b.status==="pending_verification"&&b.cancellationDecision.inventoryConflictRefund||b.status==="cancelled"&&b.cancellationDecision.operatorOfferId)) return null;
+  let approvedPendingVerificationCancellation = false;
+  if (b?.status === "pending_verification" && b.verificationProvider === "didit" && b.cancellationDecision?.changeRequestId) {
+    try {
+      approvedPendingVerificationCancellation = !!await approvedRequest(
+        ctx, b, b.cancellationDecision.changeRequestId, "cancellation",
+        cancellationRequestKey(args.bookingId, b.cancellationDecision.changeRequestId),
+      );
+    } catch { approvedPendingVerificationCancellation = false; }
+  }
+  if (!b?.cancellationDecision?.quote || !(["pending_payment", "confirmed"].includes(b.status)||(b.status==="pending_verification"&&(b.cancellationDecision.inventoryConflictRefund||isRejectedPendingDiditBooking(b)||approvedPendingVerificationCancellation))||b.status==="cancelled"&&b.cancellationDecision.operatorOfferId)) return null;
   if(b.cancellationDecision.operatorOfferId){const offer=await ctx.db.get(b.cancellationDecision.operatorOfferId);if(offer?.state!=="chosen"||!offer.choice)throw Error("Operator settlement choice is not ready.");}
   let job = await ctx.db.query("rental_cancellations").withIndex("by_booking", q => q.eq("bookingId", args.bookingId)).unique();
   if (job && (job.status === "succeeded" || job.leaseUntil > now)) return null;
@@ -59,6 +73,10 @@ handler: async (ctx, { id, generation, receipt }) => {
       (prior.stripeRefundId && prior.stripeRefundId !== receipt.stripeRefundId) ||
       (prior.approvalRequestId && prior.approvalRequestId !== receipt.approvalRequestId)) throw Error("Refund receipt binding changed.");
   await ctx.db.patch(id, { receipts: job.receipts.map(r => r.paymentIntentId === receipt.paymentIntentId ? receipt : r), updatedAt: Date.now() });
+  if (job.status === "succeeded" && JSON.stringify(prior) !== JSON.stringify(receipt)) {
+    const booking = await ctx.db.get(job.bookingId);
+    if (booking?.status === "cancelled") await queueRmv2Sync(ctx, job.bookingId, false);
+  }
 }});
 
 export const finishAttempt = internalMutation({ args: { id: v.id("rental_cancellations"), complete: v.boolean(), generation: v.optional(v.number()), review: v.optional(v.boolean()) },
@@ -67,8 +85,13 @@ handler: async (ctx, { id, complete, generation, review }) => {
   if (generation !== undefined && job.generation !== generation) return;
   if (complete && job.receipts.some(r => r.status !== "succeeded")) throw Error("Stripe settlement is incomplete.");
   const failed = review || job.receipts.some(r => r.status === "failed");
-  await ctx.db.patch(id, { status: complete ? "succeeded" : failed ? "attention" : "processing",
+  const nextStatus = complete ? "succeeded" : failed ? "attention" : "processing";
+  await ctx.db.patch(id, { status: nextStatus,
     leaseUntil: 0, retryAt: complete || failed ? undefined : Date.now() + 5 * 60_000, updatedAt: Date.now() });
+  if (job.status !== nextStatus && (job.status === "succeeded" || nextStatus === "succeeded")) {
+    const booking = await ctx.db.get(job.bookingId);
+    if (booking?.status === "cancelled") await queueRmv2Sync(ctx, job.bookingId, false);
+  }
 }});
 
 export const due = internalQuery({ args: {}, handler: async ctx => ctx.db.query("rental_cancellations")

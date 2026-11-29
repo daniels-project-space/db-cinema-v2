@@ -60,10 +60,10 @@ export function ChangeRequest({ booking }: { booking: EnrichedBooking }) {
     return (
       <>
         <button onClick={() => { setMode("reschedule"); setErr(null); }} className="font-medium text-white/55 hover:text-white">
-          Reschedule
+          Request different dates
         </button>
         <button onClick={() => { setMode("extend"); setErr(null); }} className="font-medium text-white/55 hover:text-white">
-          + Add day
+          Request extra days
         </button>
       </>
     );
@@ -85,7 +85,7 @@ export function ChangeRequest({ booking }: { booking: EnrichedBooking }) {
           </label>
           {booking.lineItems.length > 1 && (
             <div className="flex flex-col gap-1">
-              <span className="text-white/40">Which items? (none = all)</span>
+              <span className="text-white/40">Choose items, or leave all unchecked for the whole rental.</span>
               {booking.lineItems.map((li, i) => (
                 <label key={i} className="flex items-center gap-2 text-white/60">
                   <input type="checkbox" checked={items.includes(i)} onChange={(e) => setItems(e.target.checked ? [...items, i] : items.filter((x) => x !== i))} className="accent-accent-500" />
@@ -99,10 +99,10 @@ export function ChangeRequest({ booking }: { booking: EnrichedBooking }) {
       {err && <div className="mt-1.5 text-rose-300">{err}</div>}
       <div className="mt-2 flex gap-2">
         <button onClick={submit} disabled={busy} className="btn-primary px-3 py-1 text-[11px]">
-          {busy ? "…" : "Send request"}
+          {busy ? "Sending request…" : mode === "reschedule" ? "Send date change request" : "Send extension request"}
         </button>
         <button onClick={() => setMode(null)} className="text-white/40 hover:text-white">
-          cancel
+          Close without sending
         </button>
       </div>
     </div>

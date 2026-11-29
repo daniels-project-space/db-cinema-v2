@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict');const {load}=require('./lib/rentalTestHarness.cjs');const {planActiveExchangeLineReservations:plan,assertExchangeStockConservation:conserve}=load('convex/lib/activeExchangeLineReservations.ts');
+const booking={_id:'booking',lineItems:[{listingId:'camera',lineInstanceId:'one'},{listingId:'light',lineInstanceId:'two'}]},proposal={_id:'exchange',lineIndex:0};
+const mapping={unitBindings:[{itemId:'shared',inventoryUnitId:'unit'}],lineWindows:[{lineIndex:0,oldLineInstanceId:'one',oldItems:[{itemId:'shared',start:100,returnAt:300,quantity:1}]},{lineIndex:1,oldLineInstanceId:'two',oldItems:[{itemId:'shared',start:100,returnAt:300,quantity:1}]}]};
+const row=(id,listingId,lineInstanceId)=>({_id:id,bookingId:'booking',source:'site',status:'active',listingId,lineInstanceId,inventoryUnitId:'unit',start:100,end:3600300,qty:1,endExclusive:true,turnaroundBufferMinutes:60});
+const first=row('first','camera','one'),second=row('second','light','two'),provisional={bookingId:'booking',externalRef:'active-exchange:exchange'};
+assert.deepEqual(plan(mapping,booking,proposal,[first,second],[provisional]),{changed:['first'],untouched:['second']});
+assert.throws(()=>plan(mapping,booking,proposal,[first,{...second,lineInstanceId:'one'}],[provisional]),/review/);
+assert.throws(()=>plan(mapping,booking,proposal,[first,second,{...first,_id:'duplicate'}],[provisional]),/review/);
+assert.throws(()=>plan(mapping,booking,proposal,[first,second],[{...provisional,bookingId:'other'}]),/review/);
+const held=[{inventoryUnitId:'unit',start:100,end:300,qty:1},{inventoryUnitId:'unit',start:200,end:210,qty:1}],transformed=[{inventoryUnitId:'unit',start:100,end:210,qty:1},{inventoryUnitId:'unit',start:200,end:300,qty:1}];
+assert.doesNotThrow(()=>conserve(held,transformed),'a shared component retains exactly its reserved overlap');
+assert.throws(()=>conserve(held,[...transformed,{inventoryUnitId:'unit',start:210,end:220,qty:1}]),/review/,'an unreserved extra unit is rejected');
+assert.throws(()=>conserve(held,[{...transformed[1],end:301}]),/review/,'an unreserved tail is rejected');
+console.log('PASS per-line reservation conservation with shared components and untouched lines');

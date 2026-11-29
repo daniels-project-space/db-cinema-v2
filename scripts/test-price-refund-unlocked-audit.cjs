@@ -1,0 +1,52 @@
+const assert=require('node:assert/strict');
+const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
+const alerts=[],jobs=[];
+setMock('./lib/adminPush',{queueOwnerNotification:async(_ctx,args)=>alerts.push(args)});
+const state=load('convex/rentalPriceState.ts');
+const ctx={db,scheduler:{runAfter:async(_delay,ref,args)=>jobs.push({ref,args})}};
+const booking=put('bookings',{status:'active'});
+const locked=put('rental_price_adjustments',{bookingId:booking._id,status:'refund_pending',delta:10,refundReceipt:{status:'pending'}});
+booking.activePriceAdjustmentId=locked._id;
+const unlocked=put('rental_price_adjustments',{bookingId:booking._id,status:'refund_pending',delta:10,refundReceipt:{status:'pending'}});
+const missing=put('rental_price_adjustments',{bookingId:'missing-booking',status:'refund_review',delta:10,refundReceipt:{status:'unknown'}});
+const resolved=put('rental_price_adjustments',{bookingId:booking._id,status:'refund_review',delta:10,refundReceipt:{status:'succeeded'}});
+const owner=put('accounts',{email:'refund-owner@example.invalid'});
+const safe=put('bookings',{accountId:owner._id,status:'active'});
+const safeItem=put('rental_price_adjustments',{bookingId:safe._id,accountId:owner._id,status:'refund_pending',delta:10,acceptedAt:Date.now()-5000,sessionId:'cs_fixture',paymentIntentId:'pi_fixture',refundReceipt:{paymentIntentId:'pi_fixture',amountPence:1000,attemptedAt:Date.now()-1000,status:'pending'}});
+const conflict=put('bookings',{accountId:owner._id,status:'active',activeExtensionId:'other-operation'});
+const conflictItem=put('rental_price_adjustments',{bookingId:conflict._id,accountId:owner._id,status:'refund_pending',delta:10,acceptedAt:Date.now()-5000,sessionId:'cs_fixture_2',paymentIntentId:'pi_fixture_2',refundReceipt:{paymentIntentId:'pi_fixture_2',amountPence:1000,attemptedAt:Date.now()-1000,status:'pending'}});
+const wrongOwner=put('bookings',{accountId:owner._id,status:'active'});
+const {_id:_safeId,_creationTime:_safeCreation,...safeFields}=safeItem;
+const wrongOwnerItem=put('rental_price_adjustments',{...safeFields,bookingId:wrongOwner._id,accountId:'different-account'});
+const wrongReceipt=put('bookings',{accountId:owner._id,status:'active'});
+const wrongReceiptItem=put('rental_price_adjustments',{...safeFields,bookingId:wrongReceipt._id,refundReceipt:{...safeItem.refundReceipt,amountPence:999}});
+for(let index=0;index<55;index++){
+ const other=put('bookings',{status:'active'});
+ const item=put('rental_price_adjustments',{bookingId:other._id,status:'refund_pending',delta:10,refundReceipt:{status:'pending'}});
+ other.activePriceAdjustmentId=item._id;
+}
+(async()=>{
+ await state.auditUnlockedRefunds.handler(ctx,{});
+ while(jobs.length){const job=jobs.shift();assert.equal(job.ref,'rentalPriceState.auditUnlockedRefunds');await state.auditUnlockedRefunds.handler(ctx,job.args)}
+ assert.deepEqual(alerts.map(row=>row.eventKey).sort(),[`price-refund-unlocked:${missing._id}`,`price-refund-unlocked:${unlocked._id}`,`price-refund-unlocked:${conflictItem._id}`,`price-refund-unlocked:${wrongOwnerItem._id}`,`price-refund-unlocked:${wrongReceiptItem._id}`,`price-refund-lock-restored:${safeItem._id}`].sort());
+ assert.equal(alerts.find(row=>row.eventKey.endsWith(missing._id)).bookingId,undefined,'A missing booking does not create a false booking reference');
+ assert.equal(booking.activePriceAdjustmentId,locked._id);assert.equal(unlocked.status,'refund_pending');assert.equal(missing.status,'refund_review');assert.equal(resolved.status,'refund_review');
+ assert.equal(safe.activePriceAdjustmentId,safeItem._id,'Unambiguous ownership and matching refund evidence restores the missing lock');
+ assert.equal(conflict.activePriceAdjustmentId,undefined);assert.equal(conflict.activeExtensionId,'other-operation','A different operation is never displaced');
+ assert.equal(wrongOwner.activePriceAdjustmentId,undefined);assert.equal(wrongReceipt.activePriceAdjustmentId,undefined,'Ambiguous owner or inconsistent receipt only raises an alert');
+ await state.auditUnlockedRefunds.handler(ctx,{});
+ assert.equal(alerts.filter(row=>row.eventKey===`price-refund-lock-restored:${safeItem._id}`).length,1,'Audit retry does not restore or announce the same lock twice');
+ delete safe.activePriceAdjustmentId;
+ await state.auditUnlockedRefunds.handler(ctx,{});
+ assert.equal(alerts.filter(row=>row.eventKey===`price-refund-lock-restored:${safeItem._id}:1`).length,1,'A newly lost restored lock raises a fresh alert');
+ assert.equal(safe.activePriceAdjustmentId,safeItem._id,'The lock is restored again without moving money');
+ booking.activePriceAdjustmentId=unlocked._id;
+ await state.auditUnlockedRefunds.handler(ctx,{});
+ booking.activePriceAdjustmentId=locked._id;
+ await state.auditUnlockedRefunds.handler(ctx,{});
+ assert.equal(alerts.filter(row=>row.eventKey===`price-refund-unlocked:${unlocked._id}:1`).length,1,'An observed resolved conflict that returns raises a fresh alert');
+ put('bookings',{_id:'missing-booking',status:'active'});
+ await state.auditUnlockedRefunds.handler(ctx,{status:'refund_review'});
+ assert.equal(alerts.filter(row=>row.eventKey===`price-refund-unlocked:${missing._id}:1`&&row.bookingId==='missing-booking').length,1,'A recovered booking changes the alert context and gets a fresh linked notification');
+ console.log('PASS historical price-refund audit: safe lock restoration, conflict alerts and bounded pagination; no provider calls.');
+})().catch(error=>{console.error(error);process.exitCode=1});

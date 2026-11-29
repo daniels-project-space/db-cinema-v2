@@ -1,4 +1,8 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ui = fs.readFileSync('src/components/rentals/DroneLicence.tsx', 'utf8');
+assert.match(ui, /Decision note · sent to the renter in chat/);
+assert.match(ui, /Both decisions share this note with the renter/);
 const {load,db,put}=require('./lib/rentalTestHarness.cjs');
 const {requiresDroneLicence,assertDroneApproval}=load('convex/lib/droneVerification.ts');
 const {PICKUP_HOLD_POLICY}=load('shared/pickupSecurity.ts');
@@ -13,7 +17,9 @@ const account=put('accounts',{email:'renter@example.invalid'}),other=put('accoun
 put('sessions',{token:'owner',accountId:account._id,expiresAt:Date.now()+60000});
 put('sessions',{token:'other',accountId:other._id,expiresAt:Date.now()+60000});
 put('sessions',{token:'expired',accountId:account._id,expiresAt:Date.now()-1});
-const booking=put('bookings',{accountId:account._id,status:'confirmed',depositHoldAmount:100,depositHoldStatus:'waiting',securityHoldPolicyVersion:PICKUP_HOLD_POLICY,lineItems:[{listingId:drone._id}],stripeCheckoutSessionId:'cs_fixture'});
+const {dateLabel}=load('shared/rentalWindow.ts');
+const pickupDay=dateLabel(Date.now()+3*86400000);
+const booking=put('bookings',{accountId:account._id,status:'confirmed',depositHoldAmount:100,depositHoldStatus:'waiting',securityHoldPolicyVersion:PICKUP_HOLD_POLICY,pickupTime:'10:00',lineItems:[{listingId:drone._id,start:pickupDay}],stripeCheckoutSessionId:'cs_fixture'});
 const files=new Map([['valid-file',{size:512,contentType:'application/pdf',sha256:'a'.repeat(64)}],['replacement',{size:512,contentType:'application/pdf',sha256:'a'.repeat(64)}],['legacy-file',{size:512,contentType:'application/pdf',sha256:'a'.repeat(64)}]]),scheduled=[];
 db.system={get:async id=>files.get(id)??null};
 const ctx={db,scheduler:{runAfter:async(ms,fn,args)=>scheduled.push({ms,fn,args})},storage:{delete:async id=>files.delete(id)}};
@@ -26,6 +32,8 @@ const upload=storageId=>({bookingId:booking._id,token:'owner',storageId,sha256:'
  await assert.rejects(()=>licences.uploadAccess.handler(ctx,{bookingId:booking._id,token:'other'}),/account/);
  await assert.rejects(()=>licences.uploadAccess.handler(ctx,{bookingId:booking._id,token:'expired',checkoutSessionId:'cs_fixture'}),/Sign in again/);
  await assert.rejects(()=>licences.uploadAccess.handler(ctx,{bookingId:booking._id}),/Sign in/);
+ booking.pickupTime=undefined;await assert.rejects(()=>licences.uploadAccess.handler(ctx,{bookingId:booking._id,token:'owner'}),/after payment/,'Missing pickup timing must not bypass the verification window');booking.pickupTime='10:00';
+ booking.lineItems[0].start=dateLabel(Date.now()-3*86400000);await assert.rejects(()=>licences.uploadAccess.handler(ctx,{bookingId:booking._id,token:'owner'}),/after payment/,'An expired verification window remains closed');booking.lineItems[0].start=pickupDay;
  await licences.uploadAccess.handler(ctx,{bookingId:booking._id,token:'owner'});
  await licences.uploadAccess.handler(ctx,{bookingId:booking._id,checkoutSessionId:'cs_fixture'});
  booking.securityHoldPolicyVersion=undefined;await assert.rejects(()=>licences.uploadAccess.handler(ctx,{bookingId:booking._id,token:'owner'}),/after payment/);booking.securityHoldPolicyVersion=PICKUP_HOLD_POLICY;
@@ -57,10 +65,11 @@ const upload=storageId=>({bookingId:booking._id,token:'owner',storageId,sha256:'
  files.set('valid-file',originalFile);await assertDroneApproval(ctx,booking);
 
  assert(scheduled.some(s=>s.fn==='rmv2_webhook.push'),'Approval queues actual Rental Manager readiness synchronization');
- const messages=await db.query('messages').collect();assert.equal(messages.length,2);assert(messages[1].text.includes('approved'));
+ const messages=await db.query('messages').collect();assert.equal(messages.length,2);assert(messages[1].text.includes('approved'));assert(messages[1].text.includes(approval.note),'Approval shares the decision note in chat');
  await licences.review.handler(ctx,approval);assert.equal((await db.query('messages').collect()).length,2,'Identical retries do not duplicate review correspondence');
  await assert.rejects(()=>licences.saveUpload.handler(ctx,upload('replacement')),/already approved/);
  await licences.review.handler(ctx,{...approval,decision:'requires_input',note:'Please upload your current operator registration.'});await assert.rejects(()=>assertDroneApproval(ctx,booking),/approved/);
+ assert((await db.query('messages').collect()).at(-1).text.includes('Please upload your current operator registration.'),'Replacement request shares the decision note in chat');
  await licences.saveUpload.handler(ctx,upload('replacement'));assert.equal((await archives.accountDocuments.handler(ctx,{token:'fixture-admin',accountId:account._id}))[0].documents.length,2,'Previous submitted revision remains retained');
  const access=await archives.downloadAccess.handler(ctx,{token:'fixture-admin',documentId:result.documentId});assert.equal(access.storageId,'valid-file');
  await assert.rejects(()=>archives.downloadAccess.handler(ctx,{token:'other',documentId:result.documentId}),/unauthorized/);

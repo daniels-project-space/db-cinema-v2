@@ -1,0 +1,103 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const esbuild = require('esbuild');
+const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
+const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+(async () => {
+  const root = path.resolve(__dirname, '..');
+  const entry = `import React,{useState} from 'react';import{createRoot}from'react-dom/client';import{AdminGaffer}from'./src/components/admin/AdminGaffer';function App(){const[booking,setBooking]=useState('A');return <><button id="switch" onClick={()=>setBooking(value=>value==='A'?'B':'A')}>Switch rental</button><AdminGaffer token="team" accountId="account" bookingId={booking} onOpenControl={control=>window.opened={id:control.id,booking}} onSearchCustomer={email=>window.searched=email}/></>}createRoot(document.getElementById('root')).render(<App/>);`;
+  const fixtures = {
+    'convex/react': `export const useAction=()=>args=>new Promise((resolve,reject)=>window.calls.push({args,resolve,reject})); export const useMutation=()=>args=>{window.mutations.push(args);return Promise.resolve();};`,
+    '@cvx/_generated/api': `export const api={adminGaffer:{answer:'answer'},accountCredits:{grantAdmin:'grantAdmin'},accountAdmin:{setStarredFromRental:'setStarredFromRental',addNote:'addNote',setEncoreLevel:'setEncoreLevel'}};`,
+  };
+  const bundle = await esbuild.build({ stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', define: { 'process.env': '{}' }, plugins: [{ name: 'fixtures', setup(build) { build.onResolve({ filter: /.*/ }, args => fixtures[args.path] ? { path: args.path, namespace: 'fixture' } : undefined); build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: fixtures[args.path] })); } }] });
+  const server = http.createServer((request, response) => { if (request.url === '/bundle.js') { response.setHeader('content-type', 'text/javascript'); return response.end(bundle.outputFiles[0].text); } response.setHeader('content-type', 'text/html'); response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script>window.calls=[];window.mutations=[]</script><script src="/bundle.js"></script>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-admin-gaffer-'));
+  const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
+  let client;
+  try {
+    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, 'utf8').split('\n')[0]; break; } catch { await wait(100); } } assert(port);
+    process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect(); await client.cmd('Runtime.enable'); await client.cmd('Page.enable'); await client.cmd('Emulation.setDeviceMetricsOverride', { width: 320, height: 700, deviceScaleFactor: 1, mobile: true }); await client.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
+    for (let attempt = 0; attempt < 100 && !await client.evaluate('!!document.querySelector("input")'); attempt++) await wait(30);
+    const ask = async question => { await client.evaluate(`(()=>{const input=document.querySelector('input');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(question)});input.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(30); await client.evaluate(`document.querySelector('form').requestSubmit()`); await wait(30); };
+    await ask('What is the pickup date?'); assert.equal(await client.evaluate('window.calls.length'), 1); assert.deepEqual(await client.evaluate('window.calls[0].args.previousQuestions'), []);
+    await client.evaluate(`window.calls[0].resolve({answer:'Pickup answer',controlIds:['refund','not-a-control']})`); await wait(30);
+    assert.equal(await client.evaluate(`document.body.textContent.includes('not-a-control')`), false);
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Open Refund rental').click()`);
+    assert.deepEqual(await client.evaluate('window.opened'), {id:'refund',booking:'A'}, 'control navigation stays on the selected rental');
+    await ask('What about the return?'); assert.deepEqual(await client.evaluate('window.calls[1].args.previousQuestions'), ['What is the pickup date?']);
+    assert.deepEqual(await client.evaluate('window.calls[1].args.previousAnswers'), ['Pickup answer'], 'the next turn receives the previous response');
+    await client.evaluate(`window.calls[1].resolve({answer:'Return answer'})`); await wait(30);
+    assert.equal(await client.evaluate(`document.querySelector('[aria-label="Gaffer conversation"]').textContent.includes('Pickup answer') && document.querySelector('[aria-label="Gaffer conversation"]').textContent.includes('Return answer')`), true);
+    await ask('Old rental pending'); await client.evaluate(`document.querySelector('#switch').click()`); await wait(30); assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Gaffer conversation"]')`), false);
+    await ask('New rental question'); assert.deepEqual(await client.evaluate('window.calls[3].args.previousQuestions'), []); assert.equal(await client.evaluate('window.calls[3].args.bookingId'), 'B');
+    assert.deepEqual(await client.evaluate('window.calls[3].args.previousAnswers'), [], 'responses never cross rental scope');
+    await client.evaluate(`document.querySelector('#switch').click()`); await wait(30); await ask('Fresh A question');
+    await client.evaluate(`window.calls[2].resolve({answer:'Stale A answer'});window.calls[3].resolve({answer:'Stale B answer'})`); await wait(40);
+    assert.equal(await client.evaluate(`document.body.textContent.includes('Stale A answer') || document.body.textContent.includes('Stale B answer')`), false);
+    assert.equal(await client.evaluate(`document.querySelector('button[type="submit"]').disabled`), true, 'Old completion cannot enable a new in-flight request');
+    await client.evaluate(`window.calls[4].resolve({answer:'Fresh A answer'})`); await wait(40);
+    assert.equal(await client.evaluate(`document.querySelector('[aria-live="polite"]').textContent.includes('Fresh A answer')`), true);
+    assert.equal(await client.evaluate(`document.querySelector('input').getAttribute('aria-label')`), 'Question for Gaffer');
+    await ask('Star this customer');
+    await client.evaluate(`window.calls[5].resolve({answer:'Confirm to star this customer.',proposedAction:'star',expectedStarRevision:3})`); await wait(40);
+    assert.equal(await client.evaluate('window.mutations.length'), 0, 'a proposal never executes by itself');
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Star customer').click()`); await wait(40);
+    const starred = await client.evaluate('window.mutations[0]');
+    assert.deepEqual({ ...starred, requestId: undefined }, {token:'team',accountId:'account',bookingId:'A',starred:true,expectedRevision:3,requestId:undefined});
+    assert.match(starred.requestId, /^[0-9a-f-]{36}$/);
+    await ask('Add customer note: Prefers afternoon pickup');
+    await client.evaluate(`window.calls[6].resolve({answer:'Confirm to save this private customer note.',proposedAction:'note',noteText:'Prefers afternoon pickup'})`); await wait(40);
+    assert.equal(await client.evaluate(`document.querySelector('[aria-label="Review proposed account action"]').textContent.includes('Prefers afternoon pickup')`), true);
+    assert.equal(await client.evaluate('window.mutations.length'), 1, 'the note requires confirmation');
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Save private note').click()`); await wait(40);
+    const savedNote = await client.evaluate('window.mutations[1]');
+    assert.equal(savedNote.text, 'Prefers afternoon pickup'); assert.equal(savedNote.bookingId, 'A'); assert.match(savedNote.requestId, /^[0-9a-f-]{36}$/);
+    assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Review proposed account action"]')`), false);
+    await ask('Set Encore tier 2: Customer service');
+    await client.evaluate(`window.calls[7].resolve({answer:'Confirm the Encore change.',proposedAction:'encore',encoreLevel:2,expectedEncoreLevel:'automatic',expectedEncoreRevision:0,encoreReason:'Customer service'})`); await wait(40);
+    assert.equal(await client.evaluate(`document.querySelector('[aria-label="Review proposed account action"]').textContent.includes('earned progress stays separate')`), true);
+    assert.equal(await client.evaluate('window.mutations.length'), 2);
+    await client.evaluate(`document.querySelector('#switch').click()`); await wait(30);
+    assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Review proposed account action"]')`), false, 'switching rentals clears the proposal');
+    await ask('Set Encore tier 2: Customer service');
+    await client.evaluate(`window.calls[8].resolve({answer:'Confirm the Encore change.',proposedAction:'encore',encoreLevel:2,expectedEncoreLevel:'automatic',expectedEncoreRevision:0,encoreReason:'Customer service'})`); await wait(40);
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Update Encore tier').click()`); await wait(40);
+    const updatedEncore=await client.evaluate('window.mutations[2]');
+    assert.match(updatedEncore.requestId,/^[0-9a-f-]{36}$/);
+    assert.deepEqual({...updatedEncore,requestId:undefined}, {token:'team',accountId:'account',bookingId:'B',level:2,expectedLevel:'automatic',expectedRevision:0,requestId:undefined,reason:'Customer service'});
+    await ask('Grant £12.50 account credit: Service recovery');
+    await client.evaluate(`window.calls[9].resolve({answer:'Review the account, amount and reason.',proposedAction:'credit',creditAmount:12.5,creditReason:'Service recovery',expectedCreditRevision:4,creditAccountLabel:'renter@example.invalid'})`); await wait(40);
+    const creditText = await client.evaluate(`document.querySelector('[aria-label="Review proposed account action"]').textContent`);
+    assert(creditText.includes('£12.50') && creditText.includes('renter@example.invalid') && creditText.includes('Service recovery'));
+    assert.equal(await client.evaluate('window.mutations.length'), 3, 'credit is not issued until confirmation');
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Add account credit').click()`); await wait(40);
+    const issuedCredit = await client.evaluate('window.mutations[3]');
+    assert.deepEqual({...issuedCredit, requestId:undefined}, {token:'team',accountId:'account',bookingId:'B',amount:12.5,reason:'Service recovery',expectedRevision:4,requestId:undefined});
+    assert.match(issuedCredit.requestId, /^[0-9a-f-]{36}$/);
+    await ask('Find customer other@example.invalid');
+    await client.evaluate(`window.calls[10].resolve({answer:'Customer found. Search the directory.',customerSearchEmail:'other@example.invalid',controlIds:[]})`); await wait(40);
+    assert.equal(await client.evaluate('window.searched'),undefined,'Lookup does not navigate without an explicit click');
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Search customer directory').click()`); await wait(40);
+    assert.equal(await client.evaluate('window.searched'),'other@example.invalid');
+    await ask('Never mind that suggested change');
+    await client.evaluate(`window.calls[11].resolve({answer:'A change can be reviewed before it is applied.',proposedAction:'star',expectedStarRevision:3})`); await wait(40);
+    assert.equal(await client.evaluate(`document.querySelector('[aria-label="Review proposed account action"]').textContent.includes('Never mind')`), false);
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Dismiss suggestion').click()`); await wait(40);
+    assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Review proposed account action"]')`), false, 'dismissing only closes the suggestion');
+    assert.equal(await client.evaluate('window.mutations.length'), 4, 'dismissing a suggestion never applies or cancels an account action');
+    console.log('Admin Gaffer multi-turn browser regression passed at 320px.');
+  } finally {
+    client?.close();
+    if (chrome.exitCode === null) { const exited = new Promise(resolve => chrome.once('exit', resolve)); chrome.kill(); await exited; }
+    server.close();
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

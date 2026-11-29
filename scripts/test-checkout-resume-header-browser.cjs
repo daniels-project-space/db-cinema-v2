@@ -1,0 +1,73 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+const esbuild = require('esbuild');
+const root = path.resolve(__dirname, '..');
+const menuSource = fs.readFileSync(path.join(__dirname, 'test-mobile-site-menu-browser.cjs'), 'utf8');
+const aliases = new Function(menuSource.slice(menuSource.indexOf('const aliases ='), menuSource.indexOf('const plugin =')) + ';return aliases;')();
+const membershipSource = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
+const connect = new Function('require', membershipSource.slice(0, membershipSource.indexOf('const { ConvexHttpClient')) + ';return connect;')(require);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+aliases.set('next/navigation', `export function usePathname(){return window.fixture.path}`);
+aliases.set('@/components/cart/CartProvider', `export function useCart(){return{count:window.fixture.items.length,items:window.fixture.items,hydrated:true,open(){}}}`);
+aliases.set('@/components/account/AccountProvider', `export function useAccount(){return{me:window.fixture.account,token:window.fixture.account||window.fixture.pendingToken?'fixture-token':null,loading:false,signOut(){}}}`);
+const plugin = {name:'header-fixture',setup(build){for(const [specifier] of aliases){const escaped=specifier.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');build.onResolve({filter:new RegExp('^'+escaped+'$')},()=>({path:specifier,namespace:'fixture'}));}build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'jsx',resolveDir:root,contents:aliases.get(args.path)}));}};
+(async()=>{
+ const entry=`import React from 'react';import{createRoot}from'react-dom/client';import{SiteHeader}from './src/components/SiteHeader';import{ManagementShell}from './src/components/management/ManagementShell';window.fixture={path:'/',items:[],account:null,role:null,avatar:null};const root=createRoot(document.getElementById('root'));window.renderFixture=()=>root.render(window.fixture.role?<ManagementShell role={window.fixture.role} avatarUrl={window.fixture.avatar} title="My rentals" name="Fixture Renter" nav={[]} active="rentals" onNavigate={()=>{}}>Account fixture</ManagementShell>:<SiteHeader/>);window.renderFixture();`;
+ const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,sourcefile:'fixture.tsx',loader:'tsx'},bundle:true,write:false,outdir:'/tmp/dbc-resume-header-bundle',platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(root,'tsconfig.json'),plugins:[plugin],define:{'process.env.NODE_ENV':'"production"','process.env':'{}'}});
+ const css=await require('postcss')([require('@tailwindcss/postcss')({base:root})]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
+ const photoRequests={};const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=','base64');
+ const server=http.createServer((req,res)=>{if(req.url?.startsWith('/avatar-')){photoRequests[req.url]=(photoRequests[req.url]??0)+1;res.setHeader('Cache-Control','no-store');if(req.url==='/avatar-fail.png'||(req.url==='/avatar-retry.png'&&photoRequests[req.url]===1)){res.statusCode=503;return res.end()}res.setHeader('Content-Type','image/png');return res.end(png)}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles.find(file=>file.path.endsWith('.js')).text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css+'\n'+(bundle.outputFiles.find(file=>file.path.endsWith('.css'))?.text??''))}res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:white;font-family:Arial}</style><div id="root"></div><script src="/bundle.js"></script>')});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-resume-header-'));const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
+ try{
+  let port;for(let attempt=0;attempt<100&&!port;attempt++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]}catch{await wait(100)}}assert(port);
+  process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect('about:blank');await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}`});
+  for(let attempt=0;attempt<100&&!await browser.evaluate('!!window.renderFixture');attempt++)await wait(50);
+  const run=async expression=>{await browser.evaluate(expression);await wait(100)};
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false);
+  await run(`fixture.items=[{listingId:'camera',start:'2026-12-01',end:'2026-12-02'}];fixture.path='/checkout';renderFixture()`);
+  await run(`sessionStorage.setItem('dbc_checkout_draft_v1:guest',JSON.stringify({version:1,savedAt:Date.now(),fields:{email:'test@example.invalid'}}));fixture.path='/gear';renderFixture()`);
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout');
+  await run(`window.resumeBeforePending=sessionStorage.getItem('dbc_checkout_resume_v1');fixture.pendingToken=true;renderFixture()`);
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'an unresolved token cannot expose a guest resume');
+  await run(`fixture.path='/checkout';renderFixture()`);
+  assert.equal(await browser.evaluate(`sessionStorage.getItem('dbc_checkout_resume_v1')===window.resumeBeforePending`),true,'an unresolved token cannot rewrite the guest marker');
+  await run(`fixture.pendingToken=false;fixture.path='/gear';renderFixture()`);
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),true,'the correct guest resume returns after the token clears');
+  for(const width of [320,390,1440]){
+   await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await wait(200);
+   const geometry=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="continue-checkout"]'),kit=document.querySelector('[aria-label="Open kit"]'),menu=document.querySelector('[aria-label="Open menu"]'),logo=document.querySelector('header a');const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}};return {button:rect(button),kit:rect(kit),menu:rect(menu),logo:rect(logo),scroll:document.documentElement.scrollWidth}})()`);
+   assert(geometry.button.left>=0&&geometry.button.right<=width&&geometry.button.top>=geometry.kit.bottom&&geometry.kit.right<=geometry.menu.left&&geometry.scroll<=width,JSON.stringify({width,geometry}));
+   const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-header-${width}.png`,Buffer.from(image.data,'base64'));
+  }
+  await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('[data-testid="continue-checkout"]')).animationName`),'none');
+  await run(`document.querySelector('[data-testid="continue-checkout"]').focus()`);assert.equal(await browser.evaluate(`document.activeElement?.dataset.testid`),'continue-checkout');
+  await run(`window.originalNow=Date.now;const initial=Date.now();Date.now=()=>initial+86400001;document.dispatchEvent(new Event('visibilitychange'))`);
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'the indicator expires on wake without a route or basket change');
+  await run(`Date.now=window.originalNow;document.dispatchEvent(new Event('visibilitychange'))`);
+  assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),true,'a valid resumed checkout becomes visible again when rechecked');
+  await run(`fixture.items=[{listingId:'different',start:'2026-12-01',end:'2026-12-02'}];renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false);
+  await run(`fixture.items=[];renderFixture()`);await run(`fixture.items=[{listingId:'camera',start:'2026-12-01',end:'2026-12-02'}];renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false);
+  await run(`fixture.path='/checkout';renderFixture()`);await run(`fixture.path='/checkout/success';sessionStorage.removeItem('dbc_checkout_resume_v1');fixture.items=[];renderFixture()`);await run(`fixture.path='/gear';fixture.items=[{listingId:'camera',start:'2026-12-01',end:'2026-12-02'}];renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'successful cleanup does not revive an old checkout for the next basket');
+  await run(`fixture.account={_id:'renter-one',name:'Fixture Renter'};fixture.path='/checkout';renderFixture()`);
+  await run(`sessionStorage.setItem('dbc_checkout_draft_v1:account:renter-one',JSON.stringify({version:1,savedAt:Date.now(),fields:{email:'test@example.invalid'}}));fixture.path='/account';fixture.role='renter';renderFixture()`);
+  assert.equal(await browser.evaluate(`document.querySelector('[data-testid="continue-checkout"]')?.getAttribute('href')`),'/checkout','the authenticated renter shell offers resume');
+  await run(`fixture.avatar='/avatar-retry.png';renderFixture()`);await wait(1900);
+  assert(await browser.evaluate(`document.querySelector('[data-testid="account-header-avatar"]')?.naturalWidth>0`),'The renter header retries a temporary photo failure');
+  assert.equal(photoRequests['/avatar-retry.png'],2);
+  await run(`fixture.avatar='/avatar-fail.png';renderFixture()`);await wait(1800);
+  assert.equal(photoRequests['/avatar-fail.png'],2,'A broken photo receives one automatic retry');
+  await run(`fixture.avatar='/avatar-other.png';renderFixture()`);assert(await browser.evaluate(`document.querySelector('[data-testid="account-header-avatar"]')?.naturalWidth>0`));
+  await run(`fixture.avatar='/avatar-fail.png';renderFixture()`);await wait(1800);
+  assert.equal(photoRequests['/avatar-fail.png'],4,'A→B→A starts a fresh retry lifecycle');
+  for(const width of [320,390,1440]){await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await wait(100);const geometry=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="continue-checkout"]').getBoundingClientRect(),header=document.querySelector('header').getBoundingClientRect();return{left:button.left,right:button.right,top:button.top,headerBottom:header.bottom,pageWidth:document.documentElement.scrollWidth}})()`);assert(geometry.left>=0&&geometry.right<=width&&geometry.top>=geometry.headerBottom&&geometry.pageWidth<=width,JSON.stringify({width,geometry}));const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-account-${width}.png`,Buffer.from(image.data,'base64'));}
+  await run(`fixture.path='/admin';fixture.role='admin';fixture.avatar='/avatar-private.png';renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'admin management never exposes renter resume');assert.equal(photoRequests['/avatar-private.png'],undefined,'The admin shell never fetches the supplied renter image');
+  await run(`fixture.role=null;renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'admin login using the public header also hides renter resume');
+  console.log('PASS real SiteHeader fixture: resume visibility, changed and empty cart, geometry, focus and reduced motion.');
+ }finally{try{browser?.close()}catch{}chrome.kill();await new Promise(resolve=>chrome.exitCode!==null?resolve():chrome.once('exit',resolve));server.close();await wait(1000);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200})}
+})().catch(error=>{console.error(error);process.exitCode=1});

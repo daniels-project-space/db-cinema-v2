@@ -11,6 +11,7 @@ export type EnrichedLine = {
   end: number;
   qty: number;
   lineTotal: number;
+  pickupTime?: string | null;
   returnTime?: string | null;
   slug: string | null;
   heroImage: string | null;
@@ -49,6 +50,8 @@ export type EnrichedBooking = {
   pickupTime: string | null;
   returnTime: string | null;
   idVerifyStatus: string;
+  diditProviderPendingRevision?: number | null;
+  laterPickupStatus?: "ready" | "needs_verification" | "unknown" | null;
   verificationNote?: string | null;
   requiresDroneLicence?: boolean;
   droneLicenceStatus?: string;
@@ -86,6 +89,7 @@ export const GROUP_META: Record<BookingGroup, { label: string; blurb: string }> 
 
 export const STATUS_META: Record<string, { label: string; pill: string; dot: string }> = {
   pending_payment: { label: "Payment pending", pill: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30", dot: "bg-amber-400" },
+  pending_verification: { label: "Verification pending", pill: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30", dot: "bg-amber-400" },
   confirmed: { label: "Payment received", pill: "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-400/30", dot: "bg-emerald-400" },
   awaiting_verification: { label: "Awaiting verification", pill: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30", dot: "bg-amber-400" },
   active: { label: "Out now", pill: "bg-sky-500/15 text-sky-300 ring-1 ring-sky-400/30", dot: "bg-sky-400" },
@@ -94,7 +98,7 @@ export const STATUS_META: Record<string, { label: string; pill: string; dot: str
 };
 
 export function statusMeta(s: string) {
-  return STATUS_META[s] ?? STATUS_META.returned;
+  return Object.hasOwn(STATUS_META, s) ? STATUS_META[s] : { label: "Status unavailable", pill: "bg-white/10 text-white/55 ring-1 ring-white/15", dot: "bg-white/40" };
 }
 
 const LDN = "Europe/London";
@@ -134,8 +138,9 @@ export function countdown(start: number, now: number): string {
 export type Step = { label: string; state: "done" | "current" | "todo" };
 
 /** Saved lifecycle stages, including a separate card hold and manual drone review. */
-export function bookingSteps(b: { status: string; idVerifyStatus: string; depositHoldAmount?: number; depositHoldStatus?: string | null; requiresDroneLicence?: boolean; droneLicenceStatus?: string }): { cancelled: boolean; steps: Step[] } {
-  const verificationLabel = b.idVerifyStatus === "verified" ? "ID + address verified"
+export function bookingSteps(b: { status: string; idVerifyStatus: string; diditProviderPendingRevision?: number | null; depositHoldAmount?: number; depositHoldStatus?: string | null; requiresDroneLicence?: boolean; droneLicenceStatus?: string }): { cancelled: boolean; steps: Step[] } {
+  const verificationPending = b.diditProviderPendingRevision != null;
+  const verificationLabel = verificationPending ? "Verification being checked" : b.idVerifyStatus === "verified" ? "ID + address verified"
     : b.idVerifyStatus === "processing" ? "Verification in progress"
     : b.idVerifyStatus === "manual_review" ? "Human review needed"
     : b.idVerifyStatus === "requires_input" ? "Resubmission needed"
@@ -150,7 +155,7 @@ export function bookingSteps(b: { status: string; idVerifyStatus: string; deposi
     return { cancelled: true, steps: labels.map((label) => ({ label, state: "todo" as const })) };
   }
   const booked = ["confirmed", "active", "returned"].includes(b.status);
-  const verified = b.idVerifyStatus === "verified" || b.idVerifyStatus === "not_required";
+  const verified = !verificationPending && (b.idVerifyStatus === "verified" || b.idVerifyStatus === "not_required");
   const out = ["active", "returned"].includes(b.status);
   const back = b.status === "returned";
   let reached = 0; // index of the CURRENT step (earlier steps are done)
@@ -162,7 +167,7 @@ export function bookingSteps(b: { status: string; idVerifyStatus: string; deposi
   else reached = 0; // pending_payment → "Confirmed" is in progress
   const steps: Step[] = labels.map((label, i) => ({
     label,
-    state: i < reached ? "done" : i === reached ? "current" : "todo",
+    state: verificationPending && label === verificationLabel && i < reached ? "todo" : i < reached ? "done" : i === reached ? "current" : "todo",
   }));
   return { cancelled: false, steps };
 }

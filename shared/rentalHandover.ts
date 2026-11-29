@@ -1,19 +1,31 @@
 import { bookingStockLines, dateLabel, type RentalWindowInput } from "./rentalWindow";
 
+export function returnHandoverAddress(fulfilment: unknown, deliveryLegs: unknown, deliveryAddress: string | null, pickupAddress: string): string | null {
+  if (fulfilment !== "delivery" || deliveryLegs === "one_way") return pickupAddress;
+  return deliveryLegs === "round_trip" ? deliveryAddress : null;
+}
+
+export function returnHandoverDescription(fulfilment: unknown, deliveryLegs: unknown): "courier collection" | "return" {
+  return fulfilment === "delivery" && deliveryLegs === "round_trip" ? "courier collection" : "return";
+}
+
 export function rentalClockLabel(time?: string | null) {
   return typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : "Time to confirm";
 }
 
 /** Display the same inherited/explicit clocks used for stock. Never replace an
  * explicitly unknown line time with the booking-wide time or a default. */
-export function rentalHandoverLabel(booking: {lineItems:RentalWindowInput[];pickupTime?:string|null;returnTime?:string|null}, kind:"pickup"|"return") {
+export function rentalHandoverLabel(booking: {lineItems:RentalWindowInput[];pickupTime?:string|null;returnTime?:string|null}, kind:"pickup"|"return", includeSingleDate = false) {
   const groups = new Map<string, {day:number;time:string}>();
   for (const line of bookingStockLines(booking)) {
-    const day = dateLabel(kind === "pickup" ? line.start : line.end);
+    let startDay:number, endDay:number;
+    try { startDay=dateLabel(line.start); endDay=dateLabel(line.end); }
+    catch { return "Dates need review"; }
+    const day = kind === "pickup" ? startDay : endDay;
     const time = rentalClockLabel(kind === "pickup" ? line.pickupTime : line.returnTime);
     groups.set(JSON.stringify([day,time]), {day,time});
   }
   if (!groups.size) return "Dates need review";
   const rows=[...groups.values()].sort((a,b)=>a.day-b.day||a.time.localeCompare(b.time));
-  return rows.map(row=>rows.length===1?row.time:`${new Date(row.day).toLocaleDateString("en-GB",{timeZone:"UTC",day:"numeric",month:"short",year:"numeric"})} · ${row.time}`).join(" / ");
+  return rows.map(row=>rows.length===1&&!includeSingleDate?row.time:`${new Date(row.day).toLocaleDateString("en-GB",{timeZone:"UTC",day:"numeric",month:"short",year:"numeric"})} · ${row.time}`).join(" / ");
 }

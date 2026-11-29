@@ -5,11 +5,20 @@ export function rentalPricingDays(start: number, end: number, pickupTime?: strin
   const first = dateLabel(start);
   const last = dateLabel(end);
   if (last < first) throw new Error("Return must be after pickup");
-  if (pickupTime && returnTime) {
-    const duration = londonRentalInstant(last, returnTime) - londonRentalInstant(first, pickupTime);
+  const pickup = pickupTime ? londonRentalInstant(first, pickupTime) : null;
+  const returned = returnTime ? londonRentalInstant(last, returnTime) : null;
+  if (pickup !== null && returned !== null) {
+    const duration = returned - pickup;
     if (duration <= 0) throw new Error("Return must be after pickup");
     return Math.max(1, Math.ceil(duration / STOCK_DAY));
   }
   // Date-only previews and legacy baskets keep their prior inclusive-day price.
   return Math.max(1, Math.round((last - first) / STOCK_DAY) + 1);
+}
+
+export function assertMinimumRentalDays(days: number, minimum: number | null | undefined, title: string): void {
+  const required = minimum ?? 1;
+  if (!Number.isSafeInteger(required) || required < 1 || !Number.isSafeInteger(days) || days < 1)
+    throw new Error("This item's minimum rental period needs a fresh check.");
+  if (days < required) throw new Error(`${title} requires at least ${required} rental days.`);
 }

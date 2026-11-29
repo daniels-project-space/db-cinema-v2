@@ -8,7 +8,7 @@ let child,cleaned=false;const sleep=ms=>new Promise(resolve=>setTimeout(resolve,
 async function cleanup(){if(cleaned)return;cleaned=true;if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch(e){if(e.code!=='ESRCH')throw e}for(let i=0;i<50&&child.exitCode===null&&child.signalCode===null;i++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)try{process.kill(-child.pid,'SIGKILL')}catch(e){if(e.code!=='ESRCH')throw e}}fs.rmSync(workspace,{recursive:true,force:true});}
 for(const [signal,code] of [['SIGINT',130],['SIGTERM',143]])process.once(signal,()=>cleanup().finally(()=>process.exit(code)));
 async function main(){
- for(const name of ['convex','shared','src/lib'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
+ for(const name of ['convex','shared','src/lib','src/components/admin'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
  for(const name of ['package.json','tsconfig.json'])fs.copyFileSync(path.join(root,name),path.join(workspace,name));
  fs.symlinkSync(path.join(root,'node_modules'),path.join(workspace,'node_modules'),'dir');
  fs.rmSync(path.join(workspace,'convex/crons.ts'),{force:true});

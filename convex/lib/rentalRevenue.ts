@@ -1,0 +1,454 @@
+import { assertRentalCreditReservationIntegrity } from "./rentalCreditReservationIntegrity";
+
+type RefundPart = { paymentIntentId: string; stripeRefundId?: string; attemptKey?: string; status: string; amountPence: number };
+type RefundAllocation = { paymentIntentId: string; amountPence: number };
+type RefundReceipt = { paymentIntentId?: string; stripeRefundId?: string; attemptKey?: string; amountPence?: number; status: string };
+type RentalRefundRecord = {
+  amountPence: number;
+  status: string;
+  stripeRefundId?: string;
+  allocations?: RefundAllocation[];
+  parts?: RefundPart[];
+  refundReceipts?: RefundReceipt[];
+  refundAmbiguity?: unknown;
+  refundStatusConflict?: boolean;
+};
+
+export function rentalAmountAfterRefundableSecurityPence(total: number, refundableSecurity: number, alreadyFundedCredit = 0): number | null {
+  if (![total, refundableSecurity, alreadyFundedCredit].every(Number.isFinite) || total < 0 || refundableSecurity < 0 || alreadyFundedCredit < 0) return null;
+  const totalPence = Math.round(total * 100), securityPence = Math.round(refundableSecurity * 100), creditPence = Math.round(alreadyFundedCredit * 100);
+  if (![totalPence, securityPence, creditPence].every(Number.isSafeInteger) || securityPence + creditPence > totalPence) return null;
+  return totalPence - securityPence - creditPence;
+}
+
+export function bookingRentalCollectedPence(booking: {
+  total: number;
+  depositAmount: number;
+  creditApplied?: number;
+  checkoutPaymentAmountPence?: number;
+  checkoutPaymentCurrency?: string;
+  checkoutPaymentStatus?: string;
+  membershipCheckoutId?: unknown;
+  rentalPaidPence?: number;
+  stripePaymentIntentId?: string;
+  checkoutExpectedAmountPence?: number;
+}): number | null {
+  if (booking.checkoutPaymentStatus === "no_payment_required") {
+    if (booking.checkoutPaymentCurrency?.toUpperCase() !== "GBP" || booking.stripePaymentIntentId ||
+        !Number.isFinite(booking.depositAmount) || booking.depositAmount !== 0 ||
+        booking.checkoutPaymentAmountPence !== 0 ||
+        booking.checkoutExpectedAmountPence !== undefined && booking.checkoutExpectedAmountPence !== 0) return null;
+    return 0;
+  }
+  if (booking.checkoutPaymentStatus !== "paid" || booking.checkoutPaymentCurrency?.toUpperCase() !== "GBP" || !Number.isSafeInteger(booking.checkoutPaymentAmountPence) || (booking.checkoutPaymentAmountPence as number) < 0) return null;
+  if (booking.membershipCheckoutId) {
+    if (!Number.isSafeInteger(booking.rentalPaidPence) || (booking.rentalPaidPence as number) < 0) return null;
+    if ((booking.rentalPaidPence as number) > (booking.checkoutPaymentAmountPence as number)) return null;
+    const securityPence = safePence(booking.depositAmount);
+    if (securityPence === null || securityPence > (booking.rentalPaidPence as number)) return null;
+    return (booking.rentalPaidPence as number) - securityPence;
+  }
+  const securityPence = safePence(booking.depositAmount);
+  if (securityPence === null || securityPence > (booking.checkoutPaymentAmountPence as number)) return null;
+  return (booking.checkoutPaymentAmountPence as number) - securityPence;
+}
+
+type RentalRevenueBreakdown = { complete: true; cashPence: number; creditPence: number } | { complete: false };
+function safePence(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && Number.isSafeInteger(Math.round(value * 100)) && value >= 0 &&
+    Math.abs(value * 100 - Math.round(value * 100)) < 1e-7
+    ? Math.round(value * 100)
+    : null;
+}
+
+function safeMinor(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function addCardSource(sources: Map<string, number>, paymentIntentId: unknown, capturedPence: unknown, refundableSecurityPence = 0): boolean {
+  const captured = safeMinor(capturedPence), security = safeMinor(refundableSecurityPence);
+  if (typeof paymentIntentId !== "string" || !paymentIntentId || captured === null || security === null || security > captured || sources.has(paymentIntentId)) return false;
+  sources.set(paymentIntentId, captured - security);
+  return true;
+}
+
+async function boundedBookingRows(ctx: any, table: string, bookingId: unknown): Promise<any[] | null> {
+  const rows = await ctx.db.query(table).withIndex("by_booking", (q: any) => q.eq("bookingId", bookingId)).take(101);
+  return rows.length <= 100 ? rows : null;
+}
+
+/** Read only finalized indexed ledger rows. Missing capture/credit evidence makes the booking unavailable. */
+export async function bookingRentalRevenueBreakdown(ctx: any, booking: any): Promise<RentalRevenueBreakdown> {
+  if (booking.status === "cancelled" && !["credit", "refund", "no_refund"].includes(booking.cancellationDecision?.quote?.mode)) return { complete: false };
+  const [additions, extensions, priceChanges, deliveryQuotes, swaps, creditRows, refunds, securityCharges] = await Promise.all([
+    boundedBookingRows(ctx, "rental_additions", booking._id),
+    boundedBookingRows(ctx, "booking_change_requests", booking._id),
+    boundedBookingRows(ctx, "rental_price_adjustments", booking._id),
+    boundedBookingRows(ctx, "rental_delivery_quotes", booking._id),
+    boundedBookingRows(ctx, "rental_item_swaps", booking._id),
+    boundedBookingRows(ctx, "rental_credit_reservations", booking._id),
+    boundedBookingRows(ctx, "rental_refunds", booking._id),
+    boundedBookingRows(ctx, "rental_security_charges", booking._id),
+  ]);
+  if (!additions || !extensions || !priceChanges || !deliveryQuotes || !swaps || !creditRows || !refunds || !securityCharges) return { complete: false };
+  const totalSecurity = safePence(booking.depositAmount);
+  let addedSecurity = 0;
+  for (const addition of additions) {
+    if (addition.status !== "applied" && (addition.paymentIntentId || (addition.cardPaidPence ?? 0) > 0 || addition.creditReviewReceipt?.paymentStatus === "paid" || addition.draftPaymentReceipt?.paymentStatus === "paid")) return { complete: false };
+    if (addition.status !== "applied") continue;
+    const amount = safePence(addition.securityCharge);
+    if (amount === null || !Number.isSafeInteger(addedSecurity + amount)) return { complete: false };
+    addedSecurity += amount;
+  }
+  if (totalSecurity === null || addedSecurity > totalSecurity) return { complete: false };
+  const refundableSecurityPence = totalSecurity - addedSecurity;
+  const baseCash = bookingRentalCollectedPence({ ...booking, depositAmount: refundableSecurityPence / 100 });
+  if (baseCash === null) return { complete: false };
+  const cashSources = new Map<string, number>();
+  const securitySources = new Map<string, number>();
+  if (booking.checkoutPaymentStatus === "paid" &&
+      !addCardSource(cashSources, booking.stripePaymentIntentId, baseCash + refundableSecurityPence, refundableSecurityPence)) return { complete: false };
+  if (booking.checkoutPaymentStatus === "paid") securitySources.set(booking.stripePaymentIntentId, refundableSecurityPence);
+
+  const operationCredits = new Map<string, number>();
+  const creditOperations = new Map<string, any>();
+  const priceAdjustmentRefunds: RentalRefundRecord[] = [];
+  const creditOperation = (type: string, row: any, cardPaymentTable = false): boolean => {
+    const paymentIntentId = row.paymentIntentId;
+    const cardPaid = row.cardPaidPence;
+    const cardDue = row.cardDuePence;
+    const security = cardPaymentTable ? safePence(row.securityCharge) : 0;
+    const membership = cardPaymentTable ? safePence(row.membershipFee ?? 0) : 0;
+    const creditApplied = safeMinor(row.creditAppliedPence ?? 0);
+    if (creditApplied === null || security === null || membership === null || !Number.isSafeInteger(security + membership)) return false;
+    const key = `${type}:${String(row._id)}`;
+    operationCredits.set(key, creditApplied);
+    creditOperations.set(key, row);
+    if (paymentIntentId) {
+      if (cardDue !== undefined && safeMinor(cardDue) !== safeMinor(cardPaid)) return false;
+      if (!addCardSource(cashSources, paymentIntentId, cardPaid, security + membership)) return false;
+      securitySources.set(paymentIntentId, security);
+      return true;
+    }
+    if (cardPaid !== undefined && cardPaid !== 0 || cardDue !== undefined && cardDue !== 0) return false;
+    return true;
+  };
+
+  for (const row of additions) {
+    if (row.status !== "applied") continue;
+    const rental = safePence(row.lineTotal), security = safePence(row.securityCharge);
+    const membership = safePence(row.membershipFee ?? 0);
+    const credit = safeMinor(row.creditAppliedPence ?? 0), paid = safeMinor(row.cardPaidPence ?? 0);
+    if (rental === null || security === null || membership === null || credit === null || paid === null ||
+        !Number.isSafeInteger(rental + security + membership) ||
+        (row.complimentary && !row.paymentIntentId && credit === 0 && paid === 0
+          ? security !== 0 || membership !== 0
+          : rental + security + membership !== credit + paid)) return { complete: false };
+    if (!creditOperation("addition", row, true)) return { complete: false };
+    if (!row.paymentIntentId && row.cardDuePence === undefined && !row.complimentary && !(row.creditAppliedPence > 0)) return { complete: false };
+  }
+  const compensatedExtensions: {paymentIntentId:string;refundId:string}[] = [];
+  for (const row of extensions) {
+    if (row.type !== "extend") continue;
+    if (row.status !== "applied") {
+      if (row.paidSettlementReviewAt || row.paymentIntentId || row.refundCreatePaymentIntentId || row.refundCreateAttemptAt || row.refundId || (row.cardPaidPence ?? 0) > 0) {
+        const receipt = row.refundEvidence, expected = row.refundExpectedPence ?? row.cardDuePence ?? safePence(row.priceDelta);
+        if (row.status !== "refunded" || !receipt || typeof row.paymentIntentId !== "string" || !row.paymentIntentId ||
+            row.refundCreatePaymentIntentId && row.refundCreatePaymentIntentId !== row.paymentIntentId ||
+            receipt.paymentIntentId !== row.paymentIntentId || receipt.refundId !== row.refundId ||
+            typeof receipt.refundId !== "string" || !/^re_[A-Za-z0-9_]+$/.test(receipt.refundId) ||
+            receipt.currency !== "gbp" || receipt.status !== "succeeded" || safeMinor(expected) === null || expected <= 0 || receipt.amountPence !== expected) return { complete: false };
+        compensatedExtensions.push({paymentIntentId:row.paymentIntentId,refundId:receipt.refundId});
+      }
+      continue;
+    }
+    const quoted = safePence(row.priceDelta);
+    const credit = safeMinor(row.creditAppliedPence ?? 0);
+    const paid = safeMinor(row.cardPaidPence ?? 0);
+    if (quoted === null || credit === null || paid === null || quoted !== credit + paid) return { complete: false };
+    if (!creditOperation("extension", row)) return { complete: false };
+    if (!row.paymentIntentId && row.settlementKind === "stripe") return { complete: false };
+    if (!row.paymentIntentId && row.settlementKind === undefined && (safePence(row.priceDelta) ?? 0) > 0 && !(row.creditAppliedPence > 0)) return { complete: false };
+  }
+  for (const row of priceChanges) {
+    if (row.status === "applied") {
+      const amountPence = safePence(row.delta);
+      if (amountPence === null || amountPence === 0 || row.refundReceipt ||
+          !addCardSource(cashSources, row.paymentIntentId, amountPence)) return { complete: false };
+      continue;
+    }
+    if (["refunded", "refund_pending", "refund_review"].includes(row.status)) {
+      const amountPence = safePence(row.delta);
+      const receipt = row.refundReceipt;
+      if (amountPence === null || amountPence === 0 || !receipt ||
+          receipt.paymentIntentId !== row.paymentIntentId || safeMinor(receipt.amountPence) !== amountPence ||
+          !addCardSource(cashSources, receipt.paymentIntentId, amountPence)) return { complete: false };
+      priceAdjustmentRefunds.push({ amountPence, status: receipt.status, stripeRefundId: receipt.stripeRefundId,
+        allocations: [{ paymentIntentId: receipt.paymentIntentId, amountPence }] });
+      continue;
+    }
+    if (row.paymentIntentId || row.refundReceipt) return { complete: false };
+  }
+  for (const row of deliveryQuotes) {
+    if (row.status !== "paid") continue;
+    const quoted = safeMinor(row.amountPence);
+    const credit = safeMinor(row.creditAppliedPence ?? 0);
+    const paid = safeMinor(row.cardPaidPence ?? 0);
+    if (quoted === null || credit === null || paid === null || quoted !== credit + paid) return { complete: false };
+    if (!creditOperation("delivery", row)) return { complete: false };
+    if (!row.paymentIntentId && row.cardDuePence === undefined && (safeMinor(row.amountPence) ?? 0) > 0 && !(row.creditAppliedPence > 0)) return { complete: false };
+  }
+  for (const row of swaps) {
+    if (row.status !== "applied" && row.status !== "refunded" && (row.paymentConfirmedAt || row.compensationStartedAt || row.reconcileError === "Payment received; equipment availability needs review.")) return { complete: false };
+    if (row.status === "refunded" && (row.paymentConfirmedAt || row.compensationStartedAt) && (row.compensationReceipt?.status !== "succeeded" || !row.compensationReceipt?.stripeRefundId || row.compensationReceipt.paymentIntentId !== row.paymentIntentId || row.compensationReceipt.amountPence !== (row.quote?.deltaPence ?? 0) - (row.creditAppliedPence ?? 0))) return { complete: false };
+    if (row.status !== "applied" || !(row.quote?.deltaPence > 0)) continue;
+    const amountPence = safeMinor(row.quote.deltaPence);
+    const creditPence = safeMinor(row.creditAppliedPence ?? 0);
+    if (amountPence === null || creditPence === null || creditPence > amountPence) return { complete: false };
+    operationCredits.set(`swap:${String(row._id)}`, creditPence);
+    creditOperations.set(`swap:${String(row._id)}`, row);
+    const cardPence = amountPence - creditPence;
+    if (cardPence > 0 ? !addCardSource(cashSources, row.paymentIntentId, cardPence) : !!row.paymentIntentId) return { complete: false };
+  }
+
+  let operationCreditPence = 0;
+  const seenOperationKeys = new Set<string>();
+  for (const row of creditRows) {
+    if (row.state === "released") continue;
+    const amount = safeMinor(row.amountPence), restored = safeMinor(row.restoredPence ?? 0);
+    if (amount === null || restored === null || restored > amount) return { complete: false };
+    const key = `${row.operationType}:${row.operationId}`;
+    const expected = operationCredits.get(key);
+    if (expected === undefined || seenOperationKeys.has(key) || expected !== amount) return { complete: false };
+    if (row.bindingProtocol !== undefined && row.bindingProtocol !== 1) return { complete: false };
+    if (row.bindingProtocol === 1) {
+      const operation = creditOperations.get(key);
+      const accountId = row.operationType === "addition" ? operation?.customerAccountId : operation?.accountId;
+      const optedIn = row.operationType === "extension" ? operation?.useAccountCredit : operation?.creditOptIn;
+      if (!operation || !optedIn || operation.creditReservationId !== row._id || operation.bookingId !== row.bookingId ||
+          !row.accountId || accountId !== row.accountId || booking.accountId && booking.accountId !== row.accountId) return { complete: false };
+      try { assertRentalCreditReservationIntegrity(row); } catch { return { complete: false }; }
+    }
+    seenOperationKeys.add(key);
+    if (row.state === "reserved") return { complete: false };
+    if (row.state === "consumed") operationCreditPence += amount - restored;
+    else if (row.state === "restored" && restored !== amount) return { complete: false };
+  }
+  for (const [key, amount] of operationCredits) {
+    if (amount > 0 && !seenOperationKeys.has(key)) return { complete: false };
+  }
+
+  const appliedSwaps = swaps.filter(row => row.status === "applied");
+  const swapReceipts = await Promise.all(appliedSwaps.map(async row => {
+    const receipts = await ctx.db.query("rental_swap_adjustment_receipts").withIndex("by_swap", (q: any) => q.eq("swapId", row._id)).take(2);
+    if (receipts.length > 1) return null;
+    return receipts[0] ?? null;
+  }));
+  for (let index = 0; index < swapReceipts.length; index++) {
+    const receipt = swapReceipts[index], swap = appliedSwaps[index];
+    let quotedRestore = 0;
+    if (Array.isArray(swap.quote?.restore)) {
+      for (const row of swap.quote.restore) {
+        const amount = safeMinor(row.amountPence);
+        if (amount === null) return { complete: false };
+        quotedRestore += amount;
+        if (!Number.isSafeInteger(quotedRestore)) return { complete: false };
+      }
+    }
+    if (!receipt) return { complete: false };
+    if (receipt) {
+      const amount = safeMinor(receipt.accountCreditRestoredPence);
+      const deltaPence = swap.quote?.deltaPence;
+      if (typeof deltaPence !== "number" || !Number.isSafeInteger(deltaPence)) return { complete: false };
+      const appliedCredit = safeMinor(swap.creditAppliedPence ?? 0);
+      const receiptCredit = safeMinor(receipt.accountCreditAppliedPence ?? 0);
+      if (appliedCredit === null || receiptCredit !== appliedCredit || appliedCredit > Math.max(deltaPence, 0)) return { complete: false };
+      const expectedCharge = Math.max(deltaPence, 0) - appliedCredit;
+      const expectedRefund = Math.max(-deltaPence, 0);
+      const charge = safeMinor(receipt.cardChargePence), refund = safeMinor(receipt.cardRefundPence);
+      if (receipt.bookingId !== booking._id || receipt.currency !== "GBP" || amount === null || amount !== quotedRestore ||
+          charge === null || refund === null || charge !== expectedCharge || refund !== expectedRefund) return { complete: false };
+      if (expectedRefund > 0 && !refunds.some(row => row._id === swap.refundJobId && row.status === "succeeded" && row.amountPence === expectedRefund)) return { complete: false };
+    }
+  }
+
+  const refundAccounting = rentalRefundAccounting([...refunds, ...priceAdjustmentRefunds]);
+  const capturedCashPence = [...cashSources.values()].reduce((sum, amount) => sum + amount, 0);
+  if (!refundAccounting.complete || !Number.isSafeInteger(capturedCashPence) || refundAccounting.refundedPence > capturedCashPence) return { complete: false };
+  const refundedBySource = new Map<string, number>();
+  const recordSourceRefund = (paymentIntentId: string, refundPence: number) => {
+    const captured = cashSources.get(paymentIntentId);
+    const amount = (refundedBySource.get(paymentIntentId) ?? 0) + refundPence;
+    if (captured === undefined || !Number.isSafeInteger(refundPence) || refundPence < 0 || !Number.isSafeInteger(amount) || amount > captured) return false;
+    refundedBySource.set(paymentIntentId, amount);
+    return true;
+  };
+  for (const refund of [...refunds, ...priceAdjustmentRefunds]) {
+    if (refund.parts) {
+      for (const part of refund.parts) {
+        if (part.status === "succeeded" && !recordSourceRefund(part.paymentIntentId, part.amountPence)) return { complete: false };
+      }
+    } else if (refund.status === "succeeded") {
+      const allocation = refund.allocations?.length === 1 && refund.allocations[0].amountPence === refund.amountPence ? refund.allocations[0] : null;
+      const source = allocation?.paymentIntentId;
+      if (!source || !recordSourceRefund(source, refund.amountPence)) return { complete: false };
+    }
+  }
+  let securityChargeNetPence = 0;
+  const cancellationPaymentSources = new Set(cashSources.keys());
+  const seenRefundIds = new Set<string>();
+  for (const refund of [...refunds, ...priceAdjustmentRefunds]) {
+    if (refund.stripeRefundId) seenRefundIds.add(refund.stripeRefundId);
+    for (const part of refund.parts ?? []) if (part.stripeRefundId) seenRefundIds.add(part.stripeRefundId);
+  }
+  const compensatedPaymentIds = new Set<string>();
+  for (const extension of compensatedExtensions) {
+    if (cashSources.has(extension.paymentIntentId) || compensatedPaymentIds.has(extension.paymentIntentId) || seenRefundIds.has(extension.refundId)) return { complete: false };
+    compensatedPaymentIds.add(extension.paymentIntentId);
+    seenRefundIds.add(extension.refundId);
+  }
+  for (const swap of swaps) {
+    if (swap.status !== "refunded" || !(swap.paymentConfirmedAt || swap.compensationStartedAt)) continue;
+    const paymentId = swap.paymentIntentId;
+    const refundId = swap.compensationReceipt?.stripeRefundId;
+    if (typeof paymentId !== "string" || !paymentId || cashSources.has(paymentId) || compensatedPaymentIds.has(paymentId) ||
+        typeof refundId !== "string" || !refundId || seenRefundIds.has(refundId)) return { complete: false };
+    compensatedPaymentIds.add(paymentId);
+    seenRefundIds.add(refundId);
+  }
+  for (const charge of securityCharges) {
+    if (charge.state !== "paid") {
+      if ((charge.paidPence ?? 0) !== 0 || charge.attemptedAt && !["failed", "voided"].includes(charge.state)) return { complete: false };
+      continue;
+    }
+    const paid = safeMinor(charge.paidPence), assessed = safeMinor(charge.amountPence), refunded = safeMinor(charge.refundedPence ?? 0);
+    if (paid === null || paid === 0 || assessed === null || paid > assessed || refunded === null || refunded > paid ||
+        typeof charge.intentId !== "string" || !charge.intentId || cashSources.has(charge.intentId) || compensatedPaymentIds.has(charge.intentId) ||
+        charge.refundReceipt && !["succeeded", "failed"].includes(charge.refundReceipt.status)) return { complete: false };
+    let evidencedRefundPence = 0;
+    for (const receipt of [...(charge.refundHistory ?? []), ...(charge.refundReceipt ? [charge.refundReceipt] : [])]) {
+      if (!["succeeded", "failed"].includes(receipt.status)) return { complete: false };
+      if (receipt.status !== "succeeded") continue;
+      const amount = safeMinor(receipt.amountPence);
+      if (receipt.paymentIntentId !== charge.intentId || typeof receipt.stripeRefundId !== "string" || !receipt.stripeRefundId ||
+          seenRefundIds.has(receipt.stripeRefundId) || amount === null || amount === 0) return { complete: false };
+      seenRefundIds.add(receipt.stripeRefundId);
+      evidencedRefundPence += amount;
+      if (!Number.isSafeInteger(evidencedRefundPence)) return { complete: false };
+    }
+    if (evidencedRefundPence !== refunded) return { complete: false };
+    cashSources.set(charge.intentId, paid);
+    securityChargeNetPence += paid - refunded;
+    if (!Number.isSafeInteger(securityChargeNetPence)) return { complete: false };
+  }
+  let cashPence = capturedCashPence - refundAccounting.refundedPence + securityChargeNetPence;
+  const appliedCreditPence = safePence(booking.creditApplied ?? 0);
+  if (appliedCreditPence === null || (appliedCreditPence > 0 && booking.checkoutCreditState !== "spent")) return { complete: false };
+  const initialCreditPence = appliedCreditPence;
+  let creditPence = initialCreditPence + operationCreditPence;
+  if (booking.status === "cancelled" && !(booking.cancellationDecision.quote.mode === "no_refund" &&
+      booking.cancellationDecision.quote.refundAmount === 0 && booking.cancellationDecision.quote.creditAmount === 0)) {
+    const quote = booking.cancellationDecision.quote;
+    const issued = safePence(quote.creditAmount);
+    const cancellationRefund = safePence(quote.refundAmount);
+    if (issued === null || cancellationRefund === null || quote.mode === "no_refund" && issued !== 0 || quote.mode === "refund" && issued < creditPence ||
+        issued > 0 && (!booking.accountId || issued < creditPence)) return { complete: false };
+    const [jobs, issues] = await Promise.all([
+      ctx.db.query("rental_cancellations").withIndex("by_booking", (q: any) => q.eq("bookingId", booking._id)).take(2),
+      ctx.db.query("credit_issues").withIndex("by_request", (q: any) => q.eq("requestId", `rental-cancellation-${booking._id}`)).take(2),
+    ]);
+    if (jobs.length !== 1 || jobs[0].status !== "succeeded" || jobs[0].accountId !== booking.accountId || !Array.isArray(jobs[0].receipts)) return { complete: false };
+    const allocations = quote.allocations ?? [];
+    if (cancellationRefund > 0 && quote.sourceVersion !== 2 || !Array.isArray(allocations) || allocations.length !== jobs[0].receipts.length) return { complete: false };
+    const cancellationSources = new Set<string>();
+    let receiptTotal = 0;
+    for (const receipt of jobs[0].receipts) {
+      const amount = safeMinor(receipt.amountPence), security = securitySources.get(receipt.paymentIntentId) ?? 0;
+      const allocation = allocations.find((item: any) => item.paymentIntentId === receipt.paymentIntentId);
+      if (amount === null || amount === 0 || receipt.status !== "succeeded" || typeof receipt.stripeRefundId !== "string" || !receipt.stripeRefundId ||
+          seenRefundIds.has(receipt.stripeRefundId) || cancellationSources.has(receipt.paymentIntentId) || !allocation || allocation.amountPence !== amount ||
+          !cancellationPaymentSources.has(receipt.paymentIntentId) || amount > (cashSources.get(receipt.paymentIntentId) ?? 0) - (refundedBySource.get(receipt.paymentIntentId) ?? 0) + security ||
+          quote.mode !== "refund" && amount > security) return { complete: false };
+      cancellationSources.add(receipt.paymentIntentId);
+      seenRefundIds.add(receipt.stripeRefundId);
+      receiptTotal += amount;
+      cashPence -= Math.max(0, amount - security);
+    }
+    if (!Number.isSafeInteger(receiptTotal) || receiptTotal !== cancellationRefund) return { complete: false };
+    if (quote.mode === "refund") {
+      for (const paymentIntentId of cancellationPaymentSources) {
+        const available = (cashSources.get(paymentIntentId) ?? 0) - (refundedBySource.get(paymentIntentId) ?? 0) + (securitySources.get(paymentIntentId) ?? 0);
+        const receipt = jobs[0].receipts.find((item: any) => item.paymentIntentId === paymentIntentId);
+        if (available !== (receipt?.amountPence ?? 0)) return { complete: false };
+      }
+    }
+    if (quote.mode === "credit") {
+      const bonus = safePence(quote.bonusCreditAmount ?? 0);
+      if (bonus === null || issued - bonus < capturedCashPence - refundAccounting.refundedPence + creditPence) return { complete: false };
+      for (const paymentIntentId of cancellationPaymentSources) {
+        const security = securitySources.get(paymentIntentId) ?? 0;
+        const receipt = jobs[0].receipts.find((item: any) => item.paymentIntentId === paymentIntentId);
+        if (security !== (receipt?.amountPence ?? 0)) return { complete: false };
+      }
+    }
+    if (issued === 0 ? issues.length !== 0 :
+      issues.length !== 1 || issues[0].bookingId !== booking._id || issues[0].accountId !== booking.accountId || issues[0].amountPence !== issued) return { complete: false };
+    if (issued > 0) creditPence = 0;
+  }
+  if (!Number.isSafeInteger(creditPence)) return { complete: false };
+  return Number.isSafeInteger(cashPence) && Number.isSafeInteger(creditPence)
+    ? { complete: true, cashPence, creditPence }
+    : { complete: false };
+}
+
+export function rentalRefundAccounting(refunds: RentalRefundRecord[]): { complete: boolean; refundedPence: number } {
+  let refundedPence = 0;
+  const providerRefundIds = new Set<string>();
+  for (const refund of refunds) {
+    if (!Number.isSafeInteger(refund.amountPence) || refund.amountPence < 0 || refund.refundAmbiguity || refund.refundStatusConflict) return { complete: false, refundedPence: 0 };
+    if (refund.refundReceipts?.some(receipt => receipt.status === "unknown" || receipt.status === "pending" || receipt.status === "awaiting_approval" || receipt.status === "succeeded" && !receipt.stripeRefundId))
+      return { complete: false, refundedPence: 0 };
+
+    const parts = refund.parts;
+    if (parts) {
+      if (!refund.allocations?.length) return { complete: false, refundedPence: 0 };
+      const successfulReceipts = refund.refundReceipts?.filter(receipt => receipt.status === "succeeded") ?? [];
+      if (successfulReceipts.some(receipt => !parts.some(part =>
+        part.paymentIntentId === receipt.paymentIntentId && part.stripeRefundId === receipt.stripeRefundId &&
+        part.amountPence === receipt.amountPence && part.status === "succeeded" && (part.attemptKey ?? undefined) === (receipt.attemptKey ?? undefined))))
+        return { complete: false, refundedPence: 0 };
+      const allocations = new Map(refund.allocations.map(row => [row.paymentIntentId, row.amountPence]));
+      if (allocations.size !== refund.allocations.length || refund.allocations.some(row => !Number.isSafeInteger(row.amountPence) || row.amountPence <= 0))
+        return { complete: false, refundedPence: 0 };
+      const seenPayments = new Set<string>();
+      for (const part of parts) {
+        const allocated = allocations.get(part.paymentIntentId);
+        if (allocated === undefined || seenPayments.has(part.paymentIntentId) || allocated !== part.amountPence ||
+            !part.stripeRefundId || !["succeeded", "failed", "pending"].includes(part.status) || providerRefundIds.has(part.stripeRefundId))
+          return { complete: false, refundedPence: 0 };
+        if (part.status === "pending") return { complete: false, refundedPence: 0 };
+        seenPayments.add(part.paymentIntentId);
+        providerRefundIds.add(part.stripeRefundId);
+        if (part.status === "succeeded") refundedPence += part.amountPence;
+      }
+      if (!Number.isSafeInteger(refund.allocations.reduce((sum, row) => sum + row.amountPence, 0)) ||
+          refund.allocations.reduce((sum, row) => sum + row.amountPence, 0) !== refund.amountPence)
+        return { complete: false, refundedPence: 0 };
+      if (parts.length !== refund.allocations.length)
+        return { complete: false, refundedPence: 0 };
+      if (refund.status === "succeeded" && parts.some(part => part.status !== "succeeded")) return { complete: false, refundedPence: 0 };
+      if (refund.status === "pending" && !parts.some(part => part.status === "pending")) return { complete: false, refundedPence: 0 };
+      if (!["prepared", "pending", "succeeded", "failed"].includes(refund.status)) return { complete: false, refundedPence: 0 };
+      continue;
+    }
+
+    if (refund.refundReceipts?.length) return { complete: false, refundedPence: 0 };
+    if (refund.status === "pending") return { complete: false, refundedPence: 0 };
+    if (["succeeded", "failed"].includes(refund.status)) {
+      if (!refund.stripeRefundId || providerRefundIds.has(refund.stripeRefundId)) return { complete: false, refundedPence: 0 };
+      providerRefundIds.add(refund.stripeRefundId);
+      if (refund.status === "succeeded") refundedPence += refund.amountPence;
+    } else if (refund.status !== "prepared") return { complete: false, refundedPence: 0 };
+  }
+  return Number.isSafeInteger(refundedPence) ? { complete: true, refundedPence } : { complete: false, refundedPence: 0 };
+}

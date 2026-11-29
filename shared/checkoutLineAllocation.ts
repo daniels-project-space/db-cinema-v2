@@ -8,17 +8,38 @@ type Allocation = {
   card: number;
 };
 
+export const PICKUP_ORDER_DISCOUNT_VERSION = "pickup-order-v1";
+
+export function rentalDiscountPickupDates(version: string | undefined, lines: { start: number }[]): number[] | undefined {
+  if (version === undefined) return undefined;
+  if (version !== PICKUP_ORDER_DISCOUNT_VERSION) throw new Error("Unsupported rental discount allocation version.");
+  return lines.map(line => line.start);
+}
+
+export function allocateRentalDiscount(amounts: number[], discount: number, pickupDates?: number[]): number[] {
+  if (!pickupDates) return allocateSaving(amounts, discount);
+  if (pickupDates.length !== amounts.length || pickupDates.some(date => !Number.isSafeInteger(date) || date < 0))
+    throw new Error("Invalid rental discount allocation dates.");
+  const order = amounts.map((_, index) => index).sort((left, right) => pickupDates[left] - pickupDates[right] || left - right);
+  const sorted = allocateSaving(order.map(index => amounts[index]), discount);
+  const result = [...amounts];
+  order.forEach((index, position) => { result[index] = sorted[position]; });
+  return result;
+}
+
 export function checkoutLineAllocation(
   rentalAmounts: number[],
   deliveryAmounts: number[],
   discount: number,
   membershipCredit: number,
   accountCredit: number,
+  otherAmounts: number[] = [],
+  pickupDates?: number[],
 ): Allocation[] {
-  const afterDiscount = allocateSaving(rentalAmounts, discount);
+  const afterDiscount = allocateRentalDiscount(rentalAmounts, discount, pickupDates);
   const afterMembership = allocateSaving(afterDiscount, membershipCredit);
-  const afterAccount = allocateSaving([...afterMembership, ...deliveryAmounts], accountCredit);
-  return [...rentalAmounts, ...deliveryAmounts].map((gross, index) => {
+  const afterAccount = allocateSaving([...afterMembership, ...deliveryAmounts, ...otherAmounts], accountCredit);
+  return [...rentalAmounts, ...deliveryAmounts, ...otherAmounts].map((gross, index) => {
     const discounted = afterDiscount[index] ?? gross;
     const membershipNet = afterMembership[index] ?? gross;
     const card = afterAccount[index];

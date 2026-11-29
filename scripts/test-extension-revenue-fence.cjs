@@ -1,0 +1,46 @@
+const assert = require('node:assert/strict');
+const { load, db, put } = require('./lib/rentalTestHarness.cjs');
+const { bookingRentalRevenueBreakdown } = load('convex/lib/rentalRevenue.ts');
+const { beginRefundCreation, settlementAttention } = load('convex/rentalExtensions.ts');
+
+const booking = put('bookings', { status:'confirmed', total:100, depositAmount:0, checkoutPaymentStatus:'paid', checkoutPaymentCurrency:'GBP', checkoutPaymentAmountPence:10000, stripePaymentIntentId:'pi_original' });
+const request = put('booking_change_requests', { bookingId:booking._id, accountId:'accounts_fixture', type:'extend', status:'awaiting_payment', stripePaymentLinkId:'cs_extension', priceDelta:5, approvedAt:Date.now(), refundCreateTrackingVersion:1 });
+const events = [];
+const ctx = { db, scheduler:{ runAfter:async (...args) => events.push(args) } };
+const revenue = () => bookingRentalRevenueBreakdown(ctx, booking);
+
+(async () => {
+  assert.deepEqual(await revenue(), { complete:true, cashPence:10000, creditPence:0 });
+  await beginRefundCreation.handler(ctx, { requestId:request._id, sessionId:'cs_extension', paymentIntentId:'pi_extension', amountPence:500 });
+  assert.deepEqual(await revenue(), { complete:false }, 'An unapplied captured extension cannot disappear from complete revenue');
+  assert.equal(booking.rmv2Revision, 1, 'The first recorded refund attempt invalidates the Manager projection');
+  await beginRefundCreation.handler(ctx, { requestId:request._id, sessionId:'cs_extension', paymentIntentId:'pi_extension', amountPence:500 });
+  assert.equal(booking.rmv2Revision, 1, 'A retry cannot create a duplicate revision');
+  request.status = 'refund_pending';request.paymentIntentId = 'pi_extension';request.refundId = 're_extension';
+  assert.deepEqual(await revenue(), { complete:false }, 'An unsettled refund cannot disappear from complete revenue');
+  request.status = 'refunded';
+  assert.deepEqual(await revenue(), { complete:false }, 'A status and refund ID alone do not establish a matching completed provider refund');
+  request.refundEvidence={refundId:'re_extension',paymentIntentId:'pi_extension',amountPence:500,currency:'gbp',status:'succeeded'};
+  assert.deepEqual(await revenue(), { complete:true, cashPence:10000, creditPence:0 }, 'A fully evidenced compensation has no net rental cash effect');
+  request.refundEvidence.amountPence=499;
+  assert.deepEqual(await revenue(), { complete:false }, 'A partial or mismatched refund remains unreconciled');
+  request.refundEvidence.amountPence=500;request.refundEvidence.paymentIntentId='pi_original';
+  assert.deepEqual(await revenue(), { complete:false }, 'A refund attributed to another payment cannot clear the extension');
+  request.refundEvidence.paymentIntentId='pi_extension';
+  request.paymentIntentId='pi_original';request.refundCreatePaymentIntentId='pi_original';request.refundEvidence.paymentIntentId='pi_original';
+  assert.deepEqual(await revenue(), { complete:false }, 'Checkout cash cannot also be treated as compensated extension payment');
+  request.paymentIntentId='pi_extension';request.refundCreatePaymentIntentId='pi_extension';request.refundEvidence.paymentIntentId='pi_extension';
+  const duplicate=put('booking_change_requests',{...request,_id:undefined});
+  assert.deepEqual(await revenue(), { complete:false }, 'A payment and refund cannot compensate two extensions');
+  await db.delete(duplicate._id);
+  assert(events.some(([, target]) => target === 'rmv2_webhook.push'));
+  request.status='declined';delete request.refundCreateAttemptAt;delete request.refundCreatePaymentIntentId;delete request.refundId;delete request.paymentIntentId;delete request.refundEvidence;
+  const reviewed = put('booking_change_requests', { bookingId:booking._id, accountId:'accounts_fixture', type:'extend', status:'awaiting_payment', stripePaymentLinkId:'cs_review', priceDelta:5 });
+  assert.deepEqual(await revenue(), { complete:true, cashPence:10000, creditPence:0 });
+  await settlementAttention.handler(ctx, { requestId:reviewed._id, sessionId:'cs_review' });
+  assert.deepEqual(await revenue(), { complete:false }, 'An uncertain paid settlement is not silently excluded');
+  assert.equal(booking.rmv2Revision,2,'The first settlement review invalidates the Manager projection');
+  await settlementAttention.handler(ctx, { requestId:reviewed._id, sessionId:'cs_review' });
+  assert.equal(booking.rmv2Revision,2,'Repeated review notifications do not create new revisions');
+  console.log('PASS unapplied extension revenue fence and revision replay');
+})().catch(error => { console.error(error); process.exitCode = 1; });

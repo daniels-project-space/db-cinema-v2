@@ -14,6 +14,8 @@ import { tierByKey } from "@/lib/membership";
 import { loadStripe } from "@stripe/stripe-js";
 import { ANALYTICS_CONSENT_EVENT, trackPurchase } from "@/lib/analytics";
 import { rentalPricingDays } from "../../../../shared/rentalDuration";
+import { browserCheckoutStorage } from "@/lib/checkoutDraft";
+import { checkoutPaymentBasket, clearCheckoutPayment, clearCheckoutResume, clearPaidCheckoutDraft } from "@/lib/checkoutResume";
 
 function SuccessInner() {
   const params = useSearchParams();
@@ -26,7 +28,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
   const syncAddition=useAction(api.rentalAdditions.sync);
   const [additionId,setAdditionId]=useState<string|null>(null);
   const syncHold = useAction(api.checkout.syncHold);
-  const { clear } = useCart();
+  const { hydrated, checkoutScope, items, clearIfCheckoutFingerprintAsync } = useCart();
   const account = useAccount();
 
   const [state, setState] = useState<"working" | "paid" | "unpaid" | "cancelled" | "error">(
@@ -35,10 +37,14 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
   const [bookingId, setBookingId] = useState<string | null>(null);
   const [membership, setMembership] = useState<string | null>(null);
   const [cardSaved, setCardSaved] = useState(false);
+  const [inventoryReview, setInventoryReview] = useState(false);
   const [swapStatus, setSwapStatus] = useState<string | null>(null);
   const [holdStatus, setHoldStatus] = useState<string | null>(null);
   const [holdSecret, setHoldSecret] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [cleanupAttempt, setCleanupAttempt] = useState(0);
+  const [cleanupNeedsAttention, setCleanupNeedsAttention] = useState(false);
+  const [originalRentalCheckout, setOriginalRentalCheckout] = useState(false);
   const pending = useRef<{attempt: number; promise: ReturnType<typeof finalize>} | null>(null);
 
   useEffect(() => {
@@ -53,20 +59,40 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
           if (r.closed) { setState("cancelled"); return; }
           setBookingId(r.bookingId);
           setCardSaved(!!r.cardSaved);
+          setInventoryReview(!!r.inventoryReview);
           setSwapStatus(r.swapStatus ?? null);
           setAdditionId(r.additionId??null);
           setMembership((r as any).membership ?? null);
           setHoldStatus(r.holdStatus ?? null);
           setHoldSecret(r.holdClientSecret ?? null);
+          setOriginalRentalCheckout(r.originalRentalCheckout === true);
           setState("paid");
-          if (!(r as any).membership&&!r.additionId&&!r.cardSaved&&!r.swapStatus) clear();
         } else {
           setState("unpaid");
         }
       })
       .catch(() => { if (active) setState("error"); });
     return () => { active = false; };
-  }, [sessionId, attempt, finalize, clear]);
+  }, [sessionId, attempt, finalize]);
+
+  useEffect(() => {
+    if (!sessionId || state !== "paid" || !originalRentalCheckout || !hydrated || !checkoutScope) return;
+    const storage = browserCheckoutStorage();
+    const expected = checkoutPaymentBasket(storage, sessionId);
+    if (!expected) return;
+    let active = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    void clearIfCheckoutFingerprintAsync(expected, () => checkoutPaymentBasket(storage, sessionId) === expected, sessionId).then((cleared) => {
+      if (checkoutPaymentBasket(storage, sessionId) !== expected) return;
+      if (cleared) clearPaidCheckoutDraft(storage, sessionId, checkoutScope);
+      clearCheckoutPayment(storage);
+      if (cleared) clearCheckoutResume(storage);
+    }).catch(() => {
+      if (active && cleanupAttempt < 6) retry = setTimeout(() => setCleanupAttempt(value => value + 1), Math.min(1000 * 2 ** cleanupAttempt, 16000));
+      else if (active) setCleanupNeedsAttention(true);
+    });
+    return () => { active = false; if (retry) clearTimeout(retry); };
+  }, [sessionId, state, originalRentalCheckout, hydrated, checkoutScope, items, clearIfCheckoutFingerprintAsync, cleanupAttempt]);
 
   useEffect(() => {
     if (!sessionId || !holdSecret || holdStatus !== "requires_action") return;
@@ -140,7 +166,10 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
   if (state === "cancelled")
     return <Msg title="This booking is closed" body="This checkout belongs to a cancelled booking. Please contact us if your bank shows a charge so we can confirm its refund." cta />;
   if (state === "error")
-    return <Msg title="We’re still confirming your payment" body="Your basket is still intact. Do not pay again — check the payment status once more in a moment. If it still cannot be confirmed, contact us with your payment reference." cta onRetry={() => { setState("working"); setAttempt((value) => value + 1); }} />;
+    return <Msg title="We’re still checking your payment" body="We couldn’t finish checking this checkout yet. Do not pay again. Retry the status check in a moment; if it still cannot be confirmed, contact us with your checkout reference." cta onRetry={() => { setState("working"); setAttempt((value) => value + 1); }} />;
+
+  const cleanupNotice = cleanupNeedsAttention && <div role="alert" className="mx-auto mt-4 max-w-xl rounded-2xl border border-amber-300/30 bg-amber-300/5 p-4 text-sm text-amber-100">Your payment is recorded, but your basket hasn’t refreshed yet. Please don’t pay again. <button type="button" className="underline" onClick={() => { setCleanupNeedsAttention(false); setCleanupAttempt(0); }}>Retry basket refresh</button></div>;
+  if (inventoryReview) return <><Msg title="Payment received · stock review" body="Your rental is not confirmed yet. The team is checking equipment availability; please do not pay again." accountRental={bookingId} />{cleanupNotice}</>;
 
   if(swapStatus)return <Msg title={swapStatus === "applied" ? "Equipment change confirmed" : swapStatus === "refunded" ? "Equipment change not completed" : "Equipment change being checked"} body={swapStatus === "applied" ? "Your rental conversation now shows the updated equipment." : swapStatus === "refunded" ? "Your original equipment is unchanged and the extra payment has been refunded. Check your rental conversation for details." : "Your payment was received, but the equipment change is not confirmed yet. Check your rental conversation for updates; please do not pay again."} accountRental={bookingId} />;
 
@@ -174,7 +203,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
     );
   }
 
-  return bookingId ? <VerificationProgress bookingId={bookingId} checkoutSessionId={sessionId} presentation="page" /> : <Msg title="Loading your rental" body="Your payment was received. Open your account to view the booking." />;
+  return <>{bookingId ? <VerificationProgress bookingId={bookingId} checkoutSessionId={sessionId} presentation="page" /> : <Msg title="Loading your rental" body="Your payment was received. Open your account to view the booking." />}{cleanupNotice}</>;
 }
 
 function Msg({

@@ -1,7 +1,68 @@
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, query } from "./_generated/server";
 import { v } from "convex/values";
+import { swapAdjustmentDocumentIdentity } from "../shared/swapAdjustmentDocument";
+import { hasUniqueVerifiedRentalEmail, rentalOwnedByAccount } from "./lib/rentalAccount";
 
 const SWAP_ADJUSTMENT_EMAIL_LEASE_MS = 5 * 60_000;
+
+/** Server-only invoice renderer data. The existing rental invoice remains immutable. */
+export const swapAdjustmentInvoiceData = query({
+  args: {
+    receiptId: v.id("rental_swap_adjustment_receipts"),
+    bookingId: v.id("bookings"),
+    key: v.string(),
+  },
+  handler: async (ctx, { receiptId, bookingId, key }) => {
+    if (!process.env.INVOICE_SECRET || key !== process.env.INVOICE_SECRET) return null;
+
+    const receipt = await ctx.db.get(receiptId);
+    if (!receipt || receipt.bookingId !== bookingId || receipt.currency !== "GBP" ||
+        !Number.isSafeInteger(receipt.cardChargePence) || receipt.cardChargePence < 0 ||
+        !Number.isSafeInteger(receipt.cardRefundPence) || receipt.cardRefundPence < 0 ||
+        !Number.isSafeInteger(receipt.accountCreditRestoredPence) || receipt.accountCreditRestoredPence < 0 ||
+        !Number.isSafeInteger(receipt.accountCreditAppliedPence ?? 0) || (receipt.accountCreditAppliedPence ?? 0) < 0 ||
+        (receipt.cardChargePence > 0 && receipt.cardRefundPence > 0)) return null;
+
+    const [swap, booking, account] = await Promise.all([
+      ctx.db.get(receipt.swapId),
+      ctx.db.get(receipt.bookingId),
+      ctx.db.get(receipt.accountId),
+    ]);
+    if (!swap || swap.status !== "applied" || !booking || !account ||
+        booking._id !== swap.bookingId || swap.accountId !== receipt.accountId ||
+        !(await rentalOwnedByAccount(ctx, booking, account))) return null;
+
+    if (receipt.requiresStockAck) {
+      if (booking.activeItemSwapId === swap._id) return null;
+      const stock = await ctx.db
+        .query("swap_stock_applied_receipts")
+        .withIndex("by_swap", (q) => q.eq("swapId", swap._id))
+        .unique();
+      if (!stock || stock.deliveryState !== "acknowledged" || stock.stockRisk === true) return null;
+    }
+
+    const identity = swapAdjustmentDocumentIdentity(
+      String(swap._id), receipt.cardChargePence, receipt.cardRefundPence, receipt.accountCreditAppliedPence ?? 0,
+    );
+    if ((receipt.documentType && receipt.documentType !== identity.documentType) ||
+        (receipt.documentNumber && receipt.documentNumber !== identity.documentNumber)) return null;
+
+    return {
+      ...identity,
+      issuedAt: receipt.issuedAt,
+      originalInvoiceNumber: receipt.originalInvoiceNumber && receipt.originalInvoiceNumber === booking.invoiceSnapshot?.number ? receipt.originalInvoiceNumber : undefined,
+      rentalReference: `DBC-${String(booking._id).slice(-8).toUpperCase()}`,
+      customerName: booking.invoiceSnapshot?.customerName ?? booking.guestName ?? account.name ?? null,
+      customerEmail: receipt.recipientEmail ?? booking.guestEmail ?? account.email ?? null,
+      currency: receipt.currency,
+      changes: receipt.changes,
+      cardChargePence: receipt.cardChargePence,
+      cardRefundPence: receipt.cardRefundPence,
+      accountCreditRestoredPence: receipt.accountCreditRestoredPence,
+      accountCreditAppliedPence: receipt.accountCreditAppliedPence ?? 0,
+    };
+  },
+});
 
 /** Due adjustments remain queryable until delivery is recorded. */
 export const dueSwapAdjustmentEmails = internalQuery({
@@ -44,7 +105,8 @@ export const claimSwapAdjustmentEmail = internalMutation({
       !booking ||
       !account ||
       booking._id !== swap.bookingId ||
-      swap.accountId !== receipt.accountId
+      swap.accountId !== receipt.accountId ||
+      !(await rentalOwnedByAccount(ctx, booking, account))
     ) {
       return null;
     }
@@ -60,10 +122,18 @@ export const claimSwapAdjustmentEmail = internalMutation({
       }
     }
 
-    const recipientEmail = receipt.recipientEmail || booking.guestEmail || account.email;
+    let recipientEmail = receipt.recipientEmail || booking.guestEmail || account.email;
+    if (typeof account.email === "string" && recipientEmail?.trim().toLowerCase() !== account.email.trim().toLowerCase()) {
+      const deliveryKey = `rental-context:rental-return:swap-${String(receipt._id)}`;
+      const existing = await ctx.db.query("email_messages")
+        .withIndex("by_provider", (q) => q.eq("providerId", deliveryKey))
+        .first();
+      if (existing || account.blockedAt != null || !(await hasUniqueVerifiedRentalEmail(ctx, account))) return null;
+      recipientEmail = account.email;
+    }
     if (typeof recipientEmail !== "string" || !recipientEmail.includes("@")) return null;
     await ctx.db.patch(receipt._id, { recipientEmail, lastAttemptAt: now });
-    return { ...receipt, recipientEmail, claimAt: now };
+    return { ...receipt, originalInvoiceNumber: receipt.originalInvoiceNumber && receipt.originalInvoiceNumber === booking.invoiceSnapshot?.number ? receipt.originalInvoiceNumber : undefined, recipientEmail, claimAt: now };
   },
 });
 

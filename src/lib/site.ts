@@ -1,13 +1,14 @@
 /** Single source of truth for brand/site facts that used to be scattered
  * as string literals across pages, prompts and metadata. Live business
  * settings (address, phone) still come from Convex `settings`. */
+import { BUSINESS_CONTACT_EMAIL } from "../../shared/businessEmail";
 
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? "https://dbcinemarentals.com";
 export const SITE_NAME = "Db Cinema Rentals";
 export const AREA = "London, United Kingdom";
 
 /** Public customer contact address. */
-export const CONTACT_EMAIL = "info@dbcinemarentals.com";
+export const CONTACT_EMAIL = BUSINESS_CONTACT_EMAIL;
 
 /** Pickup/return/delivery windows. Slots are derived from the windows. */
 export const HOURS_WINDOWS: readonly { opens: string; closes: string }[] = [

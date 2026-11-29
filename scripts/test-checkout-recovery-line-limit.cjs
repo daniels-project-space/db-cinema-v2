@@ -1,0 +1,26 @@
+const assert = require('node:assert/strict');
+const { db, load, put, setMock } = require('./lib/rentalTestHarness.cjs');
+const planning = load('convex/lib/kitPlanning.ts');
+const account = put('accounts', { email: 'basket-limit@example.invalid' });
+setMock('./lib/kitPlanning', { ...planning, requireAccount: async () => account });
+setMock('./lib/checkoutRecovery', { basketKey: () => 'fixture', recoveryBookingState: () => 'recoverable', recoveryBookingsForAccount: async () => [] });
+setMock('./rateLimit', { bump: async () => ({ allowed: true }) });
+const { sync, resume } = load('convex/checkoutRecovery.ts');
+const { expandKitCart } = load('shared/kitCart.ts');
+const { recoveryBasketSnapshot } = load('shared/recoveryBasketVersion.ts');
+const date = planning.londonDay() + 86400000 * 5;
+const lines = Array.from({ length: 100 }, (_, index) => ({ listingId: put('listings', { title: `Fixture ${index}`, slug: `fixture-${index}`, active: true, pricing: { daily: 25 }, depositAmount: 100 })._id, qty: 1, start: date, end: date }));
+lines[0].offerType = 'checkout-accessory-v1';
+(async () => {
+  const id = await sync.handler({ db }, { token: 'fixture', emailFollowupConsent: true, lines });
+  assert.equal((await db.get(id)).lines.length, 100, 'The saved basket supports the full checkout line limit');
+  const restored = await resume.handler({ db }, { token: 'fixture', id });
+  assert.equal(restored.cartLines.length, 100, 'All saved lines can be priced for restoration');
+  assert.equal(expandKitCart(restored.cartLines).length, 100, 'All saved units survive restoring into the cart');
+  assert.equal(expandKitCart(restored.cartLines)[0].offerType, 'checkout-accessory-v1', 'Restoration retains the selected offer for a fresh checkout eligibility check');
+  assert.notEqual(recoveryBasketSnapshot(lines), recoveryBasketSnapshot(lines.map(({ offerType, ...line }) => line)), 'Changing the offer invalidates stale recovery snapshots');
+  const another = { ...lines[0], listingId: put('listings', { title: 'Extra fixture' })._id };
+  await assert.rejects(() => sync.handler({ db }, { token: 'fixture', lines: [...lines, another], emailFollowupConsent: true }), /1–100/);
+  assert.throws(() => planning.linesValid(lines), /1–100/, 'Kit planning keeps its existing 50-line limit');
+  console.log('PASS checkout recovery supports 100 item lines without changing kit planning limits.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

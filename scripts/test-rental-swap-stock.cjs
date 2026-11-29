@@ -4,30 +4,117 @@ const { reserveSwapStock, applySwapStock } = load("convex/lib/rentalSwapStock.ts
 const { assertRentalInventory } = load("convex/lib/rentalInventory.ts");
 const { reservationOccupancy } = load("convex/lib/reservationOccupancy.ts");
 const { stockWindow } = load("convex/lib/stockWindows.ts");
-const ctx = { db };
+const { listingAvailability } = load("convex/availability.ts");
+const stockOperations = load("convex/swapStockOperations.ts");
+const ctx = { db, scheduler: { runAfter: async () => null } };
+const initialStockAt = Date.now();
+const stockState = put("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: initialStockAt, cursor: JSON.stringify({ version: 1, checkedAt: initialStockAt }) });
 const start = Date.UTC(2030, 1, 1), end = start + 86400000;
 const shared = put("inventory_units", { name: "Shared body", quantityOwned: 1 });
 const extra = put("inventory_units", { name: "Extra lens", quantityOwned: 1 });
 const old = put("listings", { title: "Body", active: true, components: [{ inventoryUnitId: shared._id, qty: 1 }] });
 const replacement = put("listings", { title: "Body and lens", active: true, components: [{ inventoryUnitId: shared._id, qty: 1 }, { inventoryUnitId: extra._id, qty: 1 }] });
+const lensOnly = put("listings", { title: "Lens only", active: true, components: [{ inventoryUnitId: extra._id, qty: 1 }] });
 const oldLine = { listingId: old._id, title: old.title, start, end, pickupTime: "10:00", returnTime: "12:00", qty: 1, lineTotal: 20 };
-const newLine = { ...oldLine, listingId: replacement._id, title: replacement.title };
+const newLine = { ...oldLine, listingId: replacement._id, title: replacement.title, lineInstanceId: '00000000-0000-4000-8000-000000000001' };
 const booking = put("bookings", { status: "confirmed", lineItems: [oldLine] });
 put("reservations", { bookingId: booking._id, listingId: old._id, inventoryUnitId: shared._id, start, end, qty: 1, source: "site", status: "confirmed" });
 const swap = put("rental_item_swaps", { bookingId: booking._id, status: "awaiting_payment" });
 (async () => {
+  const requested = { listingId: lensOnly._id, start, end };
+  assert.equal((await listingAvailability(ctx, requested)).available, 1, "the extra item starts available");
   await reserveSwapStock(ctx, booking, oldLine, newLine, [newLine], swap._id, Date.now() - 1);
   const held = tables.get("reservations").filter(row => row.externalRef === `swap:${swap._id}`);
   assert.equal(held.length, 1);
   assert.equal(held[0].inventoryUnitId, extra._id, "shared components are not reserved twice");
   assert(await reservationOccupancy(ctx, held[0]), "unresolved payment keeps an expired hold occupied");
+  assert.equal((await listingAvailability(ctx, requested)).available, 0, "storefront availability includes the accepted swap hold");
   await assert.rejects(assertRentalInventory(ctx, [newLine]), /already reserved/);
+  held[0].status = "cancelled";
+  assert.equal((await listingAvailability(ctx, requested)).available, 1, "a released swap hold restores storefront availability");
+  held[0].status = "hold";
   await applySwapStock(ctx, booking, oldLine, newLine, [newLine], swap._id);
+  assert.equal((await listingAvailability(ctx, requested)).available, 0, "the completed rental keeps its replacement stock unavailable");
   assert.equal(tables.get("reservations").filter(row => row.status === "confirmed" && row.bookingId === booking._id).length, 2);
   assert.equal(held[0].status, "cancelled");
   for (const row of tables.get("reservations").filter(row => row.status === "confirmed" && row.bookingId === booking._id)) {
+    assert.equal(row.lineInstanceId,newLine.lineInstanceId,'Every replacement component retains the committed booking-line identity');
     assert.equal(row.start, stockWindow(newLine, false).start, "without verified timed stock, the swap keeps the whole-day start");
     assert.equal(row.end, stockWindow(newLine, false).end, "without verified timed stock, the swap keeps the whole-day end");
+  }
+  const raceOriginalUnit = put("inventory_units", { name: "Race original", quantityOwned: 1 });
+  const raceNewUnit = put("inventory_units", { name: "Race alternative", quantityOwned: 1 });
+  const raceOriginal = put("listings", { title: "Race original", active: true, components: [{ inventoryUnitId: raceOriginalUnit._id, qty: 1 }] });
+  const raceAlternative = put("listings", { title: "Race alternative", active: true, components: [{ inventoryUnitId: raceNewUnit._id, qty: 1 }] });
+  const raceOldLine = { ...oldLine, listingId: raceOriginal._id, title: raceOriginal.title };
+  const raceNewLine = { ...oldLine, listingId: raceAlternative._id, title: raceAlternative.title };
+  const raceBooking = put("bookings", { status: "confirmed", lineItems: [raceOldLine] });
+  const raceSwap = put("rental_item_swaps", { bookingId: raceBooking._id, status: "accepted" });
+  const raceOriginalReservation = put("reservations", { bookingId: raceBooking._id, listingId: raceOriginal._id, inventoryUnitId: raceOriginalUnit._id, start, end, qty: 1, source: "site", status: "confirmed" });
+  assert.equal((await listingAvailability(ctx, { listingId: raceAlternative._id, start, end })).available, 1, "the suggested alternative starts available");
+  const competitor = put("reservations", { bookingId: "competing-rental", listingId: raceAlternative._id, inventoryUnitId: raceNewUnit._id, start, end, qty: 1, source: "rmv2", status: "confirmed" });
+  await assert.rejects(reserveSwapStock(ctx, raceBooking, raceOldLine, raceNewLine, [raceNewLine], raceSwap._id, Date.now() + 60000), /already reserved/, "stock lost after suggestion blocks the later swap claim");
+  assert.equal(raceOriginalReservation.status, "confirmed", "a failed stock claim leaves the original rental intact");
+  assert(!tables.get("reservations").some(row => row.externalRef === `swap:${raceSwap._id}`), "a failed stock claim creates no replacement hold");
+  competitor.status = "cancelled";
+  await reserveSwapStock(ctx, raceBooking, raceOldLine, raceNewLine, [raceNewLine], raceSwap._id, Date.now() + 60000);
+  competitor.status = "confirmed";
+  await assert.rejects(applySwapStock(ctx, raceBooking, raceOldLine, raceNewLine, [raceNewLine], raceSwap._id), /already reserved/, "a conflict arriving after the claim blocks settlement");
+  assert.equal(raceOriginalReservation.status, "confirmed", "a settlement conflict does not remove the booked item");
+  assert(tables.get("reservations").some(row => row.externalRef === `swap:${raceSwap._id}` && row.status === "hold"), "the unsettled claim remains fenced for reconciliation");
+  const deniedUnit = put("inventory_units", { name: "Unavailable swap unit", quantityOwned: 1 });
+  const deniedListing = put("listings", { title: "Unavailable swap", active: true, components: [{ inventoryUnitId: deniedUnit._id, qty: 1 }] });
+  const deniedBooking = put("bookings", { status: "confirmed" });
+  const deniedSwap = put("rental_item_swaps", { bookingId: deniedBooking._id, status: "accepted" });
+  const deniedHold = put("reservations", { bookingId: deniedBooking._id, listingId: deniedListing._id, inventoryUnitId: deniedUnit._id, start, end, qty: 1, source: "site", status: "hold", externalRef: `swap:${deniedSwap._id}` });
+  const deniedRequest = { operation: "acquire", args: {} };
+  const deniedOperation = put("swap_stock_operations", { swapId: deniedSwap._id, operation: "acquire", request: deniedRequest, state: "pending", leaseToken: "capacity-conflict-test" });
+  assert.equal((await listingAvailability(ctx, { listingId: deniedListing._id, start, end })).available, 0, "a pending manager claim hides its local projection");
+  await stockOperations.record.handler(ctx, { id: deniedOperation._id, token: "capacity-conflict-test", request: deniedRequest, receipt: { state: "capacity_conflict" } });
+  assert.equal(deniedHold.status, "hold", "a conflict without a confirmed rental owner and active swap remains reserved for review");
+  assert.equal((await listingAvailability(ctx, { listingId: deniedListing._id, start, end })).available, 0, "an unresolved local projection remains unavailable");
+  deniedHold.status = "cancelled";
+  assert.equal((await listingAvailability(ctx, { listingId: deniedListing._id, start, end })).available, 1, "stock becomes available after explicit resolution");
+  for (const deltaPence of [1250, 0, -1250]) {
+    const account = put("accounts", { email: `swap-conflict-${deltaPence}@example.invalid`, name: "Swap conflict test" });
+    const booking = put("bookings", { accountId: account._id, status: "confirmed", lineItems: [] });
+    const swap = put("rental_item_swaps", { bookingId: booking._id, accountId: account._id, status: "accepted", acceptedAt: Date.now(), quote: { deltaPence }, ...(deltaPence > 0 ? { paymentSessionState: "not_started" } : {}) });
+    booking.activeItemSwapId = swap._id;
+    const hold = put("reservations", { bookingId: booking._id, listingId: deniedListing._id, inventoryUnitId: deniedUnit._id, start, end, qty: 1, source: "site", status: "hold", externalRef: `swap:${swap._id}` });
+    const request = { operation: "acquire", args: { requestId: `swap-${deltaPence}` } };
+    const operation = put("swap_stock_operations", { swapId: swap._id, operation: "acquire", request, state: "pending", leaseToken: `capacity-conflict-${deltaPence}` });
+    const messagesBefore = (tables.get("messages") ?? []).length;
+    const args = { id: operation._id, token: `capacity-conflict-${deltaPence}`, request, receipt: { state: "capacity_conflict" } };
+    assert.equal(await stockOperations.record.handler(ctx, args), "capacity_conflict");
+    assert.equal(swap.status, "expired", `a pre-payment ${deltaPence}p quote closes after a definitive stock conflict`);
+    assert.equal(swap.paymentSessionState, "closed", "the unpaid quote is explicitly closed");
+    assert.equal(booking.activeItemSwapId, undefined, "the stale accepted quote no longer locks the original rental");
+    assert.equal(hold.status, "cancelled", "the failed replacement projection is released");
+    assert.equal(booking.rmv2SyncStatus, "pending", "the unlocked original booking is queued for manager sync");
+    assert.equal((tables.get("messages") ?? []).filter(row => row.meta?.kind === "rental_item_swap_unavailable" && String(row.meta?.swapId) === String(swap._id)).length, 1, "the renter is told the original kit remains unchanged");
+    assert.equal((tables.get("messages") ?? []).length, messagesBefore + 1, "one chat update is written atomically with closure");
+    assert.equal(await stockOperations.record.handler(ctx, args), "capacity_conflict");
+    assert.equal((tables.get("messages") ?? []).length, messagesBefore + 1, "duplicate conflict acknowledgements do not duplicate chat updates");
+  }
+  const ambiguousSettlements = [
+    { key: "session", status: "awaiting_payment", sessionId: "cs_maybe_paid", paymentSessionState: "open", deltaPence: 1250 },
+    { key: "session-create", status: "accepted", paymentSessionState: "creating", deltaPence: 1250 },
+    { key: "payment", status: "review", paymentIntentId: "pi_maybe_paid", deltaPence: 1250 },
+    { key: "refund", status: "review", refundJobId: "refund_maybe_created", deltaPence: -1250 },
+  ];
+  for (const settlement of ambiguousSettlements) {
+    const account = put("accounts", { email: `swap-conflict-${settlement.key}@example.invalid`, name: "Swap conflict ambiguity test" });
+    const booking = put("bookings", { accountId: account._id, status: "confirmed", lineItems: [] });
+    const swap = put("rental_item_swaps", { bookingId: booking._id, accountId: account._id, acceptedAt: Date.now(), quote: { deltaPence: settlement.deltaPence }, ...settlement });
+    booking.activeItemSwapId = swap._id;
+    const hold = put("reservations", { bookingId: booking._id, listingId: deniedListing._id, inventoryUnitId: deniedUnit._id, start, end, qty: 1, source: "site", status: "hold", externalRef: `swap:${swap._id}` });
+    const request = { operation: "acquire", args: { requestId: `swap-${settlement.key}` } }, token = `capacity-conflict-${settlement.key}`;
+    const operation = put("swap_stock_operations", { swapId: swap._id, operation: "acquire", request, state: "pending", leaseToken: token });
+    await stockOperations.record.handler(ctx, { id: operation._id, token, request, receipt: { state: "capacity_conflict" } });
+    assert.equal(swap.status, settlement.status, `${settlement.key} ambiguity keeps the settlement state locked`);
+    assert.equal(booking.activeItemSwapId, swap._id, `${settlement.key} ambiguity preserves the rental lock`);
+    assert.equal(hold.status, "hold", `${settlement.key} ambiguity preserves the local stock projection`);
+    assert.equal((tables.get("admin_notifications") ?? []).filter(row => row.eventKey === `swap-unavailable-settlement-review:${swap._id}`).length, 1, "the owner is alerted to the unresolved settlement");
   }
   const preciseUnit = put("inventory_units", { name: "Precise kit", quantityOwned: 1 });
   const preciseOld = put("listings", { title: "Precise original", active: true, components: [{ inventoryUnitId: preciseUnit._id, qty: 1 }] });
@@ -37,19 +124,20 @@ const swap = put("rental_item_swaps", { bookingId: booking._id, status: "awaitin
   const preciseBooking = put("bookings", { status: "confirmed", lineItems: [preciseLine] });
   put("reservations", { bookingId: preciseBooking._id, listingId: preciseOld._id, inventoryUnitId: preciseUnit._id, ...stockWindow(preciseLine, true), qty: 1, source: "site", status: "confirmed" });
   const preciseSwap = put("rental_item_swaps", { bookingId: preciseBooking._id, status: "awaiting_payment" });
-  put("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", cursor: JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: Date.now() }) });
+  const stockSyncAt = Date.now();
+  Object.assign(stockState, { status: "ok", lastSyncedAt: stockSyncAt, cursor: JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: stockSyncAt }) });
   await reserveSwapStock(ctx, preciseBooking, preciseLine, preciseReplacement, [preciseReplacement], preciseSwap._id, Date.now() + 60000);
   await applySwapStock(ctx, preciseBooking, preciseLine, preciseReplacement, [preciseReplacement], preciseSwap._id);
   const preciseRow = tables.get("reservations").find(row => row.status === "confirmed" && row.bookingId === preciseBooking._id);
   assert.equal(preciseRow.start, stockWindow(preciseReplacement, true).start, "verified timed stock uses the pickup time");
   assert.equal(preciseRow.end, stockWindow(preciseReplacement, true).end, "verified timed stock uses the return time and buffer");
   const exposure=load("convex/lib/rentalExposure.ts");
-  const expensive=put("listings",{title:"High value replacement",active:true,depositAmount:14900,components:[{inventoryUnitId:extra._id,qty:1}]});
+  const expensive=put("listings",{title:"High value replacement",active:true,depositAmount:11900,components:[{inventoryUnitId:extra._id,qty:1}]});
   const inexpensive=put("listings",{title:"Other kit",active:true,depositAmount:200,components:[{inventoryUnitId:shared._id,qty:1}]});
   const renter=put("accounts",{email:"swap-exposure@example.invalid"});
   const pendingBooking=put("bookings",{guestEmail:renter.email,status:"confirmed",lineItems:[oldLine],replacementValues:[{listingId:old._id,unitPence:10000}]});
   const pendingSwap=put("rental_item_swaps",{bookingId:pendingBooking._id,status:"awaiting_payment",lineIndex:0,newLine:{...oldLine,listingId:expensive._id}});
   pendingBooking.activeItemSwapId=pendingSwap._id;
-  await assert.rejects(exposure.assertRenterExposure(ctx,{guestEmail:renter.email,status:"pending_payment",lineItems:[{...oldLine,listingId:inexpensive._id}]}),/£15,000/);
+  await assert.rejects(exposure.assertRenterExposure(ctx,{guestEmail:renter.email,status:"pending_payment",lineItems:[{...oldLine,listingId:inexpensive._id}]}),/£12,000/);
   console.log("PASS swap stock: whole-kit availability, shared component delta, unresolved expiry and atomic reservation conversion.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

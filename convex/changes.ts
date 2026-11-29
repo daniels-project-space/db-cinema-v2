@@ -1,17 +1,27 @@
 import {stockWindow} from "./lib/stockWindows";
+import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { assertSwapStockReconciled } from "./lib/swapStockFence";
 import {bookingStockLines,rentalWindow} from "../shared/rentalWindow";
-import {assertRentalInventory} from "./lib/rentalInventory";
-import {assertRentalAllocation} from "./lib/rentalAllocation";
+import {assertRentalInventory, RentalInventoryUnavailableError} from "./lib/rentalInventory";
+import {assertRentalAllocation,assertScheduleInventoryResolved} from "./lib/rentalAllocation";
 import { schedulePickupHold } from "./pickupSecurity";
 import { assertRenterExposure } from "./lib/rentalExposure";
 import { postRentalMessage } from "./lib/rentalChat";
-import { belongsToRentalAccount } from "./lib/rentalAccount";
+import { belongsToRentalAccount, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { mutation, internalMutation, internalQuery, internalAction } from "./_generated/server";
+import { internalMutation as fencedInternalMutation } from "./fencedMutations";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { assertFreshSharedStock } from "./lib/shared_stock_sync";
 import { peak, type Iv } from "./availability";
+import { bookingVerificationProvenance } from "../shared/renterRentalActionGate";
+import { verificationCoversPickups } from "../shared/verificationProgress";
+import { storedBookingComponents } from "./lib/bookingComponentAllocation";
+import { assertFutureReschedulePickups } from "./lib/rescheduleValidation";
+import { extensionDecisionSnapshot } from "../shared/extensionDecisionSnapshot";
+import { queueOwnerNotification } from "./lib/adminPush";
+import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 
 const DAY = 86400000;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -33,49 +43,8 @@ export const requestBookingChange = mutation({
     extraDays: v.optional(v.number()),
     note: v.optional(v.string()),
   },
-  handler: async (ctx, a) => {
-    if (process.env.CUSTOMER_BOOKING_ACTIONS !== "true")
-      throw new Error("Changes aren't available online yet — please contact us.");
-    const s = await ctx.db.query("sessions").withIndex("by_token", (q) => q.eq("token", a.token)).first();
-    const acct: any = s ? await ctx.db.get(s.accountId) : null;
-    const b = await ctx.db.get(a.bookingId);
-    if(!s||(s.expiresAt??0)<=Date.now())throw Error("Please sign in again");
-    if (!acct || !b || acct.blockedAt!=null || !belongsToRentalAccount(b,acct)) throw new Error("unauthorized");
-    if(b.cancellationDecision)throw Error("Cancellation is in progress");
-    if (!["confirmed", "active"].includes(b.status)) throw new Error("This booking can't be changed online.");
-    if (a.type === "reschedule" && (a.requestedStart == null || a.requestedEnd == null)) throw new Error("Pick new dates.");
-    if (a.type === "reschedule") {
-      // an out-now rental can only be EXTENDED — moving its window would free the inventory while
-      // the gear is still physically with the customer, opening a double-booking hole.
-      if (b.status !== "confirmed") throw new Error("An active rental can only be extended — contact us to change a pickup that's already out.");
-      const ns = a.requestedStart!, ne = a.requestedEnd!;
-      if (ne <= ns) throw new Error("End date must be after the start date.");
-      // a reschedule is a SHIFT, not a resize — extra days must go through Extend (which charges).
-      const origStart = Math.min(...b.lineItems.map((li) => li.start));
-      const origEnd = Math.max(...b.lineItems.map((li) => li.end));
-      const newDays = Math.round((ne - ns) / DAY), origDays = Math.round((origEnd - origStart) / DAY);
-      if (newDays !== origDays) throw new Error(`A reschedule keeps the same ${origDays}-day length — use "Add day" to extend.`);
-      if (ns < Date.now() - DAY) throw new Error("Pick a start date in the future.");
-    }
-    if (a.type === "extend") throw new Error("Use Request extension in your rental chat to review the dates and price first.");
-    // one open request at a time per booking
-    const open = (await ctx.db.query("booking_change_requests").withIndex("by_booking", (q) => q.eq("bookingId", a.bookingId)).collect())
-      .find((r) => r.status === "pending" || r.status === "awaiting_payment");
-    if (open) throw new Error("You already have a pending change on this booking.");
-
-    const requestId = await ctx.db.insert("booking_change_requests", {
-      bookingId: a.bookingId, accountId: acct._id, type: a.type,
-      lineItemIndexes: a.lineItemIndexes, requestedStart: a.requestedStart, requestedEnd: a.requestedEnd,
-      extraDays: a.extraDays, note: a.note, status: "pending", createdAt: Date.now(),
-    });
-    const idxs = a.lineItemIndexes?.length ? a.lineItemIndexes : b.lineItems.map((_, i) => i);
-    const names = idxs.map((i) => b.lineItems[i]?.title).filter(Boolean).join(", ");
-    const msg = a.type === "reschedule"
-      ? `You asked to reschedule your rental to ${iso(a.requestedStart!)} → ${iso(a.requestedEnd!)} — we'll confirm shortly.`
-      : `You asked to extend ${names || "your rental"} by ${a.extraDays} day${a.extraDays! > 1 ? "s" : ""} — we'll confirm shortly.`;
-    await postRentalMessage(ctx, { accountId: acct._id, bookingId: a.bookingId, sender: "system", text: msg, });
-    await ctx.scheduler.runAfter(0, internal.changes._changeAlert, { requestId });
-    return { ok: true, requestId };
+  handler: async () => {
+    throw new Error("This older change-request route is retired. Send your request from the rental conversation so availability, accepted terms, and any payment are checked together.");
   },
 });
 
@@ -100,6 +69,37 @@ export const _changeAlert = internalAction({
     if (!token || !chat) return;
     const r: any = await ctx.runQuery(internal.changes._getRequest, { requestId });
     if (!r) return;
+    if (r.type === "extend") {
+      if (r.status !== "pending" || r.adminLateTerms || !Array.isArray(r.quoteItems) || !r.quoteItems.length || !Number.isFinite(r.priceDelta) || !r.requestedReturnTime) return;
+      const botId = /^(\d+):/.exec(token)?.[1];
+      if (!botId || !/^-?\d+$/.test(chat)) return;
+      const reviewToken = crypto.randomUUID().replaceAll("-", "");
+      const snapshot = extensionDecisionSnapshot(r);
+      const lines = r.quoteItems.map((item: any) => `${item.qty} × ${item.title} · return ${iso(item.end)} at ${r.requestedReturnTime} · £${item.lineTotal.toFixed(2)}`);
+      const text = [`Extension request`, r.guestEmail, ...lines, `Extra days: ${r.extraDays}`, `Total: £${r.priceDelta.toFixed(2)}`, `Account credit: £${((r.creditAppliedPence ?? 0) / 100).toFixed(2)}`, `Card due: £${((r.cardDuePence ?? Math.round(r.priceDelta * 100)) / 100).toFixed(2)}`, "Original return dates remain until payment and confirmation."].join("\n");
+      if (text.length > 3500) return;
+      const claimed = await ctx.runMutation(internal.changes.createExtensionReview, { token: reviewToken, requestId, snapshot, botId, chatId: chat, text });
+      if (!claimed) return;
+      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat, text, reply_markup: { inline_keyboard: [[
+          { text: "✅ Approve", callback_data: `ext:a:${reviewToken}` },
+          { text: "❌ Decline", callback_data: `ext:d:${reviewToken}` },
+        ]] } }),
+      });
+      const sent: any = await response.json();
+      if (!response.ok || !sent?.ok || !Number.isSafeInteger(sent.result?.message_id) || String(sent.result?.chat?.id) !== chat || sent.result?.text !== text) return;
+      let bound = false;
+      for (let attempt = 0; attempt < 3 && !bound; attempt++) {
+        try {
+          await ctx.runMutation(internal.changes.bindExtensionReview, { token: reviewToken, messageId: sent.result.message_id });
+          bound = true;
+        } catch (error) {
+          if (attempt === 2) throw error;
+        }
+      }
+      return;
+    }
     const detail = r.type === "extend"
       ? `+${r.extraDays} day(s)`
       : `New dates: ${iso(r.requestedStart)} → ${iso(r.requestedEnd)}`;
@@ -117,11 +117,85 @@ export const _changeAlert = internalAction({
   },
 });
 
+export const createExtensionReview = internalMutation({
+  args: { token: v.string(), requestId: v.id("booking_change_requests"), snapshot: v.string(), botId: v.string(), chatId: v.string(), text: v.string() },
+  handler: async (ctx, args) => {
+    if (!/^[a-f0-9]{32}$/.test(args.token)) throw Error("Invalid review token.");
+    const request = await ctx.db.get(args.requestId);
+    if (!request || request.type !== "extend" || request.status !== "pending" || extensionDecisionSnapshot(request) !== args.snapshot) throw Error("Extension changed before the alert was sent.");
+    const existing = await ctx.db.query("telegram_extension_reviews").withIndex("by_request", q => q.eq("requestId", args.requestId)).take(100);
+    if (existing.length >= 100 || existing.some(review => review.snapshot === args.snapshot)) return false;
+    await ctx.db.insert("telegram_extension_reviews", { ...args, createdAt: Date.now() });
+    await ctx.scheduler.runAfter(90000, internal.changes.checkExtensionAlert, { token: args.token });
+    return true;
+  },
+});
+
+export const checkExtensionAlert = internalMutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const review = await ctx.db.query("telegram_extension_reviews").withIndex("by_token", q => q.eq("token", token)).unique();
+    if (!review || review.messageId !== undefined) return;
+    const request = await ctx.db.get(review.requestId);
+    if (!request || request.type !== "extend" || request.status !== "pending" || extensionDecisionSnapshot(request) !== review.snapshot) return;
+    await queueOwnerNotification(ctx, { eventKey: `extension-telegram-unconfirmed:${review.requestId}`, kind: "extension_alert_failure", accountId: request.accountId, bookingId: request.bookingId, title: "Extension request needs review", body: "Telegram delivery could not be confirmed. Review the request in the rental conversation; the original return time still applies." });
+  },
+});
+
+export const checkExtensionRequestAlert = internalMutation({
+  args: { requestId: v.id("booking_change_requests") },
+  handler: async (ctx, { requestId }) => {
+    const request = await ctx.db.get(requestId);
+    if (!request || request.type !== "extend" || request.status !== "pending") return;
+    const reviews = await ctx.db.query("telegram_extension_reviews").withIndex("by_request", q => q.eq("requestId", requestId)).take(100);
+    if (reviews.some(review => review.snapshot === extensionDecisionSnapshot(request) && review.messageId !== undefined)) return;
+    await queueOwnerNotification(ctx, { eventKey: `extension-telegram-unconfirmed:${requestId}`, kind: "extension_alert_failure", accountId: request.accountId, bookingId: request.bookingId, title: "Extension request needs review", body: "Telegram delivery could not be confirmed. Review the request in the rental conversation; the original return time still applies." });
+  },
+});
+
+export const bindExtensionReview = internalMutation({
+  args: { token: v.string(), messageId: v.number() },
+  handler: async (ctx, { token, messageId }) => {
+    const review = await ctx.db.query("telegram_extension_reviews").withIndex("by_token", q => q.eq("token", token)).unique();
+    if (!review || !Number.isSafeInteger(messageId) || messageId <= 0 || (review.messageId !== undefined && review.messageId !== messageId)) throw Error("Invalid extension alert binding.");
+    if (review.messageId === messageId) return;
+    await ctx.db.patch(review._id, { messageId });
+  },
+});
+
+export const extensionReview = internalQuery({
+  args: { token: v.string(), botId: v.string(), chatId: v.string(), messageId: v.number(), text: v.string() },
+  handler: async (ctx, args) => {
+    const review = await ctx.db.query("telegram_extension_reviews").withIndex("by_token", q => q.eq("token", args.token)).unique();
+    if (!review || review.botId !== args.botId || review.chatId !== args.chatId || review.messageId !== args.messageId || review.text !== args.text || Date.now() - review.createdAt > 7 * DAY) return null;
+    return { requestId: review.requestId, snapshot: review.snapshot };
+  },
+});
+
+export const resolveExtensionReview = internalAction({
+  args: { token: v.string(), action: v.union(v.literal("approve"), v.literal("decline")), botId: v.string(), chatId: v.string(), messageId: v.number(), text: v.string(), callbackQueryId: v.string() },
+  handler: async (ctx, args) => {
+    const review: any = await ctx.runQuery(internal.changes.extensionReview, { token: args.token, botId: args.botId, chatId: args.chatId, messageId: args.messageId, text: args.text });
+    let result = "Review this request in the admin panel";
+    if (review) {
+      try {
+        if (args.action === "approve") await ctx.runAction(internal.rentalExtensionPayments.approveFromOwnerWebhook, { requestId: review.requestId, expectedDecisionSnapshot: review.snapshot });
+        else await ctx.runMutation(internal.rentalExtensions.declineFromOwnerWebhook, { requestId: review.requestId, expectedDecisionSnapshot: review.snapshot });
+        result = args.action === "approve" ? "Approved" : "Declined";
+      } catch { result = "Request changed or needs review in the admin panel"; }
+    }
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (botToken) await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ callback_query_id: args.callbackQueryId, text: result }) }).catch(() => {});
+  },
+});
+
 export const _decline = internalMutation({
   args: { requestId: v.id("booking_change_requests") },
   handler: async (ctx, { requestId }) => {
     const r = await ctx.db.get(requestId);
-    if (!r || r.status !== "pending") return { ok: false };
+    if (!r || r.status !== "pending" || r.type !== "reschedule") return { ok: false };
+    const [booking, account] = await Promise.all([ctx.db.get(r.bookingId), ctx.db.get(r.accountId)]);
+    if (!account || account.blockedAt != null || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("The rental ownership changed. Review this request before proceeding.");
     await ctx.db.patch(requestId, { status: "declined", resolvedAt: Date.now() });
     await postRentalMessage(ctx, { accountId: r.accountId, bookingId: r.bookingId, sender: "system", text: "We couldn't make that change this time — your rental is unchanged. Reply here and we'll help find an option.", });
     return { ok: true };
@@ -129,29 +203,44 @@ export const _decline = internalMutation({
 });
 
 /** Reschedule = move the WHOLE booking to new dates (after availability re-check excluding self). */
-export const _applyReschedule = internalMutation({
+export const _applyReschedule = fencedInternalMutation({
   args: { requestId: v.id("booking_change_requests") },
   handler: async (ctx, { requestId }) => {
     const r = await ctx.db.get(requestId);
     if (!r || r.status !== "pending" || r.type !== "reschedule") return { ok: false, reason: "gone" };
     const b = await ctx.db.get(r.bookingId);
     if (!b || r.requestedStart == null || r.requestedEnd == null) return { ok: false, reason: "gone" };
-    if(b.cancellationDecision||b.returnDecision||b.activeAdditionId||b.activeDeliveryQuoteId||b.activeExtensionId||b.activePriceAdjustmentId||b.activeItemSwapId||b.status!=="confirmed")throw Error("This rental can no longer be rescheduled");
+    const account = await ctx.db.get(r.accountId);
+    if (!account || account.blockedAt != null || !await rentalOwnedByAccount(ctx, b, account)) throw Error("The rental ownership changed. Review this request before proceeding.");
+    if(hasBlockingRentalOperation(b)||b.status!=="confirmed")throw Error("This rental can no longer be rescheduled");
+    if (!await rentalVerificationSourceAllowed(ctx, b)) throw Error("Verification needs checking before changing pickup dates or times.");
     await assertSwapStockReconciled(ctx, r.bookingId);
     const newStart = r.requestedStart, newEnd = r.requestedEnd;
-    const lines=bookingStockLines(b).map(li=>({...li,start:newStart,end:newEnd}));
-    try{await assertRentalInventory(ctx,lines,r.bookingId);}catch{
+    const existingLines=bookingStockLines(b);
+    const originalStart=existingLines[0]?.start,originalEnd=existingLines[0]?.end;
+    if (!existingLines.length || !Number.isSafeInteger(newStart) || !Number.isSafeInteger(newEnd) || newEnd < newStart ||
+        existingLines.some(line => line.start !== originalStart || line.end !== originalEnd || !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end < line.start) ||
+        newEnd - newStart !== originalEnd - originalStart)
+      throw Error("This change alters item periods or rental duration. Review it in the rental controls before proceeding.");
+    const lines=existingLines.map(li=>({...li,start:newStart,end:newEnd}));
+    assertFutureReschedulePickups(lines);
+    if (bookingVerificationProvenance(b) === "didit" && !verificationCoversPickups({ ...b, lineItems: lines }))
+      throw Error("The new pickup is after verification expires, or its time is missing. Complete a new verification before rescheduling.");
+    const reservations=await ctx.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",r.bookingId)).collect();
+    assertScheduleInventoryResolved(reservations);
+    await assertFreshSharedStock(ctx);
+    try{await assertRentalInventory(ctx,lines,r.bookingId);}catch(error){
+      if (!(error instanceof RentalInventoryUnavailableError)) throw error;
       await ctx.db.patch(requestId,{status:"declined",resolvedAt:Date.now(),note:"unavailable"});
       await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:"system",text:`Sorry — this complete kit is unavailable for ${iso(newStart)} → ${iso(newEnd)}. Your rental is unchanged; reply here and we'll find an option.`});
       return {ok:false,reason:"unavailable"};
     }
     await assertRenterExposure(ctx,b,lines);
-    const reservations=await ctx.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",r.bookingId)).collect();
     const mode=await assertRentalAllocation(ctx,b,reservations);
-    await ctx.db.patch(r.bookingId,{lineItems:lines});
+    await ctx.db.patch(r.bookingId,{lineItems:lines,cancellationPolicyStart:newStart});
     await schedulePickupHold(ctx,{...b,lineItems:lines});
     for(const res of reservations)if(["confirmed","active","hold"].includes(res.status))await ctx.db.patch(res._id,{status:"cancelled"});
-    for(const li of lines){const listing=await ctx.db.get(li.listingId);const window=mode==="legacy"?{start:li.start,end:li.end}:stockWindow(li,mode==="precise");for(const comp of listing!.components)await ctx.db.insert("reservations",{inventoryUnitId:comp.inventoryUnitId,listingId:li.listingId,bookingId:r.bookingId,...window,qty:comp.qty*li.qty,source:"site",status:"confirmed"});}
+    for(const li of lines){const listing=await ctx.db.get(li.listingId);const window=mode==="legacy"?{start:li.start,end:li.end}:stockWindow(li,mode==="precise");const components=await storedBookingComponents(ctx,li,r.bookingId)??listing!.components;for(const comp of components)await ctx.db.insert("reservations",{inventoryUnitId:comp.inventoryUnitId,listingId:li.listingId,...(li.lineInstanceId?{lineInstanceId:li.lineInstanceId}:{}),bookingId:r.bookingId,...window,qty:comp.qty*li.qty,source:"site",status:"confirmed"});}
     await ctx.db.patch(requestId, { status: "applied", resolvedAt: Date.now() });
     await postRentalMessage(ctx, { accountId: r.accountId, bookingId: r.bookingId, sender: "system", text: `Done — your rental is rescheduled to ${iso(newStart)} → ${iso(newEnd)}. ✓`, });
     await ctx.scheduler.runAfter(0, internal.notify.changeEmail, { bookingId: r.bookingId, kind: "rescheduled", detail: `${iso(newStart)} → ${iso(newEnd)}` });
@@ -164,24 +253,26 @@ export const _applyReschedule = internalMutation({
 export const resolveChange = internalAction({
   args: {
     requestId: v.id("booking_change_requests"),
-    action: v.string(),
+    action: v.union(v.literal("approve"), v.literal("decline")),
     callbackQueryId: v.optional(v.string()),
     chatId: v.optional(v.number()),
     messageId: v.optional(v.number()),
   },
   handler: async (ctx, { requestId, action, callbackQueryId, chatId, messageId }) => {
+    if (action !== "approve" && action !== "decline") throw Error("Invalid change action.");
     const r: any = await ctx.runQuery(internal.changes._getRequest, { requestId });
     let result = "Already handled";
     if (r && r.status === "pending") {
-      if (action === "decline") {
-        await ctx.runMutation(internal.changes._decline, { requestId });
-        result = "Declined ❌";
+      if (r.type === "extend") {
+        result = "Review this extension in the admin panel";
+      } else if (action === "decline") {
+        const declined: any = await ctx.runMutation(internal.changes._decline, { requestId });
+        result = declined?.ok ? "Declined ❌" : "Already handled";
       } else if (r.type === "reschedule") {
         const res: any = await ctx.runMutation(internal.changes._applyReschedule, { requestId });
-        result = res?.ok ? "Rescheduled ✓" : "Unavailable — declined";
+        result = res?.ok ? "Rescheduled ✓" : res?.reason === "unavailable" ? "Unavailable — declined" : "Already handled";
       } else {
-        await ctx.runAction(internal.rentalExtensionPayments.approveFromOwnerWebhook, { requestId });
-        result = "Approved — pay link sent to chat";
+        throw Error("Invalid change request type.");
       }
     }
     const token = process.env.TELEGRAM_BOT_TOKEN;

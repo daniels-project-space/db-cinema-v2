@@ -1,0 +1,45 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+
+const fixture = path.join(__dirname, 'test-checkout-visual-browser.cjs');
+let source = fs.readFileSync(fixture, 'utf8');
+function replace(before, after) {
+  if (!source.includes(before)) throw Error(`Checkout fixture changed: ${before}`);
+  source = source.replace(before, after);
+}
+replace('validPairs:[{pickupTime:\'10:00\',returnTime:\'12:00\'}]}:ref===\'availability.forTimeSlots\'', 'validPairs:[],unavailableLineIndices:[0]}:ref===\'availability.forTimeSlots\'');
+replace('@/components/cart/ReplacementSets":`export function ReplacementSets({item}){return <div data-testid="replacement-group">{item.title}</div>}`', '@/components/cart/ReplacementSets":`export {ReplacementSets} from "@actual/replacement"`');
+replace("build.onResolve({filter:/^@actual\\/checkout-status$/}", "build.onResolve({filter:/^@actual\\/replacement$/},()=>({path:path.join(root,'src/components/cart/ReplacementSets.tsx')}));\n  build.onResolve({filter:/^@actual\\/checkout-status$/}");
+replace('query:async()=>null', 'query:async(ref,args)=>window.__query(ref,args)');
+replace("clear(){lines=[];notify()},updateDates", "clear(){lines=[];notify()},async switchSetAsync(expected,keys,replacements){if(JSON.stringify(lines)!==expected)throw Error('Basket changed');lines=[...lines.filter(line=>!keys.includes(line.key)),...replacements.map((line,index)=>({...line,key:'replacement-'+index}))];notify()},updateDates");
+replace("window.__query=(ref,args)=>ref==='settings.get'?", "window.__query=(ref,args)=>ref==='cartReplacements.sets'?(new URLSearchParams(location.search).get('state')==='missing'?null:new URLSearchParams(location.search).get('state')==='refresh'?{status:'refresh_required'}:{status:'ready',keys:[args.sourceKey],requested:1,originalTotal:200,options:[{id:'alternative',total:210,items:[{listingId:'alternative',slug:'alternative',title:'Replacement camera',heroImage:null,days:2,perDay:105,total:210,deposit:0}]}],singles:[]}):ref==='settings.get'?");
+const ready = "  await until(`!!document.querySelector('[data-testid=\"checkout-pay-button\"]')`,'Checkout page renders');";
+replace(ready, ready + `
+  await until(\`!!document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary')\`,'Real replacement component renders');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-checkout-item-times="fixture-camera"] a')?.getAttribute('href')\`),'#checkout-schedule-alternatives','The affected item links directly to available checkout alternatives');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-checkout-item-times="fixture-lens"] [role="status"]')\`),null,'A different item is not incorrectly marked unavailable');
+  assert.equal(await browser.evaluate(\`document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary').textContent\`),'Switch to this');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'Payment remains disabled without times');
+  await browser.evaluate(\`document.querySelector('[data-testid="checkout-shared-times"]').click()\`);
+  await until(\`!document.querySelector('[data-testid="checkout-shared-times"]').checked\`,'Individual scheduling can be selected');
+  assert.match(await browser.evaluate(\`document.querySelector('#checkout-schedule-alternatives').textContent\`),/Some items need a change/,'A genuinely unavailable line keeps actionable alternatives without a misleading shared-time warning');
+  await browser.evaluate(\`document.querySelector('[data-testid="checkout-shared-times"]').click()\`);
+  await until(\`document.querySelector('[data-testid="checkout-shared-times"]').checked\`,'Shared scheduling can be restored');
+  await browser.evaluate(\`document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary').click()\`);
+  await until(\`window.__cartLines.some(item=>item.listingId==='alternative')\`,'The replacement changes the real checkout basket');
+  assert.equal(await browser.evaluate(\`window.__cartLines.some(item=>item.listingId==='listing-lens')\`),true,'Other basket lines survive');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'A replacement does not bypass stock and time validation');
+  for(const [state,expected] of [['missing','couldn’t find this item'],['refresh','Checking the latest stock']]) {
+    await browser.cmd('Page.navigate',{url:\`http://127.0.0.1:\${server.address().port}/checkout?state=\${state}\`});
+    await until(\`document.querySelector('section[aria-label="Schedule alternatives"]')?.textContent.includes(\${JSON.stringify(expected)})\`,state+' stock state renders');
+    assert.equal(await browser.evaluate(\`!!document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary')\`),false,'Unconfirmed alternatives cannot be selected');
+    assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'Unknown or refreshing stock never enables payment');
+  }
+  console.log('PASS actual checkout and replacement components: pre-time switch preserves the remaining basket and payment stays blocked');
+  return;
+`);
+const testModule = new Module(fixture, module);
+testModule.filename = fixture;
+testModule.paths = Module._nodeModulePaths(path.dirname(fixture));
+testModule._compile(source, fixture);

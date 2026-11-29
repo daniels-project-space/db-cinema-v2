@@ -1,13 +1,19 @@
 "use node";
 import {rentalEmail} from "../shared/rentalEmail";
-import { createHash,randomBytes } from "node:crypto";
+import { createHash,createHmac,randomBytes } from "node:crypto";
 import { internalAction,action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v,ConvexError } from "convex/values";
 import { sendMail } from "./lib/mailer";
+import { sendGmail } from "./gmailTransport";
 const hash=(secret:string)=>createHash("sha256").update(secret).digest("hex");
+const outboxSecret=(nonce:string)=>{
+ const encoded=process.env.ACCOUNT_ACCESS_OUTBOX_KEY_V1??"",key=Buffer.from(encoded,"base64");
+ if(key.length!==32||key.toString("base64")!==encoded||!/^[a-f0-9]{64}$/.test(nonce))return null;
+ return createHmac("sha256",key).update("db-cinema-signin-v1\0").update(nonce).digest("base64url");
+};
 const accessQuery=(next?:"chat"|"review"|"verification",bookingId?:string)=>{
- const query=new URLSearchParams();if(next==="chat")query.set("next","chat");if((next==="review"||next==="verification")&&bookingId){query.set("next",next);query.set("rental",bookingId);}const value=query.toString();return value?`?${value}`:"";
+ const query=new URLSearchParams();if(next==="chat")query.set("next","chat");if((next==="review"||next==="verification")&&bookingId)query.set("next",next);if((next==="chat"||next==="review"||next==="verification")&&bookingId)query.set("rental",bookingId);const value=query.toString();return value?`?${value}`:"";
 };
 export const sendForSignup=internalAction({args:{email:v.string(),credentialHash:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings"))},handler:async(ctx,a):Promise<void>=>{
  const secret=randomBytes(32).toString("base64url"),claim:any=await ctx.runMutation(internal.accountClaims.prepareSignup,{email:a.email,credentialHash:a.credentialHash,secretHash:hash(secret)});if(!claim)return;
@@ -26,11 +32,36 @@ export const retryRentalAccess=internalAction({args:{},handler:async(ctx):Promis
  for(const bookingId of due)await ctx.scheduler.runAfter(0,internal.accountAccess.sendForRental,{bookingId});
 }});
 export const requestSignIn=action({args:{email:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings"))},handler:async(ctx,{email,next,bookingId}):Promise<{ok:true}>=>{
+ if(process.env.ACCOUNT_ACCESS_SIGNIN_OUTBOX_ENABLED==="true"){
+  const nonce=randomBytes(32).toString("hex"),secret=outboxSecret(nonce);if(!secret)return {ok:true};
+  const origin=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
+  await ctx.runMutation(internal.accountClaims.prepareSignIn,{email,secretHash:hash(secret),outbox:{nonce,keyVersion:1,transport:"gmail",origin,...(next?{next}:{}),...(bookingId?{destinationBookingId:bookingId}:{})}});
+  return {ok:true};
+ }
  const secret=randomBytes(32).toString("base64url"),claim:any=await ctx.runMutation(internal.accountClaims.prepareSignIn,{email,secretHash:hash(secret)});
  if(claim)await ctx.scheduler.runAfter(0,internal.accountAccess.sendSignIn,{email:claim.email,secret,next,bookingId});
  return {ok:true};
 }});
+export const sendSignInOutbox=internalAction({args:{linkId:v.id("account_access_links")},handler:async(ctx,{linkId}):Promise<void>=>{
+ const claim=await ctx.runQuery(internal.accountClaims.signInOutbox,{linkId});if(!claim)return;
+ const secret=outboxSecret(claim.nonce);if(!secret||hash(secret)!==claim.secretHash)return;
+ const fingerprint=Buffer.from(process.env.GMAIL_DELIVERY_FINGERPRINT_KEY??"","base64");if(fingerprint.length!==32)return;
+ const gmailAttemptKey=createHmac("sha256",fingerprint).update("event").update("\0").update(`account-signin:${linkId}`).digest("hex");
+ if(!await ctx.runMutation(internal.accountClaims.fenceSignInDispatch,{linkId,gmailAttemptKey}))return;
+ const html=`<h2>Your rental workspace</h2><p><a href="${claim.origin}/account/access${accessQuery(claim.next,claim.destinationBookingId)}#${encodeURIComponent(secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`;
+ await sendGmail(ctx,{to:claim.email,subject:"Sign in to DB Cinema Rentals",html,deliveryKey:`account-signin:${linkId}`,privacyClass:"account_security"},{signInLinkId:linkId});
+}});
+export const requestGuestRecovery=action({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args):Promise<{sent:boolean}>=>{
+ const secret=randomBytes(32).toString("base64url"),claim:any=await ctx.runMutation(internal.accountClaims.prepareGuestRecovery,{...args,secretHash:hash(secret)});
+ if(claim){
+  const app=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
+  const ok=await sendMail({to:claim.email,subject:"Confirm your DB Cinema rental",html:rentalEmail({title:"Confirm your rental",preview:"Securely restore access to your rental.",url:`${app}/account/access?next=chat&rental=${encodeURIComponent(args.bookingId)}#${encodeURIComponent(secret)}`,button:"Confirm rental access",body:"<p>Use this private link to restore access to your rental. It expires in one hour and works once.</p><p>If you did not request this link, you can ignore this email.</p>"})});
+  if(!ok)throw Error("We could not send the confirmation email. Please try again later.");
+ }
+ return {sent:!!claim};
+}});
 export const sendSignIn=internalAction({args:{email:v.string(),secret:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings")),attempt:v.optional(v.number())},handler:async(ctx,a):Promise<void>=>{
+ if(!await ctx.runQuery(internal.accountClaims.signInDeliveryEligible,{email:a.email,secretHash:hash(a.secret)}))return;
  const app=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
  const ok=await sendMail(ctx, {to:a.email,subject:"Sign in to DB Cinema Rentals",html:`<h2>Your rental workspace</h2><p><a href="${app}/account/access${accessQuery(a.next,a.bookingId)}#${encodeURIComponent(a.secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`});
  if(!ok){

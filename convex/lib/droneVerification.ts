@@ -13,7 +13,9 @@ export function isDroneAircraftName(name: string) {
 
 /** Classify the current kit, including actual aircraft nested inside a bundle. */
 export async function requiresDroneLicence(ctx: any, booking: any): Promise<boolean> {
-  for (const line of booking.lineItems ?? []) {
+  const lineItems = Array.isArray(booking?.lineItems) ? booking.lineItems : [];
+  for (const line of lineItems) {
+    if (!line || typeof line !== "object" || Array.isArray(line)) return true;
     const listing = await ctx.db.get(line.listingId);
     // A typed camera/gimbal takes precedence over a stale category label.
     if ((listing?.itemType === "drone" || !listing?.itemType && /^drones?$/i.test(listing?.category ?? "")) &&

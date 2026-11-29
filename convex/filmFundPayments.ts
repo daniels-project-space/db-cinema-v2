@@ -20,9 +20,17 @@ export const fulfill=internalAction({args:{sessionId:v.string()},handler:async(c
  const entry:any=await ctx.runQuery(internal.filmFundEntries.byExternalId,{id:s.metadata.filmFundEntryId});if(!entry||entry.sessionId!==s.id)return {included:false,paid:false};
  const pi=typeof s.payment_intent==="string"?s.payment_intent:s.payment_intent?.id;if(!pi)throw Error("Entry payment receipt missing.");
  const payment=await stripe().paymentIntents.retrieve(pi);const charge=typeof payment.latest_charge==="string"?await stripe().charges.retrieve(payment.latest_charge):payment.latest_charge;
- if(charge?.refunded){await ctx.runMutation(internal.filmFundEntries.terminal,{id:s.metadata.filmFundEntryId as any,refunded:true});return {included:false,paid:false};}
+ if(charge?.refunded){if((entry.paymentIntentId&&entry.paymentIntentId!==pi)||charge.amount!==(entry.amountPence??1500)||charge.amount_refunded!==charge.amount||charge.currency!=="gbp")throw Error("Film Fund refund receipt does not match the entry.");await ctx.runMutation(internal.filmFundEntries.terminal,{id:s.metadata.filmFundEntryId as any,refunded:true,sessionId:s.id,paymentIntentId:pi,amountPence:charge.amount});return {included:false,paid:false};}
  const result:any=await ctx.runMutation(internal.filmFundEntries.paid,{id:s.metadata.filmFundEntryId as any,sessionId:s.id,paymentIntentId:pi,amount:s.amount_total??0,currency:s.currency??"",paidAt:(charge?.created??payment.created)*1000});
- if(result.refund){await stripe().refunds.create({payment_intent:pi,metadata:{filmFundEntryId:s.metadata.filmFundEntryId}},{idempotencyKey:`dbc-fund-closed-${s.id}`});await ctx.runMutation(internal.filmFundEntries.terminal,{id:s.metadata.filmFundEntryId as any,refunded:true});}
+ if(result.refund){
+  const current:any=await ctx.runQuery(internal.filmFundEntries.byExternalId,{id:s.metadata.filmFundEntryId});
+  const sb=stripe(),matches:Stripe.Refund[]=[];
+  for await(const refund of sb.refunds.list({payment_intent:pi,limit:100}))if(refund.metadata?.filmFundEntryId===s.metadata.filmFundEntryId)matches.push(refund);
+  if(matches.length>1)throw Error("Multiple Film Fund refund receipts need review.");
+  let refund=matches[0];
+  if(!refund){const now=Date.now();if(!Number.isSafeInteger(current?.refundAttemptAt)||current.refundAttemptAt<=0||current.refundAttemptAt>now||now-current.refundAttemptAt>=23*60*60*1000)throw Error("Film Fund refund needs receipt review before retrying.");refund=await sb.refunds.create({payment_intent:pi,metadata:{filmFundEntryId:s.metadata.filmFundEntryId}},{idempotencyKey:`dbc-fund-closed-${s.id}`});}
+  await ctx.runAction(internal.filmFundPayments.reconcileRefund,{refundId:refund.id});
+ }
  return {included:false,paid:result.paid};
 }});
 
@@ -35,11 +43,11 @@ export const reconcileRefund=internalAction({args:{refundId:v.string()},handler:
  const payment=await sb.paymentIntents.retrieve(pi),id=payment.metadata?.filmFundEntryId;if(!id)return;
  const entry:any=await ctx.runQuery(internal.filmFundEntries.byExternalId,{id});if(!entry||entry.paymentIntentId!==pi)return;
  const charge=typeof payment.latest_charge==="string"?await sb.charges.retrieve(payment.latest_charge):payment.latest_charge;
- if(charge?.refunded&&charge.amount_refunded===charge.amount)await ctx.runMutation(internal.filmFundEntries.terminal,{id:entry._id,refunded:true});
+ if(charge?.refunded&&charge.amount===(entry.amountPence??1500)&&charge.currency==="gbp"&&charge.amount_refunded===charge.amount)await ctx.runMutation(internal.filmFundEntries.terminal,{id:entry._id,refunded:true,sessionId:entry.sessionId,paymentIntentId:pi,amountPence:charge.amount});
 }});
 
 export const expireAtDeadline=internalAction({args:{id:v.id("film_fund_entries")},handler:async(ctx,a):Promise<void>=>{
- const entry:any=await ctx.runQuery(internal.filmFundEntries.byId,a);if(!entry?.sessionId||["paid","refunded","expired"].includes(entry.state))return;
+ const entry:any=await ctx.runQuery(internal.filmFundEntries.byId,a);if(!entry?.sessionId||["paid","refunded","expired","refund_pending"].includes(entry.state))return;
  const session=await stripe().checkout.sessions.retrieve(entry.sessionId);
  if(session.status==="complete"){await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId:session.id});return;}
  if(session.status==="open"){

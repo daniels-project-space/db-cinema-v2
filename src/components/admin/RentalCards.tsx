@@ -87,7 +87,7 @@ export function AdminRentalCards({
                   onClick={() => onChat(r._id)}
                   className="flex items-center gap-2 text-xs font-medium text-accent-300"
                 >
-                  Conversation{" "}
+                  Open rental conversation{" "}
                   {r.unreadOwner > 0 && (
                     <span className="rounded-full bg-accent-500 px-1.5 py-0.5 text-[10px] text-white">
                       {r.unreadOwner}
@@ -98,7 +98,7 @@ export function AdminRentalCards({
                   onClick={() => onDetails(r._id)}
                   className="text-xs text-white/45 hover:text-white"
                 >
-                  Manage →
+                  Manage rental →
                 </button>
               </div>
             </div>
@@ -110,7 +110,7 @@ export function AdminRentalCards({
           onClick={() => loadMore(50)}
           className="mt-5 rounded-full border border-white/10 px-4 py-2 text-xs text-white/60"
         >
-          Load older rentals
+          Load more rentals
         </button>
       )}
       {!rows.length && status !== "LoadingFirstPage" && (

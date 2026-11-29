@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables, putFreshSharedStock } = require("./lib/rentalTestHarness.cjs");
 process.env.ADMIN_TOKEN = "fixture-equipment-owner";
 const token = process.env.ADMIN_TOKEN,
   state = load("convex/rentalAdditionState.ts"),
@@ -7,6 +7,7 @@ const token = process.env.ADMIN_TOKEN,
 const ctx = { db, scheduler: { runAfter: async () => {} } },
   start = Date.UTC(2031, 1, 4),
   end = start + 86400000;
+putFreshSharedStock();
 const unit = put("inventory_units", {
   name: "Fixture lens",
   quantityOwned: 20,
@@ -70,7 +71,7 @@ function snapshot() {
   );
   await assert.rejects(
     state.preview.handler(ctx, { ...args(b), token: "foreign" }),
-    /unauthorized/,
+    /unauthorized/i,
   );
   assert.equal(snapshot(), before, "Unauthorized preview must not write");
   assert.equal(
@@ -86,7 +87,7 @@ function snapshot() {
   assert.equal(snapshot(), before);
   await assert.rejects(
     ops.equipmentCatalog.handler(ctx, { token: "foreign" }),
-    /unauthorized/,
+    /unauthorized/i,
   );
   const reviewed = {
     ...args(b),
@@ -114,14 +115,10 @@ function snapshot() {
     state.prepare.handler(ctx, { ...reviewed, expectedQuote: "different" }),
     /request has changed/,
   );
-  // A fresh removal review binds the entire rental, not just the selected line.
+  // Standalone removal is fail-closed until the renter-approved atomic
+  // equipment-change settlement is used.
   const c = booking();
   c.lineItems.push({ ...c.lineItems[0], qty: 2, lineTotal: 120 });
-  const removeReview = await ops.details.handler(ctx, {
-    token,
-    bookingId: c._id,
-  });
-  c.total += 1;
   await assert.rejects(
     ops.removeItem.handler(ctx, {
       token,
@@ -133,9 +130,8 @@ function snapshot() {
       expectedStart: start,
       expectedEnd: end,
       reason: "Customer needs fewer lenses",
-      expectedSnapshot: removeReview.controlsSnapshot,
     }),
-    /rental changed/,
+    /Use the renter-approved equipment change flow/,
   );
   assert.equal(
     c.lineItems.length,

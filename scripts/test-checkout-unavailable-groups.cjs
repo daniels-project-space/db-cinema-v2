@@ -1,0 +1,12 @@
+const assert = require('node:assert/strict');
+const { load } = require('./lib/rentalTestHarness.cjs');
+const { unavailableGroupLeaders } = load('shared/checkoutUnavailableGroups.ts');
+const first = { key:'first', listingId:'camera', start:'2030-01-01', end:'2030-01-02', pickupTime:'10:00', returnTime:'18:00' };
+const second = { ...first, key:'second' };
+const third = { ...first, key:'third', pickupTime:'11:00' };
+assert.deepEqual(unavailableGroupLeaders([first,second,third],[{ok:true},{ok:false},{ok:true}]).map(item=>item.key), ['first'], 'the query receives the actual group leader even if only a later duplicate is unavailable');
+assert.deepEqual(unavailableGroupLeaders([first,second,third],[{ok:false},{ok:false},{ok:false}]).map(item=>item.key), ['first','third'], 'different time groups remain separate');
+assert.deepEqual(unavailableGroupLeaders([first,second],undefined), [], 'unknown availability does not manufacture an unavailable result');
+assert.deepEqual(unavailableGroupLeaders([first,second],[{ok:null},{ok:null}]), [], 'null stock checks remain unknown, not unavailable');
+assert.deepEqual(unavailableGroupLeaders([first,second],[{ok:true},{ok:true}]), [], 'available groups produce no replacement panel');
+console.log('PASS unavailable checkout groups use the same group leader as replacement queries.');

@@ -1,0 +1,121 @@
+import { internalQuery } from "./_generated/server";
+import { v } from "convex/values";
+import { checkAdminToken } from "./adminAuth";
+import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession } from "./adminAccountSessionV2";
+import { rentalOwnedByAccount } from "./lib/rentalAccount";
+
+export const recheck = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), includeArchive: v.boolean() },
+  handler: async (ctx, args) => {
+    const customerScope = process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled";
+    const rentalScope = process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled";
+    const paymentScope = process.env.ADMIN_SESSION_BILLING_PORTAL_V2 === "enabled";
+    const verificationScope = args.includeArchive && process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled";
+    if (customerScope || rentalScope || paymentScope || verificationScope) {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+      if (customerScope || paymentScope) await assertAdminScopeSession(ctx, args.token, "payments:read");
+      if (args.includeArchive && (customerScope || verificationScope)) await assertAdminScopeSession(ctx, args.token, "verification:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+  },
+});
+
+export const encoreAction = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    return { level: account!.adminEncoreLevel ?? "automatic", revision: account!.adminEncoreRevision ?? 0 };
+  },
+});
+
+export const starAction = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    return account!.adminStarRevision ?? 0;
+  },
+});
+
+export const customerContact = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    const clean = (value: unknown) => typeof value === "string" ? value.replace(/[\r\n\t]+/g, " ").trim().slice(0, 254) || null : null;
+    return { email: clean(account!.email), phone: clean(account!.phone), bookingEmail: clean(booking!.guestEmail), bookingPhone: clean(booking!.guestPhone) };
+  },
+});
+
+export const findCustomerByEmail = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), email: v.string() },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    const email = args.email.trim().toLowerCase();
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw Error("Enter a complete customer email address.");
+    const rows = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", email)).take(2);
+    if (rows.length !== 1) return { found: false };
+    return { found: true, accountId: rows[0]._id, email, name: (rows[0].name ?? "").replace(/[\r\n\t]+/g, " ").slice(0, 120) };
+  },
+});
+
+export const findCustomerByBookingId = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), targetId: v.string() },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [originAccount, originBooking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, originBooking, originAccount)) throw Error("Conversation unavailable.");
+    const id = args.targetId.length <= 128 ? ctx.db.normalizeId("bookings", args.targetId) : null;
+    const target = id ? await ctx.db.get(id) : null;
+    const owner = target?.accountId ? await ctx.db.get(target.accountId) : null;
+    if (!owner || !await rentalOwnedByAccount(ctx, target, owner) || typeof owner.email !== "string" || owner.email !== owner.email.trim().toLowerCase()) return { found: false };
+    const matches = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", owner.email)).take(2);
+    if (matches.length !== 1 || matches[0]._id !== owner._id) return { found: false };
+    return { found: true, email: owner.email, reference: `DBC-${String(target!._id).slice(-8).toUpperCase()}` };
+  },
+});
+
+export const creditAction = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_CREDIT_V2 === "enabled" || process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled" || process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled" || process.env.ADMIN_SESSION_BILLING_PORTAL_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+      await assertCustomerReadSession(ctx, args.token);
+      await assertAdminScopeSession(ctx, args.token, "rentals:read");
+      await assertAdminScopeSession(ctx, args.token, "payments:read");
+    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    const state = await ctx.db.query("admin_credit_grant_states").withIndex("by_account", q => q.eq("accountId", args.accountId)).unique();
+    return { revision: state?.revision ?? 0, accountLabel: (account!.name || account!.email || String(account!._id)).replace(/[\r\n\t]+/g, " ").slice(0, 254) };
+  },
+});

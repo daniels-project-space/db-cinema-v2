@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
-import { BUSINESS_GMAIL_ADDRESS, encryptGmailRefreshToken } from "../../../../../../shared/gmailOAuth";
+import { BUSINESS_GMAIL_ADDRESS, decryptGmailRefreshToken, encryptGmailRefreshToken } from "../../../../../../shared/gmailOAuth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,7 +26,10 @@ function constantTimeEqual(a: string, b: string) {
 export async function GET(req: NextRequest) {
   const state = req.nextUrl.searchParams.get("state") ?? "";
   const cookieState = req.cookies.get(STATE_COOKIE)?.value ?? "";
-  if (!constantTimeEqual(state, cookieState)) return resultRedirect(req, "state-error");
+  let saved: { state?: string; verifier?: string; token?: string; issuedAt?: number };
+  try { saved = JSON.parse(decryptGmailRefreshToken(cookieState, process.env.GMAIL_TOKEN_ENCRYPTION_KEY ?? "")); }
+  catch { return resultRedirect(req, "state-error"); }
+  if (!constantTimeEqual(state, saved.state ?? "") || !saved.verifier || !saved.token || typeof saved.issuedAt !== "number" || saved.issuedAt > Date.now() || Date.now() - saved.issuedAt > 600_000) return resultRedirect(req, "state-error");
   const oauthError = req.nextUrl.searchParams.get("error");
   if (oauthError) return resultRedirect(req, "consent-denied");
 
@@ -40,10 +43,12 @@ export async function GET(req: NextRequest) {
   if (!code || !clientId || !clientSecret || !redirectUri || !encryptionKey || !inboundSecret || !convexUrl) return resultRedirect(req, "setup-error");
 
   try {
+    const admin = await new ConvexHttpClient(convexUrl).query(api.adminAuth.verify, { token: saved.token });
+    if (!admin.ok) return resultRedirect(req, "admin-session-expired");
     const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: "authorization_code" }),
+      body: new URLSearchParams({ code, client_id: clientId, client_secret: clientSecret, redirect_uri: redirectUri, grant_type: "authorization_code", code_verifier: saved.verifier }),
       signal: AbortSignal.timeout(20_000),
     });
     if (!tokenResponse.ok) return resultRedirect(req, "token-error");
@@ -68,7 +73,7 @@ export async function GET(req: NextRequest) {
     if (typeof profile.historyId !== "string" || String(profile.emailAddress ?? "").toLowerCase() !== BUSINESS_GMAIL_ADDRESS) return resultRedirect(req, "gmail-profile-error");
 
     const encryptedRefreshToken = encryptGmailRefreshToken(tokens.refresh_token, encryptionKey);
-    await new ConvexHttpClient(convexUrl).mutation(api.gmailConnection.completeOAuth, {
+    await new ConvexHttpClient(convexUrl).mutation((api as any).gmailConnection.completeOAuth, {
       secret: inboundSecret,
       email,
       encryptedRefreshToken,

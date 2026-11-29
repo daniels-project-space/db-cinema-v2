@@ -1,8 +1,15 @@
-import { action, internalQuery } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
+import { normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
+import { groupDeliveryItems } from "../shared/deliveryGroups";
+import { issueDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
+import { accountForToken } from "./lib/rentalChat";
+import { bump } from "./rateLimit";
 
-// Origin: 23 Whitcomb Street WC2H 7ER (Trafalgar Square) — v1 delivery base.
+// Delivery-zone pricing starts from the agreed Trafalgar Square collection area.
+// These coordinates are a pricing origin, not a promise of a precise meeting pin.
 const ORIGIN = { lat: 51.5095, lng: -0.1281 };
 const MAX_KM = 30;
 
@@ -32,6 +39,27 @@ function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: num
 }
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 
+export function priceDeliveryLoad(groupSpecs: { sizeScore: number; weightKg: number; itemType: string }[], zoneIdx: number, marginPct: number) {
+  if (!groupSpecs.length || !Number.isSafeInteger(zoneIdx) || zoneIdx < 0 || zoneIdx >= ZONE_MAX.length || !Number.isFinite(marginPct) ||
+      groupSpecs.some(spec => !Number.isFinite(spec.sizeScore) || spec.sizeScore < 0 || !Number.isFinite(spec.weightKg) || spec.weightKg < 0))
+    throw Error("Delivery equipment details need a fresh check.");
+  const totalScore = groupSpecs.reduce((n, spec) => n + spec.sizeScore, 0);
+  const totalWeight = groupSpecs.reduce((n, spec) => n + spec.weightKg, 0);
+  const maxScore = Math.max(1, ...groupSpecs.map(spec => spec.sizeScore));
+  const bigItems = groupSpecs.filter(spec => spec.sizeScore >= 4 || spec.weightKg >= 5).length;
+  const hasDJ = groupSpecs.some(spec => spec.itemType === "dj-deck");
+  const hasSpeaker = groupSpecs.some(spec => spec.itemType === "speaker");
+  const vehicle = (hasDJ && hasSpeaker) || bigItems >= 2 || totalWeight > 20 || totalScore >= 10 ? "van"
+    : maxScore <= 2 && bigItems === 0 && totalWeight <= 8 && groupSpecs.length <= 3 ? "motorcycle" : "car";
+  const vehicleLabel = vehicle === "van" ? "Large van" : vehicle === "car" ? "Small car courier" : "Motorcycle courier";
+  const [lo, hi] = PRICING[vehicle][zoneIdx];
+  const load = totalScore + totalWeight * 0.25;
+  const [ls, le] = LOAD_SPAN[vehicle];
+  const oneWay = Math.round(lo + (hi - lo) * clamp01((load - ls) / (le - ls)));
+  const margin = 1 + marginPct / 100;
+  return { oneWay, oneWayFee: Math.round(oneWay * margin), roundTripFee: Math.round(oneWay * 2 * margin), vehicle, vehicleLabel, load: Math.round(load) };
+}
+
 export const specsFor = internalQuery({
   args: { ids: v.array(v.id("listings")) },
   handler: async (ctx, { ids }) => {
@@ -50,22 +78,20 @@ export const specsFor = internalQuery({
   },
 });
 
-export const quote = action({
-  args: {
-    postcode: v.string(),
-    groups: v.array(v.object({ start: v.number(), end: v.number(), listingIds: v.array(v.id("listings")) })),
-  },
-  handler: async (
-    ctx,
-    { postcode, groups },
+const deliveryArgs = { postcode: v.string(), groups: v.array(v.object({ start: v.number(), end: v.number(), listingIds: v.array(v.id("listings")) })), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))) };
+
+async function quoteDelivery(
+    ctx: any,
+    { postcode, groups, deliveryLegs = "round_trip" }: { postcode: string; groups: { start: number; end: number; listingIds: Id<"listings">[] }[]; deliveryLegs?: "one_way" | "round_trip" },
+    overrides: {groupIndex:number;itemIndex:number;sizeScore:number;weightKg:number;itemType:string}[] = [],
   ): Promise<
-    | { ok: true; fee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number; isLondon: boolean; groups: Array<{ start: number; end: number; fee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number }> }
+    | { ok: true; fee: number; deliveryLegs: "one_way" | "round_trip"; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number; isLondon: boolean; pricingSettings: {marginPct:number;maxKm:number}; groups: Array<{ start: number; end: number; fee: number; oneWayFee: number; roundTripFee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number }> }
     | { ok: false; reason: string }
-  > => {
-    if (!groups.length || groups.some(group => !group.listingIds.length || group.end < group.start))
+  > {
+    if (!groups.length || groups.length > 100 || groups.reduce((total,group)=>total+group.listingIds.length,0)>100 || groups.some(group => !group.listingIds.length || !Number.isSafeInteger(group.start) || !Number.isSafeInteger(group.end) || group.end < group.start))
       return { ok: false, reason: "Add valid rental dates and equipment before quoting delivery." };
-    const pc = postcode.replace(/\s+/g, "").toUpperCase();
-    if (pc.length < 5) return { ok: false, reason: "Enter a full UK postcode" };
+    const pc = normalizeDeliveryPostcode(postcode);
+    if (!pc) return { ok: false, reason: "Enter a full UK postcode" };
     let res: any;
     try {
       const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`);
@@ -74,7 +100,9 @@ export const quote = action({
     } catch {
       return { ok: false, reason: "Postcode lookup failed, try again" };
     }
-    if (!res?.latitude) return { ok: false, reason: "We couldn't find that postcode" };
+    if (typeof res?.latitude !== "number" || !Number.isFinite(res.latitude) || Math.abs(res.latitude) > 90 ||
+        typeof res?.longitude !== "number" || !Number.isFinite(res.longitude) || Math.abs(res.longitude) > 180)
+      return { ok: false, reason: "We couldn't find that postcode" };
 
     const cfg: any = await ctx.runQuery(api.settings.get, {});
     const maxKm = cfg.deliveryMaxKm ?? MAX_KM;
@@ -92,39 +120,78 @@ export const quote = action({
     const zoneIdx = ZONE_MAX.findIndex((m) => km <= m);
     if (zoneIdx < 0) return { ok: false, reason: "Delivery is outside the available pricing zones. Please choose pickup." };
 
-    const pricedGroups = groups.map(group => {
-      const groupSpecs = group.listingIds.map(id => specsById.get(String(id))!);
-      const totalScore = groupSpecs.reduce((n, s) => n + s.sizeScore, 0);
-      const totalWeight = groupSpecs.reduce((n, s) => n + s.weightKg, 0);
-      const maxScore = Math.max(1, ...groupSpecs.map((s) => s.sizeScore));
-      const bigItems = groupSpecs.filter((s) => s.sizeScore >= 4 || s.weightKg >= 5).length;
-      const hasDJ = groupSpecs.some((s) => s.itemType === "dj-deck");
-      const hasSpeaker = groupSpecs.some((s) => s.itemType === "speaker");
-
-      let vehicle: "motorcycle" | "car" | "van";
-      if ((hasDJ && hasSpeaker) || bigItems >= 2 || totalWeight > 20 || totalScore >= 10) vehicle = "van";
-      else if (maxScore <= 2 && bigItems === 0 && totalWeight <= 8 && groupSpecs.length <= 3) vehicle = "motorcycle";
-      else vehicle = "car";
-      const vehicleLabel = vehicle === "van" ? "Large van" : vehicle === "car" ? "Small car courier" : "Motorcycle courier";
-      const [lo, hi] = PRICING[vehicle][zoneIdx];
-      const load = totalScore + totalWeight * 0.25;
-      const [ls, le] = LOAD_SPAN[vehicle];
-      const t = clamp01((load - ls) / (le - ls));
-      const oneWay = Math.round(lo + (hi - lo) * t);
-      const fee = Math.round(oneWay * 2 * (1 + (cfg.deliveryMarginPct ?? 10) / 100));
-      return { start: group.start, end: group.end, fee, oneWay, vehicle, vehicleLabel, km: Math.round(km * 10) / 10, load: Math.round(load) };
+    if (overrides.length > 100 || overrides.some(row => !Number.isSafeInteger(row.groupIndex) || !Number.isSafeInteger(row.itemIndex) || row.groupIndex < 0 || row.itemIndex < 0 || row.groupIndex >= groups.length || row.itemIndex >= groups[row.groupIndex].listingIds.length) ||
+        new Set(overrides.map(row => `${row.groupIndex}:${row.itemIndex}`)).size !== overrides.length)
+      return { ok: false, reason: "Delivery equipment details need a fresh check." };
+    const pricedGroups = groups.map((group, groupIndex) => {
+      const groupSpecs = group.listingIds.map((id, itemIndex) => overrides.find(row => row.groupIndex === groupIndex && row.itemIndex === itemIndex) ?? specsById.get(String(id))!);
+      const {oneWay, oneWayFee, roundTripFee, vehicle, vehicleLabel, load} = priceDeliveryLoad(groupSpecs, zoneIdx, cfg.deliveryMarginPct ?? 10);
+      const fee = deliveryLegs === "one_way" ? oneWayFee : roundTripFee;
+      return { start: group.start, end: group.end, fee, oneWayFee, roundTripFee, oneWay, vehicle, vehicleLabel, km: Math.round(km * 10) / 10, load };
     });
     const first = pricedGroups[0];
     return {
       ok: true,
       fee: pricedGroups.reduce((total, group) => total + group.fee, 0),
+      deliveryLegs,
       oneWay: first.oneWay,
       vehicle: first.vehicle,
       vehicleLabel: first.vehicleLabel,
       isLondon: res.region === "London",
+      pricingSettings: { marginPct: cfg.deliveryMarginPct ?? 10, maxKm },
       km: first.km,
       load: first.load,
       groups: pricedGroups,
     };
+}
+
+export const quote = action({
+  args: deliveryArgs,
+  handler: async (ctx, args) => {
+    const quote = await quoteDelivery(ctx, args);
+    const secret = process.env.DELIVERY_PREVIEW_SECRET;
+    if (!quote.ok || !secret || secret.length < 32) return quote;
+    const postcode = normalizeDeliveryPostcode(args.postcode);
+    if (!postcode) return quote;
+    try {
+      const previewProof = await issueDeliveryPreviewProof(secret, { postcode, groups:args.groups.map(group=>({start:group.start,end:group.end,listingIds:group.listingIds.map(String)})), pricedGroups:quote.groups.map(group=>({start:group.start,end:group.end,oneWayFee:group.oneWayFee,roundTripFee:group.roundTripFee})), isLondon:quote.isLondon, issuedAt:Date.now() });
+      return {...quote,previewProof};
+    } catch { return quote; }
   },
+});
+
+export const allowBenefitPreview = internalMutation({
+  args:{token:v.string()},
+  handler:async(ctx,{token})=>{
+    const account=await accountForToken(ctx,token,true);
+    return !!account && (await bump(ctx,`delivery-benefit-preview:${account._id}`,20,60_000)).allowed;
+  },
+});
+
+export const quoteReplacement = action({
+  args: { postcode: v.string(), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))), items: v.array(v.object({ listingId: v.id("listings"), start: v.number(), end: v.number(), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()), componentReplacementOptionId: v.optional(v.string()) })) },
+  handler: async (ctx, { postcode, deliveryLegs, items }) => {
+    if (process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED !== "true") throw Error("Replacement delivery quotes are unavailable.");
+    if (!items.length || items.length > 100) throw Error("The basket needs a fresh check.");
+    const indexes = items.flatMap((item, index) => item.componentReplacementOptionId ? [index] : []);
+    if (indexes.length !== 1) throw Error("Choose one replacement for this quote.");
+    const index = indexes[0], line = items[index];
+    const selection = await ctx.runQuery((internal as any).componentReplacementPreview.resolveOption, { listingId: line.listingId, optionId: line.componentReplacementOptionId! });
+    const resolved: any = await ctx.runQuery((internal as any).componentReplacementPreview.resolveForPricing, {
+      listingId: line.listingId, ...selection, start: line.start, end: line.end, quantity: 1,
+      ...(line.pickupTime ? { pickupTime: line.pickupTime } : {}), ...(line.returnTime ? { returnTime: line.returnTime } : {}),
+      otherItems: items.filter((_, otherIndex) => otherIndex !== index).map(item => ({ listingId: item.listingId, start: item.start, end: item.end, qty: 1, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}) })),
+    });
+    if (!resolved?.kitStockAvailable || !resolved.providedBasketStockAvailable || !resolved.deliverySpec) throw Error("The changed kit needs a fresh delivery and stock check.");
+    const groups = groupDeliveryItems(items);
+    const groupIndex = groups.findIndex(group => group.start === line.start && group.end === line.end);
+    const itemIndex = items.slice(0, index).filter(item => item.start === line.start && item.end === line.end).length;
+    if (groupIndex < 0) throw Error("The changed kit needs a fresh delivery check.");
+    return quoteDelivery(ctx, { postcode, groups, deliveryLegs }, [{ groupIndex, itemIndex, ...resolved.deliverySpec }]);
+  },
+});
+
+export const quoteResolved = internalAction({
+  args: { ...deliveryArgs, overrides: v.array(v.object({ groupIndex: v.number(), itemIndex: v.number(), sizeScore: v.number(), weightKg: v.number(), itemType: v.string() })) },
+  handler: (ctx, { overrides, ...args }) => quoteDelivery(ctx, args, overrides),
 });

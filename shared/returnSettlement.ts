@@ -1,3 +1,8 @@
+export function assertValidActualReturnTime(returned: number, savedReturned: number | undefined, now = Date.now()) {
+  if (!Number.isSafeInteger(returned) || returned <= 0 || returned > now + 60000 || (returned < now - 45 * 86400000 && returned !== savedReturned))
+    throw new Error("Actual return time must be within the last 45 days.");
+}
+
 /** Cash refunds and unused authorisations are distinct. All arithmetic uses pence. */
 export function returnSecurityPlan(input: {
   deposit: number; capturedSecurity: number; damage: number;

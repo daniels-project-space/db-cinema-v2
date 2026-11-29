@@ -57,19 +57,27 @@ async function connect(url, existingId) {
 
 const { ConvexHttpClient } = require("convex/browser"),
   { api } = require("../convex/_generated/api.js");
+const { resolveConvexTestTarget } = require("./lib/convexTestTarget.cjs");
 const { marketingRedirect } = require("./lib/rentalTestHarness.cjs").load("convex/lib/marketingInventory.ts");
-const {ASSESSMENT_SECURITY_POLICY_VERSION,CARD_HOLD_SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION,SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,assessmentDepositFor,cardHoldFor,setupIntentSecurityLimit}=require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts");
-// The shared staging deployment can contain a newer, unreleased policy. The
-// production UI must refuse it until its separately reviewed release lands.
+const {ASSESSMENT_SECURITY_POLICY_VERSION,CARD_HOLD_SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION,SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,assessmentDepositFor,cardHoldFor,setupIntentSecurityLimit,immediateClaimSecurityLimit,cardLimitForPolicy}=require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts");
+const {RENTAL_DRAFT_RELEASE_READY}=require("./lib/rentalTestHarness.cjs").load("shared/rentalAgreementRelease.ts");
+// Shared staging still reports the previous v2 cap. Checkout must refuse it
+// until the scaled v3 backend and its reviewed agreement ship together.
 const STAGED_UNRELEASED_POLICY="2026-11-immediate-claim-v2";
 const isStagedUnreleasedPolicy=version=>version===STAGED_UNRELEASED_POLICY && (process.env.DBC_CONVEX_URL||'').includes('deafening-stoat-340.convex.cloud');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
-  const root = process.env.DBC_BROWSER_ROOT || "http://127.0.0.1:41795",
-    cv = new ConvexHttpClient(
-      process.env.DBC_CONVEX_URL || "https://veracious-wombat-196.convex.cloud",
+  const convexUrl = resolveConvexTestTarget(process.env);
+  if (process.env.NEXT_PUBLIC_CONVEX_URL) {
+    assert.equal(
+      convexUrl,
+      resolveConvexTestTarget({ NEXT_PUBLIC_CONVEX_URL: process.env.NEXT_PUBLIC_CONVEX_URL }),
+      "The browser app and membership test must use the same Convex deployment",
     );
-  const checkoutEnabled = (await cv.query(api.settings.get, {})).checkoutEnabled === true;
+  }
+  const root = process.env.DBC_BROWSER_ROOT || "http://127.0.0.1:41795",
+    cv = new ConvexHttpClient(convexUrl);
+  const checkoutEnabled = (await cv.query(api.settings.get, {})).rentalCheckoutEnabled === true;
   const r = await cv.query(api.catalog.listListings, {}),
     rows = (Array.isArray(r) ? r : (r.items ?? r.listings ?? [])).filter(l => !(l.marketingOnly ?? !!marketingRedirect(l)));
   const future = new Date(Date.now() + 60 * 86400000);
@@ -345,7 +353,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await until(`document.querySelector('[data-testid="membership-upsell"]').dataset.membershipSelected==='true'`);
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-celebration"] .membership-confetti').length`),36,'Whole headline click starts one real confetti burst');
   assert.equal(await c.evaluate(`document.querySelector('.membership-confetti').getAnimations().some(a=>a.playState==='running')`),true,'Confetti is animated, not a static decoration');
-  assert.equal(await c.evaluate(`(()=>{const card=document.querySelector('[data-testid="membership-upsell"]');return card.dataset.membershipCompact==='true'&&card.getBoundingClientRect().height<300&&card.querySelector('input[type="checkbox"]').checked;})()`),true,'The smaller tile stays compact after selection and confirms recurring consent');
+  assert.equal(await c.evaluate(`(()=>{const card=document.querySelector('[data-testid="membership-upsell"]'),benefits=card.querySelector('[data-testid="membership-pitch-benefits"]'),consent=card.querySelector('input[type="checkbox"]');return card.dataset.membershipCompact==='true'&&card.getBoundingClientRect().height<420&&consent.checked&&parseFloat(getComputedStyle(benefits).fontSize)>=12&&parseFloat(getComputedStyle(consent.closest('label')).fontSize)>=12;})()`),true,'The compact tile keeps recurring consent checked and its benefits and terms readable');
   await wait(350);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"] h3')?.innerText`),`Subscribe to save £${potential.toFixed(2)}`,'The exact hook stays unchanged throughout the selection burst');
   await shot('selection-confetti-mobile');
@@ -410,7 +418,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   }else if(paid.securityPolicyVersion===SETUP_INTENT_SECURITY_POLICY_VERSION||isStagedUnreleasedPolicy(paid.securityPolicyVersion)){
     assert.equal(paid.depositAmount,0,'SetupIntent security does not charge a deposit');
     assert.equal(paid.depositHoldAmount,0,'SetupIntent security does not reserve card funds');
-    assert.equal(paid.savedCardLimit,setupIntentSecurityLimit(paid.replacementValue),'The saved-card claim ceiling follows the agreed value tier');
+    assert.equal(paid.savedCardLimit,setupIntentSecurityLimit(paid.replacementValue),'The previous staged policy keeps its original flat value tier');
+  }else if(paid.securityPolicyVersion===IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION){
+    assert.equal(paid.depositAmount,0,'Scaled immediate claims do not charge a deposit');
+    assert.equal(paid.depositHoldAmount,0,'Scaled immediate claims do not reserve card funds');
+    assert.equal(paid.savedCardLimit,immediateClaimSecurityLimit(paid.replacementValue),'The new saved-card ceiling scales with equipment value');
   }else if(paid.securityPolicyVersion===CARD_HOLD_SECURITY_POLICY_VERSION){
     assert.equal(paid.depositAmount,0,'A card hold replaces the cash deposit');
     assert.equal(paid.depositHoldAmount,paid.securityWaiverReason?0:cardHoldFor(paid.replacementValue),'The card hold follows the agreed value tier');
@@ -475,9 +487,15 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-paused-notice"]').textContent.includes('temporarily paused')`),true);
     await c.cmd("Page.navigate", { url: root + "/checkout" });
   }
-  await until(
-    `location.pathname==='/checkout'&&!!document.querySelector('#co-email')&&!!document.querySelector('[data-testid="membership-upsell"] input[type="checkbox"]')`,
-  );
+  try {
+    await until(
+      `location.pathname==='/checkout'&&!!document.querySelector('#co-email')&&!!document.querySelector('[data-testid="membership-upsell"] input[type="checkbox"]')`,
+    );
+  } catch (error) {
+    const state = await c.evaluate(`({path:location.pathname,ready:document.readyState,hasEmail:!!document.querySelector('#co-email'),hasMembership:!!document.querySelector('[data-testid="membership-upsell"]'),hasCheckbox:!!document.querySelector('[data-testid="membership-upsell"] input[type="checkbox"]'),emptyBasket:document.body.textContent.includes('Nothing to check out')})`);
+    console.error('Checkout navigation diagnostic', state);
+    throw error;
+  }
   if (!checkoutEnabled) {
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===true`);
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').textContent.includes('temporarily paused')`),true);
@@ -495,7 +513,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     true,
   );
   await until(
-    `(()=>{const text=document.querySelector('[data-testid="membership-upsell"]').innerText;return text.includes('First rental: verification & saved-card setup.')&&text.includes('Other perks start next booking.')})()`,
+    `document.querySelector('[data-testid="membership-upsell"]').innerText.includes('First rental: verify & save a card. Perks start next booking.')`,
   );
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent===${JSON.stringify(new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(paid.combinedTotalDue))}`);
   assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="checkout-rental-after-credits"]')`),false,'Checkout shows a single final total');
@@ -503,8 +521,13 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   if(isStagedUnreleasedPolicy(paid.securityPolicyVersion)){
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'An unreleased staged policy must not enable production checkout');
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes('Quote updating')`),true,'An unknown policy must remain visibly unready');
+    assert.equal(await c.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent.includes('Security terms are updating')`),true,'An unreleased policy must not ask renters to accept its unapproved card-claim wording');
+    assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="claim-consent-details"]')`),false,'Unreleased claim details stay out of the checkout consent');
   }
-  const expectedSmallRows=paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?1:[CARD_HOLD_SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION].includes(paid.securityPolicyVersion)?2:3;
+  // An unreleased staged policy shows no policy-specific amount rows. The
+  // selected subscription charge remains visible while checkout says the
+  // security quote is updating and keeps payment disabled.
+  const expectedSmallRows=isStagedUnreleasedPolicy(paid.securityPolicyVersion)?1:paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?1:[CARD_HOLD_SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION].includes(paid.securityPolicyVersion)?2:3;
   assert.equal(summary.secondaryRows.length,expectedSmallRows,'Small rows match the accepted security policy');
   assert(summary.secondaryRows.every(e=>e.fontSize==='11px'),'Secondary subscription/security figures remain compact');
   assert.equal(summary.subscriptionCredit!==null,paid.membershipCreditApplied>0,'Subscription credit appears only when the authoritative quote actually applies it');
@@ -560,12 +583,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-chooser"], [data-testid^="membership-plan-"]').length`),0,'Checkout offers only its recommendation, never a plan chooser');
   await shot("checkout-offer-mobile");
   const rentalHook = `Subscribe to save £${potential.toFixed(2)}`;
-  await c.evaluate(`[...document.querySelectorAll('main button')].find(b=>b.innerText.startsWith('Delivery'))?.click()`);
+  await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
   await until(`!!document.querySelector('textarea[placeholder^="Full delivery address"]')||[...document.querySelectorAll('main button')].some(b=>b.innerText.includes('Get quote'))`);
   await wait(700);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText`),rentalHook,'Incomplete delivery details must not hide a genuine rental saving');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('Calculating')`),true,'A rental-only preview must never become the final delivery payment quote');
-  await c.evaluate(`[...document.querySelectorAll('main button')].find(b=>b.innerText.startsWith('Pickup'))?.click()`);
+  await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
   await until(`!document.querySelector('textarea[placeholder^="Full delivery address"]')`);
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('£')`);
   await c.cmd("Emulation.setEmulatedMedia", {features: [{name:"prefers-reduced-motion",value:"no-preference"}]});
@@ -609,7 +632,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // Observe the pending render before clicking: polling after a fast real
     // quote can miss it entirely. Retain both transient-state assertions.
     await c.evaluate(`window.__dbcTierPending=[];window.__dbcTierObserver=new MutationObserver(()=>{const tile=document.querySelector('[data-testid="membership-upsell"]');if(tile?.getAttribute('aria-busy')==='true')window.__dbcTierPending.push({stale:!!document.querySelector('[data-testid="potential-membership-savings"],main [data-testid="add-membership"]'),height:tile.getBoundingClientRect().height});});window.__dbcTierObserver.observe(document.body,{subtree:true,childList:true,attributes:true});true`);
-    await nativeClick(`document.querySelector('main button[aria-label^="Remove "]')`);
+    await nativeClick(`[...document.querySelectorAll('main button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('Remove '+transitionItems[0].title)})`);
     await until(`window.__dbcTierPending.length>0`);
     assert.equal(await c.evaluate(`window.__dbcTierPending.some(s=>s.stale)`),false,'Pending repricing never shows an old amount or lets an old plan be selected');
     assert(await c.evaluate(`window.__dbcTierPending.every(s=>s.height>=${previousHeight})`),'The tile keeps its space while recalculating');
@@ -741,7 +764,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       return Math.round(value*10)/100;
     })();
     assert.equal(bandQuote.depositAmount,expectedDeposit);assert.equal(bandQuote.depositHoldAmount,expectedHold);
-    if(setupIntentPolicy||stagedUnreleased)assert.equal(bandQuote.savedCardLimit,setupIntentSecurityLimit(value));
+    if(setupIntentPolicy||stagedUnreleased)assert.equal(bandQuote.savedCardLimit,cardLimitForPolicy(version,value));
     else if(assessmentPolicy||cardHoldPolicy)assert.equal(bandQuote.savedCardLimit,0);
     else assert.equal(bandQuote.savedCardLimit,Math.round(value*10)/100);
     const bandItem={...weekdayItem,key:fixture._id+':security-band',listingId:fixture._id,title:fixture.title,slug:fixture.slug,heroImage:fixture.heroImage,deposit:fixture.depositAmount,total:bandQuote.items[0].total};
@@ -752,15 +775,21 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-chooser"]')`),false,'No checkout fallback chooser even when the recommendation is absent');
     if(!bandQuote.recommendations.some(r=>r.netSaving>0)) assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-upsell"]')`),false,'No positive savings means no membership card on checkout');
     assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="rental-consent"] input[type="checkbox"]').length`),1,'One combined rental consent checkbox');
-    const expectedSecurityHeading=assessmentPolicy?'Refundable deposit':setupIntentPolicy?'Saved card & future claims':cardHoldPolicy?'Card authorisation hold':currentSecurityPolicy?'Deposit & card limit':'Quote updating';
+    const expectedSecurityHeading=assessmentPolicy?'Refundable deposit':setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':currentSecurityPolicy?'Deposit & card limit':'Quote updating';
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes(${JSON.stringify(expectedSecurityHeading)})`),true);
     if(stagedUnreleased)assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Unreleased staging policy stays blocked');
     else if(!currentSecurityPolicy)assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes('£100.00')`),true);
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').innerText.includes('No card hold required.')`),false);
     if (band === 'deposit-and-hold') assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false,'A changed kit/security amount requires fresh explicit consent');
     assert.equal(await c.evaluate(`document.getElementById('co-sig').value`),'','A changed kit requires a fresh signature');
-    await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!e.checked)e.click()})()`);
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true);
+    if (!RENTAL_DRAFT_RELEASE_READY || stagedUnreleased) {
+      assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').disabled`),true,'Unreleased agreement or security policy cannot be accepted');
+      assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Unreleased agreement or security policy cannot reach payment');
+    } else {
+      await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`,'Current quote consent context');
+      await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!e.checked)e.click()})()`);
+      assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true);
+    }
     await c.evaluate(`document.querySelector('[data-testid="rental-consent"]').scrollIntoView({block:'center'})`);await wait(200);await shot('consent-'+band+'-mobile');
     await c.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center'})`);await wait(200);await shot('security-'+band+'-mobile');
   }

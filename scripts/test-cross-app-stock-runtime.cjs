@@ -4,13 +4,31 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, execFile } = require('node:child_process');
 const http = require('node:http');
+const { execFileSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const { ConvexHttpClient } = require('convex/browser');
 const { makeFunctionReference } = require('convex/server');
 const { payTestCheckout } = require('./lib/stripeTestCheckout.cjs');
+const { copySourceSnapshot, digestEntries, sourceEntries } = require('./lib/stockHarnessProvenance.cjs');
 
 const website = path.resolve(__dirname, '..');
-const manager = process.env.SYNTHETIC_MANAGER_REPO || '/root/rental-manager-current-main';
+if (!process.env.SYNTHETIC_MANAGER_REPO) throw Error('Set SYNTHETIC_MANAGER_REPO explicitly to the Rental Manager checkout under test.');
+const manager = path.resolve(process.env.SYNTHETIC_MANAGER_REPO);
+const qualifies = candidate => {
+  const handler = path.join(candidate, 'convex', 'dbcinema_shared_stock.ts');
+  const swaps = path.join(candidate, 'convex', 'dbcinema_shared_stock_swaps.ts');
+  const schema = path.join(candidate, 'convex', 'schema.ts');
+  const releaseSource = [handler, swaps].filter(file => fs.existsSync(file)).map(file => fs.readFileSync(file, 'utf8')).join('\n');
+  return fs.existsSync(handler) && fs.existsSync(schema) &&
+    releaseSource.includes('renter_declined_before_execution') &&
+    fs.readFileSync(schema, 'utf8').includes('dbcinema_shared_stock_claims: defineTable');
+};
+if (!qualifies(manager)) throw Error(`SYNTHETIC_MANAGER_REPO must point to a Rental Manager checkout with the decline-release contract and dbcinema_shared_stock_claims table: ${manager}`);
+
+function sourceCommit(root) {
+  try { return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
+  catch { return 'unavailable'; }
+}
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-cross-stock-'));
 const children = [];
 let syntheticProvider;
@@ -20,6 +38,18 @@ const sleep = delay => new Promise(resolve => setTimeout(resolve, delay));
 const run = promisify(execFile);
 const secret = 'synthetic-stock-secret-12345678901234567890';
 let cleaned = false;
+const offline = process.env.SYNTHETIC_OFFLINE === 'true';
+let offlinePreload;
+if (offline) {
+  if (process.env.STRIPE_TEST_SECRET_KEY) throw Error('Offline fixtures cannot use Stripe credentials.');
+  if (process.platform !== 'linux' || fs.readlinkSync('/proc/self/ns/net') === fs.readlinkSync('/proc/1/ns/net')) throw Error('Offline fixtures require a separate Linux network namespace.');
+  const cache = path.join(os.homedir(), '.cache', 'convex');
+  const version = JSON.parse(fs.readFileSync(path.join(cache, 'dashboard', 'config.json'), 'utf8')).version;
+  if (typeof version !== 'string' || !/^precompiled-[a-zA-Z0-9-]+$/.test(version) || !fs.existsSync(path.join(cache, 'binaries', version, 'convex-local-backend'))) throw Error('A cached local Convex backend version is required.');
+  offlinePreload = path.join(workspace, 'offline-fetch.cjs');
+  fs.writeFileSync(offlinePreload, `const fetchOriginal=globalThis.fetch;globalThis.fetch=(input,...args)=>{const target=input instanceof Request?input.url:String(input);if(target==='https://version.convex.dev/v1/local_backend_version')return Promise.resolve(new Response(JSON.stringify({version:${JSON.stringify(version)}}),{headers:{'content-type':'application/json'}}));const url=new URL(target);if(url.protocol!=='http:'||url.hostname!=='127.0.0.1')return Promise.reject(Error('External fetch blocked by isolated fixture: '+url.hostname+url.pathname));return fetchOriginal(input,...args)};`);
+  console.log(`OFFLINE cached-backend=${version}; npm=cache-only; network=separate namespace; dependency-content=unverified`);
+}
 
 async function cleanup() {
   if (cleaned) return;
@@ -40,8 +70,8 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
 async function launch(name, source, fixture) {
   const dir = path.join(workspace, name);
   fs.mkdirSync(dir);
-  for (const entry of ['convex', 'src', 'shared']) if (fs.existsSync(path.join(source, entry))) fs.cpSync(path.join(source, entry), path.join(dir, entry), { recursive: true });
-  for (const entry of ['package.json', 'tsconfig.json', 'convex.json']) if (fs.existsSync(path.join(source, entry))) fs.copyFileSync(path.join(source, entry), path.join(dir, entry));
+  const sourceHash = copySourceSnapshot(source, dir);
+  console.log(`SOURCE ${name}: ${source} commit=${sourceCommit(source)} copied-source-sha256=${sourceHash}`);
   fs.symlinkSync(path.join(source, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
   fs.copyFileSync(path.join(__dirname, 'fixtures', fixture), path.join(dir, 'convex', 'cross_stock_fixture.ts'));
   if (name === 'website') {
@@ -51,15 +81,29 @@ async function launch(name, source, fixture) {
     const source = fs.readFileSync(payments, 'utf8');
     if (!source.includes('import Stripe from "stripe";')) throw Error('The synthetic payment adapter no longer matches the real payment handler.');
     fs.writeFileSync(payments, source.replace('import Stripe from "stripe";', 'import Stripe from "./cross_stock_stripe";'));
-    fs.writeFileSync(path.join(dir, 'convex', 'lib', 'rentalSwapAuthority.ts'), 'export function swapAuthorityAvailable() { return true; }\nexport function assertSwapAuthorityAvailable() {}\n');
+    const syncQueue = path.join(dir, 'convex', 'lib', 'rmv2SyncQueue.ts');
+    const syncSource = fs.readFileSync(syncQueue, 'utf8');
+    const scheduledPush = 'await ctx.scheduler.runAfter(0, internal.rmv2_webhook.push, { bookingId });';
+    if (!syncSource.includes(scheduledPush)) throw Error('The synthetic runtime fixture could not isolate automatic RMV2 scheduling.');
+    // This integration test drives every delivery explicitly so its lost-response and race assertions are deterministic.
+    fs.writeFileSync(syncQueue, syncSource.replace(scheduledPush, '// Manual delivery is controlled by the synthetic test transport.'));
+    fs.writeFileSync(path.join(dir, 'convex', 'lib', 'rentalSwapAuthority.ts'), 'export function swapAuthorityAvailable() { return true; }\nexport function rentalItemSwapFeatureReady() { return process.env.RENTAL_ITEM_SWAP_ENABLED === "true" && process.env.RMV2_OUTBOUND_ENABLED !== "false" && swapAuthorityAvailable(); }\nexport function assertSwapAuthorityAvailable() {}\n');
   }
   fs.rmSync(path.join(dir, 'convex', 'crons.ts'), { force: true });
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, CONVEX_AGENT_MODE: 'anonymous', XDG_CONFIG_HOME: path.join(dir, 'config') };
-  const cli = path.join(source, 'node_modules/.bin/convex');
-  const child = spawn(cli, ['dev', '--typecheck', 'disable', '--codegen', 'disable', '--tail-logs', 'disable'], { cwd: dir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  console.log(`RUNTIME ${name}: adapted-source-sha256=${digestEntries(dir, sourceEntries)}; dependency-content=unverified`);
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, CONVEX_AGENT_MODE: 'anonymous', XDG_CONFIG_HOME: path.join(dir, 'config'), ...(offline ? {NODE_OPTIONS: `--require=${offlinePreload}`, npm_config_offline: 'true', npm_config_audit: 'false', npm_config_fund: 'false'} : {}) };
+  // A manager checkout can pin an older CLI that still requires interactive
+  // account setup for local deployments. Permit this isolated test to use the
+  // website's already-installed CLI without changing either source checkout.
+  const cli = process.env.SYNTHETIC_CONVEX_CLI
+    ? path.resolve(process.env.SYNTHETIC_CONVEX_CLI)
+    : path.join(offline ? website : source, 'node_modules/.bin/convex');
+  if (!fs.existsSync(cli)) throw Error(`Synthetic Convex CLI not found: ${cli}`);
+  const child = spawn(cli, ['dev', '--typecheck', 'disable', '--codegen', 'disable', '--tail-logs', 'disable', ...(process.env.SYNTHETIC_CONVEX_VERBOSE === 'true' ? ['--verbose'] : [])], { cwd: dir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(child);
   let output = '';
-  child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
+  const capture = data => { output += data; if (process.env.SYNTHETIC_CONVEX_VERBOSE === 'true') process.stderr.write(`[${name}] ${data}`); };
+  child.stdout.on('data', capture); child.stderr.on('data', capture);
   for (let attempt = 0; attempt < 180 && !output.includes('Convex functions ready!') && !output.includes('✘ [ERROR]') && child.exitCode === null && child.signalCode === null; attempt++) await sleep(1000);
   const match = output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
   const localConfig = path.join(dir, '.convex', 'local', 'default', 'config.json');
@@ -67,9 +111,48 @@ async function launch(name, source, fixture) {
   return { dir, cli, env, client: new ConvexHttpClient(match[0]), site: `http://127.0.0.1:${Number(match[1]) + 1}/dbcinema/shared-stock` };
 }
 
+async function runFirstImport(siteBackend,managerBackend,seed,inspect) {
+  for (const key of ['SHARED_STOCK_RECOVERY_EXPERIMENTAL', 'SHARED_STOCK_FENCE_QUALIFICATION_EXPERIMENTAL']) await run(managerBackend.cli, ['env', 'set', key, 'true'], { cwd: managerBackend.dir, env: managerBackend.env });
+  for (const key of ['SHARED_STOCK_QUARANTINE_EXPERIMENTAL', 'SHARED_STOCK_RECOVERY_EXPERIMENTAL', 'SYNTHETIC_LOSE_RECOVERY_RESPONSE']) await run(siteBackend.cli, ['env', 'set', key, 'true'], { cwd: siteBackend.dir, env: siteBackend.env });
+  const recoveryItem=await managerBackend.client.mutation(seed,{});
+  const fixture=await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:seedFirstImport'),{managerItemId:recoveryItem,start:Date.UTC(2031,0,1),end:Date.UTC(2031,0,1)});
+  const bookingId=String(fixture.booking);
+  await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:seedRecoveryFence'),{bookingId,fingerprint:'a'.repeat(64)});
+  const recover=makeFunctionReference('cross_stock_fixture:reserveFirstImport'),inspectRecovery=makeFunctionReference('cross_stock_fixture:inspectFirstImport');
+  await assert.rejects(siteBackend.client.action(recover,{managerEpoch:3}),/reservation is uncertain/);
+  assert.equal((await siteBackend.client.query(inspectRecovery,fixture)).receipt.length,0,'A lost response does not invent a local receipt');
+  const committed=(await managerBackend.client.query(inspect,{})).claims.filter(row=>row.booking_id===bookingId);
+  assert.equal(committed.length,1,'The Manager committed the claim before the response was lost');assert.equal(committed[0].holdsStock,true);
+  await run(siteBackend.cli,['env','set','SYNTHETIC_LOSE_RECOVERY_RESPONSE','false'],{cwd:siteBackend.dir,env:siteBackend.env});
+  assert.deepEqual(await siteBackend.client.action(recover,{managerEpoch:3}),{status:'reserved_needs_reconciliation',recoveryAuthorized:false});
+  const local=await siteBackend.client.query(inspectRecovery,fixture);
+  assert.equal(local.receipt.length,1);assert.equal(local.booking.status,'pending_verification');
+  const recorded=local.receipt[0],windows=JSON.parse(recorded.stockFingerprint);
+  const request={operation:'reserveRecoveryFirstImport',args:{bookingId,bookingRevision:recorded.revision,warningRevision:recorded.warningRevision,warningFingerprint:recorded.warningFingerprint,evidenceFingerprint:'c'.repeat(64),managerEpoch:recorded.managerEpoch,items:windows.map(([itemId,start,end,quantity])=>({itemId,start,returnAt:end-3600000,quantity}))}};
+  assert.equal((await siteBackend.client.action(makeFunctionReference('cross_stock_fixture:send'),{request,site:managerBackend.site,loseResponse:false})).status,'unknown','Changed recovery evidence cannot reuse the held Manager claim');
+  const claims=(await managerBackend.client.query(inspect,{})).claims.filter(row=>row.booking_id===bookingId);
+  assert.equal(claims.length,1);assert.equal(claims[0].holdsStock,true);
+  console.log('PASS actual first-import recovery orchestration: lost response replays one held Manager claim and records one site receipt without authorizing release.');
+  await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:approveFirstImport'),fixture);
+  const projection=await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:projectFirstImport'),fixture);
+  assert.equal(projection.stockRecoveryReceipt.version,2);
+  assert.equal(projection.stockRecoveryReceipt.priorEvidenceFingerprint,recorded.evidenceFingerprint);
+  const imported=await managerBackend.client.action(makeFunctionReference('cross_stock_fixture:convert'),{booking:projection});
+  assert.equal(imported.receipts[0].outcome,'applied');
+  const converted=(await managerBackend.client.query(inspect,{})).claims.filter(row=>row.booking_id===bookingId);
+  assert.equal(converted.length,1);assert.equal(converted[0].state,'converted');assert.equal(converted[0].holdsStock,false);
+  const prepare=makeFunctionReference('cross_stock_fixture:prepareFirstImportRelease');
+  assert.deepEqual(await siteBackend.client.action(prepare,{managerEpoch:3}),{status:'prepared_only',releaseAuthorized:false});
+  assert.deepEqual(await siteBackend.client.action(prepare,{managerEpoch:3}),{status:'prepared_only',releaseAuthorized:false});
+  const after=await siteBackend.client.query(inspectRecovery,fixture);
+  assert.equal(after.receipt.length,1);assert.equal(after.generation.minimumManagerEpoch,4);
+  console.log('PASS isolated website-to-Manager successor import and preparation: one reservation, replay safe, release remains unauthorized.');
+}
+
 async function main() {
+  console.log(`HARNESS sha256=${digestEntries(website, ['scripts/test-cross-app-stock-runtime.cjs', 'scripts/lib/stockHarnessProvenance.cjs', 'scripts/lib/stripeTestCheckout.cjs', 'scripts/fixtures/cross-stock-manager.ts.fixture', 'scripts/fixtures/cross-stock-website.ts.fixture', 'scripts/fixtures/cross-stock-bridge.ts.fixture', 'scripts/fixtures/cross-stock-stripe.ts.fixture'])}`);
   const managerBackend = await launch('manager', manager, 'cross-stock-manager.ts.fixture');
-  for (const [key, value] of [['SHARED_STOCK_AUTHORITY_EXPERIMENTAL', 'true'], ['SHARED_STOCK_RECEIPT_CONVERSION_EXPERIMENTAL', 'true'], ['DBCINEMA_SHARED_STOCK_SECRET', secret], ['SHARED_STOCK_WEBSITE_SECRET', secret], ['DBCINEMA_WEBHOOK_SECRET', 'synthetic-sync-secret'], ['BETTER_AUTH_SECRET', 'synthetic-auth-secret-12345678901234567890']]) await run(managerBackend.cli, ['env', 'set', key, value], { cwd: managerBackend.dir, env: managerBackend.env });
+  for (const [key, value] of [['DBCINEMA_SHARED_STOCK_ENABLED', 'true'], ['SHARED_STOCK_AUTHORITY_EXPERIMENTAL', 'true'], ['SHARED_STOCK_RECEIPT_CONVERSION_EXPERIMENTAL', 'true'], ['DBCINEMA_SHARED_STOCK_SECRET', secret], ['SHARED_STOCK_WEBSITE_SECRET', secret], ['DBCINEMA_WEBHOOK_SECRET', 'synthetic-sync-secret'], ['BETTER_AUTH_SECRET', 'synthetic-auth-secret-12345678901234567890']]) await run(managerBackend.cli, ['env', 'set', key, value], { cwd: managerBackend.dir, env: managerBackend.env });
   const siteBackend = await launch('website', website, 'cross-stock-website.ts.fixture');
   for (const [key, value] of [['ADMIN_TOKEN', 'synthetic-test-admin-only'], ['RENTAL_ITEM_SWAP_ENABLED', 'true'], ['SHARED_STOCK_BRIDGE_EXPERIMENTAL', 'true'], ['RMV2_OUTBOUND_ENABLED', 'false'], ['SYNTHETIC_STOCK_SITE', managerBackend.site]]) await run(siteBackend.cli, ['env', 'set', key, value], { cwd: siteBackend.dir, env: siteBackend.env });
   const testKey = process.env.STRIPE_TEST_SECRET_KEY;
@@ -80,6 +163,7 @@ async function main() {
     try { await run(siteBackend.cli, ['env', 'set', '--from-file', envFile], { cwd: siteBackend.dir, env: siteBackend.env }); } finally { fs.rmSync(envFile, { force: true }); }
   }
   const seed = makeFunctionReference('cross_stock_fixture:seed'), inspect = makeFunctionReference('cross_stock_fixture:inspect'), send = makeFunctionReference('cross_stock_fixture:send');
+  if(process.env.SYNTHETIC_FIRST_IMPORT_ONLY==='true'){await runFirstImport(siteBackend,managerBackend,seed,inspect);return;}
   const itemId = await managerBackend.client.mutation(seed, {});
   const start = Date.UTC(2031, 0, 1, 10), returnAt = Date.UTC(2031, 0, 1, 18);
   const request = id => ({ operation: 'acquire', args: { requestId: id, items: [{ itemId, start, returnAt, quantity: 1 }] } });
@@ -93,6 +177,7 @@ async function main() {
   assert.equal(retried.status, 'confirmed'); assert.equal(retried.result.replayed, true);
   const competing = await call(request('cross-app-swap-00000001'));
   assert.equal(competing.status, 'capacity_conflict');
+
   const execution = { operation: 'beginExecution', args: { id: retried.result.requestId, fingerprint: retried.result.fingerprint, executionKey: 'booking-execution-000001' } };
   const external = await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'), { itemId });
   assert.equal((await call(execution)).status, 'capacity_conflict');
@@ -110,10 +195,24 @@ async function main() {
   assert.equal(race.filter(result => result.status === 'capacity_conflict').length, 1);
   const afterRace = await managerBackend.client.query(inspect, {});
   assert.equal(afterRace.claims.length, 2);
+
+  const declinedItemId = await managerBackend.client.mutation(seed, {});
+  const declinedSwap = { operation: 'acquire', args: { requestId: 'cross-app-declined-swap-0001', items: [{ itemId: declinedItemId, start, returnAt, quantity: 1 }] } };
+  const declinedClaim = await call(declinedSwap);
+  assert.equal(declinedClaim.status, 'confirmed');
+  const declinedRelease = { operation: 'releasePrepared', args: { id: declinedClaim.result.requestId, fingerprint: declinedClaim.result.fingerprint, reason: 'renter_declined_before_execution' } };
+  const releasedDeclinedClaim = await call(declinedRelease);
+  assert.equal(releasedDeclinedClaim.status, 'confirmed');
+  assert.equal(releasedDeclinedClaim.result.state, 'released');
+  const replayedDeclineRelease = await call(declinedRelease);
+  assert.equal(replayedDeclineRelease.status, 'confirmed');
+  assert.equal(replayedDeclineRelease.result.replayed, true);
+  assert.equal((await call({ operation: 'acquire', args: { requestId: 'cross-app-declined-retry-0001', items: [{ itemId: declinedItemId, start, returnAt, quantity: 1 }] } })).status, 'confirmed');
+
   const releaseOld = await managerBackend.client.mutation(seed, {}), releaseNew = await managerBackend.client.mutation(seed, {});
   const releaseSwapId = 'syntheticcompensated123', releaseBookingId = 'synthetic-original-booking';
   await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:seedOriginal'), { itemId: releaseOld, bookingId: releaseBookingId, start, returnAt });
-  const releaseClaim = await call({ operation: 'acquire', args: { requestId: `swap_${releaseSwapId}`, items: [{ itemId: releaseNew, start, returnAt, quantity: 1 }] } });
+  const releaseClaim = await call({ operation: 'acquire', args: { requestId: `swap_${releaseSwapId}`, bookingId: releaseBookingId, items: [{ itemId: releaseNew, start, returnAt, quantity: 1 }] } });
   assert.equal(releaseClaim.status, 'confirmed');
   const releaseExecution = { id: releaseClaim.result.requestId, fingerprint: releaseClaim.result.fingerprint, executionKey: `swap_execution_${releaseSwapId}` };
   assert.equal((await call({ operation: 'beginExecution', args: releaseExecution })).status, 'confirmed');
@@ -142,13 +241,16 @@ async function main() {
   };
   const preview = makeFunctionReference('rentalSwapState:preview'), propose = makeFunctionReference('rentalSwapState:propose'), accept = makeFunctionReference('rentalSwapPayments:accept');
   const swap = await createSwap({ oldManagerId, newManagerId });
+  const swapDate = new Date(swap.start).toISOString().slice(0, 10);
   const proposalArgs = { token: 'synthetic-test-admin-only', bookingId: swap.bookingId, lineIndex: 0, newListingId: swap.newId };
+  await assert.rejects(siteBackend.client.query(preview, proposalArgs), /temporarily unavailable/, 'A live item-change quote must fail closed while Rental Manager sync is paused.');
+  await run(siteBackend.cli, ['env', 'set', 'RMV2_OUTBOUND_ENABLED', 'true'], { cwd: siteBackend.dir, env: siteBackend.env });
   const quote = await siteBackend.client.query(preview, proposalArgs); assert.equal(quote.quote.deltaPence, 0);
   const swapId = await siteBackend.client.mutation(propose, { ...proposalArgs, requestId: 'synthetic-swap-request-000001', quoteSnapshot: quote.quoteSnapshot, confirmed: true });
-  await assert.rejects(siteBackend.client.action(accept, { token: 'wrong-renter', id: swapId, expectedDeltaPence: 0 }));
-  await assert.rejects(siteBackend.client.action(accept, { token: 'synthetic-renter-token', id: swapId, expectedDeltaPence: 1 }));
+  await assert.rejects(siteBackend.client.action(accept, { token: 'wrong-renter', id: swapId, expectedDeltaPence: 0, confirmed: true }));
+  await assert.rejects(siteBackend.client.action(accept, { token: 'synthetic-renter-token', id: swapId, expectedDeltaPence: 1, confirmed: true }));
   let zeroSwapResult;
-  try { zeroSwapResult = await siteBackend.client.action(accept, { token: 'synthetic-renter-token', id: swapId, expectedDeltaPence: 0 }); }
+  try { zeroSwapResult = await siteBackend.client.action(accept, { token: 'synthetic-renter-token', id: swapId, expectedDeltaPence: 0, confirmed: true }); }
   catch (error) {
     const siteState=await siteBackend.client.query(inspectSwap,{bookingId:swap.bookingId,swapId});
     const managerState=await managerBackend.client.query(inspect,{});
@@ -158,7 +260,7 @@ async function main() {
     throw error;
   }
   assert.equal(zeroSwapResult.applied,true);
-  assert.equal((await siteBackend.client.action(accept, { token: 'synthetic-renter-token', id: swapId, expectedDeltaPence: 0 })).applied, true);
+  assert.equal((await siteBackend.client.action(accept, { token: 'synthetic-renter-token', id: swapId, expectedDeltaPence: 0, confirmed: true })).applied, true);
   const settled = await siteBackend.client.query(inspectSwap, { bookingId: swap.bookingId, swapId });
   assert.equal(settled.booking.lineItems[0].listingId, swap.newId); assert.equal(settled.swap.status, 'applied'); assert.ok(settled.receipt);
   assert.equal(settled.booking.activeItemSwapId,swapId);assert.ok(!settled.messages.some(message=>message.text.startsWith('Your equipment change is confirmed:')));
@@ -191,7 +293,7 @@ async function main() {
     const downArgs = { token: 'synthetic-test-admin-only', bookingId: down.bookingId, lineIndex: 0, newListingId: down.newId };
     const downQuote = await siteBackend.client.query(preview, downArgs); assert.equal(downQuote.quote.deltaPence, -400);
     const downId = await siteBackend.client.mutation(propose, { ...downArgs, requestId: 'synthetic-downgrade-request-0001', quoteSnapshot: downQuote.quoteSnapshot, confirmed: true });
-    const downAcceptance = { token: 'synthetic-downgrade-token', id: downId, expectedDeltaPence: -400 };
+    const downAcceptance = { token: 'synthetic-downgrade-token', id: downId, expectedDeltaPence: -400, confirmed: true };
     assert.equal((await siteBackend.client.action(accept, downAcceptance)).applied, true);
     assert.equal((await siteBackend.client.action(accept, downAcceptance)).applied, true);
     const refunds = await stripe.refunds.list({ payment_intent: payment.id });
@@ -209,7 +311,7 @@ async function main() {
       if (req.method === 'POST' && req.url === '/session') {
         const input = JSON.parse(payload), existing = [...sessions.values()].find(session => session.idempotency === input.options.idempotencyKey);
         if (existing) value = existing;
-        else { const id = `cs_test_synthetic_${sessions.size + 1}`; value = { id, idempotency: input.options.idempotencyKey, url: 'https://example.invalid/synthetic-checkout', status: 'open', payment_status: 'unpaid', currency: 'gbp', amount_total: input.body.line_items[0].price_data.unit_amount, metadata: input.body.metadata }; sessions.set(id, value); }
+        else { const id = `cs_test_synthetic_${sessions.size + 1}`; value = { id, idempotency: input.options.idempotencyKey, url: `https://checkout.stripe.com/c/pay/${id}`, status: 'open', payment_status: 'unpaid', mode: 'payment', currency: 'gbp', amount_total: input.body.line_items[0].price_data.unit_amount, metadata: input.body.metadata }; sessions.set(id, value); }
       } else if (req.method === 'GET' && req.url.startsWith('/session/')) value = sessions.get(req.url.slice('/session/'.length));
       else if (req.method === 'GET' && req.url.startsWith('/payment/')) value = payments.get(req.url.slice('/payment/'.length));
       else if (req.method === 'GET' && req.url.startsWith('/refunds/')) value = [...syntheticRefunds.values()].filter(refund => refund.payment_intent === req.url.slice('/refunds/'.length));
@@ -231,7 +333,7 @@ async function main() {
   const upArgs = { token: 'synthetic-test-admin-only', bookingId: up.bookingId, lineIndex: 0, newListingId: up.newId };
   const upQuote = await siteBackend.client.query(preview, upArgs); assert.equal(upQuote.quote.deltaPence, 500);
   const upId = await siteBackend.client.mutation(propose, { ...upArgs, requestId: 'synthetic-upgrade-request-00001', quoteSnapshot: upQuote.quoteSnapshot, confirmed: true });
-  const upAcceptance = { token: 'synthetic-upgrade-token', id: upId, expectedDeltaPence: 500 };
+  const upAcceptance = { token: 'synthetic-upgrade-token', id: upId, expectedDeltaPence: 500, confirmed: true };
   assert.ok((await siteBackend.client.action(accept, upAcceptance)).url);
   assert.ok((await siteBackend.client.action(accept, upAcceptance)).url);
   if(!testKey)assert.equal(sessions.size, 1);
@@ -269,6 +371,20 @@ async function main() {
   await new Promise(resolve => syncProxy.listen(0, '127.0.0.1', resolve));
   for (const [key, value] of [['RMV2_WEBHOOK_URL', `http://127.0.0.1:${syncProxy.address().port}/dbcinema/booking-sync`], ['RMV2_WEBHOOK_SECRET', 'synthetic-sync-secret'], ['RMV2_OUTBOUND_ENABLED', 'true']]) await run(siteBackend.cli, ['env', 'set', key, value], { cwd: siteBackend.dir, env: siteBackend.env });
   const deliver = makeFunctionReference('cross_stock_fixture:deliver'), expedite = makeFunctionReference('cross_stock_fixture:expedite');
+  const waitForSyncFailure = async (bookingId, swapId, reason, upstreamStatus) => {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const state = await siteBackend.client.query(inspectSwap, { bookingId, swapId });
+      if (state.booking?.rmv2SyncError === reason && lastSyncResponse?.status === upstreamStatus) return state;
+      if (state.booking?.rmv2SyncStatus === 'pending' && (state.booking.rmv2SyncLeaseUntil ?? 0) <= Date.now()) {
+        await siteBackend.client.mutation(expedite, { bookingId });
+        try { await siteBackend.client.action(deliver, { bookingId }); }
+        catch (error) { if (!String(error.message).includes('not_due_or_claimed')) throw error; }
+      }
+      await sleep(100);
+    }
+    const state = await siteBackend.client.query(inspectSwap, { bookingId, swapId });
+    throw Error(`Synthetic Rental Manager delivery did not record ${reason}: ${JSON.stringify({ status:state.booking?.rmv2SyncStatus, error:state.booking?.rmv2SyncError, upstream:lastSyncResponse?.status })}`);
+  };
   const deliverLatest=async(bookingId,swapId)=>{
     for(let attempt=0;attempt<80;attempt++){
       const state=await siteBackend.client.query(inspectSwap,{bookingId,swapId}),booking=state.booking;
@@ -282,8 +398,8 @@ async function main() {
     throw Error('The latest synthetic Rental Manager revision was not delivered.');
   };
   dropNextResponse = false;
-  const lateExternal = await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'), { itemId: upNew, date: '2031-01-02' });
-  assert.equal((await siteBackend.client.action(deliver, { bookingId: up.bookingId })).reason, 'http_500');
+  const lateExternal = await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'), { itemId: upNew, date: swapDate });
+  await waitForSyncFailure(up.bookingId, upId, 'http_500', 500);
   const conflictState = await managerBackend.client.query(inspect, {});
   assert.equal(conflictState.requests.find(row => row._id === upReceipt.managerRequestId).state, 'execution_started');
   assert.ok(conflictState.claims.some(row => row.requestId === upReceipt.managerRequestId));
@@ -293,9 +409,8 @@ async function main() {
   assert.ok(await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:inspectRisk'), { bookingId: up.bookingId, revision: upState.booking.rmv2Revision }));
   console.log('PASS post-payment external conflict: manager rejects conversion, retains claim, and website alerts the team before retry.');
   await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:removeExternal'), { reservationId: lateExternal });
-  await siteBackend.client.mutation(expedite, { bookingId: up.bookingId });
   dropNextResponse = true;
-  assert.equal((await siteBackend.client.action(deliver, { bookingId: up.bookingId })).reason, 'fetch_error');
+  await waitForSyncFailure(up.bookingId, upId, 'fetch_error', 200);
   assert.equal((await managerBackend.client.query(inspect, {})).requests.find(row => row._id === upReceipt.managerRequestId).state, 'converted');
   const lostAck = await siteBackend.client.query(inspectSwap, { bookingId: up.bookingId, swapId: upId });
   assert.equal(lostAck.receipt.deliveryState, 'pending');
@@ -308,16 +423,15 @@ async function main() {
   assert.ok(advanced.booking.rmv2Revision > upReceipt.bookingRevision);
   await run(siteBackend.cli, ['env', 'set', 'RMV2_OUTBOUND_ENABLED', 'true'], { cwd: siteBackend.dir, env: siteBackend.env });
   await siteBackend.client.mutation(expedite, { bookingId: up.bookingId });
-  assert.equal((await siteBackend.client.action(deliver, { bookingId: up.bookingId })).ok, true);
+  const recoveredDelivery=await siteBackend.client.action(deliver,{bookingId:up.bookingId});assert.equal(recoveredDelivery.ok,true,JSON.stringify(recoveredDelivery));
   const deliveredState = await siteBackend.client.query(inspectSwap, { bookingId: up.bookingId, swapId: upId });
   assert.equal(deliveredState.receipt.deliveryState, 'acknowledged');
-  assert.equal(deliveredState.booking.activeItemSwapId,undefined);assert.equal(deliveredState.messages.filter(message=>message.text.startsWith('Your equipment change is confirmed:')).length,1);
+  assert.equal(deliveredState.booking.activeItemSwapId,undefined, `Acknowledged synthetic swap remains fenced: ${JSON.stringify({ booking: deliveredState.booking, receipt: deliveredState.receipt })}`);assert.equal(deliveredState.messages.filter(message=>message.text.startsWith('Your equipment change is confirmed:')).length,1);
   assert.equal(deliveredState.booking.rmv2SyncStatus, 'delivered');
   const remaining = [{ bookingId: swap.bookingId, swapId, receipt, managerItemId: newManagerId }, ...(downgradeCase ? [downgradeCase] : [])];
   for (const entry of remaining) {
     dropNextResponse = true;
-    const firstDelivery = await siteBackend.client.action(deliver, { bookingId: entry.bookingId });
-    assert.equal(firstDelivery.reason, 'fetch_error');
+    await waitForSyncFailure(entry.bookingId, entry.swapId, 'fetch_error', 200);
     const afterLoss = await managerBackend.client.query(inspect, {});
     assert.equal(afterLoss.requests.find(row => row._id === entry.receipt.managerRequestId).state, 'converted');
     assert.equal(afterLoss.reservations.find(row => row.hygglo_order_id === entry.bookingId).site_item_windows[0].item_id, entry.managerItemId);
@@ -328,7 +442,7 @@ async function main() {
     assert.equal(reorderedReceiptDelivery.ok, true, `reordered converted receipt delivery failed: ${JSON.stringify(reorderedReceiptDelivery)}; manager: ${JSON.stringify(lastSyncResponse)}`);
     assert.equal((await siteBackend.client.query(inspectSwap, { bookingId: entry.bookingId, swapId: entry.swapId })).receipt.deliveryState, 'acknowledged');
   }
-  const concurrentConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:newManagerId,date:'2031-01-02'});
+  const concurrentConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:newManagerId,date:swapDate});
   const concurrentExtension=makeFunctionReference('cross_stock_fixture:setSyntheticConcurrentExtension');
   await siteBackend.client.mutation(concurrentExtension,{bookingId:swap.bookingId,enabled:true});
   const concurrentAudit=await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:expediteStockAudit'),{swapId});
@@ -353,7 +467,7 @@ async function main() {
   assert.equal((await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:inspectStockAudit'),{id:concurrentAudit})).receipt.stockRisk,false);
   assert.equal((await siteBackend.client.query(stockConflicts,{token:'synthetic-test-admin-only',bookingId:swap.bookingId})).length,0);
   console.log('PASS concurrent rental operation: external conflict remains fenced until a fresh clear stock check.');
-  const postConfirmConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:newManagerId,date:'2031-01-02'});
+  const postConfirmConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:newManagerId,date:swapDate});
   await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:expediteStockAudit'),{swapId});
   await siteBackend.client.action(makeFunctionReference('cross_stock_fixture:auditStock'),{});
   const fencedConfirmed=await siteBackend.client.query(inspectSwap,{bookingId:swap.bookingId,swapId});
@@ -371,9 +485,13 @@ async function main() {
   for(const raceKind of ['owner-changed','stock-risk']){
     const raceOld=await managerBackend.client.mutation(seed,{}),raceNew=await managerBackend.client.mutation(seed,{}),raceToken=`synthetic-ack-${raceKind}`;
     const raceBooking=await createSwap({oldManagerId:raceOld,newManagerId:raceNew,renterToken:raceToken});
-    const raceArgs={token:'synthetic-test-admin-only',bookingId:raceBooking.bookingId,lineIndex:0,newListingId:raceBooking.newId},raceQuote=await siteBackend.client.query(preview,raceArgs);
+    const raceArgs={token:'synthetic-test-admin-only',bookingId:raceBooking.bookingId,lineIndex:0,newListingId:raceBooking.newId};
+    await assert.rejects(siteBackend.client.query(preview,raceArgs),/temporarily unavailable/,'New proposals must stop while Rental Manager sync is paused.');
+    await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
+    const raceQuote=await siteBackend.client.query(preview,raceArgs);
     const raceId=await siteBackend.client.mutation(propose,{...raceArgs,requestId:`synthetic-ack-${raceKind}-request`,quoteSnapshot:raceQuote.quoteSnapshot,confirmed:true});
-    assert.equal((await siteBackend.client.action(accept,{token:raceToken,id:raceId,expectedDeltaPence:0})).applied,true);
+    assert.equal((await siteBackend.client.action(accept,{token:raceToken,id:raceId,expectedDeltaPence:0,confirmed:true})).applied,true);
+    await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','false'],{cwd:siteBackend.dir,env:siteBackend.env});
     if(raceKind==='owner-changed')await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:changeSyntheticOwner'),{bookingId:raceBooking.bookingId});
     else await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:markSyntheticReceiptRisk'),{swapId:raceId});
     await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
@@ -388,9 +506,12 @@ async function main() {
   const revokeOld=await managerBackend.client.mutation(seed,{}),revokeNew=await managerBackend.client.mutation(seed,{});
   const revoke=await createSwap({oldManagerId:revokeOld,newManagerId:revokeNew,renterToken:'synthetic-ack-revoke-token'});
   const revokeArgs={token:'synthetic-test-admin-only',bookingId:revoke.bookingId,lineIndex:0,newListingId:revoke.newId};
+  await assert.rejects(siteBackend.client.query(preview,revokeArgs),/temporarily unavailable/,'New proposals must remain unavailable while RM sync is paused.');
+  await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
   const revokeQuote=await siteBackend.client.query(preview,revokeArgs);
   const revokeId=await siteBackend.client.mutation(propose,{...revokeArgs,requestId:'synthetic-ack-revoke-request',quoteSnapshot:revokeQuote.quoteSnapshot,confirmed:true});
-  assert.equal((await siteBackend.client.action(accept,{token:'synthetic-ack-revoke-token',id:revokeId,expectedDeltaPence:0})).applied,true);
+  assert.equal((await siteBackend.client.action(accept,{token:'synthetic-ack-revoke-token',id:revokeId,expectedDeltaPence:0,confirmed:true})).applied,true);
+  await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','false'],{cwd:siteBackend.dir,env:siteBackend.env});
   await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
   await siteBackend.client.mutation(expedite,{bookingId:revoke.bookingId});dropNextResponse=true;
   assert.equal((await siteBackend.client.action(deliver,{bookingId:revoke.bookingId})).reason,'fetch_error');
@@ -406,7 +527,7 @@ async function main() {
   assert.ok(await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:inspectAckReview'),{swapId:revokeId}));
   const customerRevoke=await siteBackend.client.query(makeFunctionReference('rentalSwapState:customerProposal'),{token:'synthetic-ack-revoke-token',bookingId:revoke.bookingId,id:revokeId});assert.equal(customerRevoke.stockPending,true);
   console.log('PASS verification revocation after stock conversion: acknowledgement retained, booking fenced, no false renter confirmation.');
-  const reverifyConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:revokeNew,date:'2031-01-02'});
+  const reverifyConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:revokeNew,date:swapDate});
   await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','false'],{cwd:siteBackend.dir,env:siteBackend.env});
   await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:restoreVerification'),{bookingId:revoke.bookingId});
   await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
@@ -420,7 +541,7 @@ async function main() {
   assert.equal(verifiedOutcome.booking.activeItemSwapId,undefined);assert.equal(verifiedOutcome.receipt.deliveryState,'acknowledged');
   assert.equal(verifiedOutcome.messages.filter(message=>message.text.startsWith('Your equipment change is confirmed:')).length,1);
   console.log('PASS restored verification: external conflict blocks replay until stock is genuinely clear.');
-  for (const [key, value] of [['STRIPE_SECRET_KEY', 'sk_test_synthetic_fixture'], ['SYNTHETIC_PAYMENT_SITE', providerUrl], ['RMV2_OUTBOUND_ENABLED', 'false']]) await run(siteBackend.cli, ['env', 'set', key, value], { cwd: siteBackend.dir, env: siteBackend.env });
+  for (const [key, value] of [['STRIPE_SECRET_KEY', 'sk_test_synthetic_fixture'], ['SYNTHETIC_PAYMENT_SITE', providerUrl], ['RMV2_OUTBOUND_ENABLED', 'true']]) await run(siteBackend.cli, ['env', 'set', key, value], { cwd: siteBackend.dir, env: siteBackend.env });
   const pendingPaymentId='pi_synthetic_pending';
   payments.set(pendingPaymentId,{id:pendingPaymentId,status:'succeeded',currency:'gbp',amount_received:1000,metadata:{}});
   const pendingOld=await managerBackend.client.mutation(seed, {}),pendingNew=await managerBackend.client.mutation(seed, {});
@@ -428,7 +549,7 @@ async function main() {
   const pendingArgs={token:'synthetic-test-admin-only',bookingId:pending.bookingId,lineIndex:0,newListingId:pending.newId};
   const pendingQuote=await siteBackend.client.query(preview,pendingArgs);
   const pendingId=await siteBackend.client.mutation(propose,{...pendingArgs,requestId:'synthetic-pending-refund-request',quoteSnapshot:pendingQuote.quoteSnapshot,confirmed:true});
-  const pendingAccept={token:'synthetic-pending-refund-token',id:pendingId,expectedDeltaPence:-400};
+  const pendingAccept={token:'synthetic-pending-refund-token',id:pendingId,expectedDeltaPence:-400,confirmed:true};
   assert.equal((await siteBackend.client.action(accept,pendingAccept)).status,'pending');
   const waitingRefund=await siteBackend.client.query(inspectSwap,{bookingId:pending.bookingId,swapId:pendingId});
   assert.equal(waitingRefund.swap.stockAppliedAt,undefined,'A pending refund cannot apply the cheaper equipment or price change early');
@@ -447,7 +568,7 @@ async function main() {
   await siteBackend.client.mutation(expedite,{bookingId:pending.bookingId});
   assert.equal((await siteBackend.client.action(deliver,{bookingId:pending.bookingId})).ok,true);
   assert.equal((await managerBackend.client.query(inspect, {})).requests.find(row=>row._id===staged.receipt.managerRequestId).state,'converted');
-  const postConversionConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:pendingNew,date:'2031-01-02'});
+  const postConversionConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:pendingNew,date:swapDate});
   const firstAuditId=await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:expediteStockAudit'),{swapId:pendingId});
   await siteBackend.client.action(makeFunctionReference('cross_stock_fixture:auditStock'),{});
   assert.ok((await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:inspectStockAudit'),{id:firstAuditId})).alert);
@@ -456,7 +577,7 @@ async function main() {
   await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:removeExternal'),{reservationId:postConversionConflict});
   assert.equal((await siteBackend.client.query(inspectSwap,{bookingId:pending.bookingId,swapId:pendingId})).swap.status,'applied');
   const auditId=await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:expediteStockAudit'),{swapId:pendingId});
-  const laterConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:pendingNew,date:'2031-01-02'});
+  const laterConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:pendingNew,date:swapDate});
   await siteBackend.client.action(makeFunctionReference('cross_stock_fixture:auditStock'),{});
   const audit=await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:inspectStockAudit'),{id:auditId});
   assert.ok(audit.alert);assert.ok(audit.receipt.auditDueAt>Date.now());
@@ -499,9 +620,11 @@ async function main() {
   payments.set(refundRevokePayment,{id:refundRevokePayment,status:'succeeded',currency:'gbp',amount_received:1000,metadata:{}});
   const refundRevoke=await createSwap({oldManagerId:refundRevokeOld,newManagerId:refundRevokeNew,newPrice:6,paymentIntentId:refundRevokePayment,renterToken:'synthetic-refund-revoke-token'});
   const refundRevokeArgs={token:'synthetic-test-admin-only',bookingId:refundRevoke.bookingId,lineIndex:0,newListingId:refundRevoke.newId};
+  await assert.rejects(siteBackend.client.query(preview,refundRevokeArgs),/temporarily unavailable/,'A refund change cannot be quoted while RM sync is paused.');
+  await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
   const refundRevokeQuote=await siteBackend.client.query(preview,refundRevokeArgs);
   const refundRevokeId=await siteBackend.client.mutation(propose,{...refundRevokeArgs,requestId:'synthetic-refund-revoke-request',quoteSnapshot:refundRevokeQuote.quoteSnapshot,confirmed:true});
-  const refundRevokeAccept={token:'synthetic-refund-revoke-token',id:refundRevokeId,expectedDeltaPence:-400};
+  const refundRevokeAccept={token:'synthetic-refund-revoke-token',id:refundRevokeId,expectedDeltaPence:-400,confirmed:true};
   assert.equal((await siteBackend.client.action(accept,refundRevokeAccept)).status,'pending');
   await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
   await siteBackend.client.mutation(expedite,{bookingId:refundRevoke.bookingId});const refundRevokeDelivery=await siteBackend.client.action(deliver,{bookingId:refundRevoke.bookingId});assert.equal(refundRevokeDelivery.ok,true,`refund-revoke booking delivery failed: ${JSON.stringify(refundRevokeDelivery)}; manager: ${JSON.stringify(lastSyncResponse)}`);
@@ -518,8 +641,14 @@ async function main() {
   await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','false'],{cwd:siteBackend.dir,env:siteBackend.env});
   await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:restoreVerification'),{bookingId:refundRevoke.bookingId});
   await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
-  const restoredConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:refundRevokeNew,date:'2031-01-02'});
-  await deliverLatest(refundRevoke.bookingId,refundRevokeId);
+  const restoredConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:refundRevokeNew,date:swapDate});
+  await siteBackend.client.mutation(expedite,{bookingId:refundRevoke.bookingId});
+  await siteBackend.client.action(deliver,{bookingId:refundRevoke.bookingId});
+  assert.equal(lastSyncResponse.status,200);
+  assert.equal(JSON.parse(lastSyncResponse.response).outcome,'applied','A metadata-only sync of the still-booked original kit may proceed while the proposed replacement remains uncommitted');
+  const deferredConflict=await siteBackend.client.query(inspectSwap,{bookingId:refundRevoke.bookingId,swapId:refundRevokeId});
+  assert.equal(deferredConflict.booking.rmv2SyncStatus,'delivered');assert.equal(deferredConflict.booking.rmv2DeliveredRevision,deferredConflict.booking.rmv2Revision);
+  assert.notEqual(deferredConflict.booking.lineItems[0].listingId,refundRevoke.newId);
   await assert.rejects(siteBackend.client.action(accept,refundRevokeAccept));
   const conflictPending=await siteBackend.client.query(inspectSwap,{bookingId:refundRevoke.bookingId,swapId:refundRevokeId});
   assert.equal(conflictPending.booking.activeItemSwapId,refundRevokeId);assert.notEqual(conflictPending.booking.lineItems[0].listingId,refundRevoke.newId);assert.equal([...syntheticRefunds.values()].filter(row=>row.payment_intent===refundRevokePayment).length,1);
@@ -529,7 +658,7 @@ async function main() {
   assert.equal((await siteBackend.client.action(accept,refundRevokeAccept)).applied,true);
   await deliverLatest(refundRevoke.bookingId,refundRevokeId);
   const changedRefund=await siteBackend.client.query(inspectSwap,{bookingId:refundRevoke.bookingId,swapId:refundRevokeId});assert.equal(changedRefund.booking.lineItems[0].listingId,refundRevoke.newId);assert.equal(changedRefund.booking.activeItemSwapId,undefined);assert.equal(changedRefund.messages.filter(message=>message.text.startsWith('Your equipment change is confirmed:')).length,1);
-  const postRefundConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:refundRevokeNew,date:'2031-01-02'});
+  const postRefundConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:refundRevokeNew,date:swapDate});
   const refundAudit=await siteBackend.client.mutation(makeFunctionReference('cross_stock_fixture:expediteStockAudit'),{swapId:refundRevokeId});
   await siteBackend.client.action(makeFunctionReference('cross_stock_fixture:auditStock'),{});
   assert.ok((await siteBackend.client.query(makeFunctionReference('cross_stock_fixture:inspectStockAudit'),{id:refundAudit})).alert);
@@ -550,13 +679,15 @@ async function main() {
   const compOld=await managerBackend.client.mutation(seed,{}),compNew=await managerBackend.client.mutation(seed,{});
   const comp=await createSwap({oldManagerId:compOld,newManagerId:compNew,newPrice:15,renterToken:'synthetic-compensation-token'});
   const compArgs={token:'synthetic-test-admin-only',bookingId:comp.bookingId,lineIndex:0,newListingId:comp.newId};
+  await assert.rejects(siteBackend.client.query(preview,compArgs),/temporarily unavailable/,'Compensating changes cannot start while RM sync is paused.');
+  await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
   const compQuote=await siteBackend.client.query(preview,compArgs);
   const compId=await siteBackend.client.mutation(propose,{...compArgs,requestId:'synthetic-compensation-request-001',quoteSnapshot:compQuote.quoteSnapshot,confirmed:true});
-  await siteBackend.client.action(accept,{token:'synthetic-compensation-token',id:compId,expectedDeltaPence:500});
+  await siteBackend.client.action(accept,{token:'synthetic-compensation-token',id:compId,expectedDeltaPence:500,confirmed:true});
   const compBefore=await siteBackend.client.query(inspectSwap,{bookingId:comp.bookingId,swapId:compId}),compSession=sessions.get(compBefore.swap.sessionId),compPaymentId='pi_compensation1';
   payments.set(compPaymentId,{id:compPaymentId,status:'succeeded',currency:'gbp',amount_received:500,metadata:{itemSwapId:compId}});
   Object.assign(compSession,{status:'complete',payment_status:'paid',payment_intent:compPaymentId});
-  const compConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:compNew,date:'2031-01-02'});
+  const compConflict=await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:compNew,date:swapDate});
   const autoCompensation=await siteBackend.client.action(finalize,{sessionId:compSession.id});
   assert.equal(autoCompensation.status,'pending');
   assert.equal((await siteBackend.client.query(inspectSwap,{bookingId:comp.bookingId,swapId:compId})).booking.activeItemSwapId,compId);
@@ -572,7 +703,9 @@ async function main() {
   await siteBackend.client.mutation(expedite,{bookingId:comp.bookingId});
   assert.equal((await siteBackend.client.action(deliver,{bookingId:comp.bookingId})).ok,true);
   await run(siteBackend.cli,['env','set','SYNTHETIC_LOSE_COMPENSATED_RESPONSE','true'],{cwd:siteBackend.dir,env:siteBackend.env});
-  assert.equal((await siteBackend.client.action(recoverRelease,{id:releaseJob._id})).status,'unknown');
+  const lostReleaseResponse=await siteBackend.client.action(recoverRelease,{id:releaseJob._id});
+  if(lostReleaseResponse.status!=='unknown')console.error('Compensated release recovery detail',JSON.stringify(await siteBackend.client.query(inspectRelease,{swapId:compId})));
+  assert.equal(lostReleaseResponse.status,'unknown');
   const frozenJob=await siteBackend.client.query(inspectRelease,{swapId:compId});
   assert.equal((await managerBackend.client.query(inspect,{})).requests.find(row=>row._id===frozenJob.request.args.id).state,'compensated_released');
   assert.equal((await siteBackend.client.query(inspectSwap,{bookingId:comp.bookingId,swapId:compId})).booking.activeItemSwapId,compId);
@@ -592,13 +725,15 @@ async function main() {
   const raceOld=await managerBackend.client.mutation(seed,{}),raceNew=await managerBackend.client.mutation(seed,{});
   const revoked=await createSwap({oldManagerId:raceOld,newManagerId:raceNew,newPrice:15,renterToken:'synthetic-revocation-token'});
   const revokedArgs={token:'synthetic-test-admin-only',bookingId:revoked.bookingId,lineIndex:0,newListingId:revoked.newId};
+  await assert.rejects(siteBackend.client.query(preview,revokedArgs),/temporarily unavailable/,'A payment-backed change cannot be proposed while RM sync is paused.');
+  await run(siteBackend.cli,['env','set','RMV2_OUTBOUND_ENABLED','true'],{cwd:siteBackend.dir,env:siteBackend.env});
   const revokedQuote=await siteBackend.client.query(preview,revokedArgs);
   const revokedId=await siteBackend.client.mutation(propose,{...revokedArgs,requestId:'synthetic-revocation-request-001',quoteSnapshot:revokedQuote.quoteSnapshot,confirmed:true});
-  await siteBackend.client.action(accept,{token:'synthetic-revocation-token',id:revokedId,expectedDeltaPence:500});
+  await siteBackend.client.action(accept,{token:'synthetic-revocation-token',id:revokedId,expectedDeltaPence:500,confirmed:true});
   const revokedBefore=await siteBackend.client.query(inspectSwap,{bookingId:revoked.bookingId,swapId:revokedId}),revokedSession=sessions.get(revokedBefore.swap.sessionId),revokedPayment='pi_revocation1';
   payments.set(revokedPayment,{id:revokedPayment,status:'succeeded',currency:'gbp',amount_received:500,metadata:{itemSwapId:revokedId}});
   Object.assign(revokedSession,{status:'complete',payment_status:'paid',payment_intent:revokedPayment});
-  await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:raceNew,date:'2031-01-02'});
+  await managerBackend.client.mutation(makeFunctionReference('cross_stock_fixture:addExternal'),{itemId:raceNew,date:swapDate});
   assert.equal((await siteBackend.client.action(finalize,{sessionId:revokedSession.id})).status,'pending');
   const compRevokedRefund=[...syntheticRefunds.values()].find(row=>row.payment_intent===revokedPayment);assert.ok(compRevokedRefund);compRevokedRefund.status='succeeded';
   assert.equal((await siteBackend.client.action(finalize,{sessionId:revokedSession.id})).refunded,true);
@@ -634,6 +769,32 @@ async function main() {
   await siteBackend.client.action(runBackfill,{});
   assert.equal((await siteBackend.client.query(inspectBackfill,backfill)).state.complete,true);
   console.log('PASS historical audit backfill: gated, paginated, resumable and already-reviewed records remain untouched.');
+  const pendingItem = await managerBackend.client.mutation(seed, {});
+  const transitionBookingId = 'synthetic-paid-pending-transition';
+  const pendingLines = [{ itemId: pendingItem, start, returnAt, quantity: 1 }];
+  const pendingRequest = { operation: 'acquirePaidBooking', args: { requestId: `booking_${transitionBookingId}`, bookingId: transitionBookingId, bookingRevision: 1, verificationState: 'pending', paymentEvidence: { status: 'succeeded', paymentIntentId: 'pi_synthetic_pending', paidAt: start }, items: pendingLines } };
+  const pendingClaim = await call(pendingRequest);
+  assert.equal(pendingClaim.status, 'confirmed');
+  assert.equal(pendingClaim.result.holdsStock, true);
+  const pendingAcquire = { operation: 'acquire', args: { requestId: `booking_${transitionBookingId}`, items: pendingLines } };
+  const approvedClaim = await call(pendingAcquire);
+  assert.equal(approvedClaim.status, 'confirmed');
+  assert.equal(approvedClaim.result.state, 'execution_started');
+  assert.equal(approvedClaim.result.fingerprint, pendingClaim.result.fingerprint);
+  assert.equal((await call({ operation: 'acquire', args: { ...pendingAcquire.args, items: [{ ...pendingLines[0], quantity: 2 }] } })).status, 'unknown');
+  assert.equal((await call({ operation: 'beginExecution', args: { id: `booking_${transitionBookingId}`, fingerprint: pendingClaim.result.fingerprint, executionKey: `booking_execution_${transitionBookingId}` } })).status, 'confirmed');
+  assert.equal((await call({ operation: 'acquire', args: { requestId: 'pending-competing-booking', items: pendingLines } })).status, 'capacity_conflict');
+  const stockReceipt = { kind: 'booking_confirmation', bookingId: transitionBookingId, bookingRevision: 2, managerRequestId: `booking_${transitionBookingId}`, fingerprint: pendingClaim.result.fingerprint, executionKey: `booking_execution_${transitionBookingId}`, appliedAt: start, windows: [{ managerItemId: pendingItem, start, end: returnAt + 3600000, quantity: 1 }] };
+  const mirrored = await managerBackend.client.action(makeFunctionReference('cross_stock_fixture:convert'), { booking: { id: transitionBookingId, revision: 2, status: 'confirmed', start, end: returnAt, lineItems: [], physicalReservations: [{ rmv2ItemId: pendingItem, qty: 1, start, end: returnAt + 3600000 }], stockApplicationReceipt: stockReceipt } });
+  assert.equal(mirrored.receipts[0].outcome, 'applied');
+  assert.equal(mirrored.receipts[0].stockAcknowledgement.fingerprint, pendingClaim.result.fingerprint);
+  const converted = (await managerBackend.client.query(inspect, {})).claims.filter(row => row.requestId === `booking_${transitionBookingId}`);
+  assert.equal(converted.length, 1);
+  assert.equal(converted[0].state, 'converted');
+  assert.equal(converted[0].holdsStock, false);
+  assert.equal((await call({ operation: 'acquire', args: { requestId: 'pending-competing-after-conversion', items: pendingLines } })).status, 'capacity_conflict');
+  console.log('PASS synthetic paid-pending to confirmed Manager transition: transport replay preserves one claim, rejects changed units, and converts only against the exact mirror.');
+  await runFirstImport(siteBackend,managerBackend,seed,inspect);
   console.log(`PASS ${testKey?'Stripe sandbox hosted':'simulated provider'} upgrade and actual sync: lost manager response leaves receipt pending; a newer revision and retry acknowledge the already-converted claim.`);
   console.log(`PASS actual exporter, authenticated sync and lost-response recovery for zero-price and ${downgradeCase ? 'Stripe-test downgrade and upgrade' : 'simulated-provider upgrade'} swaps. Test copies override gates and bridge; production HTTPS is not tested.`);
 }

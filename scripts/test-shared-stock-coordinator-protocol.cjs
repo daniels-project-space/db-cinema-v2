@@ -96,7 +96,11 @@ function copyIsolatedProject(name, source, fixture, readinessName) {
   for (const entry of ['package.json', 'tsconfig.json', 'convex.json']) {
     if (fs.existsSync(path.join(source, entry))) fs.copyFileSync(path.join(source, entry), path.join(dir, entry));
   }
-  fs.symlinkSync(path.join(source, 'node_modules'), path.join(dir, 'node_modules'), 'dir');
+  const sourceModules = path.join(source, 'node_modules');
+  const qualifiedManagerModules = '/home/ubuntu/rental-manager-stock-qualification-1b9/node_modules';
+  const modules = source === managerSource && !fs.existsSync(path.join(sourceModules, '.bin', 'convex')) ? qualifiedManagerModules : sourceModules;
+  if (!fs.existsSync(path.join(modules, '.bin', 'convex'))) throw Error(`Missing local Convex CLI in ${modules}; refusing to download dependencies.`);
+  fs.symlinkSync(modules, path.join(dir, 'node_modules'), 'dir');
   fs.copyFileSync(path.join(__dirname, 'fixtures', fixture), path.join(dir, 'convex', 'shared_stock_protocol_fixture.ts'));
   fs.rmSync(path.join(dir, 'convex', 'crons.ts'), { force: true });
   if (readinessName) patchTemporaryReadinessGate(path.join(dir, 'convex/http.ts'), readinessName);
@@ -318,7 +322,8 @@ async function main() {
     const pendingItem = await readyManager.client.mutation(seedItem, { quantity: 1 });
     const bookingId = `synthetic_paid_didit_${diditStatus}_0001`;
     const checkoutPaidAt = Date.now();
-    const synced = await syncBooking(makeSiteBooking({ id: bookingId, status: 'pending_verification', itemId: pendingItem, diditStatus, checkoutPaidAt }));
+    const pendingBooking = makeSiteBooking({ id: bookingId, status: 'pending_verification', itemId: pendingItem, diditStatus, checkoutPaidAt });
+    const synced = await syncBooking(pendingBooking);
     assert.equal(synced.upserted, 1);
     assert.equal(synced.receipts[0].outcome, 'applied');
     const pendingState = await readyManager.client.query(inspect, {});
@@ -338,6 +343,30 @@ async function main() {
     } });
     assert.deepEqual(blocked, { status: 'capacity_conflict' }, `Paid Didit ${diditStatus} reservation must retain stock.`);
     console.log(`PASS payment-attested pending-verification row with Didit ${diditStatus} blocks a second renter.`);
+
+    if (diditStatus === 'verified') {
+      const approvedBooking = makeSiteBooking({ id: bookingId, revision: 2, status: 'confirmed', itemId: pendingItem, diditStatus, checkoutPaidAt, paidConfirmedAt: Date.now() });
+      const approved = await syncBooking(approvedBooking);
+      assert.equal(approved.receipts[0].outcome, 'applied');
+      const approvedRows = (await readyManager.client.query(inspect, {})).reservations.filter(row => row.hygglo_order_id === bookingId && !row.is_obsolete);
+      assert.equal(approvedRows.length, 1, 'approval updates the existing allocation without duplicating it');
+      assert.equal(approvedRows[0].status, 'confirmed');
+      assert.equal(approvedRows[0].booking_status, 'confirmed');
+      assert.equal(approvedRows[0].site_checkout_paid_at, checkoutPaidAt);
+      assert.equal(approvedRows[0].site_verification.bookingConfirmed, true);
+      const stale = await syncBooking(pendingBooking);
+      assert.equal(stale.receipts[0].outcome, 'stale', 'a delayed pending-verification update cannot undo approval');
+      const replayed = await syncBooking(approvedBooking);
+      assert.equal(replayed.receipts[0].outcome, 'unchanged');
+      const finalRows = (await readyManager.client.query(inspect, {})).reservations.filter(row => row.hygglo_order_id === bookingId && !row.is_obsolete);
+      assert.equal(finalRows.length, 1);
+      assert.equal(finalRows[0].status, 'confirmed');
+      assert.deepEqual(await sendRequest({ operation: 'acquire', args: {
+        requestId: 'synthetic_approved_still_blocks_0001',
+        items: [{ itemId: pendingItem, start, returnAt, quantity: 1 }],
+      } }), { status: 'capacity_conflict' }, 'approval and replays must not release paid stock');
+      console.log('PASS paid pending booking converts once to confirmed and stale or duplicate updates cannot release stock.');
+    }
 
     if (diditStatus === 'requires_input') {
       const rejected = await syncBooking(makeSiteBooking({ id: bookingId, revision: 2, status: 'pending_verification', itemId: pendingItem, diditStatus: 'rejected', checkoutPaidAt, includePhysicalReservations: false }));

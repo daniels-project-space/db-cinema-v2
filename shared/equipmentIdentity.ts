@@ -6,12 +6,99 @@ export function normalizeEquipmentName(value: string): string {
     .replace(/[\u0300-\u036f]/g, "").toLowerCase()
     .replace(/[×✕]/g, "x")
     .replace(/\ba7[\s-]*([345])\b/g, (_, generation: string) => `a7${({3:"iii",4:"iv",5:"v"} as Record<string,string>)[generation]}`)
-    .replace(/\b(fx|fs|a|rs|rsc|gh|bmpcc|pxw|eos|c|r|z)[\s-]+(\d+[a-z]*)\b/g, "$1$2")
+    .replace(/\b(fx|fs|a|rs|rsc|gh|bmpcc|pxw|eos|c|r|z)[\s-]+(?!\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b)(\d+[a-z]*)\b/g, "$1$2")
     .replace(/\b([a-z]+\d+[a-z]*)\s+(iii|ii|iv|vii|vi|v)\b/g, "$1$2");
 }
 
 export function equipmentModelTokens(value: string): string[] {
-  return normalizeEquipmentName(value).match(/\b[a-z]+\d+[a-z0-9]*\b/g)?.filter(token => !/^[ft]\d/.test(token)) ?? [];
+  const withoutPostcodes = String(value ?? "").replace(/\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/gi, " ");
+  return normalizeEquipmentName(withoutPostcodes).match(/\b[a-z]+\d+[a-z0-9]*\b/g)?.filter(token => !/^[ft]\d/.test(token)) ?? [];
+}
+
+export function explicitEquipmentQuantityNearModel(text: string, model: string, countArticles = true): number | undefined {
+  const modelPattern = model.replace(/([a-z])(?=\d)/g, "$1[\\s-]*");
+  const countWords = "one|two|three|four|five|six|seven|eight|nine|ten";
+  const expression = new RegExp(`\\b(\\d{1,2}|${countWords}${countArticles ? "|a|an" : ""})\\s*(?:[x×]\\s*)?(?<bridge>(?:[a-z][a-z0-9-]*\\s+){0,2})${modelPattern}(?:s)?\\b`, "gi");
+  for (let match = expression.exec(text); match; match = expression.exec(text)) {
+    const prefix = text.slice(0, match.index);
+    if (/(?:[£$€]|\b(?:gbp|usd|eur))\s*$/i.test(prefix) ||
+        /\b(?:pounds?|pence|dollars?|euros?|gbp|usd|eur|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|seconds?|minutes?|hours?|days?|nights?|weeks?|months?|years?|people|persons?|renters?|crew)\b/i.test(match.groups?.bridge ?? "")) {
+      expression.lastIndex = match.index + match[1].length;
+      continue;
+    }
+    const value = String(match[1]).toLowerCase();
+    const words = ["one","two","three","four","five","six","seven","eight","nine","ten"];
+    const quantity = value === "a" || value === "an" ? 1 : /^\d+$/.test(value) ? Number(value) : words.indexOf(value) + 1;
+    if (Number.isSafeInteger(quantity) && quantity >= 1 && quantity <= 100) return quantity;
+  }
+  return undefined;
+}
+
+export function relativeEquipmentQuantity(text: string): number | undefined {
+  const match = text.trim().match(/^(?:actually[, ]+)?(?:please\s+)?(?:make\s+(?:it|that)|i\s+(?:want|need))\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s+(?:cameras?|bodies|lenses|lens|units?|items?))?(?:\s+please)?[.!]?$/i);
+  if (!match) return undefined;
+  const words = ["one","two","three","four","five","six","seven","eight","nine","ten"];
+  const value = match[1].toLowerCase();
+  const quantity = /^\d+$/.test(value) ? Number(value) : words.indexOf(value) + 1;
+  return quantity >= 1 && quantity <= 100 ? quantity : undefined;
+}
+
+export function explicitCategoryQuantities(text: string): Partial<Record<"camera" | "lens", number>> {
+  const count = "(?:\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)";
+  const category = "(?:camera\\s+bodies|cameras?|bodies|lenses|lens)";
+  const match = text.trim().match(new RegExp(`^(?:actually[, ]+)?(?:please\\s+)?(?:make\\s+(?:it|that)\\s+|i\\s+(?:want|need)\\s+)?(${count})\\s+(${category})(?:\\s+(?:and|,)\\s+(${count})\\s+(${category}))?(?:\\s*,?\\s*please)?[.!]?$`, "i"));
+  if (!match) return {};
+  const result: Partial<Record<"camera" | "lens", number>> = {};
+  const words = ["one","two","three","four","five","six","seven","eight","nine","ten"];
+  for (const [value, name] of [[match[1], match[2]], [match[3], match[4]]]) {
+    if (!value || !name) continue;
+    const key = /^lens/i.test(name) ? "lens" : "camera";
+    const quantity = /^\d+$/.test(value) ? Number(value) : words.indexOf(value.toLowerCase()) + 1;
+    if (quantity < 1 || quantity > 100 || result[key] !== undefined) return {};
+    result[key] = quantity;
+  }
+  return result;
+}
+
+export function normalizeEquipmentQuantityAnswers<T extends { role?: string; content?: unknown }>(messages: T[]): T[] {
+  return messages.map((message, index) => {
+    const previous = messages[index - 1];
+    if (message.role !== "user" || previous?.role !== "assistant") return message;
+    const question = String(previous.content ?? "").trim().match(/(?:^|[.!?,]\s+)how many\s+(camera\s+bodies|cameras?|bodies|lenses|units?|items?)(?:\s+(?:do you (?:need|want)|would you like|are you looking for|will you need))?(?:\s+for\s+(?:your|the)\s+(?:rental|shoot|booking|production|project))?\s*\?$/i);
+    const answer = String(message.content ?? "").trim().match(/^(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*,?\s*please)?[.!]?$/i);
+    if (!question || !answer) return message;
+    return { ...message, content: `make it ${answer[1]} ${question[1].replace(/^camera\s+bodies$/i, "bodies")}` };
+  });
+}
+
+export function hasUnresolvedAmbiguousQuantityAnswer(messages: { role?: string; content?: unknown }[]): boolean {
+  const normalized = normalizeEquipmentQuantityAnswers(messages);
+  const unresolved = new Set<string>();
+  for (let index = 0; index < normalized.length; index++) {
+    const message = normalized[index];
+    if (message.role !== "user") continue;
+    const answer = String(message.content ?? "").trim();
+    const previous = normalized[index - 1];
+    const question = previous?.role === "assistant" ? String(previous.content ?? "") : "";
+    if (/^(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*,?\s*please)?[.!]?$/i.test(answer) &&
+        /\bhow many\s+(?:camera\s+bodies|cameras?|bodies|lenses|units?|items?)\b/i.test(question) &&
+        (/\bhow many\s+(?:days?|nights?|weeks?|months?|camera\s+bodies|cameras?|bodies|lenses|units?|items?)\b/i.test(question.replace(/\bhow many\s+(?:camera\s+bodies|cameras?|bodies|lenses|units?|items?)\b/i, "")) ||
+         /\bhow many\s+(?:camera\s+bodies|cameras?|bodies|lenses|units?|items?)(?:\s+(?:and|or)\s+|\s*,\s*(?:(?:and|or)\s+)?)(?:camera\s+bodies|cameras?|bodies|lenses|units?|items?)\b/i.test(question))) {
+      if (/\b(?:cameras?|bodies)\b/i.test(question)) unresolved.add("camera");
+      if (/\blenses\b/i.test(question)) unresolved.add("lens");
+      if (/\bhow many\s+(?:days?|nights?|weeks?|months?)\b/i.test(question)) unresolved.add("duration");
+      if (!/\b(?:cameras?|bodies|lenses)\b/i.test(question)) unresolved.add("items");
+    } else {
+      const quantities = explicitCategoryQuantities(answer);
+      if (quantities.camera !== undefined) { unresolved.delete("camera"); unresolved.delete("items"); }
+      if (quantities.lens !== undefined) { unresolved.delete("lens"); unresolved.delete("items"); }
+      const explicitDates = answer.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/gi) ?? [];
+      if (!/\b(?:not|no|never|isn't|is not|wrong|incorrect)\b/i.test(answer) &&
+          (/\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|nights?|weeks?|months?)\b/i.test(answer) ||
+           explicitDates.length >= 2 || (explicitDates.length === 1 && /\bpickup\b/i.test(answer) && /\breturn\b/i.test(answer)))) unresolved.delete("duration");
+    }
+  }
+  return unresolved.size > 0;
 }
 
 /** Explicit model identities are constraints, not partial substring scores. */

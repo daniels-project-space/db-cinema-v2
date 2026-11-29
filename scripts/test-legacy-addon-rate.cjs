@@ -1,0 +1,43 @@
+const assert = require('node:assert/strict');
+const { load, db, put, setMock, tables } = require('./lib/rentalTestHarness.cjs');
+setMock('./lib/swapStockFence', { assertSwapStockReconciled: async () => {} });
+setMock('./lib/rentalExposure', { assertRenterExposure: async () => {}, replacementValues: async () => [] });
+setMock('./lib/rentalInventory', { assertRentalInventory: async () => {} });
+setMock('./lib/rmv2SyncQueue', { queueRmv2Sync: async () => {} });
+const bookings = load('convex/bookings.ts');
+const late = load('convex/lib/lateFee.ts');
+const unit = put('inventory_units', { name: 'Lens', quantityOwned: 2 });
+const listing = put('listings', { title: 'Lens', pricing: { daily: 99 }, components: [{ inventoryUnitId: unit._id, qty: 1 }] });
+const booking = put('bookings', { guestEmail: 'legacy-rate@example.invalid', status: 'confirmed', lineItems: [], subtotal: 0, total: 0 });
+const start = Date.UTC(2030, 0, 1), end = start + 86400000;
+const args = { bookingId: booking._id, listingId: listing._id, title: 'Lens', start, end, total: 20, sessionId: 'cs_legacy', paymentIntentId: 'pi_legacy' };
+(async () => {
+  const historicalBooking=put('bookings',{guestEmail:'historical-addon@example.invalid',status:'confirmed',lineItems:[],subtotal:0,total:0});
+  const samePayment=put('bookings',{status:'confirmed',lineItems:[],subtotal:0,total:0,stripePaymentIntentId:'pi_original'});
+  await assert.rejects(bookings.attachAddon.handler({db},{...args,bookingId:samePayment._id,sessionId:'cs_same',paymentIntentId:'pi_original'}),/matches the original rental/);
+  const historicalArgs={...args,bookingId:historicalBooking._id,sessionId:'cs_legacy_historical',paymentIntentId:'pi_legacy_historical'};
+  put('rental_additions',{bookingId:historicalBooking._id,listingId:listing._id,title:listing.title,start,end,qty:1,lineTotal:20,requestId:'legacy-cs_legacy_historical',securityCharge:0,holdTotal:0,status:'applied',reason:'Legacy paid item addition',createdAt:1,updatedAt:1,sessionId:historicalArgs.sessionId,paymentIntentId:historicalArgs.paymentIntentId});
+  assert.deepEqual(await bookings.attachAddon.handler({db},historicalArgs),{closed:false,already:true},'An existing applied legacy receipt remains an idempotent replay');
+  await assert.rejects(bookings.attachAddon.handler({db},{...historicalArgs,total:21}),/identity changed/,'Historical replay cannot change its payment amount');
+  const adminUi=require('node:fs').readFileSync(require('node:path').join(__dirname,'../src/components/admin/RentalOrderTools.tsx'),'utf8');
+  assert.match(adminUi,/r\.status === "legacy_closed"[\s\S]*?A refund is not confirmed here/,'A closed legacy payment is not presented as a resumable item proposal or confirmed refund');
+  for (const field of ['cancellationDecision','returnDecision','activeAdditionId','activeDeliveryQuoteId','activeExtensionId','activePriceAdjustmentId','activeItemSwapId']) {
+    const blocked = put('bookings', { guestEmail:'legacy-blocked@example.invalid',status:'confirmed',lineItems:[],subtotal:0,total:0,[field]:'competing-operation' });
+    const input = {...args,bookingId:blocked._id,sessionId:`cs_legacy_${field}`,paymentIntentId:`pi_legacy_${field}`};
+    const closed=await bookings.attachAddon.handler({db},input);assert.equal(closed.closed,true,`${field}: paid legacy add-on cannot attach while another operation is active`);
+    blocked[field]=undefined;
+    assert.deepEqual(await bookings.attachAddon.handler({db},input),{closed:true,already:true,id:closed.id},`${field}: retry must not attach a previously closed/refunded payment`);
+    await assert.rejects(bookings.attachAddon.handler({db},{...input,paymentIntentId:'pi_different'}),/identity changed/);
+    assert.equal(blocked.lineItems.length,0);
+  }
+  assert.deepEqual(await bookings.attachAddon.handler({ db }, args), { closed: false });
+  assert.equal(booking.lineItems.length, 1);
+  assert.equal(booking.lineItems[0].dailyRate, undefined);
+  assert.equal(late.lateDailyRate(booking.lineItems[0]), null);
+  assert.equal((tables.get('rental_additions') ?? [])[0].dailyRate, undefined);
+  listing.pricing.daily = 150;
+  assert.deepEqual(await bookings.attachAddon.handler({ db }, args), { closed: false, already: true });
+  assert.equal(booking.lineItems.length, 1);
+  assert.equal(booking.lineItems[0].dailyRate, undefined);
+  console.log('PASS legacy paid addon: no invented late rate, catalog edits do not alter it, and replay is idempotent');
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -14,12 +14,13 @@ const workerContext={storage:{get:async id=>stored.get(id)??null},runQuery:async
  await assert.rejects(()=>archive.assertVerificationArchive(context,booking),/fully archived/,'expired byte proof fails closed');
  await assert.rejects(()=>archive.assertVerificationArchive(context,{status:'confirmed',verificationProvider:'didit'}),/fully archived/,'a missing Didit session cannot masquerade as an archived verification');
  await assert.rejects(()=>archive.assertVerificationArchive(context,{status:'confirmed',idVerificationSource:'didit'}),/fully archived/,'a Didit approval without its session fails closed even when the provider field is absent');
- await assert.rejects(()=>archive.assertVerificationArchive(context,{status:'confirmed',verificationReusedFrom:'missing-booking'}),/fully archived/,'a missing reused source cannot masquerade as an archived verification');
+ await assert.rejects(()=>archive.assertVerificationArchive(context,{status:'confirmed',idVerificationSource:'reused_didit',verificationReusedFrom:'missing-booking'}),/source changed/,'a missing reused source fails at the source-identity boundary');
  await assert.doesNotReject(()=>archive.assertVerificationArchive(context,{status:'confirmed',verificationProvider:'stripe',idVerificationSource:'manual'}),'a legacy non-Didit manual approval is not forced into a Didit archive');
  await assert.doesNotReject(()=>archive.assertVerificationArchive(context,{status:'confirmed'}),'a legacy non-Didit approval without a provider field retains its existing behavior');
- await archive.scheduleReadProofs.handler(context,{});assert.equal(tasks.length,1);assert.equal(tasks[0].ref,'verificationArchiveWorker.checkReadability');
- const first=tasks[0].args;
+ await archive.scheduleReadProofs.handler(context,{});const initialCheck=tasks.find(task=>task.ref==='verificationArchiveWorker.checkReadability');assert(initialCheck);
+ const first=initialCheck.args;
  await worker.checkReadability.handler(workerContext,first);assert.ok(job.readVerifiedAt>Date.now()-1000);await archive.assertVerificationArchive(context,booking);
+ const pendingReuse={status:'confirmed',idVerificationSource:'reused_didit',verificationReusedFrom:booking._id,diditProviderPendingRevision:1};await assert.rejects(()=>archive.assertVerificationArchive(context,pendingReuse),/being checked/,'a reused rental with a pending provider revision cannot pass merely because its source archive is readable');
  assert.ok(job.readProofDueAt>Date.now()+3600000,'successful proof has bounded freshness and a scheduled refresh');
  job.supplementalStatus=undefined;job.supplementalCheckVersion=undefined;
  await assert.rejects(()=>archive.assertVerificationArchive(context,booking),/fully archived/,'legacy archives with no supplemental state are unknown, not confirmed empty');
@@ -35,9 +36,11 @@ const workerContext={storage:{get:async id=>stored.get(id)??null},runQuery:async
   const file=put('_storage',{sha256:addedHash,size:addedBytes.length,contentType:'image/jpeg'});stored.set(file._id,new Blob([addedBytes],{type:'image/jpeg'}));
   job.supplementalStatus='pending';job.supplementalGeneration=(job.supplementalGeneration??0)+1;job.supplementalLeaseUntil=Date.now()+60000;
   const previousGeneration=job.readProofGeneration;
+  const previousSyncRevision=booking.rmv2Revision??0;
   assert.equal(await archive.save.handler({...context,storage:{delete:async()=>{}}},{archiveId:job._id,generation:job.supplementalGeneration,kind,storageId:file._id,sha256:addedHash,size:addedBytes.length,contentType:'image/jpeg',supplemental:true}),true);
   assert.equal(job.readVerifiedAt,undefined,'adding '+kind+' atomically invalidates the old proof');
   assert.equal(job.readProofGeneration,previousGeneration+1,'adding '+kind+' fences in-flight proof');
+  assert.equal(booking.rmv2Revision,previousSyncRevision+1,'changed supplemental files queue the Manager readiness update');
   await assert.rejects(()=>archive.assertVerificationArchive(context,booking),/fully archived/);
   await archive.scheduleReadProofs.handler(context,{});const proof=tasks.at(-1).args;
   const candidate=await archive.readProofCandidate.handler(context,proof);assert(candidate.documents.some(document=>document.storageId===file._id),kind+' enters the byte-proof snapshot');
@@ -96,6 +99,6 @@ const workerContext={storage:{get:async id=>stored.get(id)??null},runQuery:async
  taskIndex=tasks.length;await archive.resumeReuses.handler(context,pendingContinuation.args);
  const activeContinuation=tasks.slice(taskIndex).find(task=>task.ref==='verificationArchive.resumeReuses');assert.ok(activeContinuation);
  await archive.resumeReuses.handler(context,activeContinuation.args);
- assert.equal(tasks.filter(task=>task.ref==='didit.reuseVerification').length,25,'all eligible rentals, including a failed repeat session, eventually resume');assert(tasks.some(task=>task.ref==='didit.reuseVerification'&&task.args.bookingId===failedRepeat._id),'a prior complete pass recovers a later provider-review state');
+ assert.equal(tasks.filter(task=>task.ref==='didit.reuseVerification').length,24,'all eligible rentals without an active provider session eventually resume');assert(!tasks.some(task=>task.ref==='didit.reuseVerification'&&task.args.bookingId===failedRepeat._id),'a prior account pass never replaces an active Didit review session');
  console.log('PASS verification byte proof: freshness, bounded scheduled refresh, stale-worker fence and unreadable-byte invalidation.');
 })().catch(error=>{console.error(error);process.exitCode=1});

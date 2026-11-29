@@ -21,6 +21,7 @@ export function rentalControlsSnapshot(
     booking.activeExtensionId ?? null,
     booking.activePriceAdjustmentId ?? null,
     booking.activeItemSwapId ?? null,
+    booking.activeExchangeProposalId ?? null,
     !!booking.cancellationDecision,
     !!booking.returnDecision,
     booking.pickupTime ?? null,
@@ -33,13 +34,29 @@ export function rentalControlsSnapshot(
       line.pickupTime ?? null,
       line.returnTime ?? null,
       line.lineTotal ?? null,
+      ...(line.lineInstanceId === undefined ? [] : [line.lineInstanceId]),
+      ...(line.physicalAllocation === undefined ? [] : [line.physicalAllocation]),
+      ...(line.title === undefined && line.dailyRate === undefined ? [] : [{ title: line.title ?? null, dailyRate: line.dailyRate ?? null }]),
     ]),
+    ...(booking.accountId === undefined && booking.guestEmail === undefined ? [] : [{ accountId: booking.accountId ?? null, guestEmail: booking.guestEmail ?? null }]),
     refunds
       .map((refund) => [
         String(refund._id),
         refund.status,
         refund.amountPence ?? null,
+        refund.lineAllocation ? [refund.lineAllocation.lineIndex, String(refund.lineAllocation.listingId), refund.lineAllocation.start, refund.lineAllocation.end, refund.lineAllocation.qty, refund.lineAllocation.paymentIntentId, refund.lineAllocation.amountPence] : null,
       ])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
   ]);
+}
+export function assertUnambiguousLineSelection(lines: any[], indexes: number[]): void {
+  const key = (line: any) => JSON.stringify([line.listingId, line.title, line.qty, line.start, line.end,
+    line.lineTotal, line.dailyRate ?? null, line.pickupTime ?? null, line.returnTime ?? null,
+    line.lineInstanceId ?? null, line.physicalAllocation ?? null]);
+  const selected = new Set(indexes);
+  for (const index of indexes) {
+    const identity = key(lines[index]);
+    if (lines.some((line, other) => key(line) === identity && !selected.has(other)))
+      throw Error("These identical kit lines cannot be distinguished safely. Select all matching lines or ask the team for help.");
+  }
 }

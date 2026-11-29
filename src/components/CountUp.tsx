@@ -34,7 +34,7 @@ export function CountUp({
         setDisplay(0);
         const t0 = performance.now();
         const tick = (now: number) => {
-          const p = Math.min(1, (now - t0) / duration);
+          const p = Math.max(0, Math.min(1, (now - t0) / duration));
           const eased = 1 - Math.pow(1 - p, 4);
           setDisplay(value * eased);
           if (p < 1) raf = requestAnimationFrame(tick);

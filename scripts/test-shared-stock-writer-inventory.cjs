@@ -7,6 +7,8 @@ const { swapAuthorityAvailable } = load("convex/lib/rentalSwapAuthority.ts");
 
 const root = path.resolve(__dirname, "..");
 const expected = [
+  "convex/activeExchangeApply.ts:apply",
+  "convex/activeExchangeStockMapping.ts:claimLocal",
   "convex/bookings.ts:attachAddon",
   "convex/bookings.ts:confirm",
   "convex/bookings.ts:confirm",
@@ -21,10 +23,7 @@ const expected = [
   "convex/rentalExtensions.ts:prepare",
   "convex/rentalOperations.ts:changeHandoverTimes",
   "convex/rentalOperations.ts:changePickupTime",
-  "convex/rentalOperations.ts:removeItem",
   "convex/rentalOperations.ts:reschedule",
-  "convex/rentalReplacements.ts:accept",
-  "convex/rentalReplacements.ts:acceptBasket",
   "convex/sync.ts:applySharedStock",
 ];
 

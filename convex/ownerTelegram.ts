@@ -1,15 +1,18 @@
 import { internalAction, internalMutation, internalQuery, mutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
-import { assertAdmin } from "./adminAuth";
+import { notificationAdminWrite } from "./adminNotifications";
+import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
+import { rentalOwnedByAccount } from "./lib/rentalAccount";
+import { gafferHandledStillCurrent, isOwnerChatNotification } from "./lib/adminPush";
 
 const MAX_ATTEMPTS = 8;
 const LEASE_MS = 60_000;
 
 export const retry = mutation({args:{token:v.string(),notificationId:v.id("admin_notifications")},handler:async(ctx,{token,notificationId})=>{
-  await assertAdmin(ctx,token,"ownerTelegram.retry");
+  await notificationAdminWrite(ctx,token,"ownerTelegram.retry");
   const notification=await ctx.db.get(notificationId);
-  if(!notification || notification.telegramStatus!=="review" || notification.read || Date.now()-notification.createdAt>86400000) throw Error("This alert cannot be retried.");
+  if(!notification || notification.telegramStatus!=="review" || telegramDeliveryUncertain(notification) || notification.read || Date.now()-notification.createdAt>86400000) throw Error("This alert cannot be retried.");
   await ctx.db.patch(notificationId,{telegramStatus:"queued",telegramAttempts:0,telegramDueAt:Date.now(),telegramLastError:undefined});
   await ctx.scheduler.runAfter(0,internal.ownerTelegram.deliver,{notificationId});
 }});
@@ -23,32 +26,59 @@ export const claim = internalMutation({
       await ctx.db.patch(notificationId, {telegramStatus:"skipped"});
       return null;
     }
+    if (!await gafferHandledStillCurrent(ctx, notification)) {
+      await ctx.db.patch(notificationId, {telegramStatus:"skipped"});
+      return null;
+    }
+    if (notification.telegramStatus === "sending" || telegramDeliveryUncertain(notification)) {
+      await ctx.db.patch(notificationId, {telegramStatus:"review",telegramOutcomeUncertain:true,telegramLastError:"Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically."});
+      return null;
+    }
     if ((notification.telegramAttempts ?? 0) >= MAX_ATTEMPTS) {
       await ctx.db.patch(notificationId, {telegramStatus:"review",telegramLastError:"Alert delivery exhausted retries"});
       return null;
     }
-    const account = notification.accountId ? await ctx.db.get(notification.accountId) : null;
-    if (notification.accountId && !account) {
+    const accountId = notification.kind === "gaffer_resume_failure" ? undefined : notification.accountId;
+    const bookingId = notification.kind === "gaffer_resume_failure" ? undefined : notification.bookingId;
+    const account = accountId ? await ctx.db.get(accountId) : null;
+    if (accountId && !account) {
       await ctx.db.patch(notificationId, {telegramStatus:"review",telegramLastError:"Account no longer exists"});
       return null;
+    }
+    if (account && bookingId && isOwnerChatNotification(notification.kind)) {
+      const booking = await ctx.db.get(bookingId);
+      if (!await rentalOwnedByAccount(ctx, booking, account)) {
+        await ctx.db.patch(notificationId, {telegramStatus:"review",telegramLastError:"Conversation ownership changed; review this alert in the admin inbox."});
+        return null;
+      }
     }
     const messageId = notification.kind === "renter_message" && notification.eventKey.startsWith("renter-message:")
       ? ctx.db.normalizeId("messages", notification.eventKey.slice("renter-message:".length)) : null;
     const message = messageId ? await ctx.db.get(messageId) : null;
     const messageText = message?.sender === "renter" && message.accountId === notification.accountId && message.bookingId === notification.bookingId ? message.text.slice(0, 1500) : null;
+    const handoffThread = notification.kind === "human_request" && accountId && notification.handoffGeneration !== undefined ? await ctx.db.query("chat_threads").withIndex("by_account_booking", q => q.eq("accountId", accountId).eq("bookingId", bookingId)).first() : null;
+    const handoffReply = !!handoffThread?.escalated && (handoffThread.gafferGeneration ?? 0) === notification.handoffGeneration && handoffThread.tgMessageId == null;
     const generation = (notification.telegramGeneration ?? 0) + 1;
     await ctx.db.patch(notificationId, {telegramStatus:"sending",telegramAttempts:(notification.telegramAttempts ?? 0)+1,telegramGeneration:generation,telegramDueAt:now+LEASE_MS});
-    return {generation,attempts:(notification.telegramAttempts ?? 0)+1,kind:notification.kind,title:notification.title,body:notification.body,email:account?.email,bookingId:notification.bookingId,accountId:notification.accountId,messageText};
+    return {generation,attempts:(notification.telegramAttempts ?? 0)+1,kind:notification.kind,title:notification.title,body:notification.body,email:account?.email,bookingId,accountId,messageText,handoffReply};
   },
 });
 
 export const finish = internalMutation({
-  args: {notificationId:v.id("admin_notifications"),generation:v.number(),result:v.union(v.literal("sent"),v.literal("retry"),v.literal("review")),messageId:v.optional(v.number()),error:v.optional(v.string())},
+  args: {notificationId:v.id("admin_notifications"),generation:v.number(),result:v.union(v.literal("sent"),v.literal("retry"),v.literal("review")),messageId:v.optional(v.number()),sentChatId:v.optional(v.string()),error:v.optional(v.string()),uncertain:v.optional(v.boolean()),retryAfterMs:v.optional(v.number())},
   handler: async (ctx, args) => {
     const notification = await ctx.db.get(args.notificationId);
     if (!notification || notification.telegramStatus !== "sending" || notification.telegramGeneration !== args.generation) return false;
     const review = args.result === "review" || args.result === "retry" && (notification.telegramAttempts ?? 0) >= MAX_ATTEMPTS;
-    await ctx.db.patch(notification._id, {telegramStatus:review?"review":args.result === "sent"?"sent":"queued",telegramDueAt:Date.now()+Math.min(3600000,30000*2**Math.min(notification.telegramAttempts ?? 1,7)),telegramLastError:args.error,telegramMessageId:args.messageId});
+    if (args.retryAfterMs !== undefined && (!Number.isSafeInteger(args.retryAfterMs) || args.retryAfterMs < 0 || args.retryAfterMs > 86400000)) throw Error("Invalid Telegram retry delay.");
+    const retryDelay=Math.max(Math.min(3600000,30000*2**Math.min(notification.telegramAttempts ?? 1,7)),args.retryAfterMs??0);
+    await ctx.db.patch(notification._id, {telegramStatus:review?"review":args.result === "sent"?"sent":"queued",telegramDueAt:Date.now()+retryDelay,telegramLastError:args.error,telegramMessageId:args.messageId,telegramOutcomeUncertain:args.uncertain === true});
+    if (args.result === "sent" && Number.isSafeInteger(args.messageId) && args.sentChatId && /^-?\d+$/.test(args.sentChatId) && notification.kind === "human_request" && notification.accountId && notification.handoffGeneration !== undefined) {
+      const thread = await ctx.db.query("chat_threads").withIndex("by_account_booking", q => q.eq("accountId", notification.accountId!).eq("bookingId", notification.bookingId)).first();
+      const account = await ctx.db.get(notification.accountId);
+      const booking = notification.bookingId ? await ctx.db.get(notification.bookingId) : null;
+      if (account && (!notification.bookingId || await rentalOwnedByAccount(ctx, booking, account)) && thread?.escalated && (thread.gafferGeneration ?? 0) === notification.handoffGeneration && thread.tgMessageId == null) await ctx.db.patch(thread._id, { tgMessageId: args.messageId, tgChatId: args.sentChatId });
+    }
     return true;
   },
 });
@@ -58,23 +88,35 @@ export const deliver = internalAction({
   handler: async (ctx, args) => {
     const claimed = await ctx.runMutation(internal.ownerTelegram.claim, args);
     if (!claimed) return;
-    let result: "sent"|"retry"|"review" = "retry", error: string|undefined, messageId: number|undefined;
+    let result: "sent"|"retry"|"review" = "review", error: string|undefined, messageId: number|undefined, sentChatId: string|undefined, retryAfterMs: number|undefined, uncertain = false, dispatchStarted = false;
     try {
       const token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_ADMIN_CHAT_ID;
       if (!token || !chat) { result="review"; error="Telegram alert configuration is missing"; }
       else {
         const origin = new URL(process.env.APP_URL ?? "https://dbcinemarentals.com").origin;
         const link = claimed.bookingId ? `${origin}/admin?rental=${claimed.bookingId}#messages` : claimed.accountId ? `${origin}/admin?account=${claimed.accountId}#messages` : `${origin}/admin`;
-        const text = [claimed.title, claimed.email, claimed.messageText ?? claimed.body, `Open conversation: ${link}`].filter(Boolean).join("\n\n");
-        const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chat,text}),signal:AbortSignal.timeout(20000)});
+        const text = [claimed.title, claimed.email, claimed.messageText ?? claimed.body, `Open conversation: ${link}`, claimed.handoffReply ? "Reply to this alert to answer while the handoff is active, or send /gaffer to return to Gaffer." : undefined].filter(Boolean).join("\n\n");
+        const request = {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chat,text}),signal:AbortSignal.timeout(20000)};
+        dispatchStarted = true;
+        const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, request);
         if (response.ok) {
           const receipt = await response.json();
-          if (receipt?.ok === true && Number.isSafeInteger(receipt?.result?.message_id)) {result="sent";messageId=receipt.result.message_id;}
-          else {result="review";error="Telegram returned an invalid receipt";}
-        } else {result=response.status === 429 || response.status >= 500 ? "retry" : "review";error=`Telegram HTTP ${response.status}`;}
+          if (receipt?.ok === true && Number.isSafeInteger(receipt?.result?.message_id)) {result="sent";messageId=receipt.result.message_id;sentChatId=chat;}
+          else {result="review";uncertain=true;error="Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically.";}
+        } else if (response.status === 429) {
+          const receipt = await response.json();
+          if (receipt?.ok === false && receipt?.error_code === 429 && (receipt.parameters?.retry_after === undefined || Number.isSafeInteger(receipt.parameters.retry_after) && receipt.parameters.retry_after >= 0 && receipt.parameters.retry_after <= 86400)) {result="retry";error="Telegram rate limit; retry scheduled.";if(receipt.parameters?.retry_after !== undefined)retryAfterMs=receipt.parameters.retry_after*1000;}
+          else {result="review";uncertain=true;error="Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically.";}
+        }
+        else if (response.status === 408 || response.status >= 500) {result="review";uncertain=true;error="Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically.";}
+        else {
+          const receipt = await response.json();
+          if (response.status >= 400 && response.status < 500 && receipt?.ok === false && receipt?.error_code === response.status) {result="review";error=`Telegram rejected the alert (HTTP ${response.status}).`;}
+          else {result="review";uncertain=true;error="Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically.";}
+        }
       }
-    } catch { error="Telegram delivery transport failed"; }
-    await ctx.runMutation(internal.ownerTelegram.finish, {...args,generation:claimed.generation,result,...(error?{error}:{}),...(messageId===undefined?{}:{messageId})});
+    } catch { uncertain=dispatchStarted;error=dispatchStarted?"Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically.":"Telegram alert configuration needs correction before retry."; }
+    await ctx.runMutation(internal.ownerTelegram.finish, {...args,generation:claimed.generation,result,...(error?{error}:{}),...(messageId===undefined?{}:{messageId}),...(sentChatId===undefined?{}:{sentChatId}),...(uncertain?{uncertain:true}:{}),...(retryAfterMs===undefined?{}:{retryAfterMs})});
   },
 });
 

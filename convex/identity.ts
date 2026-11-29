@@ -70,12 +70,7 @@ export const createAccountSession = action({
 export const refreshAccount = action({
   args: { token: v.string() },
   handler: async (ctx, { token }): Promise<{ status: string }> => {
-    const acct: any = await ctx.runQuery(internal.accounts._byToken, { token });
-    if (!acct) return { status: "required" };
-    if (acct.idVerified) return { status: "verified" };
-    if (!acct.idSessionId) return { status: "required" };
-    const vs = await stripe().identity.verificationSessions.retrieve(acct.idSessionId);
-    if (vs.status === "verified") await ctx.runMutation(internal.accounts._markIdVerified, { accountId: acct._id });
-    return { status: vs.status };
+    const badge = await ctx.runQuery(internal.accounts._verificationBadgeByToken, { token });
+    return { status: badge ? "verified" : "required" };
   },
 });

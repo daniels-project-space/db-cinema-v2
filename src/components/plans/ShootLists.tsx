@@ -150,6 +150,8 @@ export function ShootLists() {
               <span className="text-xs text-white/45">
                 {w.cancelled
                   ? "Cancelled"
+                  : w.deliveryReviewAt
+                    ? "Alert needs attention"
                   : w.deliveredAt
                     ? "Email sent"
                     : w.notified

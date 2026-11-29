@@ -99,10 +99,19 @@ function uniqueLines(lines) {
   });
 }
 
+function displayListingTitle(value) {
+  if (typeof value !== "string") return value;
+  const title = value.replace(/[\t ]{2,}/g, " ").trim();
+  const marker = /\s+(?:\||;|—|–)\s*(?:search\s+)?(?:tags|keywords|search terms)\s*:/i.exec(title);
+  if (!marker) return title;
+  const name = title.slice(0, marker.index).trim();
+  return /[\p{L}\p{N}]{2}/u.test(name) ? name : title;
+}
+
 function displayListingCopy(listing, gimbalOwners = []) {
   if (!listing || typeof listing !== "object") return listing;
   const matches = verifiedGimbalMatches(listing, gimbalOwners);
-  let title = sanitizeCustomerCopy(listing.title) ?? listing.title;
+  let title = sanitizeCustomerCopy(displayListingTitle(listing.title)) || listing.title;
   let description = sanitizeCustomerCopy(listing.description);
   let knowledge = listing.knowledge;
   if (knowledge && typeof knowledge === "object") {
@@ -207,6 +216,7 @@ function mayHaveGimbalComponents(listing) {
 
 module.exports = {
   sanitizeCustomerCopy,
+  displayListingTitle,
   isVerifiedGimbalOwner,
   displayListingCopy,
   bundleContentSimilarity,

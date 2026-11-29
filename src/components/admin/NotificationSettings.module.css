@@ -8,6 +8,13 @@
 .on,.off { display:inline-block; padding:5px 9px; border-radius:4px; white-space:nowrap; font-size:11px; }
 .on { color:#80cbaa; background:#51937324; }.off { color:#b8b7ac; background:#ffffff0c; }
 .guide { padding:14px 18px; border:1px solid #b3886c33; border-radius:4px; margin-top:18px; }.guide h3 { margin:0; }
+.managerReview { margin-top:14px; padding:13px 15px; border:1px solid #d5a57455; border-radius:12px; background:linear-gradient(125deg,#d5a57414,#ffffff06); }
+.managerReview summary { display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer; color:#f1d4ac; font-size:12px; font-weight:650; list-style:none; }
+.managerReview summary::-webkit-details-marker { display:none; }
+.managerReview summary span { display:grid; min-width:28px; height:28px; place-items:center; border:1px solid #d5a57455; border-radius:9px; }
+.managerReview summary:focus-visible { outline:2px solid #e5bd92; outline-offset:4px; border-radius:5px; }
+.managerLink { display:inline-flex; align-items:center; min-height:40px; margin-top:8px; color:#f1d4ac; font-size:12px; text-decoration:underline; text-underline-offset:3px; }
+.managerLink:focus-visible { outline:2px solid #e5bd92; outline-offset:3px; border-radius:4px; }
 .root p.note { font-size:11px; color:#969990; }
 .devices { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:16px; }
 .devices form { padding:18px; border:1px solid #ffffff1b; border-radius:5px; background:#171918; }

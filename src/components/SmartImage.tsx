@@ -20,6 +20,15 @@ function ImageSources({ sources, alt, className, imgClassName, fit, loading }: {
     if (image.naturalWidth > 0) setLoadedIndex(index);
     else setIndex(current => current === index ? current + 1 : current);
   }, [index]);
+  useEffect(() => {
+    if (!sources.length || index < sources.length) return;
+    const retry = () => {
+      setLoadedIndex(null);
+      setIndex(0);
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [index, sources.length]);
   const src = sources[index];
   return <div aria-busy={hydrated && !!src && loadedIndex !== index} className={`relative overflow-hidden bg-charcoal-800 ${className}`}>
     {src && loadedIndex !== index && <div aria-hidden="true" className="absolute inset-0 bg-white/[0.035] motion-safe:animate-pulse" />}
@@ -27,7 +36,7 @@ function ImageSources({ sources, alt, className, imgClassName, fit, loading }: {
       <span>Listing photo unavailable</span>
     </div> : (
       // eslint-disable-next-line @next/next/no-img-element
-      <img key={src} ref={ref} src={src} alt={alt} loading={loading} decoding="async" data-image-pending={hydrated && loadedIndex !== index ? "true" : undefined} style={{ objectFit: fit }} onLoad={() => setLoadedIndex(index)}
+      <img key={src} ref={ref} src={src} alt={alt} loading={loading} decoding="async" referrerPolicy="no-referrer" data-image-pending={hydrated && loadedIndex !== index ? "true" : undefined} style={{ objectFit: fit }} onLoad={() => setLoadedIndex(index)}
         onError={advance}
         className={`smart-img ${loadedIndex === index ? "loaded" : ""} absolute inset-0 h-full w-full object-cover ${imgClassName}`} />
     )}

@@ -14,6 +14,7 @@ import { api } from "@cvx/_generated/api";
 import { LoyaltyCelebration } from "./LoyaltyCelebration";
 import { useFreshVerification } from "./useFreshVerification";
 import { PrivatePortraitOnboarding } from "./PrivatePortraitOnboarding";
+import { PendingCheckoutPhoto } from "./PendingCheckoutPhoto";
 
 type Me = {
   _id: string;
@@ -24,12 +25,15 @@ type Me = {
   marketingEmails: boolean;
   favorites: string[];
   avatarUrl: string | null;
+  hasUploadedAvatar?: boolean;
+  canReuseCheckoutPhoto?: boolean;
   idVerified: boolean;
   verificationReadyUntil: number | null;
   hasPassword: boolean;
-  storeCredit: number;
-  earnedCredit:number;refundCredit:number;referralCode:string|null;
+  storeCredit: number | null;
+  earnedCredit:number | null;refundCredit:number | null;creditBalanceStatus:"available" | "unavailable";referralCode:string|null;
   loyaltyLevel:number;loyaltyPercent:number;loyaltyCelebratedLevel:number;
+  loyaltyHistoricalLevel:number;
   membershipTier: string | null;
   membershipActive: boolean;
   membershipAdminGranted?: boolean;
@@ -37,7 +41,8 @@ type Me = {
   membershipHasBillingSubscription?: boolean;
   membershipPerksPending: boolean;
   loyaltyEligible: boolean;
-  loyaltyCompleted: number;
+  loyaltyCompleted: number | null;
+  loyaltyAdminAssigned?: boolean;
   loyaltyCelebrated: boolean;
   membershipStatus: string | null;
   membershipPaidThrough: number | null;
@@ -52,9 +57,9 @@ type AccountCtx = {
   token: string | null;
   me: Me;
   loading: boolean;
-  signUp: (email: string, password: string, name?: string, next?: "chat" | "review" | "verification", bookingId?: string) => Promise<void>;
+  signUp: (email: string, password: string, name: string | undefined, next: "chat" | "review" | "verification" | undefined, bookingId: string | undefined, acceptance: AccountTermsAcceptance) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  signInWithGoogle: (credential: string) => Promise<void>;
+  signInWithGoogle: (credential: string, acceptance?: AccountTermsAcceptance) => Promise<void>;
   signOut: () => Promise<void>;
   acceptSession: (token: string) => void;
   updateProfile: (patch: {
@@ -65,6 +70,8 @@ type AccountCtx = {
   }) => Promise<void>;
   toggleFavorite: (listingId: string) => Promise<void>;
 };
+
+export type AccountTermsAcceptance = { termsVersion: string; privacyNoticeVersion: string };
 
 const Ctx = createContext<AccountCtx | null>(null);
 const KEY = "dbc_acct";
@@ -79,7 +86,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const meRes = useQuery(api.accounts.me, token ? { token } : "skip");
-  const verificationFresh=useFreshVerification(meRes?.verificationReadyUntil);
+  const verificationFresh=useFreshVerification(meRes?.verificationValidUntil);
   const me=useMemo(()=>meRes ? {...meRes,idVerified:meRes.idVerified&&verificationFresh} : null,[meRes,verificationFresh]);
   const signUpA = useAction(api.accounts.signUp);
   const signInA = useAction(api.accounts.signIn);
@@ -107,8 +114,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   };
 
   const signUp = useCallback(
-    async (email: string, password: string, name?: string, next?: "chat" | "review" | "verification", bookingId?: string) => {
-      const { token } = await signUpA({ email, password, name, next, bookingId: bookingId as any });
+    async (email: string, password: string, name: string | undefined, next: "chat" | "review" | "verification" | undefined, bookingId: string | undefined, acceptance: AccountTermsAcceptance) => {
+      const { token } = await signUpA({ email, password, name, next, bookingId: bookingId as any, termsAndPrivacyAcknowledged: true, ...acceptance });
       if(!token)return;
       persist(token);
       // Someone who took a Gaffer call, got an email follow-up and only then
@@ -130,13 +137,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     [signInA],
   );
   const signInWithGoogle = useCallback(
-    async (credential: string) => {
-      const { token } = await signInGoogleA({ credential });
+    async (credential: string, acceptance?: AccountTermsAcceptance) => {
+      const { token } = await signInGoogleA({ credential, ...(acceptance ? { termsAndPrivacyAcknowledged: true, ...acceptance } : {}) });
       persist(token);
     },
     [signInGoogleA],
   );
   const signOut = useCallback(async () => {
+    window.dispatchEvent(new Event("dbc:chat-scope-changing"));
     if (token) await signOutM({ token });
     persist(null);
   }, [token, signOutM]);
@@ -155,7 +163,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   // invalid token (me === null) → clear it
   useEffect(() => {
-    if (token && meRes === null) persist(null);
+    if (token && meRes === null) {
+      window.dispatchEvent(new Event("dbc:chat-scope-changing"));
+      persist(null);
+    }
   }, [token, meRes]);
 
   return (
@@ -174,8 +185,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      {token && meRes && <PendingCheckoutPhoto key={token} token={token} />}
       {token && meRes && <PrivatePortraitOnboarding key={token} token={token} />}
-      {token && meRes?.loyaltyEligible && !meRes.loyaltyCelebrated && <LoyaltyCelebration level={meRes.loyaltyLevel} subscriptionActive={meRes.membershipActive} onAcknowledge={()=>acknowledgeLoyalty({token,level:meRes.loyaltyLevel})}/> }
+      {token && meRes?.loyaltyCompleted != null && meRes.loyaltyCompleted > 0 && !meRes.loyaltyCelebrated && <LoyaltyCelebration level={meRes.loyaltyCompleted} subscriptionActive={meRes.membershipActive} onAcknowledge={()=>acknowledgeLoyalty({token,level:meRes.loyaltyCompleted!})}/> }
     </Ctx.Provider>
   );
 }

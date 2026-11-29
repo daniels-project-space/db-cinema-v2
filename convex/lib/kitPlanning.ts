@@ -26,10 +26,10 @@ export function dates(start: number, end: number) {
   )
     throw new Error("Choose valid upcoming dates (up to one year per rental).");
 }
-export function linesValid(lines: any[]) {
+export function linesValid(lines: any[], maxLines = 50) {
   if (
     !lines.length ||
-    lines.length > 50 ||
+    lines.length > maxLines ||
     lines.some(
       (l) => !Number.isSafeInteger(l.qty) || l.qty < 1 || l.qty > 20,
     ) ||
@@ -45,7 +45,8 @@ export async function requireAccount(ctx: any, token: string) {
 export async function kitDetails(ctx: any, lines: any[]) {
   return Promise.all(
     lines.map(async (line) => {
-      const l = await ctx.db.get(line.listingId);
+      const listing = await ctx.db.get(line.listingId);
+      const l = listing?.active && !listing.suppressed ? listing : null;
       return {
         listingId: line.listingId,
         qty: line.qty,

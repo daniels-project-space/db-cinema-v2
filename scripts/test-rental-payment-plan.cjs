@@ -1,6 +1,14 @@
 const assert = require("node:assert/strict");
 const { load } = require("./lib/rentalTestHarness.cjs");
 const plan = load("convex/lib/rentalPaymentPlan.ts");
+assert.throws(() => plan.confirmedRentalRefundPence([{ amountPence: 1000, status: "failed", parts: [{ status: "succeeded", amountPence: -1 }] }]), /invalid amounts/);
+assert.throws(() => plan.confirmedRentalRefundPence([{ amountPence: 1000, status: "failed", parts: [{ status: "succeeded", amountPence: 1001 }] }]), /exceeds/);
+assert.equal(plan.confirmedRentalRefundPence([{ amountPence: 1000, status: "failed", parts: [{ status: "succeeded", amountPence: 400 }, { status: "failed", amountPence: 600 }] }]), 400);
+const duplicateReceipt = { status: "succeeded", amountPence: 400, stripeRefundId: "re_duplicate" };
+assert.throws(() => plan.confirmedRentalRefundPence([{ amountPence: 800, status: "succeeded", parts: [duplicateReceipt, duplicateReceipt] }]), /duplicate or invalid provider receipts/);
+assert.throws(() => plan.confirmedRentalRefundPence([{ amountPence: 400, status: "succeeded", parts: [duplicateReceipt] }, { amountPence: 400, status: "pending", parts: [{ ...duplicateReceipt, status: "pending" }] }]), /duplicate or invalid provider receipts/);
+assert.throws(() => plan.confirmedRentalRefundPence([{ amountPence: 400, status: "succeeded", parts: [{ ...duplicateReceipt, stripeRefundId: " " }] }]), /duplicate or invalid provider receipts/);
+assert.equal(plan.confirmedRentalRefundPence([{ amountPence: 800, status: "succeeded", parts: [duplicateReceipt, { ...duplicateReceipt, stripeRefundId: "re_second" }] }]), 800);
 const payments = [
   {
     paymentIntentId: "pi_original",
@@ -49,6 +57,17 @@ assert.throws(
   () => plan.rentalRefundPlan([...payments, payments[0]], 1),
   /Invalid rental payment/,
 );
+assert.throws(() => plan.cancellationPaymentPlan("unknown", payments, 0), /Invalid cancellation settlement/);
+const hugePayments = [
+  { paymentIntentId: "pi_huge", availablePence: Number.MAX_SAFE_INTEGER, securityPence: 0 },
+  { paymentIntentId: "pi_extra", availablePence: 1, securityPence: 0 },
+];
+for (const kind of ["full_refund", "store_credit", "no_refund"]) {
+  assert.throws(() => plan.cancellationPaymentPlan(kind, hugePayments, 0), /Invalid rental payment balance/);
+}
+assert.throws(() => plan.cancellationPaymentPlan("store_credit", hugePayments.slice(0, 1), 1), /Invalid restored credit/);
+assert.throws(() => plan.rentalRefundPlan(hugePayments, 1), /Invalid rental payment balance/);
+assert.throws(() => plan.securityReturnPlan(hugePayments.map((payment) => ({ ...payment, securityPence: payment.availablePence })), 1), /Invalid rental payment balance/);
 for (let i = 0; i < 100; i++) {
   const rows = Array.from({ length: 3 }, (_, j) => ({
     paymentIntentId: `pi_${j}`,

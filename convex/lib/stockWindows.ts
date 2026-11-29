@@ -1,8 +1,11 @@
 import { rentalWindow, dateLabel, STOCK_DAY, RENTAL_TIME_SLOTS, londonRentalInstant, type RentalWindowInput } from "../../shared/rentalWindow";
+import { hasFreshSharedStock, readSharedStockState } from "./shared_stock_sync";
+import { stockQuarantineEnabled } from "./sharedStockQuarantine";
 export type StockInterval={start:number;end:number;qty:number;endExclusive?:boolean;turnaroundBufferMinutes?:number};
 export type CapacityBand={start:number;end:number;available:number};
 export async function stockTimePrecision(ctx:any):Promise<boolean> {
- const state=await ctx.db.query("rmv2_sync_state").withIndex("by_key",(q:any)=>q.eq("key","shared-stock-v1")).first();
+ const state=await readSharedStockState(ctx);
+ if(stockQuarantineEnabled() && !await hasFreshSharedStock(ctx))return false;
  try{const p=JSON.parse(state?.cursor??"null");return state?.status==="ok"&&p?.version===2&&p.turnaroundBufferMinutes===60&&Number.isSafeInteger(p.checkedAt)&&p.checkedAt<=Date.now()+60000&&Date.now()-p.checkedAt<=5*60000;}catch{return false;}
 }
 export function stockWindow(input:RentalWindowInput,precise:boolean) {
@@ -17,11 +20,11 @@ export function legacyStockWindow(row:StockInterval) {
 }
 /** Sweep each physical pool once; available quantities already include all basket demand. */
 export function capacityBands(rows:StockInterval[],owned:number,required:number,from:number,until:number):CapacityBand[] {
- if(!Number.isSafeInteger(owned)||owned<1||!Number.isSafeInteger(required)||required<1||until<=from)return [];
+ if(!Number.isSafeInteger(owned)||owned<1||!Number.isSafeInteger(required)||required<1||!Number.isSafeInteger(from)||!Number.isSafeInteger(until)||until<=from)return [];
  const events=new Map<number,number>([[from,0],[until,0]]);
- for(const row of rows){if(!Number.isSafeInteger(row.qty)||row.qty<1)throw Error("Invalid physical stock allocation");const start=Math.max(from,row.start),end=Math.min(until,row.endExclusive?row.end:row.end+STOCK_DAY);if(end<=start)continue;events.set(start,(events.get(start)??0)+row.qty);events.set(end,(events.get(end)??0)-row.qty);}
+ for(const row of rows){if(!Number.isSafeInteger(row.qty)||row.qty<1||!Number.isSafeInteger(row.start)||!Number.isSafeInteger(row.end)||row.end<row.start||(row.endExclusive&&row.end===row.start))throw Error("Invalid physical stock allocation");const rowEnd=row.endExclusive?row.end:row.end+STOCK_DAY;if(!Number.isSafeInteger(rowEnd))throw Error("Invalid physical stock allocation");const start=Math.max(from,row.start),end=Math.min(until,rowEnd);if(end<=start)continue;const opening=(events.get(start)??0)+row.qty,closing=(events.get(end)??0)-row.qty;if(!Number.isSafeInteger(opening)||!Number.isSafeInteger(closing))throw Error("Invalid physical stock allocation");events.set(start,opening);events.set(end,closing);}
  const times=[...events.keys()].sort((a,b)=>a-b),out:CapacityBand[]=[];let occupied=0;
- for(let i=0;i<times.length-1;i++){occupied+=events.get(times[i])!;const available=Math.floor(Math.max(0,owned-occupied)/required);if(available>0)out.push({start:times[i],end:times[i+1],available});}
+ for(let i=0;i<times.length-1;i++){occupied+=events.get(times[i])!;if(!Number.isSafeInteger(occupied)||occupied<0)throw Error("Invalid physical stock allocation");const available=Math.floor(Math.max(0,owned-occupied)/required);if(available>0)out.push({start:times[i],end:times[i+1],available});}
  return out;
 }
 export function intersectCapacity(a:CapacityBand[],b:CapacityBand[]):CapacityBand[] {
