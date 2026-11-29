@@ -8,6 +8,7 @@ import { rentalTitle } from "@/lib/rentalPresentation";
 import { useAccount } from "@/components/account/AccountProvider";
 import { formatGbp } from "@/lib/pricing";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
+import { checkoutDurationUpsellDays } from "../../../shared/checkoutDurationOffers";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useCart, type CartItem } from "./CartProvider";
@@ -32,6 +33,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail }: { item:
   const latestContext = useRef(context);
   latestContext.current = context;
   const activePreview = preview?.context === context ? preview : null;
+  const upsellDays = checkoutDurationUpsellDays(item.days);
   const appliedContext = (line: CartItem, total: number) => JSON.stringify({
     listingId: line.listingId, start: line.start, end: line.end, pickupTime: line.pickupTime,
     returnTime: line.returnTime, days: line.days, total, membership: cart.membership,
@@ -101,12 +103,12 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail }: { item:
   }, [account.me, account.token, busy, cart, context, currentTotal, item, priceQuote, pricingEmail, refreshStock]);
 
   useEffect(() => {
-    if (item.days !== 2 || busy || activePreview) return;
+    if (upsellDays === null || busy || activePreview) return;
     const key = context;
     if (autoOfferKey.current === key) return;
     autoOfferKey.current = key;
     void checkDuration(1, undefined, true);
-  }, [busy, checkDuration, context, item.days, activePreview]);
+  }, [busy, checkDuration, context, item.days, activePreview, upsellDays]);
 
   function apply() {
     if (!activePreview || busy) return;
@@ -126,7 +128,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail }: { item:
         </button>
       </div>
     </div>
-    {item.days === 2 && !activePreview && !busy && !error && <p className="mt-1 text-right text-xs leading-4 text-white/60">Use + to check the 3-day offer</p>}
+    {upsellDays !== null && !activePreview && !busy && !error && <p className="mt-1 text-right text-xs leading-4 text-white/60">Use + to check the {upsellDays}-day offer</p>}
     {busy && <p className="mt-1 text-right text-xs text-white/60" role="status">Checking stock and price…</p>}
     {activePreview && <div className="mt-2 rounded-xl border border-emerald-200/15 bg-emerald-200/[.055] p-2.5 text-left" data-testid="cart-duration-preview" aria-live="polite">
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
@@ -135,7 +137,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail }: { item:
       </div>
       {activePreview.days !== item.days + activePreview.change && <p className="mt-1 text-xs leading-5 text-white/75">Return {new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(dayMs(activePreview.end)))} · {activePreview.days} billable {activePreview.days === 1 ? "day" : "days"} based on your times.</p>}
       <p className="mt-1 text-xs leading-5 text-white/65">Gear estimate · discounts and fees confirmed at checkout</p>
-      {activePreview.saving > 0 && <p className="mt-1 text-xs leading-5 text-emerald-200">{item.days === 2 && activePreview.days === 3 ? "Add one day · " : ""}save {formatGbp(activePreview.saving)} vs the daily rate</p>}
+      {activePreview.saving > 0 && <p className="mt-1 text-xs leading-5 text-emerald-200">{upsellDays === activePreview.days ? "Add one day · " : ""}save {formatGbp(activePreview.saving)} vs the daily rate</p>}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
         <button type="button" onClick={() => setPreview(null)} style={{ minHeight: 44 }} className="rounded-full px-3 text-xs text-white/65 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Dismiss preview</button>
         <button type="button" onClick={apply} style={{ minHeight: 44 }} className="rounded-full bg-emerald-200 px-3.5 text-xs font-semibold text-emerald-950 transition hover:bg-emerald-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{activePreview.days !== item.days + activePreview.change ? "Apply new return date" : `Apply ${activePreview.days} ${activePreview.days === 1 ? "day" : "days"}`}</button>

@@ -396,10 +396,12 @@ export const scheduleReadProofs=internalMutation({args:{},handler:async ctx=>{
     await ctx.db.patch(archive._id,{readProofVersion:archive.readProofVersion??1,readProofGeneration:proofGeneration,readProofActiveGeneration:proofGeneration,readProofDueAt:now+CAPTURE_LEASE_MS,...(legacySupplemental?{supplementalCheckVersion:1,supplementalStatus:"pending",supplementalAttempts:0,supplementalDueAt:now,supplementalGeneration:(archive.supplementalGeneration??0)+1,supplementalLeaseUntil:undefined}: {})});
     await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.checkReadability,{archiveId:archive._id,proofGeneration});
   }
-  const displayFailures=await ctx.db.query("verification_archives").withIndex("by_status_error_due",query=>query.eq("status","attention").eq("error","An administrator could not open a saved document. Review document access and retry the archive.").lte("dueAt",now)).take(10);
-  for(const archive of displayFailures){
+  const displayFailurePage=await ctx.db.query("verification_archives").withIndex("by_status_error_due",query=>query.eq("status","attention").eq("error","An administrator could not open a saved document. Review document access and retry the archive.").lte("dueAt",now)).take(11);
+  const displayFailureBacklog=displayFailurePage.length>10;
+  for(const archive of displayFailurePage.slice(0,10)){
     if(archive.source==="drone"||!(await archiveRetention(ctx,archive)).viewable){await ctx.db.patch(archive._id,{dueAt:now+3600000});continue;}
     if(!(await archiveCopies(ctx,archive)).ready){
+      if(displayFailureBacklog){await ctx.db.patch(archive._id,{dueAt:now+CAPTURE_LEASE_MS});continue;}
       await ctx.db.patch(archive._id,{status:"pending",attempts:0,dueAt:now,error:undefined,generation:(archive.generation??0)+1,leaseUntil:undefined});
       await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.capture,{archiveId:archive._id});
       continue;

@@ -503,6 +503,19 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
 (async () => {
   for (const channel of ["chat", "email"]) {
     intent = { intent: "availability", subject: "Sony FX3", itemTypes: ["camera-body"], cameraModel: "", pricePref: "any", start: "2030-11-25", end: "2030-11-25", requests: [{ subject: "Sony FX3", itemType: "camera-body", quantity: 1 }] };
+    facts = "";
+    await handleChat({ channel, messages: [
+      { role: "user", content: "I'm filming a documentary; silent operation is essential." },
+      { role: "assistant", content: "Understood. What camera are you looking for?" },
+      { role: "user", content: "Please quote one Sony FX3." },
+      { role: "assistant", content: "What date do you need it?" },
+      { role: "user", content: "20 November 2030, pickup at 10am and return at 6pm." },
+      { role: "assistant", content: "Got it. Anything else?" },
+      { role: "user", content: "No, just the camera." },
+      { role: "assistant", content: "I'll check the quote." },
+      { role: "user", content: "Please confirm the quote details." },
+    ] });
+    assert.match(facts, /CUSTOMER: I'm filming a documentary; silent operation is essential\./, `${channel} narrator retains a customer fact older than six messages`);
     const longConversation = [
       { role: "user", content: "Pickup 20 November 2030 and return 21 November 2030, 10am to 6pm." },
       ...Array.from({ length: 13 }, () => ({ role: "assistant", content: "How else can I help?" })),

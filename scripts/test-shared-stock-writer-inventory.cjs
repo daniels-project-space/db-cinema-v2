@@ -7,6 +7,8 @@ const { swapAuthorityAvailable } = load("convex/lib/rentalSwapAuthority.ts");
 
 const root = path.resolve(__dirname, "..");
 const expected = [
+  "convex/activeExchangeApply.ts:apply",
+  "convex/activeExchangeStockMapping.ts:claimLocal",
   "convex/bookings.ts:attachAddon",
   "convex/bookings.ts:confirm",
   "convex/bookings.ts:confirm",

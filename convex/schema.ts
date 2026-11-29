@@ -229,6 +229,7 @@ export default defineSchema({
     pricing: v.object({
       daily: v.number(),
       day3: v.optional(v.number()),
+      day3Total: v.optional(v.number()),
       day7: v.optional(v.number()),
       day14: v.optional(v.number()),
       day30: v.optional(v.number()),
@@ -236,6 +237,7 @@ export default defineSchema({
     websitePriceFactors: v.optional(v.object({
       daily: v.optional(v.number()),
       day3: v.optional(v.number()),
+      day3Total: v.optional(v.number()),
       day7: v.optional(v.number()),
       day14: v.optional(v.number()),
       day30: v.optional(v.number()),

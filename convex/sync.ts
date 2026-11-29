@@ -361,12 +361,25 @@ export const applyCatalog = fencedInternalMutation({
       if (matching.length > 10 || activeMatches.length > 1) throw Error("Ambiguous source listing identity");
       const existing = activeMatches[0] ?? slugMatch ?? (matching.length === 1 ? matching[0] : null);
       if (!existing && matching.length > 1) throw Error("Ambiguous archived source listing identity");
-      const priceFactors = websitePriceFactorsForPolicy(
-        it.pricing,
-        (existing as any)?.websitePriceFactors,
-        (existing as any)?.websitePricePolicyVersion,
-        (existing as any)?.pricing,
-      );
+      const priceState = existing?.suppressed
+        ? {
+            pricing: existing.pricing,
+            ...((existing as any).websitePriceFactors ? { websitePriceFactors: (existing as any).websitePriceFactors } : {}),
+            ...((existing as any).websitePricePolicyVersion !== undefined ? { websitePricePolicyVersion: (existing as any).websitePricePolicyVersion } : {}),
+          }
+        : (() => {
+            const priceFactors = websitePriceFactorsForPolicy(
+              it.pricing,
+              (existing as any)?.websitePriceFactors,
+              (existing as any)?.websitePricePolicyVersion,
+              (existing as any)?.pricing,
+            );
+            return {
+              pricing: applyWebsitePriceFactors(it.pricing, priceFactors),
+              websitePriceFactors: priceFactors,
+              websitePricePolicyVersion: WEBSITE_PRICE_POLICY_VERSION,
+            };
+          })();
 
       // shared fields synced from RMv2 every run
       const synced = {
@@ -382,9 +395,7 @@ export const applyCatalog = fencedInternalMutation({
         sizeScore: it.sizeScore,
         weightKg: it.weightKg,
         sourceImages: it.sourceImages,
-        pricing: applyWebsitePriceFactors(it.pricing, priceFactors),
-        websitePriceFactors: priceFactors,
-        websitePricePolicyVersion: WEBSITE_PRICE_POLICY_VERSION,
+        ...priceState,
         quietDeal: undefined,
         depositAmount: it.depositAmount,
         components,

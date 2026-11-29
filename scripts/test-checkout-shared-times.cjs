@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const { load } = require("./lib/rentalTestHarness.cjs");
 
 const { applySharedTimePair, assertCheckoutTimeMode, selectSharedTimePair, uniqueCheckoutTimeKey } = load("shared/checkoutTimeSelection.ts");
+const { checkoutDurationUpsellDays } = load("shared/checkoutDurationOffers.ts");
 const { cartReplacementSnapshot, assertReplacementSnapshot } = load("shared/cartReplacementSet.ts");
 const pairs = [
   { pickupTime: "09:00", returnTime: "12:00" },
@@ -44,6 +45,10 @@ assert(updated.every(item => item.days === 3 && item.total === 270 && item.perDa
 assert.equal(new Set(updated.map(item => item.key)).size, 2, "Duplicate product lines retain unique cart keys after shared-time updates");
 assert.equal(uniqueCheckoutTimeKey("same", ["same", "same|1"]), "same|2", "An individual update can rejoin a duplicate quantity without colliding keys");
 assert.equal(uniqueCheckoutTimeKey("same", ["other"]), "same", "An unused key stays stable");
+assert.equal(checkoutDurationUpsellDays(2), 3, "Checkout surfaces the three-day duration offer at two billable days");
+assert.equal(checkoutDurationUpsellDays(6), 7, "Checkout surfaces the seven-day duration offer at six billable days");
+assert.equal(checkoutDurationUpsellDays(1), null, "Checkout does not suggest a duration offer outside an eligible boundary");
+assert.equal(checkoutDurationUpsellDays(3), null, "Checkout does not repeat the three-day offer after it is reached");
 assert.throws(() => applySharedTimePair(items, [270], "10:00", "11:00"), /kit changed/i, "A stale partial quote cannot update only part of the kit");
 const snapshot = cartReplacementSnapshot(items);
 assert.throws(() => assertReplacementSnapshot([{ ...items[0], listingId: "different" }, items[1]], snapshot), /basket changed/i, "A same-size replacement invalidates the pending quote");
@@ -68,6 +73,7 @@ assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]
 assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*if \(useSharedTimes\)/, "The current schedule mode is checked after the quote and before either update");
 assert.match(cartProvider, /assertReplacementSnapshot\(current, expectedBasket,/, "The provider rejects a changed basket before applying all totals");
 const durationControl = fs.readFileSync("src/components/cart/CartThirdDayOffer.tsx", "utf8");
+assert.match(durationControl, /checkoutDurationUpsellDays\(item\.days\)/, "Checkout offer prompts use shared billable-day eligibility");
 assert.match(durationControl, /const expectedBasket = cartReplacementSnapshot\(cart\.items\)[\s\S]*await refreshStock/, "Duration quotes capture the basket before refreshing availability");
 assert.match(durationControl, /preserveMembership: true, expectedBasket/, "Applying a duration quote rejects a basket changed before React rerenders");
 assert.match(cartProvider, /uniqueCheckoutTimeKey\(baseKey, current\.filter\(i => i\.key !== key\)/, "Individual updates retain separate keys for duplicate quantities");

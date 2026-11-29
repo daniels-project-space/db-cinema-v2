@@ -107,7 +107,9 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
   useEffect(() => setImgIdx(0), [slug]);
   const bookingPanelRef = useRef<HTMLDivElement>(null);
   const [bookingActionVisible, setBookingActionVisible] = useState(false);
-  const canBook = !!listing && !(listing as any).displayOnly && ((listing as any).marketingOnly || (listing as any).bookable !== false);
+  const isMarketingOnly = !!listing && !!(listing as any).marketingOnly;
+  const cannotBookDirectly = !!listing && (!!(listing as any).displayOnly || isMarketingOnly);
+  const canBook = !!listing && !cannotBookDirectly && (listing as any).bookable !== false;
   const [month, setMonth] = useState(() => {
     const t = new Date();
     return new Date(t.getFullYear(), t.getMonth(), 1);
@@ -402,22 +404,24 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
             id="rental-booking-panel"
             ref={bookingPanelRef}
             tabIndex={-1}
-            aria-label="Choose rental dates and add this listing to your kit"
+            aria-label={canBook ? "Choose rental dates and add this listing to your kit" : "Listing availability"}
             className="page-in min-w-0 scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400/60 lg:sticky lg:top-24 lg:self-start"
             style={{ animationDelay: "0.15s" }}
           >
-            {(listing as any).displayOnly ? (
+            {cannotBookDirectly ? (
               <div className="spot gradient-border rounded-2xl p-6">
                 <span className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-300">
-                  Display only
+                  {isMarketingOnly ? "Marketing listing" : "Display only"}
                 </span>
                 <h2 className="mt-3 font-display text-lg font-semibold text-white/90">
                   Not available to book directly
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-white/55">
-                  This item is shown for reference. Register your interest and
-                  we&apos;ll let you know if it comes into the hire range — it
-                  also tells us what crews want us to stock.
+                  {isMarketingOnly ? (
+                    <>This item is available to explore, but its rental isn&apos;t available to book directly. Register your interest and we&apos;ll let you know if its hire availability changes — it also tells us what crews want us to stock.</>
+                  ) : (
+                    <>This item is shown for reference. Register your interest and we&apos;ll let you know if it comes into the hire range — it also tells us what crews want us to stock.</>
+                  )}
                 </p>
                 <button
                   onClick={() => {
@@ -443,7 +447,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
                   )}
                 </button>
               </div>
-            ) : (listing as any).bookable === false && !(listing as any).marketingOnly ? (
+            ) : (listing as any).bookable === false ? (
               <GearDetailAlternatives
                 listing={listing as any}
                 start={start}

@@ -2233,7 +2233,7 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
     : "";
   const promptFacts = [...(ctx.publicFacts ?? []), membershipFact, quoteBenefitFact, renterBookingSelectionFact, renterBookingHistoryLimitFact, ...result.facts, ...renterBookingFacts];
   if (!promptFacts.some((fact) => fact.includes(CONTACT_FACT))) promptFacts.push(CONTACT_FACT);
-  const convo = history.slice(-6).map((m: any) => `${m.role === "user" ? "CUSTOMER" : "GAFFER"}: ${String(m.content || "")}`).join("\n");
+  const convo = history.map((m: any) => `${m.role === "user" ? "CUSTOMER" : "GAFFER"}: ${String(m.content || "")}`).join("\n");
   const object = await generateBotObject({
     schema: NarrateSchema,
     prompt:

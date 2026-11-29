@@ -2,6 +2,7 @@
 export type Pricing = {
   daily: number;
   day3?: number;
+  day3Total?: number;
   day7?: number;
   day14?: number;
   day30?: number;
@@ -62,7 +63,9 @@ export function buildTiers(pricing: Pricing): Tier[] {
   const tiers: Tier[] = [];
   for (const rung of RUNGS) {
     const discount = SYNTH_DISCOUNT[rung.days] ?? 0;
-    const total = ceilWholeGbp(daily * rung.days * (1 - discount));
+    const total = rung.days === 3 && pricing.day3Total !== undefined
+      ? ceilWholeGbp(pricing.day3Total)
+      : ceilWholeGbp(daily * rung.days * (1 - discount));
     const perDay = roundGbp(total / rung.days);
     const synthetic = rung.days !== 1;
     tiers.push({ days: rung.days, label: rung.label, total, perDay, discountPercent: Math.round(discount * 100), synthetic });
@@ -76,7 +79,9 @@ export function quote(pricing: Pricing, days: number): Quote {
   let tier = ladder[0];
   for (const candidate of ladder) if (safeDays >= candidate.days) tier = candidate;
 
-  const total = ceilWholeGbp(ladder[0].perDay * safeDays * (1 - tier.discountPercent / 100));
+  const total = safeDays === 3 && pricing.day3Total !== undefined
+    ? ceilWholeGbp(pricing.day3Total)
+    : ceilWholeGbp(ladder[0].perDay * safeDays * (1 - tier.discountPercent / 100));
   const perDay = roundGbp(total / safeDays);
   const dailyBaseline = roundGbp(ladder[0].perDay * safeDays);
   const saved = roundGbp(Math.max(0, dailyBaseline - total));

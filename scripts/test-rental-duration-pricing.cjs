@@ -56,7 +56,9 @@ try {
   const migrationFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, undefined, 4, newListingPrice);
   const migratedPrice = websitePricing.applyWebsitePriceFactors(sourcePrice, migrationFactors);
   assert.equal(migratedPrice.daily, 54, "a pricing-policy migration lowers the current renter-visible daily rate by 10%, rounding upward");
-  assert.equal(sharedQuote(migratedPrice, 3).total, 146, "the migrated 3-day checkout total is 10% below the current visible 3-day total, rounded upward");
+  assert.equal(sharedQuote(migratedPrice, 3).total, 144, "the migrated 3-day checkout total is 10% below the current visible 3-day total, rounded upward");
+  assert.equal(sharedQuote(migratedPrice, 1).next.total, 144, "the daily quote's 3-day upsell uses the independently migrated total");
+  assert.equal(sharedQuote(migratedPrice, 3).next.total, sharedQuote(migratedPrice, 7).total, "the 3-day quote's weekly upsell keeps the existing 7-day discount policy");
   const stableFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, migrationFactors, websitePricing.WEBSITE_PRICE_POLICY_VERSION, migratedPrice);
   assert.deepEqual(websitePricing.applyWebsitePriceFactors(sourcePrice, stableFactors), migratedPrice, "subsequent catalogue syncs do not compound the approved price increase");
   const gearCard = fs.readFileSync("src/components/GearCard.tsx", "utf8");
@@ -89,6 +91,7 @@ try {
   assert.deepEqual([1, 3, 7].map(days => sharedQuote(increasedLadder, days).perDay), [29, 26.33, 20.43], "average per-day rates derive from each final whole-pound rental total");
   const bookingPanel = fs.readFileSync("src/components/booking/BookingPanel.tsx", "utf8");
   assert.match(bookingPanel, /formatRate\(tier\.total\)\} total/, "duration ladder labels show the exact period total rather than a rounded average that cannot multiply back");
+  assert.match(bookingPanel, /q\.days === 3 && listing\.pricing\.day3Total !== undefined/, "an independently migrated 3-day quote does not claim the nominal daily-based discount percentage");
   assert.doesNotMatch(bookingPanel, /formatRate\(q\.perDay\)\/day × \{days\}/, "selected total does not imply a rounded per-day multiplication");
 
   const catalog = fs.readFileSync("convex/catalog.ts", "utf8");
