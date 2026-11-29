@@ -126,7 +126,7 @@ export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { sig
 /** Server-to-server entry point; delivery still goes through the idempotent tracked sender. */
 export const sendFromSite = action({
   args: { secret: v.string(), mail: mailValidator },
-  handler: async (ctx, args) => {
+  handler: async (ctx: ActionCtx, args: { secret: string; mail: GmailMail }): Promise<Awaited<ReturnType<typeof sendGmail>>> => {
     const expected = process.env.INBOUND_EMAIL_SECRET ?? "";
     const provided = Buffer.from(args.secret);
     const configured = Buffer.from(expected);

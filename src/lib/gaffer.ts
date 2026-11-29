@@ -2605,11 +2605,23 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   if ((recentKitRequest || explicitMultiCategoryRequest) && namedEquipmentModels(recentUserContext).length === 0) {
     intent.intent = "build_kit";
     intent.subject = "";
-    intent.requests = [];
     const oneCategoryOnly = /\b(?:only|just)\s+(?:(?:a|the|my)\s+)?(?:camera|lens|lighting|light|audio|sound|microphone|mic)\b|\b(?:camera|lens|lighting|light|audio|sound|microphone|mic)\s+only\b/i.test(recentUserContext);
     intent.itemTypes = requestedTypes.length >= 2 || (requestedTypes.length === 1 && oneCategoryOnly)
       ? requestedTypes
       : ["camera", "lens", "light", "mic"].filter(type => !kitCategories.find(category => category.type === type)?.excluded.test(recentUserContext));
+    const categoryLabels: Record<string, string> = { camera: "camera", lens: "lens", light: "lighting", mic: "audio" };
+    const categoryRequests = intent.itemTypes.map(type => {
+      const existing = intent.requests?.find(request => request.itemType === type ||
+        (type === "mic" && ["audio", "mic", "wireless-mic", "boom-mic", "recorder"].includes(request.itemType)));
+      return {
+        subject: existing?.subject ?? categoryLabels[type] ?? type,
+        itemType: existing?.itemType ?? type,
+        quantity: existing?.quantity ?? 1,
+        quantityIsListingUnits: existing?.quantityIsListingUnits ?? true,
+        allowAlternatives: existing?.allowAlternatives !== false,
+      };
+    });
+    intent.requests = categoryRequests;
   }
   const windowMessages = suppliedMessages.slice(-100);
   const parsedWindow = rentalEnquiryWindow(

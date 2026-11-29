@@ -1158,7 +1158,7 @@ async function generalThreadForReplyHeaders(ctx: any, email: string, inReplyTo?:
 }
 
 /** Mirror the accepted verification notice without storing its private sign-in link. */
-export const recordVerificationNotice=internalMutation({args:{deliveryId:v.id("rental_email_deliveries"),subject:v.string(),messageId:v.optional(v.string()),transport:v.optional(v.literal("gmail"))},handler:async(ctx,a)=>{
+export const recordVerificationNotice=internalMutation({args:{deliveryId:v.id("rental_email_deliveries"),subject:v.string(),messageId:v.optional(v.string()),transport:v.optional(v.union(v.literal("gmail"),v.literal("resend")))},handler:async(ctx,a)=>{
  const delivery=await ctx.db.get(a.deliveryId);
  if(!delivery||delivery.state!=="sent"||!["paid_verification","verification_reminder"].includes(delivery.kind)||!delivery.recipientEmail)return false;
  const central=await ctx.db.query("email_messages").withIndex("by_provider",q=>q.eq("providerId",`rental-email:${delivery._id}`)).first();
@@ -1181,7 +1181,7 @@ export const recordVerificationNotice=internalMutation({args:{deliveryId:v.id("r
  }else if(sentAt>thread.lastAt)await ctx.db.patch(thread._id,{updatedAt:now,lastAt:sentAt,lastDirection:"out",lastText:text});
  const from=OWNER_EMAIL;
  const messageId=delivery.providerRfcMessageId??a.messageId;
- await ctx.db.insert("email_messages",{threadId:thread._id,direction:"out",sender:from,recipient:email,subject,text,at:sentAt,providerId,...(messageId?{messageId}:{}),state:"sent",humanRequested:false});
+ await ctx.db.insert("email_messages",{threadId:thread._id,direction:"out",sender:from,recipient:email,subject,text,at:sentAt,providerId,...(messageId?{messageId}:{}),...(a.transport?{transport:a.transport}:{}),state:"sent",humanRequested:false});
  if(verifiedAccount&&(!thread.accountId||thread.accountId===verifiedAccount._id)){
   if(!thread.accountId)await ctx.db.patch(thread._id,{accountId:verifiedAccount._id,verifiedRenterEmail:email});
   await ctx.scheduler.runAfter(0,internal.emailInbox.copyVerifiedHistory,{accountId:verifiedAccount._id,threadId:thread._id,cursor:null});
