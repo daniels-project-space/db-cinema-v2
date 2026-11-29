@@ -132,7 +132,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       days: 3,
       perDay: base.items[0].total / 3,
       total: base.items[0].total,
-      deposit: l.depositAmount,
+      deposit: base.replacementValue,
     };
   const c = await connect();
   await c.cmd("Page.enable");
