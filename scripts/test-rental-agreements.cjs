@@ -9,9 +9,9 @@ const contract=load('shared/rentalAgreement.ts');
 const bookings=load('convex/bookings.ts');
 process.env.ADMIN_TOKEN='agreement-owner-fixture';
 const ctx={db,scheduler:{runAfter:async()=>{}}};
-const day=Date.UTC(2030,5,1);
+const day=Math.floor(Date.now()/86400000)*86400000+30*86400000;
 const item=put('listings',{title:'Camera fixture',active:true,depositAmount:200});
-const args={customerEmail:'renter@agreement.invalid',customerName:'Original Renter',billingAddress:'Fixture billing address London',
+const args={customerEmail:'renter@agreement.invalid',checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},'renter@agreement.invalid').capabilityHash,customerName:'Original Renter',phone:'+447700900123',billingAddress:'Fixture billing address London, SW1A 1AA',
  fulfilment:'pickup',deliveryFee:0,lineItems:[{listingId:item._id,title:item.title,start:day,end:day+86400000,qty:1,lineTotal:100,dailyRate:50}],
  subtotal:100,depositAmount:100,depositHoldAmount:0,total:200,expectedTotalDue:200,currency:'GBP',
  agreementName:'Original Renter',agreementDocs:AGREEMENTS.map(({kind,version})=>({kind,version})),
@@ -48,6 +48,8 @@ const args={customerEmail:'renter@agreement.invalid',customerName:'Original Rent
  await assert.rejects(bookings.createPending.handler(ctx,{...args,agreementRequestId:undefined}),/acceptance attempt/);assert.equal(count(),0);
  const created=await bookings.createPending.handler(ctx,args),b=await db.get(created.bookingId);
  const saved=b.agreementSnapshot,signed=b.agreementSignedAt;
+ assert.deepEqual(JSON.parse(saved).particulars.lineItems.map(line=>line.lineInstanceId),b.lineItems.map(line=>line.lineInstanceId),'The accepted agreement and persisted booking retain the same server-assigned line identities');
+ assert(b.lineItems.every(line=>typeof line.lineInstanceId==='string'&&line.lineInstanceId.length>0),'Every newly accepted line has a durable identity');
  // A renter with a Didit pass needs fresh, readable provider copies before the
  // later handover guards can be reached in this test.
  const diditSessionId='agreement-didit-session';await db.patch(b._id,{diditSessionId});
@@ -58,6 +60,7 @@ const args={customerEmail:'renter@agreement.invalid',customerName:'Original Rent
   put('_storage',{_id:storageId,sha256,size,contentType});
  }
  assert.equal(count(),1);const snapshot=JSON.parse(saved);
+ assert.equal(snapshot.particulars.billingAddress,args.billingAddress,'The signed booking retains the complete billing address');
  assert.equal(snapshot.version,LEGAL_VERSION);assert.equal(LEGAL_VERSION,'2026-10-v13');
  const current=load('shared/legalDocuments.ts').LEGAL_DOCS['deposit-agreement'];assert.match(JSON.stringify(current),/no card hold/i);assert.match(JSON.stringify(current),/10%/);assert.match(JSON.stringify(current),/£250/);assert.match(JSON.stringify(current),/seven days/);assert.match(JSON.stringify(current),/authentication/i);assert.match(JSON.stringify(load('shared/legalDocuments.ts').LEGAL_ARCHIVE['2026-10-v12']['deposit-agreement']),/automatically request.*agreed pickup/);
  const v9=load('shared/legal-history/2026-10-v9.ts').default;const legal=load('shared/legalDocuments.ts');assert.equal(legal.RENTAL_DRAFT_RELEASE_READY,false);const identity=legal.LEGAL_DOCS['rental-agreement'].sections.find(s=>s.h.startsWith('5.')).p;for(const rule of ['at least two different established sources','ID, selfie/liveness and address proof','Manual/legacy approvals do not qualify','cannot bypass acceptance'])assert(identity.includes(rule),'Required verification safeguards remain');assert(!/solicitor|review-ready|Draft notice|before launch/i.test(JSON.stringify(legal.LEGAL_DOCS)));assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v10'],load('shared/legal-history/2026-10-v10.ts').default);assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v9'],v9);assert.equal(snapshot.particulars.total,200);
@@ -97,13 +100,30 @@ const args={customerEmail:'renter@agreement.invalid',customerName:'Original Rent
  const reordered=Object.fromEntries(Object.entries(args).reverse());
  assert.equal((await bookings.createPending.handler(ctx,reordered)).bookingId,b._id,'object key order cannot create another obligation');
  assert.equal((await bookings.createPending.handler(ctx,args)).sessionId,'session-fixture');
+ assert.equal((await bookings.createPending.handler(ctx,{...args,expectedExistingBookingId:b._id})).sessionId,'session-fixture','a bound retry targets its original booking');
+ await assert.rejects(bookings.createPending.handler(ctx,{...args,expectedExistingBookingId:'bookings-other'}),/reconcile/i,'a mismatched bound retry cannot create or alter a booking');
+ assert.equal(count(),1);assert.equal(b.agreementSnapshot,saved);
+ assert.deepEqual(JSON.parse(b.agreementSnapshot).particulars.lineItems.map(line=>line.lineInstanceId),b.lineItems.map(line=>line.lineInstanceId),'A checkout replay preserves the original signed and persisted line identities');
  const changedReplay=await bookings.createPending.handler(ctx,{...args,returnTime:'19:00'});
  assert.equal(changedReplay.sessionId,'session-fixture','the trusted checkout action must validate its request fingerprint before this internal idempotent mutation');
  assert.equal(b.returnTime,'18:00','replaying an existing session never mutates the accepted agreement snapshot');
- await db.patch(b._id,{status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:Date.now()+600000});
+ const alteredAddress=await bookings.createPending.handler(ctx,{...args,billingAddress:'Fixture billing address London, EC1A 1BB'});
+ const beforeChangedPrice=JSON.stringify(b),changedPrice=await bookings.createPending.handler(ctx,{...args,lineItems:args.lineItems.map((line,index)=>index?line:{...line,lineTotal:line.lineTotal+1})});
+ assert.equal(changedPrice.staleCheckout,true,'a changed line price on a bound attempt is never accepted as a new booking');
+ assert.equal(JSON.stringify(b),beforeChangedPrice,'rejecting a changed bound attempt does not mutate its booking or signed agreement');
+ assert.equal(count(),1,'rejecting a changed bound attempt cannot create another booking');
+ assert.equal(alteredAddress.staleCheckout,true,'A tampered billing postcode invalidates the accepted booking fingerprint');
+ assert.equal(JSON.parse(b.agreementSnapshot).particulars.billingAddress,args.billingAddress,'A tampered replay cannot change the signed address');
+ await db.patch(b._id,{status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:Date.now()+90*86400000});
  await assert.rejects(bookings.createPending.handler(ctx,args),/completed or closed/);assert.equal(count(),1);
  const release=()=>bookings.adminSetStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id,status:'active'});
  await assert.rejects(release(),/review.*outstanding/);assert.equal(b.status,'confirmed','zero-hold booking still needs reviewed evidence, not an invented hold');
+ const originalLines=b.lineItems;await db.patch(b._id,{lineItems:originalLines.map((line,index)=>index?line:{...line,physicalAllocation:{version:'component-allocation-v1',id:'replacement-fixture',replacementValuePence:10000,components:[{inventoryUnitId:'inventory_units-fixture',qty:1}],substitution:{originalName:'Original lens',replacementName:'Replacement lens',priceAdjustmentPence:0,weightGrams:800}}})});await assert.rejects(release(),/substitution agreement/i,'Release cannot treat an agreement without the replacement as consent');await db.patch(b._id,{lineItems:originalLines});
+ const allocation={version:'component-allocation-v1',id:'replacement-fixture',replacementValuePence:10000,components:[{inventoryUnitId:'inventory_units-fixture',qty:1}],substitution:{originalName:'Original lens',replacementName:'Replacement lens',priceAdjustmentPence:0,weightGrams:800}};
+ const replacementAgreement=JSON.parse(saved);replacementAgreement.particulars.lineItems[0].physicalAllocation=allocation;
+ await db.patch(b._id,{agreementSnapshot:JSON.stringify(replacementAgreement),lineItems:originalLines.map((line,index)=>index?line:{...line,qty:line.qty+1,physicalAllocation:allocation})});
+ await assert.rejects(release(),/substitution agreement/i,'Handover cannot release more substituted kits than the renter signed for');assert.equal(b.status,'confirmed');
+ await db.patch(b._id,{agreementSnapshot:saved,lineItems:originalLines});
  await db.patch(b._id,{agreementSignedAt:undefined});await assert.rejects(release(),/Retained agreement/);
  await db.patch(b._id,{agreementSignedAt:signed,agreementSnapshot:undefined});await assert.rejects(release(),/accepted agreement copy/);
  await db.patch(b._id,{agreementSnapshot:saved,depositHoldAmount:100,depositHoldStatus:'declined'});await assert.rejects(release(),/card hold/);
@@ -113,7 +133,9 @@ const args={customerEmail:'renter@agreement.invalid',customerName:'Original Rent
  await db.patch(b._id,{idVerifyStatus:'verified',idVerificationSource:'didit'});
  const acct=put('accounts',{email:args.customerEmail,emailVerifiedAt:Date.now(),name:'Original Renter'});await db.patch(b._id,{accountId:acct._id,guestEmail:acct.email});put('sessions',{token:'agreement-renter',accountId:acct._id,expiresAt:Date.now()+600000});
  assert.equal(await bookings.invoiceData.handler(ctx,{bookingId:b._id,token:'foreign'}),null);
- assert.equal((await bookings.invoiceData.handler(ctx,{bookingId:b._id,token:process.env.ADMIN_TOKEN})).number,`DBC-${b._id.slice(-8).toUpperCase()}`,'Administrators can open the linked receipt');
+ const adminInvoice=await bookings.invoiceData.handler(ctx,{bookingId:b._id,token:process.env.ADMIN_TOKEN});
+ assert.equal(adminInvoice.number,`DBC-${b._id.slice(-8).toUpperCase()}`,'Administrators can open the linked receipt');
+ assert.equal(adminInvoice.billingAddress,args.billingAddress,'The invoice uses the signed booking address');
  const unrelated=put('accounts',{email:'someone-else@agreement.invalid'});
  put('sessions',{token:'unrelated-invoice-renter',accountId:unrelated._id,expiresAt:Date.now()+600000});
  put('sessions',{token:'expired-invoice-renter',accountId:acct._id,expiresAt:Date.now()-1});

@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
 const { load } = require("./lib/rentalTestHarness.cjs");
-const { getRenterNotificationStatus } = load("src/lib/renterNotificationStatus.ts");
+const { getRenterNotificationStatus, notificationDeniedHelp } = load("src/lib/renterNotificationStatus.ts");
+assert.match(notificationDeniedHelp(true, true), /Settings → Notifications → DB Cinema/, "installed iOS web apps use system notification settings, not browser settings");
+assert.match(notificationDeniedHelp(false, false), /browser settings/, "other browsers retain browser-specific recovery instructions");
 
 const configured = {
   stateLoaded: true,

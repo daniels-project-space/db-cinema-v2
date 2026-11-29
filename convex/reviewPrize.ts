@@ -10,7 +10,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { accountForToken, ownedBooking } from "./lib/rentalChat";
-import { belongsToRentalAccount } from "./lib/rentalAccount";
+import { belongsToRentalAccount, hasUniqueVerifiedRentalEmail } from "./lib/rentalAccount";
 import {
   customerReviewGate,
   reviewSettlementFingerprint,
@@ -23,11 +23,12 @@ import {
   REVIEW_SOCIAL,
 } from "../shared/reviewPrize";
 async function settled(ctx: any, b: any) {
+  if (!b) return false;
+  const context = await reviewContext(ctx, b);
   return (
-    !!b &&
-    !customerReviewGate(b) &&
+    !customerReviewGate(context) &&
     b.reviewEligibilityFingerprint ===
-      reviewSettlementFingerprint(await reviewContext(ctx, b))
+      reviewSettlementFingerprint(context)
   );
 }
 async function entryView(ctx: any, e: any) {
@@ -91,6 +92,8 @@ export const mine = query({
   handler: async (ctx, { token }) => {
     const a = await accountForToken(ctx, token);
     if (!a) throw Error("Please sign in.");
+    const uniqueLegacyOwner = await hasUniqueVerifiedRentalEmail(ctx, a);
+    const owns = (booking: any) => !!booking && (!!booking.accountId || uniqueLegacyOwner) && belongsToRentalAccount(booking, a);
     const entries = await ctx.db
       .query("review_prize_entries")
       .withIndex("by_account", (q) => q.eq("accountId", a._id))
@@ -101,10 +104,10 @@ export const mine = query({
       .collect();
     return {
       currentRoundKey: reviewPrizeRound().key,
-      entries: (await Promise.all(entries.map(async e => belongsToRentalAccount(await ctx.db.get(e.bookingId),a) ? entryView(ctx,e) : null))).filter(entry => entry !== null),
+      entries: (await Promise.all(entries.map(async e => owns(await ctx.db.get(e.bookingId)) ? entryView(ctx,e) : null))).filter(entry => entry !== null),
       bookings: await Promise.all(
         bookings
-          .filter((b) => belongsToRentalAccount(b,a) && b.status === "returned" && !customerReviewGate(b))
+          .filter((b) => owns(b) && b.status === "returned" && !customerReviewGate(b))
           .map(async (b) => ({
             _id: b._id,
             title: b.lineItems.map((l) => l.title).join(", "),

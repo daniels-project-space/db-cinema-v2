@@ -20,7 +20,7 @@ const aliases = new Map([
   ["@cvx/_generated/api", `export const api={settings:{get:"settings.get"},rentalChat:{unreadBreakdown:"rentalChat.unreadBreakdown"}}`],
   ["next/link", `import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`],
   ["next/navigation", `export function usePathname(){return window.location.pathname}`],
-  ["@/components/cart/CartProvider", `export function useCart(){return{count:0,open(){}}}`],
+  ["@/components/cart/CartProvider", `export function useCart(){return{count:0,items:[],hydrated:true,open(){}}}`],
   ["@/components/account/AccountProvider", `export function useAccount(){return{me:null,token:null,loading:false,signOut(){}}}`],
   ["@/components/icons", `export const IconArrowRight=()=> <span aria-hidden="true">→</span>;export const IconCart=()=> <span aria-hidden="true">▢</span>;export const IconMenu=()=> <span aria-hidden="true">☰</span>;export const IconUser=()=> <span aria-hidden="true">○</span>;export const IconX=()=> <span aria-hidden="true">×</span>;`],
   ["@/components/SignatureProductionsOverlay", `export function SignatureProductionsOverlay(){return null}`],
@@ -136,6 +136,9 @@ const plugin = {
 
     await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').click()`);
     await until(`document.activeElement?.getAttribute('aria-label')==='Close menu'`, "menu reopens with focus inside");
+    const reopenedMenu = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),gear=[...menu.querySelectorAll('a')].find(link=>link.getAttribute('href')==='/gear'),rect=gear.getBoundingClientRect();return{scrollTop:menu.scrollTop,gearTop:rect.top,gearBottom:rect.bottom}})()`);
+    assert.equal(reopenedMenu.scrollTop, 0, `Reopening resets the previous scroll position: ${JSON.stringify(reopenedMenu)}`);
+    assert(reopenedMenu.gearTop >= 0 && reopenedMenu.gearBottom <= 640, `The first menu item is visible on reopening: ${JSON.stringify(reopenedMenu)}`);
     await browser.evaluate(`document.querySelector('[data-mobile-menu-close]').click()`);
     await until(`document.querySelector('[aria-label="Open menu"]').getAttribute('aria-expanded')==='false'`, "close control closes the menu");
     await until(`document.activeElement?.getAttribute('aria-label')==='Open menu'`, "close control restores trigger focus");

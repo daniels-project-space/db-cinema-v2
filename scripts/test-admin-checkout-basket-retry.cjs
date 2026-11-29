@@ -107,7 +107,11 @@ async function startBasket() {
   tree = render();
   const addButton = findNode(tree, item => item.type === "button" && item.props?.children === "Add");
   assert.ok(addButton, "catalogue listing can be selected");
+  assert.equal(addButton.props["aria-label"], "Add Sony FX3 camera to the kit");
   addButton.props.onClick();
+  tree = render();
+  const removeButton = findNode(tree, item => item.type === "button" && item.props?.["aria-label"] === "Remove Sony FX3 camera from the kit");
+  assert.ok(removeButton, "the selected listing has a clear remove action");
 }
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));

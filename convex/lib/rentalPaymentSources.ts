@@ -1,3 +1,7 @@
+import { assertRentalCreditReservationIntegrity } from "./rentalCreditReservationIntegrity";
+import { assertRentalCreditAllocationSources, assertRentalCreditReservationOwner } from "./rentalCreditFunding";
+import { rentalOwnedByAccount } from "./rentalAccount";
+
 /** Applied additions belong to the rental; draft replacements become its original payment. */
 export async function rentalPaymentSources(ctx: any, b: any) {
   const additions = await ctx.db
@@ -8,6 +12,8 @@ export async function rentalPaymentSources(ctx: any, b: any) {
   const applied = additions.filter(
     (r: any) => r.status === "applied" && r.paymentIntentId,
   );
+  if (applied.some((r: any) => (r.membershipFee ?? 0) !== 0))
+    throw Error("An addition includes a membership payment and needs payment allocation review.");
   const addedSecurity = applied.reduce(
     (sum: number, r: any) => sum + r.securityCharge,
     0,
@@ -60,5 +66,15 @@ export async function rentalPaymentSources(ctx: any, b: any) {
 export async function rentalCreditSources(ctx:any,b:any){
   const rows=await ctx.db.query("rental_credit_reservations").withIndex("by_booking",(q:any)=>q.eq("bookingId",b._id)).take(101);
   if(rows.length>100)throw Error("Rental account-credit history needs manual review.");
-  return rows.filter((row:any)=>row.state==="consumed"&&(row.amountPence-(row.restoredPence??0))>0).map((row:any)=>({reservationId:row._id,operationType:row.operationType,operationId:row.operationId,amountPence:row.amountPence-(row.restoredPence??0),originalAmountPence:row.amountPence,restoredPence:row.restoredPence??0,allocations:row.allocations}));
+  const consumed=rows.filter((row:any)=>row.state==="consumed");
+  if(consumed.reduce((sum:number,row:any)=>sum+(Array.isArray(row.allocations)?row.allocations.length:0),0)>500)throw Error("Rental account-credit sources need review.");
+  for(const row of consumed){
+    assertRentalCreditReservationIntegrity(row);
+    if(row.allocations.length>500)throw Error("Rental account-credit sources need review.");
+    await assertRentalCreditReservationOwner(ctx,row);
+    const account=await ctx.db.get(row.accountId);
+    if(!account||!await rentalOwnedByAccount(ctx,b,account))throw Error("The rental account-credit reservation belongs to another account. Review before cancellation.");
+    await assertRentalCreditAllocationSources(ctx,row);
+  }
+  return consumed.filter((row:any)=>row.amountPence-(row.restoredPence??0)>0).map((row:any)=>({reservationId:row._id,operationType:row.operationType,operationId:row.operationId,amountPence:row.amountPence-(row.restoredPence??0),originalAmountPence:row.amountPence,restoredPence:row.restoredPence??0,allocations:row.allocations}));
 }

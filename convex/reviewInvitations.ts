@@ -7,9 +7,11 @@ import { reviewContext } from "./lib/reviewContext";
 import { customerReviewGate, reviewFollowUpClaimed, reviewFollowUpDueAt, reviewSettlementFingerprint } from "./lib/reviewEligibility";
 import { findReviewInvitationMessage, reconcileReviewInvitationMessage } from "./lib/reviewInvitationState";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
+import { queueRentalEmail } from "./lib/rentalEmailQueue";
 
 async function invitationState(ctx: any, booking: any) {
   if (!booking) return { state: "not_found" as const };
+  if (booking.returnDecision?.sendReviewRequest === false) return { state: "not_settled" as const };
   const reviewed = await ctx.db.query("reviews").withIndex("by_booking", (q: any) => q.eq("verifiedBookingId", booking._id)).first();
   if (reviewed) return { state: "reviewed" as const };
   if (booking.reviewFollowUpStatus === "sending") return { state: "sending" as const };
@@ -32,13 +34,11 @@ async function postInvitation(ctx: any, booking: any, account: any) {
   const reviewUrl = `https://dbcinemarentals.com/account?rental=${encodeURIComponent(booking._id)}&review=1#rental-review-${booking._id}`;
   const encoreInfo = !!account.marketingEmails && !encoreGate(booking);
   const messageId = await postRentalMessage(ctx, { accountId: account._id, bookingId: booking._id, sender: "system",
-    text: `${encoreInfo ? "Your clean return and security settlement are complete. Leave an honest review to count this rental toward Encore; every rating counts, and reviews remain optional. " : "Your rental is returned and its refundable security has been settled. "}Leave an honest review, whatever your experience. [Leave your rental review](${reviewUrl})`,
+    text: `${encoreInfo ? "Your rental is complete. Leave an honest review to count this rental toward Encore; every rating counts, and reviews remain optional. " : "Your rental is complete. "}Leave an honest review, whatever your experience. [Leave your rental review](${reviewUrl})`,
     meta: { kind: "review_invitation" } });
-  // Treat the chat request as the completed review follow-up for this rental.
-  // This keeps the settlement worker from repeatedly reconsidering the same
-  // account booking and, crucially, closes the email channel in the same
-  // mutation that inserts the chat message. The booking marker is the
-  // per-rental idempotency key shared by admin and scheduled callers.
+  if (account.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(account.email)) {
+    await queueRentalEmail(ctx, booking._id, "review", { reviewChatCompanion: true });
+  }
   await ctx.db.patch(booking._id, {
     reviewInvitationMessageId: messageId,
     reviewFollowUpStatus: "sent",
@@ -97,10 +97,10 @@ export const recordEligibility = internalMutation({
     if (fingerprint !== reviewSettlementFingerprint(context)) return false;
     const allowed = eligible && !customerReviewGate(context);
     const now = Date.now();
-    await ctx.db.patch(bookingId, { reviewEligibilityFingerprint: allowed ? fingerprint : undefined, reviewEligibilityCheckedAt: now,
-      reviewFollowUpDueAt: reviewFollowUpDueAt(b, now) });
+    await ctx.db.patch(bookingId, { reviewEligibilityFingerprint: allowed ? fingerprint : undefined, reviewEligibilityCheckedAt: now, reviewFollowUpCheckedAt: now,
+      ...(allowed ? { reviewFollowUpDueAt: reviewFollowUpDueAt(b, now) } : {}) });
     if (!reviewFollowUpClaimed(b) && await reconcileReviewInvitationMessage(ctx, b)) return allowed;
-    if (allowed && now >= reviewFollowUpDueAt(b, now) && !reviewFollowUpClaimed(b)) {
+    if (allowed && b.returnDecision?.sendReviewRequest !== false && now >= reviewFollowUpDueAt(b, now) && !reviewFollowUpClaimed(b)) {
       const reviewed = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
       const account = await accountForRental(ctx,b);
       if (account && !reviewed) {

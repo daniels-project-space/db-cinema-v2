@@ -1,0 +1,10 @@
+const assert=require('node:assert/strict');
+const {load}=require('./lib/rentalTestHarness.cjs');
+const {diditAdminRecoveryGuidance:guidance}=load('shared/verificationProgress.ts');
+assert.match(guidance({diditCreationUnknown:true}),/do not start another session/);
+assert.match(guidance({idVerifyStatus:'requires_input',diditProviderStatus:'Expired'}),/new session/);
+assert.match(guidance({idVerifyStatus:'requires_input',diditProviderStatus:'Abandoned'}),/new session/);
+assert.match(guidance({idVerifyStatus:'requires_input',diditProviderStatus:'Resubmitted'}),/requested steps/);
+assert.equal(guidance({idVerifyStatus:'requires_input',diditProviderStatus:'Expired',verificationWindowClosed:true}),null);
+assert.equal(guidance({idVerifyStatus:'verified',diditProviderStatus:'Approved'}),null);
+console.log('PASS admin Didit recovery guidance preserves unknown-session and closed-window safeguards.');

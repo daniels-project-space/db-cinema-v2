@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '..');
 
 const refs = new Proxy({}, {get: (_, group) => new Proxy({}, {get: (_, name) => `${String(group)}:${String(name)}`})});
 const registered = {action: x => x, internalAction: x => x, query: x => x, internalQuery: x => x, mutation: x => x, internalMutation: x => x};
+const modules = new Map();
 const sessions = {
   paid: {id:'paid',status:'complete',payment_status:'paid',payment_intent:'pi_paid',amount_total:10000,currency:'gbp'},
   verification: {id:'verification',status:'complete',payment_status:'paid',payment_intent:'pi_verification',amount_total:10000,currency:'gbp'},
@@ -17,7 +18,7 @@ const sessions = {
 class FakeStripe {
   checkout = {sessions: {
     retrieve: async id => {if(id==='failed')throw Error('provider temporarily unavailable');return sessions[id];},
-    expire: async id => ({...sessions[id],status:'expired'}),
+    expire: async id => id==='pickup-race'?({...sessions[id],status:'complete',payment_status:'paid'}):({...sessions[id],status:'expired'}),
   }};
   paymentIntents = {retrieve: async id => {
     const session=Object.values(sessions).find(row=>row.payment_intent===id);
@@ -26,12 +27,14 @@ class FakeStripe {
 }
 function load(file) {
   const filename = path.resolve(root, file);
+  if (modules.has(filename)) return modules.get(filename).exports;
   const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
     compilerOptions: {module: ts.ModuleKind.CommonJS,target: ts.ScriptTarget.ES2020,esModuleInterop:true},
   }).outputText;
   const mod = {exports:{}};
+  modules.set(filename,mod);
   const mocks = {'./_generated/server':registered,'./_generated/api':{internal:refs,api:refs},stripe:FakeStripe};
-  new Function('require','module','exports',source)((name) => {
+  try { new Function('require','module','exports',source)((name) => {
     if(name in mocks)return mocks[name];
     if(name.startsWith('.')){
       let target=path.resolve(path.dirname(filename),name);
@@ -40,7 +43,7 @@ function load(file) {
       return require(target);
     }
     return require(name);
-  },mod,mod.exports);
+  },mod,mod.exports); } catch(error) { modules.delete(filename); throw error; }
   return mod.exports;
 }
 process.env.STRIPE_SECRET_KEY='sk_test_inert';
@@ -57,7 +60,7 @@ const {expire:expireCredits}=load('convex/credits.ts');
   const mutations=[];
   const ctx={
     runQuery: async ref=>{
-      if(ref==='bookings:pendingCheckoutSessions')return pending;
+      if(ref==='bookings:pendingCheckoutSessions')return {page:pending,isDone:true,continueCursor:''};
       if(ref==='bookings:holdContext'||ref==='savedCardState:context')return null;
       throw Error(`Unexpected query ${ref}`);
     },
@@ -78,13 +81,22 @@ const {expire:expireCredits}=load('convex/credits.ts');
   let result;
   try{result=await reconcilePendingPayments.handler(ctx,{});}finally{console.error=originalError;}
   assert.deepEqual(result,{checked:7,confirmed:1,expired:3,failures:1});
+  const continuation=[];
+  await reconcilePendingPayments.handler({...ctx,runQuery:async ref=>ref==='bookings:pendingCheckoutSessions'?{page:[],isDone:false,continueCursor:'next-page'}:ctx.runQuery(ref),scheduler:{runAfter:async (...args)=>continuation.push(args)}},{});
+  assert.deepEqual(continuation,[[0,'checkout:reconcilePendingPayments',{cursor:'next-page'}]],'pending checkouts schedule the remaining page instead of starving behind unresolved entries');
   assert.deepEqual(mutations.filter(m=>m.ref==='bookings:confirm').map(m=>m.args.bookingId),['paid','verification']);
   assert.deepEqual(mutations.filter(m=>m.ref==='bookings:recordPaidCheckoutReceipt').map(m=>m.args.bookingId),['paid','verification']);
   assert.equal(result.confirmed,1,'paid rentals still waiting for Didit are not counted as confirmed');
   assert.deepEqual(mutations.filter(m=>m.ref==='bookings:expireUnpaidPending').map(m=>m.args.bookingId),['expired','open','unbound']);
   assert.ok(!mutations.some(m=>['processing','failed'].includes(m.args.bookingId)));
+  sessions.pickup={id:'pickup',status:'open',payment_status:'unpaid',metadata:{bookingId:'pickup'}};
+  sessions['pickup-race']={id:'pickup-race',status:'open',payment_status:'unpaid',payment_intent:'pi_pickup_race',amount_total:10000,currency:'gbp',metadata:{bookingId:'pickup-race'}};
+  const cutoffCtx={...ctx,runQuery:async(ref,args)=>ref==='bookings:pendingCheckoutSessions'?{page:[{bookingId:'pickup',sessionId:'pickup',createdAt:now,pickupAt:now},{bookingId:'pickup-race',sessionId:'pickup-race',createdAt:now,pickupAt:now}],isDone:true,continueCursor:''}:ctx.runQuery(ref,args)};
+  assert.deepEqual(await reconcilePendingPayments.handler(cutoffCtx,{}),{checked:2,confirmed:1,expired:1,failures:0},'Cron fallback expires an elapsed unpaid pickup and reconciles a payment racing expiry');
+  assert(mutations.some(m=>m.ref==='bookings:recordPaidCheckoutReceipt'&&m.args.bookingId==='pickup-race'));
+  assert(!mutations.some(m=>m.ref==='bookings:expireUnpaidPending'&&m.args.bookingId==='pickup-race'));
   await assert.rejects(createPending.handler({db:{get:async()=>({email:'owner@example.invalid'})}},
-    {customerEmail:'other@example.invalid',creditAccountId:'owner-account',lineItems:[{listingId:'fixture-listing',qty:1,lineTotal:100}]}),/different customer/);
+    {customerEmail:'other@example.invalid',phone:'+447700900123',creditAccountId:'owner-account',lineItems:[{listingId:'fixture-listing',qty:1,lineTotal:100,start:Math.floor((now+3*86400000)/86400000)*86400000}]}),/different customer/);
 
   // A credit valid when checkout began remains reserved even when the webhook
   // arrives just after its expiry; it is not silently given away as a discount.
@@ -106,10 +118,13 @@ const {expire:expireCredits}=load('convex/credits.ts');
     expiresAt:now-5000,status:'active',remaining:10};
   const patches=[],queuedEmails=[],confirmedReservations=[],reminderPlans=[];
   let holdDeleted=false,reservationSerial=0;
-  const account={_id:'owner-account',email:'owner@example.invalid'};
+  const account={_id:'owner-account',email:'owner@example.invalid',emailVerifiedAt:now-1000};
+  const {belongsToRentalAccount}=load('convex/lib/rentalAccount.ts');
+  assert.equal(belongsToRentalAccount(booking,{_id:account._id,email:account.email}),false,'unverified email cannot claim a legacy rental or its credit');
+  assert.equal(belongsToRentalAccount(booking,account),true,'verified email can claim its legacy rental');
   const db={
     get:async id=>id==='booking-credit'?booking:id==='owner-account'?account:id===listingId?listing:id===inventoryUnitId?unit:id===allocationHold._id?(holdDeleted?null:allocationHold):confirmedReservations.find(row=>row._id===id)??null,
-    query:table=>({withIndex:()=>({collect:async()=>table==='credits'?[credit]:table==='reservations'?[...(holdDeleted?[]:[allocationHold]),...confirmedReservations]:[],first:async()=>table==='accounts'?account:table==='rental_chat_reminder_plans'?reminderPlans[0]??null:null,unique:async()=>table==='accounts'?account:null,take:async()=>[],order:()=>({take:async()=>[]})})}),
+    query:table=>({withIndex:()=>({collect:async()=>table==='credits'?[credit]:table==='reservations'?[...(holdDeleted?[]:[allocationHold]),...confirmedReservations]:[],first:async()=>table==='accounts'?account:table==='rental_chat_reminder_plans'?reminderPlans[0]??null:null,unique:async()=>table==='accounts'?account:null,take:async()=>table==='credits'?[credit]:[],order:()=>({take:async()=>[]})})}),
     patch:async(id,patch)=>{patches.push({id,patch});if(id===booking._id)Object.assign(booking,patch);if(id===credit._id)Object.assign(credit,patch);if(id===allocationHold._id)Object.assign(allocationHold,patch);const reminder=reminderPlans.find(row=>row._id===id);if(reminder)Object.assign(reminder,patch);},
     delete:async id=>{if(id===allocationHold._id)holdDeleted=true;},
     insert:async(table,value)=>{if(table==="admin_notifications")return "notification-fixture";if(table==="rental_email_deliveries"){queuedEmails.push(value);return "delivery-fixture";}if(table==='rental_chat_reminder_plans'){const row={_id:'reminder-plan-fixture',...value};reminderPlans.push(row);return row._id;}assert.equal(table,"reservations");const row={_id:`reservation-${++reservationSerial}`,...value};confirmedReservations.push(row);return row._id;},
@@ -128,8 +143,8 @@ const {expire:expireCredits}=load('convex/credits.ts');
   booking.status='pending_payment';
   let deleted=false;
   const holdCtx={db:{
-    get:db.get,
-    query:()=>({withIndex:()=>({collect:async()=>[hold]})}),
+    get:async id=>id===hold._id?hold:db.get(id),
+    query:()=>({withIndex:()=>({paginate:async()=>({page:[hold],isDone:true,continueCursor:''})})}),
     delete:async()=>{deleted=true;},
   }};
   assert.deepEqual(await releaseExpiredHolds.handler(holdCtx,{}),{released:0});

@@ -53,6 +53,10 @@ const output = fs.mkdtempSync(path.join(root, ".tmp-hire-offer-price-"));
   assert.match(html, /£23 per day/, "The public hire card rounds a seeded fractional listing price up to a whole pound");
   assert.doesNotMatch(html, /£22\.22/, "The public hire card never exposes pennies");
   assert.equal(listing.pricing.daily, 22.22, "Formatting does not mutate stored listing prices");
+  const reviewHtml = renderToStaticMarkup(React.createElement(HireOfferGrid, { showContents: true, offers: [{...offers[0], needsConfirmation: true, included: ['Owner-confirmed camera']}] }));
+  assert.doesNotMatch(reviewHtml, /accessories need confirmation/i, "the public card does not show the unwanted generic confirmation badge");
+  assert.match(reviewHtml, /Owner-confirmed camera/, "the card keeps the supplied owner-confirmed kit facts");
+  assert.match(reviewHtml, /See included equipment &amp; check dates/, "the listing remains available for full details and dated availability");
   console.log("PASS hire offer grid: precise discovery data renders as a whole-pound ceiling without mutating catalog prices.");
 })().catch(error => {
   console.error(error);

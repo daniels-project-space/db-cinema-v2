@@ -49,7 +49,7 @@ async function browserRoleCheck() {
     const rentalStatus = roleScenario.has('active') ? 'active' : 'confirmed';
     const kitChangeReady = rentalStatus === 'confirmed';
     const bookingView = {_id:'booking-renter',status:rentalStatus,start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4),items:[{title:'Sony FX3 camera',qty:1,heroImage:'/synthetic-camera.jpg',imageSources:['/synthetic-camera.jpg']}],handoverDetails:null,escalated:false,unreadRenter:0};
-    const requestContext = {status:rentalStatus,actionReady:true,canRequestKitChange:kitChangeReady,canPrepareKitQuote:kitChangeReady&&!roleScenario.has('kit-change-closed'),locked:false,cancellationKind:'full_refund',cancellationTermsVersion:'2026-11-v21',cancellationFullRefundDays:7,direct:false,items:[{index:0,title:'Sony FX3 camera',qty:1,heroImage:'/synthetic-camera.jpg',imageSources:['/synthetic-camera.jpg']}],paymentsEnabled:true};
+    const requestContext = {status:rentalStatus,actionReady:true,canRequestKitChange:kitChangeReady,canRequestDelivery:kitChangeReady,canPrepareKitQuote:kitChangeReady&&!roleScenario.has('kit-change-closed'),locked:false,cancellationKind:'full_refund',cancellationTermsVersion:'2026-11-v21',cancellationFullRefundDays:7,direct:false,items:[{index:0,title:'Sony FX3 camera',qty:1,heroImage:'/synthetic-camera.jpg',imageSources:['/synthetic-camera.jpg']}],paymentsEnabled:true};
   `;
   const plugin = { name: "account-role-synthetic-fixture", setup(build) {
     build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|next\/link|@stripe\/stripe-js|@\/components\/SmartImage|@\/components\/account\/BookingReview|@\/lib\/pricing|@\/lib\/rentalPresentation|@\/lib\/chatImageCopy|@\/lib\/dates|\.\/account\/AccountProvider|\.\/(RentalAdditionApproval|RentalPricePanel|RentalCreditOffer|RentalExtensionPanel|RentalVerificationSummary|RentalDeliveryQuoteApproval|AttachmentAdminControls|RentalSwapApproval|HumanHandoffOffer|GafferExtensionOfferCard|ChatIdentity|VerificationProgress|useVerificationRefresh|RentalRequestHistory))$/ }, args => ({ path: args.path, namespace: "role-fixture" }));
@@ -69,9 +69,9 @@ async function browserRoleCheck() {
       if (args.path === "@/components/SmartImage") return module("jsx", `import React from 'react';export const SmartImage=props=><img {...props}/>;`);
       if (args.path === "@/lib/pricing") return module("js", `export const formatGbp=value=>'£'+Number(value||0).toFixed(2);`);
       if (args.path === "@/lib/rentalPresentation") return module("js", `export const rentalTitle=value=>value;export const rentalDate=(start,end)=>'2 Jan 2030 – 4 Jan 2030';export const RENTAL_STAGE_LABELS={pending_verification:'Verification in progress',confirmed:'Confirmed'};`);
-      if (args.path === "@/lib/chatImageCopy") return module("js", `export const createCleanChatImage=async()=>null;`);
+      if (args.path === "@/lib/chatImageCopy") return module("js", `export const createCleanChatImage=async(file)=>{window.__convertedSources=(window.__convertedSources||[]).concat([{name:file.name,size:file.size}]);return new File(['synthetic clean pixels'],'converted.png',{type:'image/png'})};`);
       if (args.path === "@/components/account/BookingReview") return module("jsx", `import React from 'react';export const BookingReview=()=>null;`);
-      if (args.path === "@/lib/dates") return module("js", `export const dayMs=value=>new Date(value).getTime();`);
+      if (args.path === "@/lib/dates") return module("js", `export const dayMs=value=>new Date(value).getTime(); export const londonDateIso=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());`);
       if (args.path === "./account/AccountProvider") return module("js", `export const useAccount=()=>({token:'synthetic-renter-session'});`);
       if (args.path === "./ChatIdentity") return module("jsx", `import React from 'react';export const ChatAvatar=()=> <span aria-hidden="true">Avatar</span>;export const GafferIcon=()=> <span aria-hidden="true">Gaffer</span>;`);
       if (args.path === "./VerificationProgress") return module("jsx", `import React from 'react';export const VerificationBar=()=> <div>Verification progress</div>;`);
@@ -85,7 +85,8 @@ async function browserRoleCheck() {
     const bundle = await esbuild.build({ stdin: { contents: entry, resolveDir: root, loader: "tsx" }, outfile: path.join(directory, "fixture.js"), bundle: true, platform: "browser", format: "iife", jsx: "automatic", loader: { ".css": "local-css" }, define: { "process.env.NODE_ENV": '"production"', "process.env": "{}", "process.env.NEXT_PUBLIC_CONVEX_URL": '"https://fixture.convex.cloud"' }, plugins: [plugin] });
     server = http.createServer((request, response) => {
       if (request.url === "/fixture.js") { response.setHeader("content-type", "text/javascript"); return response.end(fs.readFileSync(path.join(directory, "fixture.js"))); }
-      response.setHeader("content-type", "text/html"); response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const status=window.__attachmentResponses.shift()??200;return new Response(status===200?"ok":"Not shared",{status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
+      if (request.url === "/fixture.css") { response.setHeader("content-type", "text/css"); return response.end(fs.readFileSync(path.join(directory, "fixture.css"))); }
+      response.setHeader("content-type", "text/html"); response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const result=window.__attachmentResponses.shift()??200;const status=typeof result==="number"?result:result.status;return new Response(typeof result==="number"?(status===200?"ok":"Not shared"):JSON.stringify(result.body),{status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const profile = path.join(directory, "chrome"); browser = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
@@ -106,11 +107,11 @@ async function browserRoleCheck() {
     assert.equal(await client.evaluate(`!!document.querySelector('textarea[aria-label="Message"]')`), true, "renter retains the chat composer");
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-button"]:not(:disabled)')`); attempt++) await wait(20);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-button"]:not(:disabled)')?.getAttribute('aria-label')?.startsWith('Attach JPG')`), true, "renter retains an accessible image/text attachment control when the synthetic service is available");
-    for (const [label, description] of [["Request a reschedule", "reschedule"], ["Request a kit change", "kit-change"], ["Request a pickup or return time change", "handover-time"], ["See cancellation options", "cancellation"]])
+    for (const [label, description] of [["Ask to move all rental dates", "reschedule"], ["Ask to change booked items", "kit-change"], ["Ask to change pickup or return time", "handover-time"], ["Review cancellation options", "cancellation"]])
       assert(renter.labels.some(item => item.label === label), `real RenterChat exposes the renter-only ${description} request control`);
     await client.evaluate(`document.querySelector('[data-testid="renter-request-dates"]').click()`); await wait(60);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form h3')?.textContent`), "Request date change", "Reschedule opens a request form, not a direct booking mutation");
-    await client.evaluate(`(()=>{const date=document.querySelector('[aria-label="New collection date"]'),reason=document.querySelector('[aria-label="Reschedule reason"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(date,'2030-01-05');date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'The shoot moved by one day.');reason.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(100);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form h3')?.textContent`), "Ask to change rental dates", "Reschedule opens a request form, not a direct booking mutation");
+    await client.evaluate(`(()=>{const date=document.querySelector('[aria-label="New rental start date"]'),reason=document.querySelector('[aria-label="Reschedule reason"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(date,'2030-01-05');date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'The shoot moved by one day.');reason.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(100);
     await client.evaluate(`document.querySelector('[aria-label="Reschedule reason"]').closest('form').querySelector('button:not([type="button"])').click()`); await wait(100);
     const renterRequestCall = await client.evaluate(`window.__mutationCalls.at(-1)`);
     assert.equal(renterRequestCall.ref, "rentalRequests.submit", "Renter submission records a pending request only");
@@ -118,9 +119,19 @@ async function browserRoleCheck() {
     assert.equal(renterRequestCall.args.proposedStart, Date.UTC(2030, 0, 5));
     assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`), /team approval.*unchanged until the team approves and applies/i, "Renter is told the change waits for team approval");
     assert.equal(await client.evaluate(`window.__mutationCalls.some(call=>/approveAndApply|rentalRequests\.review|rentalOperations\.reschedule/.test(String(call.ref)))`), false, "Renter UI never invokes direct approval or booking application");
+    await client.evaluate(`document.querySelector('[data-testid="renter-request-delivery"]').click()`); await wait(50);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-delivery-request"]').textContent`), /details are sent privately in this chat/i);
+    await client.evaluate(`(()=>{const address=document.querySelector('[data-testid="renter-delivery-address"]'),postcode=document.querySelector('[data-testid="renter-delivery-postcode"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(address,'123 Film Street');address.dispatchEvent(new Event('input',{bubbles:true}));Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(postcode,'sw1a 1aa');postcode.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-testid="renter-delivery-request"] input[value="one_way"]').click()})()`); await wait(50);
+    await client.evaluate(`document.querySelector('[data-testid="renter-delivery-request"]').closest('form').querySelector('button:not([type="button"])').click()`); await wait(100);
+    const deliveryRequest = await client.evaluate(`window.__mutationCalls.at(-1)`);
+    assert.equal(deliveryRequest.ref, 'rentalRequests.submit');
+    assert.equal(deliveryRequest.args.deliveryLegs, 'one_way');
+    assert.equal(deliveryRequest.args.detail, 'Delivery address: 123 Film Street\nPostcode: SW1A 1AA');
+    assert.doesNotMatch(deliveryRequest.args.detail, /saved rental address/i);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`), /request sent with your delivery details/i, 'the post-submit guidance remains visible');
     assert.equal(await client.evaluate(`!![...document.querySelectorAll('button')].find(node=>node.textContent.includes('Review and approve £12.00 with your bank'))`), true, "renter retains their bank authentication action");
-    assert.equal(await client.evaluate(`!![...document.querySelectorAll('summary')].find(node=>node.textContent.includes('Raise a concern about this assessment'))`), true, "renter retains their dispute path");
-    for (const text of ["Prepare an itemised assessment", "Refund collected claim", "Reconcile bank status", "Match an existing Stripe payment", "Download consent & evidence", "Restrict account", "Restore access", "Admin-only customer notes", "Account management", "Account details", "Verification needs review", "Possible identity match", "View private archive"]) {
+    assert.equal(await client.evaluate(`!![...document.querySelectorAll('summary')].find(node=>node.textContent.includes('Question this charge'))`), true, "renter retains their dispute path");
+    for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Find the existing Stripe payment", "Download claim evidence and consent", "Restrict account", "Restore access", "Admin-only customer notes", "Account management", "Account details", "Verification needs review", "Possible identity match", "View private archive"]) {
       assert.equal(renter.body.includes(text), false, `renter DOM excludes admin-only control: ${text}`);
     }
     for (const scenario of [
@@ -131,10 +142,10 @@ async function browserRoleCheck() {
       for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-role="renter"]')`); attempt++) await wait(50);
       const state = await client.evaluate(`({role:document.querySelector('[data-role]')?.getAttribute('data-role'),labels:[...document.querySelectorAll('button,a,summary')].map(node=>({text:(node.innerText||'').trim(),label:node.getAttribute('aria-label')})),body:document.body.innerText})`);
       assert.equal(state.role, "renter", `${scenario.label} still renders renter-owned chat`);
-      assert.equal(state.labels.some(item => item.label === "Request a kit change"), scenario.query === '?kit-change-closed=1', `${scenario.label} exposes a request-only kit option only for a confirmed rental`);
+      assert.equal(state.labels.some(item => item.label === "Ask to change booked items"), scenario.query === '?kit-change-closed=1', `${scenario.label} exposes a request-only kit option only for a confirmed rental`);
       if (scenario.query !== '?active=1')
-        assert.equal(state.labels.some(item => item.label === "Request a reschedule"), true, `${scenario.label} preserves the unaffected renter date-request control`);
-      for (const text of ["Prepare an itemised assessment", "Refund collected claim", "Reconcile bank status", "Restrict account", "Account management", "Verification needs review", "View private archive"])
+        assert.equal(state.labels.some(item => item.label === "Ask to move all rental dates"), true, `${scenario.label} preserves the unaffected renter date-request control`);
+      for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Restrict account", "Account management", "Verification needs review", "View private archive"])
         assert.equal(state.body.includes(text), false, `${scenario.label} renter DOM excludes admin-only control: ${text}`);
     }
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?identity=1` }); await wait(180);
@@ -144,6 +155,34 @@ async function browserRoleCheck() {
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?attachment-upload=1` }); await wait(180);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-button"]:not(:disabled)')`); attempt++) await wait(30);
+    await client.evaluate(`(()=>{window.__attachmentRequests=[];window.__holdAttachmentResponse=true;window.__attachmentRequested=false;const input=document.querySelector('input[type="file"][aria-label="Choose a supported chat image or TXT file"]');for(const name of ['first.txt','second.txt']){const transfer=new DataTransfer();transfer.items.add(new File(['test'],name,{type:'text/plain'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));}})()`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`window.__attachmentRequested`); attempt++) await wait(20);
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`),1,'Two same-turn selections start only one attachment upload');
+    await client.evaluate(`window.__releaseAttachmentResponse()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
+    await client.evaluate(`window.__attachmentRequests=[]`);
+    const selectSizedPhoto = (name, type, size) => client.evaluate(`(()=>{const input=document.querySelector('input[type="file"][aria-label="Choose a supported chat image or TXT file"]');const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array(${size})],${JSON.stringify(name)},{type:${JSON.stringify(type)}}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await selectSizedPhoto('large.heic', 'image/heic', 12 * 1024 * 1024);
+    assert(await client.evaluate(`document.querySelector('[data-testid="phone-photo-option"]')?.textContent.includes('resize or compress')`), 'Phone users see the quality notice before sending');
+    await client.evaluate(`(()=>{const link=document.createElement('link');link.rel='stylesheet';link.href='/fixture.css';document.head.appendChild(link);document.querySelector('[data-testid="phone-photo-option"]').scrollIntoView({block:'center'});})()`);
+    await wait(200);
+    fs.writeFileSync('/tmp/dbc-phone-photo-warning-390.png', Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`), 0, 'Choosing a phone photo does not send before confirmation');
+    await client.evaluate(`document.querySelector('[aria-label="Cancel phone photo"]').click()`);
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`), 0, 'Cancel leaves the photo unsent');
+    await selectSizedPhoto('large.heic', 'image/heic', 12 * 1024 * 1024);
+    await client.evaluate(`window.__attachmentResponses=[503,200];document.querySelector('[data-testid="phone-photo-send"]').click()`);
+    for (let attempt = 0; attempt < 150 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
+    assert.deepEqual(await client.evaluate(`window.__convertedSources`), [{name:'large.heic',size:12*1024*1024}], 'The real caller allows a bounded large phone source for conversion');
+    await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
+    const phoneRequests = await client.evaluate(`window.__attachmentRequests`);
+    assert.equal(phoneRequests.length,2); assert.equal(new URL(phoneRequests[0]).searchParams.get('key'),new URL(phoneRequests[1]).searchParams.get('key'),'Phone upload retry uses the same idempotency key');
+    assert.equal(await client.evaluate(`window.__convertedSources.length`), 1, 'Retry reuses the exact prepared bytes');
+    await selectSizedPhoto('huge.heic','image/heic',25 * 1024 * 1024 + 1);
+    await selectSizedPhoto('large.png','image/png',10 * 1024 * 1024 + 1);
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`), 2, 'Oversize phone inputs and ordinary images never reach the server');
+    await client.evaluate(`window.__attachmentRequests=[]`);
     await client.evaluate(`window.__attachmentResponses=[503,200,422,409,200];window.__holdAttachmentResponse=true;window.__attachmentRequested=false`);
     const chooseFile = (name, type, body) => client.evaluate(`(()=>{const input=document.querySelector('input[type="file"][aria-label="Choose a supported chat image or TXT file"]');const transfer=new DataTransfer();transfer.items.add(new File([${JSON.stringify(body)}],${JSON.stringify(name)},{type:${JSON.stringify(type)}}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await chooseFile("retry-photo.png", "image/png", "synthetic image bytes");
@@ -152,6 +191,8 @@ async function browserRoleCheck() {
     await client.evaluate(`window.__releaseAttachmentResponse()`);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('temporarily unavailable')`), true, "a scanner outage is described separately and safely retryable");
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`),/may already be in the chat.*check before retrying/i,'An uncertain upload response does not falsely promise the file was not shared');
+    assert.doesNotMatch(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`),/Nothing was shared/i);
     await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
     for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
     const retried = await client.evaluate(`window.__attachmentRequests.slice(0,2)`);
@@ -161,13 +202,47 @@ async function browserRoleCheck() {
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('It was not shared')`), true, "a security rejection is distinct and explicitly confirms the file was not sent");
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`), false, "a rejected file is not offered as a blind retry");
     await chooseFile("pending-note.txt", "text/plain", "synthetic note");
-    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]')?.textContent==='Check again'`); attempt++) await wait(25);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('Still checking')`), true, "an idempotent in-flight duplicate is shown as pending, not as a rejection");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]')?.textContent==='Check and send file'`); attempt++) await wait(25);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]')?.textContent`), 'Check and send file', 'the pending action makes clear it may send the attachment');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('still being checked')`), true, "an idempotent in-flight duplicate is shown as pending, not as a rejection");
     await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
     for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
     const attachmentRequests = await client.evaluate(`window.__attachmentRequests`);
     assert.equal(attachmentRequests.length, 5, "retry recovery performs bounded intentional requests only");
     assert.equal(new URL(attachmentRequests[3]).searchParams.get('key'), new URL(attachmentRequests[4]).searchParams.get('key'), "pending checks retry with the same request key");
+    await client.evaluate(`window.__attachmentResponses=[403,200]`);
+    await chooseFile("uncertain-note.txt", "text/plain", "uncertain synthetic note");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
+    assert.match(await client.evaluate(`document.body.innerText`), /couldn’t confirm whether the file was shared/i, "A generic server error cannot prove publication failed");
+    const uncertainFirst = await client.evaluate(`window.__attachmentRequests.at(-1)`);
+    await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
+    const uncertainRetry = await client.evaluate(`window.__attachmentRequests.at(-1)`);
+    assert.equal(new URL(uncertainFirst).searchParams.get('key'), new URL(uncertainRetry).searchParams.get('key'), "A generic server error retains the same authoritative upload identity");
+    await client.evaluate(`window.__attachmentResponses=[403]`);
+    await chooseFile("stop-retry.txt", "text/plain", "uncertain second note");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`), /Stopping retries won’t remove a file already shared/i);
+    const beforeStop = await client.evaluate(`window.__attachmentRequests.length`);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Stop retrying').click()`); await wait(30);
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`), beforeStop, 'Stopping retries does not send or delete an attachment');
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`), false, 'The local retry candidate is dismissed');
+    await client.evaluate(`window.__attachmentRequests=[]`);
+    await client.evaluate(`window.__attachmentResponses=[{status:409,body:{code:'published_upload_mismatch'}},200]`);
+    await chooseFile("renamed-note.txt", "text/plain", "another synthetic note");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('Check the chat')`); attempt++) await wait(25);
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`), 1, "a mismatch never resends automatically");
+    await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
+    const mismatchRequests = await client.evaluate(`window.__attachmentRequests.slice(0,2)`);
+    assert.equal(mismatchRequests.length, 2);
+    assert.notEqual(new URL(mismatchRequests[0]).searchParams.get('key'), new URL(mismatchRequests[1]).searchParams.get('key'), "explicit retry after a proven mismatch gets a new key");
+    await client.evaluate(`window.__attachmentResponses=[410]`);
+    await chooseFile("expired-note.txt", "text/plain", "synthetic note");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.body.innerText.includes("attachment retention period has ended")`); attempt++) await wait(25);
+    assert.equal(await client.evaluate(`document.body.innerText.includes("Please contact the team in account support instead.")`), true, "an expired rental explains where to send the file instead");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`), false, "an expired retention window is not presented as a retryable upload");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`), false, "an expired upload does not remain stuck showing a security check");
     assert.equal(await client.evaluate(`document.documentElement.scrollWidth>innerWidth`), false, "attachment status and retry controls fit a phone screen");
     fs.writeFileSync("/tmp/dbc-renter-chat-attachment-390.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -176,7 +251,7 @@ async function browserRoleCheck() {
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?admin=1` }); await wait(200);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.body.innerText.includes('Damage & late-fee collections')`); attempt++) await wait(50);
     const adminText = await client.evaluate("document.body.innerText");
-    for (const text of ["Prepare an itemised assessment", "Refund collected claim", "Reconcile bank status", "Match an existing Stripe payment", "Download consent & evidence"]) assert(adminText.includes(text), `admin positive control renders ${text}`);
+    for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Find the existing Stripe payment", "Download claim evidence and consent"]) assert(adminText.includes(text), `admin positive control renders ${text}`);
     console.log("PASS synthetic browser role separation: renter chat, verification route, renter card approval/dispute, and admin-only payment controls.");
   } finally {
     if (client) client.close();
@@ -193,6 +268,8 @@ async function backendRoleCheck() {
   let child;
   try {
     for (const name of ["convex", "shared", "src/lib"]) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+    fs.mkdirSync(path.join(workspace, "src/components/admin"), {recursive:true});
+    fs.copyFileSync(path.join(root, "src/components/admin/accountControlSearch.ts"), path.join(workspace, "src/components/admin/accountControlSearch.ts"));
     for (const name of ["package.json", "tsconfig.json"]) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
     fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
     fs.writeFileSync(path.join(workspace, "convex/role_security_fixture.ts"), `
@@ -208,7 +285,7 @@ async function backendRoleCheck() {
         const requestMessage=await ctx.db.insert('messages',{accountId:renter,bookingId:ownedBooking,sender:'renter',text:'Please move my rental by one day.',at:now});
         const renterRequest=await ctx.db.insert('rental_change_requests',{requestId:'synthetic-date-request-01',accountId:renter,bookingId:ownedBooking,kind:'dates',detail:'Move my rental by one day.',messageId:requestMessage,createdAt:now,status:'pending'});
         const archiveId=await ctx.db.insert('verification_archives',{bookingId:ownedBooking,accountId:renter,sessionId:'synthetic-session',email,status:'complete',attempts:0,dueAt:now,createdAt:now});
-        const ownCharge=await ctx.db.insert('rental_security_charges',{bookingId:ownedBooking,accountId:renter,requestId:'synthetic-own-charge',kind:'damage',amountPence:1200,reason:'Synthetic own renter fixture',customerId:'cus_synthetic',paymentMethodId:'pm_synthetic',consentSnapshot:'synthetic',state:'paid',createdAt:now,updatedAt:now,paidPence:1200,attemptedAt:now,intentId:'pi_synthetic_own',receiptNoticeAt:now,refundReceipt:{paymentIntentId:'pi_synthetic_own',amountPence:1200,attemptedAt:now,approvalRequestId:'approval-synthetic',approvalUrl:'https://dashboard.stripe.com/test/synthetic-approval',status:'awaiting_approval'}});
+        const ownCharge=await ctx.db.insert('rental_security_charges',{bookingId:ownedBooking,accountId:renter,requestId:'synthetic-own-charge',kind:'damage',amountPence:1200,reason:'Synthetic own renter fixture',customerId:'cus_synthetic',paymentMethodId:'pm_synthetic',consentSnapshot:'synthetic',state:'paid',createdAt:now,updatedAt:now,paidPence:1200,attemptedAt:now,intentId:'pi_synthetic_own',receiptNoticeAt:now,refundReceipt:{paymentIntentId:'pi_synthetic_own',amountPence:1200,attemptedAt:now,approvalRequestId:'apreq_synthetic',approvalUrl:'https://dashboard.stripe.com/settings/approvals/requests/apreq_synthetic',status:'awaiting_approval'}});
         const charge=await ctx.db.insert('rental_security_charges',{bookingId:otherBooking,accountId:other,requestId:'synthetic-charge-request',kind:'damage',amountPence:1200,reason:'Synthetic fixture only',customerId:'cus_synthetic',paymentMethodId:'pm_synthetic',consentSnapshot:'synthetic',state:'paid',createdAt:now,updatedAt:now,paidPence:1200,attemptedAt:now,intentId:'pi_synthetic'});
         return {renter,other,token,ownedBooking,otherBooking,renterRequest,archiveId,ownCharge,charge};
       }});
@@ -254,7 +331,7 @@ async function backendRoleCheck() {
     assert.equal(ownPaymentView.rows[0].refundApprovalUrl,undefined,"renter's own payment history omits the private Stripe approval URL");
     assert.equal(ownPaymentView.rows[0].receiptNoticeAt,undefined,"renter's own payment history omits admin email operational metadata");
     const adminPaymentView=await client.query(ref("securityChargeState:list"),{token:adminToken,bookingId:fixture.ownedBooking,admin:true});
-    assert.equal(adminPaymentView.rows[0].refundApprovalUrl,'https://dashboard.stripe.com/test/synthetic-approval',"admin payment view retains its Stripe approval link");
+    assert.equal(adminPaymentView.rows[0].refundApprovalUrl,'https://dashboard.stripe.com/settings/approvals/requests/apreq_synthetic',"admin payment view retains its Stripe approval link");
     assert.equal(await client.query(ref("securityChargeState:list"), {token:renterToken,bookingId:fixture.otherBooking,admin:true}), null, "renter cannot request admin payment projection");
     await assert.rejects(client.query(ref("securityChargeState:list"), {token:renterToken,bookingId:fixture.otherBooking}), "renter cannot read another account's payment history");
     assert.equal(await client.query(ref("rentalChat:messages"), {token:renterToken,bookingId:fixture.otherBooking,admin:true,paginationOpts:{numItems:10,cursor:null}}), null, "renter token cannot impersonate admin chat access");

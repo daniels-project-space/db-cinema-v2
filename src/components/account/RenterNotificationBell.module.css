@@ -1,4 +1,6 @@
 .root { position: relative; }
+.retry { min-height:38px; padding:0 12px; border:1px solid #e6c59c75; border-radius:20px; background:#26211d; color:#ffe5c7; font-size:12px; cursor:pointer; }
+.retry:focus-visible { outline:2px solid #c89e7c; outline-offset:3px; }
 .bell { position:relative; display:grid; place-items:center; width:38px; height:38px; padding:0; border:1px solid #ffffff26; border-radius:50%; background:#ffffff08; color:#ead9c7; transition:border-color .18s,background .18s,color .18s; }
 .bell:hover { border-color:#e6c59c75; background:#e6c59c13; color:#fff1df; }
 .bell[data-enabled=true] { border-color:#8bc7a35c; color:#c1e8cd; }
@@ -15,8 +17,9 @@
 .panel p { margin-top:12px; font-size:13px; line-height:1.55; color:#d8cec3; }
 .panel h3 { font-size:13px; }
 .install { margin-top:16px; padding:14px; border:1px solid #e5c29a30; border-radius:14px; background:#ffffff08; }
-.panel label { display:flex; align-items:center; gap:10px; margin-top:16px; font-size:12px; }
-.panel label input { accent-color:#b98a69; }
+.panel label { display:flex; align-items:center; gap:12px; min-height:48px; margin-top:10px; padding:10px 12px; border:1px solid #e5c29a26; border-radius:12px; background:#ffffff08; font-size:13px; line-height:1.4; cursor:pointer; }
+.panel label:focus-within { outline:2px solid #e9c99f; outline-offset:2px; }
+.panel label input { flex:0 0 18px; width:18px; height:18px; margin:0; accent-color:#b98a69; }
 .panel > button, .install button { margin-top:16px; width:100%; min-height:44px; padding:11px 14px; border:1px solid #e6bc8b5c; background:linear-gradient(110deg,#c5966540,#b1845820); border-radius:12px; color:#ffe5c7; font-size:12px; font-weight:600; }
 .panel button:disabled { opacity:.5; }
 .panel small { display:block; margin-top:16px; font-size:11px; color:#bfb8ae; line-height:1.55; }

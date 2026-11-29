@@ -65,8 +65,16 @@ const args = {
     lines: [{ listingId: listing._id, start: Date.UTC(2026, 10, 6) }],
   }), /both rental dates/);
 
+  for (const badDate of [0, 1, 8640000000000001]) {
+    const invalidDateLines = [{ listingId: listing._id, start: badDate, end: badDate }];
+    await assert.rejects(data.create.handler(ctx, { email: account.email, shareKey: "e".repeat(43), lines: invalidDateLines }), /dates/);
+    await assert.rejects(data.createAdmin.handler(ctx, { ...args, shareKey: "f".repeat(43), lines: invalidDateLines }), /dates/);
+  }
+
   await data.create.handler(ctx, { email: account.email, shareKey: "c".repeat(43), lines: [{ listingId: listing._id }] });
   const undated = await data.get.handler(ctx, { shareKey: "c".repeat(43) });
+  for (const badDate of [0, 1, 8640000000000001])
+    await assert.rejects(data.get.handler(ctx, { shareKey: "c".repeat(43), start: badDate, end: badDate }), /date/);
   assert.equal(undated.needsDates, true);
   assert.equal(undated.available, null, "availability is not claimed without dates");
   assert.equal(undated.items[0].total, null);
@@ -89,19 +97,36 @@ const args = {
 
   const dated = await data.get.handler(ctx, { shareKey: args.shareKey, start: Date.UTC(2026, 10, 6), end: Date.UTC(2026, 10, 7) });
   assert.equal(dated.needsDates, false);
-  assert.equal(dated.available, true);
+  assert.equal(dated.available, null, "dates without times do not establish availability");
   assert.equal(dated.items[0].total, 200);
-  assert.equal(inventoryChecks.length, 1, "availability is checked only after dates are supplied");
+  assert.equal(inventoryChecks.length, 0, "stock remains unchecked until both times are selected");
   assert.equal((tables.get("reservations") ?? []).length, 0, "availability checks remain read-only");
+  await data.create.handler(ctx, { email: account.email, shareKey: "z".repeat(43), lines: [{ listingId: listing._id, start: Date.UTC(2026, 10, 6), end: Date.UTC(2026, 10, 7), pickupTime: "10:00", returnTime: "18:00" }] });
+  const syncState = put("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: Date.now() - 360000, cursor: JSON.stringify({ checkedAt: Date.now() - 360000 }) });
+  const staleCart = await data.get.handler(ctx, { shareKey: "z".repeat(43) });
+  assert.equal(staleCart.available, null, "a stale shared-stock snapshot cannot promise availability");
+  assert.equal(staleCart.availabilityCheckFailed, true, "stale shared stock remains a retryable unknown");
+  assert.equal(inventoryChecks.length, 0, "stale shared stock is not used for a positive availability check");
+  syncState.lastSyncedAt = Date.now();
+  syncState.cursor = JSON.stringify({ checkedAt: syncState.lastSyncedAt });
+  assert.equal((await data.get.handler(ctx, { shareKey: "z".repeat(43) })).available, true);
+  assert.equal(inventoryChecks.length, 1);
   inventoryError = new Error("Rental Manager inventory service temporarily unavailable");
-  const uncertainAvailability = await data.get.handler(ctx, { shareKey: args.shareKey, start: Date.UTC(2026, 10, 6), end: Date.UTC(2026, 10, 7) });
+  const uncertainAvailability = await data.get.handler(ctx, { shareKey: "z".repeat(43) });
   assert.equal(uncertainAvailability.available, null, "an inventory-system failure is not misreported as sold out");
   assert.equal(uncertainAvailability.availabilityCheckFailed, true);
   inventoryError = Object.assign(new Error("Sony FX3 is already reserved"), { code: "RENTAL_INVENTORY_UNAVAILABLE" });
-  const unavailable = await data.get.handler(ctx, { shareKey: args.shareKey, start: Date.UTC(2026, 10, 6), end: Date.UTC(2026, 10, 7) });
+  const unavailable = await data.get.handler(ctx, { shareKey: "z".repeat(43) });
   assert.equal(unavailable.available, false, "a genuine inventory conflict remains unavailable");
   assert.equal(unavailable.availabilityCheckFailed, false);
   inventoryError = null;
+  const quantityLine = { listingId: listing._id, qty: 3, start: Date.UTC(2026, 10, 6), end: Date.UTC(2026, 10, 7), pickupTime: "10:00", returnTime: "18:00" };
+  await data.create.handler(ctx, { email: account.email, shareKey: "Q".repeat(43), lines: [quantityLine] });
+  const quantityCart = await data.get.handler(ctx, { shareKey: "Q".repeat(43) });
+  assert.equal(quantityCart.itemCount, 3);
+  assert.equal(quantityCart.items.length, 3, "the shared cart expands each selected unit into a checkout line");
+  assert.equal(new Set(quantityCart.items.map(item => item.key)).size, 3, "each unit has a distinct cart key");
+  assert.equal(inventoryChecks.at(-1).length, 3, "availability checks the whole selected quantity");
 
   const emailContext = {
     db: ctx.db,
@@ -147,6 +172,25 @@ const args = {
   const sharedCart = tables.get("checkout_carts").find(cart => cart.shareKey === actionArgs.shareKey);
   assert.equal(outbox[0].profileMessageId, sharedCart.adminChatMessageId, "the chat card is linked to the email instead of duplicated in chat");
 
+  const threadEmail = "gmail-thread@example.invalid";
+  const gmailThread = put("email_threads", { email: threadEmail, subject: "Your DB Cinema Rentals rental kit", status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(), replyKey: "a".repeat(24) });
+  put("email_messages", { threadId: gmailThread._id, direction: "in", state: "received", subject: "Re: Your DB Cinema Rentals rental kit", messageId: "<renter-inbound@example.invalid>", providerThreadId: "gmail-thread-fixture", references: [], at: Date.now() - 2000 });
+  put("email_messages", { threadId: gmailThread._id, direction: "out", state: "failed", subject: "Unsent draft", messageId: "<unsent@example.invalid>", at: Date.now() - 1000 });
+  const threadedKey = "t".repeat(43);
+  await data.create.handler(ctx, { email: threadEmail, shareKey: threadedKey, lines: [{ listingId: listing._id }] });
+  emailResults.push(false, true);
+  const threadedArgs = { email: threadEmail, shareKey: threadedKey };
+  assert.equal((await inbox.sendCheckoutCartEmail.handler(emailContext, threadedArgs)).sent, false);
+  const rejectedPayload = emailPayloads.at(-1);
+  assert.equal(rejectedPayload.providerThreadId, "gmail-thread-fixture", "kit email reuses the existing Gmail conversation");
+  assert.equal(rejectedPayload.inReplyTo, "<renter-inbound@example.invalid>", "a failed outbound draft cannot become the reply anchor");
+  assert.equal(rejectedPayload.subject, "Re: Your DB Cinema Rentals rental kit");
+  assert.equal((await inbox.sendCheckoutCartEmail.handler(emailContext, threadedArgs)).sent, true);
+  const retryPayload = emailPayloads.at(-1);
+  assert.equal(retryPayload.providerThreadId, rejectedPayload.providerThreadId, "retry retains the Gmail thread");
+  assert.equal(retryPayload.inReplyTo, rejectedPayload.inReplyTo);
+  assert.equal(retryPayload.subject, rejectedPayload.subject);
+
   emailResults.push(true);
   const customerActionCtx = {
     runMutation: async (_reference, mutationArgs) => data.create.handler(ctx, mutationArgs),
@@ -159,8 +203,8 @@ const args = {
   process.env.APP_URL = "https://dbcinemarentals.com";
   const customerEmail = await carts.email.handler(customerActionCtx, { email: "guest@example.invalid", lines: [{ listingId: listing._id }] });
   assert.match(customerEmail.url, /\/cart\/quote\//);
-  assert.equal(emailAttempts, 3, "the customer-facing Gaffer email path also uses the central mail provider");
-  assert.equal(tables.get("email_messages").length, 2, "each outgoing cart email is present in the central inbox");
+  assert.equal(emailAttempts, 5, "the customer-facing Gaffer email path also uses the central mail provider");
+  assert.equal(tables.get("email_messages").filter(row => row.providerId?.startsWith("out:checkout-cart:")).length, 3, "each outgoing cart email is present in the central inbox");
   const retryShareKey = "r".repeat(43);
   emailResults.push(true);
   let loseFirstResponse = true;

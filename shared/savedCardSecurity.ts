@@ -1,5 +1,7 @@
 import { ASSESSMENT_SECURITY_POLICY_VERSION, depositForBookingPolicy, hasCashDepositPolicy, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, setupIntentSecurityLimit, immediateClaimSecurityLimit, SETUP_INTENT_SECURITY_POLICY_VERSION, PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, isImmediateClaimSecurityPolicy, isScaledImmediateClaimSecurityPolicy } from "./rentalSecurity";
 import { readAgreementSnapshot } from "./rentalAgreement";
+import { replacementValueForLine } from "./replacementValueSnapshot";
+import { cashDepositSettlementConfirmed } from "./depositRefundStatus";
 import { ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS, PREVIOUS_IMMEDIATE_CLAIM_LEGAL_VERSIONS, SCALED_IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
 
 export const SECURITY_COLLECTION_NOTICE_HOURS = 7 * 24;
@@ -25,9 +27,11 @@ export function immediateClaimConsentText(limit:number,legalVersion=IMMEDIATE_CL
 }
 export function isSavedCardRental(b: any) { return [SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, ASSESSMENT_SECURITY_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(b?.securityPolicyVersion); }
 export function savedCardRentalValue(b: any) {
+  const identified=b.lineItems.filter((line:any)=>line.lineInstanceId!==undefined).map((line:any)=>line.lineInstanceId);
+  if(new Set(identified).size!==identified.length)throw Error("The retained equipment replacement value needs review.");
   return b.lineItems.reduce((sum:number,line:any)=>{
-    const value=b.replacementValues?.find((row:any)=>row.listingId===line.listingId)?.unitPence;
-    if(!Number.isSafeInteger(value)||value<0||!Number.isSafeInteger(line.qty)||line.qty<1)throw Error("The retained equipment replacement value needs review.");
+    const value=replacementValueForLine(b.replacementValues,line);
+    if(typeof value!=="number"||!Number.isSafeInteger(value)||value<0||!Number.isSafeInteger(line.qty)||line.qty<1)throw Error("The retained equipment replacement value needs review.");
     return sum+value*line.qty/100;
   },0);
 }
@@ -73,7 +77,11 @@ export function assertSavedCardConsent(b:any) {
     if(typeof limit!=="number"||!Number.isSafeInteger(Math.round(limit*100))||limit<50)return fail();
     if(immediateClaim){
       if(scaledImmediateClaim){
-        let expected:number;try{expected=immediateClaimSecurityLimit(savedCardRentalValue(b))}catch{return fail();}
+        let expected:number;try{
+          const originalValues=snapshot.particulars.replacementValues;
+          expected=immediateClaimSecurityLimit(savedCardRentalValue(originalValues ? {lineItems:snapshot.particulars.lineItems,replacementValues:originalValues} : b));
+          if(originalValues && immediateClaimSecurityLimit(savedCardRentalValue(b))>limit)return fail();
+        }catch{return fail();}
         if(Math.round(expected*100)!==Math.round(limit*100))return fail();
       }else if(![50,100,200].includes(limit))return fail();
     }else if(![50,100,200].includes(limit))return fail();
@@ -97,6 +105,14 @@ export function assertSavedCardConsent(b:any) {
   if(b.savedCardLimit!==limit||b.depositAmount!==deposit||b.savedCardConsentText!==(rows.length?rows[rows.length-1].consentText:savedCardConsentText(limit,cashPolicy?deposit:undefined)))return fail();
   return limit;
 }
+export function assertScaledEquipmentChangeConsent(b:any, replacementValue:number) {
+  if(!isScaledImmediateClaimSecurityPolicy(b?.securityPolicyVersion))return;
+  const limit=assertSavedCardConsent(b);
+  const candidateLimit=immediateClaimSecurityLimit(replacementValue);
+  const original=readAgreementSnapshot(b.agreementSnapshot)?.particulars.replacementValues;
+  if(candidateLimit>limit || !original && candidateLimit!==limit)
+    throw Error("The revised card permission requires separate renter consent.");
+}
 /** Cash retained is already collected; it consumes the combined allowance permanently. */
 export function retainedDepositPence(b: any) {
   if (!hasCashDepositPolicy(b?.securityPolicyVersion)) return 0;
@@ -109,9 +125,10 @@ export function retainedDepositPence(b: any) {
 export function assertSavedCardCollection(b: any, now = Date.now()) {
   assertSavedCardConsent(b);
   retainedDepositPence(b);
-  if (hasCashDepositPolicy(b.securityPolicyVersion) && b.depositAmount > 0 && !b.depositRefunded)
+  if (hasCashDepositPolicy(b.securityPolicyVersion) && b.depositAmount > 0 && !cashDepositSettlementConfirmed(b))
     throw Error("Finish the refundable deposit settlement before preparing or collecting a later card charge.");
-  if (b.status !== "returned" || !b.actualReturnedAt || !b.pickedUpAt || b.actualReturnedAt < b.pickedUpAt || b.cancellationDecision ||
+  if (b.status !== "returned" || !Number.isSafeInteger(b.actualReturnedAt) || b.actualReturnedAt <= 0 || b.actualReturnedAt > now ||
+      !Number.isSafeInteger(b.pickedUpAt) || b.pickedUpAt <= 0 || b.pickedUpAt > now || b.actualReturnedAt < b.pickedUpAt || b.cancellationDecision ||
       now > b.actualReturnedAt + SECURITY_COLLECTION_DAYS * 86400000)
     throw Error("Saved-card collection is only available within 30 days after this rental's recorded return.");
   if (b.savedCardStatus !== "saved" || !b.savedCardCustomerId || !b.savedCardPaymentMethodId)

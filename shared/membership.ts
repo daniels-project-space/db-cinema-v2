@@ -57,7 +57,7 @@ export function membershipRentalBenefitsActiveNow(a:any,now=Date.now()){
  // Stripe trials are active billing state, not evidence of a paid subscription.
  // `membershipPaidThrough` is set only after the server verifies a successful
  // recurring invoice; require it before subscription-backed rental perks apply.
- if(a?.stripeSubscriptionId&&a?.membershipSource!=="collective-comp"&&!a?.adminMembershipTier)
+ if((a?.stripeSubscriptionId||a?.membershipHasBillingSubscription===true)&&a?.membershipSource!=="collective-comp"&&a?.membershipIsCollectiveComp!==true&&!a?.adminMembershipTier&&a?.membershipAdminGranted!==true)
   return Number.isSafeInteger(a.membershipPaidThrough)&&a.membershipPaidThrough>now;
  return true;
 }

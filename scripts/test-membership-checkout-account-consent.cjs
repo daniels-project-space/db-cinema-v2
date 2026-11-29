@@ -69,7 +69,7 @@ function renderMembership({member=null,selected,variant='checkout'}={}) {
   const selection={tier:'plus',intro:'none',termsAccepted:true,accountTermsAcceptedVersion:'2026-11-v22',privacyNoticeAcceptedVersion:legal.CURRENT_PRIVACY_NOTICE_VERSION};
   const guestHtml=renderMembership({selected:selection});
   assert.doesNotMatch(guestHtml,/guest-account-terms-consent|guest-account-terms-checkbox/,'membership tile does not ask guest renters to repeat the rental Terms and Privacy acceptance');
-  assert(guestHtml.includes('Membership creates an account after payment.'),'guest membership explains account creation without a second legal checkbox');
+  assert(guestHtml.includes('Membership creates an account. Verify your email to access it.'),'guest membership explains account creation and email verification without a second legal checkbox');
   assert(!renderMembership({member:{email:'member@example.invalid'},selected:selection}).includes('guest-account-terms-consent'),'signed-in member checkout does not add account-creation consent');
   assert(!renderMembership({selected:selection,variant:'basket'}).includes('guest-account-terms-consent'),'basket membership preview does not request account consent');
   const acceptedDocuments=[

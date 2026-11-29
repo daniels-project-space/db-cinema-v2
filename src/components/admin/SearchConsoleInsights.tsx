@@ -94,6 +94,6 @@ export function SearchConsoleInsights({ token, days }: { token: string; days: nu
         <Ranking title="Top landing pages from Google" rows={state.report.topPages} empty="No pages recorded in this period." />
       </div>
     </>}
-    <p className={styles.crawlers}><strong>Crawlers are separate:</strong> Search Console clicks are not crawler requests or page views. Bot and automated-browser sessions are excluded from the site’s first-party activity figures; crawler request counts are not currently connected to this panel.</p>
+    <p className={styles.crawlers}><strong>Crawlers are separate:</strong> Search Console clicks are not crawler requests or page views. The site filters known automated-browser signals, but may still count undetected bots. Crawler request counts are not connected to this panel.</p>
   </section>;
 }

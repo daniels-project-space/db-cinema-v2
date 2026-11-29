@@ -20,6 +20,15 @@ function ImageSources({ sources, alt, className, imgClassName, fit, loading }: {
     if (image.naturalWidth > 0) setLoadedIndex(index);
     else setIndex(current => current === index ? current + 1 : current);
   }, [index]);
+  useEffect(() => {
+    if (!sources.length || index < sources.length) return;
+    const retry = () => {
+      setLoadedIndex(null);
+      setIndex(0);
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [index, sources.length]);
   const src = sources[index];
   return <div aria-busy={hydrated && !!src && loadedIndex !== index} className={`relative overflow-hidden bg-charcoal-800 ${className}`}>
     {src && loadedIndex !== index && <div aria-hidden="true" className="absolute inset-0 bg-white/[0.035] motion-safe:animate-pulse" />}

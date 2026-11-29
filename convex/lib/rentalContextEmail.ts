@@ -6,6 +6,17 @@ type RentalContextEmailResult = {
   state: "sent" | "failed" | "uncertain" | "busy" | "untracked";
 };
 
+export async function sendPinnedBusinessMail(ctx:any,transport:"gmail"|"resend",mail:MailInput):Promise<{sent:boolean;ambiguous?:boolean;resendEmailId?:string;gmailMessageId?:string;gmailThreadId?:string;gmailRfcMessageId?:string}> {
+  if(transport!=="gmail")return sendBusinessMailTracked(mail);
+  const attachments=mail.attachments??[];
+  if(typeof mail.replyTo!=="string"||!mail.deliveryKey||attachments.reduce((size,attachment)=>size+(attachment.content?.length??0),0)>20_000_000||attachments.some(attachment=>!!attachment.path||!attachment.filename||/[\r\n]/.test(attachment.filename)||typeof attachment.content!=="string"||!attachment.content||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.content)))return {sent:false,ambiguous:false};
+  try {
+    const receipt:any=await ctx.runAction((internal as any).gmailTransport.send,{mail:{deliveryKey:mail.deliveryKey,to:mail.to,subject:mail.subject,html:mail.html,...(mail.text!==undefined?{text:mail.text}:{}),replyTo:mail.replyTo,...(mail.cc?.length?{cc:mail.cc}:{}),...(mail.inReplyTo?{inReplyTo:mail.inReplyTo}:{}),...(mail.references?.length?{references:mail.references}:{}),...(attachments.length?{attachments:attachments.map(attachment=>({filename:attachment.filename,content:attachment.content!}))}:{})}});
+    if(receipt.status==="accepted"&&receipt.providerMessageId)return {sent:true,ambiguous:false,gmailMessageId:receipt.providerMessageId,gmailThreadId:receipt.providerThreadId,gmailRfcMessageId:receipt.messageId};
+    return {sent:false,ambiguous:receipt.status!=="failed_before_dispatch"};
+  }catch{return {sent:false,ambiguous:true};}
+}
+
 export function auditMessageText(mail: MailInput) {
   const rendered = mail.text?.trim() || mail.html
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
@@ -52,7 +63,7 @@ export async function sendRentalContextEmail(
   if (prepared.state === "sent") return { sent: true, state: "sent" };
   if (prepared.state !== "claimed") return { sent: false, state: prepared.state };
 
-  const sent = await sendBusinessMailTracked({
+  const sent = await sendPinnedBusinessMail(ctx,prepared.transport??"resend",{
     ...mail,
     deliveryKey: prepared.providerId,
     replyTo: prepared.replyTo,
@@ -63,6 +74,7 @@ export async function sendRentalContextEmail(
     providerId: prepared.providerId,
     result,
     ...(sent.resendEmailId ? { resendEmailId: sent.resendEmailId } : {}),
+    ...("gmailMessageId" in sent && sent.gmailMessageId?{gmailMessageId:sent.gmailMessageId}:{}),...("gmailThreadId" in sent && sent.gmailThreadId?{gmailThreadId:sent.gmailThreadId}:{}),...("gmailRfcMessageId" in sent && sent.gmailRfcMessageId?{gmailRfcMessageId:sent.gmailRfcMessageId}:{}),
   });
   if (!recorded) return { sent: false, state: "uncertain" };
   return { sent: sent.sent, state: result };

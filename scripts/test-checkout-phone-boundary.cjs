@@ -1,0 +1,28 @@
+const assert = require('node:assert/strict');
+const { load } = require('./lib/rentalTestHarness.cjs');
+const { isCheckoutPhone } = load('shared/checkoutPhone.ts');
+const checkout = load('convex/checkout.ts');
+const bookings = load('convex/bookings.ts');
+const replacement = load('convex/componentReplacementQuote.ts');
+const ctx = { runQuery: async () => { throw Error('Unexpected query'); }, db: new Proxy({}, { get() { throw Error('Unexpected database access'); } }) };
+const item = { listingId: 'fixture', title: 'Camera', start: 1900000000000, end: 1900086400000, qty: 1, total: 100, deposit: 0 };
+
+(async () => {
+  for (const phone of [undefined, '', '   ', '123456', '+44 hello 12345678', '1'.repeat(16), '+'.repeat(41), '++44 7700 900123', '44+7700 900123']) {
+    assert.equal(isCheckoutPhone(phone), false);
+    await assert.rejects(checkout.start.handler(ctx, { items: [item], customer: { phone } }), /valid phone/i);
+    await assert.rejects(bookings.createPending.handler(ctx, { phone }), /valid phone/i);
+    await assert.rejects(replacement.issue.handler(ctx, { input: { items: [item], customer: { phone } }, requestId: 'replacement-phone-test-01' }), /valid phone/i, 'replacement quote uses the same authoritative phone boundary before provider or database access');
+  }
+  for (const phone of ['+44 7700 900123', '(020) 7946-0958', '  +1 202 555 0147  ', '1234567', '123456789012345']) assert.equal(isCheckoutPhone(phone), true);
+  const old = process.env.RENTAL_CHECKOUT_ENABLED;
+  try {
+    process.env.RENTAL_CHECKOUT_ENABLED = 'false';
+    const normalized={ items: [item], customer: { phone: '  +44 7700 900123  ' }, agreement:{requestId:'existing-checkout-retry'} };
+    await assert.rejects(checkout.start.handler(ctx, normalized), error => error?.data?.code === 'CHECKOUT_PAUSED');
+    assert.equal(normalized.customer.phone,'+44 7700 900123','phone is normalized before any checkout or retry processing');
+    normalized.customer.phone='invalid';
+    await assert.rejects(checkout.start.handler(ctx,normalized),/valid phone/i,'an existing request ID cannot bypass phone validation on retry');
+  } finally { if (old === undefined) delete process.env.RENTAL_CHECKOUT_ENABLED; else process.env.RENTAL_CHECKOUT_ENABLED = old; }
+  console.log('PASS checkout phone: shared format, action and booking boundaries reject invalid input before side effects');
+})().catch(error => { console.error(error); process.exitCode = 1; });

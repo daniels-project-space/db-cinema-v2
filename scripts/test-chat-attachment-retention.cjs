@@ -19,8 +19,8 @@ const ctx = {
 };
 
 setMock("./renterPush", { queueRenterNotification: async () => {} });
-setMock("./adminPush", { queueOwnerNotification: async () => {} });
-setMock("./rentalAccount", { belongsToRentalAccount: () => true });
+setMock("./adminPush", { queueOwnerNotification: async () => {}, acknowledgeOwnerNotificationPage: async () => {} });
+setMock("./rentalAccount", load("convex/lib/rentalAccount.ts"));
 const attachments = load("convex/chatAttachments.ts");
 const caseArchive = load("convex/lib/chatCaseArchive.ts");
 const cronJobs = load("convex/crons.ts").default.crons;
@@ -190,6 +190,17 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   put("sessions", { token: "expired-download-session", accountId: expiredAccount._id, expiresAt: now + 60_000 });
   put("sessions", { token: "held-download-session", accountId: heldExpiryAccount._id, expiresAt: now + 60_000 });
   put("sessions", { token: "archived-download-session", accountId: caseAccount._id, expiresAt: now + 60_000 });
+  await assert.rejects(attachments.reserve.handler(ctx, { token: "expired-download-session", admin: false, bookingId: expiredBooking._id, marker: `application/vnd.dbcinema.chat-${"d".repeat(32)}`, requestKey: "e".repeat(32) }), /retention period/i, "an upload must not report success when its rental retention window has expired");
+  const crossingMarker = `application/vnd.dbcinema.chat-${"a".repeat(32)}`;
+  const crossingScope = { token: "retention-download-session", admin: false, bookingId: nearExpiryBooking._id };
+  const crossing = await attachments.reserve.handler(ctx, { ...crossingScope, marker: crossingMarker, requestKey: "b".repeat(32) });
+  await attachments.recordScan.handler(ctx, { id: crossing.id, marker: crossingMarker, sha256, size: bytes.length, contentType: "image/png", engine: "fixture", signatureVersion: "fixture", signatureUpdatedAt: now });
+  const crossingFile = put("_storage", { size: bytes.length, contentType: crossingMarker, sha256: Buffer.from(sha256, "hex").toString("base64") });
+  Date.now = () => now + 1;
+  await assert.rejects(attachments.publish.handler(ctx, { ...crossingScope, id: crossing.id, marker: crossingMarker, storageId: crossingFile._id, name: "evidence.png" }), /retention period/i, "publication rechecks expiry after the upload starts");
+  Date.now = () => now;
+  const archivedReserve = await attachments.reserve.handler(ctx, { token: "archived-download-session", admin: false, bookingId: caseBooking._id, marker: `application/vnd.dbcinema.chat-${"c".repeat(32)}`, requestKey: "f".repeat(32) });
+  assert.equal(archivedReserve.status, "ready", "an archived rental case can still receive attachments");
   await attachments.download.handler(ctx, { token: "retention-download-session", admin: false, bookingId: nearExpiryBooking._id, id: nearExpiry.attempt._id });
   await assert.rejects(attachments.download.handler(ctx, { token: "expired-download-session", admin: false, bookingId: expiredBooking._id, id: expired.attempt._id }), /Attachment unavailable/, "private download is refused at the 90-day boundary even before the hourly purge runs");
   await attachments.download.handler(ctx, { token: "held-download-session", admin: false, bookingId: heldExpiryBooking._id, id: heldExpiry.attempt._id });

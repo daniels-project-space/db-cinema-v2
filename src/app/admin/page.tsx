@@ -422,7 +422,7 @@ function AdminSettings({ token }: { token: string }) {
           Business and pickup address
           <textarea
             className={field}
-            placeholder="The Grand Building, Trafalgar Square, London, WC2N 5EJ"
+            placeholder="Enter the collection address and meeting instructions"
             rows={5}
             value={f.businessAddress ?? ""}
             onChange={(e) => setF({ ...f, businessAddress: e.target.value })}

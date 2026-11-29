@@ -18,7 +18,13 @@ const utcDayOffset=offset=>{const date=new Date(Date.now()+offset*86400000);retu
 const start=utcDayOffset(30),end=start+86400000,realFetch=global.fetch;
 global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:1,windows:[]}]}]})}};
 const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,assessmentSecurityEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.depositWaiverEligibility')return bookings.depositWaiverEligibility.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
-const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:160}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',billingAddress:'123 Fixture Street, London'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
+const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:160}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
+const stagedPhotos = new Map();
+async function startWithPhoto(context, input) {
+ const key = `${input.customer.email}:${input.agreement.requestId}`;
+ if (!stagedPhotos.has(key)) stagedPhotos.set(key, require('./lib/checkoutPhotoFixture.cjs').stagePhoto(h, input.customer.email).capability);
+ return checkout.start.handler(context, { ...input, checkoutPhotoCapability: stagedPhotos.get(key) });
+}
 async function confirmPaymentPolicyFixture(bookingId,paymentIntentId){
  // This fixture covers checkout/payment policy, not the paired Rental Manager
  // claim receipt. Keep the authority gate enabled for checkout.start, then
@@ -39,7 +45,7 @@ function cleanPriorRental(account,index){
 }
 function attachVerifiedDidit(account){
  const now=Date.now();account.name??='Fixture Renter';account.address??='123 Fixture Road, London';account.emailVerifiedAt??=now;
- const source=h.put('bookings',{accountId:account._id,accountAccessRequired:false,guestEmail:account.email,agreementName:account.name,billingAddress:account.address,lineItems:[],diditSessionId:`didit-${account._id}`,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},status:'confirmed'});
+ const source=h.put('bookings',{accountId:account._id,accountAccessRequired:false,guestEmail:account.email,agreementName:account.name,billingAddress:account.address,lineItems:[],diditSessionId:`didit-${account._id}`,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:now,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},status:'confirmed'});
  account.rentalVerification={sourceBookingId:source._id,name:account.name.trim().toLowerCase(),address:account.address.trim().toLowerCase(),verifiedAt:now,expiresAt:now+90*86400000};
  const archive=h.put('verification_archives',{bookingId:source._id,accountId:account._id,sessionId:source.diditSessionId,email:account.email,source:'didit',status:'complete',attempts:1,dueAt:now,createdAt:now});seedVerificationFiles(h.put,archive);
  return account;
@@ -109,15 +115,15 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   const signup=structuredClone(args);signup.token=token;signup.customer.email=email;signup.selectedMembership=selectedMembership;
   signup.items[0].start+=(70+index*5)*86400000;signup.items[0].end+=(70+index*5)*86400000;
   signup.agreement.documents=legal.agreementsForSecurityPolicy(policy.ASSESSMENT_SECURITY_POLICY_VERSION);signup.agreement.requestId='fixture-signup-no-waiver-'+index;
-  const quote=await checkout.priceQuote.handler(ctx,{items:signup.items,token,customerEmail:email,fulfilment:'pickup',selectedMembership:{tier:'plus',intro:'none'}});
+  const quote=await checkout.priceQuote.handler(ctx,{items:signup.items,token,customerEmail:email,fulfilment:'pickup',pickupTime:signup.pickupTime,returnTime:signup.returnTime,selectedMembership:{tier:'plus',intro:'none'}});
   assert.equal(quote.depositAmount,20);assert.equal(quote.securityWaiverReason,undefined);
-  signup.expectedTotalDue=quote.combinedTotalDue;signup.expectedSavedCardLimit=quote.savedCardLimit;
+  signup.expectedTotalDue=quote.combinedTotalDue;signup.expectedSavedCardLimit=quote.savedCardLimit;signup.expectedQuoteProof=quote.quoteProof;
   const stale={...signup,expectedTotalDue:signup.expectedTotalDue-20},bookingsBefore=(h.tables.get('bookings')??[]).length,accountsBefore=(h.tables.get('accounts')??[]).length,membershipsBefore=(h.tables.get('membership_checkouts')??[]).length,createsBefore=creates;
-  await assert.rejects(checkout.start.handler(ctx,stale),/rental total has changed/);
+  await assert.rejects(startWithPhoto(ctx,stale),/rental total has changed/);
   assert.equal((h.tables.get('bookings')??[]).length,bookingsBefore);assert.equal((h.tables.get('accounts')??[]).length,accountsBefore);assert.equal((h.tables.get('membership_checkouts')??[]).length,membershipsBefore);assert.equal(creates,createsBefore);
   const normalMutation=ctx.runMutation;let guardTested=false;
   ctx.runMutation=async(ref,input)=>{if(ref==='bookings.createPending'){guardTested=true;await assert.rejects(normalMutation(ref,{...input,securityWaiverReason:'membership_checkout'}),/deposit exemption/);}return normalMutation(ref,input)};
-  try{await checkout.start.handler(ctx,{...signup,idVerifyStatus:'verified',verificationProvider:'manual'});}finally{ctx.runMutation=normalMutation;}
+  try{await startWithPhoto(ctx,{...signup,idVerifyStatus:'verified',verificationProvider:'manual'});}finally{ctx.runMutation=normalMutation;}
   assert(guardTested);const params=captured.at(-1),booking=h.tables.get('bookings').at(-1);
   assert.equal(booking.idVerifyStatus,'required','Every new checkout begins with Didit verification required');assert.equal(booking.verificationProvider,'didit','The pending booking cannot choose an alternate verification provider');
   assert.equal(booking.depositAmount,20);assert.equal(booking.securityWaiverReason,undefined);
@@ -126,10 +132,10 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  const linkedAccountEmail='eligible-account-without-session@example.invalid',linkedAccount=attachVerifiedDidit(h.put('accounts',{email:linkedAccountEmail,stripeCustomerId:'cus-linked',stripeSubscriptionId:'sub-linked',membershipActive:true,membershipTier:'pro',membershipStatus:'active',membershipPaidThrough:Date.now()+86400000}));
  paidMembership(linkedAccount);cleanPriorRental(linkedAccount,80);
  const unlinked=structuredClone(args);unlinked.customer.email=linkedAccountEmail;unlinked.items[0].start+=100*86400000;unlinked.items[0].end+=100*86400000;unlinked.agreement.documents=legal.agreementsForSecurityPolicy(policy.ASSESSMENT_SECURITY_POLICY_VERSION);unlinked.agreement.requestId='fixture-unlinked-account-0001';
- const unlinkedQuote=await checkout.priceQuote.handler(ctx,{items:unlinked.items,customerEmail:linkedAccountEmail,fulfilment:'pickup'});
+ const unlinkedQuote=await checkout.priceQuote.handler(ctx,{items:unlinked.items,customerEmail:linkedAccountEmail,fulfilment:'pickup',pickupTime:unlinked.pickupTime,returnTime:unlinked.returnTime});
  assert.equal(unlinkedQuote.depositAmount,20);assert.equal(unlinkedQuote.securityWaiverReason,undefined,'An email match alone cannot expose an existing account waiver without its authenticated session.');
- unlinked.expectedTotalDue=unlinkedQuote.combinedTotalDue;unlinked.expectedSavedCardLimit=unlinkedQuote.savedCardLimit;
- await checkout.start.handler(ctx,unlinked);const unlinkedBooking=h.tables.get('bookings').at(-1),unlinkedSession=captured.at(-1);
+ unlinked.expectedTotalDue=unlinkedQuote.combinedTotalDue;unlinked.expectedSavedCardLimit=unlinkedQuote.savedCardLimit;unlinked.expectedQuoteProof=unlinkedQuote.quoteProof;
+ await startWithPhoto(ctx,unlinked);const unlinkedBooking=h.tables.get('bookings').at(-1),unlinkedSession=captured.at(-1);
  assert.equal(unlinkedBooking.accountId,undefined);assert.equal(unlinkedBooking.securityWaiverReason,undefined);assert.equal(unlinkedBooking.depositAmount,20);
  assert.equal(unlinkedSession.line_items.find(item=>item.price_data?.product_data?.name?.startsWith('Refundable security deposit')).price_data.unit_amount,2000,'Checkout charges the ordinary security amount when the account is not authenticated.');
  for(const [index,kind] of ['plain','credit','member','member-no-history','trial','manual-encore-no-history','manual-encore','referral','voucher','encore','threshold'].entries()){
@@ -146,25 +152,35 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   const token='token-'+kind;h.put('sessions',{token,accountId:account._id,expiresAt:Date.now()+86400000});
   if(kind==='credit')h.put('credits',{accountId:account._id,amount:1000,remaining:1000,kind:'refund',createdAt:0,expiresAt:Date.now()+86400000,status:'active'});
   const a=structuredClone(args);a.token=token;a.customer.email=account.email;a.items[0].start+=index*5*86400000;a.items[0].end+=index*5*86400000;
+  if(kind==='member'){const reserved=[...Array.from({length:11},(_,other)=>other*5).filter(other=>other!==index*5),55,58,70,75,100].map(offset=>start+offset*86400000);const day=Array.from({length:80},(_,offset)=>start+(offset-25)*86400000).find(candidate=>new Date(candidate).getUTCDay()===5&&reserved.every(other=>Math.abs(candidate-other)>2*86400000));assert(day,'Fixture needs a Friday outside every rental and its conservative turnaround window');a.items[0].start=day;a.items[0].end=day+86400000;}
   a.agreement.documents=legal.agreementsForSecurityPolicy(policy.ASSESSMENT_SECURITY_POLICY_VERSION);a.agreement.requestId='fixture-deposit-full-'+kind;
   if(kind==='referral')a.promoCode=owner.referralCode;
   if(kind==='voucher')a.promoCode='DB10OFF';
   if(kind==='threshold'){unit.replacementCost=4000;listing.depositAmount=4000;}
-  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,token,customerEmail:account.email,fulfilment:'pickup',promoCode:a.promoCode});
+  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,token,customerEmail:account.email,fulfilment:'pickup',pickupTime:a.pickupTime,returnTime:a.returnTime,promoCode:a.promoCode});
   const waiver=['member','encore'].includes(kind),cash=waiver?0:kind==='threshold'?100:20;assert.equal(quote.depositAmount,cash,kind);assert.equal(quote.savedCardLimit,0);assert.equal(quote.securityWaiverReason,kind==='member'?'active_membership':waiver?'encore':undefined,kind);
-  a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=quote.savedCardLimit;
+  a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=quote.savedCardLimit;a.expectedQuoteProof=quote.quoteProof;
   let guardTested=false;const runMutation=ctx.runMutation;
   if(['member-no-history','trial','manual-encore-no-history'].includes(kind))ctx.runMutation=async(ref,input)=>{if(ref==='bookings.createPending'){guardTested=true;await assert.rejects(runMutation(ref,{...input,securityWaiverReason:kind==='manual-encore-no-history'?'encore':'active_membership',depositAmount:0}),/deposit eligibility changed/);}return runMutation(ref,input)};
-  try{await checkout.start.handler(ctx,a);}finally{ctx.runMutation=runMutation;}
+  try{await startWithPhoto(ctx,a);}catch(error){error.message=`${kind}: ${error.message}`;throw error;}finally{ctx.runMutation=runMutation;}
   if(['member-no-history','trial','manual-encore-no-history'].includes(kind))assert(guardTested);
   const params=captured.at(-1),b=h.tables.get('bookings').at(-1);
+  if(kind==='member'){
+   assert.equal(quote.benefitKind,'weekend');assert.equal(b.weekendSaving,quote.weekendSaving,'The booking persists the server-calculated weekend benefit');assert.equal(b.weekendCapUsedPence,Math.round(quote.weekendSaving*100),'The original booking initializes the shared weekend cap from the verified quote');
+   const replacement=h.put('listings',{title:'Replacement camera',active:true,pricing:{daily:100}});
+   const original=b.lineItems[0],next={...original,listingId:replacement._id,lineTotal:200};
+   const swap=await h.load('convex/lib/rentalSwapFunding.ts').quoteSwapFunding(ctx,b,0,next);
+   assert.equal(swap.nextFunding.discount,100,'An actual checkout booking can reprice the weekend benefit for a replacement');
+   assert.equal(swap.deltaPence,5000);
+   await assert.rejects(h.load('convex/lib/rentalSwapFunding.ts').quoteSwapFunding(ctx,{...b,weekendSaving:undefined},0,next),/weekend benefit cannot be safely repriced/,'Historical bookings with unknown weekend benefit remain review-only');
+  }
   assert.equal(params.mode,'payment');assert.equal(params.payment_intent_data.setup_future_usage,'off_session');
   const deposit=params.line_items.find(l=>l.price_data.product_data.name.startsWith('Refundable security deposit'));
   if(cash)assert.equal(deposit.price_data.unit_amount,cash*100);else assert.equal(deposit,undefined);
   assert.equal(params.line_items.reduce((sum,l)=>sum+l.price_data.unit_amount*l.quantity,0),Math.round(quote.totalDue*100));
   assert(!params.custom_text.submit.message.includes('limit'));assert(!params.custom_text.submit.message.includes('10%'));if(cash)assert(!params.custom_text.submit.message.includes('No cash security deposit'));else assert(params.custom_text.submit.message.includes('No cash security deposit'));assert(params.custom_text.submit.message.length<=500);
   assert.equal(b.depositAmount,cash);assert.equal(JSON.parse(b.agreementSnapshot).version,legal.ASSESSMENT_DEPOSIT_LEGAL_VERSION);
-  if(b.verificationProvider==='didit'){const approvalAt=Date.now();await h.db.patch(b._id,{idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:approvalAt,diditDecisionAt:approvalAt,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:approvalAt+86400000,documentExpiresAt:approvalAt+86400000});}
+  if(b.verificationProvider==='didit'){const approvalAt=Date.now();await h.db.patch(b._id,{idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:approvalAt,diditDecisionAt:approvalAt,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:approvalAt+90*86400000,documentExpiresAt:approvalAt+90*86400000});}
   await confirmPaymentPolicyFixture(b._id,'pi-'+kind);
   assert(Number.isSafeInteger(b.paidConfirmedAt),'Actual confirmation records payment evidence even for later cancellation');
   assert.equal(b.status,'confirmed');assert(h.tables.get('reservations').some(r=>r.bookingId===b._id&&r.status==='confirmed'));
@@ -185,20 +201,21 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   const account=h.put('accounts',{email:'credit-choice-'+index+'@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_fixture'}),token='credit-choice-'+index;
   h.put('sessions',{token,accountId:account._id,expiresAt:Date.now()+86400000});
   h.put('credits',{accountId:account._id,amount:10,remaining:10,kind:'earned',currency:'GBP',createdAt:Date.now(),expiresAt:Date.now()+365*86400000,status:'active'});
-  const a=structuredClone(args);a.token=token;a.customer.email=account.email;a.useAccountCredit=useAccountCredit;a.items[0].start+=120*86400000+index*5*86400000;a.items[0].end+=120*86400000+index*5*86400000;
+  const a=structuredClone(args);a.token=token;a.customer.email=account.email;a.useAccountCredit=useAccountCredit;a.items[0].start+=(55+index*3)*86400000;a.items[0].end+=(55+index*3)*86400000;
   a.agreement.documents=legal.agreementsForSecurityPolicy(policy.ASSESSMENT_SECURITY_POLICY_VERSION,true);a.agreement.requestId='fixture-seven-day-choice-'+index;
-  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,token,customerEmail:account.email,fulfilment:'pickup',useAccountCredit});
+  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,token,customerEmail:account.email,fulfilment:'pickup',pickupTime:a.pickupTime,returnTime:a.returnTime,useAccountCredit});
   assert.equal(quote.cancellationProtectionEnabled,true);assert.equal(quote.availableAccountCredit,10);assert.equal(quote.creditApplied,useAccountCredit?10:0);
-  a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=0;
+  a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=0;a.expectedQuoteProof=quote.quoteProof;
   const stale={...a,agreement:{...a.agreement,documents:legal.agreementsForSecurityPolicy(policy.ASSESSMENT_SECURITY_POLICY_VERSION)}};
-  await assert.rejects(checkout.start.handler(ctx,stale),/current rental agreements/);
-  await checkout.start.handler(ctx,a);const params=captured.at(-1),b=h.tables.get('bookings').at(-1);
+  await assert.rejects(startWithPhoto(ctx,stale),error=>error?.data?.code==='CHECKOUT_TERMS_CHANGED'&&error?.data?.freshAcceptanceRequired===true);
+  await startWithPhoto(ctx,a);const params=captured.at(-1),b=h.tables.get('bookings').at(-1);
+  b._creationTime=Date.now();
   assert.equal(b.useAccountCredit,useAccountCredit);assert.equal(b.cancellationProtectionEnabled,true);
   const snapshot=JSON.parse(b.agreementSnapshot);assert.equal(snapshot.version,legal.CANCELLATION_PROTECTION_LEGAL_VERSION);assert.equal(snapshot.particulars.useAccountCredit,useAccountCredit);
   const cancellation=snapshot.documents.find(d=>d.kind==='cancellation').text;assert.match(JSON.stringify(cancellation),/seven or fewer London calendar days/);assert.match(JSON.stringify(snapshot.documents.find(d=>d.kind==='terms').text),/before booking/);
   assert.equal(params.line_items.reduce((n,l)=>n+l.price_data.unit_amount*l.quantity,0),Math.round(quote.totalDue*100));assert.equal(quote.totalDue,useAccountCredit?110:120);assert.equal(b.depositAmount,20);
-  if(b.verificationProvider==='didit'){const approvalAt=Date.now();await h.db.patch(b._id,{idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:approvalAt,diditDecisionAt:approvalAt,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:approvalAt+86400000,documentExpiresAt:approvalAt+86400000});}
-  await confirmPaymentPolicyFixture(b._id,'pi-choice-'+index);
+  if(b.verificationProvider==='didit'){const approvalAt=Date.now();await h.db.patch(b._id,{idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:approvalAt,diditDecisionAt:approvalAt,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationExpiresAt:approvalAt+90*86400000,documentExpiresAt:approvalAt+90*86400000});}
+  const confirmation=await confirmPaymentPolicyFixture(b._id,'pi-choice-'+index);assert.equal(b.status,'confirmed',`Fixture confirmation: ${JSON.stringify(confirmation)}`);
   const invoice=await bookings.invoiceData.handler(ctx,{bookingId:b._id,token});assert.equal(invoice.creditApplied,useAccountCredit?10:0);assert.equal(invoice.total,quote.totalDue);
   assert.equal(h.tables.get('credits').find(c=>c.accountId===account._id).remaining,useAccountCredit?0:10);
   const paidNotice=h.tables.get('admin_notifications').find(n=>n.eventKey==='paid:'+b._id);assert.equal(paidNotice.income.net,useAccountCredit?90:100,'Money-made notifications exclude credit already funded or granted earlier');
@@ -209,10 +226,10 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   unit.replacementCost=value;listing.depositAmount=value;
   const a=structuredClone(args);a.items[0].deposit=value;a.items[0].start+=(200+index*3)*86400000;a.items[0].end+=(200+index*3)*86400000;
   a.agreement.documents=legal.agreementsForSecurityPolicy(policy.CARD_HOLD_SECURITY_POLICY_VERSION);a.agreement.laterChargeConsent=false;a.agreement.requestId='fixture-card-hold-'+index;
-  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,customerEmail:'card-hold-'+index+'@example.invalid',fulfilment:'pickup'});
+  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,customerEmail:'card-hold-'+index+'@example.invalid',fulfilment:'pickup',pickupTime:a.pickupTime,returnTime:a.returnTime});
   assert.equal(quote.securityPolicyVersion,policy.CARD_HOLD_SECURITY_POLICY_VERSION);assert.equal(quote.depositAmount,0);assert.equal(quote.depositHoldAmount,hold);assert.equal(quote.savedCardLimit,0);assert.equal(quote.securityWaiverReason,undefined);
-  a.customer.email='card-hold-'+index+'@example.invalid';a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=0;
-  await checkout.start.handler(ctx,a);
+  a.customer.email='card-hold-'+index+'@example.invalid';a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=0;a.expectedQuoteProof=quote.quoteProof;
+  await startWithPhoto(ctx,a);
   const params=captured.at(-1),booking=h.tables.get('bookings').at(-1);
   assert.equal(booking.securityPolicyVersion,policy.CARD_HOLD_SECURITY_POLICY_VERSION);assert.equal(booking.securityHoldPolicyVersion,'2026-11-checkout-card-hold-v1');
   assert.equal(booking.depositAmount,0);assert.equal(booking.depositHoldAmount,hold);assert.equal(booking.savedCardLimit,undefined);assert.equal(booking.laterChargeConsentAt,undefined);
@@ -228,7 +245,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   h.put('sessions',{token,accountId:account._id,expiresAt:Date.now()+86400000});paidMembership(account);
   if(hasCleanReturn)cleanPriorRental(account,index);
   const holdStart=utcDayOffset(30+index*5),items=[{...args.items[0],start:holdStart,end:holdStart+86400000,deposit:999}];
-  const quote=await checkout.priceQuote.handler(ctx,{items,token,customerEmail:email,fulfilment:'pickup'});
+  const quote=await checkout.priceQuote.handler(ctx,{items,token,customerEmail:email,fulfilment:'pickup',pickupTime:args.pickupTime,returnTime:args.returnTime});
   assert.equal(quote.depositHoldAmount,expectedHold);assert.equal(quote.securityWaiverReason,expectedReason);
  }
  const holdAgreement=legal.agreementsForSecurityPolicy(policy.CARD_HOLD_SECURITY_POLICY_VERSION);
@@ -244,10 +261,10 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   unit.replacementCost=value;listing.depositAmount=value;
   const email=`setup-intent-${index}@example.invalid`,a=structuredClone(args);a.customer.email=email;a.items[0].deposit=value;a.items[0].start+=(260+index*3)*86400000;a.items[0].end+=(260+index*3)*86400000;
   a.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);a.agreement.requestId=`fixture-immediate-claim-${index}`;
-  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,customerEmail:email,fulfilment:'pickup'});
+  const quote=await checkout.priceQuote.handler(ctx,{items:a.items,customerEmail:email,fulfilment:'pickup',pickupTime:a.pickupTime,returnTime:a.returnTime});
   assert.equal(quote.securityPolicyVersion,policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);assert.equal(quote.savedCardLimit,limit);assert.equal(quote.depositAmount,0);assert.equal(quote.depositHoldAmount,0);assert.equal(quote.securityWaiverReason,undefined);
-  a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=limit;
-  await checkout.start.handler(ctx,a);
+  a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=limit;a.expectedQuoteProof=quote.quoteProof;
+  await startWithPhoto(ctx,a);
   const params=captured.at(-1),booking=h.tables.get('bookings').at(-1),snapshot=JSON.parse(booking.agreementSnapshot);
   assert.equal(params.mode,'payment');assert.equal(params.payment_intent_data.setup_future_usage,'off_session');assert.equal(params.payment_intent_data.amount,undefined,'the claim ceiling is not sent as an authorisation amount');assert.equal(params.line_items.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(quote.totalDue*100),'Stripe receives only the rental payment, never the saved-card claim ceiling');assert.equal(booking.securityPolicyVersion,policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
   assert.equal(booking.depositAmount,0);assert.equal(booking.depositHoldAmount,0);assert.equal(booking.savedCardLimit,limit);assert.equal(booking.securityHoldPolicyVersion,undefined);assert.equal(h.load('shared/savedCardSecurity.ts').assertSavedCardConsent(booking),limit);
@@ -257,18 +274,75 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  }
  unit.replacementCost=3999.99;listing.depositAmount=3999.99;
  const staleLimitArgs=structuredClone(args);staleLimitArgs.customer.email='setup-intent-stale-limit@example.invalid';staleLimitArgs.items[0].deposit=3999.99;staleLimitArgs.items[0].start+=290*86400000;staleLimitArgs.items[0].end+=290*86400000;staleLimitArgs.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);staleLimitArgs.agreement.requestId='fixture-immediate-stale-limit';
- const staleLimitQuote=await checkout.priceQuote.handler(ctx,{items:staleLimitArgs.items,customerEmail:staleLimitArgs.customer.email,fulfilment:'pickup'});staleLimitArgs.expectedTotalDue=staleLimitQuote.combinedTotalDue;staleLimitArgs.expectedSavedCardLimit=200;
- const providerCallsBeforeStaleLimit=captured.length;await assert.rejects(checkout.start.handler(ctx,staleLimitArgs),/equipment value or saved-card limit changed/i);assert.equal(captured.length,providerCallsBeforeStaleLimit,'a stale £200 claim ceiling cannot start a checkout below the £4,000 band');
+ const staleLimitQuote=await checkout.priceQuote.handler(ctx,{items:staleLimitArgs.items,customerEmail:staleLimitArgs.customer.email,fulfilment:'pickup',pickupTime:staleLimitArgs.pickupTime,returnTime:staleLimitArgs.returnTime});staleLimitArgs.expectedTotalDue=staleLimitQuote.combinedTotalDue;staleLimitArgs.expectedSavedCardLimit=200;staleLimitArgs.expectedQuoteProof=staleLimitQuote.quoteProof;
+ const providerCallsBeforeStaleLimit=captured.length;await assert.rejects(startWithPhoto(ctx,staleLimitArgs),/equipment value or saved-card limit changed/i);assert.equal(captured.length,providerCallsBeforeStaleLimit,'a stale £200 claim ceiling cannot start a checkout below the £4,000 band');
  const setupIntentTerms=h.load('shared/legalDocuments.ts').LEGAL_ARCHIVE[legal.IMMEDIATE_CLAIM_LEGAL_VERSION]['deposit-agreement'].sections.map(section=>section.p).join(' ');
  assert.match(setupIntentTerms,/below £1,000/);assert.match(setupIntentTerms,/one off-session collection attempt using the saved card/);assert.match(setupIntentTerms,/Before any card attempt, an authorised team member records the specific permitted reason, evidence and amount, and we send a final itemised claim invoice/);assert.match(setupIntentTerms,/within 30 days after the recorded return/);assert.doesNotMatch(setupIntentTerms,/at least seven days/);assert.doesNotMatch(setupIntentTerms,/may happen immediately after notice/);assert.match(setupIntentTerms,/Insurance claims and any policy excess are separate from this saved-card permission/);assert.match(setupIntentTerms,/No amount is automatically charged for an on-time return/);
  const creditAccount=h.put('accounts',{email:'setup-intent-zero@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_zero'}),creditToken='setup-intent-zero-token';
  h.put('sessions',{token:creditToken,accountId:creditAccount._id,expiresAt:Date.now()+86400000});h.put('credits',{accountId:creditAccount._id,amount:1000,remaining:1000,kind:'refund',createdAt:Date.now(),expiresAt:Date.now()+365*86400000,status:'active'});
  const zeroArgs=structuredClone(args);zeroArgs.token=creditToken;zeroArgs.customer.email=creditAccount.email;zeroArgs.useAccountCredit=true;zeroArgs.items[0].start+=280*86400000;zeroArgs.items[0].end+=280*86400000;zeroArgs.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);zeroArgs.agreement.requestId='fixture-immediate-claim-zero-due';
- const zeroQuote=await checkout.priceQuote.handler(ctx,{items:zeroArgs.items,token:creditToken,customerEmail:creditAccount.email,fulfilment:'pickup',useAccountCredit:true});assert.equal(zeroQuote.totalDue,0);zeroArgs.expectedTotalDue=zeroQuote.combinedTotalDue;zeroArgs.expectedSavedCardLimit=zeroQuote.savedCardLimit;
- await checkout.start.handler(ctx,zeroArgs);const zeroParams=captured.at(-1),zeroBooking=h.tables.get('bookings').at(-1);assert.equal(zeroParams.mode,'setup');assert(zeroParams.setup_intent_data?.metadata?.securityPolicyVersion===policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);assert.equal(zeroParams.setup_intent_data?.metadata?.savedCardLimitPence,String(Math.round(zeroQuote.savedCardLimit*100)));assert.equal(zeroParams.setup_intent_data?.amount,undefined,'SetupIntent records consent metadata but has no £200 authorisation amount');assert.equal(zeroBooking.depositAmount,0);assert.equal(zeroBooking.depositHoldAmount,0);assert.equal(zeroBooking.savedCardLimit,zeroQuote.savedCardLimit);assert.equal(zeroParams.line_items,undefined);
+ const zeroQuote=await checkout.priceQuote.handler(ctx,{items:zeroArgs.items,token:creditToken,customerEmail:creditAccount.email,fulfilment:'pickup',pickupTime:zeroArgs.pickupTime,returnTime:zeroArgs.returnTime,useAccountCredit:true});assert.equal(zeroQuote.totalDue,0);zeroArgs.expectedTotalDue=zeroQuote.combinedTotalDue;zeroArgs.expectedSavedCardLimit=zeroQuote.savedCardLimit;zeroArgs.expectedQuoteProof=zeroQuote.quoteProof;
+ await startWithPhoto(ctx,zeroArgs);const zeroParams=captured.at(-1),zeroBooking=h.tables.get('bookings').at(-1);assert.equal(zeroParams.mode,'setup');assert(zeroParams.setup_intent_data?.metadata?.securityPolicyVersion===policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);assert.equal(zeroParams.setup_intent_data?.metadata?.savedCardLimitPence,String(Math.round(zeroQuote.savedCardLimit*100)));assert.equal(zeroParams.setup_intent_data?.amount,undefined,'SetupIntent records consent metadata but has no £200 authorisation amount');assert.equal(zeroBooking.depositAmount,0);assert.equal(zeroBooking.depositHoldAmount,0);assert.equal(zeroBooking.savedCardLimit,zeroQuote.savedCardLimit);assert.equal(zeroParams.line_items,undefined);
  const trialAccount=h.put('accounts',{email:'setup-intent-trial@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_trial'}),trialToken='setup-intent-trial-token';h.put('sessions',{token:trialToken,accountId:trialAccount._id,expiresAt:Date.now()+86400000});
  await checkout.startMembership.handler(ctx,{token:trialToken,tier:'plus',origin:'https://fixture.invalid',intro:'trial',termsVersion:h.load('shared/membership.ts').MEMBERSHIP_TERMS_VERSION,requestId:'setup-intent-trial-checkout'});
  const trialParams=captured.at(-1);assert.equal(trialParams.mode,'subscription');assert.equal(trialParams.payment_method_collection,'always');assert.equal(trialParams.subscription_data.trial_period_days,7);assert.equal(trialParams.subscription_data.trial_settings.end_behavior.missing_payment_method,'cancel');
+ const realClock=Date.now;
+ try {
+  Date.now=()=>Date.UTC(2030,0,1,8);
+  const sameDay=structuredClone(args);sameDay.customer.email='same-day-fixture@example.invalid';sameDay.items[0].start=Date.UTC(2030,0,1);sameDay.items[0].end=sameDay.items[0].start;sameDay.agreement.requestId='fixture-same-day-fee-0001';sameDay.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
+  const sameDayQuote=await checkout.priceQuote.handler(ctx,{items:sameDay.items,customerEmail:sameDay.customer.email,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'});
+  sameDay.expectedTotalDue=sameDayQuote.combinedTotalDue;sameDay.expectedSavedCardLimit=sameDayQuote.savedCardLimit;sameDay.expectedQuoteProof=sameDayQuote.quoteProof;
+  await startWithPhoto(ctx,sameDay);
+  const stripeLines=captured.at(-1).line_items,feeLine=stripeLines.find(line=>line.price_data.product_data.name.startsWith('Same-day booking fee'));
+  assert.equal(feeLine.price_data.product_data.name,'Same-day booking fee · 10% of today’s discounted gear','Stripe explains the same fee basis as checkout');
+  assert.equal(feeLine.price_data.unit_amount,Math.round(sameDayQuote.sameDayFee*100),'Stripe receives the authoritative fee once');
+  assert.equal(stripeLines.reduce((total,line)=>total+line.price_data.unit_amount*line.quantity,0),Math.round(sameDayQuote.totalDue*100),'Stripe and checkout totals match');
+  Date.now=()=>Date.UTC(2030,0,3,8);
+  const member=h.put('accounts',{email:'same-day-encore@example.invalid',adminEncoreLevel:3,firstCleanRentalCompletedAt:Date.now()-86400000}),token='same-day-encore-token';
+  h.put('sessions',{token,accountId:member._id,expiresAt:Date.now()+86400000});
+  const mixed=structuredClone(sameDay);mixed.token=token;mixed.customer.email=member.email;mixed.agreement.requestId='fixture-mixed-day-member-0001';
+  const today=Date.UTC(2030,0,3);mixed.items=[{...mixed.items[0],start:today+86400000,end:today+86400000},{...mixed.items[0],start:today,end:today}];
+  const mixedQuote=await checkout.priceQuote.handler(ctx,{items:mixed.items,token,customerEmail:member.email,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'});
+  assert.deepEqual(mixedQuote.items.map(item=>({listingId:item.listingId,start:item.start,end:item.end,pickupTime:item.pickupTime,returnTime:item.returnTime})),mixed.items.map(item=>({listingId:String(item.listingId),start:item.start,end:item.end,pickupTime:item.pickupTime??'10:00',returnTime:item.returnTime??'18:00'})),'quote rows preserve authoritative listing and normalized schedule identity even for repeated listings');
+  assert.equal(mixedQuote.totalReduction,10);assert.equal(mixedQuote.sameDayFee,4,'the same-day line receives the £10 basket saving before the fee');
+  mixed.expectedTotalDue=mixedQuote.combinedTotalDue;mixed.expectedSavedCardLimit=mixedQuote.savedCardLimit;mixed.expectedQuoteProof=mixedQuote.quoteProof;
+  const originalQuantity=unit.quantityOwned,originalFetch=global.fetch;unit.quantityOwned=2;
+  global.fetch=async()=>({ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:2,windows:[]}]}]})});
+  try { await startWithPhoto(ctx,mixed); } finally { unit.quantityOwned=originalQuantity;global.fetch=originalFetch; }
+  const saved=h.tables.get('bookings').at(-1),mixedLines=captured.at(-1).line_items;
+  assert.equal(saved.discountAllocationVersion,'pickup-order-v1');assert.deepEqual(saved.checkoutLineFunding.map(line=>line.discount),[0,10]);
+  assert.equal(saved.fundingIdentityVersion,'line-id-v1');
+  assert.deepEqual(saved.checkoutLineFunding.map(line=>line.lineInstanceId),saved.lineItems.map(line=>line.lineInstanceId),'checkout funding retains each immutable line identity');
+  assert.equal(new Set(saved.checkoutLineFunding.map(line=>line.lineInstanceId)).size,2,'duplicate listings have distinct funding identities');
+  assert.deepEqual(mixedLines.slice(0,2).map(line=>line.price_data.unit_amount),[5000,4000],'Stripe uses the same per-line discount as the persisted booking');
+  assert.equal(mixedLines.find(line=>line.price_data.product_data.name.startsWith('Same-day booking fee')).price_data.unit_amount,400);
+  assert.equal(mixedLines.reduce((total,line)=>total+line.price_data.unit_amount*line.quantity,0),Math.round(mixedQuote.totalDue*100));
+  const selectionApi=h.load('convex/gafferSelection.ts'),selectionDate=today+90*86400000;
+  h.put('chat_threads',{accountId:member._id,escalated:false,updatedAt:Date.now()});
+  const selectionMessage=h.put('messages',{accountId:member._id,sender:'bot',at:Date.now(),meta:{catalogueItems:[{listingId:listing._id,start:selectionDate,end:selectionDate,pickupTime:'10:00',returnTime:'18:00'}]}});
+  const selected=await selectionApi.select.handler(ctx,{token,messageId:selectionMessage._id,listingId:listing._id,qty:2,expectedRevision:0});
+  const queryBeforeSelection=ctx.runQuery,mutationBeforeSelection=ctx.runMutation,actionBeforeSelection=ctx.runAction;unit.quantityOwned=2;
+  global.fetch=async()=>({ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:2,windows:[]}]}]})});
+  ctx.runQuery=async(ref,input)=>ref==='gafferSelection.snapshot'?selectionApi.snapshot.handler(ctx,input):ref==='availability.forCartLines'?availability.forCartLines.handler(ctx,input):ref==='sync.sharedStockSyncFreshness'?sync.sharedStockSyncFreshness.handler(ctx,input):queryBeforeSelection(ref,input);
+  ctx.runAction=async(ref,input)=>ref==='sync.refreshCartStock'?sync.refreshCartStock.handler(ctx,input):actionBeforeSelection(ref,input);
+  ctx.runMutation=async(ref,input)=>ref==='gafferSelection.createCart'?selectionApi.createCart.handler(ctx,input):ref==='gafferSelection.beginQuote'?selectionApi.beginQuote.handler(ctx,input):mutationBeforeSelection(ref,input);
+  try {
+   const quote=await selectionApi.quote.handler(ctx,{token,expectedRevision:selected.revision});
+   const expected=await checkout.priceQuote.handler(ctx,{items:Array.from({length:2},()=>({listingId:listing._id,title:listing.title,start:selectionDate,end:selectionDate,pickupTime:'10:00',returnTime:'18:00',qty:1,total:0,deposit:0})),token,customerEmail:member.email,fulfilment:'pickup'});
+   assert.equal(quote.total,expected.totalDue,'chat estimate uses the actual authenticated checkout price for the exact quantity');
+   assert.equal(quote.discount,expected.totalReduction);
+   const cart=await h.db.query('checkout_carts').withIndex('by_share',q=>q.eq('shareKey',quote.cartPath.split('/').at(-1))).unique();
+   assert.equal(cart.lines[0].qty,2,'the live checkout link retains the selected quantity');
+  } finally {ctx.runQuery=queryBeforeSelection;ctx.runMutation=mutationBeforeSelection;ctx.runAction=actionBeforeSelection;unit.quantityOwned=originalQuantity;global.fetch=originalFetch;}
+  const midnight=Date.UTC(2030,0,4),crossing=structuredClone(sameDay);crossing.customer.email='midnight-fixture@example.invalid';crossing.items[0].start=midnight;crossing.items[0].end=midnight;crossing.agreement.requestId='fixture-midnight-requote-0001';
+  Date.now=()=>midnight-1;
+  const beforeMidnight=await checkout.priceQuote.handler(ctx,{items:crossing.items,customerEmail:crossing.customer.email,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'});
+  crossing.expectedTotalDue=beforeMidnight.combinedTotalDue;crossing.expectedSavedCardLimit=beforeMidnight.savedCardLimit;crossing.expectedQuoteProof=beforeMidnight.quoteProof;
+  Date.now=()=>midnight;
+  const stripeCallsBefore=captured.length;
+  await assert.rejects(startWithPhoto(ctx,crossing),error=>error?.data?.code==='CHECKOUT_TERMS_CHANGED','crossing London midnight requires a new accepted quote instead of charging a new same-day fee');
+  assert.equal(captured.length,stripeCallsBefore,'a stale pre-midnight total cannot create a Stripe session');
+ } finally { Date.now=realClock; }
  delete process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED;
  console.log('PASS future saved-card policy: £50/£100/£200 no-hold caps, paid and zero-due Stripe setup, explicit v20 consent, no seven-day hold renewal, and card-required 7-day subscription trial. Synthetic transport/data only.');
 }finally{global.fetch=realFetch}})().catch(e=>{console.error(e);process.exitCode=1});

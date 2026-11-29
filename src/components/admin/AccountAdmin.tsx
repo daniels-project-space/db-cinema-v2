@@ -137,10 +137,15 @@ export function AccountAdmin({
   const [accessTarget, setAccessTarget] = useState<{ sequence: number } | null>(null);
   const [input, setInput] = useState(initialControlFocus?.email ?? ""),
     [email, setEmail] = useState(initialControlFocus?.email ?? "");
-  const [selectedId, setSelectedId] = useState<string | null>(initialControlFocus?.accountId ?? null);
+  const [selectedId, setSelectedIdState] = useState<string | null>(initialControlFocus?.accountId ?? null);
+  function setSelectedId(id: string | null) {
+    window.dispatchEvent(new Event("dbc:chat-scope-changing"));
+    setSelectedIdState(id);
+  }
   const [level, setLevel] = useState<Level>("automatic"),
     [encoreLevel, setEncoreLevel] = useState<EncoreLevel>("automatic"),
     [accessReason, setAccessReason] = useState(""),
+    [accessRevision, setAccessRevision] = useState<number | null>(null),
     [restrictionReason, setRestrictionReason] = useState("");
   const [restrictionClass, setRestrictionClass] = useState<"" | "access_only" | "identity_safety_blacklist">("");
   const [busy, setBusy] = useState(false),
@@ -149,7 +154,7 @@ export function AccountAdmin({
   const filter = "all" as const;
   const [tierFilter, setTierFilter] = useState<"all" | "standard" | "plus" | "pro" | "studio">("all"),
     [page, setPage] = useState(0);
-  const [encoreFilter, setEncoreFilter] = useState<"all" | "automatic" | "1" | "2" | "3">("all");
+  const [encoreFilter, setEncoreFilter] = useState<"all" | "automatic" | "1" | "2" | "3" | "assigned1" | "assigned2" | "assigned3">("all");
   const [directoryView, setDirectoryView] = useState<"all" | "unread" | "starred">("all");
   const [selecting, setSelecting] = useState(false);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -170,7 +175,7 @@ export function AccountAdmin({
   const [billingView, setBillingView] = useState<"payments" | "invoices" | "credits">("payments");
   const [safetyView, setSafetyView] = useState<"notes" | "restriction">("notes");
   const [controlNotice, setControlNotice] = useState("");
-  const [controlIntent, setControlIntent] = useState<{accountId:string; bookingId:string; selector:string; sequence:number} | null>(null);
+  const [controlIntent, setControlIntent] = useState<{accountId:string; bookingId:string; selector:string; sequence:number; focusOnly?:boolean} | null>(null);
   useEffect(() => { setControlIntent(null); setControlNotice(""); }, [selectedId, activeConversationId]);
   useEffect(() => {
     setAccessReason("");
@@ -202,6 +207,7 @@ export function AccountAdmin({
   };
   const [note, setNote] = useState(""),
     [noteBusy, setNoteBusy] = useState(false);
+  const pendingNoteRequests = useRef(new Map<string, { text: string; requestId: string; inFlight: boolean }>());
   const [profileDraft, setProfileDraft] = useState<ProfileDraft | null>(null);
   const addNote = useMutation(api.accountAdmin.addNote);
   const updateProfile = useMutation(api.accountAdmin.updateProfile);
@@ -246,11 +252,14 @@ export function AccountAdmin({
   const isCurrentlyVerified = (account: { verified: boolean; verifiedUntil?: number | null }) => account.verified && typeof account.verifiedUntil === "number" && account.verifiedUntil > verificationNow;
   const searchPending = input !== email || authorized === undefined || status === "LoadingFirstPage" || messageSearchActive && messageSearchStatus === "LoadingFirstPage";
   const selected = !authorized || searchPending ? undefined :
-    matchingAccounts.find((a) => a.id === selectedId) ?? (initialControlFocus && selectedId === initialControlFocus.accountId ? undefined : matchingAccounts[0]);
+    matchingAccounts.find((a) => a.id === selectedId) ?? (initialControlFocus && selectedId === initialControlFocus.accountId ? undefined : matchingAccounts[page * 10]);
+  useEffect(() => {
+    setActiveConversationId(null);
+  }, [selected?.id]);
   useEffect(() => {
     setRestrictionClass(selected?.restrictionClass ?? "");
     setConfirmBlock(null);
-  }, [selectedId, selected?.restrictionClass]);
+  }, [selected?.id, selected?.restrictionClass, token, panelClosed]);
   // Replaced during render so a result cannot reach a different profile,
   // including closing and reopening the same account or changing admin session.
   const scope = useRef<{ token: string; accountId: string | undefined; panelClosed: boolean }>({ token, accountId: selected?.id, panelClosed });
@@ -260,22 +269,25 @@ export function AccountAdmin({
   const starInFlight = useRef(new Set<string>());
   const [pendingStars, setPendingStars] = useState<Set<string>>(() => new Set());
   const [starState, setStarState] = useState<{ scope: typeof currentScope; pending: boolean; error?: string } | null>(null);
-  const detail = useQuery(
+  const requestedDetail = useQuery(
     api.accountAdmin.detail,
     selected && !panelClosed ? { token, accountId: selected.id } : "skip",
   );
+  const detail = requestedDetail?.id === selected?.id ? requestedDetail : undefined;
   // Convex detail data can lag during a profile switch. Never feed the prior
   // renter's rentals into payment controls under the newly selected profile.
-  const paymentRentals = selected && detail?.id === selected.id ? detail.rentals as AccountRentalOption[] : [];
-  const reviewQueue = useQuery(api.accountAdmin.verificationReviews, selected && !panelClosed ? {token,accountId:selected.id as any} : "skip");
+  const paymentRentals = detail?.rentals as AccountRentalOption[] | undefined ?? [];
+  const requestedReviewQueue = useQuery(api.accountAdmin.verificationReviews, selected && !panelClosed ? {token,accountId:selected.id as any} : "skip");
+  const reviewQueue = requestedReviewQueue?.accountId === selected?.id ? requestedReviewQueue : undefined;
   const [verificationSelection, setVerificationSelection] = useState<{accountId:string;bookingId:string} | null>(null);
-  const history = useQuery(
+  const requestedHistory = useQuery(
     api.accountAdmin.history,
     selected ? { token, accountId: selected.id } : "skip",
   );
   // Credit issues and receipts have a dedicated Billing → Credits view. Keep
   // the Access history focused on account and rental-access changes so the
   // same credit action is not presented twice in the side panel.
+  const history = requestedHistory && requestedHistory.accountId === selected?.id ? requestedHistory.items : undefined;
   const accessHistory = history?.filter(change =>
     change.kind !== "credit_grant" && change.kind !== "credit_grant_acknowledged",
   ) ?? [];
@@ -287,11 +299,12 @@ export function AccountAdmin({
   useEffect(() => {
     setLevel((selected?.override ?? "automatic") as Level);
     setEncoreLevel((selected?.encoreOverride ?? "automatic") as EncoreLevel);
+    setAccessRevision(selected?.accessRevision ?? null);
     setAccessReason("");
     setRestrictionReason("");
     setConfirmBlock(null);
     setProfileDraft(null);
-  }, [selected?.id, selected?.override, selected?.encoreOverride, selected?.blocked, selected?.blockedAt, selected?.restrictionNoticeId, selected?.blockedReason, selected?.restrictionRevision, token, panelClosed]);
+  }, [selected?.id, selected?.override, selected?.encoreOverride, selected?.accessRevision, selected?.blocked, selected?.blockedAt, selected?.restrictionNoticeId, selected?.blockedReason, selected?.restrictionRevision, token, panelClosed]);
   useEffect(() => {
     setMessage("");
     setSection("closed");
@@ -307,6 +320,7 @@ export function AccountAdmin({
   const pages = Math.max(1, Math.ceil(matchingAccounts.length / 10));
   const currentPage = page;
   const displayRows = searchPending ? [] : matchingAccounts.slice(page * 10, page * 10 + 10);
+  const selectedRows = displayRows.filter(account => checked.includes(account.id));
   const metrics = useQuery(api.accountAdmin.directoryMetrics, authorized && !searchPending
     ? { token, accountIds: [...new Set([...displayRows.map(a => a.id), ...(selected ? [selected.id] : [])])] } : "skip");
   const privatePortraitsAvailable = useQuery(api.privateVerificationPortrait.availability, authorized ? { token } : "skip");
@@ -315,7 +329,7 @@ export function AccountAdmin({
   const assignedEncoreFor = (account: { encoreOverride: string }) => account.encoreOverride === "automatic" ? null : Number(account.encoreOverride);
   const effectiveEncoreFor = (account: { id: string; encoreLevel?: number | null }) => account.encoreLevel ?? null;
   const unreadMessagesFor = (accountId: string) => metricFor(accountId)?.unreadMessages ?? 0;
-  useEffect(() => setChecked([]), [token, page, email, filter, tierFilter, encoreFilter, verificationFilter]);
+  useEffect(() => setChecked([]), [token, page, email, filter, tierFilter, encoreFilter, verificationFilter, directoryView]);
   const exhausted = status === "Exhausted";
   const loading = searchPending || status === "LoadingMore" || status === "CanLoadMore" && visible.length < (page + 1) * 10 + 1;
   useEffect(() => {
@@ -361,14 +375,25 @@ export function AccountAdmin({
   async function saveNote() {
     if (!selected || panelClosed || searchPending || noteBusy || !note.trim()) return;
     const origin = scope.current;
+    const key = JSON.stringify([token, selected.id]);
+    const text = note.trim();
+    let request = pendingNoteRequests.current.get(key);
+    if (request?.inFlight) return;
+    if (!request || request.text !== text) {
+      request = { text, requestId: crypto.randomUUID(), inFlight: false };
+      pendingNoteRequests.current.set(key, request);
+    }
+    request.inFlight = true;
     setNoteBusy(true);
     setMessage("");
     try {
-      await addNote({ token, accountId: selected.id, text: note });
+      await addNote({ token, accountId: selected.id, text, requestId: request.requestId });
+      if (pendingNoteRequests.current.get(key) === request) pendingNoteRequests.current.delete(key);
       if (scope.current === origin) setNote("");
     } catch (e) {
       if (scope.current === origin) setMessage(e instanceof Error ? e.message : "Could not save note.");
     } finally {
+      request.inFlight = false;
       if (scope.current === origin) setNoteBusy(false);
     }
   }
@@ -430,6 +455,7 @@ export function AccountAdmin({
           expectedLevel: selected.override as Level,
           encoreLevel: encoreLevel === "automatic" ? "automatic" : Number(encoreLevel) as 1 | 2 | 3,
           expectedEncoreLevel: selected.encoreOverride === "automatic" ? "automatic" : Number(selected.encoreOverride) as 1 | 2 | 3,
+          expectedRevision: accessRevision ?? undefined,
           reason: actionReason,
         });
       else
@@ -564,12 +590,21 @@ export function AccountAdmin({
     if (!root) return;
     let finished = false;
     const open = () => {
-      const button = root.querySelector<HTMLButtonElement>(`[data-testid="${controlIntent.selector}"]`);
-      if (!button || button.disabled) return;
+      const button = root.querySelector<HTMLElement>(`[data-testid="${controlIntent.selector}"]`);
+      if (!button || (button instanceof HTMLButtonElement && button.disabled)) return;
       finished = true;
-      const group = button.closest("details");
-      if (group) group.open = true;
-      button.click();
+      const activeControl = button.closest<HTMLElement>('[data-testid="owner-rental-tools"]')?.dataset.activeControl;
+      if (activeControl && controlIntent.selector.startsWith("rental-action-") && activeControl !== controlIntent.selector) {
+        setControlNotice("Finish or close the current rental form first.");
+        setControlIntent(null);
+        return;
+      }
+      for (let group = button.closest("details"); group && root.contains(group); group = group.parentElement?.closest("details") ?? null) group.open = true;
+      if (controlIntent.focusOnly) {
+        const focusTarget = button instanceof HTMLDetailsElement ? button.querySelector<HTMLElement>("summary") ?? button : button;
+        focusTarget.focus();
+      }
+      else if (button.getAttribute("aria-expanded") !== "true") button.click();
       button.scrollIntoView({block:"center", behavior:"auto"});
       setControlIntent(null);
     };
@@ -601,7 +636,7 @@ export function AccountAdmin({
       setRentalView(control.view === "actions" ? "actions" : "history");
       if (targetRental && selected) {
         setManagedRentalSelection({accountId:selected.id, bookingId:targetRental.id});
-        if (control.selector) setControlIntent({accountId:selected.id, bookingId:targetRental.id, selector:control.selector, sequence:Date.now()});
+        if (control.selector) setControlIntent({accountId:selected.id, bookingId:targetRental.id, selector:control.selector, focusOnly:control.focusOnly, sequence:Date.now()});
       }
     }
     if (control.section === "billing" && (control.view === "payments" || control.view === "invoices" || control.view === "credits")) setBillingView(control.view);
@@ -638,7 +673,7 @@ export function AccountAdmin({
     : selected?.hasSubscription ? "Plan loading…" : "No plan";
   const selectedEncore = selected ? effectiveEncoreFor(selected) : null;
   const selectedEncoreLabel = selectedEncore
-    ? `Encore ${selectedEncore}`
+    ? encoreName(selectedEncore)
     : !selected ? "Encore loading…" : selected.earnedEncoreLevel === null ? "Encore needs review" : "No Encore";
   const selectedEncoreSummary = selectedEncore ? null : selectedEncoreLabel;
   const profileSections = [
@@ -663,17 +698,17 @@ export function AccountAdmin({
         <button type="button" disabled={!selected} aria-pressed={mobilePane === "conversation"} onClick={() => setMobilePane("conversation")}>Chat{selected && unreadMessagesFor(selected.id) > 0 ? <span>{unreadMessagesFor(selected.id) > 99 ? "99+" : unreadMessagesFor(selected.id)}</span> : null}</button>
         <button type="button" data-testid="admin-mobile-profile-tab" disabled={!selected} aria-pressed={mobilePane === "profile"} onClick={openMobileProfile}>Profile</button>
       </nav>
-      {checked.length > 0 && <div className={styles.pageTools}>
+      {selectedRows.length > 0 && <div className={styles.pageTools}>
         <button type="button" className={styles.filterButton} onClick={() => {
           const csvValue = (value: string) => '"' + (/^[=+@\-\t\r]/.test(value) ? "'" : "") + value.replaceAll('"', '""') + '"';
-          const csv = ["Name,Email,Membership,Verified", ...displayRows.filter(a => checked.includes(a.id)).map(a => [a.name, a.email, label(a.tier), isCurrentlyVerified(a) ? "Verified" : "Pending"].map(csvValue).join(","))].join("\r\n");
+          const csv = ["Name,Email,Membership,Verified", ...selectedRows.map(a => [a.name, a.email, label(a.tier), isCurrentlyVerified(a) ? "Verified" : "Pending"].map(csvValue).join(","))].join("\r\n");
           const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" })); const a = document.createElement("a"); a.href = url; a.download = "db-cinema-customers.csv"; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-        }}>Export {checked.length}</button>
+        }}>Export {selectedRows.length} selected {selectedRows.length === 1 ? "customer" : "customers"}</button>
       </div>}
       <div className={styles.directory} data-testid="admin-customer-directory">
         <div className={styles.directoryToolbar} data-testid="admin-directory-toolbar">
           <label className={styles.directorySearch} data-testid="admin-directory-search"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg><span className={styles.srOnly}>Search customers and chat messages</span><input data-testid="account-email-search" type="search" maxLength={254} placeholder="Name or chat…" value={input} onChange={e => { setInput(e.target.value); setSelectedId(null); setPanelClosed(false); }} /></label>
-          <div className={styles.viewFilters} aria-label="Conversation views">{([['all','All'],['unread','Unread'],['starred','Starred']] as const).map(([value, title]) => <button key={value} type="button" aria-pressed={directoryView === value} onClick={() => { setDirectoryView(value); setSelectedId(null); }}>{value === 'starred' && <ActionIcon name="access" />}{title}</button>)}</div>
+          <div className={styles.viewFilters} aria-label="Conversation views">{([['all','All'],['unread','Unread'],['starred','Starred']] as const).map(([value, title]) => <button key={value} type="button" aria-pressed={directoryView === value} onClick={() => { setChecked([]); setDirectoryView(value); setSelectedId(null); }}>{value === 'starred' && <ActionIcon name="access" />}{title}</button>)}</div>
         </div>
         <div className={styles.filters} data-mobile-open={mobileFiltersOpen}>
           <button type="button" className={styles.mobileFilterToggle} data-testid="account-mobile-filter-toggle" aria-controls="admin-account-filter-fields" aria-expanded={mobileFiltersOpen} onClick={() => setMobileFiltersOpen(open => !open)}>
@@ -704,9 +739,12 @@ export function AccountAdmin({
             <select aria-label="Encore Tier" value={encoreFilter} onChange={e => { setEncoreFilter(e.target.value as typeof encoreFilter); setPage(0); setSelectedId(null); }}>
               <option value="all">All Encore</option>
               <option value="automatic">Automatic / earned tier</option>
-              <option value="1">Encore I</option>
-              <option value="2">Encore II</option>
-              <option value="3">Encore III</option>
+              <option value="1">Earned Encore I</option>
+              <option value="2">Earned Encore II</option>
+              <option value="3">Earned Encore III</option>
+              <option value="assigned1">Assigned Encore I</option>
+              <option value="assigned2">Assigned Encore II</option>
+              <option value="assigned3">Assigned Encore III</option>
             </select>
           </label>
           <div className={styles.filterActions} data-testid="admin-account-filter-actions"><button className={styles.clearFilters} type="button" onClick={() => { setTierFilter("all"); setEncoreFilter("all"); setVerificationFilter("all"); setDirectoryView("all"); setInput(""); setSelectedId(null); }}>Clear filters</button><details><summary>Verification{verificationFilter !== "all" ? ` · ${verificationFilter}` : ""}</summary><label><span className={styles.srOnly}>Verification filter</span><select ref={verificationRef} aria-label="Verification status" value={verificationFilter} onChange={e => { setVerificationFilter(e.target.value as typeof verificationFilter); setPage(0); setSelectedId(null); }}><option value="all">All verification status</option><option value="verified">Verified</option><option value="pending">Pending</option></select></label></details></div>
@@ -782,16 +820,16 @@ export function AccountAdmin({
               type="button"
               aria-label="Previous customer page"
               disabled={currentPage === 0 || searchPending}
-              onClick={() => setPage(currentPage - 1)}
+              onClick={() => { setSelectedId(null); setPage(currentPage - 1); }}
             >
               ‹
             </button>
-            {Array.from({ length: Math.min(5, pages) }, (_, i) => Math.max(0, Math.min(currentPage - 2, pages - 5)) + i).map(n => <button key={n} type="button" aria-label={`Customer page ${n + 1}`} aria-current={n === currentPage ? "page" : undefined} disabled={searchPending} onClick={() => setPage(n)}>{n + 1}</button>)}
+            {Array.from({ length: Math.min(5, pages) }, (_, i) => Math.max(0, Math.min(currentPage - 2, pages - 5)) + i).map(n => <button key={n} type="button" aria-label={`Customer page ${n + 1}`} aria-current={n === currentPage ? "page" : undefined} disabled={searchPending} onClick={() => { if (n !== currentPage) { setSelectedId(null); setPage(n); } }}>{n + 1}</button>)}
             <button
               type="button"
               aria-label="Next customer page"
               disabled={loading || exhausted && currentPage + 1 >= pages || authorized !== true}
-              onClick={() => setPage(currentPage + 1)}
+              onClick={() => { setSelectedId(null); setPage(currentPage + 1); }}
             >
               ›
             </button>
@@ -805,20 +843,20 @@ export function AccountAdmin({
             <button type="button" onClick={openMobileProfile}>Profile</button>
           </div>
           <nav className={styles.threadTabs} aria-label="Customer conversations" aria-description="Scroll horizontally to see every rental">
-            <button type="button" aria-pressed={!activeConversationId} onClick={() => setActiveConversationId(null)}>
+            <button type="button" aria-pressed={!activeConversationId} onClick={() => { if (activeConversationId) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setActiveConversationId(null); }}>
               <span>Account support</span>
               {supportConversation?.unread ? <span>{supportConversation.unread}</span> : null}
             </button>
             {detail?.conversations.filter(thread => !!thread.bookingId).map(thread => {
               const rental = detail.rentals.find(row => row.id === thread.bookingId);
-              return <button key={thread.id} type="button" aria-pressed={activeConversationId === thread.id} onClick={() => setActiveConversationId(thread.id)}>
+              return <button key={thread.id} type="button" aria-pressed={activeConversationId === thread.id} onClick={() => { if (activeConversationId !== thread.id) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setActiveConversationId(thread.id); }}>
                 <span>{rental?.title ?? `Rental ${thread.bookingId!.slice(-8)}`}</span>
                 {thread.unread > 0 && <span>{thread.unread}</span>}
               </button>;
             })}
           </nav>
           <AccountControlSearch contextKey={`${selected.id}:${activeConversation?.id ?? "support"}`} notice={controlNotice} onSelect={openControl} />
-          {activeRental && <details className={styles.adminGaffer}><summary>Ask Gaffer · private</summary><AdminGaffer key={`${selected.id}:${activeRental.id}`} token={token} accountId={selected.id} bookingId={activeRental.id}/></details>}
+          {activeRental && <details className={styles.adminGaffer}><summary>Ask Gaffer · private</summary><AdminGaffer key={`${selected.id}:${activeRental.id}`} token={token} accountId={selected.id} bookingId={activeRental.id} onOpenControl={control => openControl(control, activeRental.id)} onSearchCustomer={address => { setInput(address); setEmail(address); setPage(0); setTierFilter("all"); setEncoreFilter("all"); setVerificationFilter("all"); setDirectoryView("all"); setSelectedId(null); setMobilePane("directory"); }}/></details>}
           {starState?.scope === currentScope && starState.error && <p className={styles.starError} role="alert">{starState.error}</p>}
           <RentalConversation
             key={`${selected.id}:${activeConversation?.id ?? "account-support"}`}
@@ -846,7 +884,7 @@ export function AccountAdmin({
               count: conversationRental.items?.length || conversationRental.quantity,
             } : undefined}
           />
-          {onConversation && <button type="button" className={styles.openFullInbox} onClick={() => onConversation(selected.id, activeConversation?.bookingId ?? null)}>Open in full inbox ↗</button>}
+          {onConversation && <button type="button" className={styles.openFullInbox} onClick={() => onConversation(selected.id, activeConversation?.bookingId ?? null)}>Open chat in full inbox ↗</button>}
         </section>
       ) : (
         <section className={styles.conversationEmpty} aria-label="Customer conversation">
@@ -886,6 +924,7 @@ export function AccountAdmin({
               aria-label="Close customer profile"
               onClick={() => {
                 scope.current = { token, accountId: selected.id, panelClosed: true };
+                window.dispatchEvent(new Event("dbc:chat-scope-changing"));
                 setPanelClosed(true);
               }}
               className={styles.close}
@@ -895,7 +934,7 @@ export function AccountAdmin({
           </header>
           <div className={styles.summary} data-testid="admin-account-summary">
           <div className={styles.summaryStatus} role="status" aria-label={selected.blocked ? "Account status: restricted" : "Account status: unrestricted"} title="Sign-in and booking access. Verification and rental approval are shown separately."><span><ActionIcon name="overview"/> Account status</span><strong className={selected.blocked ? styles.blocked : styles.verified}>{selected.blocked ? "Restricted" : "Unrestricted"}</strong></div>
-          <button type="button" data-testid="admin-membership-summary" aria-label={`Manage membership and Encore tier; Stripe subscription ${currentPlanLabel}${selectedEncoreSummary ? `; ${selectedEncoreSummary}` : ""}`} aria-expanded={section === "membership"} aria-controls="customer-action-content" onClick={openMembership}>
+          <button type="button" data-testid="admin-membership-summary" aria-label={`Manage membership and Encore tier; Stripe subscription ${currentPlanLabel}; ${selectedEncoreLabel}`} aria-expanded={section === "membership"} aria-controls="customer-action-content" onClick={openMembership}>
               <span><ActionIcon name="membership"/> Membership</span>
               <strong>
                 <>{selectedEncoreSummary && <span data-testid="admin-membership-summary-value" className={`${styles.summaryValue} ${selected?.earnedEncoreLevel === null ? styles.summaryValueReview : ""}`} title={selectedEncoreSummary} aria-hidden="true">{selectedEncoreSummary}</span>}<span data-testid="admin-subscription-summary" className={`${styles.summaryPlan} ${currentPlan?.tone === "ready" ? styles.summaryPlanReady : currentPlan?.tone === "attention" ? styles.summaryPlanAttention : styles.summaryPlanMuted}`} title={`Paid plan · ${currentPlanLabel}`} aria-hidden="true">{currentPlanLabel}</span></>
@@ -1020,7 +1059,7 @@ export function AccountAdmin({
                   {safetyView === "notes" && (
                   <section className={styles.card}>
                     <header><h3>Internal customer notes</h3></header>
-                    <label className={styles.noteLabel}>Add a note<textarea maxLength={2000} disabled={noteBusy} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Visible to admins only" /></label>
+                    <label className={styles.noteLabel}>Add a note<textarea maxLength={2000} disabled={noteBusy} value={note} onChange={(e) => { const value = e.target.value; const key = JSON.stringify([token, selected.id]); const request = pendingNoteRequests.current.get(key); if (request && !request.inFlight && request.text !== value.trim()) pendingNoteRequests.current.delete(key); setNote(value); }} placeholder="Visible to admins only" /></label>
                     <button type="button" disabled={!note.trim() || noteBusy} onClick={() => void saveNote()} className="btn-primary mt-3 px-4 py-2 text-xs">{noteBusy ? "Saving…" : "Save note"}</button>
                     {detail.notes.map((n) => <article key={n.id} className={styles.noteEntry}><p>{n.text}</p><small>Added {date(n.at)}</small></article>)}
                   </section>
@@ -1088,7 +1127,7 @@ export function AccountAdmin({
                         placeholder="Saved in account history"
                       />
                     </label>
-                    <div className="mt-4 flex flex-wrap gap-2">
+                    <div className={styles.accessActions}>
                       <button
                         type="button"
                         data-testid="admin-account-save-access"
@@ -1096,6 +1135,7 @@ export function AccountAdmin({
                           busy ||
                           searchPending ||
                           !accessReason.trim() ||
+                          accessRevision === null ||
                           level === selected.override && encoreLevel === selected.encoreOverride
                         }
                         onClick={() => apply("access")}
@@ -1110,7 +1150,7 @@ export function AccountAdmin({
                       </p>
                     )}
                     {!!accessHistory.length && (
-                      <details className="mt-5 rounded-xl border border-white/10 bg-black/10 px-3 py-2.5">
+                      <details className={`${styles.accessHistory} rounded-xl border border-white/10 bg-black/10 px-3 py-2.5`}>
                         <summary className="cursor-pointer text-xs font-medium text-white/65">Recent changes · {accessHistory.length}</summary>
                         <ul className="mt-3 space-y-3">
                           {accessHistory.map((change) => (
@@ -1158,7 +1198,7 @@ export function AccountAdmin({
                         <span>{busy ? "Refreshing…" : "Refresh status"}</span>
                       </button>}
                     </div>}
-                    {selected.hasSubscription && <div className={styles.billingStatusCard}><div className={styles.billingDates}>
+                    {selected.hasSubscription && (detail.paidThrough || detail.trialEnd && detail.membershipStatus === "trialing") && <div className={styles.billingStatusCard}><div className={styles.billingDates}>
                       {detail.trialEnd && detail.membershipStatus === "trialing" ? <div><span>Trial ends</span><strong>{date(detail.trialEnd)}</strong></div> : null}
                       {detail.paidThrough ? <div><span>{detail.cancelAtPeriodEnd ? "Ends" : "Paid through"}</span><strong>{date(detail.paidThrough)}</strong></div> : null}
                     </div></div>}

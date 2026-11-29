@@ -1,5 +1,6 @@
-import { stockRequest } from "./lib/stockRequest";
+import { stockRequest, validateCartStockItems } from "./lib/stockRequest";
 import { action, internalAction, internalMutation, internalQuery, mutation } from "./_generated/server";
+import { internalMutation as fencedInternalMutation, mutation as fencedMutation } from "./fencedMutations";
 import { internal, api } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
 import { deriveItemType, deriveSpecs, DELIVERY_BY_TYPE, categoryFor, isGenuineBundle } from "./lib/taxonomy";
@@ -10,6 +11,8 @@ import { CART_STOCK_SYNC_MAX_AGE_MS, isSharedStockSnapshotFresh, isSharedStockSy
 import { bumpCatalogRevision } from "./lib/catalogRevision";
 import { applyWebsitePriceFactors, websitePriceFactorsForPolicy, WEBSITE_PRICE_POLICY_VERSION } from "./lib/websitePricing";
 import { validatedComponentReplacementEvidence } from "./lib/componentReplacementEvidence";
+import { readStockQuarantine, stockQuarantineEnabled } from "./lib/sharedStockQuarantine";
+import { readSharedStockState } from "./lib/shared_stock_sync";
 
 /**
  * Canonical camera-MODEL identity for inventory reconciliation against the rental
@@ -208,7 +211,7 @@ export const syncFromRmv2 = internalAction({
   },
 });
 
-export const applyCatalog = internalMutation({
+export const applyCatalog = fencedInternalMutation({
   args: {
     fingerprint: v.optional(v.string()),
     items: v.array(
@@ -246,7 +249,7 @@ export const applyCatalog = internalMutation({
     ),
   },
   handler: async (ctx, { items, fingerprint }) => {
-    const stateKey = "catalog-payload-v10-reduced-daily-price-ladder";
+    const stateKey = "catalog-payload-v11-stable-listing-identity";
     const state = fingerprint
       ? await ctx.db
           .query("rmv2_sync_state")
@@ -286,7 +289,7 @@ export const applyCatalog = internalMutation({
     const unitCache = new Map<string, string>();
     // Once shared stock is established it owns physical capacity. A slower
     // catalogue response may update descriptions/BOM, never restore old stock.
-    const sharedStock = await ctx.db.query("rmv2_sync_state").withIndex("by_key",q=>q.eq("key","shared-stock-v1")).first();
+    const sharedStock = await readSharedStockState(ctx);
 
     async function ensureUnit(
       key: string,
@@ -330,7 +333,13 @@ export const applyCatalog = internalMutation({
       return id;
     }
 
+    const liveListingIds = new Set<string>();
+    const seenProductIds = new Set<number>();
+    const seenSlugs = new Set<string>();
     for (const it of items) {
+      if (seenProductIds.has(it.hyggloProductId) || seenSlugs.has(it.slug)) throw Error("Duplicate source listing identity");
+      seenProductIds.add(it.hyggloProductId);
+      seenSlugs.add(it.slug);
       const components: {inventoryUnitId:any;qty:number}[] = [];
       for (const component of it.stockComponents) {
         const unitId = await ensureUnit(component.masterItemId, `mi-${component.masterItemId}`,
@@ -339,10 +348,19 @@ export const applyCatalog = internalMutation({
         components.push({inventoryUnitId:unitId,qty:component.qty});
       }
 
-      const existing = await ctx.db
+      const slugMatches = await ctx.db
         .query("listings")
         .withIndex("by_slug", (q) => q.eq("slug", it.slug))
-        .first();
+        .take(2);
+      if (slugMatches.length > 1) throw Error("Ambiguous source listing slug");
+      const slugMatch = slugMatches[0];
+      if (slugMatch && slugMatch.hyggloProductId !== it.hyggloProductId) throw Error("Source listing slug belongs to another product");
+      const matching = await ctx.db.query("listings")
+        .withIndex("by_hyggloProductId", q => q.eq("hyggloProductId", it.hyggloProductId)).take(11);
+      const activeMatches = matching.filter(row => row.active);
+      if (matching.length > 10 || activeMatches.length > 1) throw Error("Ambiguous source listing identity");
+      const existing = activeMatches[0] ?? slugMatch ?? (matching.length === 1 ? matching[0] : null);
+      if (!existing && matching.length > 1) throw Error("Ambiguous archived source listing identity");
       const priceFactors = websitePriceFactorsForPolicy(
         it.pricing,
         (existing as any)?.websitePriceFactors,
@@ -353,7 +371,7 @@ export const applyCatalog = internalMutation({
       // shared fields synced from RMv2 every run
       const synced = {
         ...(it.inventoryFacts?{inventoryFacts:it.inventoryFacts}:{}),
-        slug: it.slug,
+        slug: existing?.slug ?? it.slug,
         ...(it.copySourceFingerprint?{copySourceFingerprint:it.copySourceFingerprint}:{}),
         title: it.title,
         category: it.category,
@@ -421,22 +439,23 @@ export const applyCatalog = internalMutation({
           patch.title=existing.title;
         }
         await ctx.db.patch(existing._id, { ...patch, ...automaticMarketingFields(synced, existing) });
+        liveListingIds.add(String(existing._id));
       } else {
-        await ctx.db.insert("listings", { ...synced, ...automaticMarketingFields(synced), specs: it.specs ?? {} });
+        const id = await ctx.db.insert("listings", { ...synced, ...automaticMarketingFields(synced), specs: it.specs ?? {} });
+        liveListingIds.add(String(id));
         listingCount++;
       }
     }
 
     // PRUNE: deactivate sync-managed listings no longer priced/named or removed at source so the storefront mirrors the shop's real inventory. Reversible — if an
     // item is un-retired upstream it re-enters `live` and is re-activated next sync.
-    const liveSlugs = new Set(items.map((i) => i.slug));
     const activeRows = await ctx.db
       .query("listings")
       .withIndex("by_active", (q) => q.eq("active", true))
       .collect();
     let deactivated = 0;
     for (const l of activeRows) {
-      if ((l as any).hyggloProductId != null && !liveSlugs.has(l.slug)) {
+      if ((l as any).hyggloProductId != null && !liveListingIds.has(String(l._id))) {
         await ctx.db.patch(l._id, { active: false });
         deactivated++;
       }
@@ -460,7 +479,7 @@ export const applyCatalog = internalMutation({
 
 /** Immediate, authenticated write-through from the Rental Manager tag tool.
  * Periodic catalogue sync remains the recovery path if this push cannot run. */
-export const applyManagerMarketingTags = internalMutation({
+export const applyManagerMarketingTags = fencedInternalMutation({
   args: {
     changes: v.array(v.object({
       productId: v.number(),
@@ -578,10 +597,8 @@ export const sharedStockSyncFreshness = internalQuery({
   args: { maxAgeMs: v.number() },
   handler: async (ctx, { maxAgeMs }) => {
     if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 1) return null;
-    const state = await ctx.db
-      .query("rmv2_sync_state")
-      .withIndex("by_key", (q) => q.eq("key", "shared-stock-v1"))
-      .first();
+    const state = await readSharedStockState(ctx);
+    if (stockQuarantineEnabled()) return null;
     if (!state || state.status !== "ok" || !Number.isSafeInteger(state.lastSyncedAt)) return null;
     let sourceCheckedAt: number | undefined;
     try { sourceCheckedAt = JSON.parse(state.cursor ?? "null")?.checkedAt; } catch { return null; }
@@ -603,13 +620,68 @@ export const syncHyggloReservations = internalAction({
       });
       if (fresh) return { mirrored: 0, rows: 0, checkedAt: fresh.checkedAt, cached: true };
     }
-    const value:any[] = await rmv2Query("items:sharedStockForStorefront", {});
-    if(value.length!==1 || ![1,2].includes(value[0]?.version) || !Number.isSafeInteger(value[0].checkedAt) || !Array.isArray(value[0].units))
-      throw Error("Invalid Rental Manager shared stock snapshot");
-    if (!isSharedStockSnapshotFresh(value[0].checkedAt, Date.now(), CART_STOCK_SYNC_MAX_AGE_MS))
-      throw Error("Rental Manager shared stock snapshot is stale");
-    const applied = await ctx.runMutation(internal.sync.applySharedStock, {snapshot:value[0]});
-    return { ...applied, checkedAt: value[0].checkedAt, cached: false };
+    const leaseOwner = force === false ? crypto.randomUUID() : undefined;
+    if (leaseOwner && !await ctx.runMutation(internal.sync.acquireForegroundStockLease, {owner:leaseOwner})) throw Error("Stock refresh already in progress");
+    let checkSequence: number | undefined;
+    let failed = true;
+    try {
+      checkSequence = stockQuarantineEnabled() ? await ctx.runMutation(internal.sync.beginSharedStockCheck, {}) : undefined;
+      const value:any[] = await rmv2Query("items:sharedStockForStorefront", {});
+      if(value.length!==1 || ![1,2].includes(value[0]?.version) || !Number.isSafeInteger(value[0].checkedAt) || !Array.isArray(value[0].units))
+        throw Error("Invalid Rental Manager shared stock snapshot");
+      if (!isSharedStockSnapshotFresh(value[0].checkedAt, Date.now(), CART_STOCK_SYNC_MAX_AGE_MS))
+        throw Error("Rental Manager shared stock snapshot is stale");
+      const applied = await ctx.runMutation(internal.sync.applySharedStock, {snapshot:value[0], ...(checkSequence === undefined ? {} : {checkSequence}), ...(leaseOwner ? {leaseOwner} : {})});
+      failed = false;
+      return { ...applied, checkedAt: value[0].checkedAt, cached: false };
+    } catch (error) {
+      if (checkSequence !== undefined) await ctx.runMutation(internal.sync.invalidateSharedStock, { checkSequence });
+      throw error;
+    } finally {
+      if (leaseOwner) await ctx.runMutation(internal.sync.releaseForegroundStockLease, {owner:leaseOwner,failed});
+    }
+  },
+});
+
+export const acquireForegroundStockLease = internalMutation({
+  args:{owner:v.string()}, handler:async(ctx,{owner})=>{
+    const state=await readSharedStockState(ctx); const now=Date.now();
+    if((state?.foregroundLeaseUntil && state.foregroundLeaseUntil>now) || (state?.foregroundRetryAfter && state.foregroundRetryAfter>now)) return false;
+    const lease={foregroundLeaseOwner:owner,foregroundLeaseUntil:now+30000};
+    if(state) await ctx.db.patch(state._id,lease);
+    else await ctx.db.insert('rmv2_sync_state',{key:'shared-stock-v1',lastSyncedAt:0,status:'error',...lease});
+    return true;
+  },
+});
+export const releaseForegroundStockLease = internalMutation({
+  args:{owner:v.string(),failed:v.optional(v.boolean())}, handler:async(ctx,{owner,failed})=>{
+    const state=await readSharedStockState(ctx);
+    if(state?.foregroundLeaseOwner===owner) await ctx.db.patch(state._id,{foregroundLeaseOwner:undefined,foregroundLeaseUntil:undefined,foregroundRetryAfter:failed ? Date.now()+3000 : undefined});
+  },
+});
+
+export const beginSharedStockCheck = internalMutation({
+  args: {},
+  handler: async ctx => {
+    const state = await readSharedStockState(ctx);
+    const previous = state?.stockCheckSequence ?? 0;
+    if (!Number.isSafeInteger(previous) || previous < 0 || !Number.isSafeInteger(previous + 1)) throw Error("Invalid stock check sequence");
+    const checkSequence = previous + 1;
+    const quarantine = stockQuarantineEnabled() ? await readStockQuarantine(ctx) : null;
+    const generation = quarantine ? { stockCheckGeneration: quarantine.generation, stockCheckGenerationSequence: checkSequence } : {};
+    if (state) await ctx.db.patch(state._id, { stockCheckSequence: checkSequence, ...generation });
+    else await ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", lastSyncedAt: 0, status: "error", stockCheckSequence: checkSequence, ...generation });
+    return checkSequence;
+  },
+});
+
+export const invalidateSharedStock = internalMutation({
+  args: { checkSequence: v.number() },
+  handler: async (ctx, { checkSequence }) => {
+    const state = await readSharedStockState(ctx);
+    if (!state || !Number.isSafeInteger(checkSequence) || checkSequence < 1 || checkSequence > (state.stockCheckSequence ?? 0)) throw Error("Invalid stock check sequence");
+    if (checkSequence > (state.stockCheckSuccessSequence ?? 0) && checkSequence > (state.stockCheckFailureSequence ?? 0))
+      await ctx.db.patch(state._id, { status: "error", stockCheckFailureSequence: checkSequence });
   },
 });
 
@@ -617,18 +689,23 @@ export const syncHyggloReservations = internalAction({
  * after the atomic import also includes website/subscription reservations. */
 export const refreshCartStock = action({
   args:{items:v.array(stockRequest)},
-  handler:async(ctx,{items}):Promise<{checkedAt:number;availability:Record<string,{available:number;demanded:number;ok:boolean}>}>=>{
-    if(!items.length||items.length>100||items.some(i=>!Number.isSafeInteger(i.start)||!Number.isSafeInteger(i.end)||i.end<i.start||i.end-i.start>365*86400000))throw Error("Invalid basket stock request");
+  handler:async(ctx,{items}):Promise<{checkedAt:number;availability:Record<string,{available:number;demanded:number;ok:boolean}>;lines:Array<{available:number;demanded:number;ok:boolean}>}>=>{
+    try { validateCartStockItems(items, false); } catch { throw Error("Invalid basket stock request"); }
     try {
       const stock = await ctx.runAction(internal.sync.syncHyggloReservations,{force:false});
-      const availability=await ctx.runQuery(api.availability.forCart,{items});
+      const projection=await ctx.runQuery(api.availability.forCartLines,{items});
+      const availability=projection.grouped;
       const confirmedAvailability: Record<string,{available:number;demanded:number;ok:boolean}> = {};
       for (const [listingId, item] of Object.entries(availability)) {
         if (typeof item.ok !== "boolean" || item.stockStatus === "refresh_required")
           throw Error("Rental Manager stock is not fresh enough to confirm availability");
         confirmedAvailability[listingId] = { available: item.available, demanded: item.demanded, ok: item.ok };
       }
-      return {checkedAt:stock.checkedAt,availability:confirmedAvailability};
+      const lines=projection.lines.map(item=>{
+        if (typeof item.ok !== "boolean" || item.stockStatus === "refresh_required") throw Error("Rental Manager stock is not fresh enough to confirm availability");
+        return {available:item.available,demanded:item.demanded,ok:item.ok};
+      });
+      return {checkedAt:stock.checkedAt,availability:confirmedAvailability,lines};
     } catch {
       throw new ConvexError({code:"STOCK_CHECK_UNAVAILABLE",message:"We couldn't check equipment availability. Please try again before checkout."});
     }
@@ -662,12 +739,17 @@ export const refreshDemandFromRmv2 = internalAction({
 
 /** Atomically replace shared occupancy and current capacity. Older parallel
  * responses cannot erase a newer source snapshot or release its held units. */
-export const applySharedStock = internalMutation({
-  args:{snapshot:v.object({version:v.number(),turnaroundBufferMinutes:v.optional(v.number()),checkedAt:v.number(),units:v.array(v.object({masterItemId:v.string(),active:v.boolean(),quantityOwned:v.number(),windows:v.array(v.object({start:v.number(),end:v.number(),qty:v.number()}))}))})},
-  handler:async(ctx,{snapshot})=>{
+export const applySharedStock = fencedInternalMutation({
+  args:{snapshot:v.object({version:v.number(),turnaroundBufferMinutes:v.optional(v.number()),checkedAt:v.number(),stockReviewEpoch:v.optional(v.number()),stockGeneration:v.optional(v.number()),units:v.array(v.object({masterItemId:v.string(),active:v.boolean(),quantityOwned:v.number(),windows:v.array(v.object({start:v.number(),end:v.number(),qty:v.number()}))}))}),checkSequence:v.optional(v.number()),leaseOwner:v.optional(v.string())},
+  handler:async(ctx,{snapshot,checkSequence,leaseOwner})=>{
+    if(leaseOwner){const lease=await readSharedStockState(ctx);if(lease?.foregroundLeaseOwner!==leaseOwner || !lease.foregroundLeaseUntil || lease.foregroundLeaseUntil<=Date.now())throw Error('Stock refresh lease expired');}
     const key="shared-stock-v1", seen=new Set<string>();
+    const generationContract = process.env.SHARED_STOCK_SNAPSHOT_GENERATION_EXPERIMENTAL === "true";
+    if (generationContract && (!Number.isSafeInteger(snapshot.stockGeneration) || snapshot.stockGeneration! < 1)) throw Error("Invalid shared stock generation");
     if((snapshot.version===2&&snapshot.turnaroundBufferMinutes!==60)||![1,2].includes(snapshot.version) || !isSharedStockSnapshotFresh(snapshot.checkedAt, Date.now(), CART_STOCK_SYNC_MAX_AGE_MS))
       throw Error("Invalid shared stock snapshot time");
+    if ((snapshot.stockReviewEpoch !== undefined && (!Number.isSafeInteger(snapshot.stockReviewEpoch) || snapshot.stockReviewEpoch < 0)) ||
+        (stockQuarantineEnabled() && snapshot.stockReviewEpoch === undefined)) throw Error("Invalid shared stock review epoch");
     for(const unit of snapshot.units) {
       if(!unit.masterItemId.trim() || seen.has(unit.masterItemId) || !Number.isSafeInteger(unit.quantityOwned) || unit.quantityOwned<0 || (!unit.active&&unit.quantityOwned!==0))
         throw Error("Invalid shared physical pool");
@@ -678,12 +760,30 @@ export const applySharedStock = internalMutation({
         priorEnd=window.end;
       }
     }
-    const fingerprint=JSON.stringify({version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,units:snapshot.units}), state=await ctx.db.query("rmv2_sync_state").withIndex("by_key",q=>q.eq("key",key)).first();
+    const fingerprint=JSON.stringify({version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,units:snapshot.units}), state=await readSharedStockState(ctx);
+    if (stockQuarantineEnabled() && (!state || !Number.isSafeInteger(checkSequence) || checkSequence! < 1 || checkSequence! > (state.stockCheckSequence ?? 0) || checkSequence! <= (state.stockCheckFailureSequence ?? 0)))
+      throw Error("A newer stock check failed; refresh availability again.");
+    const quarantine = stockQuarantineEnabled() ? await readStockQuarantine(ctx) : null;
+    if (quarantine && (state?.stockCheckGenerationSequence !== checkSequence || state.stockCheckGeneration !== quarantine.generation || quarantine.blocked))
+      throw Error("This stock check has already been superseded by a quarantine change.");
+    if (quarantine && snapshot.stockReviewEpoch! < (quarantine.minimumManagerEpoch ?? 0))
+      throw Error("Rental Manager stock predates the required recovery epoch.");
     const prior=state?.cursor?JSON.parse(state.cursor):null;
+    if (generationContract && prior?.stockGeneration !== undefined && (!Number.isSafeInteger(prior.stockGeneration) || prior.stockGeneration < 1 || snapshot.stockGeneration! < prior.stockGeneration)) throw Error("Stale shared stock generation");
+    if (generationContract && prior?.stockGeneration === snapshot.stockGeneration && prior?.fingerprint !== fingerprint) throw Error("Conflicting shared stock generation");
+    if (stockQuarantineEnabled() && checkSequence! <= (state!.stockCheckSuccessSequence ?? 0)) {
+      if (checkSequence !== state!.stockCheckSuccessSequence || state!.status !== "ok" ||
+          !prior || prior.checkedAt !== snapshot.checkedAt || prior.fingerprint !== fingerprint || prior.stockReviewEpoch !== snapshot.stockReviewEpoch)
+        throw Error("This stock check has already been superseded.");
+    }
+    const priorEpoch = prior?.maxStockReviewEpoch ?? prior?.stockReviewEpoch;
+    if (snapshot.stockReviewEpoch !== undefined && Number.isSafeInteger(priorEpoch) && snapshot.stockReviewEpoch < priorEpoch)
+      throw Error("Stale shared stock review epoch");
     if(prior && snapshot.checkedAt<prior.checkedAt)throw Error("Stale shared stock snapshot");
     if(prior && snapshot.checkedAt===prior.checkedAt) {
-      if(prior.fingerprint!==fingerprint)throw Error("Conflicting shared stock snapshot");
+      if(prior.fingerprint!==fingerprint || prior.stockReviewEpoch !== snapshot.stockReviewEpoch || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))throw Error("Conflicting shared stock snapshot");
     }
+    const cursor = JSON.stringify({checkedAt:snapshot.checkedAt,version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,fingerprint,stockReviewEpoch:snapshot.stockReviewEpoch,maxStockReviewEpoch:snapshot.stockReviewEpoch ?? priorEpoch,...(generationContract ? {stockGeneration:snapshot.stockGeneration} : {}),...(quarantine ? {quarantineGeneration:quarantine.generation} : {})});
     // Collect inventory once. The previous path did one indexed document read
     // per shared pool and then read the whole table again to find removed
     // pools, duplicating every matched unit on every stock receipt.
@@ -714,7 +814,7 @@ export const applySharedStock = internalMutation({
       // A fresh identical provider receipt must not churn hundreds of physical
       // reservations. Advance freshness only after verifying every stored pool
       // and window; a newly mapped pool or corrupt ledger still repairs below.
-      if(snapshot.checkedAt!==prior.checkedAt)await ctx.db.patch(state!._id,{lastSyncedAt:Date.now(),status:"ok",cursor:JSON.stringify({checkedAt:snapshot.checkedAt,version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,fingerprint})});
+      if(snapshot.checkedAt!==prior.checkedAt || state!.status!=="ok" || checkSequence !== undefined || (generationContract && prior.stockGeneration !== snapshot.stockGeneration))await ctx.db.patch(state!._id,{lastSyncedAt:Date.now(),status:"ok",cursor,...(checkSequence === undefined ? {} : {stockCheckSuccessSequence:Math.max(checkSequence,state!.stockCheckSuccessSequence ?? 0)})});
       return {mirrored:0,rows:snapshot.units.length,alreadyApplied:true};
     }
     for(const row of old)await ctx.db.delete(row._id);
@@ -726,7 +826,7 @@ export const applySharedStock = internalMutation({
         await ctx.db.insert("reservations",{inventoryUnitId:unit._id,...window,endExclusive:true,stockWindowVersion:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,source:"hygglo",status:"confirmed",externalRef:`shared:${source.masterItemId}:${index}`});mirrored++;
       }
     }
-    const record={key,lastSyncedAt:Date.now(),status:"ok",cursor:JSON.stringify({checkedAt:snapshot.checkedAt,version:snapshot.version,turnaroundBufferMinutes:snapshot.turnaroundBufferMinutes,fingerprint})};
+    const record={key,lastSyncedAt:Date.now(),status:"ok",cursor,...(checkSequence === undefined ? {} : {stockCheckSuccessSequence:Math.max(checkSequence,state?.stockCheckSuccessSequence ?? 0)})};
     if(state)await ctx.db.patch(state._id,record);else await ctx.db.insert("rmv2_sync_state",record);
     return {mirrored,rows:snapshot.units.length};
   },
@@ -734,7 +834,7 @@ export const applySharedStock = internalMutation({
 
 /** Mark listings as marketing-only (locally suppressed) by title regex or exact slug — they
  * are deactivated now and STAY inactive through every sync. Pass suppressed:false to restore. */
-export const setSuppressed = internalMutation({
+export const setSuppressed = fencedInternalMutation({
   // onlyNeverRented: SAFETY — when suppressing, skip any item that has real rental
   // demand (demandScore > 0) so a broad brand pattern can never hide proven inventory.
   args: { match: v.string(), suppressed: v.boolean(), onlyNeverRented: v.optional(v.boolean()) },
@@ -756,7 +856,7 @@ export const setSuppressed = internalMutation({
   },
 });
 
-export const suppressByIds = internalMutation({
+export const suppressByIds = fencedInternalMutation({
   args: { ids: v.array(v.id("listings")), suppressed: v.boolean() },
   handler: async (ctx, { ids, suppressed }) => {
     for (const id of ids) await ctx.db.patch(id, suppressed ? { suppressed: true, active: false } : { suppressed: false });
@@ -793,7 +893,7 @@ export const reconcileCameras = action({
 });
 
 // apply vision-validated itemType corrections (one-off, from scripts/vision-cat.mjs)
-export const setItemTypes = mutation({
+export const setItemTypes = fencedMutation({
   args: { token: v.string(), updates: v.array(v.object({ id: v.id("listings"), itemType: v.string() })) },
   handler: async (ctx, { token, updates }) => {
     await assertAdmin(ctx, token, "sync.setItemTypes");
@@ -803,7 +903,7 @@ export const setItemTypes = mutation({
   },
 });
 
-export const reclassify = mutation({
+export const reclassify = fencedMutation({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
     await assertAdmin(ctx, token, "sync.reclassify");
@@ -870,7 +970,7 @@ export const respec = mutation({
 });
 
 
-export const applyClassification = mutation({
+export const applyClassification = fencedMutation({
   args: { token: v.string(), items: v.array(v.object({ id: v.id("listings"), itemType: v.string(), category: v.string(), isPackage: v.boolean(), specs: v.any() })) },
   handler: async (ctx, { token, items }) => {
     await assertAdmin(ctx, token, "sync.applyClassification");

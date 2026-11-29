@@ -10,6 +10,7 @@ import { rentalStageLabel } from "../../shared/rentalReadiness";
 import { RenterRentalTools } from "./rentals/RenterRentalTools";
 import { SmartImage } from "./SmartImage";
 import { ChatErrorBoundary } from "./rentals/ChatErrorBoundary";
+import { canSwitchRenterConversation } from "@/lib/chatSwitchGuard";
 import {
   rentalTitle,
   rentalDate,
@@ -35,9 +36,6 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
   const [selected, setSelected] = useState<string | null>(
     focusBookingId ?? null,
   );
-  useEffect(() => {
-    if (focusBookingId) setSelected(focusBookingId);
-  }, [focusBookingId]);
   const direct = useQuery(
     api.rentalChat.getConversation,
     token && selected && selected !== "general"
@@ -57,6 +55,24 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
         : (rows.find((r) => r.status === "active") ??
           rows.find((r) => r.status === "confirmed") ??
           rows[0]);
+  const currentConversation = useRef<string>(focus?._id ?? "general");
+  currentConversation.current = focus?._id ?? (selected && selected !== "general" ? selected : "general");
+  function selectConversation(bookingId: string) {
+    if (bookingId === currentConversation.current) return;
+    if (!canSwitchRenterConversation()) return;
+    setSelected(bookingId);
+  }
+  useEffect(() => {
+    if (focusBookingId) selectConversation(focusBookingId);
+  }, [focusBookingId]);
+  useEffect(() => {
+    const openConversation = (event: Event) => {
+      const bookingId = (event as CustomEvent<{ bookingId?: string }>).detail?.bookingId;
+      selectConversation(bookingId || "general");
+    };
+    window.addEventListener("dbc:open-rental-chat", openConversation);
+    return () => window.removeEventListener("dbc:open-rental-chat", openConversation);
+  }, []);
   useEffect(() => {
     const scroll = () => {
       const button = sidebar.current?.querySelector<HTMLElement>(
@@ -86,6 +102,10 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
       !rows.some((r) => r._id === selected))
   )
     return <p className="text-sm text-white/40">Loading your conversations…</p>;
+  const visibleRows = focus && !rows.some((row) => row._id === focus._id)
+    ? [focus, ...rows]
+    : rows;
+  const unavailable = selected && selected !== "general" && direct === null && !rows.some(row => row._id === selected);
   return (
     <div className={`${chatStyles.inbox} ${chatStyles.renterInbox}`} data-renter-support={focus ? "false" : "true"}>
       <aside ref={sidebar} aria-label="Your conversations" className={`${chatStyles.directory} ${chatStyles.renterDirectory} flex gap-2 overflow-x-auto lg:flex-col`}>
@@ -93,8 +113,8 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
           Conversations
         </h2>
         <button
-          aria-current={!focus}
-          onClick={() => setSelected("general")}
+          aria-current={selected === "general" || (!selected && !focus)}
+          onClick={() => selectConversation("general")}
           className={chatStyles.renterThread}
         >
           <span className={chatStyles.renterThreadIcon}><GafferIcon className="h-6 w-6" /></span>
@@ -105,11 +125,11 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
             </span>
           )}
         </button>
-        {rows?.map((r) => (
+        {visibleRows.map((r) => (
           <button
             key={r._id}
             aria-current={focus?._id === r._id}
-            onClick={() => setSelected(r._id)}
+            onClick={() => selectConversation(r._id)}
             className={chatStyles.renterThread}
           >
             <span className={chatStyles.renterThreadIcon}>
@@ -138,13 +158,20 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
         {status === "CanLoadMore" && (
           <button
             onClick={() => loadMore(30)}
-            className="rounded-2xl border border-white/10 p-3 text-xs text-white/50"
+            onFocus={(event) => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })}
+            className="min-h-11 shrink-0 rounded-2xl border border-[#e5c18a]/25 bg-white/[.035] px-4 py-3 text-xs font-semibold text-[#f0d2ac] transition-colors [scroll-snap-align:start] hover:border-[#e5c18a]/50 hover:bg-white/[.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 motion-reduce:transition-none"
           >
             Older rental conversations
           </button>
         )}
       </aside>
-      <RentalConversation
+      {unavailable ? <section role="status" className="flex min-w-0 items-center justify-center p-4 text-center">
+        <div className="w-full max-w-md rounded-3xl border border-white/15 bg-white/[.06] p-6 shadow-xl backdrop-blur-xl">
+          <p className="text-base font-semibold text-white">This rental conversation isn’t available to this account.</p>
+          <p className="mt-2 text-sm text-white/75">Sign in with your checkout email, or ask us for help.</p>
+          <button type="button" onClick={() => selectConversation("general")} className="mt-5 min-h-11 rounded-xl border border-[#e5c18a]/45 px-4 py-2 text-sm font-semibold text-[#f8dfba] hover:bg-white/[.07]">Open account support</button>
+        </div>
+      </section> : <RentalConversation
         renterWorkspace
         key={focus?._id ?? "general"}
         token={token}
@@ -162,7 +189,7 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
         handoverDetails={focus?.handoverDetails ?? undefined}
         escalated={focus?.escalated}
         tools={focus ? <RenterRentalTools token={token} bookingId={focus._id} /> : undefined}
-      />
+      />}
     </div>
   );
 }

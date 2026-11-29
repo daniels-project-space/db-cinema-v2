@@ -93,8 +93,8 @@ export function buildEffectiveComponentAllocation(input: {
   const facts = new Map<string, ComponentFacts>();
   for (const fact of input.facts) {
     if (!identifier(fact.unitId) || facts.has(fact.unitId)) throw Error("Invalid component replacement data.");
-    checkedInteger(fact.replacementValuePence, 0);
-    checkedInteger(fact.weightGrams, 0);
+    checkedInteger(fact.replacementValuePence, 1);
+    checkedInteger(fact.weightGrams, 1);
     facts.set(fact.unitId, fact);
   }
   let replacementValuePence = 0, weightGrams = 0;

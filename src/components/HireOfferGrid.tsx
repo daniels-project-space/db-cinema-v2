@@ -10,7 +10,6 @@ export function HireOfferGrid({ offers, showContents = false }: { offers: Discov
       {offer.daily !== null && <span className="mt-2 block text-sm text-white/65">£{formatRate(offer.daily)} per day{offer.minimumRentalDays > 1 ? ` · ${offer.minimumRentalDays}-day minimum` : ""}</span>}
       {showContents && offer.included?.length ? <span className="mt-3 block text-sm leading-relaxed text-white/60"><span className="font-medium text-white/75">Listed in this kit: </span>{offer.included.join(" · ")}</span> : null}
       {showContents && offer.lensMount && <span className="mt-2 block text-xs text-white/55">Listed lens mount: {offer.lensMount}. Check adapters and the full kit before booking.</span>}
-      {showContents && offer.needsConfirmation && <span className="mt-2 block text-xs text-amber-200">Some accessories need confirmation; see the full listing.</span>}
       {showContents && offer.optionalAvailable && <span className="mt-2 block text-xs text-white/55">Optional equipment may be available; see the full listing.</span>}
       <span className="mt-3 block text-sm text-accent-400">See included equipment &amp; check dates →</span>
     </Link>

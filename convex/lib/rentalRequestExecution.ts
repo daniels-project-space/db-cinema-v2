@@ -1,4 +1,4 @@
-import { belongsToRentalAccount } from "./rentalAccount";
+import { rentalOwnedByAccount } from "./rentalAccount";
 
 export type RequestOperation = "reschedule" | "cancellation" | "handover";
 
@@ -8,7 +8,7 @@ export async function approvedRequest(ctx: any, booking: any, id: any, operation
   const request = await ctx.db.get(id);
   const account = request ? await ctx.db.get(request.accountId) : null;
   const kind = operation === "reschedule" ? "dates" : operation === "cancellation" ? "cancel" : "handover";
-  if (!request || request.bookingId !== booking?._id || request.kind !== kind || request.status !== "approved" || !belongsToRentalAccount(booking, account))
+  if (!request || request.bookingId !== booking?._id || request.kind !== kind || request.status !== "approved" || !(await rentalOwnedByAccount(ctx, booking, account)))
     throw Error("Choose an approved request for this rental and operation.");
   if (request.execution && (request.execution.operation !== operation || request.execution.operationKey !== operationKey))
     throw Error("The agreed operation has changed. Discuss and approve a new request.");

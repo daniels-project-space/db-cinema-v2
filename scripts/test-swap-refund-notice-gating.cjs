@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables, setMock } = require("./lib/rentalTestHarness.cjs");
 
 const messages = [];
 const notifications = [];
@@ -46,11 +46,11 @@ async function record(refund, status, stripeRefundId) {
   await record(swapRefund, "pending", "re_swap_pending");
   assert.equal(messages.length, 1, "A pending swap refund gets one chat progress update");
   assert.match(messages[0].text, /still shows the original equipment/i, "The pending update does not imply the swap is complete");
-  assert.equal(scheduled.length, 0, "A swap refund does not send the generic refund email");
+  assert.equal((tables.get("rental_email_deliveries") ?? []).length, 0, "A swap refund does not send the generic refund email");
 
   await record(swapRefund, "succeeded", "re_swap_pending");
   assert.equal(messages.length, 1, "Generic refund success is withheld until the swap transaction applies the basket");
-  assert.equal(scheduled.length, 0, "A swap refund does not queue a duplicate generic success email");
+  assert.equal((tables.get("rental_email_deliveries") ?? []).length, 0, "A swap refund does not queue a duplicate generic success email");
 
   const ordinaryRefund = put("rental_refunds", {
     bookingId: booking._id,
@@ -66,7 +66,11 @@ async function record(refund, status, stripeRefundId) {
   await record(ordinaryRefund, "succeeded", "re_deposit");
   assert.equal(messages.length, 2, "Ordinary rental refunds still send their generic chat notice");
   assert.match(messages[1].text, /succeeded/i);
-  assert.equal(scheduled.length, 1, "Ordinary rental refunds still send their email");
+  const deliveries = tables.get("rental_email_deliveries") ?? [];
+  assert.equal(deliveries.length, 1, "Ordinary rental refunds still queue their email");
+  assert.equal(deliveries[0].kind, "refund_invoice");
+  assert.equal(deliveries[0].refundId, ordinaryRefund._id);
+  assert.ok(scheduled.some(([, ref, args]) => ref === "rentalEmailDelivery.dispatchOne" && args.deliveryId === deliveries[0]._id));
   assert.equal(notifications.length, 0);
 
   console.log("PASS swap refund notice gating: pending is clear, generic swap success is withheld, ordinary refund notices remain enabled");

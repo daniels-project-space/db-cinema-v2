@@ -88,7 +88,7 @@ export async function POST(req: NextRequest) {
           pickupTime: i.pickupTime, returnTime: i.returnTime, qty: i.qty ?? 1,
         })),
       });
-      if ((av?.available ?? 0) <= 0 || !av.pickupSlots?.includes(window.pickupTime) || !av.returnSlots?.includes(window.returnTime)) continue;
+      if (av?.unknownCartDemand || (av?.available ?? 0) <= 0 || !av.pickupSlots?.includes(window.pickupTime) || !av.returnSlots?.includes(window.returnTime)) continue;
       const q = currentQuote(cand, days);
       upgrades.push({
         listingId: cand._id, slug: cand.slug, title: cand.title,

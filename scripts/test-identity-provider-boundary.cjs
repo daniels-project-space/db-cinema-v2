@@ -4,7 +4,8 @@ class StripeFixture {identity={verificationSessions:{create:async params=>{creat
 h.setMock('stripe',{default:StripeFixture});
 process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.APP_URL='https://dbcinemarentals.com';
 const bookings=h.load('convex/bookings.ts'),identity=h.load('convex/identity.ts');
-const account=h.put('accounts',{email:'owner@example.invalid'}),foreign=h.put('accounts',{email:'foreign@example.invalid'});
+const account=h.put('accounts',{email:'owner@example.invalid',normalizedEmail:'owner@example.invalid'}),foreign=h.put('accounts',{email:'foreign@example.invalid',normalizedEmail:'foreign@example.invalid'});
+h.put('normalized_account_email_migrations',{key:'accounts-v1',cursor:null,complete:true,updatedAt:Date.now()});
 h.put('sessions',{token:'owner',accountId:account._id,expiresAt:Date.now()+600000});h.put('sessions',{token:'foreign',accountId:foreign._id,expiresAt:Date.now()+600000});h.put('sessions',{token:'expired',accountId:account._id,expiresAt:Date.now()-1});
 const legacy=h.put('bookings',{accountId:account._id,guestEmail:account.email,status:'confirmed',idVerifyStatus:'processing',lineItems:[],stripeCheckoutSessionId:'cs_fixture',stripeIdentitySessionId:'vs_fixture'});
 const emailOnly=h.put('bookings',{guestEmail:account.email,status:'confirmed',idVerifyStatus:'processing',lineItems:[],stripeCheckoutSessionId:'cs_email_fixture',stripeIdentitySessionId:'vs_email_fixture'});
@@ -37,16 +38,31 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,args)=>{a
  afterRetrieve=async()=>{legacy.status='cancelled'};await assert.rejects(identity.refresh.handler(ctx,{bookingId:legacy._id,token:'owner'}),/not available/);assert.equal(legacy.idVerifyStatus,'processing');legacy.status='confirmed';
  afterRetrieve=async()=>{account.blockedAt=Date.now()};await assert.rejects(identity.refresh.handler(ctx,{bookingId:legacy._id,token:'owner'}),/not available/);assert.equal(legacy.idVerifyStatus,'processing');delete account.blockedAt;afterRetrieve=undefined;
  assert.equal((await identity.refresh.handler(ctx,{bookingId:legacy._id,token:'owner'})).status,'verified');assert.equal(legacy.idVerifyStatus,'verified');
- const accountNow=Date.now(),day=86400000,accountFixtures=new Map([
-  ['expired',{_id:'accounts-expired',idVerified:true,idSessionId:'vs_fixture',rentalVerification:{verifiedAt:accountNow-90*day,expiresAt:accountNow+day}}],
-  ['active',{_id:'accounts-active',idVerified:false,rentalVerification:{verifiedAt:accountNow-89*day,expiresAt:accountNow-1}}],
-  ['legacy',{_id:'accounts-legacy',idVerified:true,idSessionId:'vs_fixture'}],
- ]);
- const accountCtx={runQuery:async(ref,{token})=>{assert.equal(String(ref),'accounts._byToken');return accountFixtures.get(token)??null;},runMutation:async()=>{throw Error('an unbounded legacy flag must not be renewed');}};
+ const initialVerification=legacy.idVerifiedAt;
+ legacy.idVerifiedAt=initialVerification-10000;legacy.verificationExpiresAt=legacy.idVerifiedAt+90*86400000;
+ await identity.refresh.handler(ctx,{bookingId:legacy._id,token:'owner'});
+ assert.equal(legacy.idVerifiedAt,initialVerification-10000,'refreshing the same approved session cannot restart the verification clock');
+ assert.equal(legacy.verificationExpiresAt,initialVerification-10000+90*86400000,'refresh preserves the original 90-day deadline');
+ legacy.verificationExpiresAt=initialVerification+1000;
+ await identity.refresh.handler(ctx,{bookingId:legacy._id,token:'owner'});
+ assert.equal(legacy.verificationExpiresAt,initialVerification+1000,'refresh cannot extend an earlier recorded expiry');
+ delete legacy.idVerifiedAt;delete legacy.verificationExpiresAt;
+ await identity.refresh.handler(ctx,{bookingId:legacy._id,token:'owner'});
+ assert.equal(legacy.idVerifiedAt,undefined,'an undated prior approval does not acquire a fabricated approval date on refresh');
+ assert.equal(legacy.verificationExpiresAt,undefined,'an undated prior approval does not gain a new 90-day expiry');
+ const accountNow=Date.now(),day=86400000,accounts=h.load('convex/accounts.ts');
+ account.name='Owner';account.address='1 Example Road';account.emailVerifiedAt=accountNow-1000;
+ const source=h.put('bookings',{accountId:account._id,accountAccessRequired:false,guestEmail:account.email,agreementName:account.name,billingAddress:account.address,status:'returned',verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:accountNow-89*day,diditSessionId:'didit-account-proof',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
+ account.rentalVerification={sourceBookingId:source._id,name:'owner',address:'1 example road',verifiedAt:source.idVerifiedAt,expiresAt:accountNow-1};
+ const archive=h.put('verification_archives',{accountId:account._id,bookingId:source._id,sessionId:source.diditSessionId,status:'complete'});
+ require('./lib/verificationFiles.cjs').seedVerificationFiles(h.put,archive);
+ const accountCtx={...ctx,runQuery:async(ref,args)=>{assert.equal(String(ref),'accounts._verificationBadgeByToken');return accounts._verificationBadgeByToken.handler(ctx,args);},runMutation:async()=>{throw Error('an unbounded legacy flag must not be renewed');}};
  const retrievalsBefore= retrieved;
- assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'expired'})).status,'required','the exact 90-day cutoff wins even if stored expiry is later and an old Stripe session exists');
- assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'active'})).status,'verified','a canonical grant before expiry remains verified even if its stored expiry field is stale');
- assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'legacy'})).status,'required','a legacy boolean without a time-bounded grant is not current verification');
+ assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'owner'})).status,'verified','a proven unexpired grant remains current despite a stale cached expiry');
+ archive.status='pending';assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'owner'})).status,'required','a missing archive cannot claim verified');archive.status='complete';
+ source.verificationChecks.address='rejected';assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'owner'})).status,'required','a rejected source cannot claim verified');source.verificationChecks.address='approved';
+ source.idVerifiedAt=accountNow-90*day;account.rentalVerification.verifiedAt=source.idVerifiedAt;assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'owner'})).status,'required','the exact 90-day cutoff applies');
+ assert.equal((await identity.refreshAccount.handler(accountCtx,{token:'foreign'})).status,'required','another account cannot access the badge');
  assert.equal(retrieved,retrievalsBefore,'account refresh does not resurrect stale provider or legacy status without a current grant');
  console.log('PASS retired Stripe Identity creation and authorized legacy refresh: no provider spend, owner and checkout-session access, unknown/Didit isolation, exact provider binding and stale-session race. Synthetic provider and data only.');
 })().catch(error=>{console.error(error);process.exitCode=1});

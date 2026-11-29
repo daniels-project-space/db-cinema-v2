@@ -6,12 +6,18 @@ const path = require('node:path');
 const ts = require('typescript');
 const reviewNotices = [];
 const rentalEmailCalls = [];
+const archiveCalls = [];
+const compiledSources = new Map();
 
 function load(file) {
   const filename = path.resolve(__dirname, '..', file);
-  const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
-  }).outputText;
+  let source = compiledSources.get(filename);
+  if (source === undefined) {
+    source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true },
+    }).outputText;
+    compiledSources.set(filename, source);
+  }
   const mod = { exports: {} };
   const refs = new Proxy({}, { get: (_, group) => new Proxy({}, { get: (_, name) => `${String(group)}:${String(name)}` }) });
   const mock = {
@@ -24,7 +30,8 @@ function load(file) {
     './lib/adminPush': { queueOwnerNotification: async (_ctx, notice) => { reviewNotices.push(notice); } },
     './lib/rentalEmailQueue': { queueRentalEmail: async (...args) => { rentalEmailCalls.push(args); return 'test-email-delivery'; } },
     './lib/rentalExposure': { assertRenterExposure: async () => ({}), renterExposure: async () => ({}), replacementValues: async () => ({}), attachRenterPerson: async () => {} },
-    './verificationArchive': { queueVerificationArchive: async () => {}, assertVerificationArchive: async () => {} },
+    './verificationArchive': { queueVerificationArchive: async (...args) => { archiveCalls.push(args); }, assertVerificationArchive: async () => {},
+      saveAccountDiditVerificationWithArchive: async (...args) => load('convex/lib/verificationReuse.ts').saveAccountDiditVerification(...args,{assertArchive:async()=>{},hasIntegrity:async()=>true}) },
   };
   new Function('require', 'module', 'exports', source)((name) => {
     if (name in mock) return mock[name];
@@ -45,7 +52,17 @@ Object.assign(process.env, {
   DIDIT_APPLICATION_ID: 'application-1', DIDIT_ENVIRONMENT: 'sandbox', INVOICE_SECRET:'didit-test-identity-secret',
 });
 
-const { webhook, bookingSession, adminReview, reconcileOpenSessions, reconcileAmbiguousWebhook, refreshProgress } = load('convex/didit.ts');
+const { webhook, bookingSession, adminReview, adminResubmissionOptions, reconcileOpenSessions, reconcileAmbiguousWebhook, refreshProgress, recoverUnknownCreation } = load('convex/didit.ts');
+const { belongsToRentalAccount } = load('convex/lib/rentalAccount.ts');
+for (const operation of [bookingSession, refreshProgress]) {
+  const handler = operation.handler;
+  operation.handler = (ctx, args) => handler({ ...ctx, runQuery: async (ref, queryArgs) => {
+    if (ref !== 'accounts:_ownsRental') return ctx.runQuery(ref, queryArgs);
+    const account = await ctx.runQuery('accounts:_byToken', { token: queryArgs.token });
+    const booking = await ctx.runQuery('bookings:verificationAccess', { bookingId: queryArgs.bookingId });
+    return belongsToRentalAccount(booking, account);
+  } }, args);
+}
 const { setDiditResult, setDiditSession, adminSetIdStatus, setDiditManualReview, retryPaidDiditConfirmation, claimDiditProgressRefresh } = load('convex/bookings.ts');
 const { assertDiditCheckoutCapacity } = load('convex/lib/diditCapacity.ts');
 const reviewClaims = load('convex/diditReviewClaims.ts');
@@ -63,9 +80,9 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
 
 (async () => {
   const now = Math.floor(Date.now() / 1000);
-  const retryBooking = {_id:'booking-confirmation-retry',status:'pending_verification',verificationProvider:'didit',diditSessionId:'approved-session',idVerifyStatus:'verified',guestEmail:'omar@example.invalid',checkoutPaidAt:now*1000,stripeCheckoutSessionId:'cs-paid',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
+  const retryBooking = {_id:'booking-confirmation-retry',status:'pending_verification',verificationProvider:'didit',diditSessionId:'approved-session',idVerifyStatus:'verified',idVerifiedAt:now*1000,diditDecisionAt:now*1000,guestEmail:'omar@example.invalid',checkoutPaidAt:now*1000,stripeCheckoutSessionId:'cs-paid',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
   const confirmationJobs=[];
-  const retryMutationCtx={db:{get:async id=>id===retryBooking._id?retryBooking:null,patch:async(_id,patch)=>Object.assign(retryBooking,patch)},scheduler:{runAfter:async(...args)=>confirmationJobs.push(args)}};
+  const retryMutationCtx={db:{get:async id=>id===retryBooking._id?retryBooking:null,patch:async(_id,patch)=>Object.assign(retryBooking,patch),query:()=>({withIndex:()=>({take:async()=>[]})})},scheduler:{runAfter:async(...args)=>confirmationJobs.push(args)}};
   const diditFetch=globalThis.fetch;
   globalThis.fetch=async()=>({ok:true,status:200,json:async()=>({session_id:'approved-session',session_kind:'user',vendor_data:`dbc-booking-${retryBooking._id}`,contact_details:{email:retryBooking.guestEmail},workflow_id:'workflow-1',status:'Approved',id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}],decision_trace:{decided_at:new Date(now*1000).toISOString()}})});
   try {
@@ -73,6 +90,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       if(ref==='adminAuth:assertAdminInternal')return true;
       if(ref==='bookings:claimDiditProgressRefresh')return claimDiditProgressRefresh.handler(retryMutationCtx,args);
       if(ref==='bookings:retryPaidDiditConfirmation')return retryPaidDiditConfirmation.handler(retryMutationCtx,args);
+      if(ref==='bookings:markDiditSuccessfulRead')return true;
       throw Error(`Unexpected verification recovery call: ${ref}`);
     }},{bookingId:retryBooking._id,accountToken:'admin-token',admin:true});
     assert.equal(result.status,'confirmation_retry_queued','a stored Didit approval retries the paid rental confirmation even when the website already shows verification as passed');
@@ -99,13 +117,192 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     },
   };
   let result;const ownerAlerts=[];
-  const ctx = { runMutation: async (ref, args) => { if(ref==='bookings:flagDiditWebhookRejection'){ownerAlerts.push(args);return true;}assert.equal(ref, 'bookings:setDiditResult'); result = args; return true; } };
+  const ctx = { runMutation: async (ref, args) => { if(ref==='bookings:flagDiditWebhookRejection'||ref==='bookings:flagDiditProcessingFailure'){ownerAlerts.push(args);return true;}assert.equal(ref, 'bookings:setDiditResult'); result = args; return true; } };
+  assert.equal(await webhook.handler(ctx, signed({...event, padding:'é'.repeat(500_000)})), false,
+    'the internal entry point enforces the same byte limit even when the string has fewer than a million characters');
+  for (const body of ['null', '[]', '"unexpected"', '0']) {
+    assert.equal(await webhook.handler(ctx, { body, signature: '', timestamp: String(now) }), false,
+      'non-object webhook JSON is rejected without crashing or processing a booking');
+  }
   assert.equal(await webhook.handler(ctx, signed(event)), true);
   assert.equal(result.status, 'verified');
+  {
+    const waiting={_id:'booking-waiting-documents',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'processing',guestEmail:'waiting@example.invalid'};
+    const db={get:async()=>waiting,patch:async(_id,patch)=>Object.assign(waiting,patch),query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[],order:()=>({take:async()=>[]})})})};
+    const mutationCtx={db,scheduler:{runAfter:async()=>{}}};
+    const webhookCtx={runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?setDiditResult.handler(mutationCtx,args):true};
+    const dataEvent={...event,event_id:'waiting-document-update',vendor_data:'dbc-booking-booking-waiting-documents',webhook_type:'data.updated',status:'Not Started',decision:undefined};
+    const before=archiveCalls.length;
+    assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true);
+    assert.equal(archiveCalls.length,before+1,'a document update is archived even when the provider still reports Not Started');
+    assert.equal(archiveCalls.at(-1)[2],true);
+    assert.equal(waiting.idVerifyStatus,'processing','the document event cannot itself grant verification');
+  }
+  {
+    const approved={_id:'booking-archive-data',status:'active',lineItems:[],verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'verified',idVerificationSource:'didit',diditEventId:'previous',diditEventAt:(now-10)*1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
+    const db={get:async()=>approved,patch:async(_id,patch)=>Object.assign(approved,patch),query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[],order:()=>({take:async()=>[]})})})};
+    const mutationCtx={db,scheduler:{runAfter:async()=>{}}};
+    const webhookCtx={runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?setDiditResult.handler(mutationCtx,args):true};
+    const dataEvent={...event,event_id:'document-update',vendor_data:'dbc-booking-booking-archive-data',webhook_type:'data.updated',status:'In Progress',decision:undefined};
+    const before=archiveCalls.length;
+    assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true);
+    assert.equal(approved.idVerifyStatus,'verified','transient provider progress does not revoke a previous approval');
+    assert.equal(archiveCalls.length,before+1,'new authenticated document data refreshes the archive even while approval is preserved');
+    assert.equal(archiveCalls.at(-1)[2],true);
+    assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true);
+    assert.equal(archiveCalls.length,before+1,'an event replay does not repeatedly refresh the archive');
+  }
+  const shadowCalls=[];const shadowCtx={runMutation:async(ref,args)=>{shadowCalls.push({ref,args});return true;}};
+  const shadowEvent={...event,event_id:'shadow-event-1',session_id:'shadow-session-1',vendor_data:'dbc-proposal-shadow-1'};
+  assert.equal(await webhook.handler(shadowCtx,signed(shadowEvent)),true);
+  assert.equal(shadowCalls.length,1);assert.equal(shadowCalls[0].ref,'diditShadow:recordProviderEvent');assert.equal(shadowCalls[0].args.shadowId,'shadow-1');
+  assert.equal(Object.hasOwn(shadowCalls[0].args,'decision'),false,'shadow routing never persists raw identity documents');
+  shadowCalls.length=0;await webhook.handler(shadowCtx,{...signed(shadowEvent),signature:'bad'});
+  assert(!shadowCalls.some(call=>call.ref==='diditShadow:recordProviderEvent'),'unsigned shadow decisions cannot reach the durable event boundary');
+  assert.equal(result.readFence,undefined,'complete signed events do not require a provider-read fence');
   assert.equal(result.decisionAt, now * 1000, 'a final manual approval is authoritative even when Didit retains an earlier automatic In Review trace');
   assert.deepEqual(result.poaPostcodes, ['SW1A 1AA']);
+  const originalApprovalResult = result;
+  {
+    const oldFetch = globalThis.fetch;
+    const booking = {verificationProvider:'didit',diditSessionId:event.session_id,guestEmail:'test@example.invalid'};
+    const enrichedCtx = {...ctx,runQuery:async()=>booking};
+    const report = {...event.decision,status:'Approved',session_id:event.session_id,session_kind:'user',vendor_data:event.vendor_data,
+      workflow_id:event.workflow_id,contact_details:{email:booking.guestEmail},decision_trace:{decided_at:new Date((now-90)*1000).toISOString()}};
+    const undated = {...event,event_id:'undated-approved',decision:{...event.decision,decision_trace:{}}};
+    try {
+      globalThis.fetch=async()=>new Response(JSON.stringify(report));
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.decisionAt,(now-90)*1000,'a complete undated webhook reads the provider decision time, not its delivery time');
+      assert.equal(result.readFence.email,booking.guestEmail,'enriched approval is bound to the read snapshot');
+      const futureDated = {...event,event_id:'future-approved',decision:{...event.decision,decision_trace:{decided_at:new Date((now+3600)*1000).toISOString()}}};
+      assert.equal(await webhook.handler(enrichedCtx,signed(futureDated)),true);
+      assert.equal(result.decisionAt,(now-90)*1000,'a future-dated event is reconciled against the provider rather than trusted');
+      report.decision_trace={decided_at:new Date((now+3600)*1000).toISOString()};
+      const alertsBeforeFuture=ownerAlerts.length;
+      assert.equal(await webhook.handler(enrichedCtx,signed(futureDated)),true);
+      assert.equal(result.decisionAt,undefined,'a future provider decision does not start the verification clock');
+      assert.equal(ownerAlerts.length,alertsBeforeFuture+1,'a future provider decision alerts for investigation');
+      assert.equal(ownerAlerts.at(-1).reason,'missing_decision_time');
+      report.decision_trace={decided_at:new Date((now-90)*1000).toISOString()};
+      const racedCtx={runQuery:async()=>booking,runMutation:async(ref)=>ref==='bookings:setDiditResult'?false:true};
+      assert.equal(await webhook.handler(racedCtx,signed(undated)),'processing_error','a concurrent change retries the read instead of applying stale evidence');
+      booking.diditEventId=undated.event_id;booking.diditEventAt=undated.created_at*1000;
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.reconciliation,true,'a repeated undated webhook reconciles instead of losing newly available decision evidence');
+      assert.equal(result.expectedEventId,undated.event_id);
+      assert.equal(result.decisionAt,(now-90)*1000);
+      assert.equal(await webhook.handler(enrichedCtx,signed({...undated,webhook_type:'data.updated'})),true);
+      assert.equal(result.archiveRefresh,undefined,'a duplicate data event does not repeatedly invalidate an archive');
+      assert.equal(await webhook.handler(enrichedCtx,signed({...undated,decision:{...undated.decision,poa_verifications:[]}})),true);
+      assert.equal(result.reconciliation,true,'a repeated sparse approval also reconciles newly available provider evidence');
+      delete booking.diditEventId;delete booking.diditEventAt;
+      report.status='Declined';
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.providerStatus,'Declined','a newer provider status supersedes a stale approval');
+      assert.equal(await webhook.handler(enrichedCtx,signed({...undated,webhook_type:'data.updated'})),true);
+      assert.equal(result.archiveRefresh,true,'a new data event retains its archive refresh when a provider snapshot supersedes its status');
+      report.status='Approved';delete report.decision_trace;
+      const alertsBefore=ownerAlerts.length;
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.decisionAt,undefined,'a provider response without a decision time does not invent one');
+      assert.equal(ownerAlerts.length,alertsBefore+1,'an undated provider response alerts for investigation');
+      assert.equal(ownerAlerts.at(-1).reason,'missing_decision_time');
+      const called=[];globalThis.fetch=async()=>new Response('',{status:503});
+      const outageCtx={...enrichedCtx,runMutation:async(ref,args)=>{called.push(ref);if(ref==='bookings:setDiditResult')result=args;return true;}};
+      assert.equal(await webhook.handler(outageCtx,signed(undated)),'processing_error','a transient provider outage requests webhook retry');
+      assert.deepEqual(called,['bookings:flagDiditProcessingFailure','bookings:setDiditResult'],'outages alert while preserving the signed decision');
+      assert.equal(result.decisionAt,undefined);
+      booking.diditEventId=undated.event_id;booking.diditEventAt=undated.created_at*1000;
+      report.decision_trace={decided_at:new Date((now-90)*1000).toISOString()};
+      globalThis.fetch=async()=>new Response(JSON.stringify(report));
+      assert.equal(await webhook.handler(enrichedCtx,signed(undated)),true);
+      assert.equal(result.reconciliation,true,'a recovered retry processes the current provider snapshot');
+      assert.equal(result.decisionAt,(now-90)*1000);
+      delete booking.diditEventId;delete booking.diditEventAt;
+      globalThis.fetch=async()=>new Response('',{status:403});
+      assert.equal(await webhook.handler(outageCtx,signed(undated)),true,'a permanent authorization error alerts without unbounded webhook retries');
+    } finally {globalThis.fetch=oldFetch;}
+  }
+  result=originalApprovalResult;
+  const originalResubmitFetch = globalThis.fetch;
+  const resubmitReport = { session_id:event.session_id, session_kind:'user', vendor_data:event.vendor_data, workflow_id:event.workflow_id,
+    contact_details:{email:'test@example.invalid'}, status:'Resubmitted',
+    resubmissions:[{nodes:[{node_id:'poa-1',feature:'POA'}],reasons:{'poa-1':'Please provide a recent utility bill'}}] };
+  const resubmitCtx = {...ctx,runQuery:async ref => {
+    assert.equal(ref,'bookings:verificationAccess');
+    return {diditSessionId:event.session_id,guestEmail:'test@example.invalid'};
+  }};
+  try {
+    let reads=0;
+    globalThis.fetch=async()=>{reads++;return new Response(JSON.stringify(resubmitReport));};
+    result=undefined;
+    assert.equal(await webhook.handler(resubmitCtx,signed({...event,event_id:'event-resubmit-details',status:'Resubmitted',decision:{},resubmit_info:{}})),true);
+    assert.equal(reads,1,'missing webhook details trigger an authenticated provider read');
+    assert.equal(result.status,'requires_input');
+    assert.equal(result.readFence.email,'test@example.invalid','provider-enriched signed events carry their read owner fence');
+    assert.deepEqual(result.resubmissionFeatures,['address']);
+    assert.match(result.note,/proof of address.*recent utility bill/i,'an empty webhook info object must not hide provider resubmission instructions');
+    const tiedCurrent={diditSessionId:event.session_id,verificationProvider:'didit',guestEmail:'test@example.invalid',diditEventId:'another-event',diditEventAt:event.created_at*1000};
+    const racedCtx={runQuery:async()=>tiedCurrent,runMutation:async(ref)=>ref==='bookings:setDiditResult'?false:true};
+    assert.equal(await webhook.handler(racedCtx,signed({...event,event_id:'event-same-second',status:'Resubmitted',decision:{},resubmit_info:{}})), 'processing_error',
+      'a stale provider read must retry rather than silently discard a different equal-second event');
+    tiedCurrent.diditEventAt-=1000;
+    assert.equal(await webhook.handler(racedCtx,signed({...event,event_id:'event-later',status:'Resubmitted',decision:{},resubmit_info:{}})), 'processing_error',
+      'a still-current signed event must retry after its provider snapshot is fenced');
+    reads-=2;
+    result=undefined;
+    assert.equal(await webhook.handler(resubmitCtx,signed({...event,event_id:'event-resubmit-invalid',status:'Resubmitted',decision:{},resubmit_info:{nodes_to_resubmit:[{feature:'POA'}]}})),true);
+    assert.equal(reads,2,'malformed nonempty webhook details trigger an authenticated provider read');
+    assert.deepEqual(result.resubmissionFeatures,['address'],'invalid event nodes cannot suppress valid provider instructions');
+    result=undefined;
+    assert.equal(await webhook.handler(resubmitCtx,signed({...event,event_id:'event-resubmit-fallback',status:'Resubmitted',decision:resubmitReport,resubmit_info:{nodes_to_resubmit:[{feature:'POA'}]}})),true);
+    assert.equal(reads,2,'valid decision details do not require another provider read');
+    assert.deepEqual(result.resubmissionFeatures,['address'],'valid decision details take precedence over malformed event details');
+    {
+      const providerRequests=[];
+      globalThis.fetch=async url=>{
+        providerRequests.push(String(url));
+        return new Response(JSON.stringify(String(url).includes('include=resubmissions') ? resubmitReport : {...resubmitReport,resubmissions:{unexpected:true},resubmit_info:{nodes_to_resubmit:[]}}));
+      };
+      result=undefined;
+      assert.equal(await webhook.handler(resubmitCtx,signed({...event,event_id:'event-resubmit-malformed-history',status:'Resubmitted',decision:{resubmissions:{unexpected:true}}})),true);
+      assert.equal(providerRequests.length,2,'malformed webhook and base decision details trigger an enriched provider read');
+      assert.match(providerRequests[1],/include=resubmissions/);
+      assert.deepEqual(result.resubmissionFeatures,['address']);
+      assert.match(result.note,/recent utility bill/i,'the renter receives the recovered provider instruction');
+      const mismatchedReport={...resubmitReport,contact_details:{email:'other@example.invalid'}};
+      globalThis.fetch=async url=>new Response(JSON.stringify(String(url).includes('include=resubmissions') ? mismatchedReport : {...resubmitReport,resubmissions:[]}));
+      result=undefined;
+      assert.equal(await webhook.handler(resubmitCtx,signed({...event,event_id:'event-resubmit-wrong-owner',status:'Resubmitted',decision:{}})),'processing_error',
+        'a mismatched enriched response must fail rather than silently discard an owner binding failure');
+      assert.equal(result,undefined,'a mismatched provider response cannot update the renter verification');
+      globalThis.fetch=async()=>{reads++;return new Response(JSON.stringify(resubmitReport));};
+    }
+    result=undefined;
+    resubmitReport.status='Approved';
+    assert.equal(await webhook.handler(resubmitCtx,signed({...event,event_id:'event-resubmit-stale',status:'Resubmitted',decision:{}})),true);
+    assert.equal(result.providerStatus,'Approved','a superseded resubmission event reconciles the current provider decision');
+    assert.equal(result.status,'manual_review','an approval missing required checks cannot grant a badge');
+    assert.equal(result.reconciliation,true);
+  } finally { globalThis.fetch=originalResubmitFetch; result=originalApprovalResult; }
   const identity = JSON.stringify(['test rental customer', '1990-01-01']);
   assert.equal(result.personKey, createHmac('sha256', process.env.INVOICE_SECRET).update(`dbc-person-v1:${identity}`).digest('hex'), 'legacy invoice secret remains the default identity key');
+  for (const date of ['1990-02-29', '1990-02-31', '2999-01-01']) {
+    await webhook.handler(ctx, signed({...event, event_id:`invalid-birth-${date}`, decision:{...event.decision,
+      id_verifications:[{...event.decision.id_verifications[0],date_of_birth:date}]}}));
+    assert.equal(result.personKey, undefined, 'impossible or future birth dates cannot create an identity-match key');
+    assert.equal(result.status, 'verified', 'malformed optional identity data does not overturn the provider approval');
+  }
+  for (const date of ['2030-02-29', '2030-02-31']) {
+    await webhook.handler(ctx, signed({...event, event_id:`invalid-expiry-${date}`, decision:{...event.decision,
+      id_verifications:[{...event.decision.id_verifications[0],expiration_date:date}]}}));
+    assert.equal(result.documentExpiresAt, undefined, 'invalid calendar dates cannot be normalized into document expiry evidence');
+  }
+  await webhook.handler(ctx, signed({...event, event_id:'valid-leap-dates', decision:{...event.decision,
+    id_verifications:[{...event.decision.id_verifications[0],date_of_birth:'2000-02-29',expiration_date:'2032-02-29'}]}}));
+  assert.ok(result.personKey, 'a valid leap-day birth date retains identity matching');
+  assert.equal(result.documentExpiresAt, Date.parse('2032-02-29T00:00:00Z'));
   process.env.RESTRICTED_IDENTITY_HMAC_SECRET = 'dedicated-stable-restricted-identity-key';
   await webhook.handler(ctx, signed({...event, event_id:'event-dedicated-identity-key'}));
   assert.equal(result.personKey, createHmac('sha256', process.env.RESTRICTED_IDENTITY_HMAC_SECRET).update(`dbc-person-v1:${identity}`).digest('hex'), 'dedicated stable key is used when configured');
@@ -116,6 +313,12 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(await webhook.handler(ctx, signed({...event, event_id:'event-approved-feature-review', decision:{...event.decision,id_verifications:[{status:'In Review'}]}})), true);
   assert.equal(result.status, 'manual_review', 'an unconfirmed required feature cannot be presented as fully verified');
   assert.deepEqual(result.checks, {identity:'review',selfie:'approved',address:'approved'}, 'the stored checks reflect the provider evidence rather than invented approval');
+  assert.equal(await webhook.handler(ctx, signed({...event, event_id:'event-malformed-feature-rows', decision:{...event.decision,
+    id_verifications:[...event.decision.id_verifications, null], poa_verifications:[...event.decision.poa_verifications, null]}})), true);
+  assert.equal(result.status, 'manual_review', 'null provider rows must not silently pass verification');
+  assert.equal(result.checks.identity, 'processing');
+  assert.equal(result.checks.address, 'processing');
+  assert.equal(result.documentExpiresAt, undefined, 'incomplete ID evidence cannot invent an expiry');
   const providerReviewEvent = {...event, event_id:'event-provider-review', status:'In Review', decision:{
     ...event.decision,
     warnings:[{feature:'POA',risk:'ADDRESS_MISMATCH',short_description:'Proof of address requires review.',long_description:'Private extended details.',additional_data:{document_number:'must-not-persist'}}],
@@ -126,6 +329,19 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(result.providerStatus, 'In Review');
   assert.equal(result.note, 'Didit requested a team review: Proof of address requires review.', 'the provider review reason is surfaced without its extended/private payload');
   assert.equal(JSON.stringify(result).includes('must-not-persist'), false, 'provider PII and additional data never enter the booking note');
+  const traceReviewEvent = {...event, event_id:'event-provider-review-trace-warning', status:'In Review', decision:{
+    ...event.decision, warnings:[], decision_trace:{status_warnings:[{risk:'ADDRESS_MISMATCH',short_description:'<b>Address mismatch</b>',additional_data:{document_number:'private-document'}}]},
+    poa_verifications:[{status:'In Review'}],
+  }};
+  assert.equal(await webhook.handler(ctx, signed(traceReviewEvent)), true);
+  assert.equal(result.note, 'Didit requested a team review: Address mismatch', 'decision-trace warnings explain the provider review');
+  assert.equal(JSON.stringify(result).includes('private-document'), false, 'review notes exclude provider warning metadata');
+  const unsafeReviewEvent = {...traceReviewEvent, event_id:'event-provider-review-unsafe', decision:{
+    ...traceReviewEvent.decision, decision_trace:{status_warnings:[{short_description:'Address mismatch. Visit www.example.invalid or contact person@example.invalid\u202e'}]}
+  }};
+  assert.equal(await webhook.handler(ctx,signed(unsafeReviewEvent)),true);
+  assert.match(result.note,/Address mismatch/);
+  assert.doesNotMatch(result.note,/www\.example|person@example|\u202e/i,'review guidance also removes untrusted links and contact information');
   const providerReviewWithoutWarning = {...event, event_id:'event-provider-review-feature-only', status:'In Review', decision:{
     ...event.decision,
     warnings:[],
@@ -135,6 +351,46 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   await webhook.handler(ctx, signed(providerReviewWithoutWarning));
   assert.equal(result.status, 'manual_review');
   assert.equal(result.note, 'Didit requested a team review of the photo ID.', 'feature-level review is identified even if Didit omits a warning description');
+  {
+    const oldFetch = globalThis.fetch;
+    let failures=0;
+    const sparseCtx = {...ctx, runQuery: async () => ({diditSessionId:event.session_id,guestEmail:'test@example.invalid'}),
+      runMutation:async(ref,args)=>{if(ref==='bookings:flagDiditProcessingFailure'){failures++;return true;} return ctx.runMutation(ref,args);}};
+    const report = {...providerReviewEvent.decision,session_id:event.session_id,session_kind:'user',vendor_data:event.vendor_data,
+      workflow_id:event.workflow_id,contact_details:{email:'test@example.invalid'},status:'In Review'};
+    try {
+      globalThis.fetch = async () => new Response(JSON.stringify(report));
+      result=undefined;
+      assert.equal(await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review',status:'In Review',decision:{}})),true);
+      assert.match(result.note,/Proof of address requires review/, 'sparse review events read the provider reason');
+      globalThis.fetch = async () => new Response('',{status:503});
+      result=undefined;
+      assert.equal(await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review-outage',status:'In Review',decision:{}})),'processing_error');
+      assert.equal(result.status,'manual_review','a provider outage must not allow an already-approved booking to bypass a review');
+      assert.equal(failures,1,'transient provider failure alerts the team and requests a webhook retry');
+      globalThis.fetch = async () => new Response('',{status:403});
+      result=undefined;
+      assert.equal(await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review-forbidden',status:'In Review',decision:{}})),true);
+      assert.equal(result.status,'manual_review');
+      assert.equal(failures,2,'permanent credential failures alert the team without an endless provider retry');
+      report.status='Approved';
+      report.poa_verifications=[{status:'Approved'}];
+      globalThis.fetch = async () => new Response(JSON.stringify(report));
+      result=undefined;
+      assert.equal(await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review-stale',status:'In Review',decision:{}})),true);
+      assert.equal(result.status,'verified','the current provider decision is reconciled instead of silently discarding a stale event');
+      assert.equal(result.reconciliation,true);
+      assert.equal(result.requireApplied,true);
+      assert.equal(result.expectedEventId,null,'the provider snapshot is fenced against concurrent webhook changes');
+      const racingCtx={...sparseCtx,runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?false:sparseCtx.runMutation(ref,args)};
+      assert.equal(await webhook.handler(racingCtx,signed({...event,event_id:'sparse-review-race',status:'In Review',decision:{}})),'processing_error',
+        'a failed snapshot compare-and-set requests another retry rather than silently losing the current provider state');
+      report.poa_verifications=[{status:'In Review'}];
+      result=undefined;
+      await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review-incomplete-approval',status:'In Review',decision:{}}));
+      assert.equal(result.status,'manual_review','a provider approval without all required approved checks cannot grant verification');
+    } finally { globalThis.fetch=oldFetch; }
+  }
   await webhook.handler(ctx, signed(providerReviewEvent));
   const mappedProviderReview = { ...result };
   assert.equal(mappedProviderReview.note, 'Didit requested a team review: Proof of address requires review.');
@@ -222,6 +478,11 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(ownerAlerts.length,alertedCount,'unrelated internet traffic is logged but does not page the owner');
   assert.equal(await webhook.handler(ctx, signed({...event, environment: 'live'})), false);
   assert.equal(await webhook.handler(ctx, signed({...event, timestamp: now - 3600})), false);
+  let futureAlert;
+  const futureCtx={...ctx,runMutation:async(ref,args)=>{if(ref==='bookings:flagDiditWebhookRejection'){futureAlert=args;return true;}throw Error(`Unexpected mutation ${ref}`);}};
+  assert.equal(await webhook.handler(futureCtx, signed({...event,event_id:'future-created-at',created_at:now+3600})), false,
+    'an authenticated future-dated provider event cannot poison the booking watermark');
+  assert.equal(futureAlert?.reason,'timestamp','the team is alerted when a provider clock exceeds the accepted skew');
   assert.equal(await webhook.handler(ctx, signed({...event, event_id: 'event-expired', status: 'Expired'})), true);
   assert.equal(result.status, 'requires_input');
   assert.match(result.note, /link expired/);
@@ -232,7 +493,35 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(result.status, 'requires_input', 'a Didit resubmission webhook returns the booking to renter action');
   assert.equal(result.providerStatus, 'Resubmitted', 'webhook reconciliation keeps the provider session state attached to the booking update');
   assert.deepEqual(result.resubmissionFeatures, ['address'], 'the v3 resubmit_info feature maps the requested POA step without a decision object');
-  assert.match(result.note, /proof of address.*Poor document quality/i, 'the renter-facing status carries the provider resubmission reason');
+  assert.match(result.note, /proof of address.*clear and well lit/i, 'recognised provider reasons produce fixed renter guidance');
+  const splitResubmission = {...resubmittedEvent, event_id:'event-resubmit-split',
+    resubmit_info:{nodes_to_resubmit:[{node_id:'feature_poa',feature:'PROOF_OF_ADDRESS'}]},
+    decision:{resubmit_info:{nodes_to_resubmit:[{node_id:'feature_poa',feature:'PROOF_OF_ADDRESS'}],reasons:{feature_poa:'Upload a recent bill'}}}};
+  assert.equal(await webhook.handler(ctx,signed(splitResubmission)),true);
+  assert.match(result.note,/recent utility bill/, 'matching current decision guidance fills missing webhook reasons');
+  splitResubmission.event_id = 'event-resubmit-equivalent-address-feature';
+  splitResubmission.decision.resubmit_info.nodes_to_resubmit[0].feature = 'POA';
+  assert.equal(await webhook.handler(ctx,signed(splitResubmission)),true);
+  assert.match(result.note,/recent utility bill/, 'equivalent Didit address feature names retain guidance for the same node');
+  splitResubmission.event_id = 'event-resubmit-different-node';
+  splitResubmission.decision.resubmit_info.nodes_to_resubmit[0].node_id = 'different_node';
+  assert.equal(await webhook.handler(ctx,signed(splitResubmission)),true);
+  assert.doesNotMatch(result.note,/recent utility bill/, 'guidance from different steps must never be attributed to the current request');
+  splitResubmission.event_id = 'event-resubmit-different-feature';
+  splitResubmission.decision.resubmit_info.nodes_to_resubmit[0] = {node_id:'feature_poa', feature:'OCR'};
+  assert.equal(await webhook.handler(ctx,signed(splitResubmission)),true);
+  assert.doesNotMatch(result.note,/recent utility bill/, 'the same node identifier on another feature must not share guidance');
+  const unsafeResubmission = {...resubmittedEvent, event_id:'event-resubmit-unsafe', resubmit_info:{
+    nodes_to_resubmit:[{node_id:'feature_poa',feature:'PROOF_OF_ADDRESS'}],
+    reasons:{feature_poa:'<b>Upload a clearer bill</b> at https://example.invalid/secret or email person@example.invalid\u202e'}
+  }};
+  assert.equal(await webhook.handler(ctx,signed(unsafeResubmission)),true);
+  assert.match(result.note,/proof of address/i,'unknown guidance still identifies the requested step');
+  assert.doesNotMatch(result.note,/clearer bill|<b>|https:\/\/|person@example|\u202e/i,'unrecognised provider text is never exposed');
+  unsafeResubmission.event_id='event-resubmit-personal-details';
+  unsafeResubmission.resubmit_info.reasons.feature_poa='Address 42 Example Road and date of birth 01/01/1990 did not match';
+  assert.equal(await webhook.handler(ctx,signed(unsafeResubmission)),true);
+  assert.doesNotMatch(result.note,/42 Example|01\/01\/1990|did not match/i,'provider text cannot leak personal details or sensitive signals');
   const failureCalls=[];const broken={runMutation:async(ref,args)=>{failureCalls.push({ref,args});if(ref==='bookings:setDiditResult')throw Error('private provider detail');return true;}};
   assert.equal(await webhook.handler(broken,signed(event)),'processing_error','a signed callback with an internal failure is retryable, not malformed');
   assert.equal(failureCalls[1].ref,'bookings:flagDiditProcessingFailure');assert.equal(failureCalls[1].args.sessionId,event.session_id);
@@ -244,8 +533,10 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     const originalFetch = global.fetch;
     global.fetch = async () => { contactedProvider = true; throw Error('unexpected provider call'); };
     try {
-      await assert.rejects(bookingSession.handler({runQuery:async()=>({status:'confirmed',verificationProvider:'didit',idVerifyStatus})},
-        {bookingId:'booking-1'}),/not ready for verification/);
+      await assert.rejects(bookingSession.handler({runQuery:async ref=>ref==='accounts:_byToken'
+        ? {email:'renter@example.invalid',emailVerifiedAt:1}
+        : {status:'confirmed',verificationProvider:'didit',idVerifyStatus,guestEmail:'renter@example.invalid',accountAccessRequired:false}},
+        {bookingId:'booking-1',accountToken:'owner'}),/not ready for verification/);
       assert.equal(contactedProvider,false);
     } finally { global.fetch = originalFetch; }
     assert.equal(await setDiditSession.handler({db:{get:async()=>({status:'confirmed',verificationProvider:'didit',idVerifyStatus})}},
@@ -276,8 +567,166 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[],order:()=>({take:async()=>[]})})})};
   await setDiditResult.handler({db:reviewDb,scheduler:{runAfter:async()=>{}}}, mappedProviderReview);
   assert.equal(reviewCase.verificationNote, mappedProviderReview.note, 'the specific provider review reason is persisted for the admin and renter status views');
-  assert.equal(reviewNotices.at(-1)?.kind, 'verification_failure');
-  assert.match(reviewNotices.at(-1)?.body, /Proof of address requires review/);
+  {
+    const booking={_id:'booking-1',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'processing',guestEmail:'test@example.invalid'};
+    const db={get:async()=>booking,patch:async(_id,value)=>Object.assign(booking,value),insert:async()=> 'review-email-id',
+      query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[],order:()=>({take:async()=>[]})})})};
+    const mutationCtx={db,scheduler:{runAfter:async()=>{}}};
+    const attempts=[];
+    const webhookCtx={runQuery:async()=>({...booking}),runMutation:async(ref,args)=>{
+      if(ref==='bookings:setDiditResult'){const applied=await setDiditResult.handler(mutationCtx,args);attempts.push({args,applied});return applied;}
+      if(ref==='bookings:flagDiditProcessingFailure')return true;
+      throw Error(`Unexpected call ${ref}`);
+    }};
+    const sparse={...event,event_id:'stateful-sparse-review',status:'In Review',decision:{}};
+    const oldFetch=globalThis.fetch;
+    try {
+      globalThis.fetch=async()=>new Response('',{status:503});
+      assert.equal(await webhook.handler(webhookCtx,signed(sparse)),'processing_error');
+      assert.equal(booking.idVerifyStatus,'manual_review');
+      assert.match(booking.verificationNote,/remains pending/);
+      globalThis.fetch=async()=>new Response(JSON.stringify({...providerReviewEvent.decision,session_id:event.session_id,session_kind:'user',vendor_data:event.vendor_data,
+        workflow_id:event.workflow_id,contact_details:{email:booking.guestEmail},status:'In Review'}));
+      assert.equal(await webhook.handler(webhookCtx,signed(sparse)),true);
+      assert.match(booking.verificationNote,/Proof of address requires review/, `a real duplicate-event retry enriches the persisted review reason: ${JSON.stringify(attempts)}`);
+    } finally {globalThis.fetch=oldFetch;}
+  }
+  {
+    const { verificationDeadlineAt, verificationSessionCanOpen, accountIdentityVerified } = load('shared/verificationProgress.ts');
+    const { bookingVerificationProvenance } = load('shared/renterRentalActionGate.ts');
+    const booking={_id:'booking-undated-late',status:'pending_verification',lineItems:[{start:Date.now()-4*86400000,pickupTime:'12:00'}],verificationProvider:'didit',diditSessionId:'session-undated',idVerifyStatus:'processing',guestEmail:'test@example.invalid'};
+    const chain={first:async()=>null,unique:async()=>null,collect:async()=>[],take:async()=>[],order:()=>chain};
+    const db={get:async()=>booking,patch:async(_id,value)=>Object.assign(booking,value),insert:async()=> 'synthetic-id',query:()=>({withIndex:()=>chain})};
+    const ctx={db,scheduler:{runAfter:async()=>{}}};
+    const checks={identity:'approved',selfie:'approved',address:'approved'};
+    const result={bookingId:booking._id,sessionId:booking.diditSessionId,status:'verified',providerStatus:'Approved',checks,poaPostcodes:[]};
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'undated',eventAt:Date.now()-2000}),true);
+    assert.equal(booking.idVerifyStatus,'verified');
+    assert.equal(booking.diditSessionId,'session-undated');
+    assert.equal(booking.verificationLateBlockedAt,undefined,'a delivery time is not evidence of late approval');
+    assert.equal(booking.idVerifiedAt,undefined);
+    assert.equal(bookingVerificationProvenance(booking),null,'an undated approval cannot authorize booking confirmation');
+    assert.equal(verificationSessionCanOpen(booking),false,'the provider-approved session is not replaced while the decision time is missing');
+    assert.equal(accountIdentityVerified({idVerified:true,rentalVerification:{}}),false,'missing approval time cannot create a badge');
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'declined-undated',eventAt:Date.now()-1900,status:'rejected',providerStatus:'Declined',checks:{identity:'rejected',selfie:'approved',address:'approved'}}),true);
+    assert.equal(booking.idVerifyStatus,'rejected','a later decline must revoke even an undated approval after the cutoff');
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'approved-undated-again',eventAt:Date.now()-1800}),true);
+    assert.equal(booking.idVerifyStatus,'verified');
+    const deadline=verificationDeadlineAt(booking);
+    assert.ok(deadline<Date.now());
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'dated',eventAt:Date.now()-1000,decisionAt:deadline-1000}),true);
+    assert.equal(booking.idVerifiedAt,deadline-1000,'provider recovery uses the real approval time');
+    assert.equal(booking.verificationLateBlockedAt,undefined);
+    assert.equal(bookingVerificationProvenance(booking),'didit');
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'resubmitted',eventAt:Date.now(),status:'requires_input',providerStatus:'Resubmitted',checks:{identity:'requires_input',selfie:'approved',address:'approved'}}),true);
+    assert.equal(booking.diditSessionApprovedAtTrusted,undefined,'resubmission invalidates the old decision generation');
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'approved-again-undated',eventAt:Date.now()+1}),true);
+    assert.equal(booking.idVerifiedAt,undefined,'a new undated approval cannot borrow the earlier decision time');
+    assert.equal(bookingVerificationProvenance(booking),null,'the old approval cannot authorize a pending booking after resubmission');
+    assert.equal(booking.verificationLateBlockedAt,undefined,'an undated new decision is not falsely labelled late');
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'dated-again',eventAt:Date.now()+2,decisionAt:deadline-1000}),true);
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'declined',eventAt:Date.now()+3,status:'rejected',providerStatus:'Declined',checks:{identity:'rejected',selfie:'approved',address:'approved'}}),true);
+    assert.equal(await setDiditResult.handler(ctx,{...result,eventId:'approved-after-decline-undated',eventAt:Date.now()+4}),true);
+    assert.equal(booking.idVerifiedAt,undefined,'a new undated approval cannot borrow a decision preceding a decline');
+    assert.equal(bookingVerificationProvenance(booking),null);
+  }
+  {
+    const { renterRentalActionReady } = load('shared/renterRentalActionGate.ts');
+    const { accountIdentityVerified } = load('shared/verificationProgress.ts');
+    const booking={_id:'booking-historic-active',status:'active',paidConfirmedAt:Date.now()-10000,verificationProvider:'didit',diditSessionId:'historic-session',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now()-20000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},guestEmail:'test@example.invalid',lineItems:[]};
+    const chain={first:async()=>null,unique:async()=>null,collect:async()=>[],take:async()=>[],order:()=>chain};
+    const ctx={db:{get:async()=>booking,patch:async(_id,patch)=>Object.assign(booking,patch),insert:async()=> 'synthetic-id',query:()=>({withIndex:()=>chain})},scheduler:{runAfter:async()=>{}}};
+    const approval={bookingId:booking._id,sessionId:booking.diditSessionId,eventId:'undated-active',eventAt:Date.now()-1000,status:'verified',providerStatus:'Approved',checks:booking.verificationChecks,poaPostcodes:[]};
+    assert.equal(await setDiditResult.handler(ctx,approval),true);
+    assert.equal(booking.idVerifiedAt,undefined,'reconciliation removes the invented legacy approval time');
+    assert.equal(booking.diditConfirmedUndatedApproval,true,'already paid and confirmed rentals retain their historical approval');
+    assert.equal(renterRentalActionReady(booking),true,'the active rental keeps its customer actions');
+    assert.equal(renterRentalActionReady({...booking,status:'pending_verification'}),false,'historical proof cannot approve a pending booking');
+    assert.equal(renterRentalActionReady({...booking,paidConfirmedAt:Date.now()+86400000}),false,'a future payment timestamp cannot unlock the rental or handover');
+    assert.equal(accountIdentityVerified({idVerified:true,rentalVerification:{}}),false,'historical booking proof is not a reusable account badge');
+    const decidedAt=Date.now()-91*86400000;
+    assert.equal(await setDiditResult.handler(ctx,{...approval,eventId:'dated-active',eventAt:Date.now(),decisionAt:decidedAt}),true);
+    assert.equal(booking.idVerifiedAt,decidedAt);
+    assert.equal(booking.verificationExpiresAt,decidedAt+90*86400000,'recovery preserves the original 90-day expiry');
+    assert.equal(renterRentalActionReady(booking),true,'the active rental remains accessible after the account pass expires');
+    assert.equal(await setDiditResult.handler(ctx,{...approval,eventId:'undated-active-replay',eventAt:Date.now()+1}),true);
+    assert.equal(booking.idVerifiedAt,decidedAt,'an undated replay cannot restart the approval clock');
+    assert.equal(booking.verificationExpiresAt,decidedAt+90*86400000);
+  }
+  {
+    const booking={_id:'booking-polled-time',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'session-polled-time',idVerifyStatus:'verified',idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},guestEmail:'test@example.invalid'};
+    const chain={first:async()=>null,unique:async()=>null,collect:async()=>[],take:async()=>[],order:()=>chain};
+    const mutationCtx={db:{get:async()=>booking,patch:async(_id,patch)=>Object.assign(booking,patch),insert:async()=> 'synthetic-id',query:()=>({withIndex:()=>chain})},scheduler:{runAfter:async()=>{}}};
+    const oldFetch=globalThis.fetch;
+    try {
+      globalThis.fetch=async()=>new Response(JSON.stringify({session_id:booking.diditSessionId,session_kind:'user',vendor_data:`dbc-booking-${booking._id}`,workflow_id:'workflow-1',contact_details:{email:booking.guestEmail},status:'Approved',id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}],decision_trace:{decided_at:new Date((now-90)*1000).toISOString()}}));
+      await refreshProgress.handler({runQuery:async()=>({...booking}),runMutation:async(ref,args)=>{
+        if(ref==='adminAuth:assertAdminInternal'||ref==='bookings:claimDiditProgressRefresh')return true;
+        if(ref==='bookings:setDiditResult')return setDiditResult.handler(mutationCtx,args);
+        throw Error(`Unexpected polling recovery call: ${ref}`);
+      }},{bookingId:booking._id,accountToken:'admin-token',admin:true});
+      assert.equal(booking.idVerifiedAt,(now-90)*1000,'a later progress poll repairs the undated approval');
+      assert.equal(booking.diditSessionId,'session-polled-time');
+      booking.status='active'; booking.paidConfirmedAt=(now-120)*1000; booking.idVerifiedAt=undefined; booking.diditDecisionAt=undefined; booking.diditSessionApprovedAt=undefined; booking.diditSessionApprovedAtTrusted=undefined; booking.diditConfirmedUndatedApproval=undefined; booking.diditEventId='prior-marker'; booking.diditEventAt=Date.now()-5000;
+      globalThis.fetch=async()=>new Response(JSON.stringify({session_id:booking.diditSessionId,session_kind:'user',vendor_data:`dbc-booking-${booking._id}`,workflow_id:'workflow-1',contact_details:{email:booking.guestEmail},status:'Approved',id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}]}));
+      await refreshProgress.handler({runQuery:async()=>({...booking}),runMutation:async(ref,args)=>{
+        if(ref==='adminAuth:assertAdminInternal'||ref==='bookings:claimDiditProgressRefresh')return true;
+        if(ref==='bookings:setDiditResult')return setDiditResult.handler(mutationCtx,args);
+        throw Error(`Unexpected historical polling recovery call: ${ref}`);
+      }},{bookingId:booking._id,accountToken:'admin-token',admin:true});
+      assert.equal(booking.diditConfirmedUndatedApproval,true,'immediate refresh repairs the historical rental marker');
+      assert.equal(load('shared/renterRentalActionGate.ts').renterRentalActionReady(booking),true);
+    } finally {globalThis.fetch=oldFetch;}
+  }
+  {
+    const booking={_id:'booking-legacy-undated',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'legacy-undated-session',idVerifyStatus:'verified',idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},guestEmail:'test@example.invalid'};
+    const chain={first:async()=>null,unique:async()=>null,collect:async()=>[],take:async()=>[],order:()=>chain};
+    const initialNoticeCount=reviewNotices.length;
+    const mutationCtx={db:{get:async()=>booking,patch:async(_id,patch)=>Object.assign(booking,patch),insert:async()=> 'synthetic-id',query:()=>({withIndex:()=>chain})},scheduler:{runAfter:async()=>{}}};
+    const oldFetch=globalThis.fetch;
+    try {
+      globalThis.fetch=async()=>new Response(JSON.stringify({session_id:booking.diditSessionId,session_kind:'user',vendor_data:`dbc-booking-${booking._id}`,workflow_id:'workflow-1',contact_details:{email:booking.guestEmail},status:'Approved',id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}]}));
+      const run=()=>refreshProgress.handler({runQuery:async()=>({...booking}),runMutation:async(ref,args)=>{
+        if(ref==='adminAuth:assertAdminInternal'||ref==='bookings:claimDiditProgressRefresh')return true;
+        if(ref==='bookings:setDiditResult')return setDiditResult.handler(mutationCtx,args);
+        if(ref==='bookings:retryPaidDiditConfirmation')return false;
+        throw Error(`Unexpected legacy polling recovery call: ${ref}`);
+      }},{bookingId:booking._id,accountToken:'admin-token',admin:true});
+      await run();
+      assert.equal(booking.diditSessionApprovalSeen,true,'an undated legacy approval is reconciled instead of silently short-circuiting');
+      assert.equal(booking.idVerifiedAt,undefined,'the poll must not invent a 90-day start');
+      assert(reviewNotices.slice(initialNoticeCount).some(notice=>notice.title==='Verification date needs checking'),'the team is alerted that the approval date needs provider evidence');
+      const noticeCount=reviewNotices.length;
+      await run();
+      assert.equal(reviewNotices.length,noticeCount,'subsequent unchanged polls do not recreate the repair notice');
+    } finally {globalThis.fetch=oldFetch;}
+  }
+  {
+    const booking={_id:'booking-1',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'processing',guestEmail:'test@example.invalid'};
+    const chain={first:async()=>null,unique:async()=>null,collect:async()=>[],take:async()=>[],order:()=>chain};
+    const db={get:async()=>booking,patch:async(_id,value)=>Object.assign(booking,value),insert:async()=> 'synthetic-id',query:()=>({withIndex:()=>chain})};
+    const mutationCtx={db,scheduler:{runAfter:async()=>{}}};
+    const webhookCtx={runQuery:async()=>({...booking}),runMutation:async(ref,args)=>{
+      if(ref==='bookings:setDiditResult')return setDiditResult.handler(mutationCtx,args);
+      if(ref==='bookings:flagDiditProcessingFailure')return true;
+      throw Error(`Unexpected call ${ref}`);
+    }};
+    const undated={...event,event_id:'stateful-undated-approval',decision:{...event.decision,decision_trace:{}}};
+    const oldFetch=globalThis.fetch;
+    try {
+      globalThis.fetch=async()=>new Response('',{status:503});
+      assert.equal(await webhook.handler(webhookCtx,signed(undated)),'processing_error');
+      assert.equal(booking.idVerifyStatus,'verified','the provider approval remains recorded');
+      assert.equal(booking.idVerifiedAt,undefined,'webhook delivery time cannot establish an exact 90-day pass');
+      assert.equal(booking.diditDecisionAt,undefined);
+      globalThis.fetch=async()=>new Response(JSON.stringify({...event.decision,session_id:event.session_id,session_kind:'user',vendor_data:event.vendor_data,
+        workflow_id:event.workflow_id,contact_details:{email:booking.guestEmail},status:'Approved',decision_trace:{decided_at:new Date((now-90)*1000).toISOString()}}));
+      assert.equal(await webhook.handler(webhookCtx,signed(undated)),true);
+      assert.equal(booking.diditDecisionAt,(now-90)*1000,'replay persists the newly obtained provider decision timestamp');
+      assert.equal(booking.idVerifiedAt,(now-90)*1000,'provider enrichment establishes the original 90-day anchor');
+    } finally {globalThis.fetch=oldFetch;}
+  }
+  assert(reviewNotices.some(notice => notice.kind === 'verification_failure' && /Proof of address requires review/.test(notice.body)));
   assert(rentalEmailCalls.some(([, bookingId, kind, detail]) => bookingId === 'booking-1' && kind === 'verification' && detail.verificationStatus === 'manual_review'),
     'the website sends the single canonical manual-review update');
   const rejectedPaidBooking={_id:'booking-declined',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'declined-session-1',idVerifyStatus:'manual_review',guestEmail:'renter@example.invalid',checkoutPaidAt:now*1000,checkoutPaymentAmountPence:10000,checkoutPaymentCurrency:'GBP',checkoutPaymentStatus:'paid',checkoutExpectedAmountPence:10000,stripeCheckoutSessionId:'cs_declined-1',stripePaymentIntentId:'pi_declined-1',currency:'GBP'};
@@ -340,6 +789,11 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(manualPatch.idVerifyStatus,undefined,'a feature-level review cannot undo explicit admin approval');
   await assert.rejects(adminSetIdStatus.handler({db:{get:async()=>({status:'confirmed',verificationProvider:'didit',idVerifyStatus:'required'})}},
     {token:'admin',bookingId:'booking-1',status:'verified',note:'Reviewed evidence'}),/Didit review action/);
+  const manualLegacy = {status:'confirmed', verificationProvider:'stripe', idVerifyStatus:'verified', idVerificationSource:'manual', idVerifiedAt:12345};
+  let manualReplayWrites = 0;
+  await adminSetIdStatus.handler({db:{get:async()=>manualLegacy,patch:async()=>{manualReplayWrites++;}}},
+    {token:'admin',bookingId:'legacy-booking',status:'verified',note:'Reviewed identity evidence'});
+  assert.equal(manualReplayWrites,0,'replaying manual approval cannot extend its timestamp or create a new badge');
   const sessionUrl = 'https://verify.didit.me/session/session-1';
   const report = {session_id:'session-1',session_kind:'user',workflow_id:'workflow-1',
     vendor_data:'dbc-booking-booking-1',contact_details:{email:'renter@example.invalid'},
@@ -355,12 +809,12 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   await reviewClaims.claim.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',decision:'approve',requestId:'review-request-claim-0001'});
   await assert.rejects(reviewClaims.claim.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',decision:'decline',requestId:'review-request-claim-0002'}),/already being sent/,'a competing decision is rejected while the original reviewer lease is active');
   await assert.rejects(reviewClaims.claim.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',decision:'decline',requestId:'review-request-claim-0001'}),/another decision/,'the same request ID cannot switch decisions');
-  await reviewClaims.markUnknown.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',requestId:'review-request-claim-0001',expectedAccountId:null,expectedEmail:'renter@example.invalid',auditMarker:'a'.repeat(32)});
+  await reviewClaims.markUnknown.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',requestId:'review-request-claim-0001',expectedAccountId:null,expectedEmail:'renter@example.invalid',expectedEventId:null,expectedEventAt:null,expectedManualDecisionAt:null,auditMarker:'a'.repeat(32)});
   await reviewClaims.release.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',requestId:'review-request-claim-0001'});
   lockedBooking.diditReviewClaim.startedAt = Date.now() - 300000;
   await assert.rejects(reviewClaims.claim.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',decision:'decline',requestId:'review-request-claim-0002'}),/previous Didit decision may have been received/i,'an unknown outcome blocks a fresh decision even after the lease expires');
   assert.equal(await reviewClaims.reconcileConfirmed.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',providerStatus:'In Review',expectedMarker:'a'.repeat(32)}),false,'an in-review read cannot rule out a delayed write');
-  lockedBooking.idVerifyStatus='verified';
+  lockedBooking.idVerifyStatus='verified';lockedBooking.diditProviderStatus='Approved';
   assert.equal(await reviewClaims.reconcileConfirmed.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',providerStatus:'Declined',expectedMarker:'a'.repeat(32)}),false,'a mismatched provider outcome does not release the claim');
   assert.equal(await reviewClaims.reconcileConfirmed.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',providerStatus:'Approved',expectedMarker:'b'.repeat(32)}),false,'a stale audit result cannot release a different operation');
   assert.equal(await reviewClaims.reconcileConfirmed.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',providerStatus:'Approved',expectedMarker:'a'.repeat(32)}),true,'after direct acknowledgement, matching provider and website results release the claim');
@@ -368,7 +822,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   const tiedEventAt = now * 1000;
   const tiedBooking = {_id:'booking-tied-events',status:'confirmed',verificationProvider:'didit',
     idVerifyStatus:'verified',diditSessionId:'session-tie-1234',diditEventId:'approved-event',
-    diditEventAt:tiedEventAt,diditManualDecisionAt:null,guestEmail:'tie@example.invalid'};
+    diditEventAt:tiedEventAt,guestEmail:'tie@example.invalid'};
   const ambiguousJobs=[];let tiedPatch=false;
   assert.equal(await setDiditResult.handler({db:{get:async()=>tiedBooking,patch:async()=>{tiedPatch=true;}},
     scheduler:{runAfter:async(delay,reference,args)=>ambiguousJobs.push({delay,reference,args})}},
@@ -378,6 +832,25 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(tiedPatch,false,'arrival order cannot let a same-second decline overwrite approval');
   assert.equal(ambiguousJobs.length,1);
   assert.equal(ambiguousJobs[0].reference,'didit:reconcileAmbiguousWebhook');
+  const archiveBeforeTie=archiveCalls.length;
+  const tiedDataCtx={db:{get:async()=>tiedBooking,patch:async(_id,patch)=>Object.assign(tiedBooking,patch)},
+    scheduler:{runAfter:async()=>{}}};
+  const tiedData={bookingId:tiedBooking._id,sessionId:tiedBooking.diditSessionId,eventId:'same-second-data',eventAt:tiedEventAt,
+      status:'processing',providerStatus:'In Progress',poaPostcodes:[],archiveRefresh:true};
+  assert.equal(await setDiditResult.handler(tiedDataCtx,tiedData),true);
+  assert.equal(archiveCalls.length,archiveBeforeTie+1,'same-second document updates refresh the archive despite ambiguous status ordering');
+  assert.equal(archiveCalls.at(-1)[2],true);
+  assert.equal(tiedBooking.idVerifyStatus,'verified','the idempotency marker cannot change the fenced status');
+  assert.equal(await setDiditResult.handler(tiedDataCtx,tiedData),true);
+  assert.equal(archiveCalls.length,archiveBeforeTie+1,'repeated tied updates do not invalidate an in-flight archive again');
+  for(let index=0;index<35;index++)await setDiditResult.handler(tiedDataCtx,{...tiedData,eventId:`same-second-${index}`});
+  assert.equal(tiedBooking.diditArchiveRecentEventIds.length,32,'the replay fence has bounded storage');
+  tiedBooking.diditSessionId='new-session-1234';
+  const afterRotation=archiveCalls.length;
+  assert.equal(await setDiditResult.handler(tiedDataCtx,{...tiedData,sessionId:tiedBooking.diditSessionId}),true);
+  assert.equal(archiveCalls.length,afterRotation+1,'a prior session receipt cannot hide a document update on a new session');
+  assert.deepEqual(tiedBooking.diditArchiveRecentEventIds,['same-second-data']);
+  tiedBooking.diditSessionId='session-tie-1234';
   const ambiguousArgs=ambiguousJobs[0].args;
   const tiedFetch=global.fetch;let ambiguousGets=0;let snapshotMutation;
   try {
@@ -387,7 +860,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
         id_verifications:[{status:'Approved',node_id:'feature_ocr'}]}),{status:200});};
     const reconciled=await reconcileAmbiguousWebhook.handler({
       runQuery:async(ref)=>{assert.equal(ref,'bookings:verificationAccess');return tiedBooking;},
-      runMutation:async(ref,args)=>{assert.equal(ref,'bookings:setDiditResult');snapshotMutation=args;return true;},
+      runMutation:async(ref,args)=>{if(ref==='bookings:claimDiditAmbiguousRead')return {sessionId:tiedBooking.diditSessionId,email:tiedBooking.guestEmail,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(tiedBooking),readGeneration:1};assert.equal(ref,'bookings:setDiditResult');snapshotMutation=args;return true;},
     },ambiguousArgs);
     assert.equal(reconciled.status,'reconciled');
     assert.equal(snapshotMutation.status,'verified','the provider’s current Approved snapshot wins the ambiguous timestamp');
@@ -395,6 +868,15 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     assert.equal(snapshotMutation.reconciliation,true);
     assert.equal(snapshotMutation.expectedEventId,'approved-event','the snapshot is compare-and-set against the event that queued it');
     assert.equal(ambiguousGets,1);
+    const failureSnapshot={sessionId:tiedBooking.diditSessionId,email:tiedBooking.guestEmail,eventId:tiedBooking.diditEventId,eventAt:tiedBooking.diditEventAt,manualDecisionAt:null,lateEventId:null,lateEventAt:null,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(tiedBooking),ownerAccountId:null,readGeneration:2};
+    let recordedFailure;
+    global.fetch=async()=>{throw Error('provider unavailable');};
+    await assert.rejects(()=>reconcileAmbiguousWebhook.handler({runQuery:async()=>tiedBooking,runMutation:async(ref,args)=>{
+      if(ref==='bookings:claimDiditAmbiguousRead')return failureSnapshot;
+      if(ref==='bookings:recordDiditReconcileFailure'){recordedFailure=args;return true;}
+      throw Error('unexpected mutation');
+    }},ambiguousArgs),/Could not check the current verification decision/);
+    assert.deepEqual(recordedFailure,{bookingId:tiedBooking._id,...failureSnapshot},'failed tied-event reconciliation queues a fenced incident');
     tiedBooking.diditEventId=snapshotMutation.eventId;
     const staleRetry=await reconcileAmbiguousWebhook.handler({
       runQuery:async()=>tiedBooking,
@@ -407,13 +889,14 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   const calls = [];
   let providerStatus = 'In Review', providerFetches = 0;
   const providerReport = () => ({session_id:'session-1',session_kind:'user',workflow_id:'workflow-1',vendor_data:'dbc-booking-booking-1',contact_details:{email:'renter@example.invalid'},status:providerStatus,decision_trace:{decided_at:'2026-11-19T08:00:00.000Z'},id_verifications:[{status:'Approved',full_name:'Test Rental Customer',date_of_birth:'1990-01-01'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}]});
-  for (const variant of ['matching','other-marker','other-actor','other-status','old','unavailable','legacy']) {
+  for (const variant of ['matching','renter-matching','other-marker','other-actor','other-status','old','unavailable','legacy']) {
     const marker='a'.repeat(32), startedAt=Date.now()-1000;
-    const auditBooking={...reviewBooking,idVerifyStatus:'verified',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditReviewClaim:{requestId:'review-request-audit-0001',sessionId:'session-1',decision:'approve',startedAt,outcomeUnknown:true,...(variant==='legacy'?{}:{auditMarker:marker})}};
+    const renterRetry=variant==='renter-matching', expectedStatus=renterRetry?'Resubmitted':'Approved';
+    const auditBooking={...reviewBooking,idVerifyStatus:renterRetry?'requires_input':'verified',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditReviewClaim:{requestId:'review-request-audit-0001',sessionId:'session-1',decision:renterRetry?'renter-resubmit':'approve',startedAt,outcomeUnknown:true,...(variant==='legacy'?{}:{auditMarker:marker})}};
     const auditDb={get:async()=>auditBooking,patch:async(_id,fields)=>Object.assign(auditBooking,fields)};
     const auditCtx={runQuery:async()=>({...auditBooking}),runMutation:async(ref,args)=>{
       if(ref==='adminAuth:assertAdminInternal'||ref==='bookings:claimDiditProgressRefresh')return true;
-      if(ref==='bookings:setDiditResult'){auditBooking.idVerifyStatus=args.status;auditBooking.verificationChecks=args.checks;return true;}
+      if(ref==='bookings:setDiditResult'){auditBooking.idVerifyStatus=args.status;auditBooking.diditProviderStatus=args.providerStatus;auditBooking.verificationChecks=args.checks;return true;}
       if(ref==='diditReviewClaims:reconcileConfirmed')return reviewClaims.reconcileConfirmed.handler({db:auditDb},args);
       if(ref==='bookings:flagDiditProcessingFailure')return true;
       throw Error(`Unexpected audit recovery call: ${ref}`);
@@ -421,13 +904,13 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     global.fetch=async url=>{
       if(String(url).includes('/reviews/')) {
         if(variant==='unavailable')return new Response('unavailable',{status:503});
-        const event={activity_type:'STATUS_UPDATED',actor_type:variant==='other-actor'?'CONSOLE_USER':'API_KEY',new_status:variant==='other-status'?'Declined':'Approved',comment:`Reviewed\n[DBC review ${variant==='other-marker'?'b'.repeat(32):marker}]`,created_at:new Date(variant==='old'?startedAt-120000:startedAt+500).toISOString()};
+        const event={activity_type:'STATUS_UPDATED',actor_type:variant==='other-actor'?'CONSOLE_USER':'API_KEY',new_status:variant==='other-status'?'Declined':expectedStatus,comment:`Reviewed\n[DBC review ${variant==='other-marker'?'b'.repeat(32):marker}]`,created_at:new Date(variant==='old'?startedAt-120000:startedAt+500).toISOString()};
         return new Response(JSON.stringify({results:[event],next:null}),{status:200});
       }
-      return new Response(JSON.stringify({...providerReport(),status:'Approved'}),{status:200});
+      return new Response(JSON.stringify({...providerReport(),status:expectedStatus}),{status:200});
     };
     const result=await refreshProgress.handler(auditCtx,{bookingId:'booking-1',accountToken:'admin-token',admin:true});
-    if(variant==='matching') {
+    if(variant==='matching'||renterRetry) {
       assert.notEqual(result.status,'decision_uncertain','the exact provider audit marker recovers the completed decision');
       assert.equal(auditBooking.diditReviewClaim,undefined);
     } else {
@@ -530,6 +1013,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     assert.equal(adminPatchHeaders['Idempotency-Key'],approvalRequestId,'the provider write is idempotent for this review operation');
     assert.equal(appliedDecision.status,'verified','the website applies only Didit’s confirmed approval');
     assert.equal(appliedDecision.providerStatus,'Approved');
+    assert.equal(appliedDecision.readFence.email,reviewBooking.guestEmail,'manual provider review is fenced to its original owner');
     assert.deepEqual(appliedDecision.checks,{identity:'approved',selfie:'approved',address:'approved'});
     assert.equal(appliedDecision.decisionAt,Date.parse('2026-11-19T08:00:00.000Z'),'the 90-day approval clock uses Didit’s decision timestamp, not the later refresh time');
     assert(calls.some(item=>item.ref==='diditReviewClaims:release'));
@@ -591,6 +1075,31 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
         aml_screenings:[{node_id:'feature_aml',status:'In Review'}],
         database_validations:[{node_id:'feature_database',status:'Declined'}]}),{status:200});
     };
+    const choices=await adminResubmissionOptions.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1'});
+    assert(choices.some(choice=>choice.feature==='POA' && choice.node_id==='feature_poa' && choice.label==='proof of address'));
+    assert(!choices.some(choice=>choice.node_id==='feature_aml'),'backend-only checks are not selectable');
+    const normalResubmitFetch=global.fetch;
+    global.fetch=async (_url,options={})=>{
+      assert.notEqual(options.method,'PATCH','an oversized provider response cannot trigger a review write');
+      assert.notEqual(options.method,'POST','an oversized provider response cannot trigger a preview');
+      return new Response(JSON.stringify({...providerReport(),status:'In Review',id_verifications:Array.from({length:21},(_,index)=>({node_id:`ocr-${index}`,status:'In Review'}))}),{status:200});
+    };
+    await assert.rejects(adminResubmissionOptions.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1'}),/invalid list/i,'admin options enforce the same shared step cap');
+    await assert.rejects(adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace your documents',requestId:'review-oversize-request-0001'}),/no renter-actionable steps/i,'admin resubmission rejects oversized provider results before any provider write');
+    global.fetch=normalResubmitFetch;
+    const selected=[{node_id:'feature_poa',feature:'POA'}];
+    await adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-selected-0001',resubmissionSessionId:'session-1',resubmissionNodes:selected});
+    assert.deepEqual(resubmitPreviewBody.nodes_to_resubmit,selected,'only selected steps reach the provider preview');
+    assert.deepEqual(resubmitBody.nodes_to_resubmit,selected,'the provider update uses exactly the selected and previewed steps');
+    resubmitProviderStatus='In Review';
+    const writesBefore=resubmitCalls.filter(call=>call.method==='PATCH').length;
+    for (const resubmissionSessionId of [undefined, 'old-session']) {
+      await assert.rejects(adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-stale-session-0001',resubmissionSessionId,resubmissionNodes:selected}),/verification session changed/);
+    }
+    for(const invalid of [[],[{node_id:'feature_aml',feature:'AML'}],[selected[0],selected[0]],[{node_id:'other',feature:'POA'}]]) {
+      await assert.rejects(adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-invalid-selection-0001',resubmissionSessionId:'session-1',resubmissionNodes:invalid}),/selected verification steps changed/);
+    }
+    assert.equal(resubmitCalls.filter(call=>call.method==='PATCH').length,writesBefore,'invalid or stale selections never reach the provider update');
     const resubmission=await adminReview.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-resubmit-0001'});
     assert.deepEqual(resubmission,{status:'requires_input',providerStatus:'Resubmitted'});
     assert.equal(resubmitPreviewBody.new_status,undefined,'preview uses Didit’s documented request shape');
@@ -606,6 +1115,17 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     assert.deepEqual(resubmitBody.nodes_to_resubmit,resubmitPreviewBody.nodes_to_resubmit,'the provider update uses the exact selected and previewed renter steps');
     assert.equal(resubmitBody.send_email,false,'the website email path supplies the renter-facing resubmission message');
     assert.equal(resubmitBody.email_address,undefined);
+    resubmitProviderStatus='In Review';
+    let raceReads=0, raceApplied;
+    const concurrentResubmission={...reviewBooking,idVerifyStatus:'requires_input',diditProviderStatus:'Resubmitted',diditEventId:'concurrent-resubmit',diditEventAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'waiting'}};
+    const concurrentReviewCtx={runQuery:async()=>++raceReads<=2?reviewBooking:concurrentResubmission,runMutation:async(ref,args)=>{if(ref==='bookings:setDiditResult')raceApplied=args;return true;}};
+    await adminReview.handler(concurrentReviewCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-resubmit-race-0001'});
+    assert(raceApplied,'A concurrent coarse requires-input status must not discard the detailed resubmission guidance');
+    assert.deepEqual(new Set(raceApplied.resubmissionFeatures),new Set(['identity','selfie','address']));
+    assert.equal(raceApplied.expectedEventId,'concurrent-resubmit','Reconciliation is fenced to the concurrent provider event');
+    resubmitProviderStatus='In Review'; raceReads=0;
+    const staleResubmissionCtx={runQuery:async()=>++raceReads<=2?reviewBooking:concurrentResubmission,runMutation:async(ref)=>ref==='bookings:setDiditResult'?false:true};
+    await assert.rejects(adminReview.handler(staleResubmissionCtx,{token:'admin',bookingId:'booking-1',decision:'resubmit',note:'Please replace the address document',requestId:'review-request-resubmit-stale-0001'}),/could not be synced/i,'An unresolved stale write cannot be acknowledged as complete');
 
     for (const [preview, featureStatus] of [
       [{recipient:'renter@example.invalid',requires_user_action:true},'In Review'],
@@ -641,9 +1161,44 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       sentBody = JSON.parse(options.body);
       return new Response(JSON.stringify({session_id:'new-session', workflow_id:'workflow-1',url:'https://verify.didit.me/session/new-session'}),{status:200});
     };
+    let createdSession;
     const createCtx = {runAction:async()=>{},runQuery:async ref=>ref==='accounts:_byToken'
-      ? {email:'renter@example.invalid',emailVerifiedAt:1} : {status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',renterName:'Test Rental Customer',billingAddress:'25 Whitcomb Street, London WC2H 7ER',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'},
-      runMutation:async ref=>String(ref)==='bookings:claimDiditSessionSlot'?{kind:'owner'}:true};
+      ? {email:'renter@example.invalid',emailVerifiedAt:1} : {status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',diditSessionId:createdSession,guestEmail:'renter@example.invalid',renterName:'Test Rental Customer',billingAddress:'25 Whitcomb Street, London WC2H 7ER',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'},
+      runMutation:async(ref,args)=>{if(String(ref)==='bookings:setDiditSession')createdSession=args.sessionId;return String(ref)==='bookings:claimDiditSessionSlot'?{kind:'owner'}:true;}};
+    {
+      const deferred={...(await createCtx.runQuery('bookings:verificationAccess')),diditRecoveredUnusedSessionId:'deferred-session',diditDeferredClaimId:'deferred-claim'};
+      const methods=[];const oldFetch=global.fetch;
+      global.fetch=async(_url,options={})=>{methods.push(options.method??'GET');return new Response(JSON.stringify({session_id:'deferred-session',session_kind:'user',vendor_data:'dbc-booking-booking-1',contact_details:{email:'renter@example.invalid'},workflow_id:'workflow-1',status:'In Progress',session_url:'https://verify.didit.me/session/deferred-session'}),{status:200});};
+      const deferredCtx={...createCtx,runQuery:async ref=>ref==='bookings:verificationAccess'?deferred:ref==='bookings:reuseVerificationPotential'?false:createCtx.runQuery(ref),runMutation:async(ref,args)=>{
+        assert.equal(ref,'bookings:setDiditSession');assert.equal(args.deferred,true);assert.equal(args.claimId,'deferred-claim');deferred.diditSessionId=args.sessionId;return true;}};
+      assert.deepEqual(await bookingSession.handler(deferredCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:'https://verify.didit.me/session/deferred-session'});
+      assert.deepEqual(methods,['GET'],'a revoked prior pass resumes the bound session without another provider POST');
+      deferred.diditSessionId=undefined;deferred.diditDeferredClaimId=undefined;methods.length=0;
+      let competing=true;
+      deferredCtx.runMutation=async(ref,args)=>{
+        if(ref==='bookings:claimDiditSessionSlot'){
+          if(competing)return {kind:'waiting',sourceBookingId:'other-booking'};
+          deferred.diditDeferredClaimId=args.claimId;return {kind:'owner'};
+        }
+        assert.equal(ref,'bookings:setDiditSession');assert.equal(args.claimId,deferred.diditDeferredClaimId);deferred.diditSessionId=args.sessionId;return true;
+      };
+      assert.deepEqual(await bookingSession.handler(deferredCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:null,waitingForBookingId:'other-booking'},'a reopened deferred session waits for another active verification');
+      competing=false;
+      assert.deepEqual(await bookingSession.handler(deferredCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:'https://verify.didit.me/session/deferred-session'},'after the competing source closes, the original saved session is reclaimed');
+      assert.deepEqual(methods,['GET','GET'],'waiting and reclaim never create another provider session');
+      global.fetch=oldFetch;
+    }
+    {
+      let providerReads=0;
+      const blocked={...(await createCtx.runQuery('bookings:verificationAccess')),diditSessionId:'existing-session',verificationOwnerAllowed:false};
+      const blockedCtx={...createCtx,runQuery:async ref=>String(ref)==='bookings:verificationAccess'?blocked:createCtx.runQuery(ref)};
+      const original=global.fetch;global.fetch=async()=>{providerReads++;throw Error('restricted account reached Didit');};
+      await assert.rejects(bookingSession.handler(blockedCtx,{bookingId:'booking-1',accountToken:'account-token'}),/unavailable for this account/);
+      assert.equal(providerReads,0,'restriction prevents exposing an existing provider URL');
+      await assert.rejects(refreshProgress.handler({runQuery:async()=>({...blocked,stripeCheckoutSessionId:'cs-bound'})},{bookingId:'booking-1',checkoutSessionId:'cs-bound',admin:true}),/unavailable for this account/,'an admin flag cannot turn a checkout capability into admin access');
+      assert.equal(providerReads,0,'a restricted checkout capability cannot refresh verification');
+      global.fetch=original;
+    }
     let pendingProviderCall=false,pendingMutation=false;
     const unverifiedCtx={...createCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid'}:createCtx.runQuery(ref)};
     await assert.rejects(bookingSession.handler(unverifiedCtx,{bookingId:'booking-1',accountToken:'account-token'}),/sign in/i,'an unverified email cannot claim a guest rental');
@@ -654,10 +1209,13 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     assert.equal(pendingMutation,false,'expected rollout waits do not create false owner failure alerts');
     let unpaidProviderCall=false;
     const unpaidCtx={...createCtx,runQuery:async ref=>ref==='accounts:_byToken'
-      ? {email:'renter@example.invalid'} : {status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',depositHoldAmount:0}};
+      ? {email:'renter@example.invalid',emailVerifiedAt:1} : {status:'pending_verification',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',depositHoldAmount:0}};
     await assert.rejects(bookingSession.handler({...unpaidCtx,runMutation:async()=>{unpaidProviderCall=true;}},
       {bookingId:'booking-1',accountToken:'account-token'}),/Complete the rental payment before opening verification/);
     assert.equal(unpaidProviderCall,false,'an unpaid pending rental cannot create or bind a Didit session');
+    const futurePaidCtx={...unpaidCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:{status:'pending_verification',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',checkoutPaidAt:Date.now()+86400000,depositHoldAmount:0}};
+    await assert.rejects(bookingSession.handler({...futurePaidCtx,runMutation:async()=>{unpaidProviderCall=true;}},{bookingId:'booking-1',accountToken:'account-token'}),/Complete the rental payment before opening verification/);
+    assert.equal(unpaidProviderCall,false,'future-dated payment evidence cannot start provider verification');
     let reused=false;
     const savedApiKey=process.env.DIDIT_API_KEY;
     try {
@@ -665,21 +1223,134 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       const reuseCtx={...createCtx,runAction:async()=>{reused=true;},runQuery:async ref=>ref==='accounts:_byToken'
         ? {email:'renter@example.invalid',emailVerifiedAt:1} : ref==='bookings:reuseVerificationPotential'?true:ref==='bookings:reuseVerificationCandidate'?{source:{}}:{status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:reused?'verified':'required',guestEmail:'renter@example.invalid',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'}};
       assert.deepEqual(await bookingSession.handler(reuseCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:null,reused:true},'retained eligible verification does not require a live Didit API key');
+      reused=false;let reuseTokenValid=true;
+      const revokedReuseCtx={...reuseCtx,runAction:async()=>{reused=true;reuseTokenValid=false},runQuery:async ref=>ref==='accounts:_byToken'&&!reuseTokenValid?null:reuseCtx.runQuery(ref)};
+      await assert.rejects(bookingSession.handler(revokedReuseCtx,{bookingId:'booking-1',accountToken:'account-token'}),/sign in and refresh/i,'reused confirmation is not returned to a token revoked during the provider check');
     } finally { process.env.DIDIT_API_KEY=savedApiKey; }
     await bookingSession.handler(createCtx,{bookingId:'booking-1',accountToken:'account-token'});
+    createdSession=undefined;
+    assert.match(sentBody.metadata.dbc_creation_attempt,/^[0-9a-f-]{36}$/i,'each provider creation carries the unique claim ID');
     assert.deepEqual(sentBody.expected_details,{first_name:'Test',last_name:'Rental Customer',address:'25 Whitcomb Street, London WC2H 7ER',poa_country:'GBR'});
     assert.equal(sentBody.expected_details.id_country,undefined,'a UK address must not restrict the issuing country of the ID');
+    const attempt='4fdf7ee0-5cf7-42ac-a980-9a468e9d8859';
+    const recoveryRows=[{session_id:'session-recovered',session_kind:'user',vendor_data:'dbc-booking-booking-1'}];
+    let recoveryPage={results:recoveryRows,next:null}, recoveryMetadata={dbc_creation_attempt:attempt}, recoveryBindings=[], recoverySignals=[];
+    const recoveryCtx={...createCtx,runMutation:async(ref,args)=>{if(String(ref)==='bookings:claimDiditSessionSlot')return {kind:'uncertain',attemptId:attempt};if(String(ref)==='bookings:setDiditSession'){recoveryBindings.push(args);createdSession=args.sessionId;return true;}return true;}};
+    global.fetch=async(url,options={})=>{
+      assert.notEqual(options.method,'POST','recovery never creates a new provider session');
+      recoverySignals.push(options.signal);
+      if(String(url).includes('/v3/sessions/')) return new Response(JSON.stringify(recoveryPage),{status:200});
+      return new Response(JSON.stringify({session_id:'session-recovered',session_kind:'user',vendor_data:'dbc-booking-booking-1',workflow_id:'workflow-1',status:'Not Started',contact_details:{email:'renter@example.invalid'},metadata:recoveryMetadata,session_url:'https://verify.didit.me/session/recovered'}),{status:200});
+    };
+    assert.deepEqual(await bookingSession.handler(recoveryCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:'https://verify.didit.me/session/recovered'});
+    assert(recoverySignals.length>=2 && recoverySignals.every(signal=>signal===recoverySignals[0]),'the list and decision reads share one overall recovery deadline');
+    assert.equal(recoveryBindings[0].recovered,true);
+    createdSession=undefined;
+    {
+      const priorRow={session_id:'session-previous',session_kind:'user',vendor_data:'dbc-booking-booking-1'};
+      recoveryPage={results:[priorRow,...recoveryRows],next:null};
+      const normalRecoveryFetch=global.fetch;
+      global.fetch=async(url,options={})=>String(url).includes('/session/session-previous/')
+        ? new Response(JSON.stringify({session_id:'session-previous',session_kind:'user',vendor_data:'dbc-booking-booking-1',workflow_id:'workflow-1',status:'Expired',contact_details:{email:'old@example.invalid'},metadata:{dbc_creation_attempt:'previous-attempt'}}),{status:200})
+        : normalRecoveryFetch(url,options);
+      recoveryBindings=[];
+      assert.deepEqual(await bookingSession.handler(recoveryCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:'https://verify.didit.me/session/recovered'});
+      assert.equal(recoveryBindings.length,1,'a previous session under an old email cannot prevent recovery of the matching attempt');
+      createdSession=undefined;
+      global.fetch=async(url,options={})=>String(url).includes('/session/session-previous/')
+        ? new Response(JSON.stringify({session_id:'session-previous',session_kind:'user',vendor_data:'dbc-booking-booking-1',workflow_id:'workflow-1',status:'Expired',contact_details:{email:'old@example.invalid'},metadata:{dbc_creation_attempt:attempt}}),{status:200})
+        : normalRecoveryFetch(url,options);
+      recoveryBindings=[];
+      await assert.rejects(bookingSession.handler(recoveryCtx,{bookingId:'booking-1',accountToken:'account-token'}),/being checked/);
+      assert.equal(recoveryBindings.length,0,'a matching attempt with a different email is never bound');
+      global.fetch=normalRecoveryFetch;
+      recoveryPage={results:recoveryRows,next:null};
+    }
+    let syncCalls=[];
+    const settledBooking={status:'confirmed',verificationProvider:'didit',idVerifyStatus:'processing',guestEmail:'renter@example.invalid',diditSessionId:'session-recovered',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'};
+    const settledCtx={...recoveryCtx,runQuery:async ref=>String(ref)==='bookings:verificationAccess'?settledBooking:createCtx.runQuery(ref),runMutation:async(ref,args)=>{
+      syncCalls.push({ref:String(ref),args});
+      return String(ref)==='bookings:claimDiditSessionSlot'?{kind:'uncertain',attemptId:attempt}:true;
+    }};
+    let attached=false;
+    const settledRaceCtx={...settledCtx,runQuery:async ref=>String(ref)==='bookings:verificationAccess'?(attached?settledBooking:{...settledBooking,diditSessionId:undefined,idVerifyStatus:'required'}):createCtx.runQuery(ref),runMutation:async(ref,args)=>{
+      if(String(ref)==='bookings:setDiditSession')attached=true;
+      return settledCtx.runMutation(ref,args);
+    }};
+    const recoveryFetch=global.fetch;
+    {
+      const recoveryJobs=[], recoveryWrites=[];
+      let snapshot={...settledBooking,diditSessionId:undefined,idVerifyStatus:'required',diditCreationUnknown:true,diditCreationAttemptId:attempt};
+      const backgroundCtx={runQuery:async()=>snapshot,runMutation:async(ref,args)=>{recoveryWrites.push({ref,args});if(String(ref)==='bookings:setDiditSession')snapshot={...snapshot,diditCreationUnknown:undefined,diditSessionId:args.sessionId};return true;},scheduler:{runAfter:async(...args)=>recoveryJobs.push(args)}};
+      await recoverUnknownCreation.handler(backgroundCtx,{bookingId:'booking-1',claimId:'different-attempt',attempt:0});
+      assert.equal(recoveryWrites.length,0,'a stale recovery cannot act for another attempt');
+      recoveryPage={results:[],next:null};
+      await recoverUnknownCreation.handler(backgroundCtx,{bookingId:'booking-1',claimId:attempt,attempt:0});
+      assert.equal(recoveryWrites.length,0,'no matches do not prove the provider created nothing');
+      assert.equal(recoveryJobs.length,1,'uncertain outcomes are retried in a bounded chain');
+      await recoverUnknownCreation.handler(backgroundCtx,{bookingId:'booking-1',claimId:attempt,attempt:3});
+      assert.equal(recoveryWrites[0].ref,'bookings:flagDiditCreationUnknown','exhausted recovery raises a durable admin alert');
+      recoveryPage={results:recoveryRows,next:null};recoveryWrites.length=0;
+      await recoverUnknownCreation.handler(backgroundCtx,{bookingId:'booking-1',claimId:attempt,attempt:1});
+      assert.equal(recoveryWrites[0].ref,'bookings:setDiditSession');
+      assert.equal(recoveryWrites[0].args.claimId,attempt,'recovery attaches only the original claim');
+      assert.equal(recoveryWrites[0].args.recovered,true);
+      snapshot={...settledBooking,diditSessionId:undefined,idVerifyStatus:'required',diditCreationUnknown:true,diditCreationAttemptId:attempt};
+      recoveryWrites.length=0;
+      global.fetch=async(url,options={})=>String(url).includes('/v3/sessions/')?recoveryFetch(url,options):new Response(JSON.stringify({session_id:'session-recovered',session_kind:'user',vendor_data:'dbc-booking-booking-1',workflow_id:'workflow-1',status:'In Review',contact_details:{email:'renter@example.invalid'},metadata:recoveryMetadata,poa_verifications:[{status:'In Review'}]}),{status:200});
+      await recoverUnknownCreation.handler(backgroundCtx,{bookingId:'booking-1',claimId:attempt,attempt:1});
+      assert(recoveryWrites.some(call=>call.ref==='bookings:setDiditResult' && call.args.providerStatus==='In Review'),'recovered non-resumable decisions synchronize immediately');
+      global.fetch=recoveryFetch;
+    }
+    global.fetch=async(url,options={})=>String(url).includes('/v3/sessions/')?recoveryFetch(url,options):new Response(JSON.stringify({session_id:'session-recovered',session_kind:'user',vendor_data:'dbc-booking-booking-1',workflow_id:'workflow-1',status:'In Review',contact_details:{email:'renter@example.invalid'},metadata:recoveryMetadata}),{status:200});
+    assert.deepEqual(await bookingSession.handler(settledRaceCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:null,updated:true});
+    attached=false;let updatedTokenValid=true;
+    const revokedUpdatedCtx={...settledRaceCtx,runQuery:async ref=>ref==='accounts:_byToken'&&!updatedTokenValid?null:settledRaceCtx.runQuery(ref),runMutation:async(ref,args)=>{const result=await settledRaceCtx.runMutation(ref,args);if(ref==='bookings:setDiditResult')updatedTokenValid=false;return result}};
+    await assert.rejects(bookingSession.handler(revokedUpdatedCtx,{bookingId:'booking-1',accountToken:'account-token'}),/sign in and refresh/i,'updated verification state is not returned after token revocation');
+    assert(syncCalls.some(call=>call.ref==='bookings:setDiditResult'&&call.args.providerStatus==='In Review'),'a recovered non-resumable session must synchronize the provider decision, not just bind it');
+    attached=false;syncCalls=[];
+    global.fetch=async(url,options={})=>String(url).includes('/v3/sessions/')?recoveryFetch(url,options):new Response(JSON.stringify({session_id:'session-recovered',session_kind:'user',vendor_data:'dbc-booking-booking-1',workflow_id:'workflow-1',status:'Not Started',contact_details:{email:'renter@example.invalid'},metadata:recoveryMetadata}),{status:200});
+    await assert.rejects(bookingSession.handler(settledRaceCtx,{bookingId:'booking-1',accountToken:'account-token'}),/link is unavailable/);
+    assert(syncCalls.some(call=>call.ref==='bookings:flagDiditOpeningFailure'&&call.args.sessionId==='session-recovered'),'a missing recovered link alerts against the attached session');
+    global.fetch=recoveryFetch;
+    for(const [page,metadata] of [[{results:[],next:null},recoveryMetadata],[{results:recoveryRows,next:'https://verification.didit.me/v3/sessions/?offset=50'},recoveryMetadata],[{results:[...recoveryRows,...recoveryRows],next:null},recoveryMetadata],[{results:recoveryRows,next:null},{dbc_creation_attempt:'different'}]]){
+      recoveryPage=page;recoveryMetadata=metadata;recoveryBindings=[];
+      await assert.rejects(bookingSession.handler(recoveryCtx,{bookingId:'booking-1',accountToken:'account-token'}),/being checked/);
+      assert.equal(recoveryBindings.length,0,'incomplete or ambiguous evidence cannot attach a session');
+    }
+    global.fetch=async (_url,options)=>{sentBody=JSON.parse(options.body);return new Response(JSON.stringify({session_id:'new-session',workflow_id:'workflow-1',url:'https://verify.didit.me/session/new-session'}),{status:200});};
+    const savedAppUrl=process.env.APP_URL, preflightFetch=global.fetch, preflightMutations=[];
+    let preflightCalls=0;
+    try {
+      process.env.APP_URL='not a valid absolute URL';
+      global.fetch=async()=>{preflightCalls++;throw Error('unexpected provider call');};
+      await assert.rejects(bookingSession.handler({...createCtx,runMutation:async(ref)=>{
+        preflightMutations.push(String(ref));
+        return String(ref)==='bookings:claimDiditSessionSlot'?{kind:'owner'}:true;
+      }},{bookingId:'booking-1',accountToken:'account-token'}),/Invalid URL/);
+      assert.equal(preflightMutations.includes('bookings:markDiditSessionCreationUnknown'),false,'invalid local configuration does not fence an unattempted provider call');
+      assert.equal(preflightMutations.includes('bookings:releaseDiditSessionClaim'),true,'preflight errors release the session claim for retry');
+      assert.equal(preflightCalls,0,'invalid local configuration never contacts Didit');
+    } finally { global.fetch=preflightFetch;if(savedAppUrl===undefined)delete process.env.APP_URL;else process.env.APP_URL=savedAppUrl; }
     const priorSessionFetch=global.fetch;let waitingProviderCalls=0;
     global.fetch=async()=>{waitingProviderCalls++;throw new Error('A linked rental must not create another Didit session');};
     const waitingBooking={status:'pending_verification',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',checkoutPaidAt:Date.now(),depositHoldAmount:0,lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'};
     const waitingCtx={...createCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:ref==='bookings:verificationAccess'?waitingBooking:ref==='bookings:reuseVerificationPotential'?false:ref==='bookings:reuseVerificationCandidate'?null:null,
       runMutation:async ref=>String(ref)==='bookings:claimDiditSessionSlot'?{kind:'waiting',sourceBookingId:'source-booking'}:true};
     assert.deepEqual(await bookingSession.handler(waitingCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:null,waitingForBookingId:'source-booking'},'the renter is directed to the exact in-progress source rental');
+    const foreignSourceCtx={...waitingCtx,runQuery:async(ref,args)=>ref==='bookings:verificationAccess'&&args?.bookingId==='source-booking'?{...waitingBooking,guestEmail:'other@example.invalid'}:waitingCtx.runQuery(ref,args)};
+    await assert.rejects(bookingSession.handler(foreignSourceCtx,{bookingId:'booking-1',accountToken:'account-token'}),/being checked/i,'a waiting source belonging to another account never exposes its rental ID');
+    const closedSourceCtx={...waitingCtx,runQuery:async(ref,args)=>ref==='bookings:verificationAccess'&&args?.bookingId==='source-booking'?{...waitingBooking,status:'cancelled'}:waitingCtx.runQuery(ref,args)};
+    await assert.rejects(bookingSession.handler(closedSourceCtx,{bookingId:'booking-1',accountToken:'account-token'}),/changed/i,'a source closed during the claim is not returned as an active link');
+    for(const pendingKey of ['cancellationPending','returnPending']){const pendingSourceCtx={...waitingCtx,runQuery:async(ref,args)=>ref==='bookings:verificationAccess'&&args?.bookingId==='source-booking'?{...waitingBooking,[pendingKey]:true}:waitingCtx.runQuery(ref,args)};await assert.rejects(bookingSession.handler(pendingSourceCtx,{bookingId:'booking-1',accountToken:'account-token'}),/changed/i,`a source with ${pendingKey} is not returned as an active link`)}
+    let waitingTokenValid=true;
+    const revokedWaitingCtx={...waitingCtx,runQuery:async ref=>ref==='accounts:_byToken'&&!waitingTokenValid?null:waitingCtx.runQuery(ref),runMutation:async ref=>{if(ref==='bookings:claimDiditSessionSlot'){waitingTokenValid=false;return {kind:'waiting',sourceBookingId:'source-booking'}}return true}};
+    await assert.rejects(bookingSession.handler(revokedWaitingCtx,{bookingId:'booking-1',accountToken:'account-token'}),/sign in and refresh/i,'a revoked token cannot receive a linked rental ID');
     assert.equal(waitingProviderCalls,0,'a dependent paid booking never starts a parallel provider session');
     global.fetch=priorSessionFetch;
     const failures=[];
     global.fetch=async()=>{throw new Error('provider unavailable');};
-    await assert.rejects(bookingSession.handler({...createCtx,runMutation:async(ref,args)=>{if(String(ref)==='bookings:claimDiditSessionSlot')return {kind:'owner'};if(String(ref)==='bookings:releaseDiditSessionClaim')return false;failures.push({ref,args});}},
+    await assert.rejects(bookingSession.handler({...createCtx,runMutation:async(ref,args)=>{if(String(ref)==='bookings:claimDiditSessionSlot')return {kind:'owner'};if(String(ref)==='bookings:markDiditSessionCreationUnknown')return true;if(String(ref)==='bookings:releaseDiditSessionClaim')return false;failures.push({ref,args});}},
       {bookingId:'booking-1',accountToken:'account-token'}),/provider unavailable/);
     assert.deepEqual(failures,[{ref:'bookings:flagDiditOpeningFailure',args:{bookingId:'booking-1',sessionId:undefined}}],
       'an authenticated initial provider failure alerts without exposing its details');
@@ -698,6 +1369,17 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       ? {email:'renter@example.invalid',emailVerifiedAt:1} : {...reviewBooking,idVerifyStatus:'requires_input'}},
       {bookingId:'booking-1',accountToken:'account-token'}),{url:sessionUrl},'resubmission resumes the same case URL');
     assert.equal(calls.some(x=>x.url==='https://verification.didit.me/v3/session/' && x.options?.method==='POST'),false);
+    for (const changedStatus of ['manual_review','rejected','verified']) {
+      const racedBooking={...reviewBooking,idVerifyStatus:'processing'};
+      const raceCtx={runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:racedBooking,runMutation:async()=>true};
+      global.fetch=async()=>{racedBooking.idVerifyStatus=changedStatus;return new Response(JSON.stringify({...report,status:'In Progress'}),{status:200});};
+      await assert.rejects(bookingSession.handler(raceCtx,{bookingId:'booking-1',accountToken:'account-token'}),/Verification changed/i,`${changedStatus} during provider read must not return an outdated upload link`);
+    }
+    let tokenValid=true;
+    const revokedTokenBooking={...reviewBooking,idVerifyStatus:'processing'};
+    const revokedTokenCtx={runQuery:async ref=>ref==='accounts:_byToken'?(tokenValid?{email:'renter@example.invalid',emailVerifiedAt:1}:null):revokedTokenBooking,runMutation:async()=>true};
+    global.fetch=async()=>{tokenValid=false;return new Response(JSON.stringify({...report,status:'In Progress'}),{status:200});};
+    await assert.rejects(bookingSession.handler(revokedTokenCtx,{bookingId:'booking-1',accountToken:'account-token'}),/sign in and refresh/i,'a revoked account session cannot receive a Didit link after a provider read');
     calls.length = 0;
     const savedSessionUrl = report.session_url;
     report.status = 'In Progress';
@@ -712,10 +1394,9 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       runQuery:async ref=>ref==='accounts:_byToken' ? {email:'renter@example.invalid',emailVerifiedAt:1} : {...reviewBooking,idVerifyStatus:'processing'},
       runMutation:async()=>{boundNewSession = true; return true;},
     };
-    assert.deepEqual(await bookingSession.handler(reopenCtx,{bookingId:'booking-1',accountToken:'account-token'}),
-      {url:sessionUrl},'an active case with no retrieved URL reopens the same session');
-    assert.equal(calls.filter(x=>x.options?.method==='POST').length,1);
-    assert.equal(boundNewSession,false,'reopening an active case preserves its recorded progress');
+    await assert.rejects(bookingSession.handler(reopenCtx,{bookingId:'booking-1',accountToken:'account-token'}),/existing verification link is unavailable/);
+    assert.equal(calls.filter(x=>x.options?.method==='POST').length,0,'a missing session URL never creates a new provider session');
+    assert.equal(boundNewSession,true,'a missing URL alerts the team without rebinding the existing session');
     report.status = 'Approved';
     report.id_verifications[0].status = 'Approved';
     report.poa_verifications[0].poa_parsed_address = {postal_code:'SW1A 1AA'};
@@ -769,10 +1450,11 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     calls.length = 0;
   } finally { global.fetch = originalFetch; }
   // Expired approval renews only for the bound, paid renter. Old documents remain archived.
-  const expiredBooking = {...reviewBooking,status:'pending_verification',checkoutPaidAt:Date.now(),idVerifyStatus:'verified',verificationExpiresAt:Date.now()-1};
-  let renewPatch, posts=0;
-  const renewCtx = {runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:expiredBooking,
-    runMutation:async(ref,args)=>{if(String(ref)==='bookings:claimDiditSessionSlot')return {kind:'owner'};renewPatch=args;return true;}};
+  const expiredBooking = {...reviewBooking,status:'pending_verification',checkoutPaidAt:Date.now(),idVerifyStatus:'verified',
+    idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},idVerifiedAt:Date.now()-91*86400000,verificationExpiresAt:Date.now()-86400000};
+  let renewPatch, renewedSession, posts=0;
+  const renewCtx = {runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:renewedSession?{...expiredBooking,diditSessionId:renewedSession,idVerifyStatus:'processing'}:expiredBooking,
+    runMutation:async(ref,args)=>{if(String(ref)==='bookings:claimDiditSessionSlot')return {kind:'owner'};renewPatch=args;if(String(ref)==='bookings:setDiditSession')renewedSession=args.sessionId;return true;}};
   const beforeRenewFetch = global.fetch;
   try {
     global.fetch=async(url,options={})=>{if(options.method==='POST'){posts++;return new Response(JSON.stringify({session_id:'new-renew-session',workflow_id:'workflow-1',url:'https://verify.didit.me/session/new-renew-session'}));}return new Response(JSON.stringify({...report,status:'Approved'}));};
@@ -782,13 +1464,13 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     assert.equal(posts,1);assert.equal(renewPatch.previousSessionId,'session-1');
     await assert.rejects(bookingSession.handler({...renewCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'foreign@example.invalid'}:expiredBooking},{bookingId:'booking-1',accountToken:'foreign'}),/sign in/);
     assert.equal(posts,1,'foreign accounts cannot initiate paid provider workflows');
-    await assert.rejects(bookingSession.handler({...renewCtx,runQuery:async()=>({...expiredBooking,verificationExpiresAt:Date.now()+60000})},{bookingId:'booking-1',accountToken:'account-token'}),/not ready/);
+    await assert.rejects(bookingSession.handler({...renewCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:{...expiredBooking,idVerifiedAt:Date.now()-86400000,verificationExpiresAt:Date.now()+89*86400000}},{bookingId:'booking-1',accountToken:'account-token'}),/not ready/);
     assert.equal(posts,1,'a valid approval cannot be unnecessarily replaced');
-    await assert.rejects(bookingSession.handler({...renewCtx,runQuery:async()=>({...expiredBooking,cancellationDecision:{}})},{bookingId:'booking-1',accountToken:'account-token'}),/required card hold/);
+    await assert.rejects(bookingSession.handler({...renewCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:{...expiredBooking,idVerifyStatus:'required',cancellationDecision:{}}},{bookingId:'booking-1',accountToken:'account-token'}),/not ready for verification/);
   } finally {global.fetch=beforeRenewFetch;}
   let reset;
-  const expiredDb = {db:{get:async()=>({...expiredBooking,verificationReusedFrom:'source-booking',idVerificationSource:'manual',diditSessionApprovalSeen:true,diditSessionApprovedAt:Date.now()-91*86400000}),patch:async(_,value)=>{reset=value;},query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[]})})},scheduler:{runAfter:async()=>{}}};
-  assert.equal(await setDiditSession.handler(expiredDb,{bookingId:'booking-1',sessionId:'new-renew-session',previousSessionId:'session-1'}),true);
+  const expiredDb = {db:{get:async()=>({...expiredBooking,diditSessionClaim:{claimId:'renew-claim',leaseUntil:Date.now()+60000},verificationReusedFrom:'source-booking',idVerificationSource:'manual',diditSessionApprovalSeen:true,diditSessionApprovedAt:Date.now()-91*86400000}),patch:async(_,value)=>{reset=value;},query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[]})})},scheduler:{runAfter:async()=>{}}};
+  assert.equal(await setDiditSession.handler(expiredDb,{bookingId:'booking-1',sessionId:'new-renew-session',previousSessionId:'session-1',claimId:'renew-claim'}),true);
   assert.equal(reset.idVerifyStatus,'processing');assert.equal(reset.verificationExpiresAt,undefined);assert.equal(reset.documentExpiresAt,undefined);assert.equal(reset.verificationReusedFrom,undefined);assert.equal(reset.idVerifiedAt,undefined);assert.equal(reset.idVerificationSource,undefined);
   assert.equal(reset.diditSessionApprovalSeen,undefined);assert.equal(reset.diditSessionApprovedAt,undefined,'a genuinely new session starts with no previous session approval');
   assert.equal(await setDiditSession.handler(expiredDb,{bookingId:'booking-1',sessionId:'stale-session',previousSessionId:'not-current'}),false,'renewal uses compare-and-set against the exact previous case');
@@ -811,7 +1493,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     await reconcileOpenSessions.handler({
       runQuery: async ref => ref === 'diditSweep:batch'
         ? [{bookingId:'booking-1',sessionId:'session-1',email:'renter@example.invalid'}] : [],
-      runMutation: async (ref,args) => { reconciled.push({ref,args}); return true; },
+      runMutation: async (ref,args) => { reconciled.push({ref,args}); return ref==='bookings:beginDiditReconcileRead'?1:true; },
     },{generation:1});
     const recovered = reconciled.find(x=>x.ref==='bookings:setDiditResult');
     assert.equal(recovered.args.reconciliation,true,'periodic reads are distinguished from document-change events');
@@ -822,17 +1504,17 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     reconciled.length=0;
     await reconcileOpenSessions.handler({
       runQuery:async()=>[{bookingId:'booking-1',sessionId:'session-1',email:'renter@example.invalid',expectedEventId:'webhook-won',expectedEventAt:now*1000,expectedManualDecisionAt:null}],
-      runMutation:async(ref,args)=>{reconciled.push({ref,args});if(ref==='bookings:setDiditResult'){assert.equal(args.requireApplied,true,'the hourly reconciliation uses the same compare-and-set fence');return false;}return true;},
+      runMutation:async(ref,args)=>{reconciled.push({ref,args});if(ref==='bookings:beginDiditReconcileRead')return 1;if(ref==='bookings:setDiditResult'){assert.equal(args.requireApplied,true,'the hourly reconciliation uses the same compare-and-set fence');return false;}return true;},
     },{generation:1});
-    assert(!reconciled.some(x=>x.ref==='bookings:markDiditReconciled'),'a stale provider snapshot is not recorded as applied or as a completed reconciliation');
+    assert(reconciled.some(x=>x.ref==='bookings:markDiditReconciled' && x.args.lateBlocked),'a rejected result can only attempt the independently fenced late-block marker');
     assert(!reconciled.some(x=>x.ref==='bookings:flagDiditProcessingFailure'),'a webhook race is not mislabeled as a provider failure');
     assert(reconciled.some(x=>x.ref==='diditSweep:finish'),'stale work still releases the bounded sweep lease');
     reconciled.length=0;global.fetch=async()=>new Response('',{status:503});
-    await assert.rejects(()=>reconcileOpenSessions.handler({runQuery:async()=>[{bookingId:'booking-1',sessionId:'session-1',email:'renter@example.invalid'}],runMutation:async(ref,args)=>{reconciled.push({ref,args});return true;}},{generation:1}),/could not be reconciled/);
-    assert(reconciled.some(x=>x.ref==='bookings:flagDiditProcessingFailure'),'a failed reconciliation creates an owner alert');assert(reconciled.some(x=>x.ref==='bookings:markDiditReconciled'),'failed cases still rotate fairly');
+    await assert.rejects(()=>reconcileOpenSessions.handler({runQuery:async()=>[{bookingId:'booking-1',sessionId:'session-1',email:'renter@example.invalid'}],runMutation:async(ref,args)=>{reconciled.push({ref,args});return ref==='bookings:beginDiditReconcileRead'?1:true;}},{generation:1}),/could not be reconciled/);
+    assert(reconciled.some(x=>x.ref==='bookings:recordDiditReconcileFailure'),'a failed reconciliation durably queues an owner alert and rotates in one transaction');assert(!reconciled.some(x=>x.ref==='bookings:markDiditReconciled'),'rotation is atomic with recording the failure');
     assert.ok(reconciled.some(x=>x.ref==='diditSweep:finish'),'failed dispatch releases the sweep');
     reconciled.length=0;
-    await assert.rejects(()=>reconcileOpenSessions.handler({runQuery:async()=>[{bookingId:'booking-1',sessionId:'session-1',email:'renter@example.invalid'}],runMutation:async(ref,args)=>{reconciled.push({ref,args});if(ref==='bookings:flagDiditProcessingFailure')throw Error('alert unavailable');return true;}},{generation:1}),/could not be reconciled/);
+    await assert.rejects(()=>reconcileOpenSessions.handler({runQuery:async()=>[{bookingId:'booking-1',sessionId:'session-1',email:'renter@example.invalid'}],runMutation:async(ref,args)=>{reconciled.push({ref,args});if(ref==='bookings:beginDiditReconcileRead')return 1;if(ref==='bookings:recordDiditReconcileFailure')throw Error('alert unavailable');return true;}},{generation:1}),/could not be reconciled/);
     assert(!reconciled.some(x=>x.ref==='bookings:markDiditReconciled'),'an unrecorded failure remains eligible for retry');
     const apiKey=process.env.DIDIT_API_KEY;delete process.env.DIDIT_API_KEY;reconciled.length=0;
     try {await assert.rejects(()=>reconcileOpenSessions.handler({runQuery:async()=>[],runMutation:async(ref,args)=>{reconciled.push({ref,args});return true;}},{generation:1}),/temporarily unavailable/);}
@@ -860,3 +1542,5 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   await assertDiditCheckoutCapacity('key', 'workflow-1', 'sandbox', undefined, () => { throw new Error('Sandbox must not check live credits'); });
   process.stdout.write('Didit webhook and address gates passed\n');
 })().catch(error => { console.error(error); process.exitCode = 1; });
+require('./test-didit-admin-recovery-guidance.cjs');
+require('node:child_process').execFileSync(process.execPath, [require('node:path').join(__dirname, 'test-didit-admin-restart.cjs')], { stdio: 'inherit' });

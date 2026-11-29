@@ -1,0 +1,28 @@
+const assert=require('node:assert/strict');
+const h=require('./lib/rentalTestHarness.cjs');
+h.setMock('../shared/laterHandoverRollout',{LATER_HANDOVER_REVERIFICATION_READY:true});
+h.setMock('../../shared/laterHandoverRollout',{LATER_HANDOVER_REVERIFICATION_READY:true});
+const archives=h.load('convex/verificationArchive.ts');
+const now=Date.now(),account=h.put('accounts',{email:'archive-fanout@example.invalid'});
+const source=h.put('bookings',{accountId:account._id,status:'active',diditSessionId:'later-session'});
+const claim=h.put('didit_later_handover_claims',{bookingId:source._id,accountId:account._id,sessionId:source.diditSessionId,attemptId:'attempt',state:'open'});
+source.diditLaterHandoverSourceId=claim._id;
+const archive=h.put('verification_archives',{bookingId:source._id,accountId:account._id,sessionId:source.diditSessionId,laterHandoverClaimId:claim._id,laterHandoverAttemptId:claim.attemptId,status:'complete',readProofVersion:2,supplementalStatus:'complete',readVerifiedAt:now-86400001,rmv2ProofExpiryScheduledAt:now-86400001});
+const dependent=h.put('bookings',{accountId:account._id,status:'pending_verification',checkoutPaidAt:now-1000,verificationReusedFrom:source._id});
+const unpaid=h.put('bookings',{accountId:account._id,status:'pending_verification',verificationReusedFrom:source._id});
+const tasks=[],ctx={db:h.db,scheduler:{runAfter:async(delay,ref,args)=>tasks.push({delay,ref,args})}};
+(async()=>{
+ const expiry={archiveId:archive._id,verifiedAt:archive.readVerifiedAt};
+ await archives.syncProofExpiry.handler(ctx,expiry);
+ assert.equal(tasks.filter(task=>task.ref==='verificationArchive.syncReusedRentals').length,0,'unpromoted archives never project into manager');
+ claim.state='promoted';archive.rmv2ProofExpiryHandledAt=undefined;
+ source.diditSessionId='changed-session';await archives.syncProofExpiry.handler(ctx,expiry);
+ assert.equal(tasks.filter(task=>task.ref==='verificationArchive.syncReusedRentals').length,0,'a stale session cannot project archive readiness');
+ source.diditSessionId=claim.sessionId;archive.rmv2ProofExpiryHandledAt=undefined;
+ await archives.syncProofExpiry.handler(ctx,expiry);
+ const fanout=tasks.find(task=>task.ref==='verificationArchive.syncReusedRentals');assert(fanout,'promoted archive proof expiry queues dependent projection');
+ await archives.syncReusedRentals.handler(ctx,fanout.args);assert.equal(dependent.rmv2SyncStatus,'pending','paid pending-verification dependents are included');
+ assert.equal(unpaid.rmv2SyncStatus,undefined,'unpaid pending rentals are not projected');
+ const revision=dependent.rmv2Revision;await archives.syncReusedRentals.handler(ctx,fanout.args);assert.equal(dependent.rmv2Revision,revision,'fanout replay is idempotent');
+ console.log('PASS gated promoted archive proof expiry fanout and replay.');
+})().catch(error=>{console.error(error);process.exitCode=1});

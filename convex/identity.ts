@@ -4,7 +4,6 @@ import Stripe from "stripe";
 import { action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
-import { accountIdentityVerified } from "../shared/verificationProgress";
 
 function stripe() {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -71,9 +70,7 @@ export const createAccountSession = action({
 export const refreshAccount = action({
   args: { token: v.string() },
   handler: async (ctx, { token }): Promise<{ status: string }> => {
-    const acct: any = await ctx.runQuery(internal.accounts._byToken, { token });
-    if (!acct) return { status: "required" };
-    if (!accountIdentityVerified(acct)) return { status: "required" };
-    return { status: "verified" };
+    const badge = await ctx.runQuery(internal.accounts._verificationBadgeByToken, { token });
+    return { status: badge ? "verified" : "required" };
   },
 });

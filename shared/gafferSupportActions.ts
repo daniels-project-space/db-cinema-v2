@@ -1,4 +1,5 @@
-import { BUSINESS_CONTACT_EMAIL } from "./businessEmail";
+import { BUSINESS_CONTACT_EMAIL, LEGACY_BUSINESS_CONTACT_EMAIL } from "./businessEmail";
+import { explicitlyRequestsHuman } from "../convex/lib/gafferHumanIntent";
 
 export type GafferSupportEligibility = {
   latestCustomerMessage: string;
@@ -9,11 +10,11 @@ export type GafferSupportEligibility = {
   hasQuote: boolean;
 };
 
-const EXPLICIT_SUPPORT_REQUEST = /\b(?:how|where)\s+(?:can|do|should)\s+i\b[^.!?\n]{0,80}\b(?:contact|email|call|reach|speak|talk|support|human|person)\b|\b(?:contact|support)\s+(?:page|form|email|address|details)\b|\b(?:email|phone)\s+address\b|\b(?:can|could|may|would)\s+i\s+(?:please\s+)?(?:contact|email|call|speak|talk|reach|message)\b|\b(?:can|could|may|would|will)\s+you\s+(?:please\s+)?(?:contact|email|call|speak(?:\s+to)?|talk(?:\s+to)?|reach|message)\b|\b(?:please|i(?:'d| would| want to| need to))\s+(?:contact|email|call|speak to|talk to|reach|message)\b|\b(?:speak|talk)\s+to\s+(?:a\s+)?(?:human|person|someone|the team|support)\b|\b(?:get|put|connect)\s+me\s+through\s+to\s+(?:a\s+)?(?:human|person|someone|the team|support)\b/i;
+const EXPLICIT_SUPPORT_REQUEST = /\b(?:how|where)\s+(?:can|do|should)\s+i\b[^.!?\n]{0,80}\b(?:contact|email|call|reach|speak|talk|support|human|person)\b|\b(?:contact|support)\s+(?:page|form|email|address|details)\b|\b(?:email|phone)\s+address\b|\b(?:can|could|may|would)\s+i\s+(?:please\s+)?(?:contact|email|call|speak|talk|reach|message)\b|\b(?:can|could|may|would|will)\s+you\s+(?:please\s+)?(?:contact|email|call|speak(?:\s+to)?|talk(?:\s+to)?|reach|message)\s+(?:the\s+|your\s+|a\s+)?(?:team|support|human|person|representative|agent|staff|manager|daniel|dan|leo(?!\s+(?:light|lights|lighting|camera|cameras|lens|lenses|kit|equipment|gear)\b))\b|\bi(?:'d| would| want to| need to)\s+(?:contact|email|call|speak to|talk to|reach|message)\b|\bplease\s+(?:contact|email|call|speak to|talk to|reach|message)\s+(?:the\s+|your\s+|a\s+)?(?:team|support|human|person|representative|agent|staff|manager|daniel|dan|leo(?!\s+(?:light|lights|lighting|camera|cameras|lens|lenses|kit|equipment|gear)\b))\b/i;
 const DIRECT_TEAM_REQUEST = /\b(?:can|could|may|would|will)\s+you\s+(?:please\s+)?(?:put|connect|get)\s+me\s+(?:through\s+to|to|with)\s+(?:a\s+)?(?:human|person|someone|the team|support)\b/i;
 
 export function renterExplicitlyRequestedSupport(text: string): boolean {
-  return EXPLICIT_SUPPORT_REQUEST.test(text) || DIRECT_TEAM_REQUEST.test(text);
+  return EXPLICIT_SUPPORT_REQUEST.test(text) || DIRECT_TEAM_REQUEST.test(text) || explicitlyRequestsHuman(text);
 }
 export function mayOfferGafferSupportActions(input: GafferSupportEligibility): boolean {
   if (renterExplicitlyRequestedSupport(input.latestCustomerMessage) || input.humanRequested) return true;
@@ -21,7 +22,7 @@ export function mayOfferGafferSupportActions(input: GafferSupportEligibility): b
 }
 
 function supportReferencePattern() {
-  const email = BUSINESS_CONTACT_EMAIL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const email = `(?:${[BUSINESS_CONTACT_EMAIL,LEGACY_BUSINESS_CONTACT_EMAIL].map(value=>value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`;
   return new RegExp(
     `(?:\\[[^\\]\\n]+\\]\\((?:https?:\\/\\/(?:www\\.)?dbcinemarentals\\.com\\/contact\\/?(?:[?#][^\\s)]*)?|\\/contact\\/?(?:[?#][^\\s)]*)?|mailto:${email}(?:\\?subject=[^\\s)]*)?)\\)|https?:\\/\\/(?:www\\.)?dbcinemarentals\\.com\\/contact\\/?(?:[?#][^\\s<>()]*)?|\\/contact\\/?(?:[?#][^\\s<>()]*)?|mailto:${email}(?:\\?subject=[^\\s<>()]*)?|${email})(?![A-Za-z0-9_/-])`,
     "gi",
@@ -38,6 +39,7 @@ export function suppressIneligibleGafferSupportActions(reply: string, eligible: 
   const supportReference = supportReferencePattern();
   const paragraphs = reply.split(/(\n\s*\n)/);
   const retained = paragraphs.map((paragraph) => {
+    supportReference.lastIndex = 0;
     if (/^\n\s*\n$/.test(paragraph) || !supportReference.test(paragraph)) return paragraph;
     supportReference.lastIndex = 0;
     const sentences = paragraph.split(/(?<=[.!?])\s+(?=[A-Z“"'[])/);

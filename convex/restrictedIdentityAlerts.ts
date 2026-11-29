@@ -33,6 +33,13 @@ async function resolveCheckFailureNotification(ctx: any, job: any) {
     await ctx.db.patch(notification._id, { read: true });
 }
 
+async function resolveAccountRecheckFailureNotification(ctx: any, job: any) {
+  const eventKey = `restricted-account-recheck-failed:${job._id}:${job.generation}`;
+  const notification = await ctx.db.query("admin_notifications").withIndex("by_event", (q: any) => q.eq("eventKey", eventKey)).first();
+  if (notification && notification.kind === "identity_match" && notification.title === "Restricted identity check needs attention" && !notification.read)
+    await ctx.db.patch(notification._id, { read: true });
+}
+
 export async function queueRestrictedIdentityCheck(ctx: any, bookingId: any, sessionId: string, eventId: string, preserveUnavailable = false) {
   const existing = await ctx.db.query("restricted_identity_alert_jobs").withIndex("by_booking", (q: any) => q.eq("bookingId", bookingId)).unique();
   if (preserveUnavailable && existing?.sessionId === sessionId && ["pending", "attention"].includes(existing.state)) return;
@@ -166,15 +173,16 @@ export const dispatchDue = internalAction({ args: {}, handler: async ctx => {
 export const attention = query({ args: { token: v.string() }, handler: async (ctx, args) => {
   if (!await identityAdminRead(ctx, args.token)) return [];
   const jobs = await ctx.db.query("restricted_identity_alert_jobs").withIndex("by_state_due", q => q.eq("state", "attention")).take(20);
-  return jobs.map(job => ({ id: job._id, bookingId: job.bookingId, attempts: job.attempts, updatedAt: job.updatedAt }));
+  return jobs.map(job => ({ id: job._id, generation: job.generation, bookingId: job.bookingId, attempts: job.attempts, updatedAt: job.updatedAt }));
 } });
 export const recheckAttention=query({args:{token:v.string()},handler:async(ctx,args)=>{
   if(!await identityAdminRead(ctx,args.token))return [];
   const jobs=await ctx.db.query("restricted_identity_recheck_jobs").withIndex("by_state_due",q=>q.eq("state","attention")).take(20);
-  return jobs.map(job=>({id:job._id,accountId:job.accountId,attempts:job.attempts,updatedAt:job.updatedAt}));
+  return jobs.map(job=>({id:job._id,generation:job.generation,accountId:job.accountId,attempts:job.attempts,updatedAt:job.updatedAt}));
 }});
 export const retryRecheck=mutation({args:{token:v.string(),id:v.id("restricted_identity_recheck_jobs")},handler:async(ctx,args)=>{
   await identityAdminWrite(ctx,args.token,"restrictedIdentityAlerts.retryRecheck");const job=await ctx.db.get(args.id);if(!job||job.state!=="attention")throw Error("This account recheck does not need retrying.");
+  await resolveAccountRecheckFailureNotification(ctx, job);
   await ctx.db.patch(job._id,{state:"pending",generation:job.generation+1,attempts:0,dueAt:Date.now(),updatedAt:Date.now()});
 }});
 

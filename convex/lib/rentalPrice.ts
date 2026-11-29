@@ -8,12 +8,14 @@ import type { ActionCtx } from "../_generated/server";
 import type { Id } from "../_generated/dataModel";
 import { api, internal } from "../_generated/api";
 import { depositFor, depositChargeFor } from "./pricing";
-import { ASSESSMENT_SECURITY_POLICY_VERSION, assessmentDepositFor, cardHoldFor, cardLimitForPolicy, CARD_HOLD_SECURITY_POLICY_VERSION, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION } from "../../shared/rentalSecurity";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, assessmentDepositFor, cardHoldFor, cardLimitForPolicy, CARD_HOLD_SECURITY_POLICY_VERSION, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy } from "../../shared/rentalSecurity";
 import { londonMonth } from "./memberDelivery";
 import { tierByKey } from "./membership";
 import { groupDeliveryItems } from "../../shared/deliveryGroups";
+import type { DeliveryPreview } from "../../shared/deliveryPreviewProof";
 import { CHECKOUT_ACCESSORY_OFFER, checkoutAccessoryTotals, validateCheckoutAccessoryOfferSet } from "../../shared/checkoutAccessoryOffer";
-import { checkoutLineAllocation } from "../../shared/checkoutLineAllocation";
+import { assertCheckoutLineLimit, assertCheckoutLineShape } from "../../shared/checkoutLineLimit";
+import { checkoutLineAllocation, PICKUP_ORDER_DISCOUNT_VERSION } from "../../shared/checkoutLineAllocation";
 import { checkoutAccessoryLineAllocation } from "../../shared/checkoutAccessoryAllocation";
 import { sameDayRentalFeePence } from "../../shared/sameDayRentalFee";
 import type { EffectiveComponentAllocation } from "../../shared/componentReplacement";
@@ -21,6 +23,9 @@ import { agreementRequestFingerprint } from "../../shared/rentalAgreement";
 import { replacementCatalogFingerprint } from "../../shared/componentReplacementStockFingerprint";
 import { replacementMembershipFingerprint } from "../../shared/componentReplacementMembership";
 import { normalizeRentalLineTimes } from "../../shared/rentalLineTimes";
+import { verificationPickupInstants } from "../../shared/rentalWindow";
+import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
+import { assertNewRentalPickups, validNewRentalDateRange } from "../../shared/newRentalDates";
 
 export type RentalPriceInput = {
   items: {
@@ -39,7 +44,7 @@ export type RentalPriceInput = {
   token?: string;
   useAccountCredit?:boolean;
   selectedMembership?: { tier: string; intro: "trial" | "credit" | "none" };
-  customer: { email: string; name?: string; billingAddress?: string };
+  customer: { email: string; name?: string; phone?: string; billingAddress?: string };
   fulfilment: "pickup" | "delivery";
   deliveryLegs?: "one_way" | "round_trip";
   address?: string;
@@ -52,7 +57,6 @@ export type RentalPriceInput = {
 };
 
 export function normalizeReplacementRentalTimes<T extends RentalPriceInput>(input: T): T {
-  if (!input.items.some(item => item.componentReplacement)) return input;
   return { ...input, items: normalizeRentalLineTimes(input.items, input) };
 }
 
@@ -66,6 +70,7 @@ export type RentalPrice = {
   componentReplacementDeliverySettings?: { marginPct: number; maxKm: number };
   securityPolicyVersion: string;
   pricingVersion: string;
+  discountAllocationVersion: string;
   benefitKind: BenefitKind;
   refundCreditApplied: number;
   earnedCreditApplied: number;
@@ -109,9 +114,6 @@ export type RentalPrice = {
   combinedTotalDue: number;
 };
 
-const postcodeFromAddress = (address: string) =>
-  address.toUpperCase().match(/\b(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})\b/)?.[0].replace(/\s/g, "") ?? "";
-
 function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalNetFee: number) {
   let remainingGrossPence=groups.reduce((sum,group)=>sum+Math.round(group.quotedFee*100),0);
   let remainingNetPence=Math.round(totalNetFee*100);
@@ -125,11 +127,13 @@ function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalN
 }
 
 /** One authoritative calculation for the on-page quote and Stripe checkout. */
-export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput): Promise<RentalPrice> {
+export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?:DeliveryPreview): Promise<RentalPrice> {
+  assertCheckoutLineLimit(a.items);
   a = normalizeReplacementRentalTimes(a);
-  if (!a.items.length || a.items.some((item) => item.qty !== 1 || !Number.isSafeInteger(item.start) ||
-      !Number.isSafeInteger(item.end) || item.end < item.start))
+  assertCheckoutLineShape(a.items);
+  if (!a.items.length || a.items.some((item) => !validNewRentalDateRange(item.start, item.end)))
     throw new Error("Each rental line must be one item with valid dates. Please refresh your basket.");
+  assertNewRentalPickups(a.items);
 
   const customerEmail = a.customer.email.trim().toLowerCase();
   const acct: any = a.token ? await ctx.runQuery(internal.accounts._byToken, { token: a.token }) : null;
@@ -149,6 +153,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
   });
   const canonical=raw.map((row:any,index:number)=>{
     if(!row)throw Error(`"${a.items[index].title}" is no longer available.`);
+    if(row.marketingOnly || row.displayOnly)throw Error(`"${row.title}" is not available to rent. Remove or replace it before payment.`);
     return {...row,_id:String(a.items[index].listingId),listingId:String(a.items[index].listingId)};
   });
   const replacementIndexes = a.items.flatMap((item, index) => item.componentReplacement ? [index] : []);
@@ -200,7 +205,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
   const cardHoldPolicy=!setupIntentPolicy&&process.env.CARD_HOLD_SECURITY_POLICY_ENABLED==="true";
   const assessmentPolicy=!setupIntentPolicy&&!cardHoldPolicy&&process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true";
   const refundablePolicy = !setupIntentPolicy&&!cardHoldPolicy&&(assessmentPolicy || process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED === "true");
-  const securityPolicyVersion = setupIntentPolicy?IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION:cardHoldPolicy?CARD_HOLD_SECURITY_POLICY_VERSION:assessmentPolicy?ASSESSMENT_SECURITY_POLICY_VERSION:refundablePolicy ? REFUNDABLE_DEPOSIT_POLICY_VERSION : SECURITY_POLICY_VERSION;
+  const securityPolicyVersion = currentRentalSecurityPolicy(process.env);
   const cashDeposit = setupIntentPolicy||cardHoldPolicy?0:assessmentPolicy?assessmentDepositFor(replacementSum):refundablePolicy ? refundableDepositFor(replacementSum) : depositChargeFor(protection, replacementSum);
   let depositHoldAmount = setupIntentPolicy?0:cardHoldPolicy?cardHoldFor(replacementSum):refundablePolicy ? 0 : depositFor(protection, replacementSum);
   let repeatSourceBookingId: Id<"bookings"> | undefined;
@@ -210,7 +215,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
     securityWaiverReason = (await ctx.runQuery(internal.bookings.depositWaiverEligibility, {
       accountId: acct._id,
       replacementValuePence: Math.round(replacementSum * 100),
-      starts: a.items.map(item => item.start),
+      starts: verificationPickupInstants({lineItems:a.items,pickupTime:a.pickupTime}) ?? [],
       agreementName: a.customer.name,
       billingAddress: a.customer.billingAddress,
     })) ?? undefined;
@@ -240,7 +245,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
   let deliveryGroups: RentalPrice["deliveryGroups"] = [];
   if (a.fulfilment === "delivery") {
     const postcode = postcodeFromAddress(a.deliveryPostcode ?? "");
-    if (!postcode || postcode !== postcodeFromAddress(a.address ?? "") || (a.address ?? "").trim().length < 10)
+    if (!preview && !deliveryAddressMatchesPostcode(a.address ?? "", a.deliveryPostcode ?? ""))
       throw new Error("Enter the full delivery address with the same postcode used for the quote.");
     const groups=groupDeliveryItems(items);
     const deliveryLegs = a.deliveryLegs ?? "round_trip";
@@ -249,7 +254,8 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
     const groupIndex = replacementLine ? groups.findIndex(group => group.start === replacementLine.start && group.end === replacementLine.end) : -1;
     const itemIndex = replacementLine ? items.slice(0, index).filter(item => item.start === replacementLine.start && item.end === replacementLine.end).length : -1;
     if (replacementDeliverySpec && (groupIndex < 0 || itemIndex < 0)) throw Error("The replacement delivery group changed. Review it again.");
-    const quote = replacementDeliverySpec
+    if (preview && (replacementIndexes.length || preview.postcode !== postcode || JSON.stringify(preview.groups)!==JSON.stringify(groups))) throw Error("Delivery preview changed. Refresh it before continuing.");
+    const quote = preview ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined} : replacementDeliverySpec
       ? await ctx.runAction(internal.delivery.quoteResolved, { postcode, groups, deliveryLegs, overrides: [{ groupIndex, itemIndex, ...replacementDeliverySpec }] })
       : await ctx.runAction(api.delivery.quote, { postcode, groups, deliveryLegs });
     if (!quote.ok || !Number.isSafeInteger(quote.fee) || quote.fee < 0)
@@ -302,8 +308,8 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
   const totalReduction=Math.round((primaryReduction+membershipSignupOfferSaving)*100)/100;
   const checkoutAccessories=items.flatMap((item,index)=>item.offerType===CHECKOUT_ACCESSORY_OFFER?[index]:[]);
   const discountedRentalLines=checkoutAccessories.length
-    ?checkoutAccessoryLineAllocation(items.map(item=>item.total),checkoutAccessories,[],totalReduction,0,0)
-    :checkoutLineAllocation(items.map(item=>item.total),[],totalReduction,0,0);
+    ?checkoutAccessoryLineAllocation(items.map(item=>item.total),checkoutAccessories,[],totalReduction,0,0,[],items.map(item=>item.start))
+    :checkoutLineAllocation(items.map(item=>item.total),[],totalReduction,0,0,[],items.map(item=>item.start));
   const sameDayFee=sameDayRentalFeePence(items.map((item,index)=>({
     pickupAt:item.start,
     discountedEquipmentAmount:discountedRentalLines[index].gross-discountedRentalLines[index].discount,
@@ -328,10 +334,10 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
     version: 1 as const,
     fingerprint: agreementRequestFingerprint({
       version: 1, owner: { accountId: acct?._id ?? null, email: customerEmail },
-      customer: { name: a.customer.name ?? null, billingAddress: a.customer.billingAddress ?? null },
+      customer: { name: a.customer.name ?? null, phone: a.customer.phone?.trim() ?? null, billingAddress: a.customer.billingAddress ?? null },
       fulfilment: a.fulfilment, deliveryLegs: a.deliveryLegs ?? null, address: a.address ?? null, deliveryPostcode: a.deliveryPostcode ?? null, pickupTime: a.pickupTime ?? null, returnTime: a.returnTime ?? null,
-      selectedMembership: a.selectedMembership ?? null, useAccountCredit: a.useAccountCredit ?? true, requestedPromoCode: a.promoCode ?? null,
-      protection, pricingVersion: CREDIT_FUNDING_VERSION, securityPolicyVersion, benefitKind, month, freedCount,
+      selectedMembership: a.selectedMembership ? { tier: a.selectedMembership.tier, intro: a.selectedMembership.intro } : null, useAccountCredit: a.useAccountCredit ?? true, requestedPromoCode: a.promoCode ?? null,
+      protection, pricingVersion: CREDIT_FUNDING_VERSION, discountAllocationVersion: PICKUP_ORDER_DISCOUNT_VERSION, securityPolicyVersion, benefitKind, month, freedCount,
       items: items.map(item => ({ listingId: item.listingId, start: item.start, end: item.end, qty: item.qty, pickupTime: item.pickupTime ?? null,
         returnTime: item.returnTime ?? null, total: item.total, deposit: item.deposit, offerType: item.offerType ?? null,
         allocation: item.resolvedComponentAllocation ?? null, physicalDemands: item.resolvedPhysicalDemands ?? null })),
@@ -349,7 +355,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput):
     ...(componentReplacementPricingEvidence ? { componentReplacementMembershipFingerprint: replacementMembershipFingerprint(acct) } : {}),
     ...(componentReplacementPricingEvidence && member?.key === "studio" && isLondon && quotedDeliveryFee > 0 && acct ? { componentReplacementStudioCheck: { month, available: studioAvailable } } : {}),
     ...(componentReplacementPricingEvidence && replacementDeliverySettings ? { componentReplacementDeliverySettings: replacementDeliverySettings } : {}),
-    pricingVersion:CREDIT_FUNDING_VERSION,benefitKind,refundCreditApplied,earnedCreditApplied,availableAccountCredit,creditUseSelected,
+    pricingVersion:CREDIT_FUNDING_VERSION,discountAllocationVersion:PICKUP_ORDER_DISCOUNT_VERSION,benefitKind,refundCreditApplied,earnedCreditApplied,availableAccountCredit,creditUseSelected,
     referralCode:benefitKind==="referral_friend"?referral.friend.code:undefined,
     referralRewardId:benefitKind==="referral_reward"?referral.reward.id:undefined,
     items,customerEmail,acct,month,freedCount,subtotal,replacementSum,protection,savedCardLimit:cardLimitForPolicy(securityPolicyVersion,replacementSum),

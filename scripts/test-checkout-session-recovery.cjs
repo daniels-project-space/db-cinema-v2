@@ -23,6 +23,7 @@ const {checkoutStartDestination}=load('src/lib/checkoutStartResult.ts');
   });
   assert.equal(raced.state,'paid');assert.equal(raced.session,paidRace);assert.equal(raced.bookingExpired,false);
   assert.equal(checkoutSessionState({id:'cs-already-paid',status:'complete',payment_status:'paid'}),'paid');
+  for(const status of ['open','expired',null])assert.equal(checkoutSessionState({id:'cs-inconsistent',status,payment_status:'paid'}),'indeterminate');
   assert.equal(checkoutSessionState({id:'cs-zero-paid',status:'complete',payment_status:'no_payment_required'}),'paid');
   assert.equal(checkoutStartDestination({url:'https://checkout.example.test/session'}),'https://checkout.example.test/session');
   assert.equal(checkoutStartDestination({bookingId:'booking-fixture',alreadyPaid:true,sessionId:'cs-paid-race'}),'/checkout/success?session_id=cs-paid-race');

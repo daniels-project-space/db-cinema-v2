@@ -7,7 +7,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 (async () => {
   const client = await connect();
-  const origin = process.env.DBC_TEST_URL || 'http://127.0.0.1:41901';
+  const origin = process.env.DBC_TEST_URL || 'http://localhost:41901';
   const errors = [];
   try {
     await client.cmd('Page.enable');
@@ -77,7 +77,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     for (let attempt=0;attempt<150&&!(await client.evaluate(`Object.keys([...document.querySelectorAll('button[aria-label="Start a voice call with Gaffer"]')].at(-1)??{}).some(key=>key.startsWith('__reactProps$'))`));attempt++) await delay(100);
     const hydrated = await client.evaluate(`Object.keys([...document.querySelectorAll('button[aria-label="Start a voice call with Gaffer"]')].at(-1)??{}).some(key=>key.startsWith('__reactProps$'))`);
     assert(hydrated, `The targeted voice button must hydrate before testing a call. ${JSON.stringify({url:origin,errors,body:(await client.evaluate('document.body.innerText')).slice(0,700)})}`);
-    await client.evaluate(`document.documentElement.style.scrollBehavior='auto';[...document.querySelectorAll('button[aria-label="Start a voice call with Gaffer"]')].at(-1).scrollIntoView({block:'center',behavior:'instant'})`);
+    await client.evaluate(`[...document.querySelectorAll('button[aria-label="Start a voice call with Gaffer"]')].at(-1).scrollIntoView({block:'center',behavior:'instant'})`);
     await delay(300);
     const position = await client.evaluate(`(() => {const button=[...document.querySelectorAll('button[aria-label="Start a voice call with Gaffer"]')].at(-1),rect=button.getBoundingClientRect();return {x:rect.left+rect.width/2,y:rect.top+rect.height/2}})()`);
     const target = await client.evaluate(`(() => {const el=document.elementFromPoint(${position.x},${position.y});return {tag:el?.tagName,outer:el?.outerHTML.slice(0,250)}})()`);
@@ -129,9 +129,15 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
       await client.evaluate('window.__voiceSockets[0].close()');
       for (let attempt=0;attempt<50&&!(await client.evaluate('window.__voiceSockets.length === 2'));attempt++) await delay(100);
       assert.equal(await client.evaluate('window.__voiceSockets.length'),2,'A dropped call starts one replacement connection');
+      for (let attempt=0;attempt<20&&!(await client.evaluate('!!document.querySelector("button[data-state=connecting]")'));attempt++) await delay(50);
       assert(await client.evaluate('!!document.querySelector("button[data-state=connecting]")'),'The call does not claim to be live while reconnecting');
       assert.equal(await client.evaluate('document.querySelector("button[data-state=connecting]")?.getAttribute("aria-label")'),'Cancel connection to Gaffer','The reconnecting control has an accessible cancel label');
       assert.equal(await client.evaluate('[...document.querySelectorAll("span")].some(span => /^On call ·/.test(span.textContent.trim()))'),false,'The chat launcher does not claim the reconnecting call is live');
+      const initialLabelFit = await client.evaluate(`(() => { const button=[...document.querySelectorAll('button[data-state=connecting]')].at(-1), label=button.querySelector('.gc-status'), container=label.closest('.gc-seg-in'), text=label.getBoundingClientRect(), clip=container.getBoundingClientRect(); return {textLeft:text.left,textRight:text.right,clipLeft:clip.left,clipRight:clip.right}; })()`);
+      assert(initialLabelFit.textLeft >= initialLabelFit.clipLeft - 1 && initialLabelFit.textRight <= initialLabelFit.clipRight + 1, `The reconnecting label is not clipped during its transition: ${JSON.stringify(initialLabelFit)}`);
+      await delay(800);
+      const labelFit = await client.evaluate(`(() => { const button=[...document.querySelectorAll('button[data-state=connecting]')].at(-1), label=button.querySelector('.gc-status'), container=label.closest('.gc-seg-in'), text=label.getBoundingClientRect(), clip=container.getBoundingClientRect(); return {textLeft:text.left,textRight:text.right,clipLeft:clip.left,clipRight:clip.right}; })()`);
+      assert(labelFit.textLeft >= labelFit.clipLeft - 1 && labelFit.textRight <= labelFit.clipRight + 1, `The reconnecting label fits after its transition: ${JSON.stringify(labelFit)}`);
       const reconnectScreenshot = await client.cmd('Page.captureScreenshot', {format:'png'});
       fs.writeFileSync(`/tmp/dbc-voice-reconnect-${process.env.DBC_TEST_MOBILE === '1' ? 'mobile' : 'desktop'}.png`, Buffer.from(reconnectScreenshot.data, 'base64'));
       for (let attempt=0;attempt<80&&!(await client.evaluate('!!document.querySelector("button[data-state=live]")'));attempt++) await delay(100);

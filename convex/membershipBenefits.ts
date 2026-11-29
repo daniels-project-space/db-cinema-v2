@@ -9,6 +9,7 @@ import { firstEligibleRentalConfirmationAt } from "./lib/rentalBenefitAccount";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { assertAdmin } from "./adminAuth";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../shared/legalVersioning";
+import { membershipCreditDebt } from "./lib/creditLedger";
 
 const intro = v.union(v.literal("trial"), v.literal("credit"), v.literal("none"));
 
@@ -149,7 +150,8 @@ export const grantPaidInvoice = internalMutation({
     const initialCreditAppliedPence = booking?.status === "cancelled" ? 0 : reservedCredit;
     // Preserve the credit promised in an open checkout if a refund creates a
     // debt meanwhile. Only unreserved credit can clear that future-credit offset.
-    const debtUsed = Math.min(earned-initialCreditAppliedPence, account.membershipCreditDebtPence ?? 0);
+    const debt = membershipCreditDebt(account);
+    const debtUsed = Math.min(earned-initialCreditAppliedPence, debt);
     const creditPence = earned - debtUsed;
     if (checkout?.bookingId) {
       const initialBooking = await ctx.db.get(checkout.bookingId);
@@ -163,7 +165,7 @@ export const grantPaidInvoice = internalMutation({
         throw Error("Membership welcome offer has already been used or does not match this checkout.");
       await ctx.db.patch(account._id,{membershipSignupOfferUsed:true});
     }
-    if (debtUsed) await ctx.db.patch(account._id, {membershipCreditDebtPence: (account.membershipCreditDebtPence ?? 0) - debtUsed});
+    if (debtUsed) await ctx.db.patch(account._id, {membershipCreditDebtPence: membershipCreditDebt(account,-debtUsed)});
     const {checkoutId: _checkoutId, adminRetryToken: _adminRetryToken, initialRefundedPence: _initialRefundedPence, refundJobId: _refundJobId, refundLeaseToken: _refundLeaseToken, ...invoiceReceipt} = a;
     const id = await ctx.db.insert("membership_credit_grants", { ...invoiceReceipt, creditPence, earnedCreditPence:earned, initialCreditAppliedPence, bonusPence, revokedPence: 0, createdAt: Date.now() });
     const issue = (amount: number, reason: string, spent = 0) => ctx.db.insert("credits", {
@@ -205,7 +207,7 @@ export const bootstrapCheckoutAccount = internalMutation({
    }
    throw Error("Sign in to your existing account before adding a membership.");
   }
-  const id=await ctx.db.insert("accounts",{email,name:a.name,checkoutSeedHash:a.seedHash,emailVerificationRequired:true,accountTermsVersion:a.accountTermsVersion,accountTermsAcceptedAt:acceptedAt,privacyNoticeVersion:a.privacyNoticeVersion,privacyNoticeAcknowledgedAt:acceptedAt,createdAt:acceptedAt});await ensureReferralCode(ctx,id);return (await ctx.db.get(id))!;
+  const id=await ctx.db.insert("accounts",{email,normalizedEmail:email.trim().toLowerCase(),name:a.name,checkoutSeedHash:a.seedHash,emailVerificationRequired:true,accountTermsVersion:a.accountTermsVersion,accountTermsAcceptedAt:acceptedAt,privacyNoticeVersion:a.privacyNoticeVersion,privacyNoticeAcknowledgedAt:acceptedAt,createdAt:acceptedAt});await ensureReferralCode(ctx,id);return (await ctx.db.get(id))!;
  }
 });
 
@@ -234,6 +236,7 @@ async function revokeRefundedInvoiceInMutation(ctx:MutationCtx,a:{invoiceId:stri
   const target=Math.round((grant.earnedCreditPence??monthlyCreditPence(grant.paidMembershipPence))*refunded/grant.paidMembershipPence)+(refunded===grant.paidMembershipPence?grant.bonusPence:0);
   let need=Math.max(0,target-grant.revokedPence);
   const accountForReservation=await ctx.db.get(grant.accountId);
+  if(accountForReservation)membershipCreditDebt(accountForReservation);
   const groups=accountForReservation?await Promise.all([
    ctx.db.query("bookings").withIndex("by_account_status",q=>q.eq("accountId",grant.accountId).eq("status","pending_payment")).take(101),
    ctx.db.query("bookings").withIndex("by_guestEmail_status",q=>q.eq("guestEmail",accountForReservation.email.trim().toLowerCase()).eq("status","pending_payment")).take(101),
@@ -262,6 +265,6 @@ async function revokeRefundedInvoiceInMutation(ctx:MutationCtx,a:{invoiceId:stri
     await ctx.db.patch(c._id,{remaining:(remaining-take)/100,revokedPendingPence:alreadyFrozen+freeze,revokedAmount:(c.revokedAmount??0)+(take+freeze)/100,...(remaining===take&&c.status==="active"?{status:"spent"}:{})});
   }
   const account=await ctx.db.get(grant.accountId);
-  if(account){await ctx.db.patch(account._id,{membershipCreditDebtPence:(account.membershipCreditDebtPence??0)+need,...(refunded===grant.paidMembershipPence&&account.membershipPaidThrough===grant.periodEnd?{membershipPaidThrough:undefined}:{})});}
+  if(account){await ctx.db.patch(account._id,{membershipCreditDebtPence:membershipCreditDebt(account,need),...(refunded===grant.paidMembershipPence&&account.membershipPaidThrough===grant.periodEnd?{membershipPaidThrough:undefined}:{})});}
   await ctx.db.patch(grant._id,{membershipRefundedPence:refunded,revokedPence:target});
 }

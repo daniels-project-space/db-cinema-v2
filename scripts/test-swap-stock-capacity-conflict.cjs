@@ -18,6 +18,7 @@ const session = {
   id: sessionId,
   status: 'complete',
   payment_status: 'paid',
+  mode: 'payment',
   currency: 'gbp',
   amount_total: 500,
   payment_intent: paymentId,

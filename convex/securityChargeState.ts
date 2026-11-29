@@ -10,9 +10,21 @@ import type { Id } from './_generated/dataModel';
 import { queueOwnerNotification } from './lib/adminPush';
 import { archiveCaseConversation } from './lib/chatCaseArchive';
 import { queueRmv2Sync } from './lib/rmv2SyncQueue';
+import { bumpVerificationRetentionRevision } from './lib/verificationRetentionRevision';
+import { rentalRevenueSnapshot, queueChangedRentalRevenue } from './lib/rentalRevenueSync';
 import { CHAT_ATTACHMENT_LIMIT } from '../shared/chatAttachmentPolicy';
+import { hasAmbiguousBookingLateRate } from './lib/lateFee';
+import {stripeApprovalLink} from '../shared/stripeApprovalLink';
+import {cashDepositSettlementConfirmed} from '../shared/depositRefundStatus';
 const released = (state:string) => ['failed','voided'].includes(state);
 const idArgs={id:v.id('rental_security_charges')};
+function ambiguousLateAssessment(booking:any,charge:any){
+ if(charge.kind!=='late'&&!(charge.returnAssessment?.lateAmountPence>0))return false;
+ if(!Array.isArray(booking?.lineItems))return true;
+ const returned=booking.actualReturnedAt??booking.returnDecision?.actualReturnedAt;
+ if(!Number.isFinite(returned))return booking.lineItems.some((line:any)=>line.qty!==1);
+ try{return hasAmbiguousBookingLateRate(booking,returned);}catch{return true;}
+}
 function latePaidContributionPence(charge:any,netPaidPence:number){
  if(charge.returnAssessment){const damageCardPence=Math.max(0,charge.returnAssessment.damageAmountPence-charge.returnAssessment.damageOffsetPence);return Math.min(charge.returnAssessment.lateAmountPence,Math.max(0,netPaidPence-damageCardPence));}
  return charge.kind==='late'?netPaidPence:0;
@@ -41,9 +53,9 @@ export const list = query({args:{token:v.string(),bookingId:v.id('bookings'),adm
  const b=await ctx.db.get(a.bookingId);if(!isSavedCardRental(b))return null;
  const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',a.bookingId)).order('desc').take(100);
  const gross=b!.savedCardChargePaidPence??0,refunded=rows.reduce((n,r)=>n+(r.refundedPence??0),0);
- return {depositPaid:b!.depositAmount??0,depositRetained:retainedDepositPence(b)/100,depositRefunded:b!.depositRefundAmount??0,remaining:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:Math.max(0,Math.round((b!.savedCardLimit??0)*100)-gross-(b!.savedCardChargeReservedPence??0)-retainedDepositPence(b))/100,limit:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:b!.savedCardLimit??0,used:gross/100,paid:Math.max(0,gross-refunded)/100,reserved:(b!.savedCardChargeReservedPence??0)/100,cardStatus:b!.savedCardStatus??'awaiting_payment',
+ return {depositPaid:b!.depositAmount??0,depositRetained:retainedDepositPence(b)/100,depositRefunded:b!.depositRefundAmount??0,depositRefundConfirmed:cashDepositSettlementConfirmed(b),remaining:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:Math.max(0,Math.round((b!.savedCardLimit??0)*100)-gross-(b!.savedCardChargeReservedPence??0)-retainedDepositPence(b))/100,limit:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:b!.savedCardLimit??0,used:gross/100,paid:Math.max(0,gross-refunded)/100,reserved:(b!.savedCardChargeReservedPence??0)/100,cardStatus:b!.savedCardStatus??'awaiting_payment',
   damageAssessed:b!.savedCardDamageAssessed??b!.returnDecision?.damageKept??0,lateAssessed:b!.lateFeeAmount??0,returnedAt:b!.actualReturnedAt??null,
-  securityPolicyVersion:b!.securityPolicyVersion??null,requireClaimEvidence:isSavedCardRental(b),damageItems:(b!.returnDecision?.inspection??[]).filter((item:any)=>item.condition!=='good').map((item:any)=>({key:item.key,title:item.title,details:item.details})),rows:rows.map(r=>({id:r._id,kind:r.kind,claimBasis:r.claimBasis??null,amount:r.amountPence/100,reason:r.reason,...(r.returnAssessment?{returnAssessment:r.returnAssessment}:{}),...(a.admin?{evidenceIds:r.evidenceIds??[]}:{evidenceCount:r.evidenceIds?.length??0}),state:r.state,paid:(r.paidPence??0)/100,createdAt:r.createdAt,noticeAt:r.noticeAt??null,collectAfter:r.collectAfter??null,disputeReason:r.disputeReason??null,disputeResolution:r.disputeResolution??null,disputeResolvedAt:r.disputeResolvedAt??null,refunded:(r.refundedPence??0)/100,refundStatus:r.refundReceipt?.status??null,refundReason:r.refundReason??null,refundEmailStatus:r.refundEmailStatus??null,...(a.admin?{refundApprovalUrl:r.refundReceipt?.approvalUrl??null,receiptNoticeAt:r.receiptNoticeAt??null,refundEmailAt:r.refundEmailAt??null,refundEmailError:r.refundEmailError??null}:{}),error:r.error??null}))};
+  securityPolicyVersion:b!.securityPolicyVersion??null,requireClaimEvidence:isSavedCardRental(b),damageItems:(b!.returnDecision?.inspection??[]).filter((item:any)=>item.condition!=='good').map((item:any)=>({key:item.key,title:item.title,details:item.details})),rows:rows.map(r=>({id:r._id,kind:r.kind,claimBasis:r.claimBasis??null,amount:r.amountPence/100,reason:r.reason,...(r.returnAssessment?{returnAssessment:r.returnAssessment}:{}),...(a.admin?{evidenceIds:r.evidenceIds??[]}:{evidenceCount:r.evidenceIds?.length??0}),state:r.state,paid:(r.paidPence??0)/100,createdAt:r.createdAt,noticeAt:r.noticeAt??null,collectAfter:r.collectAfter??null,disputeReason:r.disputeReason??null,disputeResolution:r.disputeResolution??null,disputeResolvedAt:r.disputeResolvedAt??null,refunded:(r.refundedPence??0)/100,refundStatus:r.refundReceipt?.status??null,refundReason:r.refundReason??null,refundEmailStatus:r.refundEmailStatus??null,...(a.admin?{refundApprovalUrl:r.refundReceipt?.status==='awaiting_approval'?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId)??null:null,receiptNoticeAt:r.receiptNoticeAt??null,refundEmailAt:r.refundEmailAt??null,refundEmailError:r.refundEmailError??null}:{}),error:r.error??null}))};
 }});
 export const evidenceOptions = query({args:{token:v.string(),bookingId:v.id('bookings')},handler:async(ctx,{token,bookingId})=>{
  await authorizePaymentRead(ctx,token);
@@ -62,13 +74,15 @@ const returnAssessmentArg=v.optional(v.object({damageAmountPence:v.number(),dama
 const prepareArgs={bookingId:v.id('bookings'),requestId:v.string(),kind:v.union(v.literal('damage'),v.literal('late')),claimBasis:v.optional(v.union(v.literal('loss'),v.literal('severe_cosmetic_damage'))),itemKey:v.optional(v.string()),evidenceIds:v.optional(v.array(v.id('chat_attachment_attempts'))),returnAssessment:returnAssessmentArg,amount:v.number(),reason:v.string(),immediate:v.optional(v.boolean())};
 type ReturnAssessment={damageAmountPence:number;damageOffsetPence:number;damageReason:string;lateAmountPence:number;lateReason:string};
 type PrepareArgs={bookingId:Id<'bookings'>;requestId:string;kind:'damage'|'late';claimBasis?:'loss'|'severe_cosmetic_damage';itemKey?:string;evidenceIds?:Id<'chat_attachment_attempts'>[];returnAssessment?:ReturnAssessment;amount:number;reason:string;immediate?:boolean};
-async function prepareClaim(ctx:MutationCtx,a:PrepareArgs){
+async function prepareClaim(ctx:MutationCtx,a:PrepareArgs, frozenReturnValidated=false){
+ if(a.returnAssessment&&!frozenReturnValidated)throw Error('Combined return claims must match the frozen owner-authorized return decision.');
  if(!/^[a-zA-Z0-9-]{16,80}$/.test(a.requestId)||!Number.isFinite(a.amount)||a.amount<=0||Math.round(a.amount*100)/100!==a.amount||a.reason.trim().length<10||a.reason.length>4000)throw Error('Enter a positive penny-accurate amount and itemised evidence/reason.');
  const amountPence=Math.round(a.amount*100),reason=a.reason.trim();
  const previous=await ctx.db.query('rental_security_charges').withIndex('by_request',q=>q.eq('bookingId',a.bookingId).eq('requestId',a.requestId)).unique();
  if(previous){const priorEvidence=[...(previous.evidenceIds??[])].map(String).sort(),newEvidence=[...(a.evidenceIds??[])].map(String).sort();if(previous.kind!==a.kind||previous.claimBasis!==a.claimBasis||previous.itemKey!==(a.itemKey??previous.itemKey)||JSON.stringify(priorEvidence)!==JSON.stringify(newEvidence)||JSON.stringify(previous.returnAssessment??null)!==JSON.stringify(a.returnAssessment??null)||previous.amountPence!==amountPence||previous.reason!==reason)throw Error('This request belongs to a different assessment.');return previous._id;}
  const b=await ctx.db.get(a.bookingId);assertSavedCardCollection(b);
  if(b!.status==='returned'&&b!.returnDecision?.ownerClaimAuthorizedAt&&!a.returnAssessment)throw Error('Returned rentals require one combined, frozen itemised damage-and-late assessment.');
+ if(ambiguousLateAssessment(b,a))throw Error('The late rate needs reconciliation before a claim.');
  const immediatePolicy=isImmediateClaimSecurityPolicy(b!.securityPolicyVersion);
  if(immediatePolicy!==!!a.immediate)throw Error(immediatePolicy?"Use the immediate claim action for this rental; a notice-only preparation is not available under its accepted terms.":"Immediate collection is not permitted by this rental's accepted agreement.");
  if(isSetupIntentSecurityPolicy(b!.securityPolicyVersion)&&(a.kind==='damage'&&!a.claimBasis||a.kind==='late'&&a.claimBasis))throw Error('Choose the recorded loss or severe cosmetic-damage basis for this saved-card claim.');
@@ -118,6 +132,7 @@ async function prepareClaim(ctx:MutationCtx,a:PrepareArgs){
   caseId=caseRows.find(row=>row.status==='open')?._id;
   if(!caseId){
    const openedAt=now;caseId=await ctx.db.insert('rental_damage_cases',{bookingId:b!._id,accountId:b!.accountId,itemKey:inspectedItem.key,title:inspectedItem.title,...(inspectedItem.inventoryUnitId?{inventoryUnitId:inspectedItem.inventoryUnitId}:{}),caseType:a.claimBasis==='loss'?'loss':'damage',details:reason,status:'open',openedAt,requestId:`security-${a.requestId}`});
+   await bumpVerificationRetentionRevision(ctx,b);
    await queueRmv2Sync(ctx,b!._id);
   }
   const caseRecord=await ctx.db.get(caseId);if(!caseRecord)throw Error('The damage case could not be archived with the assessment.');
@@ -148,7 +163,7 @@ export const prepareFromFrozenReturnDecision=internalMutation({args:prepareArgs,
   const expectedReason=[...(assessment.damageAmountPence?[`Damage/loss ${(assessment.damageAmountPence/100).toFixed(2)}: ${assessment.damageReason.trim()}`,...(assessment.damageOffsetPence?[`Deposit retained: -${(assessment.damageOffsetPence/100).toFixed(2)}`]:[])]:[]),...(assessment.lateAmountPence?[`Late fee ${(assessment.lateAmountPence/100).toFixed(2)}: ${assessment.lateReason.trim()}`]:[])].join('\n');
   if(a.requestId!==`return-${safeBookingId}-${Math.trunc(d.actualReturnedAt)}-combined`||assessment.damageAmountPence!==damageAmountPence||assessment.damageOffsetPence!==damageOffsetPence||assessment.lateAmountPence!==lateAmountPence||assessment.damageReason.trim()!==(d.damageNote??'').trim()||assessment.lateReason.trim()!==(d.lateClaimReason??'').trim()||a.amount!==(damageAmountPence-damageOffsetPence+lateAmountPence)/100||a.reason.trim()!==expectedReason||JSON.stringify(savedEvidence)!==JSON.stringify(providedEvidence)||damageAmountPence>0&&(!d.claimBasis||a.claimBasis!==d.claimBasis||a.itemKey!==(d.claimItemKey??undefined))||damageAmountPence===0&&a.claimBasis!==undefined)
    throw Error('The combined claim does not match the frozen owner-authorized return decision.');
-  return prepareClaim(ctx,a);
+  return prepareClaim(ctx,a,true);
  }
  const expectedRequestId=`return-${safeBookingId}-${Math.trunc(d.actualReturnedAt)}-${a.kind}`;
  if(a.requestId!==expectedRequestId)throw Error('This request does not match the frozen return claim.');
@@ -181,7 +196,7 @@ export const noticeEvidence=internalQuery({args:idArgs,handler:async(ctx,{id})=>
 export const claimNotice=internalMutation({args:{...idArgs,receipt:v.optional(v.boolean())},handler:async(ctx,{id,receipt})=>{
  const r=await ctx.db.get(id);if(!r)return false;const now=Date.now();
  if(receipt){if(r.state!=='paid'||r.receiptNoticeAt||(r.receiptLeaseUntil??0)>now)return false;await ctx.db.patch(id,{receiptLeaseUntil:now+120000});}
- else{if(r.state!=='notice_pending'||(r.noticeLeaseUntil??0)>now)return false;await ctx.db.patch(id,{noticeLeaseUntil:now+120000});}return true;
+ else{if(r.state!=='notice_pending'||(r.noticeLeaseUntil??0)>now)return false;const b=await ctx.db.get(r.bookingId);if(ambiguousLateAssessment(b,r)){await ctx.db.patch(id,{error:'Late rate needs reconciliation before notice or collection.',updatedAt:now});return false;}await ctx.db.patch(id,{noticeLeaseUntil:now+120000});}return true;
 }});
 export const noticeResult=internalMutation({args:{...idArgs,sent:v.boolean(),receipt:v.optional(v.boolean()),recipient:v.optional(v.string()),subject:v.optional(v.string()),html:v.optional(v.string())},handler:async(ctx,{id,sent,receipt,recipient,subject,html})=>{
  const r=await ctx.db.get(id);if(!r)return;
@@ -194,6 +209,7 @@ export const noticeResult=internalMutation({args:{...idArgs,sent:v.boolean(),rec
 export const claim=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
  const r=await ctx.db.get(id);if(!r)throw Error('Charge not found.');
  const b=await ctx.db.get(r.bookingId);assertSavedCardCollection(b);
+ if(ambiguousLateAssessment(b,r))throw Error('The late rate needs reconciliation before collection. Reconcile any existing bank attempt without retrying it.');
  if(!(r.evidenceIds??[]).length)throw Error('Supporting evidence is required before collection. Withdraw this assessment and prepare a new one with evidence from the rental chat.');
  if(b!.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION && (b!.savedCardChargeReservedPence??0)+(b!.savedCardChargePaidPence??0)+retainedDepositPence(b)>Math.round(b!.savedCardLimit!*100))throw Error('The deposit and later card collections exceed the combined accepted limit.');
  const account=await ctx.db.get(r.accountId);if(!account||account.blockedAt!=null)throw Error('The account requires review before collection.');
@@ -205,7 +221,8 @@ export const claim=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
  if((r.leaseUntil??0)>Date.now())throw Error('This collection is already in progress.');
  if(r.attemptedAt&&Date.now()>r.attemptedAt+23*3600000&&!r.intentId)throw Error('The original outcome needs manual reconciliation; a second payment must not be created.');
  const claimed={...r,attemptedAt:r.attemptedAt??Date.now()};
- await ctx.db.patch(id,{state:'collecting',attemptedAt:claimed.attemptedAt,leaseUntil:Date.now()+120000,reconcileNextAt:Date.now()+120000,updatedAt:Date.now(),error:undefined});return claimed;
+ const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
+ await ctx.db.patch(id,{state:'collecting',attemptedAt:claimed.attemptedAt,leaseUntil:Date.now()+120000,reconcileNextAt:Date.now()+120000,updatedAt:Date.now(),error:undefined});await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);return claimed;
 }});
 export const record=internalMutation({args:{...idArgs,intentId:v.optional(v.string()),state:v.union(v.literal('paid'),v.literal('processing'),v.literal('requires_action'),v.literal('failed'),v.literal('uncertain')),paidPence:v.number(),error:v.optional(v.string())},handler:async(ctx,a)=>{
  const r=await ctx.db.get(a.id);if(!r)return;
@@ -219,7 +236,9 @@ export const record=internalMutation({args:{...idArgs,intentId:v.optional(v.stri
  if(close&&!released(r.state))await ctx.db.patch(b._id,{savedCardChargeReservedPence:Math.max(0,(b.savedCardChargeReservedPence??0)-r.amountPence),savedCardChargePaidPence:(b.savedCardChargePaidPence??0)+a.paidPence});
  const count=(r.reconcileCount??0)+1;
  const next=close?undefined:a.state==='requires_action'?Math.max(Date.now()+300000,(b.actualReturnedAt??Date.now())+SECURITY_COLLECTION_DAYS*86400000+1000):count>=20?undefined:Date.now()+Math.min(6*3600000,300000*2**Math.min(count,7));
+ const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
  await ctx.db.patch(a.id,{state:a.state,intentId:a.intentId??r.intentId,paidPence:a.paidPence,leaseUntil:undefined,updatedAt:Date.now(),error:a.error,reconcileCount:count,reconcileFailures:0,reconcileNextAt:next});
+ await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);
  if(a.state==='paid'){
   const latePaidPence=latePaidContributionPence(r,a.paidPence);
   if(latePaidPence>0)await ctx.db.patch(b._id,{lateFeePaidFromCard:(b.lateFeePaidFromCard??0)+latePaidPence/100,lateFeeStatus:(b.lateFeePaidFromCard??0)+latePaidPence/100>= (b.lateFeeAmount??0)?'paid':'partial'});
@@ -298,7 +317,8 @@ export const beginRefund=internalMutation({args:{...idArgs,reason:v.string(),amo
  if(!Number.isSafeInteger(a.amountPence)||a.amountPence<=0||a.amountPence>r.paidPence-(r.refundedPence??0))throw Error('Refund exceeds the remaining confirmed fee payment.');
  if((r.refundHistory?.length??0)>=10)throw Error('Refund attempts require manual review.');
  const nonce=(r.refundNonce??0)+1,receipt={paymentIntentId:r.intentId,amountPence:a.amountPence,attemptedAt:Date.now(),status:'unknown' as const};
- await ctx.db.patch(r._id,{refundNonce:nonce,refundReceipt:receipt,refundReason:a.reason.trim(),refundLeaseUntil:Date.now()+120000,refundHistory:r.refundReceipt?[...(r.refundHistory??[]),r.refundReceipt]:r.refundHistory});return {receipt,nonce};
+ const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
+ await ctx.db.patch(r._id,{refundNonce:nonce,refundReceipt:receipt,refundReason:a.reason.trim(),refundLeaseUntil:Date.now()+120000,refundHistory:r.refundReceipt?[...(r.refundHistory??[]),r.refundReceipt]:r.refundHistory});await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);return {receipt,nonce};
 }});
 const refundReceipt=v.object({paymentIntentId:v.string(),amountPence:v.number(),attemptedAt:v.number(),stripeRefundId:v.optional(v.string()),approvalRequestId:v.optional(v.string()),approvalUrl:v.optional(v.string()),status:v.union(v.literal('unknown'),v.literal('awaiting_approval'),v.literal('pending'),v.literal('succeeded'),v.literal('failed'))});
 async function enqueueRefundNotice(ctx:any,charge:any,sequence:number,amountPence:number,cumulativePence:number,reason:string){
@@ -311,11 +331,14 @@ async function enqueueRefundNotice(ctx:any,charge:any,sequence:number,amountPenc
 }
 export const recordRefund=internalMutation({args:{...idArgs,receipt:refundReceipt,refundedPence:v.number()},handler:async(ctx,a)=>{
  const r=await ctx.db.get(a.id);if(!r||!r.refundReceipt||r.intentId!==a.receipt.paymentIntentId||r.refundReceipt.attemptedAt!==a.receipt.attemptedAt||r.refundReceipt.amountPence!==a.receipt.amountPence)throw Error('Refund receipt differs from the exact saved fee settlement.');
+ if(r.refundReceipt.stripeRefundId&&r.refundReceipt.stripeRefundId!==a.receipt.stripeRefundId||r.refundReceipt.approvalRequestId&&r.refundReceipt.approvalRequestId!==a.receipt.approvalRequestId)throw Error('Refund provider identity differs from the saved reference.');
  if(!Number.isSafeInteger(a.refundedPence)||a.refundedPence<0||a.refundedPence>(r.paidPence??0))throw Error('Invalid fee refund receipt.');
  const previous=r.refundedPence??0,delta=a.refundedPence-previous;
  const count=(r.refundReconcileCount??0)+1,finished=['succeeded','failed'].includes(a.receipt.status);
  const refundNoticeSequence=delta>0?(r.refundNoticeSequence??0)+1:r.refundNoticeSequence;
+ const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
  await ctx.db.patch(r._id,{refundReceipt:a.receipt,refundedPence:a.refundedPence,refundLeaseUntil:undefined,updatedAt:Date.now(),refundReconcileCount:count,refundReconcileAt:finished||count>=12?undefined:Date.now()+Math.min(6*3600000,300000*2**Math.min(count,7)),...(delta>0?{refundNoticeSequence,refundEmailStatus:'queued' as const,refundEmailError:undefined}:{})});
+ await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);
  if(delta>0)await enqueueRefundNotice(ctx,r,refundNoticeSequence!,delta,a.refundedPence,r.refundReason??'Refund confirmed by Stripe.');
  if(delta!==0&&(r.kind==='late'||r.returnAssessment)){
   const b=await ctx.db.get(r.bookingId);
@@ -331,7 +354,9 @@ export const byIntent=internalQuery({args:{paymentIntentId:v.string()},handler:(
 export const externalRefund=internalMutation({args:{...idArgs,refundedPence:v.number()},handler:async(ctx,a)=>{
  const r=await ctx.db.get(a.id);if(!r||r.state!=='paid'||!Number.isSafeInteger(a.refundedPence)||a.refundedPence<0||a.refundedPence>(r.paidPence??0))throw Error('Invalid bank-confirmed fee refund total.');
  const previous=r.refundedPence??0,delta=a.refundedPence-previous,refundNoticeSequence=delta>0?(r.refundNoticeSequence??0)+1:r.refundNoticeSequence;
+ const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
  await ctx.db.patch(r._id,{refundedPence:a.refundedPence,updatedAt:Date.now(),...(delta>0?{refundNoticeSequence,refundEmailStatus:'queued' as const,refundEmailError:undefined}:{})});
+ await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);
  if(delta>0)await enqueueRefundNotice(ctx,r,refundNoticeSequence!,delta,a.refundedPence,r.refundReason??'Refund confirmed directly in Stripe.');
  if(delta!==0){const b=await ctx.db.get(r.bookingId);if(b&&(r.kind==='late'||r.returnAssessment)){const priorLate=latePaidContributionPence(r,(r.paidPence??0)-previous),nextLate=latePaidContributionPence(r,(r.paidPence??0)-a.refundedPence),net=Math.max(0,(b.lateFeePaidFromCard??0)-(priorLate-nextLate)/100);await ctx.db.patch(b._id,{lateFeePaidFromCard:net,lateFeeStatus:net>=(b.lateFeeAmount??0)?'paid':net>0?'partial':'refunded'});}
   if(delta>0&&await ctx.db.get(r.accountId))await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:'system',text:`Stripe confirmed £${(delta/100).toFixed(2)} refunded to the original payment method for assessment ${String(r._id).slice(-8)}. Reason: ${r.refundReason??'Refund confirmed directly in Stripe.'} This is a cash refund, not account credit.`});

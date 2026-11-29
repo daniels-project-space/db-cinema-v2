@@ -1,9 +1,21 @@
 type Item = { itemId: string; start: number; returnAt: number; quantity: number };
+type RecoveryArgs = { bookingId: string; bookingRevision: number; warningRevision: number; warningFingerprint: string; evidenceFingerprint: string; basisFingerprint?: string; managerEpoch: number; items: Item[] };
 export type StockRequest =
+  | { operation: "checkRecoveryFenceSet"; args: { epoch: number; fences: Array<{ bookingId: string; revision: number; fingerprint: string }> } }
+  | { operation: "stageRecoveryFirstImport"; args: RecoveryArgs }
+  | { operation: "reserveRecoveryFirstImport"; args: RecoveryArgs }
+  | { operation: "ackRecoveryReservation"; args: RecoveryArgs & { siteGeneration: number } }
+  | { operation: "prepareRecoveryRelease"; args: RecoveryArgs & { siteGeneration: number; receiptVersion?: 2; priorBookingRevision?: number; priorEvidenceFingerprint?: string } }
   | { operation: "acquire"; args: { requestId: string; bookingId?: string; items: Item[] } }
   | { operation: "acquireZero"; args: { requestId:string; bookingId:string; oldItems:Item[]; newItems:Item[] } }
+  | { operation: "acquireActiveSplit"; args: { requestId:string; bookingId:string; bookingRevision:number; exchangeAt:number; oldItems:Item[]; newItems:Item[]; attestationIds:string[] } }
+  | { operation: "findActiveSplitEvidence"; args: { bookingId:string; bookingRevision:number; exchangeAt:number; oldItems:Item[]; newItems:Item[] } }
+  | { operation: "readActiveSplitHandover"; args: { requestId:string; fingerprint:string } }
+  | { operation: "checkActiveSplit"; args: { requestId:string; fingerprint:string } }
+  | { operation: "convertActiveSplit"; args: { requestId:string; fingerprint:string; bookingRevision:number } }
+  | { operation: "fenceActiveSplitCompensation"; args: { requestId:string; fingerprint:string; paymentAttemptId:string } }
   | { operation: "acquirePaidBooking"; args: { requestId:string; bookingId:string; bookingRevision:number; verificationState:"pending"; paymentEvidence:{status:"succeeded";paymentIntentId:string;paidAt:number}|{status:"no_payment_required";checkoutSessionId:string;paidAt:number}; items:Item[] } }
-  | { operation: "releaseBooking"; args: { bookingId:string; bookingRevision:number; eventId:string; reason:"booking_cancelled"|"verification_declined"|"verification_expired"|"booking_returned" } }
+  | { operation: "releaseBooking"; args: { bookingId:string; bookingRevision:number; eventId:string; reason:"booking_cancelled"|"booking_returned" } }
   | { operation: "beginExecution"; args: { id: string; fingerprint: string; executionKey: string } }
   | { operation: "checkExecution"; args: { id: string; fingerprint: string; executionKey: string } }
   | { operation: "checkConversion"; args: { id: string; fingerprint: string; executionKey: string; receipt: Record<string, unknown> } }
@@ -13,6 +25,35 @@ export type StockRequest =
 
 export type StockTransportResult = { status: "offline" | "unknown" | "capacity_conflict" } | { status: "confirmed"; result: Record<string, unknown> };
 const MAX_RESPONSE = 16384;
+
+function validRecoveryItems(items: Item[]): boolean {
+  return Array.isArray(items) && items.length > 0 && items.length <= 512 && items.every(line =>
+    line && typeof line.itemId === "string" && !!line.itemId.trim() && Number.isSafeInteger(line.start) && line.start >= 0 &&
+    Number.isSafeInteger(line.returnAt) && line.returnAt > line.start && Number.isSafeInteger(line.returnAt + 3600000) &&
+    Number.isSafeInteger(line.quantity) && line.quantity > 0);
+}
+
+function validRecoveryArgs(args: RecoveryArgs): boolean {
+  return typeof args.bookingId === "string" && !!args.bookingId.trim() && args.bookingId.length <= 255 &&
+    Number.isSafeInteger(args.bookingRevision) && Number.isSafeInteger(args.warningRevision) && args.warningRevision >= 0 && args.bookingRevision >= args.warningRevision &&
+    Number.isSafeInteger(args.managerEpoch) && args.managerEpoch >= 1 && /^[a-f0-9]{64}$/.test(args.warningFingerprint) && /^[a-f0-9]{64}$/.test(args.evidenceFingerprint) &&
+    (args.basisFingerprint === undefined || /^[a-f0-9]{64}$/.test(args.basisFingerprint)) && validRecoveryItems(args.items);
+}
+
+function validReleaseIdentity(args: Extract<StockRequest, { operation: "prepareRecoveryRelease" }>['args']): boolean {
+  if (args.receiptVersion === undefined) return args.priorBookingRevision === undefined && args.priorEvidenceFingerprint === undefined;
+  return args.receiptVersion === 2 && typeof args.basisFingerprint === "string" && /^[a-f0-9]{64}$/.test(args.basisFingerprint) &&
+    Number.isSafeInteger(args.priorBookingRevision) && args.priorBookingRevision! >= 0 && args.priorBookingRevision! < args.bookingRevision &&
+    typeof args.priorEvidenceFingerprint === "string" && /^[a-f0-9]{64}$/.test(args.priorEvidenceFingerprint);
+}
+
+function validRecoveryFenceSet(args: Extract<StockRequest, { operation: "checkRecoveryFenceSet" }>["args"]): boolean {
+  const { epoch, fences } = args;
+  return Number.isSafeInteger(epoch) && epoch > 0 && Array.isArray(fences) && fences.length > 0 && fences.length <= 500 &&
+    new Set(fences.map(fence => fence?.bookingId)).size === fences.length && fences.every(fence =>
+      fence && typeof fence.bookingId === "string" && !!fence.bookingId.trim() && fence.bookingId.length <= 255 &&
+      Number.isSafeInteger(fence.revision) && fence.revision >= 0 && /^[a-f0-9]{64}$/.test(fence.fingerprint));
+}
 
 function endpoint(raw: string): string {
   const url = new URL(raw);
@@ -46,15 +87,89 @@ async function boundedText(response: Response): Promise<string> {
 }
 
 function validReceipt(request: StockRequest, receipt: any): boolean {
+  if(request.operation==="convertActiveSplit"){
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+    const result=receipt?.result;
+    if(receipt?.version!==1||receipt.operation!==request.operation||Object.keys(receipt).sort().join(",")!=="operation,request,result,version"||JSON.stringify(canonical(receipt.request))!==JSON.stringify(canonical({source:"website",...request.args}))||typeof result?.receipt!=="string"||typeof result.replayed!=="boolean"||result.stockRisk!==false||result.paymentVerified!==false)return false;
+    try{const evidence=JSON.parse(result.receipt);return evidence.kind==="active_split_conversion_v1"&&evidence.requestId===request.args.requestId&&evidence.fingerprint===request.args.fingerprint&&evidence.bookingRevision===request.args.bookingRevision&&typeof evidence.bookingId==="string"&&!!evidence.bookingId&&typeof evidence.handoverEvidence==="string"&&Array.isArray(evidence.windows)&&evidence.windows.length>0;}catch{return false;}
+  }
+  if(request.operation==="fenceActiveSplitCompensation"){
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+    const result=receipt?.result;
+    if(receipt?.version!==1||receipt.operation!==request.operation||Object.keys(receipt).sort().join(",")!=="operation,request,result,version"||JSON.stringify(canonical(receipt.request))!==JSON.stringify(canonical({source:"website",...request.args}))||result?.requestId!==request.args.requestId||result?.fingerprint!==request.args.fingerprint||result?.paymentAttemptId!==request.args.paymentAttemptId||typeof result.bookingId!=="string"||!result.bookingId||!Number.isSafeInteger(result.bookingRevision)||result.bookingRevision<1||typeof result.replayed!=="boolean"||result.stockReleased!==false||result.paymentVerified!==false||typeof result.receipt!=="string")return false;
+    try{const evidence=JSON.parse(result.receipt),observation=JSON.parse(evidence.noHandoverEvidence);return evidence.kind==="active_split_compensation_fence_v1"&&evidence.requestId===request.args.requestId&&evidence.fingerprint===request.args.fingerprint&&evidence.paymentAttemptId===request.args.paymentAttemptId&&evidence.bookingId===result.bookingId&&evidence.bookingRevision===result.bookingRevision&&observation.kind==="active_split_no_handover_v1"&&observation.claimRequestId===request.args.requestId&&observation.fingerprint===request.args.fingerprint&&observation.bookingId===result.bookingId&&observation.bookingRevision===result.bookingRevision&&typeof observation.actorIssuer==="string"&&!!observation.actorIssuer&&typeof observation.actorSubject==="string"&&!!observation.actorSubject&&typeof observation.eventId==="string"&&!!observation.eventId&&Number.isSafeInteger(observation.observedAt);}catch{return false;}
+  }
+  if(request.operation==="checkActiveSplit"){
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+    return receipt?.version===1&&receipt.operation===request.operation&&Object.keys(receipt).sort().join(",")==="operation,request,result,version"&&JSON.stringify(canonical(receipt.request))===JSON.stringify(canonical({source:"website",...request.args}))&&receipt.result?.requestId===request.args.requestId&&receipt.result?.fingerprint===request.args.fingerprint&&typeof receipt.result?.bookingId==="string"&&!!receipt.result.bookingId&&Number.isSafeInteger(receipt.result?.bookingRevision)&&receipt.result.bookingRevision>0&&Number.isSafeInteger(receipt.result?.checkedAt)&&receipt.result.checkedAt>0&&receipt.result.stockRisk===false&&receipt.result.paymentVerified===false;
+  }
+  if(request.operation==="readActiveSplitHandover"){
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+    if(receipt?.version!==1||receipt.operation!==request.operation||Object.keys(receipt).sort().join(",")!=="operation,request,result,version"||JSON.stringify(canonical(receipt.request))!==JSON.stringify(canonical({source:"website",...request.args}))||receipt.result?.requestId!==request.args.requestId||receipt.result?.fingerprint!==request.args.fingerprint||typeof receipt.result?.receipt!=="string"||typeof receipt.result?.bookingId!=="string"||!Number.isSafeInteger(receipt.result?.bookingRevision)||receipt.result.bookingRevision<1||typeof receipt.result?.stockRisk!=="boolean")return false;
+    try {const evidence=JSON.parse(receipt.result.receipt);return evidence?.version===1&&evidence.claimRequestId===request.args.requestId&&evidence.fingerprint===request.args.fingerprint&&typeof evidence.eventId==="string"&&!!evidence.eventId&&Number.isSafeInteger(evidence.occurredAt)&&Array.isArray(evidence.items)&&evidence.items.length>0;}catch{return false;}
+  }
+  if (request.operation === "findActiveSplitEvidence") {
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+    const ids=receipt?.result?.attestationIds;
+    return receipt?.version===1&&receipt.operation===request.operation&&Object.keys(receipt).sort().join(",")==="operation,request,result,version"&&
+      JSON.stringify(canonical(receipt.request))===JSON.stringify(canonical({source:"website",...request.args}))&&receipt.result?.bookingId===request.args.bookingId&&receipt.result?.bookingRevision===request.args.bookingRevision&&
+      Array.isArray(ids)&&ids.length>0&&ids.length<=256&&new Set(ids).size===ids.length&&ids.every((id:any)=>typeof id==="string"&&id.length>0&&id.length<=255)&&receipt.result?.replayed===false;
+  }
+  if (request.operation === "acquireActiveSplit") {
+    const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+    const fingerprint=JSON.stringify(canonical(request));
+    return receipt?.version===1&&receipt.operation===request.operation&&Object.keys(receipt).sort().join(",")==="operation,request,result,version"&&
+      JSON.stringify(canonical(receipt.request))===JSON.stringify(canonical({source:"website",...request.args}))&&receipt.result?.requestId===request.args.requestId&&receipt.result?.fingerprint===fingerprint&&
+      (receipt.result?.state==="prepared"||receipt.result?.state==="execution_started")&&typeof receipt.result?.replayed==="boolean";
+  }
+  if (request.operation === "stageRecoveryFirstImport" || request.operation === "reserveRecoveryFirstImport" || request.operation === "ackRecoveryReservation" || request.operation === "prepareRecoveryRelease") {
+    const args = request.args;
+    if (!validRecoveryArgs(args)) return false;
+    const rows = args.items.map(line => ({ ...line, end: line.returnAt + 3600000 }))
+      .sort((left, right) => left.itemId.localeCompare(right.itemId) || left.start - right.start || left.end - right.end || left.quantity - right.quantity);
+    const fingerprint = JSON.stringify(rows.map(line => [line.itemId, line.start, line.end, line.quantity]));
+    if ((request.operation === "ackRecoveryReservation" || request.operation === "prepareRecoveryRelease") && (!Number.isSafeInteger(request.args.siteGeneration) || request.args.siteGeneration < 1)) return false;
+    if (request.operation === "prepareRecoveryRelease") {
+      if (!validReleaseIdentity(request.args)) return false;
+      const successor = request.args.receiptVersion === 2;
+      const keys = ["bookingId", "bookingRevision", "evidenceFingerprint", "managerEpoch", "ok", "operation", "releaseAuthorized", "replayed", "siteGeneration", "stockFingerprint", "version", "warningFingerprint", "warningRevision", ...(successor ? ["basisFingerprint", "priorBookingRevision", "priorEvidenceFingerprint"] : [])].sort().join(",");
+      return !!receipt && Object.keys(receipt).sort().join(",") === keys && receipt.version === (successor ? 2 : 1) && receipt.ok === true &&
+        receipt.operation === request.operation && receipt.bookingId === args.bookingId && receipt.bookingRevision === args.bookingRevision &&
+        receipt.warningRevision === args.warningRevision && receipt.warningFingerprint === args.warningFingerprint && receipt.evidenceFingerprint === args.evidenceFingerprint &&
+        receipt.managerEpoch === args.managerEpoch && receipt.siteGeneration === request.args.siteGeneration && receipt.stockFingerprint === fingerprint &&
+        (!successor || (receipt.basisFingerprint === args.basisFingerprint && receipt.priorBookingRevision === request.args.priorBookingRevision && receipt.priorEvidenceFingerprint === request.args.priorEvidenceFingerprint)) &&
+        typeof receipt.replayed === "boolean" && receipt.releaseAuthorized === false;
+    }
+    const keys = ["bookingId", "bookingRevision", "evidenceFingerprint", "managerEpoch", "ok", "operation", "recoveryAuthorized", "replayed", "reservesStock", "stockFingerprint", "version", "warningFingerprint", "warningRevision", ...(args.basisFingerprint === undefined ? [] : ["basisFingerprint"]), ...(request.operation === "ackRecoveryReservation" ? ["siteGeneration"] : [])].sort().join(",");
+    return !!receipt && Object.keys(receipt).sort().join(",") === keys &&
+      receipt.version === 1 && receipt.ok === true && receipt.operation === request.operation && receipt.bookingId === args.bookingId &&
+      receipt.bookingRevision === args.bookingRevision && receipt.warningRevision === args.warningRevision && receipt.warningFingerprint === args.warningFingerprint &&
+      receipt.evidenceFingerprint === args.evidenceFingerprint && receipt.managerEpoch === args.managerEpoch && receipt.stockFingerprint === fingerprint &&
+      (args.basisFingerprint === undefined || receipt.basisFingerprint === args.basisFingerprint) &&
+      (request.operation !== "ackRecoveryReservation" || receipt.siteGeneration === request.args.siteGeneration) &&
+      typeof receipt.replayed === "boolean" &&
+      (request.operation === "stageRecoveryFirstImport" ? receipt.reservesStock === false || (receipt.reservesStock === true && receipt.replayed === true) : receipt.reservesStock === true) &&
+      receipt.recoveryAuthorized === false;
+  }
+  if (request.operation === "checkRecoveryFenceSet") {
+    const { epoch, fences } = request.args;
+    return validRecoveryFenceSet(request.args) &&
+      receipt?.version === 1 && Object.keys(receipt).sort().join(",") === "allocationValidated,epoch,fenceCount,ok,operation,version" &&
+      receipt.ok === true && receipt.operation === request.operation && receipt.epoch === epoch &&
+      receipt.fenceCount === fences.length && receipt.allocationValidated === false;
+  }
   if (request.operation === "acquirePaidBooking") {
     const outcome = receipt?.outcome;
     const expectedExecutionKey = `booking_execution_${request.args.bookingId}`;
+    const rows = request.args.items.map(line => ({ ...line, end: line.returnAt + 3600000 }))
+      .sort((left, right) => left.itemId.localeCompare(right.itemId) || left.start - right.start || left.end - right.end || left.quantity - right.quantity);
+    const fingerprint = JSON.stringify(rows.map(line => [line.itemId, line.start, line.end, line.quantity]));
     const keys = ["bookingId", "fingerprint", "holdsStock", "ok", "operation", "outcome", "replayed", "requestId", "version", ...(receipt?.executionKey === undefined ? [] : ["executionKey"])].sort().join(",");
     const executionStarted = outcome === "execution_started" && receipt.holdsStock === true && receipt.executionKey === expectedExecutionKey;
     const converted = outcome === "converted" && receipt.holdsStock === false && (receipt.executionKey === undefined || receipt.executionKey === expectedExecutionKey);
     return receipt?.version === 1 && receipt?.ok === true && Object.keys(receipt).sort().join(",") === keys &&
       receipt.operation === request.operation && receipt.bookingId === request.args.bookingId &&
-      receipt.requestId === request.args.requestId && typeof receipt.fingerprint === "string" && receipt.fingerprint.length > 0 &&
+      receipt.requestId === request.args.requestId && receipt.fingerprint === fingerprint &&
       (executionStarted || converted) && typeof receipt.replayed === "boolean";
   }
   if (request.operation === "releaseBooking") return receipt?.version === 1 && Object.keys(receipt).sort().join(",") === "bookingId,idempotent,ok,operation,outcome,releasedClaims,version" && receipt.ok === true && receipt.operation === request.operation && receipt.bookingId === request.args.bookingId && receipt.outcome === "released" && Number.isSafeInteger(receipt.releasedClaims) && receipt.releasedClaims >= 0 && typeof receipt.idempotent === "boolean";
@@ -90,19 +205,29 @@ function validReceipt(request: StockRequest, receipt: any): boolean {
     const fingerprint=JSON.stringify(["zero-capacity-v1",request.args.bookingId,normalize(request.args.oldItems),normalize(request.args.newItems)]);
     const claimReady=result.state==="prepared"||result.state==="execution_started";
     const alreadyConverted=result.state==="converted"&&typeof result.stockRisk==="boolean";
-    return typeof result.requestId==="string"&&result.requestId.length>0&&result.requestId.length<256&&result.fingerprint===fingerprint&&(claimReady||alreadyConverted);
+    return typeof result.requestId==="string"&&result.requestId.length>0&&result.requestId.length<256&&result.requestId===request.args.requestId&&result.fingerprint===fingerprint&&(claimReady||alreadyConverted);
   }
   if (request.operation === "acquire") {
     const lines = request.args.items.map(line => ({ ...line, end: line.returnAt + 3600000 })).sort((left, right) => left.itemId.localeCompare(right.itemId) || left.start - right.start || left.end - right.end || left.quantity - right.quantity);
     const fingerprint = JSON.stringify(lines.map(line => [line.itemId, line.start, line.end, line.quantity]));
     const claimReady=result.state==="prepared"||result.state==="execution_started";
     const alreadyConverted=result.state==="converted"&&typeof result.stockRisk==="boolean";
-    return typeof result.requestId === "string" && result.requestId.length > 0 && result.requestId.length < 256 && result.fingerprint === fingerprint && (claimReady||alreadyConverted);
+    return typeof result.requestId === "string" && result.requestId.length > 0 && result.requestId.length < 256 && result.requestId === request.args.requestId && result.fingerprint === fingerprint && (claimReady||alreadyConverted);
   }
   return result.state === (request.operation === "releasePrepared" ? "released" : request.operation === "releaseCompensated" ? "compensated_released" : request.operation === "checkConversion" ? "converted" : "execution_started");
 }
 
 export async function sendSharedStockRequest(request: StockRequest, config: { enabled: boolean; managerUrl?: string; secret?: string; fetcher?: typeof fetch; timeoutMs?: number }): Promise<StockTransportResult> {
+  if (request.operation === "findActiveSplitEvidence" && (!validRecoveryItems(request.args.oldItems) || !validRecoveryItems(request.args.newItems) || !Number.isSafeInteger(request.args.bookingRevision) || request.args.bookingRevision < 1 || !Number.isSafeInteger(request.args.exchangeAt) || request.args.exchangeAt < 1)) return { status: "offline" };
+  if (request.operation === "acquireActiveSplit" && (!validRecoveryItems(request.args.oldItems) || !validRecoveryItems(request.args.newItems) || !Number.isSafeInteger(request.args.bookingRevision) || request.args.bookingRevision < 1 || !Number.isSafeInteger(request.args.exchangeAt) || request.args.exchangeAt < 1 || !Array.isArray(request.args.attestationIds) || request.args.attestationIds.length < 1 || request.args.attestationIds.length > 256 || new Set(request.args.attestationIds).size !== request.args.attestationIds.length || request.args.attestationIds.some(id => typeof id !== "string" || !id || id.length > 255))) return { status: "offline" };
+  if ((request.operation === "acquire" || request.operation === "acquirePaidBooking") && !validRecoveryItems(request.args.items)) return { status: "offline" };
+  if (request.operation === "acquireZero" && (!validRecoveryItems(request.args.oldItems) || !validRecoveryItems(request.args.newItems))) return { status: "offline" };
+  if (request.operation === "releaseBooking" && request.args.reason !== "booking_cancelled" && request.args.reason !== "booking_returned") return { status: "offline" };
+  if (request.operation === "checkRecoveryFenceSet" && !validRecoveryFenceSet(request.args)) return { status: "offline" };
+  if (request.operation === "stageRecoveryFirstImport" || request.operation === "reserveRecoveryFirstImport" || request.operation === "ackRecoveryReservation" || request.operation === "prepareRecoveryRelease") {
+    if (!validRecoveryArgs(request.args) || ((request.operation === "ackRecoveryReservation" || request.operation === "prepareRecoveryRelease") && (!Number.isSafeInteger(request.args.siteGeneration) || request.args.siteGeneration < 1))) return { status: "offline" };
+    if (request.operation === "prepareRecoveryRelease" && !validReleaseIdentity(request.args)) return { status: "offline" };
+  }
   if (!config.enabled || !config.managerUrl || !config.secret || config.secret.length < 32) return { status: "offline" };
   let url: string;
   try { url = endpoint(config.managerUrl); } catch { return { status: "offline" }; }
@@ -117,7 +242,7 @@ export async function sendSharedStockRequest(request: StockRequest, config: { en
         if (request.operation === "acquirePaidBooking" && rejection && Object.keys(rejection).sort().join(",") === "error,ok" && rejection.ok === false && rejection.error === "capacity_conflict") return { status: "capacity_conflict" };
         if (rejection && Object.keys(rejection).sort().join(",") === "error,operation,version" &&
           rejection.version === 1 && rejection.operation === request.operation && rejection.error === "capacity_conflict" &&
-          ["acquire", "acquirePaidBooking", "beginExecution", "checkExecution"].includes(request.operation)) {
+          ["acquire", "acquirePaidBooking", "acquireActiveSplit", "beginExecution", "checkExecution"].includes(request.operation)) {
           return { status: "capacity_conflict" };
         }
       } catch {}
@@ -127,6 +252,6 @@ export async function sendSharedStockRequest(request: StockRequest, config: { en
     if (!validReceipt(request, receipt)) return { status: "unknown" };
     // Paid-claim and terminal-release endpoints use a compact top-level
     // response envelope; legacy swap operations return their result nested.
-    return { status: "confirmed", result: request.operation === "acquirePaidBooking" || request.operation === "releaseBooking" ? receipt : receipt.result };
+    return { status: "confirmed", result: request.operation === "acquirePaidBooking" || request.operation === "releaseBooking" || request.operation === "checkRecoveryFenceSet" || request.operation === "stageRecoveryFirstImport" || request.operation === "reserveRecoveryFirstImport" || request.operation === "ackRecoveryReservation" || request.operation === "prepareRecoveryRelease" ? receipt : receipt.result };
   } catch { return { status: "unknown" }; }
 }

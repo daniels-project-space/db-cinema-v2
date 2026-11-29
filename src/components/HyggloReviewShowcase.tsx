@@ -4,6 +4,7 @@ import { useEffect, useState, type CSSProperties } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { ReviewEye } from "./ReviewEye";
+import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
 
 export type VerifiedHyggloHighlight = {
   _id: string;
@@ -23,14 +24,14 @@ function Rating({ label = "5 out of 5 stars" }: { label?: string }) {
 }
 
 function Reviewer({ review }: { review: VerifiedHyggloHighlight }) {
-  const [imageFailed, setImageFailed] = useState(false);
-  useEffect(() => setImageFailed(false), [review.authorImage]);
+  const photo = useRecoverablePhoto(review.authorImage);
+  const [loaded, setLoaded] = useState(false);
   const initials = review.author.trim().slice(0, 1).toUpperCase() || "R";
   return (
     <div className="flex h-6 min-w-0 items-center gap-2 overflow-hidden sm:h-10 sm:gap-3">
-      {imageFailed || !review.authorImage ? (
-        <span data-testid="reviewer-avatar-fallback" aria-hidden="true" className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-white/15 bg-white/10 text-[10px] font-semibold text-white/75 sm:h-10 sm:w-10 sm:text-xs">{initials}</span>
-      ) : (
+      <span data-testid={!loaded ? "reviewer-avatar-fallback" : undefined} aria-hidden="true" className="relative grid h-6 w-6 shrink-0 place-items-center overflow-hidden rounded-full border border-white/15 bg-white/10 text-[10px] font-semibold text-white/75 sm:h-10 sm:w-10 sm:text-xs">
+        {!loaded && initials}
+        {!photo.failed && !!review.authorImage && (
         <img
           src={review.authorImage}
           alt=""
@@ -38,10 +39,12 @@ function Reviewer({ review }: { review: VerifiedHyggloHighlight }) {
           height={40}
           loading="lazy"
           referrerPolicy="no-referrer"
-          onError={() => setImageFailed(true)}
-          className="h-6 w-6 shrink-0 rounded-full border border-white/15 object-cover sm:h-10 sm:w-10"
+          onLoad={() => setLoaded(true)}
+          onError={() => { setLoaded(false); photo.onError(); }}
+          className={`absolute inset-0 h-full w-full rounded-full object-cover ${loaded ? "opacity-100" : "opacity-0"}`}
         />
-      )}
+        )}
+      </span>
       <div className="min-w-0">
         <div className="truncate text-[10px] leading-[10px] font-medium text-white/85 sm:text-sm sm:leading-normal">{review.author}</div>
         <div className="truncate text-[9px] leading-[9px] text-white/45 sm:text-xs sm:leading-normal">Renter{review.product ? ` · ${review.product}` : ""}</div>
@@ -78,7 +81,7 @@ export function HyggloTrustTile({ reviews }: { reviews: VerifiedHyggloHighlight[
         <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-br from-black/55 via-black/55 to-black/80" />
         <div className="relative z-10 flex h-full flex-col justify-between">
           <div className="flex items-center justify-between gap-1 sm:gap-3">
-            <span className="inline-flex min-w-0 whitespace-nowrap items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-mono text-[6px] uppercase tracking-[.02em] text-white/75 sm:px-2 sm:text-[7px] xl:text-[8px]">
+            <span className="inline-flex min-w-0 items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-sans text-[8px] font-semibold uppercase leading-[1.1] tracking-[.02em] text-white/75 sm:px-2 sm:text-[9px] xl:text-[10px]">
               Trust that is earned
             </span>
             <ReviewEye />
@@ -111,7 +114,7 @@ export function HyggloTrustTile({ reviews }: { reviews: VerifiedHyggloHighlight[
       <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-br from-black/55 via-black/55 to-black/80" />
       <div className="relative z-10 flex h-full flex-col justify-between">
       <div className="flex items-center justify-between gap-1 sm:gap-3">
-        <span className="inline-flex min-w-0 whitespace-nowrap items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-mono text-[6px] uppercase tracking-[0.02em] text-white/75 sm:px-2 sm:text-[7px] xl:text-[8px]">
+        <span className="inline-flex min-w-0 items-center rounded-full border border-white/20 bg-black/35 px-1.5 py-1 font-sans text-[8px] font-semibold uppercase leading-[1.1] tracking-[0.02em] text-white/75 sm:px-2 sm:text-[9px] xl:text-[10px]">
           Trust that is earned
         </span>
         <ReviewEye />
@@ -124,7 +127,7 @@ export function HyggloTrustTile({ reviews }: { reviews: VerifiedHyggloHighlight[
           </blockquote>
         </div>
         <div key={`reviewer-${review._id}`} className="hygglo-trust-review-fade flex items-center gap-1 border-t border-white/10 sm:mt-4 sm:gap-3 sm:pt-3">
-          <Reviewer review={review} />
+          <Reviewer key={review.authorImage} review={review} />
         </div>
       </div>
       </div>
@@ -144,7 +147,7 @@ function ReviewCard({ review }: { review: VerifiedHyggloHighlight }) {
           “{review.text}”
         </blockquote>
       </div>
-      <figcaption className="mt-3"><Reviewer review={review} /></figcaption>
+      <figcaption className="mt-3"><Reviewer key={review.authorImage} review={review} /></figcaption>
     </figure>
   );
 }

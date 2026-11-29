@@ -68,6 +68,8 @@ export default function AssemblePage() {
   const endRef = useRef<HTMLDivElement>(null);
 
   const [loading, setLoading] = useState(false);
+  const [addingKit, setAddingKit] = useState(false);
+  const addingKitRef = useRef(false);
   const [data, setData] = useState<any>(null);
   const [stageIdx, setStageIdx] = useState(0);
   const [sel, setSel] = useState<Record<string, any>>({});
@@ -211,14 +213,23 @@ export default function AssemblePage() {
     });
   }
 
-  function addAll() {
-    if(!canAddSelection)return;
-    for (const c of selList)
-      cart.add({
+  async function addAll() {
+    if(!canAddSelection || addingKitRef.current)return;
+    addingKitRef.current = true;
+    setAddingKit(true);
+    try {
+    const added = await cart.addManyAsync(selList.map(c => ({
         listingId: c.listingId, slug: c.slug, title: c.title, heroImage: c.image ?? null,
         start: c.start, end: c.end, pickupTime: c.pickupTime ?? undefined, returnTime: c.returnTime ?? undefined, days: c.days, perDay: c.perDay, total: c.total, deposit: c.deposit ?? 0,
-      });
+      })));
+    if (!added) { setErr("Could not add this kit. Check your basket and try again."); return; }
     router.push("/cart");
+    } catch {
+      setErr("Couldn’t confirm the update. Check your basket before trying again.");
+    } finally {
+      addingKitRef.current = false;
+      setAddingKit(false);
+    }
   }
 
   const chip = (a: boolean) =>
@@ -580,8 +591,8 @@ export default function AssemblePage() {
                 </div>
               </div>
               {liveFresh && !canAddSelection && selList.length>0&&<p role="status" className="text-sm text-amber-200">Review or remove unavailable items before adding your kit to the basket.</p>}
-              <button onClick={addAll} disabled={selList.length === 0||!canAddSelection} className="btn-primary shrink-0 px-3 py-3 sm:px-6">
-                {`Add ${selList.length || ""} to basket`}
+              <button onClick={addAll} disabled={selList.length === 0||!canAddSelection||addingKit} className="btn-primary shrink-0 px-3 py-3 sm:px-6">
+                {addingKit ? "Adding…" : `Add ${selList.length || ""} to basket`}
               </button>
             </div>
           </div>

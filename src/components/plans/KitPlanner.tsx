@@ -147,14 +147,14 @@ export function KitPlanner({
       setBusy(false);
     }
   }
-  function book() {
+  async function book() {
     if (!preview?.available) return;
     if (cart.items.length && !replaceReady) {
       setReplaceReady(true);
       return;
     }
-    cart.replace(expandKitCart(preview.lines));
-    router.push("/cart");
+    try { await cart.replaceAsync(expandKitCart(preview.lines)); router.push("/cart"); }
+    catch { setErr("Couldn’t confirm this kit. Review your basket before trying again."); }
   }
   const privateLogin = !shareKey && !account.me;
   return (

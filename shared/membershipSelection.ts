@@ -29,8 +29,8 @@ export function accountPricingContext(account?: {
   membershipIntroUsed?: boolean;
   membershipPaidThrough?: number | null;
   membershipTrialEnd?: number | null;
-  earnedCredit?: number;
-  refundCredit?: number;
+  earnedCredit?: number | null;
+  refundCredit?: number | null;
   loyaltyPercent?: number;
 } | null) {
   return JSON.stringify([

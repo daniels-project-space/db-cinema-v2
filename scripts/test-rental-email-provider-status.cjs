@@ -21,7 +21,7 @@ let provider='sent';global.fetch=async(url,options)=>{assert.match(url,/^https:\
  await worker.checkProvider.handler(ctx,first);assert.equal(row.providerDeliveryStatus,'accepted');assert.equal(row.providerRfcMessageId,'<rental@example.invalid>');assert.equal(mirrored.messageId,'<rental@example.invalid>');assert.equal(row.providerCheckDueAt,now+900000);
  assert.equal(await delivery.recordProviderStatus.handler(ctx,{...first,generation:0,status:'bounced'}),false,'stale provider result is fenced');
  now+=900000;await delivery.checkProviderDue.handler(ctx,{});provider='delivered';await worker.checkProvider.handler(ctx,scheduled.at(-1).args);
- assert.equal(row.providerDeliveryStatus,'delivered');assert((h.tables.get('admin_notifications')||[]).some(n=>n.title==='Booking email delivered'));
+ assert.equal(row.providerDeliveryStatus,'delivered');assert(!(h.tables.get('admin_notifications')||[]).some(n=>n.title==='Booking email delivered'),'Routine delivery confirmations do not spam the admin');
  now+=3600000;await delivery.checkProviderDue.handler(ctx,{});provider='bounced';await worker.checkProvider.handler(ctx,scheduled.at(-1).args);
  assert.equal(row.providerDeliveryStatus,'bounced');assert.equal(row.providerCheckDueAt,undefined);assert((h.tables.get('admin_notifications')||[]).some(n=>n.title==='Booking email could not be delivered'));
  const complained=h.put('rental_email_deliveries',{bookingId:booking._id,kind:'paid_verification',key:'complained',sequence:1,state:'sent',generation:1,attempts:1,dueAt:now,createdAt:now,updatedAt:now,sentAt:now,providerMessageId:'fixture-id',providerDeliveryStatus:'delivered',providerCheckDueAt:now,providerCheckGeneration:0});

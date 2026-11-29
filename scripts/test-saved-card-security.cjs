@@ -49,6 +49,7 @@ const actionCtx={runQuery:async(ref,args)=>{
  if(ref==='securityChargeState.context')return state.context.handler(ctx,args);
  if(ref==='securityChargeState.byIntent')return state.byIntent.handler(ctx,args);
  if(ref==='accounts._byToken')return load('convex/accounts.ts')._byToken.handler(ctx,args);
+ if(ref==='accounts._ownsRental')return load('convex/accounts.ts')._ownsRental.handler(ctx,args);
  throw Error('Unexpected query '+ref);
 },runMutation:async(ref,args)=>{
  if(ref==='adminAuth.assertAdminInternal'){assert.equal(args.token,owner);return;}
@@ -62,13 +63,20 @@ const actionCtx={runQuery:async(ref,args)=>{
  assert.deepEqual(policy.securityForPolicy(policy.LEGACY_TEN_PERCENT_HOLD_POLICY,'deposit',2500),{deposit:1250,hold:2500});
  assert.throws(()=>policy.savedCardChargeLimit(NaN));assert.throws(()=>policy.savedCardChargeLimit(-1));
  const b=rental();assert.equal(consent.assertSavedCardConsent(b),250);assert.equal(consent.savedCardRentalValue(b),2500);consent.assertSavedCardCollection(b);
+ const forgedCombined={bookingId:b._id,requestId:'forged-return-claim-00001',kind:'late',amount:10,reason:'Claim submitted without frozen return.',returnAssessment:{damageAmountPence:0,damageOffsetPence:0,damageReason:'',lateAmountPence:1000,lateReason:'Claim submitted without frozen return.'}};
+ for(const entry of ['prepare','prepareFromReturnDecision','prepareFromAdminAction'])
+  await assert.rejects(state[entry].handler(ctx,forgedCombined),/must match the frozen owner-authorized return decision/,`${entry} cannot bypass the frozen return path`);
+ assert.equal((tables.get('rental_security_charges')??[]).filter(row=>row.requestId===forgedCombined.requestId).length,0,'Rejected combined claims produce no charge');
  assert.deepEqual(policy.securityForPolicy(policy.SETUP_INTENT_SECURITY_POLICY_VERSION,'verify',4000),{deposit:0,hold:0});
  assert.deepEqual([999.99,1000,3999.99,4000].map(policy.setupIntentSecurityLimit),[50,100,100,200]);
  const listing=put('listings',{title:'Canonical camera',active:true,depositAmount:2500,pricing:{daily:100}});
  const bookings=load('convex/bookings.ts');
- const createArgs={customerEmail:account.email,customerName:'Card Owner',billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[{...line,listingId:listing._id}],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true,agreementRequestId:'canonical-saved-card-attempt-001'};
+ const futureStart=Math.floor(Date.now()/86400000)*86400000+7*86400000;
+ const createArgs={customerEmail:account.email,customerName:'Card Owner',phone:'  +44 7700 900123  ',billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[{...line,listingId:listing._id,start:futureStart,end:futureStart+86400000}],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true,agreementRequestId:'canonical-saved-card-attempt-001'};
+ createArgs.checkoutPhotoCapabilityHash=require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},account.email).capabilityHash;
  await assert.rejects(bookings.createPending.handler(ctx,{...createArgs,savedCardLimit:251}),/limit/);
  const created=await bookings.createPending.handler(ctx,createArgs),canonical=await db.get(created.bookingId);
+ assert.equal(canonical.guestPhone,'+44 7700 900123');assert.equal(JSON.parse(canonical.agreementSnapshot).particulars.phone,'+44 7700 900123');
  assert.equal(canonical.depositAmount,0);assert.equal(canonical.depositHoldAmount,0);assert.equal(canonical.savedCardLimit,250);assert.equal(JSON.parse(canonical.agreementSnapshot).particulars.savedCardConsent,consent.savedCardConsentText(250));
  const setup=rental(),setupLegal=load('src/lib/legal.ts'),setupPolicy=policy.SETUP_INTENT_SECURITY_POLICY_VERSION,setupLimit=50,setupConsent=consent.setupIntentConsentText(setupLimit),setupDocs=setupLegal.agreementsForSecurityPolicy(setupPolicy),setupSigned=Date.now()-10*86400000;
  const setupAcceptance={...setup,securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,securityHoldConsent:true,laterChargeConsent:true};
@@ -81,7 +89,8 @@ const actionCtx={runQuery:async(ref,args)=>{
  const setupList=await state.list.handler(ctx,{token:'saved-card-renter',bookingId:setup._id});assert.equal(setupList.securityPolicyVersion,setupPolicy);assert.equal(setupList.rows.find(row=>row.id===setupDamage).claimBasis,'severe_cosmetic_damage');
  for(const patch of [{savedCardLimit:251},{depositAmount:1},{savedCardConsentText:'forged'},{agreementSignedAt:1}])assert.throws(()=>consent.assertSavedCardConsent({...b,...patch}));
  for(const patch of [{status:'active'},{pickedUpAt:undefined},{actualReturnedAt:Date.now()-31*86400000},{cancellationDecision:{}},{savedCardStatus:'needs_setup'}])assert.throws(()=>consent.assertSavedCardCollection({...b,...patch}));
- const ready={...b,status:'confirmed',savedCardStatus:'needs_setup',idVerifyStatus:'verified',verificationExpiresAt:Date.now()+86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationArchiveReady:true};
+ for(const patch of [{pickedUpAt:Date.now()+60000,actualReturnedAt:Date.now()+120000},{actualReturnedAt:Date.now()+60000},{pickedUpAt:1.5},{actualReturnedAt:Infinity}])assert.throws(()=>consent.assertSavedCardCollection({...b,...patch}),/recorded return/,'invalid or future physical handover times cannot authorize a saved-card charge');
+ const ready={...b,status:'confirmed',paidConfirmedAt:Date.now(),savedCardStatus:'needs_setup',idVerifyStatus:'verified',verificationProvider:'didit',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationExpiresAt:Date.now()+86400000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},verificationArchiveReady:true};
  assert.equal(load('shared/rentalReadiness.ts').rentalStageLabel(ready),'Awaiting saved-card setup');assert.equal(load('shared/verificationJourney.ts').verificationJourney(ready).ready,false);assert.equal(load('shared/verificationJourney.ts').verificationJourney({...ready,savedCardStatus:'saved'}).ready,true);
  await assert.rejects(prepare(b,'damage',200.001,'fraction'),/penny/);
  const beforeForeignAttempt=(tables.get('rental_security_charges')??[]).length;
@@ -158,6 +167,31 @@ const actionCtx={runQuery:async(ref,args)=>{
  await db.patch(canonical._id,{savedCardStatus:'saved',returnDecision:{...canonical.returnDecision,inspection:[{...goodInspection,condition:'issue',details:'Repair quote pending'}]}});
  await bookings.recordLateFee.handler(ctx,{bookingId:canonical._id,actualReturnedAt:returnAt,amount:0,breakdown:[]});assert.equal(canonical.savedCardStatus,'saved','An inspected issue with a quote pending does not close permission prematurely');
  const removed=put('accounts',{email:'removed-account@example.invalid'}),orphan=rental({accountId:removed._id});const orphanId=await prepare(orphan,'damage',10,'removed-account-case');await notified(orphanId);await db.patch(orphanId,{collectAfter:Date.now()-1});await db.delete(removed._id);await assert.rejects(state.claim.handler(ctx,{id:orphanId}),/account/);
+ const ambiguousAt=Date.now()-86400000,ambiguousEnd=Date.UTC(new Date(ambiguousAt).getUTCFullYear(),new Date(ambiguousAt).getUTCMonth(),new Date(ambiguousAt).getUTCDate())-86400000;
+ const ambiguous=rental({actualReturnedAt:ambiguousAt,lineItems:[{...line,qty:2,end:ambiguousEnd,dailyRate:100}]});
+ const discounted=rental({actualReturnedAt:ambiguousAt,discount:10,lineItems:[{...line,qty:1,end:ambiguousEnd,dailyRate:100,lateRateBasis:'unit-v1'}]});
+ await assert.rejects(prepare(discounted,'late',20,'discounted-late-rate'),/late rate needs reconciliation/i,'a discounted checkout does not prove the catalogue rate was agreed for late time');
+ await assert.rejects(prepare(ambiguous,'late',20,'ambiguous-qty-rate'),/late rate needs reconciliation/i,'No fresh saved-card claim may be prepared from an ambiguous frozen rate');
+ const pending=put('rental_security_charges',{bookingId:ambiguous._id,accountId:account._id,kind:'late',amountPence:2000,reason:'Previously frozen late charge',state:'notice_pending',createdAt:Date.now(),updatedAt:Date.now()});
+ assert.equal(await state.claimNotice.handler(ctx,{id:pending._id}),false,'An ambiguous unsent assessment notice is not sent');
+ await db.patch(pending._id,{state:'notice_sent',noticeAt:Date.now()-86400000,collectAfter:Date.now()-1});
+ await assert.rejects(state.claim.handler(ctx,{id:pending._id}),/late rate needs reconciliation/i,'A previously prepared claim cannot start a new card attempt');
+ await db.patch(pending._id,{state:'uncertain',attemptedAt:Date.now()-1000});
+ await assert.rejects(state.claim.handler(ctx,{id:pending._id}),/late rate needs reconciliation/i,'An uncertain provider attempt cannot be replayed as a fresh collection');
+ await db.patch(pending._id,{customerId:'cus_owned',paymentMethodId:'pm_owned'});
+ const callsBeforeAmbiguous=createCalls;
+ await assert.rejects(actions.collect.handler(actionCtx,{token:owner,id:pending._id}),/late rate needs reconciliation/i);
+ assert.equal(createCalls,callsBeforeAmbiguous,'Retrying an ambiguous frozen claim must never create another bank payment');
+ provider.set('pi_ambiguous_existing',{id:'pi_ambiguous_existing',status:'processing',amount:2000,amount_received:0,currency:'gbp',customer:'cus_owned',payment_method:'pm_owned',metadata:{securityChargeId:String(pending._id),bookingId:String(ambiguous._id),purpose:'rental_saved_card_charge'}});
+ assert.equal((await actions.reconcileReference.handler(actionCtx,{token:owner,id:pending._id,paymentIntentId:'pi_ambiguous_existing'})).status,'processing');
+ assert.equal(pending.intentId,'pi_ambiguous_existing','An existing provider attempt can still be reconciled and recorded');
+ provider.get('pi_ambiguous_existing').status='succeeded';provider.get('pi_ambiguous_existing').amount_received=2000;
+ assert.equal((await actions.reconcileReference.handler(actionCtx,{token:owner,id:pending._id,paymentIntentId:'pi_ambiguous_existing'})).status,'paid');
+ assert.equal(createCalls,callsBeforeAmbiguous,'Provider reconciliation is read-only and never creates a replacement charge');
+ assert.equal(pending.paidPence,2000);
+ const paidAfterReconcile=ambiguous.savedCardChargePaidPence;
+ await actions.reconcileReference.handler(actionCtx,{token:owner,id:pending._id,paymentIntentId:'pi_ambiguous_existing'});
+ assert.equal(ambiguous.savedCardChargePaidPence,paidAfterReconcile,'reconciliation replay never counts a settled charge twice');
  await state.record.handler(ctx,{id:orphanId,intentId:'pi_removedaccount',state:'paid',paidPence:1000});const archivedRefund=await state.beginRefund.handler(ctx,{id:orphanId,amountPence:1000,reason:'Refund after account removal'});await state.recordRefund.handler(ctx,{id:orphanId,receipt:{...archivedRefund.receipt,stripeRefundId:'re_removedaccount',status:'succeeded'},refundedPence:1000});assert.equal((await db.get(orphanId)).refundedPence,1000,'Account removal cannot prevent recording an original-method refund');
  const legal=load('shared/legalDocuments.ts');assert.equal(legal.RENTAL_DRAFT_RELEASE_READY,false);const terms=JSON.stringify(legal.LEGAL_DOCS.terms);
  assert.match(terms,/£100 per rental/);assert.match(terms,/actually incurred and evidenced/);assert.match(terms,/age, condition and depreciation/);assert.match(terms,/separate payment approval/);

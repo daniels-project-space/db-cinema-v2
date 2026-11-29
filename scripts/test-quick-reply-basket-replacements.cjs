@@ -10,11 +10,14 @@ for(const item of [body,lens,tripod])put('reservations',{bookingId:b._id,listing
 await assert.rejects(replacements.basketOptions.handler(ctx,{token:'foreign',bookingId:b._id}),/Unauthorized/);
 const readBefore=JSON.stringify([...tables].map(([name,rows])=>[name,[...rows.values()]]));
 let result=await replacements.basketOptions.handler(ctx,{token,bookingId:b._id});assert.equal(result.originals.length,2);assert.equal(result.options.length,2);assert(result.options.every(option=>option.items.length===2&&option.available));assert(result.options.every(option=>option.items[0].replaces===body.title&&option.items[1].replaces===lens.title));
+const failedCandidate={...ctx,db:{...db,get:async id=>{if(id===bodies[0].components[0].inventoryUnitId)throw Error('Candidate inventory failed');return db.get(id)}}};
+await assert.rejects(replacements.basketOptions.handler(failedCandidate,{token,bookingId:b._id}),/Candidate inventory failed/,'An inventory error must not be reported as no compatible replacement');
 assert(result.options.every(option=>option.items.every(item=>item.id!==cheaperBody._id&&item.id!==cheaperLens._id)),'Free basket replacement options cannot silently change agreed item charges');
 assert(result.originals.every(item=>item.image_urls.length===2));assert(result.options.every(option=>option.items.every(item=>item.image_urls.length===2)));
 assert.equal(JSON.stringify([...tables].map(([name,rows])=>[name,[...rows.values()]])),readBefore);
 const choice=result.options[0];const args={token,bookingId:b._id,requestId:'fixture-basket-12345',replacementId:choice.id,original:choice.original};
-for(const field of ['activeDeliveryQuoteId','activePriceAdjustmentId']){await db.patch(b._id,{[field]:'open-change'});const locked=await replacements.basketOptions.handler(ctx,{token,bookingId:b._id});assert(locked.options.every(option=>!option.can_apply));await assert.rejects(replacements.acceptBasket.handler(ctx,args),/legacy replacement is closed.*renter-approved equipment-change proposal/i);await db.patch(b._id,{[field]:undefined});}
+assert(result.options.every(option=>option.can_apply));
+for(const field of ['cancellationDecision','returnDecision','activeAdditionId','activeDeliveryQuoteId','activeExtensionId','activePriceAdjustmentId','activeItemSwapId']){await db.patch(b._id,{[field]:'open-change'});const locked=await replacements.basketOptions.handler(ctx,{token,bookingId:b._id});assert(locked.options.every(option=>!option.can_apply),`${field} must disable basket replacement`);await assert.rejects(replacements.acceptBasket.handler(ctx,args),/legacy replacement is closed.*renter-approved equipment-change proposal/i);await db.patch(b._id,{[field]:undefined});}
 // Admin authorization intentionally records an audit event; compare rental,
 // reservation, ledger and payment business state while preserving that log.
 const snapshot=()=>JSON.stringify([...tables].filter(([name])=>name!=='admin_audit_log').map(([name,rows])=>[name,[...rows.values()]]));

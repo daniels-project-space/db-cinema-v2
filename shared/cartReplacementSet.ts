@@ -2,6 +2,9 @@
 export function cartReplacementSnapshot(items: object[]): string {
   return JSON.stringify(items.map(item=>{const {heroImage,imageSources,...rental}=item as Record<string,unknown>;return rental;}));
 }
+export function assertReplacementSnapshot(items: object[], expected: string, message = "Your basket changed. Check the alternatives again."): void {
+  if (cartReplacementSnapshot(items) !== expected) throw Error(message);
+}
 function unchanged(current: object[], expected: string) {
   try { return cartReplacementSnapshot(current) === cartReplacementSnapshot(JSON.parse(expected)); } catch { return false; }
 }
@@ -10,6 +13,7 @@ export function switchCartSet<T extends { key: string; start: string; end: strin
   if (!unchanged(current, expected)) throw Error("Your basket changed. Check the alternatives again.");
   const originals = current.filter(i => keys.includes(i.key));
   if (!keys.length || originals.length !== keys.length || !replacements.length) throw Error("This replacement is no longer valid.");
+  if (current.length - originals.length + replacements.length > 100) throw Error("Your basket can contain up to 100 items. Remove items before adding this set.");
   if (replacements.some(i => i.start !== originals[0].start || i.end !== originals[0].end||i.pickupTime!==originals[0].pickupTime||i.returnTime!==originals[0].returnTime) || originals.some(i => i.start !== originals[0].start || i.end !== originals[0].end||i.pickupTime!==originals[0].pickupTime||i.returnTime!==originals[0].returnTime)) throw Error("Replacement dates must match your selected period.");
   const next = [...current.filter(i => !keys.includes(i.key)), ...replacements];
   if (new Set(next.map(i => i.key)).size !== next.length) throw Error("Replacement keys must be unique.");

@@ -11,7 +11,7 @@ const stubs={
  '@/components/SmartImage':`export function SmartImage({src,alt='',className='',imgClassName=''}){return <div className={className}><img src={src||'/arri-deconstruct-poster.jpg'} alt={alt} className={'h-full w-full object-contain '+imgClassName}/></div>}`,
  '@/components/icons':`export const IconCheck=({className=''})=><span className={className} aria-hidden="true">✓</span>;export const IconChevronLeft=({className=''})=><span className={className} aria-hidden="true">‹</span>;export const IconChevronRight=({className=''})=><span className={className} aria-hidden="true">›</span>;export const IconX=({className=''})=><span className={className} aria-hidden="true">×</span>;`,
  '@/components/account/AccountProvider':`export function useAccount(){return{token:null,me:null}}`,
- '@/components/cart/CartProvider':`export function useCart(){return{items:[],add:()=>{window.__added=true},remove:()=>{}}}`,
+ '@/components/cart/CartProvider':`export function useCart(){return{items:[],add:()=>{window.__added=true},addAsync:async()=>{window.__added=true;return true},addManyAsync:async()=>{window.__added=true;return true},remove:()=>{}}}`,
  './useCalendarStock':`export function useCalendarStock(){return{ready:true,error:null,unavailable:new Set(),partial:new Set(),retry:async()=>{}}}`,
  '@/lib/dateSelection':`export function pickRentalDates(start,end,day){if(!start||end)return{start:day,end:null};return start<=day?{start,end:day}:{start:day,end:start}};export function crossesUnavailableDate(){return false}`,
  'next/link':`export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
@@ -19,7 +19,7 @@ const stubs={
 (async()=>{
  const escaped=s=>s.replace(/[.*+?^${}()|[\\]\\]/g,'\\$&');
  const plugin={name:'synthetic-gear-detail',setup(build){
-  build.onResolve({filter:/^convex\/react$/},()=>({path:'convex-react',namespace:'fixture'}));build.onLoad({filter:/^convex-react$/,namespace:'fixture'},()=>({loader:'js',contents:`export const useQuery=(ref,args)=>window.__query(ref,args);export const useMutation=()=>async()=>null;`}));
+  build.onResolve({filter:/^convex\/react$/},()=>({path:'convex-react',namespace:'fixture'}));build.onLoad({filter:/^convex-react$/,namespace:'fixture'},()=>({loader:'js',contents:`export const useQuery=(ref,args)=>window.__query(ref,args);export const useMutation=()=>async()=>null;export const useAction=()=>async()=>null;export const useConvex=()=>({query:async(ref,args)=>window.__query(ref,args)});`}));
   build.onResolve({filter:/^@cvx\/_generated\/api$/},()=>({path:'api',namespace:'fixture'}));build.onLoad({filter:/^api$/,namespace:'fixture'},()=>({loader:'js',contents:`export const api=new Proxy({}, {get:(_,ns)=>new Proxy({}, {get:(_,name)=>String(ns)+'.'+String(name)})});`}));
   build.onResolve({filter:/^next\/link$/},()=>({path:'next-link',namespace:'fixture'}));build.onLoad({filter:/^next-link$/,namespace:'fixture'},()=>({loader:'jsx',resolveDir:root,contents:stubs['next/link']}));
   for(const [spec,contents] of Object.entries(stubs))if(spec!=='next/link')build.onResolve({filter:new RegExp('^'+escaped(spec)+'$')},()=>({path:spec,namespace:'fixture'})),build.onLoad({filter:new RegExp('^'+escaped(spec)+'$'),namespace:'fixture'},()=>({loader:'jsx',resolveDir:root,contents}));

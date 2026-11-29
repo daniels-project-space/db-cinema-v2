@@ -848,7 +848,7 @@
 .controlSearchInput input::placeholder { color:#aaa39b; }
 .controlResults { position:absolute; top:calc(100% - 4px); left:12px; right:12px; max-height:min(380px,55vh); overflow:auto; padding:5px; border:1px solid #d3b28a55; border-radius:14px; background:#1c1c1dea; box-shadow:0 16px 45px #000b; backdrop-filter:blur(18px); }
 .controlResults button { display:flex; justify-content:space-between; align-items:center; width:100%; gap:10px; padding:9px 10px; border:0; border-radius:9px; background:transparent; text-align:left; color:#e9c69e; }
-.controlResults button:hover,.controlResults button:focus-visible { background:#ffffff10; outline:1px solid #e5be8d55; }
+.controlResults button:hover,.controlResults button:focus-visible,.controlResults button[aria-selected="true"] { background:#ffffff10; outline:1px solid #e5be8d55; }
 .controlResults button span:first-child { display:grid; gap:2px; min-width:0; }
 .controlResults strong { color:#f3eee7; font-size:13px; font-weight:600; }
 .controlResults small,.controlResults p { color:#bcb4aa; font-size:11px; }
@@ -1013,7 +1013,7 @@
 .overviewGrid { grid-template-columns:minmax(0,1fr)!important; gap:7px; margin-bottom:7px; }
 .profileBody > .overviewGrid:first-child,.profileBody > .overviewGrid:nth-child(2) { min-height:0!important; }
 .profileBody .card { padding:10px; }
-.profileBody :global(dl[aria-label="Booking financial summary"]) { min-width:0; max-width:100%; }
+.profileBody :global(dl[aria-label="Booking financial summary"]) { grid-template-columns:minmax(0,1fr); gap:0; min-width:0; max-width:100%; }
 .profileBody :global(dl[aria-label="Booking financial summary"] > div) { flex-wrap:wrap; gap:4px 8px; }
 .profileBody :global(dl[aria-label="Booking financial summary"] dd) { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
 .profileBody .card dl { gap:8px; margin-top:12px; }
@@ -1318,6 +1318,9 @@
 .accessPanel .accessCurrent strong { overflow-wrap:anywhere; }
 .membershipPanel { display:grid; min-width:0; gap:10px; }
 .membershipPanel > * { min-width:0; }
+.accessActions { display:flex; min-width:0; margin-top:2px; }
+.accessActions button { width:100%; min-height:40px; }
+.accessHistory { margin-top:2px; }
 .accessPanel .accessHelp { margin-top:-3px; }
 .profileTabs button.verificationAttention { color:#ffe0af; border-color:#c99a5f; animation:verificationAttention 2s ease-in-out infinite; }
 @keyframes verificationAttention { 50% { border-color:#f2c889; box-shadow:0 0 12px #d7a66666; } }
@@ -1357,6 +1360,7 @@
 }
 
 @media (max-width:600px) {
+  :global([data-management-screen=accounts]) .root { margin-top:0; }
   :global([data-management-screen=accounts]) .conversationPane { height:max(500px,calc(100dvh - var(--management-site-header-height, 64px) - 24px)); }
   :global([data-management-screen=accounts]) .summary > button:not(:first-child) { flex-wrap:wrap; gap:4px 8px; }
   :global([data-management-screen=accounts]) .summary > button:not(:first-child) > span { flex:1 1 100%; }
@@ -1726,6 +1730,7 @@
 }
 :global([data-management-screen="accounts"]) .profileBody .accessPanel > label {
   gap:4px;
+  margin-top:0;
   color:#d6d0c6;
   font-size:11px;
 }

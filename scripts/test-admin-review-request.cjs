@@ -10,7 +10,7 @@ const account = put('accounts', { email: 'renter@example.invalid', name: 'Renter
 put('sessions', { token: 'renter-session', accountId: account._id, expiresAt: Date.now() + 60_000 });
 const returnDate = dateLabel(Date.now() - 3 * 86_400_000), actualReturnedAt = londonRentalInstant(returnDate, '20:00');
 const booking = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'returned', idVerifyStatus: 'verified', paidConfirmedAt: Date.now() - 4 * 86_400_000, stripePaymentIntentId: 'pi-admin-review-fixture', depositAmount: 0, total: 40, pickedUpAt: actualReturnedAt - 86_400_000, returnedAt: actualReturnedAt, actualReturnedAt, lineItems: [{ start: returnDate - 86_400_000, end: returnDate, returnTime: '20:00' }] });
-const ctx = { db };
+const ctx = { db, scheduler: { runAfter: async () => {} } };
 const args = { token: 'review-admin-test', bookingId: booking._id };
 (async () => {
   assert.equal(await invitations.adminStatus.handler(ctx, { ...args, token: 'wrong' }), null);
@@ -42,7 +42,8 @@ const args = { token: 'review-admin-test', bookingId: booking._id };
   await db.patch(booking._id, { status: 'returned' });
   assert.equal((await invitations.sendByAdmin.handler(ctx, args)).state, 'sent');
   assert.equal((await db.get(booking._id)).reviewFollowUpStatus, 'sent', 'The booking records the chat invitation as the one completed review follow-up');
-  assert.equal((await db.get(booking._id)).remindedReview, true, 'The email follow-up is closed atomically with the chat invitation');
+  assert.equal((await db.get(booking._id)).remindedReview, true, 'The chat follow-up is recorded atomically');
+  assert.equal((tables.get('rental_email_deliveries') ?? []).filter(row => row.bookingId === booking._id && row.reviewChatCompanion).length, 1, 'The review email is queued once with the chat invitation');
   assert.equal((await invitations.sendByAdmin.handler(ctx, args)).state, 'sent');
   assert.equal(tables.get('messages').length, 1, 'retries never send a duplicate invitation');
   assert.equal(tables.get('messages')[0].meta.kind, 'review_invitation');

@@ -1,7 +1,7 @@
 "use client";
 import {AccountCreditReceipts} from "@/components/account/AccountCreditReceipts";
 import { REVIEW_PRIZE_GBP } from "../../../shared/reviewPrize";
-import { accountAccessDestination } from "../../../shared/accountAccess";
+import { accountAccessDestination, accountResetDestination } from "../../../shared/accountAccess";
 import { ReferralPanel } from "@/components/account/ReferralPanel";
 import { EncoreCrest } from "@/components/account/LoyaltyCelebration";
 
@@ -38,6 +38,8 @@ import { ACCOUNT_AUTH_MESSAGES, accountAuthErrorMessage } from "../../../shared/
 import { PrivatePortraitPreference } from "@/components/account/PrivatePortraitPreference";
 import { useCreditBalance } from "@/components/account/useCreditBalance";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
+import { GuestRentalRecovery } from "@/components/account/GuestRentalRecovery";
+import { canSwitchRenterConversation } from "@/lib/chatSwitchGuard";
 
 export default function AccountPage() {
   const account = useAccount();
@@ -74,10 +76,7 @@ function AuthForm() {
   const [busy, setBusy] = useState(false);
   const [resetHref, setResetHref] = useState("/account/setup?purpose=reset");
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const rental = params.get("rental");
-    if (params.get("next") === "verification" && rental)
-      setResetHref(`/account/setup?purpose=reset&next=verification&rental=${encodeURIComponent(rental)}`);
+    setResetHref(accountResetDestination(window.location.search, window.location.hash));
   }, []);
   const termsConsentCurrent = mode !== "signup" || (!!termsVersion && termsAndPrivacyAcknowledged && acceptedTermsVersion === termsVersion);
 
@@ -248,7 +247,11 @@ function Dashboard() {
   }, []);
   const creditBalance = useCreditBalance(account.token ?? null);
   const [tab, setTab] = useState<"rentals" | "calendar" | "invoices" | "chat" | "profile">("rentals");
+  const activeTab = useRef(tab);
+  activeTab.current = tab;
+  const lastSafeAccountUrl = useRef<string | null>(null);
   function navigateToTab(nextTab: typeof tab) {
+    if (tab === "chat" && nextTab !== "chat" && !canSwitchRenterConversation()) return;
     setTab(nextTab);
     if (window.location.hash !== `#${nextTab}`) window.location.hash = nextTab;
   }
@@ -258,9 +261,9 @@ function Dashboard() {
   const unreadMessages =
     useQuery(
       api.rentalChat.unreadTotals,
-      account.token && tab !== "chat" ? { token: account.token } : "skip",
+      account.token ? { token: account.token } : "skip",
     ) ?? 0;
-  const availableCreditLabel = creditBalance?.accountId === String(me._id)
+  const availableCreditLabel = creditBalance?.status === "unavailable" ? "Unavailable" : creditBalance?.accountId === String(me._id)
     ? `£${creditBalance.available.toFixed(2)}`
     : "£—";
   const encoreCompleted = me.loyaltyCompleted;
@@ -269,7 +272,9 @@ function Dashboard() {
   const encoreHistoricalLevel = Math.min(3, Math.max(0, Number(me.loyaltyHistoricalLevel) || 0));
   const encoreTierLevel = Math.max(encoreMilestones, encoreHistoricalLevel);
   const encoreTierName = encoreAssigned
-    ? "Assigned access"
+    ? me.loyaltyLevel > 0 && me.loyaltyLevel <= 3
+      ? `Encore ${["", "I", "II", "III"][me.loyaltyLevel]} · assigned`
+      : "Assigned access"
     : encoreCompleted === null || encoreTierLevel === 0
       ? "Building your Encore"
       : `Encore ${["", "I", "II", "III"][encoreTierLevel]}`;
@@ -308,31 +313,88 @@ function Dashboard() {
   const [phone, setPhone] = useState(me.phone ?? "");
   const [address, setAddress] = useState(me.address ?? "");
   const [marketing, setMarketing] = useState(me.marketingEmails);
+  const lastProfile = useRef({ id: String(me._id), name: me.name ?? "", phone: me.phone ?? "", address: me.address ?? "", marketing: me.marketingEmails });
   const [saved, setSaved] = useState(false);
+  const profileRevision = useRef(0);
+  const profileSaveRequest = useRef(0);
   const [saving, setSaving] = useState(false),
     [saveError, setSaveError] = useState<string | null>(null);
   const [chatBooking, setChatBooking] = useState<string | null>(null);
+  const [favoriteNavigation, setFavoriteNavigation] = useState(false);
+  const [notificationTargets, setNotificationTargets] = useState<string[]>([]);
+  const [notificationSwitchBlocked, setNotificationSwitchBlocked] = useState(false);
+  const notificationTargetsRef = useRef<string[]>([]);
+  const notificationTarget = notificationTargets[0];
+  const notificationRental = useQuery(api.rentalChat.getConversation,
+    account.token && notificationTarget && notificationTarget !== "general"
+      ? { token: account.token, bookingId: notificationTarget }
+      : "skip");
+
+  useEffect(() => {
+    notificationTargetsRef.current = [];
+    setNotificationTargets([]);
+  }, [me._id]);
+
+  function removeNotificationTarget() {
+    setNotificationSwitchBlocked(false);
+    const remaining = notificationTargetsRef.current.slice(1);
+    notificationTargetsRef.current = remaining;
+    setNotificationTargets(remaining);
+  }
+
+  function openRentalChat(bookingId?: string | null) {
+    if (!canSwitchRenterConversation()) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete("rental");
+    url.searchParams.delete("conversation");
+    if (bookingId === "general") url.searchParams.set("conversation", "general");
+    else if (bookingId) url.searchParams.set("rental", bookingId);
+    window.history.replaceState(window.history.state, "", url);
+    setChatBooking(bookingId ?? null);
+    navigateToTab("chat");
+    lastSafeAccountUrl.current = window.location.href;
+  }
 
   useEffect(() => {
     if (["calendar", "rentals"].includes(tab) && rentalPages.status === "CanLoadMore") rentalPages.loadMore(30);
   }, [tab, rentalPages.status, rentalPages.loadMore]);
 
   useEffect(() => {
-    setName(me.name ?? "");
-    setPhone(me.phone ?? "");
-    setAddress(me.address ?? "");
-    setMarketing(me.marketingEmails);
-  }, [me]);
+    const previous = lastProfile.current;
+    const next = { id: String(me._id), name: me.name ?? "", phone: me.phone ?? "", address: me.address ?? "", marketing: me.marketingEmails };
+    const changedAccount = previous.id !== next.id;
+    if (changedAccount) {
+      profileRevision.current += 1;
+      profileSaveRequest.current += 1;
+      setSaved(false);
+      setSaving(false);
+      setSaveError(null);
+    }
+    setName(current => changedAccount || current === previous.name ? next.name : current);
+    setPhone(current => changedAccount || current === previous.phone ? next.phone : current);
+    setAddress(current => changedAccount || current === previous.address ? next.address : current);
+    setMarketing(current => changedAccount || current === previous.marketing ? next.marketing : current);
+    lastProfile.current = next;
+  }, [me._id, me.name, me.phone, me.address, me.marketingEmails]);
 
   // Gaffer sends people here with /account#chat when it says "I'll pick this up
   // in your chat" — the chat is a tab, so the hash has to select it or they land
   // on Rentals wondering where the conversation went.
   useEffect(() => {
     const openCredit=()=>openCreditTile();
-    const openProfileSection=(section:"membership"|"security")=>{setTab("profile");if(window.location.hash!==`#${section}`)window.location.hash=section;requestAnimationFrame(()=>requestAnimationFrame(()=>{const target=document.getElementById(`profile-${section}`) as HTMLDetailsElement|null;if(target){target.open=true;target.scrollIntoView({block:"start",behavior:"smooth"})}}))};
+    const openFavourites=()=>{setTab("rentals");requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!["#favorites","#favourites"].includes(window.location.hash.toLowerCase()))return;const target=document.getElementById("favorites");if(target){target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("h2")?.focus({preventScroll:true})}}))};
+    const openProfileSection=(section:"membership"|"security")=>{setTab("profile");if(window.location.hash!==`#${section}`)window.location.hash=section;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(window.location.hash.toLowerCase()!==`#${section}`)return;const target=document.getElementById(`profile-${section}`) as HTMLDetailsElement|null;if(target){target.open=true;target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("summary")?.focus({preventScroll:true})}}))};
     const openFromHash = () => {
       const section=window.location.hash.slice(1).toLowerCase();
+      if (activeTab.current === "chat" && lastSafeAccountUrl.current && window.location.href !== lastSafeAccountUrl.current && !canSwitchRenterConversation()) {
+        window.history.replaceState(window.history.state, "", lastSafeAccountUrl.current);
+        return;
+      }
+      lastSafeAccountUrl.current = window.location.href;
+      setFavoriteNavigation(section === "favorites" || section === "favourites");
       if(section==="credits")openCredit();
+      if(section==="credit-history")openCreditHistory();
+      if(section==="favorites"||section==="favourites")openFavourites();
       if(section==="membership"||section==="security")openProfileSection(section);
       else if(section==="plans")navigateToTab("rentals");
       else if (["rentals", "calendar", "invoices", "chat", "profile"].includes(section)) setTab(section as typeof tab);
@@ -342,25 +404,52 @@ function Dashboard() {
           "rental",
         );
         if (rental) setChatBooking(rental);
-        else if(new URLSearchParams(window.location.search).get("conversation")==="general")setChatBooking("general");
+        else setChatBooking(new URLSearchParams(window.location.search).get("conversation")==="general" ? "general" : null);
       }
     };
     openFromHash();
-    const legacyTab=new URLSearchParams(window.location.search).get("tab");
-    if(legacyTab==="membership"||legacyTab==="security")openProfileSection(legacyTab);
+    const currentUrl = new URL(window.location.href);
+    const legacyTab = currentUrl.searchParams.get("tab");
+    if (legacyTab === "membership" || legacyTab === "security") {
+      currentUrl.searchParams.delete("tab");
+      window.history.replaceState(window.history.state, "", currentUrl);
+      if (!currentUrl.hash) openProfileSection(legacyTab);
+    }
     const openChat = (event: Event) => {
-      navigateToTab("chat");
       const id = (event as CustomEvent<{ bookingId?: string }>).detail?.bookingId;
-      if (id) setChatBooking(id);
+      openRentalChat(id);
+    };
+    const fromPush = (event: MessageEvent) => {
+      if (!navigator.serviceWorker?.controller || event.source !== navigator.serviceWorker.controller || !["dbc:open-renter-conversation", "dbc:queue-renter-conversation"].includes(event.data?.type) || typeof event.data.url !== "string") return;
+      try {
+        const url = new URL(event.data.url, window.location.origin);
+        const rental = url.searchParams.get("rental"), general = url.searchParams.get("conversation");
+        if (url.origin !== window.location.origin || url.username || url.password || url.pathname !== "/account" || url.hash !== "#chat" ||
+          [...url.searchParams.keys()].some(key => !["rental", "conversation"].includes(key)) || url.searchParams.getAll("rental").length > 1 || url.searchParams.getAll("conversation").length > 1 ||
+          rental !== null && (!/^[a-zA-Z0-9_-]{1,128}$/.test(rental) || general !== null) || general !== null && general !== "general") return;
+        const target = rental ?? (general === "general" ? "general" : null);
+        if (!target) return;
+        const queued = notificationTargetsRef.current;
+        if (!queued.includes(target) && queued.length >= 20) return;
+        if (!queued.includes(target)) {
+          notificationTargetsRef.current = [...queued, target];
+          setNotificationTargets(notificationTargetsRef.current);
+        }
+        event.ports?.[0]?.postMessage({ queued: true });
+      } catch { return; }
     };
     window.addEventListener("dbc:open-account-credit",openCredit);
     window.addEventListener("hashchange", openFromHash);
     window.addEventListener("dbc:open-rental-chat", openChat);
-    return () => { window.removeEventListener("dbc:open-account-credit",openCredit);window.removeEventListener("hashchange", openFromHash); window.removeEventListener("dbc:open-rental-chat", openChat); };
+    navigator.serviceWorker?.addEventListener("message", fromPush);
+    return () => { window.removeEventListener("dbc:open-account-credit",openCredit);window.removeEventListener("hashchange", openFromHash); window.removeEventListener("dbc:open-rental-chat", openChat); navigator.serviceWorker?.removeEventListener("message", fromPush); };
   }, []);
 
   async function save() {
+    const revision = profileRevision.current;
+    const request = ++profileSaveRequest.current;
     setSaving(true);
+    setSaved(false);
     setSaveError(null);
     try {
       await account.updateProfile({
@@ -369,33 +458,56 @@ function Dashboard() {
         address,
         marketingEmails: marketing,
       });
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
+      if (profileSaveRequest.current === request && profileRevision.current === revision) setSaved(true);
     } catch (e: any) {
-      setSaveError(e.message ?? "Profile could not be saved.");
+      if (profileSaveRequest.current === request) setSaveError(e.message ?? "Profile could not be saved.");
     } finally {
-      setSaving(false);
+      if (profileSaveRequest.current === request) setSaving(false);
     }
+  }
+
+  function profileEdited() {
+    profileRevision.current += 1;
+    setSaved(false);
+    setSaveError(null);
   }
 
   function openCreditTile() {
     setTab("rentals");
     if (window.location.hash !== "#credits") window.location.hash = "credits";
     requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (window.location.hash.toLowerCase() !== "#credits") return;
       document.getElementById("credits")?.scrollIntoView({ block: "center", behavior: "smooth" });
     }));
   }
 
+  function openCreditHistory() {
+    setTab("invoices");
+    if (window.location.hash !== "#credit-history") window.location.hash = "credit-history";
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (window.location.hash.toLowerCase() !== "#credit-history") return;
+      const target = document.getElementById("credit-history");
+      target?.scrollIntoView({ block: "start", behavior: "smooth" });
+      target?.focus({ preventScroll: true });
+    }));
+  }
+
   return (
-    <ManagementShell role="renter" name={me.name || "My account"} avatarUrl={me.avatarUrl} title={{ rentals: "My rentals", calendar: "Rental calendar", invoices: "Invoices", chat: "Messages", profile: "Profile" }[tab]} active={tab} breadcrumb={<><button type="button" onClick={()=>navigateToTab("rentals")}>Account</button><i aria-hidden="true">/</i><strong aria-current="page">{{rentals:"Rentals",calendar:"Calendar",invoices:"Invoices",chat:"Messages",profile:"Profile"}[tab]}</strong></>}
-      nav={[{ key: "rentals", label: "My rentals", icon: "rentals" }, { key: "calendar", label: "Calendar", icon: "calendar" }, { key: "chat", label: "Messages", icon: "messages", badge: unreadMessages }, { key: "invoices", label: "Invoices", icon: "documents" }, { key: "profile", label: "Profile", icon: "people" }]}
-      onNavigate={key => navigateToTab(key as typeof tab)} actions={<div className="flex items-center gap-1" data-testid="account-top-actions">
+    <ManagementShell role="renter" name={me.name || "My account"} avatarUrl={me.avatarUrl} title={{ rentals: "My rentals", calendar: "Rental calendar", invoices: "Invoices", chat: "Messages", profile: "Profile" }[tab]} active={tab === "rentals" && favoriteNavigation ? "favorites" : tab} screenOverride={tab === "rentals" ? "rentals" : undefined} breadcrumb={<><button type="button" onClick={()=>navigateToTab("rentals")}>Account</button><i aria-hidden="true">/</i><strong aria-current="page">{{rentals:"Rentals",calendar:"Calendar",invoices:"Invoices",chat:"Messages",profile:"Profile"}[tab]}</strong></>}
+      nav={[{ key: "rentals", label: "My rentals", icon: "rentals" }, { key: "favorites", label: "Favourites", icon: "favorites" }, { key: "calendar", label: "Calendar", icon: "calendar" }, { key: "chat", label: "Messages", icon: "messages", badge: unreadMessages }, { key: "invoices", label: "Invoices", icon: "documents" }, { key: "profile", label: "Profile", icon: "people" }]}
+      onNavigate={key => { if (key === "chat") openRentalChat(); else if (key === "favorites") { if (window.location.hash !== "#favorites") window.location.hash = "favorites"; else window.dispatchEvent(new HashChangeEvent("hashchange")); } else navigateToTab(key as typeof tab); }} actions={<div className="flex items-center gap-1" data-testid="account-top-actions">
         <Link href="/gear" aria-label="Browse gear" title="Browse gear" className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[.04] text-white/65 transition hover:border-amber-100/30 hover:text-amber-100"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 7h18v13H3zM6 7l2-4h8l2 4M7 20V9m10 11V9M9 13h6"/></svg></Link>
         <a href="/account#credits" onClick={event => { event.preventDefault(); openCreditTile(); }} aria-label={`Account credit ${availableCreditLabel} available`} title={`Account credit · ${availableCreditLabel}`} data-testid="account-credit-shortcut" className="grid h-9 min-w-9 place-items-center rounded-full border border-amber-100/20 bg-amber-100/[.06] px-1.5 text-[9px] font-semibold tabular-nums text-amber-100 transition hover:border-amber-100/40 hover:bg-amber-100/[.12]">{availableCreditLabel}</a>
         <button type="button" onClick={()=>navigateToTab("profile")} aria-label="Open profile" title="Profile" className="grid h-9 w-9 place-items-center overflow-hidden rounded-full border border-white/10 bg-white/[.04] text-white/65 transition hover:border-amber-100/30 hover:text-amber-100"><ChatAvatar sender="renter" photo={me.avatarUrl} name={me.name || me.email} className="!h-7 !w-7 !rounded-full !bg-transparent" /></button>
         <RenterNotificationBell token={account.token!} accountId={String(me._id)} chatOpen={tab === "chat"}/>
         <button type="button" aria-label="Sign out" title="Sign out" data-testid="account-top-signout" onClick={() => account.signOut()} className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[.04] text-white/55 transition hover:border-rose-200/30 hover:text-rose-100"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg></button>
       </div>} menuActions={<button type="button" data-testid="account-menu-signout" onClick={() => account.signOut()}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg>Sign out</button>}>
+      {notificationTarget && <section role="status" aria-label="New chat notification" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-100/20 bg-neutral-900/90 p-4 text-sm text-white/80">
+        <p className="min-w-0 flex-1">{notificationTarget !== "general" && notificationRental === null ? "This conversation is not available to this account." : "A chat notification is ready. Your current conversation stays open until you choose to switch."}</p>
+        {notificationSwitchBlocked && <p className="basis-full text-amber-100">Finish or clear your current draft and attachments before switching chats.</p>}
+        <button type="button" disabled={notificationTarget !== "general" && !notificationRental} className="rounded-xl border border-amber-100/30 px-3 py-2 disabled:opacity-40" onClick={() => { const unsaved = { blocked: false }; window.dispatchEvent(new CustomEvent("dbc:check-unsaved-chat", { detail: unsaved })); if (unsaved.blocked) { setNotificationSwitchBlocked(true); return; } if (!window.confirm("Open this chat?")) return; const target = notificationTarget; removeNotificationTarget(); window.dispatchEvent(new CustomEvent("dbc:open-rental-chat", { detail: { bookingId: target } })); }}>Open chat</button>
+        <button type="button" className="rounded-xl px-3 py-2" onClick={removeNotificationTarget}>Dismiss</button>
+      </section>}
       {/* Profile identity and account details. */}
       {tab === "profile" && <AccountProfilePill tier={me.membershipActive ? me.membershipTier : null}>
         <AccountFrame tier={me.membershipActive ? me.membershipTier : null}><ChatAvatar sender="renter" photo={me.avatarUrl} name={me.name || me.email} className="!h-12 !w-12" /></AccountFrame>
@@ -422,12 +534,13 @@ function Dashboard() {
         </div>
       </AccountProfilePill>}
 
-      {tab === "calendar" && <div className="mt-6 max-w-3xl"><RentalCalendar bookings={bookings as any} loading={rentalPages.status !== "Exhausted"} onOpenRental={id=>{setChatBooking(id);navigateToTab("chat");}} /></div>}
-      {tab === "invoices" && <><InvoiceLibrary rentals={bookings} token={account.token!} /><AccountCreditReceipts token={account.token!}/></>}
+      {tab === "calendar" && <div className="mt-6 max-w-3xl"><RentalCalendar bookings={bookings as any} loading={rentalPages.status !== "Exhausted"} onOpenRental={openRentalChat} /></div>}
+      {tab === "invoices" && <><InvoiceLibrary rentals={bookings} token={account.token!} /><div id="credit-history" tabIndex={-1} aria-label="Credit history and expiry" className="scroll-mt-32 focus:outline-none"><AccountCreditReceipts token={account.token!}/></div></>}
       {["calendar", "invoices"].includes(tab) && rentalPages.status === "CanLoadMore" && <button onClick={() => rentalPages.loadMore(30)} className="mt-5 rounded-lg border border-white/15 px-5 py-2 text-xs text-white/70">Load older rentals and documents</button>}
 
       {/* Renter overview: equipment, calendar and conversations first. */}
       {tab === "rentals" && <>
+        <GuestRentalRecovery token={account.token!} />
         <section className="mt-5 grid items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Account benefits" data-testid="renter-benefit-tiles">
           <article id="credits" className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[radial-gradient(ellipse_at_100%_0%,rgba(210,174,132,.12),transparent_58%),linear-gradient(145deg,rgba(255,255,255,.055),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/25" data-testid="account-credit-tile">
             <span className="pointer-events-none absolute -right-5 -top-8 h-24 w-24 rounded-full border border-amber-100/10" aria-hidden="true" />
@@ -435,9 +548,10 @@ function Dashboard() {
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>
               <p className="text-[11px] font-medium uppercase tracking-[.15em]">Account credit</p>
             </div>
-            <p className="mt-3 font-display text-3xl leading-none text-white" data-testid="account-credit-balance">{creditBalance?.accountId === String(me._id) ? `£${creditBalance.available.toFixed(2)}` : "Loading…"}</p>
+            <p className="mt-3 font-display text-3xl leading-none text-white" data-testid="account-credit-balance">{creditBalance?.status === "unavailable" ? "Unavailable" : creditBalance?.accountId === String(me._id) ? `£${creditBalance.available.toFixed(2)}` : "Loading…"}</p>
+            {creditBalance?.status === "unavailable" && <p className="mt-2 text-xs text-amber-100/70" role="status">We can’t check your credit right now. Please contact the team.</p>}
             <p data-testid="account-credit-summary" className="mt-2 text-xs leading-4 text-white/55">Earned credit competes with other savings. Refund credit can pay the remaining balance. Check each credit’s expiry.</p>
-            <Link href="/account#invoices" className="mt-auto inline-flex min-h-8 items-end pt-3 text-xs text-amber-100/75 underline decoration-amber-100/25 underline-offset-4">History &amp; expiry <span aria-hidden="true" className="ml-1">↗</span></Link>
+            <a href="/account#credit-history" onClick={event => { event.preventDefault(); openCreditHistory(); }} className="mt-auto inline-flex min-h-8 items-end pt-3 text-xs text-amber-100/75 underline decoration-amber-100/25 underline-offset-4">History &amp; expiry <span aria-hidden="true" className="ml-1">↗</span></a>
           </article>
           <article className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-amber-100/15 bg-[radial-gradient(ellipse_at_100%_0%,rgba(235,199,158,.13),transparent_58%),linear-gradient(145deg,rgba(235,199,158,.06),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/30" aria-label={`Encore: ${encoreTierName}, ${encoreProgressLabel}, ${encoreBenefitLabel}`} data-testid="account-encore-tile">
             <div className="flex items-center gap-2 text-amber-100/70"><EncoreCrest level={Math.max(1,me.loyaltyLevel)} className="h-7 w-7 shrink-0 text-amber-100/80"/><div><p className="text-[11px] font-medium uppercase tracking-[.15em]">Encore</p><p className="mt-0.5 text-[10px] text-white/55">{encoreTierName}</p></div><span className="ml-auto rounded-full border border-amber-100/15 bg-amber-100/[.06] px-2 py-1 text-[10px] font-medium text-amber-50">{me.loyaltyPercent}% off</span></div>
@@ -452,7 +566,7 @@ function Dashboard() {
         </section>
         <RenterOverview bookings={bookings as any} token={account.token!}
           historyLoading={rentalPages.status !== "Exhausted"} unreadMessages={unreadMessages}
-          onOpenChat={id=>{setChatBooking(id??null);navigateToTab("chat");}}
+          onOpenChat={openRentalChat}
           onOpenCalendar={()=>navigateToTab("calendar")}/>
         <Favourites />
         <Link href="/rental-stories" className="mt-5 inline-flex items-center gap-2 text-xs text-amber-200/80">Your set story could win £{REVIEW_PRIZE_GBP} · enter &amp; track →</Link>
@@ -485,34 +599,44 @@ function Dashboard() {
               <AvatarUpload />
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <label className="grid min-w-0 gap-1.5 text-xs font-medium text-white/60">Name
               <input
                 aria-label="Name"
+                autoComplete="name"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => { profileEdited(); setName(e.target.value); }}
                 placeholder="Name"
                 className="input"
               />
+              </label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-medium text-white/60">Phone
               <input
                 aria-label="Phone"
+                type="tel"
+                autoComplete="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => { profileEdited(); setPhone(e.target.value); }}
                 placeholder="Phone"
                 className="input"
               />
+              </label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-medium text-white/60 sm:col-span-2">Default delivery address
               <textarea
                 aria-label="Default delivery address"
+                autoComplete="street-address"
                 value={address}
-                onChange={(e) => setAddress(e.target.value)}
+                onChange={(e) => { profileEdited(); setAddress(e.target.value); }}
                 placeholder="Default delivery address"
                 rows={2}
-                className="input sm:col-span-2"
+                className="input"
               />
+              </label>
             </div>
             <label className="mt-3 flex flex-wrap items-center gap-2 text-sm text-white/60">
               <input
                 type="checkbox"
                 checked={marketing}
-                onChange={(e) => setMarketing(e.target.checked)}
+                onChange={(e) => { profileEdited(); setMarketing(e.target.checked); }}
                 className="accent-accent-500"
               />
               Email me offers and promotions
@@ -554,16 +678,33 @@ function Dashboard() {
 
 function Favourites() {
   const account = useAccount();
-  const ids = (account.me?.favorites ?? []) as any[];
-  const favs =
-    useQuery(api.catalog.listingsByIds, ids.length ? { ids } : "skip") ?? [];
+  const ids = (account.me?.favorites ?? []) as string[];
+  const favs = useQuery(api.catalog.listingsByIds, ids.length ? { ids } : "skip");
+  const removeFavorites = useMutation(api.accounts.removeFavorites);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const unavailableIds = favs ? [...new Set(ids.filter(id => !favs.some((listing: any) => String(listing._id) === id)))] : [];
+  async function clearUnavailable() {
+    if (!account.token || removing || !unavailableIds.length) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      for (let offset = 0; offset < unavailableIds.length; offset += 100) {
+        await removeFavorites({ token: account.token, listingIds: unavailableIds.slice(offset, offset + 100) });
+      }
+    } catch {
+      setRemoveError("Could not remove unavailable items. Please try again.");
+    } finally {
+      setRemoving(false);
+    }
+  }
   return (
-    <section id="favorites" className="mt-8" data-testid="renter-favourites">
+    <section id="favorites" className="mt-8 scroll-mt-32" data-testid="renter-favourites">
       <div className="flex flex-wrap items-baseline gap-3">
-        <h2 className="font-display font-semibold text-white/80">Favourites</h2>
-        {ids.length > 0 && (
+        <h2 tabIndex={-1} className="font-display font-semibold text-white/80 focus:outline-none">Favourites</h2>
+        {favs && favs.length > 0 && (
           <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-white/45">
-            {ids.length}
+            {favs.length}
           </span>
         )}
       </div>
@@ -576,6 +717,10 @@ function Favourites() {
             Browse gear →
           </Link>
         </div>
+      ) : favs === undefined ? (
+        <p className="mt-3 text-sm text-white/45" role="status">Loading favourites…</p>
+      ) : favs.length === 0 ? (
+        <p className="mt-3 text-sm text-white/45"><Link href="/gear" className="text-accent-400 hover:underline">Browse gear →</Link></p>
       ) : (
         <div className="mt-3 grid grid-cols-2 gap-4 md:grid-cols-4">
           {favs.map((l: any) => (
@@ -583,6 +728,11 @@ function Favourites() {
           ))}
         </div>
       )}
+      {unavailableIds.length > 0 && <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-3 text-sm text-white/60">
+        <p className="min-w-0 flex-1">{unavailableIds.length} saved {unavailableIds.length === 1 ? "item is" : "items are"} no longer available to view.</p>
+        <button type="button" onClick={clearUnavailable} disabled={removing} className="rounded-lg border border-accent-300/40 px-3 py-2 text-accent-200 hover:bg-accent-300/10 disabled:opacity-50">{removing ? "Removing…" : "Remove unavailable items"}</button>
+      </div>}
+      {removeError && <p role="alert" className="mt-2 text-sm text-rose-300">{removeError}</p>}
     </section>
   );
 }
@@ -596,29 +746,51 @@ function AccountSecurity() {
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [busy, setBusy] = useState<"password" | "delete" | null>(null);
+  const inFlight = useRef(false);
+  const tokenRef = useRef(account.token);
+  const mounted = useRef(true);
+  tokenRef.current = account.token;
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   async function changePw() {
+    if (inFlight.current || !account.token) return;
+    const token = account.token;
+    inFlight.current = true;
+    setBusy("password");
     setErr(null);
     setMsg(null);
     try {
       await changePassword({
-        token: account.token!,
+        token,
         oldPassword: oldp,
         newPassword: newp,
       });
+      if (!mounted.current || tokenRef.current !== token) return;
       setMsg("Password changed");
       setOldp("");
       setNewp("");
     } catch (e: any) {
-      setErr(e?.message ?? "Failed");
+      if (mounted.current && tokenRef.current === token) setErr(e?.message ?? "Failed");
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(null);
     }
   }
   async function del() {
+    if (inFlight.current || !account.token) return;
+    const token = account.token;
+    inFlight.current = true;
+    setBusy("delete");
+    setErr(null);
     try {
-      await deleteAccount({ token: account.token! });
-      await account.signOut();
+      await deleteAccount({ token });
+      if (mounted.current && tokenRef.current === token) await account.signOut();
     } catch (e: any) {
-      setErr(e?.message ?? "Failed");
+      if (mounted.current && tokenRef.current === token) setErr(e?.message ?? "Failed");
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setBusy(null);
     }
   }
 
@@ -629,6 +801,9 @@ function AccountSecurity() {
         {account.me?.hasPassword && <input
           type="password"
           value={oldp}
+          aria-label="Current password"
+          autoComplete="current-password"
+          disabled={busy !== null}
           onChange={(e) => setOldp(e.target.value)}
           placeholder="Current password"
           className="input"
@@ -636,6 +811,9 @@ function AccountSecurity() {
         <input
           type="password"
           value={newp}
+          aria-label="New password"
+          autoComplete="new-password"
+          disabled={busy !== null}
           onChange={(e) => setNewp(e.target.value)}
           placeholder="New password (8+ chars)"
           minLength={8}
@@ -646,16 +824,17 @@ function AccountSecurity() {
         {err && <div className="text-xs text-red-300">{err}</div>}
         <button
           onClick={changePw}
-          disabled={!oldp || newp.length < 8 || newp.length > 256}
+          disabled={busy !== null || (account.me?.hasPassword && !oldp) || newp.length < 8 || newp.length > 256}
           className="btn-primary w-fit px-6 py-2.5 text-sm"
         >
-          Change password
+          {busy === "password" ? "Saving…" : account.me?.hasPassword ? "Change password" : "Set password"}
         </button>
       </div>
       <div className="mt-6 border-t border-white/5 pt-4">
         {!confirmDel ? (
           <button
             onClick={() => setConfirmDel(true)}
+            disabled={busy !== null}
             className="text-xs text-red-300/70 hover:text-red-300"
           >
             Delete my account
@@ -667,12 +846,14 @@ function AccountSecurity() {
             </span>
             <button
               onClick={del}
+              disabled={busy !== null}
               className="rounded-full bg-red-500/80 px-4 py-1.5 text-xs font-medium text-white hover:bg-red-500"
             >
-              Yes, delete
+              {busy === "delete" ? "Deleting…" : "Yes, delete"}
             </button>
             <button
               onClick={() => setConfirmDel(false)}
+              disabled={busy !== null}
               className="text-xs text-white/40 hover:text-white"
             >
               cancel

@@ -3,12 +3,15 @@ import { peak, blockedSet, overlappingIntervals } from "../availability";
 import { rentalUnavailable } from "./marketingInventory";
 import { reservationOccupancy } from "./reservationOccupancy";
 import { inventoryCapacity } from "./inventoryCapacity";
-import { storedBookingComponents } from "./bookingComponentAllocation";
+import { assertDistinctComponentAllocations, authorizeCompleteAllocationLines, createBookingAllocationReader, storedBookingComponents } from "./bookingComponentAllocation";
 /** Query-local cache only: all checks still use the same live database snapshot. */
 export type RentalInventoryCache = { records: Map<string, any>; reservations: Map<string, any[]>; precision?:Promise<boolean>; occupancy?:Map<string,Promise<any>> };
 export class RentalInventoryUnavailableError extends Error {
   readonly code = "RENTAL_INVENTORY_UNAVAILABLE";
   constructor(message: string) { super(message); this.name = "RentalInventoryUnavailableError"; }
+}
+export class RentalCapacityConflictError extends RentalInventoryUnavailableError {
+  constructor(message: string) { super(message); this.name = "RentalCapacityConflictError"; }
 }
 export async function assertPhysicalRentalInventory(ctx: any, demands: { inventoryUnitId: any; start: number; end: number; pickupTime?: string | null; returnTime?: string | null; qty: number }[], excludeBookingId?: any, cache?: RentalInventoryCache) {
   async function get(id: any) {
@@ -46,7 +49,7 @@ export async function assertPhysicalRentalInventory(ctx: any, demands: { invento
       }));
     const existing = occupied.filter((row): row is NonNullable<typeof row> => row !== null);
     if (row.intervals.some((window) => peak(overlappingIntervals([...existing, ...row.intervals],window.start,window.end,true)) > owned))
-      throw new RentalInventoryUnavailableError(`${unit.name ?? "An item"} is already reserved for those dates`);
+      throw new RentalCapacityConflictError(`${unit.name ?? "An item"} is already reserved for those dates`);
   }
 }
 /** Check the whole proposed order together, including overlapping bundles and quantities. */
@@ -64,7 +67,10 @@ export async function rentalInventoryDemands(
     return record;
   }
   const precision=cache?await(cache.precision??=stockTimePrecision(ctx)):await stockTimePrecision(ctx);
-  const demands: {listingId:any;inventoryUnitId:any;start:number;end:number;pickupTime?:string|null;returnTime?:string|null;qty:number}[] = [];
+  assertDistinctComponentAllocations(lines);
+  const demands: {listingId:any;lineInstanceId?:string;inventoryUnitId:any;start:number;end:number;pickupTime?:string|null;returnTime?:string|null;qty:number}[] = [];
+  const allocationReader = createBookingAllocationReader(ctx, bookingId);
+  await authorizeCompleteAllocationLines(ctx, bookingId, allocationReader, lines);
   for (const line of lines) {
     if (
       !Number.isSafeInteger(line.qty) ||
@@ -76,7 +82,7 @@ export async function rentalInventoryDemands(
       throw Error("Invalid rental dates or quantity");
     stockWindow(line, precision);
     const listing = await get(line.listingId);
-    const storedComponents = await storedBookingComponents(ctx, line, bookingId);
+    const storedComponents = await storedBookingComponents(ctx, line, bookingId, allocationReader);
     if (!listing || (storedComponents ? !listing.active || listing.suppressed : rentalUnavailable(listing)))
       throw new RentalInventoryUnavailableError("An item is no longer available");
     // Explicit day blocks from the live catalogue are independent of reservations.
@@ -88,9 +94,9 @@ export async function rentalInventoryDemands(
     if (!Array.isArray(components) || !components.length)
       throw Error("Inventory capacity mapping is missing");
     for (const comp of components) {
-      if (!Number.isSafeInteger(comp.qty) || comp.qty < 1)
+      if (!comp || typeof comp.inventoryUnitId !== "string" || !comp.inventoryUnitId || !Number.isSafeInteger(comp.qty) || comp.qty < 1)
         throw Error("Inventory capacity mapping is invalid");
-      demands.push({ listingId:line.listingId, inventoryUnitId: comp.inventoryUnitId, start:line.start, end:line.end, pickupTime:line.pickupTime, returnTime:line.returnTime, qty:comp.qty * line.qty });
+      demands.push({ listingId:line.listingId, ...(line.lineInstanceId ? {lineInstanceId:line.lineInstanceId} : {}), inventoryUnitId: comp.inventoryUnitId, start:line.start, end:line.end, pickupTime:line.pickupTime, returnTime:line.returnTime, qty:comp.qty * line.qty });
     }
   }
   return demands;

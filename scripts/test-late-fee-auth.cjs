@@ -6,6 +6,7 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const refs = new Proxy({}, {get: (_, group) => new Proxy({}, {get: (_, name) => `${String(group)}:${String(name)}`})});
 const registered = {action:x=>x,internalAction:x=>x,query:x=>x,internalQuery:x=>x,mutation:x=>x,internalMutation:x=>x};
+const modules = new Map();
 const intents = new Map();
 const canceled = [];
 class FakeStripe {
@@ -16,12 +17,14 @@ class FakeStripe {
 }
 function load(file) {
   const filename = path.resolve(root,file);
+  if (modules.has(filename)) return modules.get(filename).exports;
   const source = ts.transpileModule(fs.readFileSync(filename,'utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,esModuleInterop:true},
   }).outputText;
   const mod = {exports:{}};
+  modules.set(filename,mod);
   const mocks = {'./_generated/server':registered,'./_generated/api':{internal:refs,api:refs},stripe:FakeStripe};
-  new Function('require','module','exports',source)((name)=>{
+  try { new Function('require','module','exports',source)((name)=>{
     if(name in mocks)return mocks[name];
     if(name.startsWith('.')){
       let target=path.resolve(path.dirname(filename),name);
@@ -30,7 +33,7 @@ function load(file) {
       return require(target);
     }
     return require(name);
-  },mod,mod.exports);
+  },mod,mod.exports); } catch(error) { modules.delete(filename); throw error; }
   return mod.exports;
 }
 
@@ -52,7 +55,7 @@ const {settleAuthenticatedLateCharge}=load('convex/bookings.ts');
   let owner=true,verified=true;
   const ctx={
     runQuery:async ref=>{
-      if(ref==='accounts:_byToken')return owner?{email:'renter@example.invalid',...(verified?{emailVerifiedAt:now}: {})}:{email:'someone-else@example.invalid',emailVerifiedAt:now};
+      if(ref==='accounts:_ownsRental')return owner && verified;
       if(ref==='bookings:lateFeeContext')return booking;
       if(ref==='bookings:pendingLateAuthentications')return ['booking-1'];
       throw Error(`Unexpected query ${ref}`);

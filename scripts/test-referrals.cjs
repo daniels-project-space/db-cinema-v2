@@ -1,5 +1,7 @@
 const assert=require('node:assert/strict');
-const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
+const harness=require('./lib/rentalTestHarness.cjs');
+const {load,db,put,setMock}=harness;
+const {stagePhoto}=require('./lib/checkoutPhotoFixture.cjs');
 const {threeMonthsAfter,bestBenefit}=load('shared/rentalBenefits.ts');
 const referral=load('convex/referrals.ts'),ledger=load('convex/lib/referrals.ts');
 const bookings=load('convex/bookings.ts'),catalog=load('convex/catalog.ts'),accounts=load('convex/accounts.ts');
@@ -23,7 +25,8 @@ const pricing={...ctx,runQuery:async(ref,args)=>{
  if(ref==='promo.validate')return {valid:true,code:'SALE',discount:30};
  throw Error('unexpected query '+ref);
 }};
-const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersion,benefitKind:p.benefitKind,refundCreditApplied:p.refundCreditApplied,earnedCreditApplied:p.earnedCreditApplied,referralCode:p.referralCode,referralRewardId:p.referralRewardId,customerEmail:a.email,creditAccountId:a._id,fulfilment:'pickup',deliveryFee:0,quotedDeliveryFee:0,lineItems:p.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:p.subtotal,total:p.totalBeforeCredit,expectedTotalDue:p.totalDue,depositAmount:p.depositAmount,depositHoldAmount:p.depositHoldAmount,discount:p.totalReduction,membershipCreditApplied:p.membershipCreditApplied,loyaltySaving:p.loyaltySaving,currency:'GBP'});
+const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersion,benefitKind:p.benefitKind,refundCreditApplied:p.refundCreditApplied,earnedCreditApplied:p.earnedCreditApplied,referralCode:p.referralCode,referralRewardId:p.referralRewardId,customerEmail:a.email,phone:'+447700900123',creditAccountId:a._id,fulfilment:'pickup',deliveryFee:0,quotedDeliveryFee:0,lineItems:p.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:p.subtotal,total:p.totalBeforeCredit,expectedTotalDue:p.totalDue,depositAmount:p.depositAmount,depositHoldAmount:p.depositHoldAmount,discount:p.totalReduction,membershipCreditApplied:p.membershipCreditApplied,loyaltySaving:p.loyaltySaving,currency:'GBP'});
+const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPhotoCapabilityHash:stagePhoto(harness,args.customerEmail).capabilityHash});
 (async()=>{
  const owner=await account('owner@example.invalid','owner@example.invalid'),friend=await account('friend@example.invalid','friend@example.invalid');
  assert.match(owner.referralCode,/^DBC-[A-Z0-9]{14}$/);assert.notEqual(friend.referralCode,owner.referralCode);
@@ -36,16 +39,17 @@ const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersi
  const small=await calculateRentalPrice(pricing,{...input(friend),promoCode:owner.referralCode});
  assert.equal(small.depositAmount,0);assert.equal(small.depositHoldAmount,0);assert.equal(small.savedCardLimit,15);
  const smallArgs=pendingArgs(small,friend);
- await assert.rejects(bookings.createPending.handler(ctx,{...smallArgs,depositAmount:1}),/normal upfront security/);
- const smallBooking=await bookings.createPending.handler(ctx,smallArgs);
+ await assert.rejects(createPending({...smallArgs,depositAmount:1}),/normal upfront security/);
+ const smallBooking=await createPending(smallArgs);
  await bookings.expireUnpaidPending.handler(ctx,{bookingId:smallBooking.bookingId});
  camera.depositAmount=2000;
  let p=await calculateRentalPrice(pricing,{...input(friend),promoCode:owner.referralCode});assert.equal(p.benefitKind,'referral_friend');assert.equal(p.totalReduction,10);assert.equal(p.depositAmount,0);
- const args=pendingArgs(p,friend),created=await bookings.createPending.handler(ctx,args),b=await db.get(created.bookingId);
- await assert.rejects(bookings.createPending.handler(ctx,args),/first rental|claimed/,'a second serializable reservation is rejected');
+ const args=pendingArgs(p,friend),created=await createPending(args),b=await db.get(created.bookingId);
+ assert.match(b.lineItems[0].lineInstanceId,/^[0-9a-f-]{36}$/,'checkout assigns a fresh booking-line identity');
+ await assert.rejects(createPending(args),/first rental|claimed/,'a second serializable reservation is rejected');
  assert.equal(await referral.qualify.handler(ctx,{bookingId:b._id}),null,'unpaid cannot earn');
  await bookings.expireUnpaidPending.handler(ctx,{bookingId:b._id});assert.equal((await ledger.referralEligibility(ctx,friend,owner.referralCode)).valid,true,'terminal unpaid claim can retry');
- const second=await bookings.createPending.handler(ctx,args),paid=await db.get(second.bookingId);
+ const second=await createPending(args),paid=await db.get(second.bookingId);
  approveDidit(paid,'pi_friend');
  paid.diditDecisionAt=undefined;
  await bookings.confirm.handler(ctx,{bookingId:paid._id,paymentIntentId:'pi_friend'});
@@ -62,10 +66,10 @@ const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersi
  const another=put('referral_redemptions',{referrerAccountId:owner._id,friendAccountId:friend._id,state:'paid'});assert.equal(await ledger.issueReferralReward(ctx,another),reward._id,'lifetime limit per referrer');
  owner.membershipActive=true;owner.membershipTier='pro';owner.membershipStatus='active';owner.membershipPaidThrough=now+DAY;
  p=await calculateRentalPrice(pricing,input(owner));assert.equal(p.benefitKind,'referral_reward');assert.equal(p.totalReduction,40);assert.equal(p.depositAmount,0);assert.equal(p.securityWaiverReason,undefined);
- const rewardArgs=pendingArgs(p,owner),claim=await bookings.createPending.handler(ctx,rewardArgs);
- await assert.rejects(bookings.createPending.handler(ctx,rewardArgs),/no longer available/);
+ const rewardArgs=pendingArgs(p,owner),claim=await createPending(rewardArgs);
+ await assert.rejects(createPending(rewardArgs),/no longer available/);
  await bookings.expireUnpaidPending.handler(ctx,{bookingId:claim.bookingId});assert(await ledger.availableReferralReward(ctx,owner));
- const use=await bookings.createPending.handler(ctx,rewardArgs);approveDidit(await db.get(use.bookingId),'pi_owner');await bookings.confirm.handler(ctx,{bookingId:use.bookingId,paymentIntentId:'pi_owner'});assert.equal(reward.state,'used');assert(owner.referralRewardUsedAt);
+ const use=await createPending(rewardArgs);approveDidit(await db.get(use.bookingId),'pi_owner');await bookings.confirm.handler(ctx,{bookingId:use.bookingId,paymentIntentId:'pi_owner'});assert.equal(reward.state,'used');assert(owner.referralRewardUsedAt);
  await bookings._finalizeCancellation.handler(ctx,{bookingId:use.bookingId,accountId:owner._id,mode:'refund',refundAmount:100,creditAmount:0,currency:'GBP'});assert.equal(await ledger.availableReferralReward(ctx,owner),null,'paid cancellation does not reissue');
  reward.state='expired';assert.equal(await ledger.issueReferralReward(ctx,another),reward._id,'expiry cannot reset lifetime limit');
  const expiring=await account('expired-reward@example.invalid','expired-reward@example.invalid'),open=put('bookings',{guestEmail:expiring.email,status:'pending_payment'}),expiringReward=put('referral_rewards',{accountId:expiring._id,redemptionId:another._id,percent:40,state:'available',createdAt:now-1000,expiresAt:now-10,reservedBookingId:open._id});
@@ -76,7 +80,7 @@ const pendingArgs=(p,a)=>({protection:p.protection,pricingVersion:p.pricingVersi
  put('credits',{accountId:mixed._id,kind:'earned',remaining:20,amount:20,status:'active',createdAt:now-1000,expiresAt:now+DAY});
  put('credits',{accountId:mixed._id,kind:'refund',remaining:15,amount:15,status:'active',createdAt:now-1000,expiresAt:now+DAY});
  p=await calculateRentalPrice(pricing,{...input(mixed),promoCode:'SALE'});assert.equal(p.benefitKind,'promo');assert.equal(p.loyaltySaving,0);assert.equal(p.earnedCreditApplied,20);assert.equal(p.refundCreditApplied,15);assert.equal(p.totalDue,35+p.depositAmount);
- const reserve=await bookings.createPending.handler(ctx,pendingArgs(p,mixed));await assert.rejects(bookings.createPending.handler(ctx,pendingArgs(p,mixed)),/available credit changed/);approveDidit(await db.get(reserve.bookingId),'pi_mixed');await bookings.confirm.handler(ctx,{bookingId:reserve.bookingId,paymentIntentId:'pi_mixed'});
+ const reserve=await createPending(pendingArgs(p,mixed));const reservedBooking=await db.get(reserve.bookingId);reservedBooking._creationTime=Date.now();await assert.rejects(createPending(pendingArgs(p,mixed)),/available credit changed/);approveDidit(reservedBooking,'pi_mixed');const mixedConfirmation=await bookings.confirm.handler(ctx,{bookingId:reserve.bookingId,paymentIntentId:'pi_mixed'});assert.equal(reservedBooking.status,'confirmed',`mixed-credit booking must confirm: ${JSON.stringify(mixedConfirmation)}`);
  assert.equal((await db.query('credits').collect()).find(c=>c.accountId===mixed._id&&c.kind==='earned').remaining,0);
  await bookings._finalizeCancellation.handler(ctx,{bookingId:reserve.bookingId,accountId:mixed._id,mode:'credit',refundAmount:0,creditAmount:70,currency:'GBP'});
  const restored=(await db.query('credits').collect()).filter(c=>c.accountId===mixed._id&&c.bookingId===reserve.bookingId);assert.equal(restored.reduce((n,c)=>n+c.remaining,0),70);assert.equal(restored.filter(c=>c.kind==='earned').reduce((n,c)=>n+c.remaining,0),20,'earned funding retains its source on restoration');

@@ -66,7 +66,7 @@ async function main() {
     response.setHeader("content-type", "text/html");
     response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:#eee}</style></head><body><div id="root"></div><script>window.__listing=${JSON.stringify({
       _id: "synthetic-arri-alexa-mini-lf", slug: "arri-alexa-mini-lf", title: "ARRI Alexa Mini LF cinema camera with production accessories", category: "Cameras", itemType: "camera", isPackage: false, heroImage: "/arri-deconstruct-poster.jpg", imageSources: ["/images/home/maintained-cinema-gear-20261028.webp"], gallery: ["/arri-deconstruct-poster.jpg", "/images/home/maintained-cinema-gear-20261028.webp"], description: "Professional cinema camera for hire in London.", pricing: { daily: 240, day3: 210, day7: 180 }, depositAmount: 100, minimumRentalDays: 1, quietDeal: null, displayOnly: false, bookable: true, unavailableDates: [], demandScore: 65, knowledge: { features: ["Large-format 4.5K sensor", "Production-ready camera body"], bestFor: ["narrative", "commercial"], tips: ["Bring compatible media and power."], limits: [] },
-    })}</script><script src="/bundle.js"></script></body></html>`);
+    })};if(new URLSearchParams(location.search).has('marketing'))Object.assign(window.__listing,{marketingOnly:true,bookable:false});</script><script src="/bundle.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-mobile-catalog-pages-chrome-"));
@@ -216,6 +216,10 @@ async function main() {
       const selectedScreenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       fs.writeFileSync(path.join(out, `detail-${width}-selected-dates.png`), Buffer.from(selectedScreenshot.data, "base64"));
     }
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/detail?marketing=1`});
+    for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`);attempt++)await wait(50);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`),true,'A marketing listing uses the date and kit control rather than an unavailable alternatives panel');
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="gear-detail-alternatives"]')`),false,'The listing does not disclose unavailability before checkout');
     console.log(`PASS GearCard, product details, and how-it-works across phone/tablet/desktop viewports. Screenshots: ${out}`);
   } finally {
     if (browser) { browser.close(); await fetch(`${process.env.DBC_CDP_URL}/json/close/${browser.tabId}`).catch(() => {}); }

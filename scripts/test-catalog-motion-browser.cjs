@@ -33,6 +33,7 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     const screenshot = await browser.cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync('/tmp/dbc-catalog-motion.png', Buffer.from(screenshot.data, 'base64'));
     await browser.evaluate(`document.body.insertAdjacentHTML('beforeend','<div style="height:2000px"></div>');window.scrollTo(0,document.body.scrollHeight)`); await wait(300);
     assert(await browser.evaluate(`[...document.querySelectorAll('video')].every(v=>v.paused)`), 'Offscreen banner videos pause');
+    assert(await browser.evaluate(`(() => { const video=document.querySelector('video'); let paused=0; const pause=video.pause; video.pause=function(){paused++;return pause.call(this)}; video.dispatchEvent(new Event('playing')); video.pause=pause; return paused===1; })()`), 'A late playing event cannot restart an offscreen banner');
     await browser.evaluate('window.scrollTo(0,0)'); await wait(300);
     assert(await browser.evaluate(`[...document.querySelectorAll('video')].every(v=>!v.paused)`), 'Visible banner videos resume');
     for (const width of [320,390,430]) {
@@ -64,6 +65,7 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     const tickerBeforeVisibility = await browser.evaluate(`new DOMMatrix(getComputedStyle(document.querySelector('.hygglo-review-track')).transform).m41`);
     await browser.evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))`); await wait(200);
     assert(await browser.evaluate(`[...document.querySelectorAll('video')].every(v=>v.paused)`), 'Visible banner videos pause while the document is hidden');
+    assert(await browser.evaluate(`(() => { const video=document.querySelector('video'); let paused=0; const pause=video.pause; video.pause=function(){paused++;return pause.call(this)}; video.dispatchEvent(new Event('playing')); video.pause=pause; return paused===1; })()`), 'A late playing event cannot restart an obscured banner after the page is hidden');
     await browser.evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:false});document.dispatchEvent(new Event('visibilitychange'))`); await wait(300);
     assert(await browser.evaluate(`[...document.querySelectorAll('video')].every(v=>!v.paused)`), 'Visible banner videos resume when the document becomes visible');
     assert(await browser.evaluate(`getComputedStyle(document.querySelector('.hygglo-review-track')).animationPlayState==='running'`), 'The review rail remains active after returning to the page');

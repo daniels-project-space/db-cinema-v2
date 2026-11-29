@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { formatGbp } from "@/lib/pricing";
@@ -18,6 +18,7 @@ type LineRentalTotal = { lineIndex: number; action: ChangeAction; oldTitle: stri
 type Review = {
   snapshot: string;
   requestId: string;
+  linkedChangeRequestId?: string;
   deltaPence: number;
   creditPence: number;
   lineRentalTotals: LineRentalTotal[];
@@ -53,7 +54,7 @@ function ChangePair({ current, replacement, quantity, action = "replace" }: { cu
 }
 
 function AmountSummary({ deltaPence }: { deltaPence: number }) {
-  const title = deltaPence > 0 ? "Additional payment" : deltaPence < 0 ? "Refund to original card" : "No card difference";
+  const title = deltaPence > 0 ? "Additional amount due" : deltaPence < 0 ? "Refund to original payment methods" : "No card difference";
   const amount = deltaPence === 0 ? formatGbp(0) : `${deltaPence > 0 ? "+" : "−"}${formatGbp(Math.abs(deltaPence) / 100)}`;
   return <div className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-[#d8ae7a]/20 bg-[#d8ae7a]/[0.06] px-3 py-2.5">
     <div className="min-w-0"><p className="text-[9px] font-semibold uppercase tracking-[0.13em] text-white/50">Whole-basket difference</p><p className="mt-0.5 text-[10px] text-white/75">{title}</p></div>
@@ -69,11 +70,11 @@ function LineRentalTotals({ rows }: { rows?: LineRentalTotal[] }) {
       <span className="min-w-0 truncate text-white/60">{row.oldTitle}{row.action === "remove" ? " · removed" : row.newTitle && row.newTitle !== row.oldTitle ? ` → ${row.newTitle}` : ""}</span>
       <span className="shrink-0 tabular-nums text-white/80">{formatGbp(row.oldTotalPence / 100)} → {formatGbp(row.newTotalPence / 100)}</span>
     </div>)}</div>
-    <p className="mt-1.5 text-[9px] leading-3 text-white/40">One payment or refund covers the full basket change; it is not split across items.</p>
+    <p className="mt-1.5 text-[9px] leading-3 text-white/40">The amount covers the full basket change, not each item separately.</p>
   </div>;
 }
 
-type ItemChangeQuoteRequest = { requestId: string; lineIndexes: number[] };
+type ItemChangeQuoteRequest = { requestId: string; lineIndexes: number[]; requestedAlternative?: Replacement };
 export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest, onItemChangeQuoteSent }: { token: string; bookingId: string; items: RentalLine[]; itemChangeRequest?: ItemChangeQuoteRequest | null; onItemChangeQuoteSent?: () => void }) {
   const ready = useQuery(api.rentalSwapState.readiness, { token });
   const [open, setOpen] = useState(false);
@@ -88,10 +89,30 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   const [message, setMessage] = useState("");
   const itemChangeRequestId = itemChangeRequest?.requestId;
   const requestedLineKey = itemChangeRequest?.lineIndexes.join(",") ?? "";
+  const suggestedId = itemChangeRequest?.requestedAlternative?.id;
+  const suggestedTitle = itemChangeRequest?.requestedAlternative?.title;
   const currentLinesKey = items.map(line => JSON.stringify([line.listingId, line.title, line.qty, line.start, line.end])).join("|");
+  const previousLinesKey = useRef(currentLinesKey);
+  const invalidatedRequestId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!itemChangeRequestId || !requestedLineKey) return;
+    if (previousLinesKey.current === currentLinesKey) return;
+    previousLinesKey.current = currentLinesKey;
+    invalidatedRequestId.current = itemChangeRequestId ?? null;
+    onItemChangeQuoteSent?.();
+    setRequestedQuote(null);
+    setLineIndex("");
+    setAction("replace");
+    setReplacement(null);
+    setSearch("");
+    setStaged([]);
+    setReview(null);
+    setMessage("The rental items changed. Review the current kit before sending a new quote.");
+  }, [currentLinesKey, itemChangeRequestId, onItemChangeQuoteSent]);
+
+  useEffect(() => {
+    if (!itemChangeRequestId || !requestedLineKey) { invalidatedRequestId.current = null; return; }
+    if (invalidatedRequestId.current === itemChangeRequestId) return;
     const requestedIndexes = requestedLineKey.split(",").map(Number);
     const firstLineIndex = requestedIndexes[0];
     if (requestedIndexes.some(index => !Number.isSafeInteger(index) || index < 0 || index >= items.length)) {
@@ -103,16 +124,17 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
       setMessage("The renter’s selected items are no longer in this booking. Review the current kit before quoting.");
       return;
     }
-    setRequestedQuote({ requestId: itemChangeRequestId, lineIndexes: requestedIndexes });
+    const suggested = requestedIndexes.length === 1 && suggestedId && suggestedTitle ? { id: suggestedId, title: suggestedTitle } : null;
+    setRequestedQuote({ requestId: itemChangeRequestId, lineIndexes: requestedIndexes, ...(suggested ? { requestedAlternative: suggested } : {}) });
     setOpen(true);
     setLineIndex(String(firstLineIndex));
     setAction("replace");
-    setReplacement(null);
+    setReplacement(suggested);
     setStaged([]);
     setReview(null);
     setSearch("");
     setMessage("");
-  }, [itemChangeRequestId, requestedLineKey, currentLinesKey]);
+  }, [itemChangeRequestId, requestedLineKey, currentLinesKey, suggestedId, suggestedTitle]);
 
   const catalog = usePaginatedQuery(
     api.catalog.adminListListings,
@@ -180,6 +202,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   const startReview = (value: any, changes: ProposalChange[], rows: StagedChange[], singleReplacement = false) => setReview({
     snapshot: value.quoteSnapshot,
     requestId: crypto.randomUUID(),
+    ...(requestedQuote ? { linkedChangeRequestId: requestedQuote.requestId } : {}),
     deltaPence: value.quote.deltaPence,
     creditPence: value.quote.restore.reduce((sum: number, item: any) => sum + item.amountPence, 0),
     lineRentalTotals: value.lineRentalTotals ?? [],
@@ -189,7 +212,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   });
   const restoredCredit = (quote: any) => quote.restore.reduce((sum: number, item: any) => sum + item.amountPence, 0);
 
-  return <details data-testid="admin-equipment-change" open={open} className="group mt-3 w-full max-w-[680px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[linear-gradient(145deg,rgba(52,43,32,.60),rgba(25,26,26,.96)_55%,rgba(18,19,19,.98))] text-sm shadow-[0_14px_35px_rgba(0,0,0,.24)] backdrop-blur-xl" onToggle={event => setOpen(event.currentTarget.open)}>
+  return <details data-testid="admin-equipment-change" tabIndex={-1} open={open} className="group mt-3 w-full max-w-[680px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[linear-gradient(145deg,rgba(52,43,32,.60),rgba(25,26,26,.96)_55%,rgba(18,19,19,.98))] text-sm shadow-[0_14px_35px_rgba(0,0,0,.24)] backdrop-blur-xl" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3 marker:hidden sm:p-3.5">
       <span className="flex min-w-0 items-center gap-2.5">
         <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-[#d8ae7a]/25 bg-[#d8ae7a]/[0.09] text-base text-[#e5bd91]">↔</span>
@@ -199,7 +222,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
     </summary>
     <div className="border-t border-white/[0.08] p-3 sm:p-3.5">
       {requestedQuote && <p role="status" data-testid="equipment-change-request-context" className="mb-3 rounded-xl border border-[#d8ae7a]/20 bg-[#d8ae7a]/[.06] px-3 py-2 text-[10px] leading-4 text-[#ead0ae]">Renter selected {requestedQuote.lineIndexes.length} item{requestedQuote.lineIndexes.length === 1 ? "" : "s"}; confirm the live quote below.</p>}
-      {!review && <p className="mb-3 text-[10px] leading-4 text-white/55">One quote covers availability and the card difference. The renter accepts before anything changes.</p>}
+      {!review && <p className="mb-3 text-[10px] leading-4 text-white/55">The quote shows availability, the price difference and any credit to restore. The renter accepts before the rental changes.</p>}
 
       {staged.length > 0 && !review && <div className="mb-3 rounded-2xl border border-white/[0.08] bg-black/15 p-2.5">
         <div className="mb-2 flex items-center justify-between gap-2"><p className="text-[10px] font-semibold text-[#ead0ae]">{staged.length === 1 ? "Equipment change" : "Combined change"} <span className="text-white/45">· {staged.length} {staged.length === 1 ? "item" : "items"}</span></p><span className="text-[9px] uppercase tracking-[0.12em] text-white/40">Draft</span></div>
@@ -235,28 +258,28 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
       </div>}
 
       {selectedLine && !review && (action === "remove" || replacement) && <div className="mt-3 flex flex-wrap items-center gap-2">
-        {currentPreview === undefined ? <span role="status" className="text-[10px] text-white/50">Checking stock and price…</span> : currentPreview === null ? <span role="status" className="text-[10px] text-amber-100/75">Quote unavailable. Try again.</span> : currentPreview.ok ? <span role="status" className="text-[10px] text-emerald-200/80">Available to quote</span> : <span role="status" className="text-[10px] text-amber-100/80">Cannot quote this change · check stock or open rental changes</span>}
-        <button type="button" disabled={busy || !currentPreview?.ok || usedLines.has(Number(lineIndex)) || staged.length >= 16} onClick={addCurrent} className="rounded-xl border border-white/15 bg-white/[0.035] px-3 py-2 text-[10px] font-medium text-white/75 hover:border-white/25 disabled:opacity-40">Add to combined change</button>
+        {currentPreview === undefined ? <span role="status" className="text-[10px] text-white/50">Checking stock and price…</span> : currentPreview === null ? <span role="status" className="text-[10px] text-amber-100/75">Quote unavailable. Try again.</span> : currentPreview.ok ? <span role="status" className="text-[10px] text-emerald-200/80">Available to quote</span> : <span role="status" className="text-[10px] text-amber-100/80">{currentPreview.error}</span>}
+        <button type="button" disabled={busy || !currentPreview?.ok || usedLines.has(Number(lineIndex)) || staged.length >= 16} onClick={addCurrent} className="rounded-xl border border-white/15 bg-white/[0.035] px-3 py-2 text-[10px] font-medium text-white/75 hover:border-white/25 disabled:opacity-40">Add change to draft</button>
         {staged.length === 0 && <span className="text-[10px] text-white/40">or review this item alone</span>}
       </div>}
 
       {staged.length === 0 && action === "replace" && selectedLine && replacement && !review && <div className="mt-3 rounded-2xl border border-white/[0.08] bg-black/15 p-2.5">
-        {singlePreview === undefined ? <p className="text-[10px] text-white/55">Checking availability and price…</p> : singlePreview === null ? <p className="text-[10px] text-white/55">Unable to load this quote.</p> : !singlePreview.ok ? <p role="status" className="text-[10px] leading-4 text-amber-100">{singlePreview.error}</p> : <>
+        {singlePreview === undefined || singlePreview === null || !singlePreview.ok ? null : <>
           <ChangePair current={selectedLine} replacement={replacement} quantity={singlePreview.oldLine.qty} />
           <div className="mt-2.5"><AmountSummary deltaPence={singlePreview.quote.deltaPence} /></div>
           <LineRentalTotals rows={singlePreview.lineRentalTotals} />
-          {restoredCredit(singlePreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit restored · {formatGbp(restoredCredit(singlePreview.quote) / 100)}</p>}
-          <button type="button" disabled={busy} onClick={() => startReview(singlePreview, selectedChanges, selectedRows, true)} className="mt-2.5 min-h-9 w-full rounded-xl border border-[#d8ae7a]/30 bg-[#d8ae7a]/[0.08] px-3 py-2 text-[10px] font-semibold text-[#f0d0a7] hover:bg-[#d8ae7a]/[0.14]">Review change</button>
+          {restoredCredit(singlePreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit to restore after settlement · {formatGbp(restoredCredit(singlePreview.quote) / 100)}</p>}
+          <button type="button" disabled={busy} onClick={() => startReview(singlePreview, selectedChanges, selectedRows, true)} className="mt-2.5 min-h-9 w-full rounded-xl border border-[#d8ae7a]/30 bg-[#d8ae7a]/[0.08] px-3 py-2 text-[10px] font-semibold text-[#f0d0a7] hover:bg-[#d8ae7a]/[0.14]">Review replacement proposal</button>
         </>}
       </div>}
 
       {staged.length === 0 && action === "remove" && selectedLine && !review && <div className="mt-3 rounded-2xl border border-white/[0.08] bg-black/15 p-2.5">
-        {removalPreview === undefined ? <p className="text-[10px] text-white/55">Checking availability and price…</p> : removalPreview === null ? <p className="text-[10px] text-white/55">Unable to load this quote.</p> : !removalPreview.ok ? <p role="status" className="text-[10px] leading-4 text-amber-100">{removalPreview.error}</p> : <>
+        {removalPreview === undefined || removalPreview === null || !removalPreview.ok ? null : <>
           <ChangePair current={selectedLine} action="remove" quantity={selectedLine.qty} />
           <div className="mt-2.5"><AmountSummary deltaPence={removalPreview.quote.deltaPence} /></div>
           <LineRentalTotals rows={removalPreview.lineRentalTotals} />
-          {restoredCredit(removalPreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit restored · {formatGbp(restoredCredit(removalPreview.quote) / 100)}</p>}
-          <button type="button" disabled={busy} onClick={() => startReview(removalPreview, selectedChanges, selectedRows)} className="mt-2.5 min-h-9 w-full rounded-xl border border-[#d8ae7a]/30 bg-[#d8ae7a]/[0.08] px-3 py-2 text-[10px] font-semibold text-[#f0d0a7] hover:bg-[#d8ae7a]/[0.14]">Review removal</button>
+          {restoredCredit(removalPreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit to restore after settlement · {formatGbp(restoredCredit(removalPreview.quote) / 100)}</p>}
+          <button type="button" disabled={busy} onClick={() => startReview(removalPreview, selectedChanges, selectedRows)} className="mt-2.5 min-h-9 w-full rounded-xl border border-[#d8ae7a]/30 bg-[#d8ae7a]/[0.08] px-3 py-2 text-[10px] font-semibold text-[#f0d0a7] hover:bg-[#d8ae7a]/[0.14]">Review removal proposal</button>
         </>}
       </div>}
 
@@ -264,39 +287,42 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
         {basketPreview === undefined ? <p className="text-[10px] text-white/55">Checking availability and price…</p> : basketPreview === null ? <p className="text-[10px] text-white/55">Unable to load this quote.</p> : !basketPreview.ok ? <p role="status" className="text-[10px] leading-4 text-amber-100">{basketPreview.error}</p> : <>
           <AmountSummary deltaPence={basketPreview.quote.deltaPence} />
           <LineRentalTotals rows={basketPreview.lineRentalTotals} />
-          {restoredCredit(basketPreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit restored · {formatGbp(restoredCredit(basketPreview.quote) / 100)}</p>}
-          <button type="button" disabled={busy} onClick={() => startReview(basketPreview, basketEdits, stagedRows)} className="mt-2.5 min-h-9 w-full rounded-xl border border-[#d8ae7a]/30 bg-[#d8ae7a]/[0.08] px-3 py-2 text-[10px] font-semibold text-[#f0d0a7] hover:bg-[#d8ae7a]/[0.14]">{staged.length === 1 ? "Review change" : "Review combined change"}</button>
+          {restoredCredit(basketPreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit to restore after settlement · {formatGbp(restoredCredit(basketPreview.quote) / 100)}</p>}
+          <button type="button" disabled={busy} onClick={() => startReview(basketPreview, basketEdits, stagedRows)} className="mt-2.5 min-h-9 w-full rounded-xl border border-[#d8ae7a]/30 bg-[#d8ae7a]/[0.08] px-3 py-2 text-[10px] font-semibold text-[#f0d0a7] hover:bg-[#d8ae7a]/[0.14]">Review proposal</button>
         </>}
       </div>}
 
       {review && <div role="region" aria-label="Confirm equipment change" data-testid="admin-equipment-change-confirm" className="mt-3 rounded-2xl border border-[#d8ae7a]/25 bg-[linear-gradient(145deg,rgba(48,39,29,.55),rgba(16,17,17,.82))] p-2.5 shadow-[0_10px_30px_rgba(0,0,0,.2)] sm:p-3">
-        <div className="flex items-center justify-between gap-2"><div><p className="text-[9px] font-semibold uppercase tracking-[0.15em] text-[#d8b28a]/65">Final check</p><h4 className="mt-0.5 text-xs font-semibold text-[#f7ebdc]">Send equipment change?</h4></div><span className="rounded-full border border-[#d8ae7a]/20 bg-[#d8ae7a]/[0.06] px-2 py-1 text-[9px] text-[#ebc89f]">Renter approval</span></div>
+        <div className="flex items-center justify-between gap-2"><div><p className="text-[9px] font-semibold uppercase tracking-[0.15em] text-[#d8b28a]/65">Final check</p><h4 className="mt-0.5 text-xs font-semibold text-[#f7ebdc]">Send proposal to renter?</h4></div><span className="rounded-full border border-[#d8ae7a]/20 bg-[#d8ae7a]/[0.06] px-2 py-1 text-[9px] text-[#ebc89f]">Renter approval</span></div>
         <div className="mt-2.5 grid gap-2">{review.rows.map(row => {
           const current = items[row.lineIndex];
           return current ? <ChangePair key={`${row.lineIndex}:${row.action}:${row.replacement?.id ?? "removed"}`} current={current} replacement={row.replacement} action={row.action} quantity={current.qty} /> : null;
         })}</div>
         <div className="mt-2.5"><AmountSummary deltaPence={review.deltaPence} /></div>
         <LineRentalTotals rows={review.lineRentalTotals} />
-        {review.creditPence > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit restored · {formatGbp(review.creditPence / 100)}</p>}
+        {review.creditPence > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit to restore after settlement · {formatGbp(review.creditPence / 100)}</p>}
         <details className="mt-2.5 rounded-xl border border-white/[0.08] bg-black/15 px-2.5 py-2 text-[10px] text-white/65">
           <summary className="cursor-pointer list-none font-medium text-white/75">Before sending <span aria-hidden="true" className="float-right text-white/40">⌄</span></summary>
-          <p className="mt-2 leading-4">The renter accepts first. Payment or refund and stock update follow the same settlement.</p>
+          <p className="mt-2 leading-4">The renter accepts first. Payment or refund and stock update follow the same settlement; refunds can require approval or take time.</p>
         </details>
         <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-          <button type="button" disabled={busy} onClick={() => setReview(null)} className="min-h-9 rounded-xl border border-white/10 px-3 py-2 text-[10px] text-white/65 hover:bg-white/[0.04] disabled:opacity-40">Back</button>
+          <button type="button" disabled={busy} onClick={() => setReview(null)} className="min-h-9 rounded-xl border border-white/10 px-3 py-2 text-[10px] text-white/65 hover:bg-white/[0.04] disabled:opacity-40">Edit equipment change</button>
           <button type="button" disabled={busy} onClick={async () => {
             setBusy(true); setMessage("");
             try {
               if (review.singleReplacement && review.changes[0]?.action === "replace") {
-                await propose({ token, bookingId: bookingId as never, ...review.changes[0], requestId: review.requestId, quoteSnapshot: review.snapshot, confirmed: true } as never);
+                await propose({ token, bookingId: bookingId as never, ...review.changes[0], requestId: review.requestId, linkedChangeRequestId: review.linkedChangeRequestId, quoteSnapshot: review.snapshot, confirmed: true } as never);
               } else {
-                await proposeBasket({ token, bookingId: bookingId as never, changes: review.changes as never, requestId: review.requestId, quoteSnapshot: review.snapshot, confirmed: true } as never);
+                await proposeBasket({ token, bookingId: bookingId as never, changes: review.changes as never, requestId: review.requestId, linkedChangeRequestId: review.linkedChangeRequestId, quoteSnapshot: review.snapshot, confirmed: true } as never);
               }
               setMessage("Equipment change sent to the renter's conversation."); setReview(null); setReplacement(null); setStaged([]); setSearch(""); setLineIndex(""); setAction("replace"); setRequestedQuote(null); onItemChangeQuoteSent?.();
             } catch (error) {
-              setMessage(error instanceof Error ? error.message : "The proposal could not be sent. Review the quote and try again.");
+              const detail = error instanceof Error ? error.message : "";
+              setMessage(!detail || /failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(detail)
+                ? "We couldn’t confirm whether the proposal was sent. Check the rental chat before retrying, and keep the same quote details."
+                : detail);
             } finally { setBusy(false); }
-          }} className="min-h-9 flex-1 rounded-xl border border-[#e3c39e]/45 bg-[linear-gradient(130deg,#d9b084,#bd8a65)] px-3 py-2 text-[10px] font-semibold text-[#21180f] shadow-[0_7px_16px_rgba(169,119,78,.15)] hover:brightness-110 disabled:opacity-40">{busy ? "Sending…" : "Confirm and send"}</button>
+          }} className="min-h-9 flex-1 rounded-xl border border-[#e3c39e]/45 bg-[linear-gradient(130deg,#d9b084,#bd8a65)] px-3 py-2 text-[10px] font-semibold text-[#21180f] shadow-[0_7px_16px_rgba(169,119,78,.15)] hover:brightness-110 disabled:opacity-40">{busy ? "Sending…" : "Send proposal to renter"}</button>
         </div>
       </div>}
       {message && <p role="status" className="mt-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-[10px] leading-4 text-white/75">{message}</p>}

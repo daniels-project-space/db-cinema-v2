@@ -1,5 +1,5 @@
 export type CheckoutStartResult =
-  | { url: string }
+  | { url: string; sessionId: string }
   | { bookingId: string; alreadyPaid: true; sessionId: string };
 
 /** Reopening a completed checkout should resume its success page, never send

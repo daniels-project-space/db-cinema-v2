@@ -1,4 +1,4 @@
-import { bookingCancelKind, cancellationTimingBasis } from "../../src/lib/cancellationPolicy";
+import { bookingCancelKindOrNull, cancellationTimingBasis, isNoRefundWithin48HoursCancellationVersion, rentalCancellationStart } from "../../src/lib/cancellationPolicy";
 import { LEGAL_ARCHIVE } from "../../shared/legalDocuments";
 import { readAgreementSnapshot } from "../../shared/rentalAgreement";
 
@@ -32,8 +32,15 @@ export function gafferCancellationFacts(booking: any, assessedAt = Date.now()): 
   const archivedTerms = termsVersion ? LEGAL_ARCHIVE[termsVersion]?.cancellation : undefined;
   const termsText = cancellationText(snapshotTerms) ?? cancellationText(archivedTerms);
   const hasSignedTerms = !!termsVersion && !!termsText && Array.isArray(booking?.lineItems) && booking.lineItems.length > 0;
-  const policy = hasSignedTerms
-    ? booking.cancellationDecision?.kind ?? bookingCancelKind(booking, assessedAt)
+  const starts = [...(booking?.lineItems ?? []), ...(booking?.removedItems ?? [])].map((item: any) => item?.start);
+  const validInstant = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
+  const validTime = (value: unknown): value is string => typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+  const validDates = starts.length > 0 && starts.every(validInstant) && (booking?.cancellationPolicyStart === undefined || validInstant(booking.cancellationPolicyStart));
+  const start = validDates ? rentalCancellationStart(booking) : null;
+  const hasPickupTime = validTime(booking?.pickupTime) || (start !== null && booking.lineItems.some((item: any) => item.start === start && validTime(item.pickupTime)));
+  const hasTiming = validDates && (!isNoRefundWithin48HoursCancellationVersion(termsVersion) || hasPickupTime);
+  const policy = hasSignedTerms && hasTiming
+    ? booking.cancellationDecision?.kind ?? bookingCancelKindOrNull(booking, assessedAt)
     : null;
 
   return {

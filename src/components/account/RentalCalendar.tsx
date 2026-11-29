@@ -7,7 +7,8 @@ import {
   fmtDate,
 } from "@/lib/bookingDisplay";
 
-import { calendarMonth, type CalendarRental } from "@/lib/rentalCalendar";
+import { calendarLineTime, calendarMonth, type CalendarRental } from "@/lib/rentalCalendar";
+import { rentalTitle } from "@/lib/rentalPresentation";
 
 const WD = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -104,12 +105,12 @@ export function RentalCalendar({ bookings, loading = false, onOpenRental }: { bo
       {sel != null && selBookings.length > 0 && (
         <div className="mt-3 rounded-xl border border-white/5 bg-white/[0.02] p-3 text-xs">
           <div className="mb-1 font-medium text-white/70">{fmtDate(cellDate(sel))}</div>
-          {selBookings.map(({rental:b,lines,pickup,returns}) => (
+          {selBookings.map(({rental:b,lines,pickups,returns}) => (
             <div key={b._id} className="mt-2 border-t border-white/5 pt-2 text-white/55">
               <div className="text-white/70">DBC-{b._id.slice(-8).toUpperCase()} · {b.status.replaceAll("_", " ")}</div>
-              {lines.map((line,i)=><div key={i}>{line.qty} × {line.title}</div>)}
-              {pickup && <div>Collection{b.pickupTime ? ` · ${b.pickupTime}` : " · time not recorded"}</div>}
-              {returns.map((line,i)=><div key={i}>Return · {line.title} · {line.returnTime ?? b.returnTime ?? "time not recorded"}</div>)}
+              {lines.map((line,i)=><div key={i}>{line.qty} × {rentalTitle(line.title)}</div>)}
+              {pickups.map((line,i)=><div key={i}>{b.fulfilment === "delivery" ? "Delivery" : b.fulfilment === "pickup" ? "Collection" : "Start"} · {rentalTitle(line.title)} · {calendarLineTime(line.pickupTime,b.pickupTime)}</div>)}
+              {returns.map((line,i)=><div key={i}>Return · {rentalTitle(line.title)} · {calendarLineTime(line.returnTime,b.returnTime)}</div>)}
               {onOpenRental && <button type="button" onClick={()=>onOpenRental(b._id)} className="mt-2 text-xs text-accent-300 underline underline-offset-4">Open rental conversation →</button>}
             </div>
           ))}

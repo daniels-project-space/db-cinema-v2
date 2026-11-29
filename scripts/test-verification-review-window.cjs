@@ -18,27 +18,35 @@ const closedWithMissingDate = (email = "review@example.invalid") => {
 (async () => {
   const uncertain = closedWithMissingDate();
   let retention = await archiveRetention(ctx, uncertain.archive);
-  assert.equal(retention.reviewWindowEligible, true);
-  assert.equal(retention.reviewStartedAt, null);
-  assert.equal(retention.expiresAt, null, "The clock begins on the first purge sweep, not on each read");
-  assert.equal(retention.viewable, true, "Documents remain available before and during the fixed review window");
-
-  assert.equal(await purgeExpired.handler(ctx, {}), 0);
-  const fixedStart = uncertain.archive.retentionReviewStartedAt;
-  assert.equal(fixedStart, now, "First purge sweep persists a stable review start");
-  retention = await archiveRetention(ctx, uncertain.archive);
-  assert.equal(retention.expiresAt, fixedStart + days(90));
+  assert.equal(retention.reviewWindowEligible, false);
+  assert.equal(retention.expiresAt, null);
   assert.equal(retention.viewable, true);
-
-  now += days(30);
   assert.equal(await purgeExpired.handler(ctx, {}), 0);
-  assert.equal(uncertain.archive.retentionReviewStartedAt, fixedStart, "Later sweeps do not slide the deadline");
-  now = fixedStart + days(90) - 1;
-  assert.equal((await archiveRetention(ctx, uncertain.archive)).viewable, true, "Copies remain viewable through the full review window");
+  now += days(100);
+  assert.equal((await archiveRetention(ctx, uncertain.archive)).viewable, true, "Missing rental closure never starts a speculative deletion timer");
+  assert.equal(await purgeExpired.handler(ctx, {}), 0);
+  uncertain.booking.returnedAt = now;
+  const closedCase = put("rental_damage_cases", { bookingId: uncertain.booking._id, status: "closed", openedAt: now - days(1) });
+  retention = await archiveRetention(ctx, uncertain.archive);
+  assert.equal(retention.reviewWindowEligible, false);
+  assert.equal(retention.expiresAt, null, "An unknown case closure cannot start a deletion clock");
+  assert.equal(retention.viewable, true);
+  assert.equal(await purgeExpired.handler(ctx, {}), 0);
+  now += days(100);
+  assert.equal(await purgeExpired.handler(ctx, {}), 0);
+  assert.equal((await archiveRetention(ctx, uncertain.archive)).viewable, true, "Unresolved case chronology remains protected beyond 90 days");
+  closedCase.closedAt = now;
+  closedCase.accountId = "accounts:other";
+  assert.equal((await archiveRetention(ctx, uncertain.archive)).expiresAt, null, "An owner-mismatched guest case cannot establish a deletion deadline");
+  assert.equal(await purgeExpired.handler(ctx, {}), 0);
+  delete closedCase.accountId;
+  assert.equal((await archiveRetention(ctx, uncertain.archive)).expiresAt, now + days(90));
+  now += days(90) - 1;
+  assert.equal((await archiveRetention(ctx, uncertain.archive)).viewable, true);
   assert.equal(await purgeExpired.handler(ctx, {}), 0);
   now += 1;
-  assert.equal((await archiveRetention(ctx, uncertain.archive)).viewable, false, "Copies stop being viewable after the review window");
-  assert.equal(await purgeExpired.handler(ctx, {}), 1, "The next sweep deletes bytes after the fixed deadline");
+  assert.equal((await archiveRetention(ctx, uncertain.archive)).viewable, false);
+  assert.equal(await purgeExpired.handler(ctx, {}), 1, "The next sweep deletes bytes 90 days after the actual case closure");
   assert.equal(uncertain.archive.status, "deleted");
   assert.deepEqual(deleted, [`file-${"review@example.invalid"}`]);
 
@@ -70,5 +78,5 @@ const closedWithMissingDate = (email = "review@example.invalid") => {
   assert.equal(overLimit.archive.retentionReviewStartedAt, undefined);
 
   Date.now = actualNow;
-  console.log("PASS bounded verification review retention: fixed first-sweep deadline, 90-day visibility and deletion, active/open-case pause, and no fallback for missing or over-limit links.");
+  console.log("PASS verification retention: unknown closure holds, actual case closure deadline, active/open-case pause, and no fallback for missing or over-limit links.");
 })().catch(error => { Date.now = actualNow; console.error(error); process.exitCode = 1; });

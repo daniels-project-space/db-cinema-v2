@@ -1,27 +1,7 @@
 import { internal } from "../_generated/api";
-
-export const RENTER_PUSH_NOTICES = [
-  "chat_message",
-  "support_reply",
-  "verification_progress",
-  "verification_approved",
-  "verification_review",
-  "verification_action",
-  "rental_action",
-  "rental_update",
-  "delivery_quote",
-  "extension_options",
-  "extension_payment",
-  "kit_change",
-  "rental_price",
-  "credit_offer",
-  "payment_link",
-  "gear_recommendation",
-  "checkout_kit",
-  "review_invitation",
-] as const;
-
-export type RenterPushNotice = typeof RENTER_PUSH_NOTICES[number];
+import type { RenterPushNotice } from "./renterPushFields";
+export { RENTER_PUSH_NOTICES } from "./renterPushFields";
+export type { RenterPushNotice } from "./renterPushFields";
 
 export function renterPushNotice(sender: string, bookingId: unknown, meta: any = undefined): RenterPushNotice {
   if (sender === "owner") return bookingId ? "chat_message" : "support_reply";
@@ -43,17 +23,24 @@ export function renterPushNotice(sender: string, bookingId: unknown, meta: any =
   }
 
   if (!bookingId) return "support_reply";
+  if (sender === "system" && kind === "rental_chat_reminder") {
+    if (meta?.reminderKind === "pickup") return "pickup_reminder";
+    if (meta?.reminderKind === "return") return "return_reminder";
+    if (meta?.reminderKind === "halfway") return "rental_checkin";
+  }
   if (kind === "verification_update") {
+    if (meta?.status === "verified" && ["unknown", "expires"].includes(meta?.pickupIssue)) return "verification_action";
     if (meta?.status === "verified") return "verification_approved";
     if (meta?.status === "manual_review") return "verification_review";
-    if (meta?.status === "requires_input" || meta?.status === "rejected") return "verification_action";
+    if (meta?.status === "requires_input") return "verification_action";
+    if (meta?.status === "rejected") return "verification_declined";
     return "verification_progress";
   }
   if (kind === "review_invitation") return "review_invitation";
   if (kind === "delivery_quote") return "delivery_quote";
   if (kind === "late_extension_offer") return "extension_options";
   if (kind === "extension_payment") return "extension_payment";
-  if (kind === "rental_item_swap" || type === "rental_item_swap") return "kit_change";
+  if (kind === "rental_item_swap" || type === "rental_item_swap" || kind === "active_exchange_estimate") return "kit_change";
   if (kind === "rental_price_proposal" || type === "rental_price_proposal") return "rental_price";
   if (kind === "full_credit_offer") return "credit_offer";
   if (kind === "paylink") return "payment_link";
@@ -71,7 +58,7 @@ export function renterPushKeys() {
 
 /** Generic lock-screen text: private chat/document/settlement contents stay in the account. */
 export async function queueRenterNotification(ctx: any, args: {
-  eventKey: string; kind: "messages" | "booking"; notice?: RenterPushNotice; accountId: any; bookingId?: any; messageAt: number;
+  eventKey: string; kind: "messages" | "booking"; notice?: RenterPushNotice; accountId: any; bookingId?: any; messageAt: number; messageId?: any; reminderDueAt?: number;
 }) {
   const existing = await ctx.db.query("renter_notifications").withIndex("by_event", (q: any)=>q.eq("eventKey",args.eventKey)).first();
   if (existing) return existing._id;

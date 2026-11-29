@@ -1,7 +1,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { db, docs, load, put, setMock } = require("./lib/rentalTestHarness.cjs");
+const { db, docs, load, put: putFixture, setMock } = require("./lib/rentalTestHarness.cjs");
+function put(table, data) {
+  return putFixture(table, table === "accounts" && typeof data.email === "string" ? { normalizedEmail: data.email.trim().toLowerCase(), ...data } : data);
+}
+put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
 
 const chatMessages = [];
 let adminAllowed = true;
@@ -25,6 +29,11 @@ process.env.INBOUND_EMAIL_SECRET = "fixture-email-webhook-secret";
 const inbox = load("convex/emailInbox.ts");
 
 (async () => {
+  let oversizedReplyReachedMutation = false;
+  await assert.rejects(() => inbox.sendOwnerReply.handler({
+    runMutation: async () => { oversizedReplyReachedMutation = true; },
+  }, { token: "admin", threadId: "thread", replyId: "owner-reply-12345678", text: "x".repeat(12_001) }), /12,000 characters or fewer/);
+  assert.equal(oversizedReplyReachedMutation, false, "an oversized reply must not be silently truncated or sent");
   const email = "tom@example.com";
   const account = put("accounts", {
     email,
@@ -99,11 +108,25 @@ const inbox = load("convex/emailInbox.ts");
     chatMessageId: args.chatMessageId ?? sourceChatMessage._id,
     replyId: args.replyId ?? "12345678-1234-1234-1234-123456789abc",
     text: args.text ?? "Yes, your rental is confirmed.",
+    ...(args.forceRepeat ? { forceRepeat: true } : {}),
   });
 
   const result = await call("admin-token", {});
   assert.deepEqual(result, { ok: true });
   assert.equal(sentPayloads.length, 1, "the combined-chat reply reaches the email provider once");
+  assert.deepEqual(await call("admin-token", { replyId: "22345678-1234-1234-1234-123456789abc" }), { ok: false, alreadySent: true }, "a reload with a new request ID must flag the accepted reply rather than silently send or succeed");
+  assert.equal(sentPayloads.length, 1, "reloaded chat retry does not call the provider again");
+  let inboxProviderCalls = 0;
+  const crossSurface = await inbox.sendOwnerReply.handler({
+    runMutation: async (ref, args) => {
+      const name = String(ref).split('.').at(-1);
+      if (name === 'reserveOwnerReply') return inbox.reserveOwnerReply.handler({ db }, args);
+      throw Error(`Unexpected mutation ${name}`);
+    },
+    runAction: async () => { inboxProviderCalls++; throw Error('duplicate must not reach provider'); },
+  }, { token: 'admin-token', threadId: thread._id, replyId: 'owner-cross-surface-request-123', text: 'Yes, your rental is confirmed.' });
+  assert.deepEqual(crossSurface, { ok: false, alreadySent: true }, "an inbox retry after a chat reply must flag the accepted reply");
+  assert.equal(inboxProviderCalls, 0);
   assert.equal(sentPayloads[0].to, email);
   assert.equal(sentPayloads[0].subject, "Re: Rental question");
   assert.equal(sentPayloads[0].inReplyTo, inbound.messageId);
@@ -276,6 +299,157 @@ const inbox = load("convex/emailInbox.ts");
   }), /newer email arrived/);
   assert.equal(sentPayloads.length, 2, "stale email context cannot send to the renter");
 
+  const raceThread = put("email_threads", {
+    email: "race@example.invalid", subject: "New message during send", replyKey: "abcdef0123456789abcdef02",
+    status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(), lastDirection: "in", unreadOwner: 1,
+  });
+  const raceInbound = put("email_messages", {
+    threadId: raceThread._id, direction: "in", sender: raceThread.email, recipient: "bookings@dbcinemarentals.com",
+    subject: raceThread.subject, text: "First question", at: Date.now(), providerId: "race-first", references: [], state: "received", humanRequested: false,
+  });
+  raceThread.latestInboundMessageId = raceInbound._id;
+  const reserved = await inbox.reserveOwnerReply.handler({ db }, {
+    threadId: raceThread._id, replyId: "race-owner-reply-123456", text: "First answer", references: [],
+  });
+  assert.equal(reserved.state, "claimed");
+  const raceNewer = put("email_messages", {
+    threadId: raceThread._id, direction: "in", sender: raceThread.email, recipient: "bookings@dbcinemarentals.com",
+    subject: raceThread.subject, text: "Please get a person", at: Date.now() + 1, providerId: "race-newer", references: [], state: "handoff", humanRequested: true,
+  });
+  raceThread.latestInboundMessageId = raceNewer._id;
+  raceThread.unreadOwner = 2;
+  raceThread.status = "human_requested";
+  await assert.rejects(() => inbox.finishOwnerReply.handler({ db }, {
+    threadId: thread._id, outboundId: reserved.outboundId, text: "First answer", references: [],
+  }), /context does not match/);
+  await assert.rejects(() => inbox.finishOwnerReply.handler({ db }, {
+    threadId: raceThread._id, outboundId: reserved.outboundId, text: "Different answer", references: [],
+  }), /context does not match/);
+  assert.equal((await db.get(reserved.outboundId)).state, "processing", "mismatched finalization must not mark a reply sent");
+  await inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, {
+    threadId: raceThread._id, outboundId: reserved.outboundId, text: "First answer", references: [], gmailThreadId: "gmail-owner-thread",
+  });
+  assert.equal((await db.get(reserved.outboundId)).providerThreadId, "gmail-owner-thread");
+  assert.equal(raceThread.unreadOwner, 2, "finishing an older admin email must not clear a newer unread renter message");
+  assert.equal(raceThread.status, "human_requested", "finishing an older admin email must not clear a newer escalation");
+
+  const automaticOutbound = put("email_messages", {
+    threadId: raceThread._id, direction: "out", sender: "bookings@dbcinemarentals.com", recipient: raceThread.email,
+    subject: raceThread.subject, text: "Earlier answer", at: Date.now(), providerId: `out:email-auto:${raceInbound.providerId}`, state: "processing", humanRequested: false,
+  });
+  await assert.rejects(() => inbox.finishAutomaticReply.handler({ db }, {
+    threadId: raceThread._id, inboundId: inbound._id, outboundId: automaticOutbound._id, text: "Earlier answer", humanRequested: false,
+  }), /context does not match/);
+  await assert.rejects(() => inbox.finishAutomaticReply.handler({ db }, {
+    threadId: raceThread._id, inboundId: raceInbound._id, outboundId: automaticOutbound._id, text: "Different answer", humanRequested: false,
+  }), /context does not match/);
+  await assert.rejects(() => inbox.finishAutomaticReply.handler({ db }, {
+    threadId: raceThread._id, inboundId: raceNewer._id, outboundId: automaticOutbound._id, text: "Earlier answer", humanRequested: false,
+  }), /context does not match/, "another inbound in the same thread cannot be finalized as answered");
+  await assert.rejects(() => inbox.finishAutomaticReply.handler({ db }, {
+    threadId: raceThread._id, inboundId: raceInbound._id, outboundId: automaticOutbound._id, text: "Earlier answer", humanRequested: true,
+  }), /context does not match/, "a finalizer cannot change the reserved handoff decision");
+  await assert.rejects(() => inbox.finishOwnerReply.handler({ db }, {
+    threadId: raceThread._id, outboundId: automaticOutbound._id, text: "Earlier answer", references: [],
+  }), /context does not match/, "an automatic reply cannot be finalized as an owner reply");
+  assert.equal(automaticOutbound.state, "processing", "mismatched automatic finalization must not mark a reply sent");
+  await inbox.finishAutomaticReply.handler({ db }, {
+    threadId: raceThread._id, inboundId: raceInbound._id, outboundId: automaticOutbound._id, text: "Earlier answer", humanRequested: false, gmailThreadId: "gmail-auto-thread",
+  });
+  assert.equal((await db.get(automaticOutbound._id)).providerThreadId, "gmail-auto-thread");
+  assert.equal(raceThread.status, "human_requested", "finishing an older Gaffer answer must not clear a newer escalation");
+
+  const sameInboundThread = put("email_threads", { email: "handoff-race@example.invalid", subject: "Help", status: "human_requested", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now() });
+  const sameInbound = put("email_messages", { threadId: sameInboundThread._id, direction: "in", sender: sameInboundThread.email, text: "I need help", at: Date.now(), providerId: "handoff-same-inbound", state: "handoff", humanRequested: true });
+  sameInboundThread.latestInboundMessageId = sameInbound._id;
+  const pendingAutomatic = put("email_messages", { threadId: sameInboundThread._id, direction: "out", recipient: sameInboundThread.email, text: "Earlier automatic answer", at: Date.now(), providerId: `out:email-auto:${sameInbound.providerId}`, state: "processing", humanRequested: false });
+  await inbox.finishAutomaticReply.handler({ db }, { threadId: sameInboundThread._id, inboundId: sameInbound._id, outboundId: pendingAutomatic._id, text: pendingAutomatic.text, humanRequested: false });
+  assert.equal(pendingAutomatic.state, "sent", "provider acceptance is still recorded");
+  assert.equal(sameInboundThread.status, "human_requested", "an in-flight automatic reply must not undo a same-message handoff");
+  assert.equal(sameInbound.state, "handoff", "the same renter message remains waiting for the team");
+  assert.equal(sameInbound.humanRequested, true, "the recorded human request survives automatic finalization");
+
+  const currentRecipientThread = put("email_threads", {
+    email: "current-recipient@example.invalid", subject: "Current recipient", replyKey: "abcdef0123456789abcdef03",
+    status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(), lastDirection: "in", unreadOwner: 1,
+  });
+  const currentRecipientInbound = put("email_messages", {
+    threadId: currentRecipientThread._id, direction: "in", sender: currentRecipientThread.email,
+    subject: "Current recipient", text: "Question", at: Date.now(), providerId: "current-recipient-inbound",
+    messageId: "<current-recipient@example.invalid>", references: [], state: "received", humanRequested: false,
+  });
+  currentRecipientThread.latestInboundMessageId = currentRecipientInbound._id;
+  let recipientPayload;
+  const currentRecipientResult = await inbox.sendOwnerReply.handler({
+    runQuery: async () => { throw new Error("Recipient must come from the reservation, not an earlier query"); },
+    runMutation: async (reference, args) => {
+      const name = String(reference).split(".").at(-1);
+      if (name === "reserveOwnerReply") return inbox.reserveOwnerReply.handler({ db }, args);
+      if (name === "finishOwnerReply") return inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, args);
+      throw new Error(`Unexpected mutation ${name}`);
+    },
+    runAction: async (_reference, args) => { recipientPayload = args; return { sent: true }; },
+  }, { token: "admin-fixture", threadId: currentRecipientThread._id, replyId: "current-recipient-test-123", text: "Answer" });
+  assert.equal(currentRecipientResult.ok, true);
+  assert.equal(recipientPayload.to, currentRecipientThread.email, "the provider receives the recipient stored in the reservation");
+  assert.equal(recipientPayload.inReplyTo, currentRecipientInbound.messageId, "the reply headers come from that same reservation");
+
+  for (const outgoingHasThread of [false, true]) {
+    const gmailThread = put("email_threads", {
+      email: `gmail-${outgoingHasThread}@example.invalid`, subject: "Original enquiry", replyKey: "abcdef0123456789abcdef09",
+      status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(), lastDirection: "out", unreadOwner: 0,
+    });
+    const gmailInbound = put("email_messages", {
+      threadId: gmailThread._id, direction: "in", sender: gmailThread.email, subject: "Actual Gmail subject",
+      text: "Question", at: Date.now() - 1000, providerId: `gmail:in-${outgoingHasThread}`,
+      providerThreadId: "gmail-thread-fixture", messageId: "<inbound@example.invalid>", references: [], state: "received",
+    });
+    gmailThread.latestInboundMessageId = gmailInbound._id;
+    put("email_messages", {
+      threadId: gmailThread._id, direction: "out", sender: "bookings@dbcinemarentals.com", recipient: gmailThread.email,
+      subject: "Re: Actual Gmail subject", text: "Previous answer", at: Date.now() - 500, state: "sent",
+      messageId: "<outbound@example.invalid>", references: [gmailInbound.messageId],
+      ...(outgoingHasThread ? { providerThreadId: "gmail-thread-fixture" } : {}),
+    });
+    const reservation = await inbox.reserveOwnerReply.handler({ db }, {
+      threadId: gmailThread._id, replyId: `gmail-followup-${outgoingHasThread}-123456`, text: "Follow-up answer",
+    });
+    assert.equal(reservation.providerThreadId, "gmail-thread-fixture", "a follow-up stays in the Gmail conversation after an outbound message");
+    assert.equal(reservation.subject, "Re: Actual Gmail subject");
+    assert.equal(reservation.inReplyTo, outgoingHasThread ? "<outbound@example.invalid>" : gmailInbound.messageId);
+  }
+
+  const retrySnapshotThread = put("email_threads", {
+    email: "snapshot@example.invalid", subject: "Original subject", replyKey: "abcdef0123456789abcdef04",
+    status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(), lastDirection: "in", unreadOwner: 1,
+  });
+  const snapshotInbound = put("email_messages", {
+    threadId: retrySnapshotThread._id, direction: "in", sender: retrySnapshotThread.email, subject: "Original subject",
+    text: "First", at: Date.now(), providerId: "snapshot-first", messageId: "<snapshot-first@example.invalid>", references: [], state: "received",
+  });
+  retrySnapshotThread.latestInboundMessageId = snapshotInbound._id;
+  const snapshotArgs = { threadId: retrySnapshotThread._id, replyId: "snapshot-retry-test-123", text: "Original answer" };
+  const firstSnapshot = await inbox.reserveOwnerReply.handler({ db }, snapshotArgs);
+  await inbox.markEmailReplyRetryable.handler({ db }, { threadId: retrySnapshotThread._id, outboundId: firstSnapshot.outboundId, kind: "provider_rejected", error: "Rejected" });
+  const newerSnapshotInbound = put("email_messages", {
+    threadId: retrySnapshotThread._id, direction: "in", sender: retrySnapshotThread.email, subject: "New subject",
+    text: "Second", at: Date.now() + 100, providerId: "snapshot-second", messageId: "<snapshot-second@example.invalid>", references: [], state: "received",
+  });
+  retrySnapshotThread.latestInboundMessageId = newerSnapshotInbound._id;
+  const retrySnapshot = await inbox.reserveOwnerReply.handler({ db }, snapshotArgs);
+  assert.equal(retrySnapshot.state, "claimed");
+  assert.equal(retrySnapshot.inReplyTo, firstSnapshot.inReplyTo, "a retry preserves the original provider threading payload");
+  assert.deepEqual(retrySnapshot.references, firstSnapshot.references);
+  assert.equal(retrySnapshot.subject, firstSnapshot.subject);
+  retrySnapshotThread.unreadOwner = 2;
+  retrySnapshotThread.status = "human_requested";
+  await inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, {
+    threadId: retrySnapshotThread._id, outboundId: retrySnapshot.outboundId, text: snapshotArgs.text,
+    inReplyTo: retrySnapshot.inReplyTo, references: retrySnapshot.references,
+  });
+  assert.equal(retrySnapshotThread.unreadOwner, 2, "finishing a retry cannot clear the newer inbound message");
+  assert.equal(retrySnapshotThread.status, "human_requested");
+
   adminAllowed = false;
   await assert.rejects(() => call("invalid-token", {}), /unauthorized/);
   assert.equal(sentPayloads.length, 2, "unauthorized chat callers cannot send email");
@@ -321,6 +495,7 @@ const inbox = load("convex/emailInbox.ts");
   assert.equal(uncertainOutbox.state, "uncertain", "an unmatched delivery event cannot falsely reconcile an ambiguous send");
   const beforeAlternateRetry = sentPayloads.length;
   assert.deepEqual(await call("admin-token", { ...uncertainArgs, replyId: "72345678-1234-1234-1234-123456789abc", text: "Just checking again." }), { ok: false, uncertain: true }, "a different reply ID and edited text cannot bypass an unresolved send for the same inbound");
+  assert.deepEqual(await call("admin-token", { ...uncertainArgs, replyId: "73345678-1234-1234-1234-123456789abc", forceRepeat: true }), { ok: false, uncertain: true }, "explicit repeat never bypasses an unresolved provider outcome");
   assert.equal(sentPayloads.length, beforeAlternateRetry, "the server blocks cross-ID retries before reaching Resend");
   const uncertainAdminThread = await inbox.adminThread.handler({ db }, { token: "admin-token", threadId: uncertainThread._id });
   assert.equal(uncertainAdminThread.replyDeliveryStatus, "uncertain", "the admin inbox exposes unresolved delivery as a first-class warning state");
@@ -495,6 +670,58 @@ const inbox = load("convex/emailInbox.ts");
   assert.equal(persistOutbox.state, "uncertain");
   assert.deepEqual(await call("admin-token", persistArgs), { ok: false, uncertain: true });
   assert.equal(sentPayloads.length, beforePersistFailure + 1, "a post-provider persistence failure cannot trigger a duplicate email");
+
+  const replayNewerInbound = put("email_messages", {
+    threadId: thread._id, direction: "in", sender: email, recipient: "bookings@dbcinemarentals.com",
+    subject: thread.subject, text: "Another question", at: Date.now() + 60_000,
+    messageId: "<newer-question@example.invalid>", state: "received", humanRequested: false,
+  });
+  thread.latestInboundMessageId = replayNewerInbound._id;
+  put("messages", { accountId: account._id, sender: "renter", text: replayNewerInbound.text, at: replayNewerInbound.at,
+    meta: { channel: "email", emailThreadId: String(thread._id), emailMessageId: String(replayNewerInbound._id) } });
+  const sentBeforeReplay = sentPayloads.length;
+  assert.deepEqual(await call("admin-token", {}), { ok: true, duplicate: true }, "a delivered reply remains successful when a newer message arrives before retry");
+  assert.equal(sentPayloads.length, sentBeforeReplay, "replaying a delivered reply never sends it again");
+  await assert.rejects(() => call("admin-token", { text: "Different reply" }), /Retry the same email reply text/);
+  await assert.rejects(() => call("admin-token", { replyId: "82345678-1234-1234-1234-123456789abc" }), /newer email arrived/);
+  account.emailVerificationRequired = true;
+  await assert.rejects(() => call("admin-token", {}), /not linked to the renter's verified conversation/);
+  account.emailVerificationRequired = false;
+  const persistNewerInbound = put("email_messages", {
+    threadId: persistThread._id, direction: "in", sender: persistEmail, recipient: "bookings@dbcinemarentals.com",
+    subject: persistThread.subject, text: "Following up", at: Date.now() + 60_000, state: "received", humanRequested: false,
+  });
+  persistThread.latestInboundMessageId = persistNewerInbound._id;
+  put("messages", { accountId: persistAccount._id, sender: "renter", text: persistNewerInbound.text, at: persistNewerInbound.at,
+    meta: { channel: "email", emailThreadId: String(persistThread._id), emailMessageId: String(persistNewerInbound._id) } });
+  assert.deepEqual(await call("admin-token", persistArgs), { ok: false, uncertain: true }, "a newer message does not hide an uncertain prior delivery");
+  assert.equal(sentPayloads.length, sentBeforeReplay, "neither stale nor unauthorized replay dispatches email");
+
+  const recoveryThread = put("email_threads", { email: "recovery@example.invalid", subject: "Recovery", replyKey: "0123456789abcdef01234567", status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(), lastDirection: "in", lastText: "Question", unreadOwner: 1 });
+  const recoveryInbound = put("email_messages", { threadId: recoveryThread._id, direction: "in", sender: recoveryThread.email, recipient: "bookings@dbcinemarentals.com", subject: recoveryThread.subject, text: "Question", at: Date.now(), messageId: "<recovery-one@example.invalid>", state: "received" });
+  recoveryThread.latestInboundMessageId = recoveryInbound._id;
+  const recoveryDispatches = [];
+  const recoverySend = (replyId, forceRepeat = false) => inbox.sendOwnerReply.handler({
+    runMutation: async (ref, args) => {
+      const name = String(ref).split('.').at(-1);
+      if (name === 'reserveOwnerReply') return inbox.reserveOwnerReply.handler({ db }, args);
+      if (name === 'finishOwnerReply') return inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, args);
+      throw Error(`Unexpected recovery mutation ${name}`);
+    },
+    runAction: async (_ref, args) => { recoveryDispatches.push(args); return { sent: true, messageId: `<recovery-${recoveryDispatches.length}@example.invalid>` }; },
+  }, { token: 'admin-token', threadId: recoveryThread._id, replyId, text: 'We are checking this.', ...(forceRepeat ? { forceRepeat: true } : {}) });
+  assert.deepEqual(await recoverySend('recovery-owner-first-0001'), { ok: true });
+  assert.deepEqual(await recoverySend('recovery-owner-reload-001'), { ok: false, alreadySent: true });
+  assert.equal(recoveryDispatches.length, 1, 'a different request ID after reload cannot repeat an accepted reply');
+  assert.deepEqual(await recoverySend('recovery-owner-reload-001', true), { ok: true }, 'an explicitly confirmed repeat is sent');
+  assert.deepEqual(await recoverySend('recovery-owner-reload-001', true), { ok: true, duplicate: true }, 'a confirmed repeat remains idempotent on retry');
+  const recoveryNext = put("email_messages", { threadId: recoveryThread._id, direction: "in", sender: recoveryThread.email, recipient: "bookings@dbcinemarentals.com", subject: recoveryThread.subject, text: "Any update?", at: Date.now() + 1000, messageId: "<recovery-two@example.invalid>", state: "received" });
+  recoveryThread.latestInboundMessageId = recoveryNext._id;
+  await assert.rejects(() => recoverySend('recovery-owner-new-force', true), /original reply changed/i, 'confirmation cannot be reused for a new inbound');
+  assert.deepEqual(await recoverySend('recovery-owner-new-00002'), { ok: true }, 'a new inbound permits the same words as a new reply');
+  assert.equal(recoveryDispatches.length, 3);
+  assert.equal(recoveryDispatches[2].to, recoveryThread.email);
+  assert.equal(recoveryDispatches[2].inReplyTo, recoveryNext.messageId);
 
   const ui = fs.readFileSync(path.join(__dirname, "../src/components/rentals/RentalConversation.tsx"), "utf8");
   const inboxUi = fs.readFileSync(path.join(__dirname, "../src/components/admin/RentalInbox.tsx"), "utf8");

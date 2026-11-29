@@ -26,7 +26,7 @@ Date.now = () => now;
     jobs.length = 0;
     now = failed.dueAt;
     db.get = async id => { if (id === poison._id) throw new Error('injected delivery read failure'); return originalGet(id); };
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 11; attempt++) {
       await reminders.recover.handler(ctx, {});
       const dispatches = jobs.splice(0).filter(job => job.delay === 0 && job.ref === 'rentalChatReminders.deliver');
       for (const job of dispatches) {
@@ -36,9 +36,10 @@ Date.now = () => now;
       now += 30000;
     }
     await reminders.recover.handler(ctx, {});
-    assert.equal(failed.state, 'failed', 'poisoned delivery stops after three attempts');
-    const reports = jobs.filter(job => job.ref === 'rentalChatReminders.reportFailure');
-    assert.equal(reports.length, 1, 'one terminal delivery report is scheduled');
+    for (const job of jobs.splice(0).filter(job => job.delay === 0 && job.ref === 'rentalChatReminders.expireOverdue')) await reminders.expireOverdue.handler(ctx, job.args);
+    assert.equal(failed.state, 'failed', 'poisoned delivery stops after its five-minute grace window');
+    const reports = (tables.get('admin_notifications') ?? []).filter(row => row.bookingId === poison._id && row.kind === 'reminder_failure');
+    assert.equal(reports.length, 1, 'one terminal delivery alert is recorded');
     assert(!JSON.stringify(reports).includes('injected delivery read failure'));
     db.get = originalGet;
     await reminders.deliver.handler(ctx, { reminderId: healthy._id });
@@ -47,7 +48,7 @@ Date.now = () => now;
     const messages = (tables.get('messages') ?? []).filter(message => message.meta?.kind === 'rental_chat_reminder');
     assert.equal(messages.length, 1, 'replayed successful and failed deliveries do not duplicate or send');
     assert.equal(messages[0].bookingId, good._id);
-    assert.equal(jobs.filter(job => job.ref === 'rentalChatReminders.reportFailure').length, 1);
+    assert.equal((tables.get('admin_notifications') ?? []).filter(row => row.bookingId === poison._id && row.kind === 'reminder_failure').length, 1);
     console.log('PASS independent delivery failure: healthy peer, bounded retries, alert and replay.');
   } finally { Date.now = originalNow; db.get = originalGet; }
 })().catch(error => { console.error(error); process.exitCode = 1; });

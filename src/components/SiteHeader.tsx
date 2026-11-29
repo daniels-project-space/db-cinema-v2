@@ -15,6 +15,7 @@ import { useAccount } from "@/components/account/AccountProvider";
 import { IconArrowRight, IconCart, IconMenu, IconUser, IconX } from "@/components/icons";
 import { SignatureProductionsOverlay } from "@/components/SignatureProductionsOverlay";
 import { FormSevenCoin, FormSevenMobileTrigger, useSpinAndShine } from "@/components/FormSevenBadge";
+import { CheckoutResumeControl } from "@/components/CheckoutResumeControl";
 
 type NavItem = { href: string; label: string; external?: boolean };
 
@@ -131,6 +132,7 @@ export function SiteHeader() {
     if (!mobile) return;
     const dialog = mobileMenuRef.current;
     if (!dialog) return;
+    dialog.scrollTop = 0;
 
     const focusable = () =>
       Array.from(
@@ -459,6 +461,7 @@ export function SiteHeader() {
             </button>
           </nav>
         </div>
+        <CheckoutResumeControl />
       </header>
 
       {/* mobile menu — full-screen sheet with staggered links */}

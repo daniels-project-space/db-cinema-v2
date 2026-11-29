@@ -15,6 +15,18 @@ function shouldApplyState(existingAt: number, existingStatus: string | undefined
   return incomingRank > existingRank || incomingRank === existingRank && incomingAt > existingAt;
 }
 
+async function refreshRentalPaymentDisputeProjection(ctx: any, bookingId: any, attributionUncertain = false) {
+  const booking = await ctx.db.get(bookingId);
+  if (!booking) return;
+  const cases = await ctx.db.query("stripe_dispute_cases").withIndex("by_booking", (query: any) => query.eq("bookingId", bookingId)).take(101);
+  const paymentIntentId = typeof booking.stripePaymentIntentId === "string" && /^pi_[A-Za-z0-9_]+$/.test(booking.stripePaymentIntentId) ? booking.stripePaymentIntentId : undefined;
+  const originalCases = cases.filter((row: any) => !row.securityChargeId && row.paymentIntentId === paymentIntentId && paymentIntentId);
+  const knownStatuses = new Set(["needs_response", "warning_needs_response", "under_review", "warning_under_review", "won", "lost", "charge_refunded", "prevented", "warning_closed"]);
+  const uncertain = attributionUncertain || booking.rentalPaymentDisputeProjection?.observedState === "unknown" || !paymentIntentId || cases.length > 100 || originalCases.some((row: any) => row.linkStatus !== "linked" || !knownStatuses.has(row.status));
+  const review = originalCases.some((row: any) => !["won", "prevented", "warning_closed"].includes(row.status));
+  await ctx.db.patch(bookingId, { rentalPaymentDisputeProjection: { version: 1, ...(paymentIntentId ? { paymentIntentId } : {}), observedState: uncertain ? "unknown" : review ? "review" : "clear", observedCases: originalCases.length, complete: false, updatedAt: Date.now() } });
+}
+
 export const record = internalMutation({
   args: {
     eventId: v.string(),
@@ -98,6 +110,8 @@ export const record = internalMutation({
     };
     if (existingCase) await ctx.db.patch(existingCase._id, casePatch);
     else await ctx.db.insert("stripe_dispute_cases", { disputeId: disputeKey, ...casePatch, createdAt: Date.now() });
+    const affectedBookings = new Set([existingCase?.bookingId, booking?._id].filter(Boolean));
+    for (const bookingId of affectedBookings) await refreshRentalPaymentDisputeProjection(ctx, bookingId, ambiguous && String(existingCase?.bookingId) === String(bookingId));
 
     const caseIsLinked = !ambiguous && (linked || existingCase?.linkStatus === "linked");
     const title = !caseIsLinked ? "Stripe dispute needs a payment match" : eventType === "charge.dispute.created" ? "Stripe dispute opened" :

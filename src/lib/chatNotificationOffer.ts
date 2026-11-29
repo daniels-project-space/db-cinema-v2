@@ -1,5 +1,9 @@
 export type ChatNotificationOfferStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
+export function chatNotificationSetupUrl(bookingId: string | null) {
+  return bookingId ? `/account?rental=${encodeURIComponent(bookingId)}#chat` : "/account?conversation=general#chat";
+}
+
 export function latestAnsweredQuestionReplyId(messages: readonly { _id: unknown; sender: string; text?: string | null }[]) {
   let latestQuestionIndex = -1;
   for (let index = 0; index < messages.length; index++) {
@@ -14,8 +18,14 @@ export function latestAnsweredQuestionReplyId(messages: readonly { _id: unknown;
   return null;
 }
 
-export function isChatNotificationOfferReady(replyId: string | null, streamedReplyId: string | null) {
-  return !!replyId && replyId === streamedReplyId;
+export function visibleChatNotificationOfferAnchor(messages: readonly { _id: unknown; sender: string; text?: string | null }[], originalReplyId: string | null) {
+  if (!originalReplyId) return null;
+  if (messages.some(message => String(message._id) === originalReplyId)) return originalReplyId;
+  return null;
+}
+
+export function isChatNotificationOfferReady(replyId: string | null, streamedReplyId: string | null, streaming: boolean) {
+  return !!replyId && (!streaming || replyId === streamedReplyId);
 }
 
 export function chatNotificationOfferKey(accountId: string) {

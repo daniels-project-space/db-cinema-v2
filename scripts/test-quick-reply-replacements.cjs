@@ -88,6 +88,25 @@ const args = {
   });
   assert.equal(opts.options.length, 1);
   assert.equal(opts.options[0].id, next._id);
+  assert.equal(opts.options[0].can_apply, true);
+  const failedCandidate = { ...ctx, db: { ...db, get: async (id) => {
+    if (id === newUnit._id) throw Error('Inventory service failed');
+    return db.get(id);
+  } } };
+  await assert.rejects(replacements.options.handler(failedCandidate, { token, bookingId: b._id, lineIndex: 0 }), /Inventory service failed/, 'An inventory failure must not masquerade as an unavailable replacement');
+  await db.patch(old._id, { unavailableDates: [] });
+  const failedOriginal = { ...ctx, db: { ...db, get: async (id) => {
+    if (id === oldUnit._id) throw Error('Original inventory failed');
+    return db.get(id);
+  } } };
+  await assert.rejects(replacements.options.handler(failedOriginal, { token, bookingId: b._id, lineIndex: 0 }), /Original inventory failed/, 'Unknown stock must not be treated as an unavailable original');
+  await db.patch(old._id, { unavailableDates: ['2030-02-01'] });
+  for (const field of ['cancellationDecision', 'returnDecision', 'activeAdditionId', 'activeDeliveryQuoteId', 'activeExtensionId', 'activePriceAdjustmentId', 'activeItemSwapId']) {
+    await db.patch(b._id, { [field]: 'open-operation' });
+    const locked = await replacements.options.handler(ctx, { token, bookingId: b._id, lineIndex: 0 });
+    assert.equal(locked.options[0].can_apply, false, `${field} must disable single-item replacement`);
+    await db.patch(b._id, { [field]: undefined });
+  }
   assert(!opts.options.some(option => option.id === cheaper._id), "A free replacement cannot silently change the agreed rental charge");
   // Admin authorization intentionally appends an audit row; compare all
   // business state while leaving that security record intact.

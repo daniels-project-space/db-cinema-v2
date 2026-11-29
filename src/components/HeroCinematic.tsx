@@ -34,6 +34,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
   const c1Ref = useRef<HTMLVideoElement>(null);
   const c2Ref = useRef<HTMLVideoElement>(null);
   const loopRef = useRef<HTMLVideoElement>(null);
+  const activeVideoRef = useRef<HTMLVideoElement | null>(null);
   const userRequestedFilm = useRef(false);
   const startupWatchdogRef = useRef<number | null>(null);
   const stallWatchdogRef = useRef<number | null>(null);
@@ -78,6 +79,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     c2.setAttribute("webkit-playsinline", "true");
     loopV.setAttribute("webkit-playsinline", "true");
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    activeVideoRef.current = c1;
     const clearStartupWatchdog = () => {
       if (startupWatchdogRef.current !== null) {
         window.clearTimeout(startupWatchdogRef.current);
@@ -104,7 +106,8 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       setPlaybackBlocked(true);
       setReduce(true);
     };
-    const playbackStarted = () => {
+    const playbackStarted = (event: Event) => {
+      if (event.currentTarget !== activeVideoRef.current) return;
       playbackStartedRef.current = true;
       clearStartupWatchdog();
       clearStallWatchdog();
@@ -132,10 +135,10 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     };
     const showBufferingFallback = (event: Event) => {
       const video = event.currentTarget as HTMLVideoElement | null;
-      if (!video || video.paused || video.ended || !playbackStartedRef.current || stallWatchdogRef.current !== null) return;
+      if (!video || video !== activeVideoRef.current || video.paused || video.ended || !playbackStartedRef.current || stallWatchdogRef.current !== null) return;
       stallWatchdogRef.current = window.setTimeout(() => {
         stallWatchdogRef.current = null;
-        if (video.paused || video.ended || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
+        if (video !== activeVideoRef.current || video.paused || video.ended || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
         setPlaybackBlocked(true);
         setReduce(true);
       }, 2800);
@@ -156,13 +159,16 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       }
     };
     const toC2 = () => {
+      if (activeVideoRef.current !== c1) return;
       if (motion.matches && !userRequestedFilm.current) {
         pauseForReducedMotion();
         return;
       }
       // Keep the last frame of clip 1 visible until clip 2 actually starts.
       // On a slow connection `play()` can wait for enough data to decode.
-      void c2.play().then(() => setPhase("c2")).catch(failPlayback);
+      armStartupWatchdog();
+      activeVideoRef.current = c2;
+      void c2.play().then(() => { if (activeVideoRef.current === c2) setPhase("c2"); }).catch(() => { if (activeVideoRef.current === c2) failPlayback(); });
       if (!loopQueued) {
         loopQueued = true;
         loopV.preload = "auto";
@@ -170,12 +176,15 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       }
     };
     const toLoop = () => {
+      if (activeVideoRef.current !== c2) return;
       if (motion.matches && !userRequestedFilm.current) {
         pauseForReducedMotion();
         return;
       }
       // The same buffer-safe handoff applies to the final looping shot.
-      void loopV.play().then(() => setPhase("loop")).catch(failPlayback);
+      armStartupWatchdog();
+      activeVideoRef.current = loopV;
+      void loopV.play().then(() => { if (activeVideoRef.current === loopV) setPhase("loop"); }).catch(() => { if (activeVideoRef.current === loopV) failPlayback(); });
     };
     c1.addEventListener("timeupdate", onTime);
     c1.addEventListener("ended", toC2);
@@ -183,9 +192,10 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     c1.addEventListener("playing", playbackStarted);
     c2.addEventListener("playing", playbackStarted);
     loopV.addEventListener("playing", playbackStarted);
-    c1.addEventListener("error", failPlayback);
-    c2.addEventListener("error", failPlayback);
-    loopV.addEventListener("error", failPlayback);
+    const onVideoError = (event: Event) => { if (event.currentTarget === activeVideoRef.current) failPlayback(); };
+    c1.addEventListener("error", onVideoError);
+    c2.addEventListener("error", onVideoError);
+    loopV.addEventListener("error", onVideoError);
     c1.addEventListener("waiting", showBufferingFallback);
     c2.addEventListener("waiting", showBufferingFallback);
     loopV.addEventListener("waiting", showBufferingFallback);
@@ -199,7 +209,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       pauseForReducedMotion();
     } else {
       armStartupWatchdog();
-      void c1.play().catch(failPlayback); // autoplay blocked -> show an explicit play control
+      void c1.play().catch(() => { if (activeVideoRef.current === c1 && !playbackStartedRef.current) failPlayback(); }); // autoplay blocked -> show an explicit play control
     }
     return () => {
       c1.removeEventListener("timeupdate", onTime);
@@ -208,9 +218,9 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       c1.removeEventListener("playing", playbackStarted);
       c2.removeEventListener("playing", playbackStarted);
       loopV.removeEventListener("playing", playbackStarted);
-      c1.removeEventListener("error", failPlayback);
-      c2.removeEventListener("error", failPlayback);
-      loopV.removeEventListener("error", failPlayback);
+      c1.removeEventListener("error", onVideoError);
+      c2.removeEventListener("error", onVideoError);
+      loopV.removeEventListener("error", onVideoError);
       c1.removeEventListener("waiting", showBufferingFallback);
       c2.removeEventListener("waiting", showBufferingFallback);
       loopV.removeEventListener("waiting", showBufferingFallback);
@@ -220,6 +230,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       motion.removeEventListener("change", pauseForReducedMotion);
       clearStartupWatchdog();
       clearStallWatchdog();
+      activeVideoRef.current = null;
     };
   }, []);
 
@@ -237,9 +248,11 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     const retry = () => {
       if (document.hidden || !video.paused) return;
       void video.play().then(() => {
+        if (activeVideoRef.current !== video || window.matchMedia("(prefers-reduced-motion: reduce)").matches && !userRequestedFilm.current) return;
         setPlaybackBlocked(false);
         setReduce(false);
       }).catch(() => {
+        if (activeVideoRef.current !== video || playbackStartedRef.current) return;
         setPlaybackBlocked(true);
         setReduce(true);
       });
@@ -256,6 +269,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     const second = c2Ref.current;
     const loop = loopRef.current;
     if (!first) return;
+    activeVideoRef.current = first;
     userRequestedFilm.current = true;
     playbackStartedRef.current = false;
     if (startupWatchdogRef.current !== null) window.clearTimeout(startupWatchdogRef.current);
@@ -279,6 +293,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     setReduce(false);
     setPlaybackBlocked(false);
     void first.play().catch(() => {
+      if (activeVideoRef.current !== first || playbackStartedRef.current) return;
       setReduce(true);
       setPlaybackBlocked(true);
     });
@@ -320,6 +335,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       >
         <source src="/intro.mp4" type="video/mp4" media="(min-width: 769px)" />
         <source src="/intro-mobile-portrait.mp4" type="video/mp4" media="(max-width: 768px) and (orientation: portrait)" />
+        <source src="/intro.mp4" type="video/mp4" media="(orientation: landscape)" />
         <source src="/intro-mobile.mp4" type="video/mp4" />
       </video>
       <video

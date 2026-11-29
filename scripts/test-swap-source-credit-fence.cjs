@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
+h.setMock('../../shared/verificationSourceRollout',{SOURCE_LEVEL_FENCE_READY:true});
+h.setMock('../shared/verificationSourceRollout',{SOURCE_LEVEL_FENCE_READY:true});
+h.setMock('./swapStockOperations',{assertStockExecution:async()=>{},assertStockPrepared:async()=>{},releaseClosedClaim:async()=>{},queueCompensatedRelease:async()=>{}});
+h.setMock('./lib/shared_stock_sync',{assertFreshSharedStock:async()=>{}});
+h.setMock('./lib/rentalSwapAuthority',{swapAuthorityAvailable:()=>true,rentalItemSwapFeatureReady:()=>true,assertSwapAuthorityAvailable:()=>{}});
+process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL='true';
+const swaps=h.load('convex/rentalSwapState.ts');
+const source=h.put('bookings',{accountId:'account-one',diditProviderPendingRevision:1});
+const booking=h.put('bookings',{accountId:'account-one',status:'confirmed',verificationReusedFrom:source._id});
+const swap=h.put('rental_item_swaps',{bookingId:booking._id,status:'accepted',acceptedAt:1,acceptanceText:'Accepted',quote:{deltaPence:0},creditAppliedPence:0});booking.activeItemSwapId=swap._id;
+(async()=>{await assert.rejects(swaps.apply.handler({db:h.db},{id:swap._id}),/Verification source needs checking/);assert.equal(booking.activeItemSwapId,swap._id);assert.equal(swap.status,'accepted');console.log('PASS no-card swap remains locked during source reconciliation.');})().catch(error=>{console.error(error);process.exitCode=1});

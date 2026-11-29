@@ -5,13 +5,13 @@ process.env.RESEND_API_KEY='fixture-resend-key';process.env.RESEND_FROM='DB Cine
 const claims=load('convex/accountCodeClaims.ts'),cartData=load('convex/checkoutCartData.ts'),codes=load('convex/accountCodes.ts'),carts=load('convex/checkoutCarts.ts'),accounts=load('convex/accounts.ts'),inbox=load('convex/emailInbox.ts');
 const {legalVersionForPolicy,CURRENT_PRIVACY_NOTICE_VERSION}=load('shared/legalVersioning.ts'),policy={setupIntentSecurityEnabled:true},termsVersion=legalVersionForPolicy(policy);
 const scheduled=[];const emailContext={db,runMutation:async(ref,a)=>inbox[String(ref).split('.').pop()].handler(emailContext,a),runAction:async(ref,a)=>{assert.match(String(ref),/sendBusinessReply/);outbox.push({html:a.html});return{sent:true,messageId:'<account-cart@mail.example.invalid>'};}};
-const ctx={db,scheduler:{runAfter:async(...args)=>scheduled.push(args)},runMutation:async(ref,a)=>(ref.startsWith('accountCodeClaims.')?claims:ref.startsWith('checkoutCartData.')?cartData:accounts)[ref.split('.')[1]].handler(ctx,a),runQuery:async(ref,a)=>ref==='settings.get'?policy:accounts[ref.split('.')[1]].handler(ctx,a),runAction:async(ref,a)=>{assert.match(String(ref),/sendCheckoutCartEmail/);return inbox.sendCheckoutCartEmail.handler(emailContext,a);}};
+const ctx={db,scheduler:{runAfter:async(...args)=>scheduled.push(args)},runMutation:async(ref,a)=>(ref.startsWith('accountCodeClaims.')?claims:ref.startsWith('checkoutCartData.')?cartData:accounts)[ref.split('.')[1]].handler(ctx,a),runQuery:async(ref,a)=>ref==='settings.get'?policy:ref==='accountCodeClaims.normalizeReturnBooking'?claims.normalizeReturnBooking.handler(ctx,a):accounts[ref.split('.')[1]].handler(ctx,a),runAction:async(ref,a)=>{assert.match(String(ref),/sendCheckoutCartEmail/);return inbox.sendCheckoutCartEmail.handler(emailContext,a);}};
 const codeFromMail=()=>outbox.at(-1).html.match(/<strong>(\d{6})<\/strong>/)[1];
 (async()=>{
  const unit=put('inventory_units',{quantityOwned:1,name:'QA kit'}),listing=put('listings',{active:true,title:'QA camera',slug:'qa-camera',category:'Cameras',itemType:'camera-body',components:[{inventoryUnitId:unit._id,qty:1}],pricing:{daily:50},depositAmount:1000});
  const start=Date.UTC(2030,0,7),end=start+86400000,lines=[{listingId:listing._id,start,end}];
  const cart=await carts.email.handler(ctx,{email:'new@example.invalid',lines});assert(outbox.at(-1).html.includes(cart.url));
- const saved=await cartData.get.handler(ctx,{shareKey:cart.shareKey});assert.equal(saved.items[0].start,'2030-01-07');assert.equal(saved.available,true);
+ const saved=await cartData.get.handler(ctx,{shareKey:cart.shareKey});assert.equal(saved.items[0].start,'2030-01-07');assert.equal(saved.available,null,'Dates without collection and return times cannot establish availability');assert.equal(saved.availabilityCheckFailed,false,'Missing times are not an inventory-system failure');
  const request=await codes.request.handler(ctx,{email:'new@example.invalid',name:'Booking Person',phone:'07700123456',purpose:'setup',cartKey:cart.shareKey});
  assert.equal((await db.query('accounts').collect()).length,0,'No account/session exists before email proof and password choice');
  const code=codeFromMail();assert.equal(tables.get('account_codes')[0].codeHash.includes(code),false);
@@ -54,6 +54,10 @@ const codeFromMail=()=>outbox.at(-1).html.match(/<strong>(\d{6})<\/strong>/)[1];
  assert.equal(await accounts._byToken.handler(ctx,{token:oldSession}),null,'Password reset revokes old sessions');
  await assert.rejects(accounts.signIn.handler(ctx,{email:account.email,password:'Eight888'}),/incorrect|Invalid/i);
  assert((await accounts.signIn.handler(ctx,{email:account.email,password:'Reset888'})).token);
+ put('accounts',{email:'invalid-target@example.invalid',hash:'test-hash',salt:'test-salt',emailVerifiedAt:Date.now()});
+ const invalidReset=await codes.request.handler(ctx,{email:'invalid-target@example.invalid',purpose:'reset',next:'chat',bookingId:'//invalid.example'});assert.equal(invalidReset.returnBookingId,null);
+ const invalidTargetLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/setup[^"]*)"/)[1].replace(/&amp;/g,'&'));
+ assert.equal(invalidTargetLink.searchParams.get('next'),'chat');assert.equal(invalidTargetLink.searchParams.get('rental'),null,'Malformed rental IDs do not prevent reset or appear in the email');
  const sends=outbox.length;await codes.request.handler(ctx,{email:'missing@example.invalid',purpose:'reset'});assert.equal(outbox.length,sends,'Unknown reset email does not create account or send email');
  const locked=await codes.request.handler(ctx,{email:'locked@example.invalid',name:'Locked',phone:'07700',purpose:'setup'}),lockedCode=codeFromMail();for(let i=0;i<5;i++)await assert.rejects(codes.verify.handler(ctx,{challenge:locked.challenge,code:'000000'}),/Invalid/);await assert.rejects(codes.verify.handler(ctx,{challenge:locked.challenge,code:lockedCode}),/Invalid/);
  const expiring=await codes.request.handler(ctx,{email:'expired@example.invalid',name:'Expiry',phone:'07700',purpose:'setup'}),expiryCode=codeFromMail();const expiry=tables.get('account_codes').at(-1);await db.patch(expiry._id,{expiresAt:Date.now()-1});await assert.rejects(codes.verify.handler(ctx,{challenge:expiring.challenge,code:expiryCode}),/Invalid/);

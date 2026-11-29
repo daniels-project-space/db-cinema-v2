@@ -48,7 +48,7 @@ for (const file of renterCheckoutSurfaces) {
 }
 
 const addToKit = bookingPanel.slice(bookingPanel.indexOf("function addToKit()"), bookingPanel.indexOf("return (", bookingPanel.indexOf("function addToKit()")));
-assert.match(addToKit, /cart\.add\(/, "Listing booking adds the item to the basket");
+assert.match(addToKit, /await cart\.addAsync\(/, "Listing booking waits for the basket update");
 assert.doesNotMatch(addToKit, /pickupTime|returnTime/, "Adding an item does not request or persist exact handover times");
 assert.match(bookingPanel, /Exact pickup and return times are chosen at checkout\./, "Listing page tells renters when exact times are selected");
 assert.doesNotMatch(bookingPanel, /Date-based estimate\. Confirm exact times and final price at checkout; delivery is quoted separately\./, "Listing panel avoids duplicated date-estimate copy");
@@ -63,10 +63,11 @@ for (const [name, source] of [["cart page", cartPage], ["cart drawer", cartDrawe
 }
 assert.match(checkout, /import \{ CartItemTimes \} from "@\/components\/cart\/CartItemTimes"/, "Checkout owns the exact time controls");
 assert.match(checkout, /<CartItemTimes\b/, "Checkout renders the exact time controls for basket items");
-assert.match(cartProvider, /dateOnlyCartEntry\(item\)/, "The shared cart-add boundary strips clocks from every add source");
-assert.match(cartProvider, /\.\.\.dateOnlyItem, key/, "New basket rows persist dates only, even if a caller supplies times");
+const cartAdditions = read("shared/cartAdditions.ts");
+assert.match(cartProvider, /planCartAdditions\(current, incoming\)/, "The shared cart-add boundary plans each batch atomically");
+assert.match(cartAdditions, /dateOnlyCartEntry\(item\)/, "New basket rows persist dates only, even if a caller supplies times");
 for (const [name, source] of [["recommendation add", recommendations], ["kit-compatibility add", kitCompatibility], ["assembly add", assemblyPage], ["Gaffer add", gafferTools]]) {
-  assert.match(source, /cart\.add\(/, `${name} is included in the cart-entry audit`);
+  assert.match(source, /cart\.add(?:Many)?Async\(/, `${name} is included in the asynchronous cart-entry audit`);
 }
 const cartEntrySource = read("shared/cartEntry.ts");
 assert.match(cartEntrySource, /delete entry\.pickupTime;[\s\S]*delete entry\.returnTime;/, "The shared entry normalizer removes both exact handover clocks");
@@ -77,7 +78,7 @@ assert.deepEqual(normalizedEntry, { listingId: "sony-fx3", start: "2030-11-06", 
 assert.match(botBubble, /checkoutTimeCheckPending/, "Gaffer can add a dated item without exact clocks and defers its stock check to checkout");
 assert.doesNotMatch(botBubble, /Choose dates and times/, "Gaffer does not ask renters for exact times before checkout");
 assert.match(checkout, /Pick up in Trafalgar Square/, "Checkout exposes the pickup location to assistive technology");
-assert.match(checkout, /In Trafalgar Square/, "Checkout visibly names the pickup area");
+assert.match(checkout, /Collect and return in Trafalgar Square/, "Checkout visibly names the pickup area");
 assert.match(checkout, /Delivery, quoted by distance/, "Delivery remains a distinct fulfilment choice");
 
 process.stdout.write("PASS checkout renter entrypoints: add-to-kit and basket stay date-only; exact times and fulfilment controls are selected in checkout.\n");

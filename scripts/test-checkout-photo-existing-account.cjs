@@ -1,0 +1,32 @@
+const assert = require("node:assert/strict");
+const { load, db, put } = require("./lib/rentalTestHarness.cjs");
+const bookings = load("convex/bookings.ts");
+const adoption = load("convex/checkoutPhotoAdoption.ts");
+const now = Date.now();
+const email = "existing-photo@example.invalid";
+const account = put("accounts", { email, emailVerifiedAt: now - 1000, avatarStorageId: "missing-avatar", avatarOwnedStorageId: "missing-avatar" });
+const booking = put("bookings", { status: "pending_payment", verificationProvider: "didit", accountId: account._id, accountAccessRequired: false, checkoutPhotoAutoAdopt: true, guestEmail: email, checkoutRecipientEmail: email, currency: "GBP", lineItems: [], checkoutExpectedAmountPence: 100, stripeCheckoutSessionId: "cs_existing_photo" });
+const photo = put("checkout_profile_photos", { email, bookingId: booking._id, storageId: "photo-existing", contentType: "image/png", size: 12, expiresAt: now + 60000 });
+const jobs = [];
+const metadata = new Map([[photo.storageId, { contentType: photo.contentType, size: photo.size }]]);
+db.system.get = async id => metadata.get(id) ?? null;
+const ctx = { db, scheduler: { runAfter: async (...args) => jobs.push(args) } };
+
+(async () => {
+  await bookings.recordPaidCheckoutReceipt.handler(ctx, { bookingId: booking._id, sessionId: "cs_existing_photo", paymentIntentId: "pi_existing_photo", amountTotalPence: 100, currency: "GBP", paymentStatus: "paid", checkoutRecipientEmail: email });
+  const job = jobs.find(item => String(item[1]) === "checkoutPhotoAdoption.autoAdopt" && item[2].bookingId === booking._id);
+  assert(job, "A paid authenticated booking schedules photo adoption without requiring a new account bootstrap");
+  assert.equal(await adoption.autoAdopt.handler(ctx, job[2]), true, "A missing old avatar must not prevent adopting the required uploaded photo");
+  assert.equal(account.avatarStorageId, photo.storageId);
+  assert.equal(await adoption.autoAdopt.handler(ctx, job[2]), false, "Paid receipt retries cannot overwrite an adopted photo");
+  const changedAccount = put("accounts", { email: "changed-photo@example.invalid", emailVerifiedAt: now - 1000, avatarUploadRevision: 1 });
+  const changedBooking = put("bookings", { status:"confirmed", accountId:changedAccount._id, accountAccessRequired:false, checkoutPhotoAutoAdopt:true, checkoutPhotoExpectedAvatarRevision:0, guestEmail:changedAccount.email, paidCheckoutRecipientEmail:changedAccount.email, checkoutRecipientEmail:changedAccount.email, checkoutPaidAt:now-500, stripeCheckoutSessionId:"cs_changed", stripePaymentIntentId:"pi_changed", checkoutPaymentStatus:"paid", checkoutExpectedAmountPence:100, checkoutPaymentAmountPence:100, checkoutPaymentCurrency:"GBP", currency:"GBP" });
+  const changedPhoto = put("checkout_profile_photos", { email:changedAccount.email, bookingId:changedBooking._id, storageId:"changed-staged", contentType:"image/png", size:12, expiresAt:now+60000 });
+  metadata.set(changedPhoto.storageId, { contentType:changedPhoto.contentType, size:changedPhoto.size });
+  assert.equal(await adoption.autoAdopt.handler(ctx, { accountId:changedAccount._id, bookingId:changedBooking._id }), false, 'a later user photo change or removal prevents an older checkout upload from being automatically restored');
+  assert.equal(changedAccount.avatarStorageId, undefined);
+  assert(await db.get(changedPhoto._id), 'the unadopted upload remains available to the explicit ownership-checked choice');
+  changedAccount.avatarUploadRevision = 0;
+  assert.equal(await adoption.autoAdopt.handler(ctx, { accountId:changedAccount._id, bookingId:changedBooking._id }), true, 'the same paid and owned photo is otherwise eligible when no later profile change exists');
+  console.log("PASS checkout photo for an existing verified account after a matched paid receipt.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

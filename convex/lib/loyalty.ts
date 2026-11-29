@@ -1,6 +1,6 @@
 import { qualifyingRentalCount } from "../../shared/loyalty";
 import { loyaltyPercent } from "../../shared/rentalBenefits";
-import { belongsToRentalAccount } from "./rentalAccount";
+import { belongsToRentalAccount, hasUniqueVerifiedRentalEmail } from "./rentalAccount";
 import { customerReviewGate } from "./reviewEligibility";
 import { cleanCompletedRental } from "./cleanCompletedRental";
 export const ENCORE_POLICY_VERSION="reviewed-clean-completed-rental-earned-v6";
@@ -49,9 +49,10 @@ function validEncoreReview(review:any,booking:any,account:any){
  * The email compatibility feed is capped before filtering linked rows. */
 async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCORE_BOOKING_SCAN){
  if(!Number.isInteger(maxBookings)||maxBookings<1||maxBookings>MAX_ENCORE_BOOKING_SCAN)throw Error("Invalid loyalty history limit.");
+ const uniqueLegacyOwner=await hasUniqueVerifiedRentalEmail(ctx,account);
  const [linked,byEmail]=await Promise.all([
   ctx.db.query("bookings").withIndex("by_account_status",(q:any)=>q.eq("accountId",account._id).eq("status","returned")).order("desc").take(maxBookings+1),
-  ctx.db.query("bookings").withIndex("by_guestEmail_status",(q:any)=>q.eq("guestEmail",account.email.trim().toLowerCase()).eq("status","returned")).order("desc").take(maxBookings+1),
+  uniqueLegacyOwner ? ctx.db.query("bookings").withIndex("by_guestEmail_status",(q:any)=>q.eq("guestEmail",account.email.trim().toLowerCase()).eq("status","returned")).order("desc").take(maxBookings+1) : Promise.resolve([]),
  ]);
  const legacy=byEmail.filter((booking:any)=>booking.accountId==null);
  const bookings=[...new Map([...linked,...legacy].map((booking:any)=>[String(booking._id),booking])).values()]
@@ -62,7 +63,7 @@ async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCO
  const preserveLegacy=LEGACY_ENCORE_POLICY_VERSIONS.includes(account.loyaltyPolicyVersion);
  let hasCleanCompletedRental=false;
  for(const booking of bookings.slice(0,maxBookings)){
-  if(!belongsToRentalAccount(booking,account)||encoreGate(booking))continue;
+  if((!booking.accountId&&!uniqueLegacyOwner)||!belongsToRentalAccount(booking,account)||encoreGate(booking))continue;
   const review=await ctx.db.query("reviews").withIndex("by_booking",(q:any)=>q.eq("verifiedBookingId",booking._id)).first();
   const reviewed=validEncoreReview(review,booking,account);
   if(!reviewed&&hasCleanCompletedRental&&!preserveLegacy)continue;

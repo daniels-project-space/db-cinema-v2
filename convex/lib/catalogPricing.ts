@@ -1,6 +1,6 @@
 import { quote } from "./pricing";
 import { weekendDays } from "../../shared/membership";
-import { rentalPricingDays } from "../../shared/rentalDuration";
+import { assertMinimumRentalDays, rentalPricingDays } from "../../shared/rentalDuration";
 import { isMarketingOnly } from "./marketingInventory";
 import { deriveItemType } from "./taxonomy";
 
@@ -10,6 +10,7 @@ export async function repriceRentalLines(ctx: any, items: { listingId: any; star
     const listing: any = listings[index];
     if (!listing || !listing.active) return null;
     const days = rentalPricingDays(item.start, item.end, item.pickupTime, item.returnTime);
+    assertMinimumRentalDays(days, listing.minimumRentalDays, listing.title);
     const priced = quote(listing.pricing, days);
     return { title: listing.title, total: priced.total, deposit: listing.depositAmount ?? 0, dailyRate: quote(listing.pricing, 1).perDay,
       weekendSaving: weekendDays(item.start, item.end) ? Math.max(0, priced.total - quote(listing.pricing, days - 1).total) : 0,

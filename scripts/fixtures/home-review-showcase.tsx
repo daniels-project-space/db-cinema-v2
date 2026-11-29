@@ -7,7 +7,7 @@ import { ReviewCarousel } from "../../src/components/ReviewCarousel";
 const hyggloReviews: VerifiedHyggloHighlight[] = Array.from({ length: 100 }, (_, index) => ({
   _id: `home-fixture-${index}`,
   author: `Renter ${index + 1}`,
-  authorImage: `/broken-review-photo.jpg?source=featured&index=${index}&view=${encodeURIComponent(new URLSearchParams(window.location.search).get("view") ?? "default")}`,
+  authorImage: index === 1 ? "/images/home/maintained-cinema-gear-20261028.webp" : `/broken-review-photo.jpg?source=featured&index=${index}&view=${encodeURIComponent(new URLSearchParams(window.location.search).get("view") ?? "default")}`,
   rating: 5,
   text: index === 0 ? "A carefully prepared kit, a lovely handover and a team that made our shoot simple. ".repeat(5) : `A clear, helpful rental experience for review fixture ${index + 1}.`,
   product: index % 2 === 0 ? "Sony FX3" : "24–70mm lens",

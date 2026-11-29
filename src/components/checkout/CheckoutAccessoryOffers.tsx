@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { Component, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useCart, type CartItem } from "@/components/cart/CartProvider";
@@ -9,8 +9,41 @@ import { formatGbp } from "@/lib/pricing";
 import { dayMs } from "@/lib/dates";
 import { CHECKOUT_ACCESSORY_OFFER, CHECKOUT_ACCESSORY_OFFER_LIMIT } from "../../../shared/checkoutAccessoryOffer";
 
+class AccessoryOfferBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { console.error("Checkout accessory offers unavailable; checkout and stock checks remain separate."); }
+  render() {
+    return this.state.failed
+      ? <p role="status" className="my-4 text-xs text-white/50">Accessory offers are temporarily unavailable.</p>
+      : this.props.children;
+  }
+}
+
 export function CheckoutAccessoryOffers({ items }: { items: CartItem[] }) {
+  const scope = JSON.stringify(items.map(item => [item.listingId, item.start, item.end, item.pickupTime, item.returnTime, item.offerType]));
+  return <AccessoryOfferBoundary key={scope}><AccessoryOffers items={items} /></AccessoryOfferBoundary>;
+}
+
+function AccessoryOffers({ items }: { items: CartItem[] }) {
   const cart = useCart();
+  const [adding, setAdding] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const pending = useRef(false);
+  async function addAccessory(item: Omit<CartItem, "key">) {
+    if (pending.current) return;
+    pending.current = true;
+    setAdding(item.listingId);
+    setAddError(null);
+    try {
+      if (!await cart.addAsync(item)) setAddError("Couldn’t add this accessory. Check your basket.");
+    } catch {
+      setAddError("Couldn’t confirm the update. Check your basket before trying again.");
+    } finally {
+      pending.current = false;
+      setAdding(null);
+    }
+  }
   const ready = items.length > 0 && items.every(item => item.pickupTime && item.returnTime &&
     !(item.start === item.end && item.returnTime! <= item.pickupTime!));
   const args = useMemo(() => ({ items: items.map(item => ({
@@ -36,7 +69,7 @@ export function CheckoutAccessoryOffers({ items }: { items: CartItem[] }) {
     </div>
     <div className="space-y-2">
       {result.offers.map(offer => {
-        const alreadyAdded = items.some(item => item.listingId === offer.listingId);
+        const alreadyAdded = items.some(item => item.listingId === offer.listingId && item.start === offer.start && item.end === offer.end && item.pickupTime === offer.pickupTime && item.returnTime === offer.returnTime);
         const accessory: Omit<CartItem, "key"> = {
           listingId: offer.listingId,
           slug: offer.slug,
@@ -65,13 +98,14 @@ export function CheckoutAccessoryOffers({ items }: { items: CartItem[] }) {
               <span className="text-[10px] text-emerald-200/80">{offer.percent}% off</span>
             </div>
           </div>
-          <button type="button" disabled={alreadyAdded} onClick={() => cart.add(accessory)}
+          <button type="button" disabled={alreadyAdded || adding !== null} onClick={() => void addAccessory(accessory)}
             className="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg border border-accent-200/30 bg-accent-200/[.11] px-2.5 text-[11px] font-medium text-accent-50 transition hover:bg-accent-200/[.2] disabled:cursor-not-allowed disabled:opacity-40">
             <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg>
-            Add
+            {adding === offer.listingId ? "Adding…" : "Add"}
           </button>
         </article>;
       })}
     </div>
+    {addError && <p role="alert" className="mt-3 text-xs text-amber-200">{addError}</p>}
   </section>;
 }

@@ -87,7 +87,7 @@ async function removeChromeProfileWithRetry(directory) {
   };
   await esbuild.build({ entryPoints: [path.join(__dirname, "fixtures/home-review-showcase.tsx")], outfile: path.join(directory, "fixture.js"), bundle: true, platform: "browser", format: "iife", jsx: "automatic", tsconfig: path.join(root, "tsconfig.json"), plugins: [mocks], define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
   const css = await postcss([require("@tailwindcss/postcss")({ base: root })]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
-  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#08080a;color:white}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>';
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#08080a;color:white}</style></head><body><div id="root"></div><script>if(new URLSearchParams(location.search).get("view")==="320"){const original=requestAnimationFrame,seen=new WeakSet();window.requestAnimationFrame=callback=>original(time=>{const first=!seen.has(callback);seen.add(callback);callback(first?time-100:time)});window.__negativeCounts=[];new MutationObserver(()=>{document.querySelectorAll(\'[aria-label="Rental and review figures"] [aria-hidden="true"]\').forEach(node=>{if(node.textContent.includes("-"))window.__negativeCounts.push(node.textContent)})}).observe(document.getElementById("root"),{subtree:true,childList:true,characterData:true})}</script><script src="/fixture.js"></script></body></html>';
   const image = path.join(root, "public/images/home/maintained-cinema-gear-20261028.webp");
   let brokenPhotoRequests = 0;
   let brokenNativePhotoRequests = 0;
@@ -114,6 +114,13 @@ async function removeChromeProfileWithRetry(directory) {
     assert(port, "Chrome starts for the local visual fixture");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect();
+    const browserErrors = [];
+    const requestUrls = new Map();
+    browser.on(event => {
+      if (event.method === "Network.requestWillBeSent") requestUrls.set(event.params.requestId, event.params.request.url);
+      if (event.method === "Runtime.exceptionThrown") browserErrors.push(event.params.exceptionDetails.exception?.description ?? event.params.exceptionDetails.text);
+      if (event.method === "Network.loadingFailed") browserErrors.push(`Network: ${event.params.errorText} ${requestUrls.get(event.params.requestId) ?? "unknown"}`);
+    });
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
     await browser.cmd("Network.enable");
@@ -130,7 +137,7 @@ async function removeChromeProfileWithRetry(directory) {
         await waitForCondition(() => browser.evaluate(`!!document.querySelector('${featuredCard}')`), `the featured review tile at ${width}px`);
       } catch (error) {
         const pageState = await browser.evaluate(`(() => ({readyState:document.readyState,href:location.href,root:document.querySelector('#root')?.innerHTML.slice(0,1200),body:document.body.innerText.slice(0,500)}))()`);
-        throw new Error(`${error.message}; page state: ${JSON.stringify(pageState)}`);
+        throw new Error(`${error.message}; page state: ${JSON.stringify(pageState)}; browser errors: ${JSON.stringify(browserErrors.slice(-10))}`);
       }
       const emptyReviewFallback = await browser.evaluate(`(() => {const card=document.querySelector('[data-testid="empty-review-fallback"] [data-testid="hygglo-trust-card"]');return{href:card?.getAttribute('href'),label:card?.getAttribute('aria-label'),copy:card?.textContent,eye:!!card?.querySelector('[data-testid="review-eye-glyph"]')}})()`);
       assert.equal(emptyReviewFallback.href, "/#reviews", `An empty review feed leaves a useful link at ${width}px`);
@@ -159,6 +166,8 @@ async function removeChromeProfileWithRetry(directory) {
       const initial = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),eye=tile.querySelector('[data-testid="review-eye-glyph"]'),label=tile.querySelector('span.inline-flex'),panel=tile.querySelector('.hygglo-trust-review-panel'),quote=tile.querySelector('blockquote'),r=tile.getBoundingClientRect(),e=eye.getBoundingClientRect(),l=label.getBoundingClientRect();return{href:tile.getAttribute('href'),height:r.height,eye:{width:e.width,height:e.height,left:e.left,right:e.right},label:{text:label.textContent.trim(),left:l.left,right:l.right,width:label.clientWidth,scrollWidth:label.scrollWidth},tile:{left:r.left,right:r.right},blur:getComputedStyle(panel).backdropFilter,lineClamp:getComputedStyle(quote).webkitLineClamp,rows:document.querySelectorAll('[data-testid=hygglo-review-row]').length,trackState:getComputedStyle(document.querySelector('.hygglo-review-track')).animationPlayState}})()`);
       assert.equal(initial.href, "/#reviews", `Featured tile links to the review section at ${width}px`);
       assert.equal(initial.label.text, "Trust that is earned", `The complete trust label remains present at ${width}px`);
+      assert(parseFloat(await browser.evaluate(`getComputedStyle(document.querySelector('${card} span.inline-flex')).fontSize`)) >= (width >= 1280 ? 10 : width >= 640 ? 9 : 8), `The trust label keeps its responsive font-size floor at ${width}px`);
+      assert(await browser.evaluate(`(()=>{const tile=document.querySelector('${card}'),label=tile.querySelector('span.inline-flex'),panel=tile.querySelector('.hygglo-trust-review-panel');return label.getBoundingClientRect().bottom<=panel.getBoundingClientRect().top})()`), `The wrapped trust label stays above the review at ${width}px`);
       assert(initial.label.scrollWidth <= initial.label.width && initial.label.left >= initial.tile.left && initial.label.right <= initial.eye.left && initial.eye.right <= initial.tile.right, `The trust label and standalone eye stay fully inside the tile without clipping or overlap at ${width}px: ${JSON.stringify(initial)}`);
       assert(initial.eye.width >= 36 && initial.eye.height >= 36, `The standalone eye stays large at ${width}px: ${JSON.stringify(initial)}`);
       assert.match(initial.blur, /blur\(/, `The review sits on a frosted glass card at ${width}px`);
@@ -166,9 +175,17 @@ async function removeChromeProfileWithRetry(directory) {
       assert.equal(initial.rows, 3, `All 100 source reviews render into three marquee rows at ${width}px`);
       assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"]')).some(card=>/hygglo/i.test(card.textContent))`), false, `Individual review cards do not display the marketplace name at ${width}px`);
       assert.equal(initial.trackState, "running", `The review marquee starts moving at ${width}px`);
+      await browser.evaluate(`document.querySelectorAll('[data-testid="hygglo-review-card"] img[src="/images/home/maintained-cinema-gear-20261028.webp"]').forEach(img=>img.loading='eager')`);
+      await waitForCondition(() => browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"] img[src="/images/home/maintained-cinema-gear-20261028.webp"]')).some(img=>img.complete && img.naturalWidth>0 && Number(getComputedStyle(img).opacity)===1)`), `a successfully loaded review photo at ${width}px`);
+      assert.equal(await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="hygglo-review-card"] img')).every(img=>Number(getComputedStyle(img).opacity)===0 || (img.complete && img.naturalWidth>0))`), true, `Loading or broken review photos never show a broken-image icon at ${width}px`);
       if ([320, 390, 1024, 1440, 2560].includes(width)) {
         const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
         fs.writeFileSync(`/tmp/dbcinema-home-review-${width}.png`, Buffer.from(screenshot.data, "base64"));
+      }
+      if (width === 320) {
+        await browser.evaluate(`document.querySelector('[aria-label="Rental and review figures"]').scrollIntoView({block:"center",behavior:"instant"})`);
+        await delay(250);
+        assert.deepEqual(await browser.evaluate("window.__negativeCounts"), [], "A frame timestamp earlier than the animation start never displays negative rental figures");
       }
       if (width === 390) {
         const beforeRotation = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),panel=tile.querySelector('.hygglo-trust-review-panel'),quote=tile.querySelector('blockquote'),tileRect=tile.getBoundingClientRect(),panelRect=panel.getBoundingClientRect();return{text:quote.textContent,width:tileRect.width,height:tileRect.height,panelTop:panelRect.top,panelHeight:panelRect.height}})()`);

@@ -89,6 +89,7 @@ export function createResponseTurnGate() {
   const canInterrupt = (event: AgentResponseEvent = {}) => {
     const incoming = eventId(event.event_id);
     const incomingResponseId = responseId(event.response_id);
+    if (incomingResponseId && (closedResponseIds.includes(incomingResponseId) || discardedResponseIds.includes(incomingResponseId))) return false;
     if (incoming !== null && latestCallerEventId !== null && incoming < latestCallerEventId) return false;
     if (incoming !== null && latestStartEventId !== null && incoming < latestStartEventId) return false;
     if (incoming !== null && activeStartEventId !== null && incoming < activeStartEventId) return false;
@@ -143,6 +144,11 @@ export function createResponseTurnGate() {
       if (type === "start") {
         if (incomingId && (closedResponseIds.includes(incomingId) || discardedResponseIds.includes(incomingId))) return false;
         if (incomingId && incomingId === activeResponseId) return false;
+        if (!incomingId && incomingEventId !== null && incomingEventId === activeStartEventId) return false;
+        if (incomingEventId !== null && activeStartEventId !== null && incomingEventId < activeStartEventId) {
+          if (incomingId) remember(discardedResponseIds, incomingId);
+          return false;
+        }
         if (incomingEventId !== null && latestCallerEventId !== null && incomingEventId < latestCallerEventId) {
           audioSuppressedForTurn = true;
           if (incomingId) {
@@ -230,7 +236,8 @@ export function createResponseTurnGate() {
       if (incomingEventId !== null && latestCallerEventId !== null && incomingEventId < latestCallerEventId) return false;
       if (activeResponseAmbiguous) return false;
       if (incomingId && (closedResponseIds.includes(incomingId) || discardedResponseIds.includes(incomingId))) return false;
-      if (!incomingId && text && [...staleResponseText.values()].some(stale => normalizedText(stale) === text)) return false;
+      if (!incomingId && text && text !== normalizedText(activeResponseText) &&
+          [...staleResponseText.values()].some(stale => normalizedText(stale) === text)) return false;
       if (responsePartsObserved && activeResponseId === null && activeStartEventId === null && latestPartCallerTurn === callerTurn) return false;
       if (activeResponseId || activeStartEventId !== null) {
         if (activeMessageObserved || !matchesActive(event)) return false;
@@ -246,7 +253,6 @@ export function createResponseTurnGate() {
         const matchesStaleText = !!text && [...staleResponseText.values()].some(stale =>
           !!normalizedText(stale) && normalizedText(stale) === text);
         if (!incomingId && matchesStaleText && !matchesActiveText) return false;
-        if (!incomingId && staleResponseText.size > 0 && [...staleResponseText.values()].some(Boolean) && !matchesActiveText && !matchesStaleText) return false;
       } else {
         // A final transcript without a matching active start must not bypass
         // the same caller/tool gate that rejected its start event. Otherwise

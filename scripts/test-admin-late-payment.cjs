@@ -9,7 +9,7 @@ const idempotentRefunds = new Map();
 let sessionCreates = 0, refundCreates = 0, loseNextResponse = false;
 class Stripe {
   checkout = {sessions:{
-    create:async (params,options) => { assert.ok(options.idempotencyKey); if(idempotentSessions.has(options.idempotencyKey))return idempotentSessions.get(options.idempotencyKey); sessionCreates++; const id=`cs_test_late_${sessionCreates}`,session={id,url:`https://checkout.stripe.com/c/pay/${id}`,status:'open',payment_status:'unpaid',currency:'gbp',amount_total:params.line_items[0].price_data.unit_amount,metadata:params.metadata,params}; stripeSessions.set(session.id,session);idempotentSessions.set(options.idempotencyKey,session);if(loseNextResponse){loseNextResponse=false;throw Error('Simulated lost Stripe response');}return session; },
+    create:async (params,options) => { assert.ok(options.idempotencyKey); if(idempotentSessions.has(options.idempotencyKey))return idempotentSessions.get(options.idempotencyKey); sessionCreates++; const id=`cs_test_late_${sessionCreates}`,session={id,url:`https://checkout.stripe.com/c/pay/${id}`,mode:params.mode,status:'open',payment_status:'unpaid',currency:'gbp',amount_total:params.line_items[0].price_data.unit_amount,metadata:params.metadata,params}; stripeSessions.set(session.id,session);idempotentSessions.set(options.idempotencyKey,session);if(loseNextResponse){loseNextResponse=false;throw Error('Simulated lost Stripe response');}return session; },
     retrieve:async id => stripeSessions.get(id),
     expire:async id => {const session=stripeSessions.get(id);session.status='expired';return session;},
     list:async function*(){yield* stripeSessions.values();},
@@ -47,11 +47,28 @@ put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:
   const expiredRequest=await db.get(expired.requestId);await db.patch(expiredRequest._id,{expiresAt:Date.now()-1});
   await assert.rejects(payments.sendLateOffer.handler(ctx,sendArgs),/expired or closed/i,'an expired replay cannot claim a fresh offer was sent');
   const freshArgs={...sendArgs,requestKey:'late-payment-request-0002'};
+  const unresolvedHold=put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:unit._id,extensionRequestId:expiredRequest._id,qty:1,start:1,end:2,status:'hold',holdExpiresAt:1,source:'site'});
+  await assert.rejects(payments.sendLateOffer.handler(ctx,freshArgs),/unresolved rental operation/i,'a new offer cannot close an expired offer with unresolved stock');
+  assert.equal(expiredRequest.status,'pending');assert.equal(unresolvedHold.status,'hold');
+  await db.patch(unresolvedHold._id,{status:'cancelled'});
   const sent=await payments.sendLateOffer.handler(ctx,freshArgs),replay=await payments.sendLateOffer.handler(ctx,freshArgs);
   assert.notEqual(sent.requestId,expired.requestId);assert.equal(expiredRequest.status,'expired','expired pending offers do not block a fresh quote');
   assert.equal(sent.requestId,replay.requestId);
   const messages=(tables.get('messages')??[]).filter(message=>message.meta?.kind==='late_extension_offer'&&message.meta.requestId===sent.requestId);
   assert.equal(messages.length,1);assert.equal(messages[0].meta.fingerprint,createHash('sha256').update(quote.quoteFingerprint).digest('hex'));
+  assert.equal(messages[0].meta.lateDays,sendArgs.lateDays);
+  assert.equal(messages[0].meta.items[0].coveredEnd,quote.entries[0].coveredEnd,'The renter sees the exact boundary used by the non-overlapping ledger');
+  assert.equal(messages[0].meta.items[0].coveredTime,quote.entries[0].coveredTime);
+  for(const [token,isAdmin] of [['late-renter',false],[process.env.ADMIN_TOKEN,true]]) {
+    const visible=await extensions.state.handler(ctx,{token,bookingId:booking._id,admin:isAdmin});
+    assert.equal(visible.requests.find(request=>request.id===sent.requestId)?.adminLateOffer,true,'the authorized state identifies an admin-issued offer without exposing its internal terms');
+    assert.equal('adminLateTerms' in visible.requests.find(request=>request.id===sent.requestId),false);
+    assert.equal(visible.requests.find(request=>request.id===sent.requestId).reason,isAdmin?'Late rental and extension offered by the team':undefined,'only admins can read an internal approval rationale');
+  }
+  await assert.rejects(extensions.state.handler(ctx,{token:'late-other',bookingId:booking._id,admin:false}),/not available/i,'another renter cannot read offer state');
+  for (const token of ['late-renter', 'late-other', 'invalid', '']) {
+    assert.equal(await extensions.state.handler(ctx,{token,bookingId:booking._id,admin:true}),null,'a customer cannot obtain admin extension details by setting the admin flag');
+  }
   assert.equal((tables.get('renter_notifications')??[]).find(notice=>notice.eventKey===`rental-message:${messages[0]._id}`)?.notice,'extension_options','the renter receives the extension notification');
   const accept={token:'late-renter',requestId:sent.requestId,expectedFingerprint:messages[0].meta.fingerprint};
   await assert.rejects(payments.acceptLateAndPay.handler(ctx,{...accept,token:'late-other'}),/not available/i);
@@ -66,9 +83,17 @@ put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:
   unboundSession.url=originalUrl;
   const result=await payments.acceptLateAndPay.handler(ctx,accept);
   assert.equal(result.url,'https://checkout.stripe.com/c/pay/cs_test_late_1');assert.equal(sessionCreates,1);
+  unboundSession.mode='setup';await assert.rejects(payments.acceptLateAndPay.handler(ctx,accept),/does not match its approval/i,'a non-payment session cannot be replayed as an extension charge');unboundSession.mode='payment';
   assert.equal((await payments.acceptLateAndPay.handler(ctx,accept)).url,result.url);assert.equal(sessionCreates,1,'acceptance replay reuses the same session');
   const request=await db.get(sent.requestId),session=stripeSessions.get(request.stripePaymentLinkId);
   assert.equal(request.status,'awaiting_payment');assert.equal(session.amount_total,quote.totalPence);
+  await db.patch(booking._id,{status:'returned'});
+  await assert.rejects(payments.acceptLateAndPay.handler(ctx,accept),/confirmed|collected|finished|unavailable/i,'A returned rental cannot reopen its late-extension payment link');
+  assert.equal(sessionCreates,1,'The stale replay never creates another payment session');
+  await db.patch(booking._id,{status:'active'});
+  await db.patch(booking._id,{lineItems:[{...line,title:'Updated lens details'}]});
+  await assert.rejects(payments.acceptLateAndPay.handler(ctx,accept),/rental changed/i,'A changed rental cannot reopen an offer accepted for its old contents');
+  await db.patch(booking._id,{lineItems:[line]});
   await assert.rejects(extensions.bindPayment.handler(ctx,{requestId:request._id,sessionId:session.id,url:'https://checkout.stripe.com.evil.invalid/c/pay/cs_test_late_1'}),/does not match/i,'the shared payment binding rejects spoofed domains');
   await assert.rejects(extensions.bindPayment.handler(ctx,{requestId:request._id,sessionId:session.id,url:'https://checkout.stripe.com/c/pay/cs_test_other'}),/does not match/i,'a different Stripe session cannot be bound');
   const validUrl=session.url;session.url='https://checkout.stripe.com.evil.invalid/c/pay/cs_test_late_1';
@@ -102,7 +127,7 @@ put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:
   assert.equal(secondRequest.status,'awaiting_payment');assert.equal(secondBooking.activeExtensionId,secondRequest._id,'unknown provider outcome retains the lock');
   const creationNotice=(tables.get('admin_notifications')??[]).find(n=>n.eventKey===`extension-refund-create-attention:${secondRequest._id}`);assert(creationNotice&&!creationNotice.read,'a lost refund response alerts the owner');
   const startedAt=secondRequest.refundCreateAttemptAt;
-  const starts=await Promise.all([extensions.beginRefundCreation.handler(ctx,{requestId:secondRequest._id,sessionId:secondSession.id,paymentIntentId:'pi_late_2'}),extensions.beginRefundCreation.handler(ctx,{requestId:secondRequest._id,sessionId:secondSession.id,paymentIntentId:'pi_late_2'})]);
+  const starts=await Promise.all([extensions.beginRefundCreation.handler(ctx,{requestId:secondRequest._id,sessionId:secondSession.id,paymentIntentId:'pi_late_2',amountPence:secondQuote.totalPence}),extensions.beginRefundCreation.handler(ctx,{requestId:secondRequest._id,sessionId:secondSession.id,paymentIntentId:'pi_late_2',amountPence:secondQuote.totalPence})]);
   assert(starts.every(start=>start.allowed&&start.startedAt===startedAt),'concurrent retries keep the first attempt timestamp');
   await payments.finalize.handler(ctx,{sessionId:secondSession.id});await payments.finalize.handler(ctx,{sessionId:secondSession.id});
   assert.equal(secondBooking.lineItems[0].end,secondLine.end,'stock failure leaves the original return unchanged');
@@ -137,7 +162,18 @@ put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:
   await payments.confirmReplacementRefund.handler(ctx,{token:process.env.ADMIN_TOKEN,requestId:unknownRequest._id,refundId:'re_verified'});
   assert.equal(unknownRequest.status,'refunded');assert.equal(unknownBooking.activeExtensionId,undefined,'a provider-confirmed full refund releases the lock');
   const legacy=put('booking_change_requests',{...unknownRequest,_id:'booking_change_requests-legacy-unknown',status:'awaiting_payment',refundId:undefined,paymentIntentId:undefined,stripePaymentLinkId:'cs_test_legacy',approvedAt:Date.now()-24*3600000,refundCreateAttemptAt:undefined,refundCreatePaymentIntentId:undefined,refundCreateTrackingVersion:undefined});
-  const legacyAttempt=await extensions.beginRefundCreation.handler(ctx,{requestId:legacy._id,sessionId:'cs_test_legacy',paymentIntentId:'pi_legacy'});
+  const legacyAttempt=await extensions.beginRefundCreation.handler(ctx,{requestId:legacy._id,sessionId:'cs_test_legacy',paymentIntentId:'pi_legacy',amountPence:legacy.refundExpectedPence ?? secondQuote.totalPence});
   assert.equal(legacyAttempt.allowed,false,'legacy requests with an old unknown attempt fail closed');assert.equal(legacy.refundCreateAttemptAt,legacy.approvedAt,'legacy recovery retains the conservative timestamp');
+  const returnedBooking=put('bookings',{...booking,_id:'bookings-returned-race',status:'returned',activeExtensionId:undefined,lineItems:[line]});
+  const returnedRequest=put('booking_change_requests',{...request,_id:'booking_change_requests-returned-race',bookingId:returnedBooking._id,status:'awaiting_payment',stripePaymentLinkId:'cs_test_returned_race',refundId:undefined,paymentIntentId:undefined,refundCreateAttemptAt:undefined,refundCreatePaymentIntentId:undefined,refundExpectedPence:undefined,refundCreateTrackingVersion:1,baseLines:JSON.stringify([[line],returnedBooking.returnTime??null])});
+  await db.patch(returnedBooking._id,{activeExtensionId:returnedRequest._id});
+  const returnedMetadata={changeRequestId:returnedRequest._id,cardDuePence:String(returnedRequest.cardDuePence),creditAppliedPence:'0'};
+  stripeSessions.set('cs_test_returned_race',{id:'cs_test_returned_race',status:'complete',payment_status:'paid',currency:'gbp',amount_total:returnedRequest.cardDuePence,payment_intent:'pi_returned_race',metadata:returnedMetadata});
+  stripeIntents.set('pi_returned_race',{id:'pi_returned_race',status:'succeeded',currency:'gbp',amount_received:returnedRequest.cardDuePence,metadata:returnedMetadata});
+  refundStatus='succeeded';const beforeReturnRefund=refundCreates;
+  assert.equal((await payments.finalize.handler(ctx,{sessionId:'cs_test_returned_race'})).closed,true,'A paid extension after return is not applied');
+  assert.equal(refundCreates,beforeReturnRefund+1,'Its attested payment enters the existing exact refund path');
+  assert.equal(returnedRequest.status,'refunded');assert.deepEqual(returnedBooking.lineItems,[line]);
+  await payments.finalize.handler(ctx,{sessionId:'cs_test_returned_race'});assert.equal(refundCreates,beforeReturnRefund+1,'A repeated webhook cannot refund twice');
   console.log('PASS late-extension offer: admin authorization, private chat, renter acceptance, exact Stripe amount, no double charge, payment-gated dates and replay');
 })().catch(error=>{console.error(error);process.exitCode=1});

@@ -20,7 +20,7 @@ const mocks = {
   "@cvx/_generated/api": { api: { checkoutCartData: { get: "get" } } },
   "@/components/SiteHeader": { SiteHeader: () => null },
   "@/components/SmartImage": { SmartImage: () => null },
-  "./CartProvider": { useCart: () => ({ replace() {}, setMembership() {}, setPromo() {} }) },
+  "./CartProvider": { useCart: () => ({ async replaceAsync() {}, setMembership() {}, setPromo() {} }) },
   "@/lib/pricing": { formatGbp: value => `£${value}` },
 };
 const mod = { exports: {} };

@@ -5,7 +5,8 @@ const { accountVerificationReady } = load('convex/lib/accountVerificationReady.t
 process.env.ADMIN_TOKEN = 'backfill-test';
 
 (async () => {
-  const owner = put('accounts', { email: 'current@example.invalid' });
+  const owner = put('accounts', { email: 'current@example.invalid', normalizedEmail: 'current@example.invalid', emailVerifiedAt: Date.now() - 1000 });
+  put('normalized_account_email_migrations', { key: 'accounts-v1', complete: true });
   const other = put('accounts', { email: 'previous@example.invalid' });
   const wanted = [];
   for (let i = 0; i < 137; i++) wanted.push(put('bookings', {

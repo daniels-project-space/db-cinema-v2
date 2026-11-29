@@ -44,6 +44,9 @@ const sharp = require("sharp");
   assert.match(require("../shared/chatAttachmentPolicy.ts").CHAT_ATTACHMENT_HELP, /JPG, PNG, WebP/);
 
   assert.equal(await validateStructure(Buffer.from("Pickup note: bring the case.\n", "utf8")), "text/plain");
+  const eicar = Buffer.from(['X5O!P%@AP[4\\PZX54(P^)7CC)7}', '$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*'].join(''));
+  assert.equal(isChatAttachmentNameMatched('fixture.txt', 'text/plain'), true);
+  assert.equal(await validateStructure(eicar), 'text/plain', 'The real-scanner EICAR fixture reaches the antivirus stage as a structurally valid allowed TXT file');
   assert.equal(await validateStructure(Buffer.alloc(1024 * 1024, 0x61)), "text/plain", "The 1 MB text limit is inclusive");
   for (const [format, contentType] of [["jpeg", "image/jpeg"], ["png", "image/png"], ["webp", "image/webp"]]) {
     const image = await sharp({ create: { width: 8, height: 6, channels: 3, background: "#b08055" } }).toFormat(format).toBuffer();

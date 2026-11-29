@@ -128,6 +128,7 @@ export const _upsertGoogle = internalMutation({
         throw new ConvexError(accountAuthError("SIGNUP_TERMS_REQUIRED"));
       const id = await ctx.db.insert("accounts", {
         email: a.email,
+        normalizedEmail: a.email.trim().toLowerCase(),
         name: a.name,
         googleId: a.googleId,
         googleAvatarUrl: a.picture,
@@ -161,7 +162,7 @@ export const _upsertGoogle = internalMutation({
       throw new Error("This account cannot be linked to Google using email alone.");
     const needsVerificationRecovery=!acct.emailVerifiedAt||acct.emailVerificationRequired;
     const patch: Record<string, unknown> = {emailVerifiedAt:now,emailVerificationRequired:false};
-    if(acct.emailVerificationRequired&&!acct.emailVerifiedAt){
+    if(acct.emailVerificationRequired===true){
       patch.hash=undefined;patch.salt=undefined;
       const sessions=await ctx.db.query("sessions").withIndex("by_account",q=>q.eq("accountId",acct._id)).collect();for(const session of sessions)await ctx.db.delete(session._id);
     }

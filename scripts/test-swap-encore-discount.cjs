@@ -25,6 +25,46 @@ const fixture = percent => ({
   const pennies = await quoteSwapFunding({ db }, fixture(2), 0, replacement(0.26));
   assert.equal(pennies.nextFunding.discount, 0.01, "Percentage is rounded to a whole penny");
   assert.equal(pennies.nextFunding.card, 0.25);
+  const later = { ...line, listingId: "later", start: 200, end: 300 }, earlier = { ...line, listingId: "earlier" };
+  const reversedBooking = { ...fixture(10), discountAllocationVersion: "pickup-order-v1", subtotal: 200, discount: 20, lineItems: [later, earlier], checkoutLineFunding: [
+    { ...later, gross: 100, discount: 0, membershipCredit: 0, accountCredit: 0, card: 100 },
+    { ...earlier, gross: 100, discount: 20, membershipCredit: 0, accountCredit: 0, card: 80 },
+  ] };
+  const swappedEarlier = { ...earlier, listingId: "replacement", lineTotal: 120 };
+  const identified = { ...reversedBooking, fundingIdentityVersion: "line-id-v1", lineItems: reversedBooking.lineItems.map((item, index) => ({ ...item, lineInstanceId: `line-${index}` })), checkoutLineFunding: reversedBooking.checkoutLineFunding.map((item, index) => ({ ...item, lineInstanceId: `line-${index}` })) };
+  await quoteSwapFunding({ db }, identified, 1, swappedEarlier);
+  await quoteSwapBasketFunding({ db }, identified, [{ lineIndex: 1, oldLine: identified.lineItems[1], newLine: swappedEarlier }]);
+  for (const badFunding of [[identified.checkoutLineFunding[1], identified.checkoutLineFunding[0]], [{ ...identified.checkoutLineFunding[0], lineInstanceId: undefined }, identified.checkoutLineFunding[1]]]) {
+    const invalid = { ...identified, checkoutLineFunding: badFunding };
+    await assert.rejects(quoteSwapFunding({ db }, invalid, 1, swappedEarlier), /funding identity/);
+    await assert.rejects(quoteSwapBasketFunding({ db }, invalid, [{ lineIndex: 1, oldLine: identified.lineItems[1], newLine: swappedEarlier }]), /funding identity/);
+  }
+  const newSingle = await quoteSwapFunding({ db }, reversedBooking, 1, swappedEarlier);
+  assert.equal(newSingle.nextAllFunding[1].discount, 22, "new booking swaps preserve pickup-order discount allocation");
+  const newBasket = await quoteSwapBasketFunding({ db }, reversedBooking, [{ lineIndex: 1, oldLine: earlier, newLine: swappedEarlier }]);
+  assert.equal(newBasket.nextAllFunding[1].discount, 22, "basket swaps preserve the same versioned allocation");
+  await assert.rejects(quoteSwapFunding({ db }, { ...reversedBooking, discountAllocationVersion: undefined }, 1, swappedEarlier), /allocation cannot be verified/, "legacy bookings retain their historical sequential allocation");
+  for (const changedLine of [{ ...earlier, start: 300, end: 400 }, { ...earlier, end: 250 }]) {
+    const changed = { ...reversedBooking, lineItems: [later, changedLine] };
+    const replacementAfterChange = { ...changedLine, listingId: "replacement", lineTotal: 120 };
+    const originalFunding = structuredClone(changed.checkoutLineFunding);
+    await assert.rejects(quoteSwapFunding({ db }, changed, 1, replacementAfterChange), /funding snapshot/i, "changed rental dates cannot be matched to historical funding by position alone");
+    assert.deepEqual(changed.checkoutLineFunding, originalFunding, "failed reconciliation does not rewrite recorded card or credit allocations");
+  }
+  const duplicateChanged = {
+    ...reversedBooking,
+    lineItems: [{ ...later, listingId: "same" }, { ...earlier, listingId: "same", end: 250 }],
+    checkoutLineFunding: reversedBooking.checkoutLineFunding.map((funding) => ({ ...funding, listingId: "same" })),
+  };
+  const duplicateSnapshot = structuredClone(duplicateChanged);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(
+      quoteSwapFunding({ db }, duplicateChanged, 1, { ...duplicateChanged.lineItems[1], listingId: "replacement", lineTotal: 120 }),
+      /funding snapshot/i,
+      "duplicate listings with changed dates must not be matched by position, including on retry",
+    );
+    assert.deepEqual(duplicateChanged, duplicateSnapshot, "failed retries preserve historical payment and credit sources");
+  }
   const account = put("accounts", { email: "encore-credit@example.invalid" });
   const credit = put("credits", { accountId: account._id, kind: "refund", currency: "GBP", amount: 20, remaining: 0 });
   const credited = { ...fixture(10), accountId: account._id, creditAllocations: [{ creditId: credit._id, amount: 20, kind: "refund" }], checkoutLineCreditSources: [{ lineIndex: 0, creditId: credit._id, amount: 20, kind: "refund" }], checkoutLineFunding: [{ ...fixture(10).checkoutLineFunding[0], accountCredit: 20, card: 70 }] };

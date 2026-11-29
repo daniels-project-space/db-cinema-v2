@@ -1,4 +1,6 @@
 import {ASSESSMENT_SECURITY_POLICY_VERSION,depositForBookingPolicy} from "../shared/rentalSecurity";
+import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import {replacementValueForLine} from "../shared/replacementValueSnapshot";
 import { replacementSets } from "./lib/replacementSets";
 import { query, mutation } from "./_generated/server";
 import { v } from "convex/values";
@@ -6,7 +8,7 @@ import { checkAdminToken, assertAdmin } from "./adminAuth";
 import { bookingStockLines } from "../shared/rentalWindow";
 import { rentalPricingDays } from "../shared/rentalDuration";
 import { quote } from "./lib/pricing";
-import { assertRentalInventory } from "./lib/rentalInventory";
+import { assertRentalInventory, RentalInventoryUnavailableError } from "./lib/rentalInventory";
 import { assertRenterExposure, replacementValues } from "./lib/rentalExposure";
 import { listingImages } from "./lib/catalogImages";
 import {
@@ -40,7 +42,7 @@ function preservesAgreedCharge(line:any,candidate:any):boolean{
 async function assertReplacementDeposit(ctx:any,b:any,lines:any[]){
  if(b.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION)return;
  const values=await replacementValues(ctx,b,lines);
- const value=lines.reduce((sum:number,line:any)=>sum+values.find(v=>v.listingId===line.listingId)!.unitPence*line.qty/100,0);
+ const value=lines.reduce((sum:number,line:any)=>sum+(replacementValueForLine(values,line) ?? 0)*line.qty/100,0);
  if(depositForBookingPolicy(b,value)>b.depositAmount)throw Error("This equipment upgrade needs a reviewed deposit update before it can be applied.");
 }
 export const options = query({
@@ -56,7 +58,9 @@ export const options = query({
     try {
       await assertRentalInventory(ctx, bookingStockLines(b), b._id);
       return { options: [], reason: "The requested kit is available." };
-    } catch {}
+    } catch (error) {
+      if (!(error instanceof RentalInventoryUnavailableError)) throw error;
+    }
     const candidates = await ctx.db
       .query("listings")
       .withIndex("by_category", (q) => q.eq("category", original.category))
@@ -77,7 +81,8 @@ export const options = query({
       );
       try {
         await assertRentalInventory(ctx, lines, b._id, cache);
-      } catch {
+      } catch (error) {
+        if (!(error instanceof RentalInventoryUnavailableError)) throw error;
         continue;
       }
       options.push({
@@ -94,13 +99,7 @@ export const options = query({
         },
         can_apply:
           b.status === "confirmed" &&
-          !b.cancellationDecision &&
-          !b.activeAdditionId &&
-          !b.activeDeliveryQuoteId &&
-          !b.activeExtensionId &&
-          !b.activePriceAdjustmentId &&
-          !b.activeItemSwapId &&
-          !b.returnDecision,
+          !hasBlockingRentalOperation(b),
         price_note:
           "Same agreed charge. No refund or extra payment.",
       });
@@ -171,13 +170,7 @@ async function basketContext(ctx: any, bookingId: any) {
     try {
       await assertRentalInventory(ctx, relevant, b._id, cache);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (
-        !/already reserved|unavailable on those dates|no longer available/.test(
-          message,
-        )
-      )
-        throw error;
+      if (!(error instanceof RentalInventoryUnavailableError)) throw error;
       unavailable.push(index);
     }
   }
@@ -245,7 +238,9 @@ async function completeBasketOptions(ctx: any, bookingId: any): Promise<any> {
           cache,
         );
         viable.push(candidate);
-      } catch {}
+      } catch (error) {
+        if (!(error instanceof RentalInventoryUnavailableError)) throw error;
+      }
       if (viable.length === 6) break;
     }
     groups.push(viable);
@@ -266,6 +261,11 @@ async function completeBasketOptions(ctx: any, bookingId: any): Promise<any> {
       });
       try {
         await assertRentalInventory(ctx, proposed, b._id, cache);
+      } catch (error) {
+        if (!(error instanceof RentalInventoryUnavailableError)) throw error;
+        return false;
+      }
+      try {
         await assertReplacementDeposit(ctx,b,proposed);
         await assertRenterExposure(ctx, b, proposed);
         return true;
@@ -309,13 +309,7 @@ async function completeBasketOptions(ctx: any, bookingId: any): Promise<any> {
       })),
       can_apply:
         b.status === "confirmed" &&
-        !b.cancellationDecision &&
-        !b.activeAdditionId &&
-        !b.activeDeliveryQuoteId &&
-        !b.activeExtensionId &&
-        !b.activePriceAdjustmentId &&
-        !b.activeItemSwapId &&
-        !b.returnDecision,
+        !hasBlockingRentalOperation(b),
       price_note:
         "All replacements were checked together with the retained kit. Agreed rental charges stay unchanged; no refund or extra payment is made.",
     })),

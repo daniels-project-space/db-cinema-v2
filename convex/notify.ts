@@ -1,23 +1,40 @@
 "use node";
 
 import { createHash, randomBytes } from "node:crypto";
+import { returnHandoverDescription } from "../shared/rentalHandover";
 import {rentalEmail,emailRows,emailMoney,emailEscape} from "../shared/rentalEmail";
 import { CONTACT_EMAIL } from "../src/lib/site";
 import { rentalSecurityEmailRows, rentalSecurityEmailNote } from "../shared/rentalSecurityEmail";
 import { internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
-import { sendMail } from "./lib/mailer";
+import { sendMail, sendBusinessMailTracked } from "./lib/mailer";
 import { sendRentalContextEmail } from "./lib/rentalContextEmail";
 import { CANCELLATION_CREDIT_DAYS } from "../src/lib/cancellationPolicy";
 import { bookingStockLines } from "../shared/rentalWindow";
+import { rentalReminderDates } from "../shared/rentalReminderDates";
+import { reminderItemTime } from "../shared/rentalEmailReminder";
+import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { LEO_SUPPORT_PHONE, pickupMapAvailable, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { WATERSTONES_MAP_URL } from "./lib/pickupMap";
 import { bookingVerificationExpired, verificationExpired, verificationValidUntil, verificationWindowClosed } from "../shared/verificationProgress";
 import { customerDiditFailureNote } from "../shared/diditFailureReason";
 import { renterRentalActionReady } from "./lib/renterRentalActionGate";
+import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
+import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
+
+async function sourceAllowed(ctx:any,bookingId:any){
+  return !SOURCE_LEVEL_FENCE_READY||await ctx.runQuery((internal as any).diditShadow.bookingSourceAllowed,{bookingId});
+}
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+function rentalConversationUrl(bookingId: string) {
+  const url = new URL("/account", process.env.APP_URL ?? "https://dbcinemarentals.com");
+  url.searchParams.set("rental", bookingId);
+  url.hash = "chat";
+  return url.toString();
+}
 
 async function telegram(text: string) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -54,24 +71,29 @@ export const bookingOwnerAlert = internalAction({
   args: {bookingId:v.id("bookings")},
   handler: async(ctx,{bookingId})=>{
     const b:any=await ctx.runQuery(internal.bookings.get,{bookingId});
-    if(!b||!b.guestEmail||!["confirmed","active"].includes(b.status))return;
+    if(!b||!b.guestEmail||!renterRentalActionReady(b)||!await sourceAllowed(ctx,bookingId))return;
     const lines = b.lineItems
       .map(
         (li: any) =>
-          `• ${li.title} (${day(li.start)}→${day(li.end)}) £${li.lineTotal}`,
+          `• ${emailEscape(li.title)} (${day(li.start)}→${day(li.end)}) ${emailEscape(emailMoney(li.lineTotal))}`,
       )
       .join("\n");
+    const security = rentalSecurityEmailRows(b).map(([label, value]) => `${emailEscape(label)}: ${emailEscape(value)}`);
+    if ((b.depositHoldAmount ?? 0) > 0) security.push(`Card hold: ${emailEscape(emailMoney(b.depositHoldAmount))}`);
     await telegram(
-      `🎬 <b>New booking</b>\n${b.guestEmail}\n${b.fulfilment}\n${lines}\n<b>£${b.total}</b> (incl £${b.depositAmount} refundable security payment; £${b.depositHoldAmount ?? 0} separate card hold)`,
+      `🎬 <b>New booking</b>\n${emailEscape(b.guestEmail)}\n${emailEscape(b.fulfilment)}\n${lines}\n<b>${emailEscape(emailMoney(b.total))}</b>${security.length ? `\n${security.join("\n")}` : ""}`,
     );
   },
 });
 
 export const paidVerificationEmail = internalAction({
   args: { prepareOnly:v.optional(v.boolean()), deliveryKey:v.optional(v.string()), bookingId:v.id("bookings"), reminder:v.boolean() },
-  handler: async (ctx,{bookingId,deliveryKey,prepareOnly,reminder}) => {
+  handler: async (ctx,args) => preparePaidVerificationEmail(ctx,args),
+});
+
+export async function preparePaidVerificationEmail(ctx:any,{bookingId,deliveryKey,prepareOnly,reminder}:{bookingId:any;deliveryKey?:string;prepareOnly?:boolean;reminder:boolean}) {
     const b:any=await ctx.runQuery(internal.bookings.get,{bookingId});
-    if(!b?.guestEmail || b.status!=="pending_verification" || !b.checkoutPaidAt || ["verified","rejected"].includes(b.idVerifyStatus) || b.cancellationDecision || b.returnDecision || verificationWindowClosed(b))return null;
+    if(!b?.guestEmail || b.status!=="pending_verification" || !hasValidPaidCheckoutTimestamp(b) || ["verified","rejected"].includes(b.idVerifyStatus) || b.cancellationDecision || b.returnDecision || verificationWindowClosed(b))return null;
     const secret=randomBytes(32).toString("base64url");
     const secretHash=createHash("sha256").update(secret).digest("hex");
     const claim:any=await ctx.runMutation(internal.accountClaims.preparePendingVerification,{bookingId,secretHash});
@@ -82,14 +104,13 @@ export const paidVerificationEmail = internalAction({
     const title=reviewPending
       ? reminder?"Your rental verification is still being checked":"Payment received — verification in progress"
       : reminder?"Reminder: complete your rental checks":"Payment received — complete your rental checks";
-    const rows:Array<[string,string]>=b.lineItems.map((li:any)=>[`${li.title} · ${day(li.start)} to ${day(li.end)}`,emailMoney(li.lineTotal)]);
+    const rows:Array<[string,string]>=b.lineItems.map((li:any)=>[`${displayListingTitle(li.title)} · ${day(li.start)} to ${day(li.end)}`,emailMoney(li.lineTotal)]);
     rows.push(["Payment received",emailMoney(b.total)]);
     const body=reviewPending
       ? "Payment received. Your checks are in review; no action is needed unless we contact you."
       : "Payment received. Complete verification before handover; this rental is not confirmed yet.";
     return email(claim.email,`${title} · DBC-${String(bookingId).slice(-8).toUpperCase()}`,rentalEmail({title,preview:reviewPending?"Your verification is still in progress.":"Your rental still needs verification and approval.",url,button:reviewPending?"Check verification progress":"Complete verification",body:`<p>${body}</p>${emailRows(rows)}<p>This private link works once and expires in 24 hours. Please do not forward it.</p>`}),undefined,undefined,deliveryKey,prepareOnly);
-  },
-});
+}
 
 export const bookingAlert = internalAction({
   args: { prepareOnly:v.optional(v.boolean()), deliveryKey:v.optional(v.string()), bookingId: v.id("bookings") },
@@ -97,23 +118,23 @@ export const bookingAlert = internalAction({
     const b: any = await ctx.runQuery(internal.bookings.get, { bookingId });
     // Kept for old internal callers. Never email from a paid-but-unverified,
     // stale or expired approval; live confirmation notices use verificationEmail.
-    if (!b||!b.guestEmail||!renterRentalActionReady(b)||b.idVerifyStatus!=="verified"||bookingVerificationExpired(b)) return null;
-    const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
-    const url=`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`;
-    const rows:Array<[string,string]>=b.lineItems.map((li:any)=>[`${li.title} · ${day(li.start)} to ${day(li.end)}`,emailMoney(li.lineTotal)]);
+    if (!b||!b.guestEmail||!renterRentalActionReady(b)||!await sourceAllowed(ctx,bookingId)||b.idVerifyStatus!=="verified"||bookingVerificationExpired(b)) return null;
+    const url=rentalConversationUrl(String(bookingId));
+    const rows:Array<[string,string]>=b.lineItems.map((li:any)=>[`${displayListingTitle(li.title)} · ${day(li.start)} to ${day(li.end)}`,emailMoney(li.lineTotal)]);
     rows.push(["Payment received",emailMoney(b.total)],...rentalSecurityEmailRows(b));
-    return email(b.guestEmail,"Your rental is confirmed",rentalEmail({title:"Your rental is confirmed",preview:"Payment and verification are complete. Your invoice and pickup details are in the approval email.",url,button:"Ask Gaffer about your rental",body:`<p>Thanks for renting with DB Cinema. Your payment and verification are complete, and this rental is confirmed.</p>${emailRows(rows)}${rentalSecurityEmailNote(b)?`<p>${rentalSecurityEmailNote(b)}</p>`:""}<p>Your invoice and any pickup details are in the verification approval email.</p><p>Questions about your booking or its equipment? Ask Gaffer in your rental conversation. Sign in with your checkout email if prompted.</p>`}),undefined,undefined,deliveryKey,prepareOnly);
+    return email(b.guestEmail,"Your rental is confirmed",rentalEmail({title:"Your rental is confirmed",preview:"Payment and verification are complete. Your invoice and pickup details are in the approval email.",url,button:"Ask Gaffer about your rental",body:`<p>Thanks for renting with DB Cinema. Your payment and verification are complete, and this rental is confirmed.</p>${emailRows(rows)}${rentalSecurityEmailNote(b)?`<p>${rentalSecurityEmailNote(b)}</p>`:""}<p>Your invoice and any pickup details are in the verification approval email.</p><p>Gaffer can use this rental’s details and equipment list to help with your questions. Open your rental conversation and sign in with your checkout email if prompted.</p>`}),undefined,undefined,deliveryKey,prepareOnly);
   },
 });
 
 /** Emails a waitlisted renter when their item frees up for their requested dates. */
 export const waitlistEmail = internalAction({
-  args: { email: v.string(), title: v.string(), slug: v.string(), start: v.number(), end: v.number() },
-  handler: async (ctx, a): Promise<boolean> => {
+  args: { email: v.string(), title: v.string(), slug: v.string(), start: v.number(), end: v.number(), deliveryKey: v.string() },
+  handler: async (ctx, a): Promise<{sent:boolean;ambiguous?:boolean}> => {
     const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
     const esc = (s:string) => s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]!));
     const url=`${app}/gear/${encodeURIComponent(a.slug)}?start=${day(a.start)}&end=${day(a.end)}`;
-    return sendMail({to:a.email,subject:`${a.title} is available for your dates`,html:`<h2>Your availability alert</h2><p><b>${esc(a.title)}</b> is available for ${day(a.start)} – ${day(a.end)}. This alert does not reserve the item; prices and stock are checked again at checkout.</p><p><a href="${url}">Review and book</a></p><p><a href="${app}/account#plans">Manage alerts</a></p>`});
+    const title=displayListingTitle(a.title);
+    return sendBusinessMailTracked({to:a.email,subject:`${title} is available for your dates`,html:`<h2>Your availability alert</h2><p><b>${esc(title)}</b> is available for ${day(a.start)} – ${day(a.end)}. This alert does not reserve the item; prices and stock are checked again at checkout.</p><p><a href="${url}">Review and book</a></p><p><a href="${app}/account#plans">Manage alerts</a></p>`,deliveryKey:a.deliveryKey});
   },
 });
 
@@ -122,9 +143,9 @@ export const verificationEmail = internalAction({
   args: { prepareOnly:v.optional(v.boolean()), deliveryKey:v.optional(v.string()), bookingId: v.id("bookings"), status: v.string() },
   handler: async (ctx, { prepareOnly, deliveryKey, bookingId, status }):Promise<any> => {
     const b: any = await ctx.runQuery(internal.bookings.get, { bookingId });
-    const pendingResolution=b?.status==="pending_verification"&&!!b.checkoutPaidAt&&status!=="verified"&&!verificationWindowClosed(b);
+    const pendingResolution=b?.status==="pending_verification"&&hasValidPaidCheckoutTimestamp(b)&&status!=="verified"&&!verificationWindowClosed(b);
     if (!b || !b.guestEmail || b.idVerifyStatus!==status || (!["confirmed","active"].includes(b.status)&&!pendingResolution) || status === "verified" && verificationExpired(b)) return null;
-    if (status === "verified" && !renterRentalActionReady(b)) return null;
+    if (status === "verified" && (!renterRentalActionReady(b)||!await sourceAllowed(ctx,bookingId))) return null;
     const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
     const url=`${app}/account/verification/${encodeURIComponent(bookingId)}`;
     const verificationExpiry = status === "verified" ? verificationValidUntil(b) : null;
@@ -132,7 +153,7 @@ export const verificationEmail = internalAction({
       ? new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "Europe/London" }).format(new Date(verificationExpiry))
       : null;
     const messages:Record<string,{title:string;body:string;button:string}>={
-      verified:{title:"Your rental is confirmed",body:`Payment and verification passed. Your verification approval is valid for 90 days from approval, until ${verificationExpiryLabel ?? "the expiry date shown in your account"}. Eligible future rentals on this account can reuse it, so you will not need to verify again during that period.`,button:"Open your rental"},
+      verified:{title:"Your rental is confirmed",body:`Payment and verification passed. Your verification approval is valid for 90 days from approval, until ${verificationExpiryLabel ?? "the expiry date shown in your account"}. Eligible future rentals on this account can reuse it if it is still valid at pickup.`,button:"Open your rental"},
       manual_review:{title:"Your verification is in review",body:"Your checks need a team review. No action is needed; we’ll contact you if we need anything else.",button:"View verification progress"},
       rejected:{title:"Your verification needs attention",body:`${customerDiditFailureNote(b.verificationNote) || "The automated checks could not approve your documents."} Use the button to review what to do next.`,button:"View your verification"},
       processing:{title:"Your verification is processing",body:"Your checks are still processing. You can follow their progress in your rental.",button:"View verification progress"},
@@ -142,23 +163,24 @@ export const verificationEmail = internalAction({
     const message=messages[status];if(!message)return null;
     let detail="",attachments: Array<{filename:string;content:string}>|undefined;
     if(status==="verified"){
-      if(b.fulfilment==="pickup"){
+      if(b.fulfilment==="pickup" || b.fulfilment==="delivery" && b.deliveryLegs==="one_way"){
         const settings:any=await ctx.runQuery(internal.settings.pickupAddress,{});
-        const rows:Array<[string,string]>=bookingStockLines(b).map((line:any)=>[line.title,`${day(line.start)} · ${line.pickupTime ?? "time to be confirmed"}`]);
+        const isReturn=b.fulfilment==="delivery";
+        const rows:Array<[string,string]>=bookingStockLines(b).map((line:any)=>[displayListingTitle(line.title),`${day(isReturn?line.end:line.start)} · ${(isReturn?line.returnTime:line.pickupTime) ?? "time to be confirmed"}`]);
         const exactPickup=pickupMapAvailable(settings?.businessAddress);
         const savedAddress=String(settings?.businessAddress??"");
         const instructionAlreadySaved=/meet.{0,80}outside\s+(?:the\s+)?waterstones/i.test(savedAddress);
         const meetingInstruction=exactPickup&&!instructionAlreadySaved?`<p>${emailEscape(TRAFALGAR_PICKUP_INSTRUCTIONS)}</p>`:"";
-        detail=`<h2>Pickup details</h2>${settings?.businessAddress ? `<p>${emailEscape(savedAddress).replace(/\r?\n/g,"<br>")}</p>` : "<p>The team will confirm the pickup location in your rental conversation.</p>"}${meetingInstruction}${exactPickup ? `<p><a href="${emailEscape(WATERSTONES_MAP_URL)}">Open pickup point in Google Maps</a></p>` : ""}${emailRows(rows)}<p>All times are London local time.</p>`;
+        detail=`<h2>${isReturn?"Return details":"Pickup details"}</h2>${settings?.businessAddress ? `<p>${emailEscape(savedAddress).replace(/\r?\n/g,"<br>")}</p>` : `<p>The team will confirm the ${isReturn?"return":"pickup"} location in your rental conversation.</p>`}${meetingInstruction}${exactPickup ? `<p><a href="${emailEscape(WATERSTONES_MAP_URL)}">Open ${isReturn?"return":"pickup"} point in Google Maps</a></p>` : ""}${emailRows(rows)}<p>All times are London local time.</p>`;
       }
       const leoPhoneHref=LEO_SUPPORT_PHONE.replace(/[^+\d]/g,"");
       detail+=`<p>Call Leo: <a href="tel:${emailEscape(leoPhoneHref)}">${emailEscape(LEO_SUPPORT_PHONE)}</a></p>`;
       const invoice:any=await ctx.runAction(internal.invoice.invoiceEmail,{bookingId,prepareOnly:true,deliveryKey});
       if(!invoice?.attachments?.length)throw Error("Verification invoice PDF is unavailable");
       attachments=invoice.attachments;
-      detail+=`<p>Your rental invoice is attached as a PDF. Questions about your booking or its equipment? Ask Gaffer in your rental conversation. Sign in with your checkout email if prompted.</p>`;
+      detail+=`<p>Your rental invoice is attached as a PDF. Gaffer can use this rental’s details and equipment list to help with your questions. Open your rental conversation and sign in with your checkout email if prompted.</p>`;
     }
-    const conversation=`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`;
+    const conversation=rentalConversationUrl(String(bookingId));
     const payload={to:b.guestEmail,subject:message.title,html:rentalEmail({title:message.title,preview:message.body,url:status==="verified"?conversation:url,button:status==="verified"?"Ask Gaffer about your rental":message.button,body:`<p>${emailEscape(message.body)}</p>${detail}`,helpText:"Need help? Open your rental conversation to message our team."}),attachments,deliveryKey};
     return prepareOnly?payload:sendMail(payload);
   },
@@ -244,7 +266,7 @@ export const contactAlert = internalAction({
       undefined,
     );
     await telegram(
-      `✉️ <b>New contact message</b>\nFrom: ${a.name} (${a.email})\n\n${a.message}`,
+      `✉️ <b>New contact message</b>\nFrom: ${esc(a.name)} (${esc(a.email)})\n\n${esc(a.message)}`,
     );
   },
 });
@@ -321,7 +343,7 @@ export const emailHumanRequestAlert = internalAction({
     }
 
     if (delivered) {
-      await telegram(`🚨 <b>URGENT — customer requested a human</b>\nFrom: ${a.email}\nSubject: ${a.subject}\n\n${a.body.slice(0, 800)}`);
+      await telegram(`🚨 <b>URGENT — customer requested a human</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\n\n${esc(a.body.slice(0, 800))}`);
       return;
     }
 
@@ -334,11 +356,11 @@ export const emailHumanRequestAlert = internalAction({
         inboundId: a.inboundId,
         failedAttempt: attempt,
       });
-      await telegram(`🚨 <b>URGENT — human request email needs retry</b>\nFrom: ${a.email}\nSubject: ${a.subject}\nEmail delivery attempt ${attempt}/3 failed; retry scheduled.`);
+      await telegram(`🚨 <b>URGENT — human request email needs retry</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\nEmail delivery attempt ${attempt}/3 failed; retry scheduled.`);
       return;
     }
 
-    await telegram(`🚨 <b>URGENT — human request email failed</b>\nFrom: ${a.email}\nSubject: ${a.subject}\nEmail delivery failed after 3 attempts.`);
+    await telegram(`🚨 <b>URGENT — human request email failed</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\nEmail delivery failed after 3 attempts.`);
   },
 });
 
@@ -357,12 +379,12 @@ export const ownerLead = internalAction({
     await email(
       owner,
       `📞 Gaffer voice — ${a.kind}: ${a.name}`,
-      `<h2>New ${a.kind} from the Gaffer phone line 🎬</h2>
-       <p><b>${who}</b></p>
-       <pre style="white-space:pre-wrap;font-family:inherit;font-size:14px">${a.message}</pre>
+      `<h2>New ${emailEscape(a.kind)} from the Gaffer phone line 🎬</h2>
+       <p><b>${emailEscape(who)}</b></p>
+       <pre style="white-space:pre-wrap;font-family:inherit;font-size:14px">${emailEscape(a.message)}</pre>
        <p style="color:#888">Captured automatically by Gaffer (voice). Reply to follow up.</p>`,
     );
-    await telegram(`📞 <b>Gaffer voice · ${a.kind}</b>\n${who}\n\n${a.message}`);
+    await telegram(`📞 <b>Gaffer voice · ${emailEscape(a.kind)}</b>\n${emailEscape(who)}\n\n${emailEscape(a.message)}`);
   },
 });
 
@@ -371,38 +393,41 @@ export const sendReminders = internalAction({
   args: {},
   handler: async (ctx) => {
     const feed: any[] = await ctx.runQuery(internal.bookings.remindersFeed, {});
-    const today = new Date().toISOString().slice(0, 10);
-    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const { today, tomorrow } = rentalReminderDates(Date.now());
     let queued = 0;
     for (const b of feed) {
       const startDay = new Date(b.start).toISOString().slice(0, 10);
       const endDay = new Date(b.end).toISOString().slice(0, 10);
 
-      if (startDay === tomorrow && !b.remindedPickup) {
-        const result:any=await ctx.runMutation(internal.rentalEmailDelivery.queueReminder,{bookingId:b._id,kind:"pickup_reminder"});
-        if(result?.queued){await telegram(`⏰ <b>Pickup reminder queued</b>\n${b.guestEmail} ${b.pickupTime ?? ""}\n${b.summary}`);queued++;}
+      if ((b.pickupDays ?? [startDay]).includes(tomorrow)) {
+        const result:any=await ctx.runMutation(internal.rentalEmailDelivery.queueReminder,{bookingId:b._id,kind:"pickup_reminder",...(b.pickupDays?{reminderDay:tomorrow}:{})});
+        if(result?.queued){await telegram(`⏰ <b>Pickup reminder queued</b>\n${esc(b.guestEmail)} ${esc(b.pickupTime ?? "")}\n${esc(b.summary)}`);queued++;}
       }
-      if (endDay === today && !b.remindedReturn) {
-        const result:any=await ctx.runMutation(internal.rentalEmailDelivery.queueReminder,{bookingId:b._id,kind:"return_reminder"});
-        if(result?.queued){await telegram(`⏰ <b>Return reminder queued</b>\n${b.guestEmail} ${b.returnTime ?? ""}\n${b.summary}`);queued++;}
+      if ((b.returnDays ?? [endDay]).includes(today)) {
+        const result:any=await ctx.runMutation(internal.rentalEmailDelivery.queueReminder,{bookingId:b._id,kind:"return_reminder",...(b.returnDays?{reminderDay:today}:{})});
+        if(result?.queued){await telegram(`⏰ <b>Return reminder queued</b>\n${esc(b.guestEmail)} ${esc(b.returnTime ?? "")}\n${esc(b.summary)}`);queued++;}
       }
     }
     return { checked: feed.length, queued };
   },
 });
 
-export const rentalReminderEmail=internalAction({args:{bookingId:v.id("bookings"),kind:v.union(v.literal("pickup"),v.literal("return")),deliveryKey:v.string(),prepareOnly:v.optional(v.boolean())},handler:async(ctx,{bookingId,kind,deliveryKey,prepareOnly})=>{
+export const rentalReminderEmail=internalAction({args:{bookingId:v.id("bookings"),kind:v.union(v.literal("pickup"),v.literal("return")),deliveryKey:v.string(),prepareOnly:v.optional(v.boolean()),reminderDay:v.optional(v.string())},handler:async(ctx,{bookingId,kind,deliveryKey,prepareOnly,reminderDay})=>{
  const booking:any=await ctx.runQuery(internal.bookings.receiptContext,{bookingId});if(!booking?.guestEmail||!Array.isArray(booking.lineItems)||!booking.lineItems.length)return null;
- const pickup=kind==="pickup",event=pickup?(booking.fulfilment==="delivery"?"delivery":"pickup"):"return";
- const details=booking.lineItems.map((rentalLine:any)=>{
+ const pickup=kind==="pickup";
+ const reminder:any=await ctx.runQuery(internal.rentalEmailDelivery.reminderEmailLines,{bookingId,kind:pickup?"pickup_reminder":"return_reminder",...(reminderDay?{reminderDay}:{})});
+ const lines:any[]=reminder?.lines??[];if(!lines.length)return null;
+ const event=pickup?(reminder.fulfilment==="delivery"?"delivery":"pickup"):returnHandoverDescription(reminder.fulfilment,reminder.deliveryLegs);
+ const details=lines.map((rentalLine:any)=>{
    const date=day(pickup?rentalLine.start:rentalLine.end);
-   const time=pickup?(rentalLine.pickupTime??booking.pickupTime):(rentalLine.returnTime??booking.returnTime);
-   return `${rentalLine.title} · ${date}${time?` at ${time}`:""}`;
+   const time=pickup?reminderItemTime(rentalLine.pickupTime,reminder.pickupTime):reminderItemTime(rentalLine.returnTime,reminder.returnTime);
+   return `${rentalLine.qty}× ${displayListingTitle(rentalLine.title)} · ${date}${time?` at ${time}`:""}`;
  }).map(emailEscape).join("; ");
  const app=(process.env.APP_URL??"https://dbcinemarentals.com").replace(/\/+$/,"");
- const subject=pickup?"Your DB Cinema pickup is tomorrow 🎬":"Your DB Cinema return is due today";
- const body=pickup?`<p>Quick reminder — your rental ${emailEscape(event)} is <b>tomorrow</b>${booking.pickupTime?` at ${emailEscape(booking.pickupTime)}`:""}.</p><p>${details}</p><p>Windows: 09:00–22:00.</p>`:`<p>Reminder — your rental return is <b>due today</b>${booking.returnTime?` at ${emailEscape(booking.returnTime)}`:""}. Late returns are charged per extra day.</p><p>${details}</p>`;
- return email(booking.guestEmail,subject,rentalEmail({title:pickup?"Pickup tomorrow":"Return due today",preview:pickup?"Your rental pickup is tomorrow.":"Your rental return is due today.",url:`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`,button:"Open rental conversation",body}),undefined,undefined,deliveryKey,prepareOnly);
+ const subject=pickup?`Your DB Cinema ${event} is tomorrow 🎬`:`Your DB Cinema ${event} is due today`;
+ const body=pickup?`<p>Quick reminder — ${reminderDay?"the items below are scheduled for": "your rental"} ${emailEscape(event)} ${reminderDay?"":"is "}<b>tomorrow</b>.</p><p>${details}</p><p>Windows: 09:00–22:00.</p>`:`<p>Reminder — ${reminderDay?"the items below are due for":"your rental"} ${emailEscape(event)} ${reminderDay?"":"is due "}<b>today</b>. Late returns may incur charges under your rental terms.</p><p>${details}</p>`;
+ const payload=await email(booking.guestEmail,subject,rentalEmail({title:pickup?`${event === "delivery" ? "Delivery" : "Pickup"} tomorrow`:`${event === "courier collection" ? "Courier collection" : "Return"} due today`,preview:pickup?`Your rental ${event} is tomorrow.`:`Your rental ${event} is due today.`,url:`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`,button:"Open rental conversation",body}),undefined,undefined,deliveryKey,prepareOnly);
+ return prepareOnly&&payload&&typeof payload==="object"?{...payload,reminderSnapshot:reminder.schedule}:payload;
 }});
 
 /** Forward a renter chat message to the owner/bot via Telegram. */

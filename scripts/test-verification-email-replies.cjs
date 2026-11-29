@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
 process.env.INBOUND_EMAIL_SECRET='fixture-secret';process.env.INBOUND_REPLY_ADDRESS='replies@example.invalid';process.env.RESEND_API_KEY='fixture';process.env.RESEND_FROM='DB Cinema <bookings@dbcinemarentals.com>';
 const inbox=h.load('convex/emailInbox.ts'),sent=[],scheduled=[];
-const ctx={db:h.db,scheduler:{runAfter:async(...args)=>scheduled.push(args)},runMutation:async(ref,args)=>inbox[ref.split('.')[1]].handler(ctx,args),runAction:async(ref,args)=>{assert.equal(ref,'emailMailer.sendBusinessReply');sent.push(args);return {sent:true,messageId:'<reply-fixture@example.invalid>'}}};
+const ctx={db:h.db,scheduler:{runAfter:async(...args)=>scheduled.push(args)},runMutation:async(ref,args)=>inbox[ref.split('.')[1]].handler(ctx,args),runQuery:async(ref,args)=>inbox[ref.split('.')[1]].handler(ctx,args),runAction:async(ref,args)=>{assert.equal(ref,'emailMailer.sendBusinessReply');sent.push(args);return {sent:true,messageId:'<reply-fixture@example.invalid>'}}};
 (async()=>{
  const account=h.put('accounts',{email:'renter@example.invalid',emailVerificationRequired:true});
  const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,status:'pending_verification'});
@@ -26,5 +26,22 @@ const ctx={db:h.db,scheduler:{runAfter:async(...args)=>scheduled.push(args)},run
  thread.status='human_requested';const human=await inbox.ingest.handler(ctx,{...inboundArgs,providerId:'human-followup'});assert.equal((await inbox.claimInbound.handler(ctx,{secret:'fixture-secret',inboundId:human.inboundId,humanRequested:false})).state,'human_waiting');assert.equal(h.docs.get(human.inboundId).state,'handoff');assert((h.tables.get('admin_notifications')??[]).some(row=>row.emailThreadId===thread._id));
  const before=h.tables.get('email_messages').length;assert.equal(await inbox.recordVerificationNotice.handler(ctx,{deliveryId:first.delivery._id,subject}),true);assert.equal(h.tables.get('email_messages').length,before,'A delayed legacy mirror cannot duplicate a central outbox record');
  const legacy=h.put('rental_email_deliveries',{bookingId:booking._id,kind:'paid_verification',state:'sent',recipientEmail:account.email,sentAt:Date.now()-1000});assert.equal(await inbox.recordVerificationNotice.handler(ctx,{deliveryId:legacy._id,subject}),true);assert.equal(await inbox.recordVerificationNotice.handler(ctx,{deliveryId:legacy._id,subject}),true);assert.equal(h.tables.get('email_messages').filter(row=>row.providerId===`rental-notice:${legacy._id}`).length,1,'Already scheduled legacy mirrors remain idempotent');
+ const other=h.put('bookings',{guestEmail:'other@example.invalid'}),otherSubject='Verification subject fixture',now=Date.now();
+ const unrelated=h.put('email_threads',{email:'other@example.invalid',subject:otherSubject,status:'open',createdAt:now,updatedAt:now,lastAt:now,unreadOwner:0});
+ const otherDelivery=h.put('rental_email_deliveries',{bookingId:other._id,kind:'paid_verification',state:'sent',recipientEmail:'other@example.invalid',sentAt:now});
+ await inbox.recordVerificationNotice.handler(ctx,{deliveryId:otherDelivery._id,subject:otherSubject});
+ const otherMessage=h.tables.get('email_messages').find(row=>row.providerId===`rental-notice:${otherDelivery._id}`);
+ assert.notEqual(otherMessage.threadId,unrelated._id,'A matching subject alone must not attach an unrelated conversation to a rental');
+ assert.equal(h.docs.get(unrelated._id).bookingId,undefined);
+ const unsafeBooking=h.put('bookings',{guestEmail:'unsafe@example.invalid'}),unsafeSubject='Unsafe verification fixture';
+ const unsafe=h.put('email_threads',{email:'unsafe@example.invalid',bookingId:unsafeBooking._id,subject:unsafeSubject,quarantineReason:'Untrusted sender',status:'open',createdAt:now,updatedAt:now,lastAt:now,unreadOwner:0});
+ const unsafeDelivery=h.put('rental_email_deliveries',{bookingId:unsafeBooking._id,kind:'paid_verification',state:'sent',recipientEmail:'unsafe@example.invalid',sentAt:now});
+ await inbox.recordVerificationNotice.handler(ctx,{deliveryId:unsafeDelivery._id,subject:unsafeSubject});
+ assert.notEqual(h.tables.get('email_messages').find(row=>row.providerId===`rental-notice:${unsafeDelivery._id}`).threadId,unsafe._id,'Quarantined conversations must not receive verification notices');
+ const mismatchedBooking=h.put('bookings',{guestEmail:'mismatch@example.invalid'}),mismatchSubject='Ownership fixture';
+ const mismatched=h.put('email_threads',{email:'mismatch@example.invalid',bookingId:mismatchedBooking._id,accountId:account._id,verifiedRenterEmail:account.email,subject:mismatchSubject,status:'open',createdAt:now,updatedAt:now,lastAt:now,unreadOwner:0});
+ const mismatchDelivery=h.put('rental_email_deliveries',{bookingId:mismatchedBooking._id,kind:'paid_verification',state:'sent',recipientEmail:'mismatch@example.invalid',sentAt:now});
+ await inbox.recordVerificationNotice.handler(ctx,{deliveryId:mismatchDelivery._id,subject:mismatchSubject});
+ assert.notEqual(h.tables.get('email_messages').find(row=>row.providerId===`rental-notice:${mismatchDelivery._id}`).threadId,mismatched._id,'A conversation linked to a different account must not receive this rental notice');
  console.log('PASS verification email: private capability threading, unverified ownership, human handoff, reminders and legacy mirror compatibility.');
 })().catch(error=>{console.error(error);process.exitCode=1});

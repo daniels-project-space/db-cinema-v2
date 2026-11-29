@@ -1,29 +1,85 @@
 import { v } from "convex/values";
+import { handoverReceiptTotals } from "../shared/handoverReceipts";
 import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { rentalChatReminderPlan } from "../shared/rentalChatReminders";
-import { renterRentalActionReady } from "./lib/renterRentalActionGate";
+import { RENTAL_CHAT_REMINDER_GRACE_MS as GRACE_MS, rentalChatReminderKey as digest, rentalChatReminderPlan, unsentReminderLines } from "../shared/rentalChatReminders";
+import { renterRentalActionReadyWithSource } from "./lib/renterRentalActionGate";
+import { bookingVerificationProvenance, hasValidPaidConfirmationTimestamp } from "../shared/renterRentalActionGate";
 import { postRentalMessage } from "./lib/rentalChat";
 import type { Id } from "./_generated/dataModel";
 import { enqueueRentalReminderPlan } from "./lib/rentalReminderPlanQueue";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { accountForRental, hasVerifiedRentalEmail } from "./lib/rentalAccount";
+import { bookingStockLines, STOCK_DAY } from "../shared/rentalWindow";
+import { returnHandoverDescription } from "../shared/rentalHandover";
+import { displayListingTitle } from "../shared/verifiedRentalCopy";
+import { verificationCoversPickups, verificationValidUntil } from "../shared/verificationPickupValidity";
+import { verificationPickupInstants } from "../shared/rentalWindow";
 
-const GRACE_MS = 5 * 60000;
-async function digest(value: string) {
-  const bytes = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(bytes),byte=>byte.toString(16).padStart(2,"0")).join("");
+function pickupReminderBooking(booking:any,event:any){
+  const instants=verificationPickupInstants(booking);
+  if(!instants || !event || !Array.isArray(booking?.lineItems))return null;
+  const lineItems=booking.lineItems.filter((_:any,index:number)=>instants[index]===event.eventAt);
+  return lineItems.length?{...booking,lineItems}:null;
+}
+
+export function reminderDeadline(row:any){
+  return (row.kind==="pickup"||row.kind==="return") && Number.isSafeInteger(row.lateReadyAt)
+    ? Math.min(row.dueAt+3600000,row.lateReadyAt+GRACE_MS)
+    : row.dueAt+GRACE_MS;
+}
+
+async function verificationPreventedPickup(ctx:any,row:any){
+  const booking=await ctx.db.get(row.bookingId);
+  if(!(row.kind==="pickup"&&["confirmed","active"].includes(booking?.status)&&hasValidPaidConfirmationTimestamp(booking)&&!booking.cancellationDecision&&!booking.returnDecision&&!booking.returnedAt&&booking.checkoutLocalStockStatus!=="capacity_conflict"&&booking.checkoutLocalStockStatus!=="unknown"))return false;
+  for(const event of rentalChatReminderPlan(booking))if(event.kind==="pickup"&&event.dueAt===row.dueAt&&await digest(event.key)===row.key){
+    const scoped=pickupReminderBooking(booking,event);
+    return !scoped||(verificationValidUntil(scoped)??0)<=Date.now()||!verificationCoversPickups(scoped)||!await renterRentalActionReadyWithSource(ctx,scoped);
+  }
+  return false;
+}
+
+async function rearmReminder(ctx:any,row:any,now:number){
+  if(!row||row.state!=="suppressed"||row.dueAt>now)return;
+  const lateVerification=row.kind==="pickup"&&row.verificationSuppressed===true&&now<row.dueAt+3600000;
+  const lateReturn=row.kind==="return"&&now<row.dueAt+3600000;
+  if(now>row.dueAt+GRACE_MS&&!lateVerification&&!lateReturn||!await reminderContext(ctx,row))return;
+  await ctx.db.patch(row._id,{state:"scheduled",finishedAt:undefined,recoverAt:now,attempts:0,verificationSuppressed:undefined,...((lateVerification||lateReturn)&&now>row.dueAt+GRACE_MS?{lateReadyAt:now}:{})});
+  await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.deliver,{reminderId:row._id});
+  await ctx.scheduler.runAfter(1000,(internal as any).rentalChatReminders.recover,{});
 }
 
 export async function scheduleRentalChatReminders(ctx: any, booking: any, now = Date.now()) {
-  if (!renterRentalActionReady(booking) || booking.cancellationDecision || booking.returnDecision || booking.returnedAt) return;
-  for (const event of rentalChatReminderPlan(booking)) {
-    if (event.dueAt < now) continue;
+  if (!booking || !["confirmed", "active"].includes(booking.status) || !hasValidPaidConfirmationTimestamp(booking) ||
+      !bookingVerificationProvenance(booking) || booking.cancellationDecision || booking.returnDecision || booking.returnedAt) return;
+  const events = rentalChatReminderPlan(booking);
+  const currentLines = Array.isArray(booking.lineItems) ? bookingStockLines<any>(booking).filter(line => !Number.isSafeInteger(line.end) || line.end + 2 * STOCK_DAY >= now) : [];
+  const incompleteLines = currentLines.filter(line => rentalChatReminderPlan({lineItems:[line]}).length !== 3);
+  if (incompleteLines.length) {
+    const fingerprint = await digest(JSON.stringify(incompleteLines.map(line => [line.listingId ?? null, line.qty ?? null, line.start ?? null, line.end ?? null, line.pickupTime ?? null, line.returnTime ?? null]).sort()));
+    await queueOwnerNotification(ctx,{eventKey:`rental-chat-reminder-incomplete:${booking._id}:${fingerprint}`,kind:"reminder_failure",bookingId:booking._id,title:"Rental reminders need details",body:"Check the item details and pickup and return times to schedule all reminders."});
+  }
+  for (const event of events) {
+    const approvalAt=Math.max(booking.idVerifiedAt??0,booking.paidConfirmedAt??0);
+    const latePickup=event.kind==="pickup"&&event.dueAt<now-GRACE_MS&&now<event.eventAt&&Number.isSafeInteger(approvalAt)&&approvalAt>event.dueAt+GRACE_MS&&approvalAt<=now;
+    const lateReturn=event.kind==="return"&&booking.status==="active"&&Number.isSafeInteger(booking.pickedUpAt)&&booking.pickedUpAt>0&&booking.pickedUpAt<=now&&event.dueAt<now-GRACE_MS&&now<event.eventAt;
+    const recoverVerification=event.kind==="pickup"&&now<event.eventAt;
+    if (event.dueAt < now - GRACE_MS&&!latePickup&&!lateReturn&&!recoverVerification) continue;
     const key = await digest(event.key);
     const existing = await ctx.db.query("rental_chat_reminders").withIndex("by_booking_key",(query:any)=>query.eq("bookingId",booking._id).eq("key",key)).first();
-    if (existing) continue;
-    const reminderId = await ctx.db.insert("rental_chat_reminders",{bookingId:booking._id,key,kind:event.kind,dueAt:event.dueAt,recoverAt:event.dueAt,attempts:0,createdAt:now,state:"scheduled"});
-    await ctx.scheduler.runAfter(event.dueAt-now,(internal as any).rentalChatReminders.deliver,{reminderId});
-    await ctx.scheduler.runAfter(event.dueAt-now+1000,(internal as any).rentalChatReminders.recover,{});
+    if (existing) {
+      if(lateReturn&&existing.state==="scheduled"&&existing.lateReadyAt==null){
+        await ctx.db.patch(existing._id,{lateReadyAt:now,recoverAt:now});
+        await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.deliver,{reminderId:existing._id});
+        await ctx.scheduler.runAfter(1000,(internal as any).rentalChatReminders.recover,{});
+      }
+      await rearmReminder(ctx,existing,now);
+      continue;
+    }
+    if(event.dueAt<now-GRACE_MS&&!latePickup&&!lateReturn)continue;
+    const reminderId = await ctx.db.insert("rental_chat_reminders",{bookingId:booking._id,key,kind:event.kind,dueAt:event.dueAt,recoverAt:Math.max(event.dueAt,now),attempts:0,createdAt:now,state:"scheduled",...(latePickup||lateReturn?{lateReadyAt:now}:{})});
+    await ctx.scheduler.runAfter(Math.max(0,event.dueAt-now),(internal as any).rentalChatReminders.deliver,{reminderId});
+    await ctx.scheduler.runAfter(Math.max(0,event.dueAt-now+1000),(internal as any).rentalChatReminders.recover,{});
   }
 }
 
@@ -33,38 +89,114 @@ export const scheduleBooking=internalMutation({args:{bookingId:v.id("bookings")}
 }});
 
 export const executePlan=internalMutation({args:{planId:v.id("rental_chat_reminder_plans")},handler:async(ctx,{planId})=>{
-  const plan=await ctx.db.get(planId);if(!plan||plan.state!=="pending")return;
+  const plan=await ctx.db.get(planId);if(!plan||(plan.state!=="pending"&&plan.state!=="failed"))return;
   const booking=await ctx.db.get(plan.bookingId);if(booking)await scheduleRentalChatReminders(ctx,booking);
   await ctx.db.patch(planId,{state:"done",finishedAt:Date.now()});
 }});
 
-export const reportFailure=internalMutation({args:{bookingId:v.id("bookings"),eventKey:v.string()},handler:async(ctx,{bookingId,eventKey})=>{
-  await queueOwnerNotification(ctx,{eventKey,kind:"reminder_failure",bookingId,title:"Rental reminder needs attention",body:"A scheduled rental chat reminder could not be prepared or sent. Check the rental conversation."});
+export const reportFailure=internalMutation({args:{planId:v.optional(v.id("rental_chat_reminder_plans")),bookingId:v.optional(v.id("bookings")),eventKey:v.optional(v.string())},handler:async(ctx,{planId,bookingId,eventKey})=>{
+  const plan=planId?await ctx.db.get(planId):null;
+  if(planId&&(!plan||plan.state!=="failed"))return;
+  const targetBookingId=plan?.bookingId??bookingId;
+  const key=planId?`rental-chat-reminder-plan-failed:${planId}`:eventKey;
+  if(!targetBookingId||!key)return;
+  await queueOwnerNotification(ctx,{eventKey:key,kind:"reminder_failure",bookingId:targetBookingId,title:"Rental reminder needs attention",body:"A scheduled rental chat reminder could not be prepared or sent. Check the rental conversation."});
 }});
+async function alertReminderFailure(ctx:any,row:any){
+  const name = row.kind === "pickup" ? "Pickup reminder" : row.kind === "return" ? "Return reminder" : row.kind === "halfway" ? "Mid-rental check-in" : "Rental reminder";
+  await queueOwnerNotification(ctx,{eventKey:`rental-chat-reminder-failed:${row._id}`,kind:"reminder_failure",bookingId:row.bookingId,title:`${name} needs attention`,body:"The scheduled chat message could not be sent. Check the rental conversation."});
+}
 
-async function deliverReminder(ctx:any,reminderId:Id<"rental_chat_reminders">){
-  const row=await ctx.db.get(reminderId),now=Date.now();
-  if(!row||row.state!=="scheduled"||now<row.dueAt) return;
+export async function reminderContext(ctx:any,row:any){
   const booking:any=await ctx.db.get(row.bookingId);
   const events=booking?rentalChatReminderPlan(booking):[];
   let event:ReturnType<typeof rentalChatReminderPlan>[number]|undefined;
   for(const candidate of events) if(candidate.kind===row.kind&&candidate.dueAt===row.dueAt&&await digest(candidate.key)===row.key){event=candidate;break;}
-  const pickedUp=Number.isSafeInteger(booking?.pickedUpAt)&&booking.pickedUpAt>0;
-  const valid=!!event&&now<=row.dueAt+GRACE_MS&&renterRentalActionReady(booking)&&!booking.cancellationDecision&&!booking.returnDecision&&!booking.returnedAt&&
-    (row.kind==="pickup"?(booking.status==="confirmed"||booking.status==="active"&&pickedUp&&booking.pickedUpAt<event.eventAt):booking.status==="active"&&pickedUp);
-  const account=valid&&booking.accountId?await ctx.db.get(booking.accountId as Id<"accounts">):null;
-  if(!valid||!account||account._id!==booking.accountId||account.blockedAt||!Number.isSafeInteger(account.emailVerifiedAt)||account.emailVerifiedAt<=0){await ctx.db.patch(row._id,{state:"suppressed",finishedAt:now});return;}
+  const pickedUp=Number.isSafeInteger(booking?.pickedUpAt)&&booking.pickedUpAt>0&&booking.pickedUpAt<=Date.now();
+  const receipts=(row.kind==="pickup"||row.kind==="return")&&event?await ctx.db.query("rental_handover_receipts").withIndex("by_booking",(query:any)=>query.eq("bookingId",row.bookingId)).take(501):[];
+  if(receipts.length>500)throw Error("Handover history needs review.");
+  if(event&&receipts.length){
+    const totals=handoverReceiptTotals(booking.lineItems,receipts,booking);
+    const remaining=event.lineInstances.flatMap(instance=>{
+      const [listing,title,quantity,pickup,returned]=JSON.parse(instance.line);
+      const handed=instance.lineInstanceId?totals[instance.lineInstanceId]??0:0;
+      const reminderQuantity=row.kind==="pickup"?quantity-handed:handed;
+      return reminderQuantity>0?[JSON.stringify([listing,title,reminderQuantity,pickup,returned])]:[];
+    });
+    if(!remaining.length)return null;
+    event={...event,lines:remaining};
+  }
+  const scopedBooking=row.kind==="pickup"?pickupReminderBooking(booking,event):booking;
+  const pickupVerificationReady=row.kind!=="pickup" || !!scopedBooking&&(verificationValidUntil(scopedBooking)??0)>Date.now()&&verificationCoversPickups(scopedBooking);
+  const valid=!!event&&pickupVerificationReady&&await renterRentalActionReadyWithSource(ctx,scopedBooking)&&!booking.cancellationDecision&&!booking.returnDecision&&!booking.returnedAt&&
+    (row.kind==="pickup"?(booking.status==="confirmed"||booking.status==="active"&&pickedUp&&(receipts.length>0||booking.pickedUpAt<event.eventAt)):booking.status==="active"&&pickedUp);
+  if(!valid)return null;
+  const account=await accountForRental(ctx,booking);
+  if(!account)throw Error("Reminder owner could not be resolved safely.");
+  if(account.blockedAt||!hasVerifiedRentalEmail(account)||!Number.isSafeInteger(account.emailVerifiedAt))return null;
+  if(event&&(row.kind==="pickup"||row.kind==="return")){
+    const previous=await ctx.db.query("rental_chat_reminders").withIndex("by_booking_kind_state",(query:any)=>query.eq("bookingId",row.bookingId).eq("kind",row.kind).eq("state","sent")).take(501);
+    if(previous.length>500)throw Error("Reminder history needs review.");
+    const sentLines:string[]=[];
+    for(const sent of previous){
+      if(sent._id===row._id)continue;
+      if(sent.dueAt!==row.dueAt||!sent.messageId)continue;
+      const message=await ctx.db.get(sent.messageId);
+      if(message?.accountId===account._id&&message.meta?.kind==="rental_chat_reminder"&&message.meta.reminderKind===row.kind&&Array.isArray(message.meta.reminderLines))sentLines.push(...message.meta.reminderLines);
+    }
+    const remaining=unsentReminderLines(row.kind,event.lines,sentLines);
+    if(!remaining.length)return null;
+    event={...event,lines:remaining};
+  }
   if(row.kind==="halfway"){
     const previous=await ctx.db.query("rental_chat_reminders").withIndex("by_booking_kind_state",(query:any)=>query.eq("bookingId",row.bookingId).eq("kind","halfway").eq("state","sent")).first();
-    if(previous){await ctx.db.patch(row._id,{state:"suppressed",finishedAt:now});return;}
+    if(previous)return null;
   }
-  const items=event!.lines.map(line=>{const [,title,qty]=JSON.parse(line);return `${qty}× ${title || "Rental item"}`;}).join(", ");
-  const time=new Intl.DateTimeFormat("en-GB",{hour:"2-digit",minute:"2-digit",timeZone:"Europe/London",hourCycle:"h23"}).format(new Date(event!.eventAt));
-  const text=row.kind==="pickup"?`Reminder: your scheduled ${booking.fulfilment==="delivery"?"delivery":"pickup"} is at ${time} London time. Items: ${items}. If anything comes up, please let us know as soon as possible.`:row.kind==="return"?`Reminder: your scheduled return is at ${time} London time. Items: ${items}.`: `You’re halfway through your scheduled rental period. How is everything going?`;
-  const messageId=await postRentalMessage(ctx,{accountId:account._id,bookingId:booking._id,sender:"system",text,meta:{kind:"rental_chat_reminder",reminderKind:row.kind}});
+  return {booking,account,event:event!};
+}
+export const rearmCorrectedPickup = internalMutation({args:{bookingId:v.id("bookings")},handler:async(ctx,{bookingId})=>{
+  const booking=await ctx.db.get(bookingId),now=Date.now();
+  if(!booking)return;
+  for(const event of rentalChatReminderPlan(booking)){
+    if(event.dueAt>now||now>event.dueAt+GRACE_MS)continue;
+    const key=await digest(event.key);
+    const row=await ctx.db.query("rental_chat_reminders").withIndex("by_booking_key",query=>query.eq("bookingId",bookingId).eq("key",key)).first();
+    await rearmReminder(ctx,row,now);
+  }
+}});
+async function deliverReminder(ctx:any,reminderId:Id<"rental_chat_reminders">){
+  const row=await ctx.db.get(reminderId),now=Date.now();
+  if(!row||row.state!=="scheduled"||now<row.dueAt) return;
+  const context=await reminderContext(ctx,row);
+  if(!context){
+    const verificationSuppressed=await verificationPreventedPickup(ctx,row);
+    await ctx.db.patch(row._id,{state:"suppressed",finishedAt:now,verificationSuppressed});return;
+  }
+  if(now>reminderDeadline(row)||(row.kind==="pickup"||row.kind==="return")&&row.lateReadyAt!=null&&now>=row.dueAt+3600000){
+    await ctx.db.patch(row._id,{state:"failed",finishedAt:now});
+    await alertReminderFailure(ctx,row);
+    return;
+  }
+  const {booking,account,event}=context;
+  const items=event.lines.map(line=>{const [,title,qty]=JSON.parse(line);return `${qty}× ${displayListingTitle(title) || "Rental item"}`;}).join(", ");
+  const time=new Intl.DateTimeFormat("en-GB",{hour:"2-digit",minute:"2-digit",timeZone:"Europe/London",hourCycle:"h23"}).format(new Date(event.eventAt));
+  const returnDescription=returnHandoverDescription(booking.fulfilment,booking.deliveryLegs);
+  const text=row.kind==="pickup"?`Reminder: your scheduled ${booking.fulfilment==="delivery"?"delivery":"pickup"} is at ${time} London time. Items: ${items}. If anything comes up, please let us know as soon as possible.`:row.kind==="return"?`Reminder: your scheduled ${returnDescription} is at ${time} London time. Items: ${items}.`: `You’re halfway through your scheduled rental period. Have you had any issues, or is there anything we can help with?`;
+  const messageId=await postRentalMessage(ctx,{accountId:account._id,bookingId:booking._id,sender:"system",text,meta:{kind:"rental_chat_reminder",reminderKind:row.kind,reminderDueAt:row.dueAt,reminderKey:row.key,reminderLines:event.lines.slice().sort()}});
   await ctx.db.patch(row._id,{state:"sent",finishedAt:now,messageId});
 }
-export const deliver = internalMutation({args:{reminderId:v.id("rental_chat_reminders")},handler:async(ctx,{reminderId})=>deliverReminder(ctx,reminderId)});
+export const deliver = internalMutation({args:{reminderId:v.id("rental_chat_reminders")},handler:async(ctx,{reminderId})=>{
+  return await deliverReminder(ctx,reminderId);
+}});
+
+export const expireOverdue = internalMutation({args:{reminderId:v.id("rental_chat_reminders")},handler:async(ctx,{reminderId})=>{
+  const row=await ctx.db.get(reminderId),now=Date.now();
+  if(!row||row.state!=="scheduled"||now<=reminderDeadline(row))return;
+  let eligible:boolean;
+  try{eligible=!!await reminderContext(ctx,row);}catch{eligible=true;}
+  await ctx.db.patch(row._id,{state:eligible?"failed":"suppressed",finishedAt:now,...(!eligible?{verificationSuppressed:await verificationPreventedPickup(ctx,row)}:{})});
+  if(eligible)await alertReminderFailure(ctx,row);
+}});
 
 export const backfill = internalMutation({args:{},handler:async(ctx)=>{
   let migration=await ctx.db.query("rental_chat_reminder_migrations").withIndex("by_key",query=>query.eq("key","initial-v1")).first();
@@ -82,17 +214,14 @@ export const backfill = internalMutation({args:{},handler:async(ctx)=>{
 export const recover = internalMutation({args:{},handler:async(ctx)=>{
   const now=Date.now(),rows=await ctx.db.query("rental_chat_reminders").withIndex("by_state_recover",query=>query.eq("state","scheduled").lte("recoverAt",now)).take(50);
   for(const row of rows){
-    if(now>row.dueAt+GRACE_MS||(row.attempts??0)>=3){
-      await ctx.db.patch(row._id,{state:"failed",finishedAt:now});
-      await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.reportFailure,{bookingId:row.bookingId,eventKey:`rental-chat-reminder-failed:${row._id}`});
-    }else{
-      await ctx.db.patch(row._id,{attempts:(row.attempts??0)+1,recoverAt:now+30000});
-      await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.deliver,{reminderId:row._id});
-    }
+    const attempts=(row.attempts??0)+1;
+    const delay=now>reminderDeadline(row)?Math.min(3600000,30000*2**Math.min(7,Math.max(0,attempts-1))):30000;
+    await ctx.db.patch(row._id,{attempts,recoverAt:now+delay});
+    await ctx.scheduler.runAfter(0,now>reminderDeadline(row)?(internal as any).rentalChatReminders.expireOverdue:(internal as any).rentalChatReminders.deliver,{reminderId:row._id});
   }
   const plans=await ctx.db.query("rental_chat_reminder_plans").withIndex("by_state_recover",query=>query.eq("state","pending").lte("recoverAt",now)).take(50);
   for(const plan of plans){
-    if(plan.attempts>=3){await ctx.db.patch(plan._id,{state:"failed",finishedAt:now});await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.reportFailure,{bookingId:plan.bookingId,eventKey:`rental-chat-reminder-plan-failed:${plan._id}`});}
+    if(plan.attempts>=3){await ctx.db.patch(plan._id,{state:"failed",finishedAt:now});await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.reportFailure,{planId:plan._id});}
     else{await ctx.db.patch(plan._id,{attempts:plan.attempts+1,recoverAt:now+30000});await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.executePlan,{planId:plan._id});}
   }
   if(rows.length===50||plans.length===50)await ctx.scheduler.runAfter(0,(internal as any).rentalChatReminders.recover,{});

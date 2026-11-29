@@ -1,7 +1,7 @@
 import { assertRentalInventory } from "./rentalInventory";
 import { assertRentalAllocation } from "./rentalAllocation";
 import { stockTimePrecision, stockWindow } from "./stockWindows";
-import { storedBookingComponents } from "./bookingComponentAllocation";
+import { createBookingAllocationReader, storedBookingComponents } from "./bookingComponentAllocation";
 
 function componentTotals(components: any[], quantity: number) {
   if (!components?.length || !Number.isSafeInteger(quantity) || quantity < 1) throw Error("The equipment stock mapping needs review.");
@@ -16,9 +16,10 @@ function componentTotals(components: any[], quantity: number) {
 
 async function basketComponentTotals(ctx: any, lines: any[], precise: boolean, bookingId: any) {
   const totals = new Map<string, { inventoryUnitId: any; listingId: any; qty: number; window: any }>();
+  const allocationReader = createBookingAllocationReader(ctx, bookingId);
   for (const line of lines) {
     const listing = await ctx.db.get(line.listingId);
-    const components = await storedBookingComponents(ctx, line, bookingId) ?? listing?.components;
+    const components = await storedBookingComponents(ctx, line, bookingId, allocationReader) ?? listing?.components;
     if (!components?.length || !Number.isSafeInteger(line.qty) || line.qty < 1) throw Error("The equipment stock mapping needs review.");
     const window = stockWindow(line, precise);
     for (const component of components) {
@@ -59,7 +60,7 @@ export async function applySwapBasketStock(ctx: any, booking: any, oldLines: any
     const listing = await ctx.db.get(line.listingId);
     const components = await storedBookingComponents(ctx, line, booking._id) ?? listing?.components;
     if (!components?.length) throw Error("The replacement equipment stock mapping needs review.");
-    for (const component of components) await ctx.db.insert("reservations", { bookingId: booking._id, listingId: line.listingId, inventoryUnitId: component.inventoryUnitId, ...stockWindow(line, precise), qty: component.qty * line.qty, source: "site", status: "confirmed" });
+    for (const component of components) await ctx.db.insert("reservations", { bookingId: booking._id, listingId: line.listingId, ...(line.lineInstanceId ? {lineInstanceId:line.lineInstanceId} : {}), inventoryUnitId: component.inventoryUnitId, ...stockWindow(line, precise), qty: component.qty * line.qty, source: "site", status: "confirmed" });
   }
 }
 
@@ -96,6 +97,6 @@ export async function applySwapStock(ctx: any, booking: any, oldLine: any, newLi
     const listing = await ctx.db.get(line.listingId);
     const components = await storedBookingComponents(ctx, line, booking._id) ?? listing?.components;
     if (!components?.length) throw Error("The equipment stock mapping needs review.");
-    for (const component of components) await ctx.db.insert("reservations", { bookingId: booking._id, listingId: line.listingId, inventoryUnitId: component.inventoryUnitId, ...stockWindow(line, precise), qty: component.qty * line.qty, source: "site", status: "confirmed" });
+    for (const component of components) await ctx.db.insert("reservations", { bookingId: booking._id, listingId: line.listingId, ...(line.lineInstanceId ? {lineInstanceId:line.lineInstanceId} : {}), inventoryUnitId: component.inventoryUnitId, ...stockWindow(line, precise), qty: component.qty * line.qty, source: "site", status: "confirmed" });
   }
 }

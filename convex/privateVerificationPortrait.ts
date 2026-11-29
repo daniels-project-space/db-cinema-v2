@@ -22,7 +22,7 @@ async function accountForSession(ctx: any, token: string, requireExpiry = false)
 }
 
 function canGrantConsent(account: any) {
-  return account.blockedAt == null && !(account.emailVerificationRequired && !account.emailVerifiedAt);
+  return account.blockedAt == null && account.emailVerificationRequired !== true;
 }
 
 export const availability = query({

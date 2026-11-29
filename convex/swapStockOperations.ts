@@ -1,10 +1,12 @@
 import { v } from "convex/values";
-import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { internalAction, internalQuery } from "./_generated/server";
+import { internalMutation } from "./fencedMutations";
+import { wrapStockReleaseDatabase } from "./lib/stockReleaseWriteFence";
 import { internal } from "./_generated/api";
 import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { postRentalMessage } from "./lib/rentalChat";
-import { belongsToRentalAccount } from "./lib/rentalAccount";
+import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { bookingStockLines, rentalWindow } from "../shared/rentalWindow";
 import { stockTimePrecision } from "./lib/stockWindows";
@@ -45,6 +47,7 @@ async function notifyStockReview(ctx:any,row:any,releaseConfirmed=false) {
 }
 
 export async function releaseClosedClaim(ctx:any, swap:any) {
+  ctx={...ctx,db:wrapStockReleaseDatabase(ctx.db)};
   if (!swap || !["withdrawn", "declined", "expired"].includes(swap.status)) return;
   const find=(kind:string)=>ctx.db.query("swap_stock_operations").withIndex("by_swap_operation",(q:any)=>q.eq("swapId",swap._id).eq("operation",kind)).unique();
   const acquire=await find("acquire");
@@ -69,6 +72,7 @@ export async function releaseClosedClaim(ctx:any, swap:any) {
 }
 
 export async function queueCompensatedRelease(ctx:any,swapId:any) {
+  ctx={...ctx,db:wrapStockReleaseDatabase(ctx.db)};
   const existing=await ctx.db.query("swap_stock_operations").withIndex("by_swap_operation",(q:any)=>q.eq("swapId",swapId).eq("operation","releaseCompensated")).unique();
   if(existing)return existing._id;
   const now=Date.now();
@@ -403,14 +407,11 @@ export const record = internalMutation({
       await ctx.db.patch(row._id,{state:"capacity_conflict",receipt:{state:"capacity_conflict"},leaseToken:undefined,leaseUntil:undefined,reconcileAfter:undefined,reconcileError:"capacity_conflict",updatedAt:Date.now()});
       if(row.operation==="acquire"){
         const swap=await ctx.db.get(row.swapId);
-        // This confirmed manager response means no shared claim was granted;
-        // release the local projection so the renter may choose another item.
         if(swap){
-          const reservations=await ctx.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",swap.bookingId)).collect();
-          for(const reservation of reservations)if(reservation.status==="hold"&&reservation.externalRef===`swap:${row.swapId}`)await ctx.db.patch(reservation._id,{status:"cancelled"});
           const booking=await ctx.db.get(swap.bookingId),account=await ctx.db.get(swap.accountId);
           const noSettlement= !swap.sessionId&&!swap.paymentIntentId&&!swap.refundJobId&&!swap.stockAppliedAt&&!swap.compensationStartedAt&&!swap.compensationReceipt&&(!swap.paymentSessionState||swap.paymentSessionState==="not_started");
-          const prePaymentConflict=noSettlement&&["awaiting_acceptance","accepted"].includes(swap.status)&&booking?.activeItemSwapId===swap._id&&booking.status==="confirmed"&&!booking.cancellationDecision&&!booking.returnDecision&&account&&account.blockedAt==null&&belongsToRentalAccount(booking,account);
+          const unpaidConflict=noSettlement&&["awaiting_acceptance","accepted"].includes(swap.status)&&booking?.activeItemSwapId===swap._id&&booking.status==="confirmed"&&!booking.cancellationDecision&&!booking.returnDecision;
+          const prePaymentConflict=unpaidConflict&&account&&account.blockedAt==null&&await rentalOwnedByAccount(ctx,booking,account);
           if(prePaymentConflict){
             const now=Date.now(),closed={...swap,status:"expired",paymentSessionState:"closed",reconcileAfter:undefined,reconcileError:"shared_stock_capacity_conflict",updatedAt:now};
             await ctx.db.patch(swap._id,{status:"expired",paymentSessionState:"closed",reconcileAfter:undefined,reconcileError:"shared_stock_capacity_conflict",updatedAt:now});
@@ -418,6 +419,10 @@ export const record = internalMutation({
             await queueRmv2Sync(ctx,booking._id);
             await postRentalMessage(ctx,{accountId:account._id,bookingId:booking._id,sender:"system",text:"That equipment change could not go ahead because the requested stock is unavailable for those dates. No payment was taken and no refund was issued. Your original kit and rental dates remain unchanged. Message us if you would like another option.",meta:{kind:"rental_item_swap_unavailable",swapId:swap._id}});
             await queueOwnerNotification(ctx,{eventKey:`swap-unavailable:${swap._id}`,kind:"checkout_failure",accountId:account._id,bookingId:booking._id,title:"Equipment change unavailable",body:"The manager confirmed that the requested stock is unavailable. The unpaid change was closed and the original rental remains unchanged."});
+          }else if(unpaidConflict){
+            await queueOwnerNotification(ctx,{eventKey:`swap-unavailable-owner-review:${swap._id}`,kind:"checkout_failure",bookingId:booking._id,title:"Equipment change needs a contact check",body:"The requested stock is unavailable. The unpaid change remains locked because its rental account could not be confirmed. Check the original rental before contacting the renter."});
+          }else if(booking?.activeItemSwapId===swap._id && !["withdrawn","declined","expired"].includes(swap.status)){
+            await queueOwnerNotification(ctx,{eventKey:`swap-unavailable-settlement-review:${swap._id}`,kind:"checkout_failure",bookingId:booking._id,title:"Equipment change needs payment review",body:"The requested stock is unavailable, but payment or the rental state is unresolved. The change remains locked; check its settlement before releasing stock or contacting the renter."});
           }
         }
         if(swap&&["withdrawn","declined","expired"].includes(swap.status))await releaseClosedClaim(ctx,swap);

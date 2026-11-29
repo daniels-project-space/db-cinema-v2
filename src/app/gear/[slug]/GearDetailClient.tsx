@@ -107,7 +107,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
   useEffect(() => setImgIdx(0), [slug]);
   const bookingPanelRef = useRef<HTMLDivElement>(null);
   const [bookingActionVisible, setBookingActionVisible] = useState(false);
-  const canBook = !!listing && !(listing as any).displayOnly && (listing as any).bookable !== false;
+  const canBook = !!listing && !(listing as any).displayOnly && ((listing as any).marketingOnly || (listing as any).bookable !== false);
   const [month, setMonth] = useState(() => {
     const t = new Date();
     return new Date(t.getFullYear(), t.getMonth(), 1);
@@ -443,7 +443,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
                   )}
                 </button>
               </div>
-            ) : (listing as any).bookable === false ? (
+            ) : (listing as any).bookable === false && !(listing as any).marketingOnly ? (
               <GearDetailAlternatives
                 listing={listing as any}
                 start={start}

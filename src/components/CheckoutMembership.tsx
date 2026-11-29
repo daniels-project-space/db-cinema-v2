@@ -281,7 +281,7 @@ export function CheckoutMembership({
           </p>
           {compact && selected && <button type="button" data-testid="remove-membership" onClick={removeSelection} className="shrink-0 text-xs text-white/60 underline">Remove membership</button>}
         </div>
-        {!me && <p className="mt-2 text-xs leading-4 text-white/70">After payment, we’ll email your secure account sign-in link.</p>}
+        {!me && <p className="mt-2 text-xs leading-4 text-white/70">Membership creates an account. Verify your email to access it.</p>}
         {!current && !pending && <ul
           data-testid="membership-pitch-benefits"
           aria-label="Four subscription benefits"

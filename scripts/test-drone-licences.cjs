@@ -1,4 +1,8 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ui = fs.readFileSync('src/components/rentals/DroneLicence.tsx', 'utf8');
+assert.match(ui, /Decision note · sent to the renter in chat/);
+assert.match(ui, /Both decisions share this note with the renter/);
 const {load,db,put}=require('./lib/rentalTestHarness.cjs');
 const {requiresDroneLicence,assertDroneApproval}=load('convex/lib/droneVerification.ts');
 const {PICKUP_HOLD_POLICY}=load('shared/pickupSecurity.ts');
@@ -61,10 +65,11 @@ const upload=storageId=>({bookingId:booking._id,token:'owner',storageId,sha256:'
  files.set('valid-file',originalFile);await assertDroneApproval(ctx,booking);
 
  assert(scheduled.some(s=>s.fn==='rmv2_webhook.push'),'Approval queues actual Rental Manager readiness synchronization');
- const messages=await db.query('messages').collect();assert.equal(messages.length,2);assert(messages[1].text.includes('approved'));
+ const messages=await db.query('messages').collect();assert.equal(messages.length,2);assert(messages[1].text.includes('approved'));assert(messages[1].text.includes(approval.note),'Approval shares the decision note in chat');
  await licences.review.handler(ctx,approval);assert.equal((await db.query('messages').collect()).length,2,'Identical retries do not duplicate review correspondence');
  await assert.rejects(()=>licences.saveUpload.handler(ctx,upload('replacement')),/already approved/);
  await licences.review.handler(ctx,{...approval,decision:'requires_input',note:'Please upload your current operator registration.'});await assert.rejects(()=>assertDroneApproval(ctx,booking),/approved/);
+ assert((await db.query('messages').collect()).at(-1).text.includes('Please upload your current operator registration.'),'Replacement request shares the decision note in chat');
  await licences.saveUpload.handler(ctx,upload('replacement'));assert.equal((await archives.accountDocuments.handler(ctx,{token:'fixture-admin',accountId:account._id}))[0].documents.length,2,'Previous submitted revision remains retained');
  const access=await archives.downloadAccess.handler(ctx,{token:'fixture-admin',documentId:result.documentId});assert.equal(access.storageId,'valid-file');
  await assert.rejects(()=>archives.downloadAccess.handler(ctx,{token:'other',documentId:result.documentId}),/unauthorized/);

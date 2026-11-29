@@ -6,7 +6,7 @@ const root=path.resolve(__dirname,'..'),workspace=fs.mkdtempSync(path.join(os.tm
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));let child;
 async function cleanup(){if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch{}for(let i=0;i<50&&child.exitCode===null&&child.signalCode===null;i++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)try{process.kill(-child.pid,'SIGKILL')}catch{}}fs.rmSync(workspace,{recursive:true,force:true});}
 async function main(){
- for(const name of ['convex','shared','src/lib'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
+ for(const name of ['convex','shared','src/lib','src/components/admin'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
  for(const name of ['package.json','tsconfig.json'])fs.copyFileSync(path.join(root,name),path.join(workspace,name));
  fs.symlinkSync(path.join(root,'node_modules'),path.join(workspace,'node_modules'),'dir');fs.rmSync(path.join(workspace,'convex/crons.ts'),{force:true});
  fs.copyFileSync(path.join(__dirname,'fixtures/membership-refund-jobs-runtime.ts.fixture'),path.join(workspace,'convex/refund_job_fixture.ts'));

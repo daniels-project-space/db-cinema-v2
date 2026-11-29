@@ -25,7 +25,7 @@ const end = start + 86400000;
 const lines = [
   { listingId: listing._id, qty: 1, start, end, pickupTime: "09:00", returnTime: "08:59" },
   { listingId: listing._id, qty: 1, start, end, pickupTime: "09:00", returnTime: "09:01" },
-  { listingId: listing._id, qty: 1, start, end },
+  { listingId: listing._id, qty: 1, start, end, offerType: 'checkout-accessory-v1' },
 ];
 const recovery = put("checkout_recoveries", {
   accountId: account._id,
@@ -47,6 +47,7 @@ const ctx = { db };
     "saved checkout price matches the authoritative duration tier for its exact times");
   assert.equal(result.cartLines[0].pickupTime, "09:00");
   assert.equal(result.cartLines[0].returnTime, "08:59");
+  assert.equal(result.cartLines[2].offerType, 'checkout-accessory-v1', 'A restored accessory remains eligible for checkout revalidation');
   console.log("Checkout recovery pricing: exact timed duration matches authoritative checkout; date-only legacy pricing is preserved.");
 })().catch(error => {
   console.error(error);

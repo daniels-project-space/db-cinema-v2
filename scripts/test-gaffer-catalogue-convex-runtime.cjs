@@ -5,6 +5,8 @@ let child;
 async function cleanup() { if (child?.pid) { try { process.kill(-child.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; } for (let i = 0; i < 50 && child.exitCode === null && child.signalCode === null; i++) await sleep(100); if (child.exitCode === null && child.signalCode === null) try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; } } fs.rmSync(workspace, { recursive: true, force: true }); }
 (async () => {
   for (const name of ["convex", "shared", "src/lib"]) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  fs.mkdirSync(path.join(workspace, "src/components/admin"), { recursive: true });
+  fs.copyFileSync(path.join(root, "src/components/admin/accountControlSearch.ts"), path.join(workspace, "src/components/admin/accountControlSearch.ts"));
   for (const name of ["package.json", "tsconfig.json"]) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
   fs.rmSync(path.join(workspace, "convex/crons.ts"), { force: true });

@@ -1,4 +1,5 @@
 import { allocateSaving } from "./membership";
+import { allocateRentalDiscount } from "./checkoutLineAllocation";
 
 export type CheckoutAccessoryAllocation = {
   gross: number;
@@ -17,6 +18,7 @@ export function checkoutAccessoryLineAllocation(
   membershipCredit: number,
   accountCredit: number,
   otherAmounts: number[] = [],
+  pickupDates?: number[],
 ): CheckoutAccessoryAllocation[] {
   const accessoryIndexes = new Set(accessoryOfferIndexes);
   if (accessoryIndexes.size !== accessoryOfferIndexes.length ||
@@ -29,7 +31,8 @@ export function checkoutAccessoryLineAllocation(
   const discountableIndexes = rentalAmounts.map((_, index) => index).filter(index => !accessoryIndexes.has(index));
   const discountableTotal=discountableIndexes.reduce((sum,index)=>sum+Math.round(rentalAmounts[index]*100),0);
   if(Math.round(discount*100)>discountableTotal)throw new Error("Rental discounts exceed the eligible gear total.");
-  const discountedBase = allocateSaving(discountableIndexes.map(index => rentalAmounts[index]), discount);
+  if (pickupDates && pickupDates.length !== rentalAmounts.length) throw new Error("Invalid rental discount allocation dates.");
+  const discountedBase = allocateRentalDiscount(discountableIndexes.map(index => rentalAmounts[index]), discount, pickupDates && discountableIndexes.map(index => pickupDates[index]));
   const afterDiscount = rentalAmounts.map((amount, index) => accessoryIndexes.has(index)
     ? amount
     : discountedBase[discountableIndexes.indexOf(index)] ?? amount);

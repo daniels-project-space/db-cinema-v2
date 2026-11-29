@@ -37,7 +37,11 @@ const emailInbox=load("convex/emailInbox.ts");
 const bookings=load("convex/bookings.ts");
 const invoiceHandlers={...invoice,...invoiceAdjustments,...emailInbox};
 const account=put("accounts",{email:"renter@example.invalid",emailVerifiedAt:Date.now()});
-const booking=put("bookings",{accountId:account._id,guestEmail:account.email,status:"confirmed"});
+const listing=put("listings",{title:"Lens kit"});
+const unit=put("inventory_units",{name:"Lens kit",quantityOwned:1});
+const start=Date.UTC(2026,10,1),end=Date.UTC(2026,10,2);
+const booking=put("bookings",{accountId:account._id,guestEmail:account.email,status:"confirmed",lineItems:[{listingId:listing._id,title:"Lens kit",start,end,qty:1,lineTotal:104}],invoiceSnapshot:{number:"DBC-12345678"}});
+put("reservations",{bookingId:booking._id,listingId:listing._id,inventoryUnitId:unit._id,start,end,qty:1,source:"site",status:"confirmed"});
 const swap=put("rental_item_swaps",{bookingId:booking._id,accountId:account._id,status:"applied"});
 booking.activeItemSwapId=swap._id;
 const stock=put("swap_stock_applied_receipts",{swapId:swap._id,bookingId:booking._id,deliveryState:"pending",stockRisk:false});
@@ -75,6 +79,9 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runMutation:async(reference,args)
   assert.equal(adjustmentData.documentType,"supplementary_invoice");
   assert.match(adjustmentData.documentNumber,/^DBC-SI-/);
   assert.equal(adjustmentData.originalInvoiceNumber,"DBC-12345678");
+  booking.invoiceSnapshot=undefined;
+  assert.equal((await invoiceAdjustments.swapAdjustmentInvoiceData.handler(ctx,{receiptId:receipt._id,bookingId:booking._id,key:process.env.INVOICE_SECRET})).originalInvoiceNumber,undefined,"Unverified historical invoice references are not presented as issued invoices");
+  booking.invoiceSnapshot={number:"DBC-12345678"};
   assert.equal(adjustmentData.cardChargePence,2400);
   assert.equal(adjustmentData.accountCreditRestoredPence,500);
   assert.deepEqual(await invoiceAdjustments.swapAdjustmentInvoiceData.handler(ctx,{receiptId:receipt._id,bookingId:booking._id,key:process.env.INVOICE_SECRET}),adjustmentData,"The renderer data remains stable for the immutable receipt");
@@ -151,6 +158,69 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runMutation:async(reference,args)
   assert.equal(sent[2].attachments.length,1);
   assert.equal(pdfRequests.length,3);
 
+  const legacyEmail="legacy-adjustment@example.invalid";
+  const legacyAccount=put("accounts",{email:legacyEmail,normalizedEmail:legacyEmail,emailVerifiedAt:Date.now()});
+  put("normalized_account_email_migrations",{key:"accounts-v1",complete:true});
+  const legacyBooking=put("bookings",{guestEmail:legacyEmail,status:"confirmed"});
+  const legacySwap=put("rental_item_swaps",{bookingId:legacyBooking._id,accountId:legacyAccount._id,status:"applied"});
+  const legacyReceipt=put("rental_swap_adjustment_receipts",{
+    swapId:legacySwap._id,bookingId:legacyBooking._id,accountId:legacyAccount._id,recipientEmail:legacyEmail,
+    originalInvoiceNumber:"DBC-LEGACY",issuedAt:Date.now(),currency:"GBP",changes:receipt.changes,
+    cardChargePence:0,cardRefundPence:1000,accountCreditRestoredPence:0,requiresStockAck:false,
+    emailState:"pending",lastAttemptAt:0,
+  });
+  const legacyArgs={receiptId:legacyReceipt._id,bookingId:legacyBooking._id,key:process.env.INVOICE_SECRET};
+  assert.ok(await invoiceAdjustments.swapAdjustmentInvoiceData.handler(ctx,legacyArgs),"A uniquely verified legacy owner can receive an adjustment PDF");
+  const duplicate=put("accounts",{email:legacyEmail,normalizedEmail:legacyEmail,emailVerifiedAt:Date.now()});
+  assert.equal(await invoiceAdjustments.swapAdjustmentInvoiceData.handler(ctx,legacyArgs),null,"Ambiguous legacy ownership cannot render adjustment data");
+  assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:legacyReceipt._id}),null,"Ambiguous legacy ownership cannot claim an adjustment email");
+  const beforeLegacy=sent.length, beforePdf=pdfRequests.length;
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:legacyReceipt._id}),{sent:false,waiting:true});
+  assert.equal(sent.length,beforeLegacy);
+  assert.equal(pdfRequests.length,beforePdf,"No PDF is fetched after ownership becomes ambiguous");
+  await db.delete(duplicate._id);
+  legacyBooking.accountAccessRequired=true;
+  assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:legacyReceipt._id}),null,"Legacy email matching cannot bypass account access restrictions");
+  legacyBooking.accountAccessRequired=false;
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:legacyReceipt._id}),{sent:true},"A resolved legacy owner can receive the adjustment");
+  assert.equal(sent.length,beforeLegacy+1);
+
+  const changedBooking=put("bookings",{accountId:account._id,status:"confirmed"});
+  const changedSwap=put("rental_item_swaps",{bookingId:changedBooking._id,accountId:account._id,status:"applied"});
+  const changedReceipt=put("rental_swap_adjustment_receipts",{swapId:changedSwap._id,bookingId:changedBooking._id,accountId:account._id,recipientEmail:account.email,originalInvoiceNumber:"DBC-CHANGED",issuedAt:Date.now(),currency:"GBP",changes:receipt.changes,cardChargePence:0,cardRefundPence:1000,accountCreditRestoredPence:0,requiresStockAck:false,emailState:"pending",lastAttemptAt:0});
+  changedBooking.accountId=legacyAccount._id;
+  assert.equal(await invoiceAdjustments.swapAdjustmentInvoiceData.handler(ctx,{receiptId:changedReceipt._id,bookingId:changedBooking._id,key:process.env.INVOICE_SECRET}),null,"Changed linked ownership cannot render adjustment data");
+  assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:changedReceipt._id}),null,"Changed linked ownership cannot claim an adjustment email");
+
+  const currentEmail="current-adjustment@example.invalid";
+  const currentAccount=put("accounts",{email:currentEmail,normalizedEmail:currentEmail,emailVerifiedAt:Date.now()});
+  const currentBooking=put("bookings",{accountId:currentAccount._id,guestEmail:"former@example.invalid",status:"confirmed"});
+  const currentSwap=put("rental_item_swaps",{bookingId:currentBooking._id,accountId:currentAccount._id,status:"applied"});
+  const makeStaleReceipt=()=>put("rental_swap_adjustment_receipts",{swapId:currentSwap._id,bookingId:currentBooking._id,accountId:currentAccount._id,recipientEmail:"former@example.invalid",originalInvoiceNumber:"DBC-CURRENT",issuedAt:Date.now(),currency:"GBP",changes:receipt.changes,cardChargePence:0,cardRefundPence:1000,accountCreditRestoredPence:0,requiresStockAck:false,emailState:"pending",lastAttemptAt:0});
+  const staleReceipt=makeStaleReceipt();
+  currentAccount.emailVerificationRequired=true;
+  assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:staleReceipt._id}),null,"An unverified replacement address cannot receive an adjustment");
+  currentAccount.emailVerificationRequired=false;
+  const duplicateCurrent=put("accounts",{email:currentEmail,normalizedEmail:currentEmail,emailVerifiedAt:Date.now()});
+  assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:staleReceipt._id}),null,"An ambiguous replacement address cannot receive an adjustment");
+  await db.delete(duplicateCurrent._id);
+  currentAccount.blockedAt=Date.now();
+  assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:staleReceipt._id}),null,"A restricted account cannot redirect the adjustment");
+  delete currentAccount.blockedAt;
+  for(const state of ["processing","uncertain","failed","sent"]){
+    const fencedReceipt=makeStaleReceipt();
+    put("email_messages",{providerId:`rental-context:rental-return:swap-${fencedReceipt._id}`,state,direction:"out",recipient:"former@example.invalid"});
+    assert.equal(await invoiceAdjustments.claimSwapAdjustmentEmail.handler(ctx,{receiptId:fencedReceipt._id}),null,`A ${state} outbox keeps its original recipient`);
+    assert.equal(fencedReceipt.recipientEmail,"former@example.invalid");
+  }
+  const beforeRecovered=sent.length;
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:staleReceipt._id}),{sent:true},"A never-sent adjustment can follow the uniquely verified current account email");
+  assert.equal(sent.length,beforeRecovered+1);
+  assert.equal(sent.at(-1).to,currentEmail);
+  assert.equal(staleReceipt.recipientEmail,currentEmail);
+  assert.deepEqual(await invoice.swapAdjustmentEmail.handler(ctx,{receiptId:staleReceipt._id}),{sent:false,waiting:true});
+  assert.equal(sent.length,beforeRecovered+1,"Recovery replay cannot send twice");
+
   const documentPath=path.join(__dirname,"../src/lib/invoice/SwapAdjustmentDocument.tsx");
   const compiled=ts.transpileModule(fs.readFileSync(documentPath,"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX}}).outputText;
   const componentModule=new Module(documentPath,module);
@@ -169,6 +239,13 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runMutation:async(reference,args)
   const React=require("react");
   const {renderToBuffer}=require("@react-pdf/renderer");
   const {SwapAdjustmentDocument}=componentModule.exports;
+  const {spawnSync}=require('node:child_process');
+  for(const data of [adjustmentData,creditData,walletData]){
+    const rendered=await renderToBuffer(React.createElement(SwapAdjustmentDocument,{data}));
+    const extracted=spawnSync('pdftotext',['-','-'],{input:rendered,encoding:'utf8'});
+    assert.equal(extracted.status,0,'PDF text extraction succeeds');
+    assert.doesNotMatch(extracted.stdout,/The Grand Building|Waterstones|WC2N\s*5EJ/i,'Adjustment PDFs never embed the private meeting point or risk sending stale disclosure');
+  }
   for(const data of [adjustmentData,creditData,walletData]){
     const rendered=await renderToBuffer(React.createElement(SwapAdjustmentDocument,{data}));
     assert.equal(rendered.subarray(0,5).toString(),"%PDF-","Both adjustment types render as real PDFs");

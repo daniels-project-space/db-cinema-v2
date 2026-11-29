@@ -21,6 +21,8 @@ async function cleanup() {
 for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) process.once(signal, () => cleanup().finally(() => process.exit(code)));
 async function main() {
   for (const name of ["convex", "shared", "src/lib"]) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  fs.mkdirSync(path.join(workspace, "src/components/admin"), { recursive: true });
+  fs.copyFileSync(path.join(root, "src/components/admin/accountControlSearch.ts"), path.join(workspace, "src/components/admin/accountControlSearch.ts"));
   for (const name of ["package.json", "tsconfig.json"]) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
   fs.rmSync(path.join(workspace, "convex/crons.ts"), { force: true });
@@ -69,8 +71,12 @@ export async function scanChatAttachment(bytes){
   assert(responses.every(response => [200, 409].includes(response.status)));
   assert.equal((await fetch(url, { method: "POST", headers, body: png })).status, 200);
   const different = Buffer.from(png); different[30] ^= 1;
-  assert.equal((await fetch(url, { method: "POST", headers, body: different })).status, 403, "A reused key cannot report a different file as sent");
-  assert.equal((await fetch(url, { method: "POST", headers: { ...headers, "x-chat-filename": "another.png" }, body: png })).status, 403, "A reused key cannot report a differently named attachment as sent");
+  const changed = await fetch(url, { method: "POST", headers, body: different });
+  assert.equal(changed.status, 409, "A reused key cannot report a different file as sent");
+  assert.equal((await changed.json()).code, "published_upload_mismatch");
+  const renamed = await fetch(url, { method: "POST", headers: { ...headers, "x-chat-filename": "another.png" }, body: png });
+  assert.equal(renamed.status, 409, "A reused key cannot report a differently named attachment as sent");
+  assert.equal((await renamed.json()).code, "published_upload_mismatch");
   let state = await client.query(inspect, { accountId: fixture.accountId });
   assert.equal(state.attempts.length, 1); assert.equal(state.attempts[0].status, "published"); assert.equal(state.messages.length, 1);assert.equal(state.messages[0].meta.contentType,"image/png","Published message binds the validated image type");
   const download = `${endpoint}?bookingId=${fixture.bookingId}&download=${state.attempts[0]._id}`;

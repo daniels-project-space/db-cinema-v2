@@ -62,4 +62,8 @@ The inventory was refreshed after reviewing the added membership invoice and ref
 
 The refund-contact alert export is an internal mutation, not an admin entry point. It validates the refund-to-booking binding and only creates a deduplicated owner notification; it cannot send mail or change settlement. Its inventory entry does not qualify the admin-session cutover.
 
+The reviewed paid-draft receipt and verification-alert cleanup inventory additions comprise three internal mutations and seven ordinary TypeScript helpers or classes; none adds a public Convex endpoint. The receipt helpers remain callable only through their existing server-side paths. This inventory refresh does not validate those financial flows end to end or qualify the admin-session cutover.
+
 `invoiceAdjustments.swapAdjustmentInvoiceData` is a public Convex query called by the server-side invoice route with `INVOICE_SECRET`. It validates the booking, account, applied swap, stock acknowledgement, and adjustment document identity before returning invoice data. Treat the key as a bearer service credential: keep it server-only, rotate it on exposure, and do not expose this query directly to browser clients. The query has no durable attempt throttle, so this exception remains part of the server-secret security debt and does not qualify any admin-auth migration.
+
+The inventory includes `cancellationCreditIssue`, a plain TypeScript receipt-lookup helper used inside existing booking and chat handlers, not a registered Convex endpoint. Its inclusion does not independently authorize callers or qualify the cancellation-credit settlement flow.

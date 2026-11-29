@@ -8,6 +8,8 @@ import { isMarketingOnly } from "./lib/marketingInventory";
 import { membershipActiveNow, membershipTierFor } from "../shared/membership";
 import { lateFeeQuote } from "./lib/lateFee";
 import { bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
+import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
+import { readAgreementSnapshot } from "../shared/rentalAgreement";
 import { requiresDroneLicence } from "./lib/droneVerification";
 import { isExcludedAnalyticsEvent } from "../shared/analyticsTraffic";
 import { bump } from "./rateLimit";
@@ -223,6 +225,35 @@ export const purgeGafferCallTelemetry = internalMutation({
 
 const DAYMS = 86400000;
 
+function hasRecordedAnalyticsPayment(booking: any) {
+  if (hasCheckoutPaymentProof(booking, expectedCheckoutPaymentPence(booking))) return true;
+  if (booking.checkoutPaymentStatus !== "no_payment_required" || booking.checkoutPaymentAmountPence !== 0 ||
+      booking.checkoutExpectedAmountPence !== 0 || booking.checkoutCreditState !== "spent" ||
+      !Number.isSafeInteger(booking.checkoutPaidAt) || booking.checkoutPaidAt <= 0 ||
+      booking.currency?.toLowerCase() !== "gbp" || booking.checkoutPaymentCurrency?.toLowerCase() !== "gbp" ||
+      typeof booking.agreementName !== "string" || !Number.isSafeInteger(booking.agreementSignedAt) ||
+      booking.checkoutPaidAt < booking.agreementSignedAt || typeof booking.stripeCheckoutSessionId !== "string" || !booking.stripeCheckoutSessionId ||
+      !Array.isArray(booking.agreementDocs)) return false;
+  const snapshot = readAgreementSnapshot(booking.agreementSnapshot);
+  if (!snapshot || snapshot.signer !== booking.agreementName.trim() || snapshot.acceptedAt !== booking.agreementSignedAt ||
+      snapshot.documents.length !== booking.agreementDocs.length ||
+      !snapshot.documents.some(document => document.kind === "rental-agreement" && document.version === snapshot.version) ||
+      !snapshot.documents.every(document => booking.agreementDocs.some((saved: any) => saved.kind === document.kind && saved.version === document.version))) return false;
+  const original = snapshot.particulars;
+  const pence = Math.round(original.creditApplied * 100);
+  return original.currency?.toLowerCase() === "gbp" && original.total === 0 &&
+    typeof original.creditApplied === "number" && Number.isFinite(original.creditApplied) && original.creditApplied > 0 &&
+    Number.isSafeInteger(pence) && Math.abs(original.creditApplied * 100 - pence) < 1e-7 && original.creditApplied === booking.creditApplied;
+}
+
+async function recordedPaidBookings(ctx: any, since: number, now: number) {
+  const rows = await ctx.db.query("bookings").withIndex("by_checkout_paid_at", (query: any) => query.gte("checkoutPaidAt", since).lte("checkoutPaidAt", now)).order("desc").take(10001);
+  return {
+    count: rows.slice(0, 10000).filter(hasRecordedAnalyticsPayment).length,
+    partial: rows.length > 10000,
+  };
+}
+
 /** Add-to-cart demand: a daily time-series + the most-added items (incl. marketing-only,
  * since the cart logs every add). Powers the admin demand graph. */
 export const cartDemand = query({
@@ -235,8 +266,8 @@ export const cartDemand = query({
     const since = now - D * DAYMS;
     // demand = add-to-cart (bookable items) + register-interest (display-only items)
     const ev = [
-      ...(await ctx.db.query("events").withIndex("by_type_at", (q) => q.eq("type", "add_to_cart").gte("at", since)).collect()).sort((a, b) => a._creationTime - b._creationTime),
-      ...(await ctx.db.query("events").withIndex("by_type_at", (q) => q.eq("type", "register_interest").gte("at", since)).collect()).sort((a, b) => a._creationTime - b._creationTime),
+      ...(await ctx.db.query("events").withIndex("by_type_at", (q) => q.eq("type", "add_to_cart").gte("at", since).lte("at", now)).collect()).sort((a, b) => a._creationTime - b._creationTime),
+      ...(await ctx.db.query("events").withIndex("by_type_at", (q) => q.eq("type", "register_interest").gte("at", since).lte("at", now)).collect()).sort((a, b) => a._creationTime - b._creationTime),
     ];
     const adds = ev.filter((e) => e.at >= since && !isExcludedAnalyticsEvent(e));
 
@@ -285,7 +316,7 @@ export const adminSummary = query({
 
     const DAY = 86400000;
     const events = (await ctx.db.query("events")
-      .withIndex("by_at", q => q.gte("at", now - 7 * DAY)).collect())
+      .withIndex("by_at", q => q.gte("at", now - 7 * DAY).lte("at", now)).collect())
       // Preserve original creation ordering for equally ranked pages/searches.
       .sort((a, b) => a._creationTime - b._creationTime)
       .filter(e => !isExcludedAnalyticsEvent(e));
@@ -296,7 +327,8 @@ export const adminSummary = query({
     const views24 = count(in24, "view");
     const carts24 = count(in24, "add_to_cart");
     const checkouts24 = count(in24, "checkout_start");
-    const purchases24 = count(in24, "purchase");
+    const paidBookings = await recordedPaidBookings(ctx, now - DAY, now);
+    const purchases24 = paidBookings.count;
 
     // live viewers: distinct sessions with a view in last 15 min
     const live = new Set(
@@ -371,6 +403,7 @@ export const adminSummary = query({
       carts24,
       checkouts24,
       purchases24,
+      purchasesPartial: paidBookings.partial,
       conversion: views24 > 0 ? Math.round((purchases24 / views24) * 1000) / 10 : 0,
       topPages,
       topMisses,
@@ -395,16 +428,23 @@ export const dashboardPanels = query({
     const months: DashboardRevenueMonth[] = Array.from({ length: 6 }, (_, i) => ({
       at: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 5 + i, 1), rentalPence: 0, cashPence: 0, creditPence: 0,
     }));
-    const [rows, listings] = await Promise.all([
+    const [createdRows, paidRows, listings] = await Promise.all([
       ctx.db.query("bookings").withIndex("by_creation_time", q => q.gte("_creationTime", months[0].at)).take(1001),
+      ctx.db.query("bookings").withIndex("by_checkout_paid_at", q => q.gte("checkoutPaidAt", months[0].at).lte("checkoutPaidAt", now)).take(1001),
       ctx.db.query("listings").withIndex("by_active", q => q.eq("active", true)).take(1001),
     ]);
+    const rows = [...new Map([...createdRows, ...paidRows].map(booking => [booking._id, booking])).values()];
     const paid = rows.slice(0, 1000).filter(b => b._creationTime <= now && b.currency === "GBP" &&
-      (["confirmed", "active", "returned"].includes(b.status) ||
-        b.status === "cancelled" && b.cancellationDecision?.quote?.mode === "no_refund"));
+      (["confirmed", "active", "returned", "pending_verification", "cancelled"].includes(b.status) ||
+        b.status === "pending_payment" &&
+          (b.checkoutPaymentStatus !== undefined || b.checkoutPaymentAmountPence !== undefined || b.checkoutPaidAt !== undefined || b.paidConfirmedAt !== undefined)));
     let receiptIssues = 0;
     await Promise.all(paid.map(async b => {
-      if (b.status === "cancelled" && (b.cancellationDecision?.quote?.refundAmount !== 0 || b.cancellationDecision?.quote?.creditAmount !== 0)) {
+      if (b.status === "pending_payment") {
+        receiptIssues += 1;
+        return;
+      }
+      if (b.checkoutPaidAt !== undefined && (!Number.isSafeInteger(b.checkoutPaidAt) || b.checkoutPaidAt <= 0 || b.checkoutPaidAt > now || b.checkoutPaidAt < Math.floor(b._creationTime))) {
         receiptIssues += 1;
         return;
       }
@@ -420,7 +460,7 @@ export const dashboardPanels = query({
       if (month) {
         month.cashPence += ledger.cashPence;
         month.creditPence += ledger.creditPence;
-        month.rentalPence += ledger.cashPence + ledger.creditPence;
+        month.rentalPence += ledger.cashPence;
       }
     }));
     const categories = new Map<string, number>();
@@ -428,7 +468,7 @@ export const dashboardPanels = query({
       const category = listing.category || "Other";
       categories.set(category, (categories.get(category) ?? 0) + 1);
     }
-    const partialReceipts = rows.length > 1000;
+    const partialReceipts = createdRows.length > 1000 || paidRows.length > 1000 || rows.length > 1000;
     const receiptsAvailable = !partialReceipts && receiptIssues === 0;
     const receiptUnavailableReason = partialReceipts
       ? "The reporting window contains more than 1,000 rentals; the total is incomplete."
@@ -471,7 +511,7 @@ export const insights = query({
     if(!checkAdminToken(token))return {authorized:false as const};
     const duration=[7,30,90].includes(days)?days:30;
     const end=Math.floor(now/DAYMS)*DAYMS+DAYMS, since=end-duration*DAYMS;
-    const sampled=await ctx.db.query("events").withIndex("by_at",q=>q.gte("at",since)).order("desc").take(20001);
+    const sampled=await ctx.db.query("events").withIndex("by_at",q=>q.gte("at",since).lte("at",now)).order("desc").take(20001);
     const partial=sampled.length>20000;
     const events=sampled.slice(0,20000).filter(e=>e.at<=now && !isExcludedAnalyticsEvent(e));
     const demandJourney=checkoutDemand(events,now);
@@ -484,12 +524,12 @@ export const insights = query({
     const unique=new Set<string>(), daily=series.map(()=>new Set<string>());
     const items=new Map<string,{listingId:string|null,title:string,adds:number,units:number}>(),searches=new Map<string,number>(),misses=new Map<string,number>(),pages=new Map<string,Set<string>>();
     const increment=(map:Map<string,number>,key:string)=>{if(key)map.set(key,(map.get(key)??0)+1)};
-    let cartAdds=0,gaffer=0,checkouts=0,interest=0,pageViews=0,searchCount=0,purchases=0;
+    const paidBookings = await recordedPaidBookings(ctx, since, now);
+    let cartAdds=0,gaffer=0,checkouts=0,interest=0,pageViews=0,searchCount=0;
     const tags=new Map<string,number>(), terms=new Map<string,number>();
     for(const event of events){
       const index=Math.floor((event.at-since)/DAYMS);
       if(event.type==="view")pageViews++;
-      if(event.type==="purchase")purchases++;
       if(event.type==="view"&&event.sessionId){unique.add(event.sessionId);daily[index]?.add(event.sessionId);const page=pages.get(event.path??"/")??new Set<string>();page.add(event.sessionId);pages.set(event.path??"/",page)}
       if(event.type==="add_to_cart"){cartAdds++;if(series[index])series[index].adds++;const key=event.listingId??event.path??event.title??"unknown";const item=items.get(key)??{listingId:event.listingId??null,title:event.title??event.path??"Unknown equipment",adds:0,units:0};item.adds++;item.units+=Number.isSafeInteger(event.qty)&&event.qty!>0?event.qty!:1;items.set(key,item)}
       if(event.type==="search_tag"){increment(tags,(event.path??"").trim());increment(searches,`Tag: ${(event.path??"").trim()}`);}
@@ -504,9 +544,9 @@ export const insights = query({
       const id=item.listingId?ctx.db.normalizeId("listings",item.listingId):null,listing=id?await ctx.db.get(id):null;
       const imageSources=listingImages(listing);return {...item,title:listing?.title??item.title,marketingOnly:listing?isMarketingOnly(listing):null,heroImage:imageSources[0]??null,imageSources};
     }));
-    const accounts=await ctx.db.query("accounts").collect(), members=accounts.filter(membershipActiveNow), tiers=new Map<string,number>();
+    const accounts=await ctx.db.query("accounts").collect(), members=accounts.filter(account=>membershipActiveNow(account,now)), tiers=new Map<string,number>();
     for(const member of members)increment(tiers,membershipTierFor(member)??"Member");
     const sorted=(map:Map<string,number>)=>[...map].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]));
-    return {authorized:true as const,journey:{...demandJourney,replacements:replacementRows},partial,pageViews,searchCount,purchases,tags:sorted(tags),terms:sorted(terms).slice(0,50),days:duration,since,now,uniqueVisitors:unique.size,cartAdds,gaffer,noResults:[...misses.values()].reduce((n,v)=>n+v,0),checkouts,interest,series,top,searches:sorted(searches).slice(0,20),misses:sorted(misses).slice(0,20),pages:sorted(new Map([...pages].map(([key,value])=>[key,value.size]))).slice(0,8),membership:{active:members.length,new:members.filter(a=>(a.membershipSubscriptionCreatedAt??a.createdAt)>=since&&(a.membershipSubscriptionCreatedAt??a.createdAt)<=now).length,scheduledCancellations:members.filter(a=>a.membershipCancelAtPeriodEnd).length,tiers:sorted(tiers)}};
+    return {authorized:true as const,journey:{...demandJourney,replacements:replacementRows},partial:partial || paidBookings.partial,eventsPartial:partial,purchasesPartial:paidBookings.partial,pageViews,searchCount,purchases:paidBookings.count,tags:sorted(tags),terms:sorted(terms).slice(0,50),days:duration,since,now,uniqueVisitors:unique.size,cartAdds,gaffer,noResults:[...misses.values()].reduce((n,v)=>n+v,0),checkouts,interest,series,top,searches:sorted(searches).slice(0,20),misses:sorted(misses).slice(0,20),pages:sorted(new Map([...pages].map(([key,value])=>[key,value.size]))).slice(0,8),membership:{active:members.length,new:members.filter(a=>(a.membershipSubscriptionCreatedAt??a.createdAt)>=since&&(a.membershipSubscriptionCreatedAt??a.createdAt)<=now).length,scheduledCancellations:members.filter(a=>a.membershipCancelAtPeriodEnd).length,tiers:sorted(tiers)}};
   }
 });

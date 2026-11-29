@@ -77,8 +77,16 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     for (let count = 0; count < 20 && await browser.evaluate(`document.querySelector('a[aria-labelledby="assembly-showcase-title"]')?.dataset.changing === 'true'`); count++) await wait(50);
     await wait(900);
     fs.writeFileSync('/tmp/dbc-assembly-showcase-next-brief.png', Buffer.from((await browser.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+    for (let count = 0; count < 200 && (await browser.evaluate(`document.querySelector('a[aria-labelledby="assembly-showcase-title"]')?.dataset.scene`)) !== 'documentary'; count++) await wait(100);
+    const documentary = await browser.evaluate(`(()=>{const card=document.querySelector('a[aria-labelledby="assembly-showcase-title"]');return{scene:card?.dataset.scene,stage:card?.dataset.stage,copy:card?.innerText}})()`);
+    assert.equal(documentary.scene, 'documentary', 'The showcase reaches the third shoot rather than looping over only two briefs');
+    assert.equal(documentary.stage, '0', 'The documentary starts at its brief');
+    assert.match(documentary.copy, /Field documentary[\s\S]*Solo[\s\S]*ON LOCATION[\s\S]*TRAVEL LIGHT/i, 'The third pitch describes its own practical use case');
     await browser.evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))`);
     await wait(60);
+    const pausedStage = await browser.evaluate(`document.querySelector('a[aria-labelledby="assembly-showcase-title"]').dataset.stage`);
+    await wait(4100);
+    assert.equal(await browser.evaluate(`document.querySelector('a[aria-labelledby="assembly-showcase-title"]').dataset.stage`), pausedStage, 'The showcase pauses while its tab is hidden');
     for (const [width, height] of [[320, 640], [390, 844], [768, 900], [1440, 900]]) {
       await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
       await wait(80);

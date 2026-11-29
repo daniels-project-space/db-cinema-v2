@@ -99,24 +99,26 @@ const db = {
   },
   query(table) {
     let rows = [...(tables.get(table) ?? [])],
-      descending = false;
+      descending = false,
+      indexName;
     const query = {
       withSearchIndex(_, fn) {
         const search = { search(key, value) { rows = rows.filter(row => String(row[key] ?? "").toLowerCase().includes(value.toLowerCase())); return search; } };
         fn(search);
         return query;
       },
-      withIndex(_, fn) {
+      withIndex(name, fn) {
+        indexName = name;
         const q = {
           eq(k, v) {
-            rows = rows.filter((r) => r[k] === v);
+            rows = rows.filter((r) => k.split('.').reduce((value, part) => value?.[part], r) === v);
             return q;
           },
-          lte(k,v) { rows=rows.filter(r=>r[k]<=v); return q; },
-          lt(k,v) { rows=rows.filter(r=>r[k]<v); return q; },
-          gt(k,v) { rows=rows.filter(r=>r[k]>v); return q; },
+          lte(k,v) { rows=rows.filter(r=>compareIndexValues(r[k],v)<=0); return q; },
+          lt(k,v) { rows=rows.filter(r=>compareIndexValues(r[k],v)<0); return q; },
+          gt(k,v) { rows=rows.filter(r=>compareIndexValues(r[k],v)>0); return q; },
           gte(k, v) {
-            rows = rows.filter((r) => r[k] >= v);
+            rows = rows.filter((r) => compareIndexValues(r[k],v)>=0);
             return q;
           },
         };
@@ -174,13 +176,30 @@ const db = {
         };
       },
       async *[Symbol.asyncIterator]() {
-        const ordered = [...rows].sort((a,b) => (descending ? -1 : 1) * (a._creationTime-b._creationTime || (a._id < b._id ? -1 : a._id > b._id ? 1 : 0)));
+        const indexFields = {
+          by_account_chat_updated: ["accountId", "chatUpdatedAt"],
+          by_account_guest_chat_updated: ["accountId", "guestEmail", "chatUpdatedAt"],
+        }[indexName] ?? [];
+        const ordered = [...rows].sort((left,right) => {
+          for (const field of [...indexFields, "_creationTime", "_id"]) {
+            const leftValue = left[field], rightValue = right[field];
+            if (leftValue === rightValue) continue;
+            return (descending ? -1 : 1) * (leftValue === undefined ? -1 : rightValue === undefined ? 1 : leftValue < rightValue ? -1 : 1);
+          }
+          return 0;
+        });
         for (const row of ordered) yield row;
       },
     };
     return query;
   },
 };
+function compareIndexValues(left, right) {
+  if (left === right) return 0;
+  if (left === undefined) return -1;
+  if (right === undefined) return 1;
+  return left < right ? -1 : 1;
+}
 module.exports = {
   load,
   db,

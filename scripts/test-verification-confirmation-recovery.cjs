@@ -25,7 +25,7 @@ let stockRefreshes = 0;
 let managerPushSucceeds = true;
 let stockRefreshFails = false;
 const deliveryOrder = [];
-const booking = { _id: 'bookings-fixture', status: 'pending_verification', verificationProvider: 'didit', idVerifyStatus: 'verified', stripeCheckoutSessionId: 'cs_confirmation_fixture',checkoutPaidAt:Date.now(),total:100,currency:'GBP' };
+const booking = { _id: 'bookings-fixture', status: 'pending_verification', verificationProvider: 'didit', idVerifyStatus: 'verified', idVerificationSource:'didit', idVerifiedAt:Date.now(), verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}, stripeCheckoutSessionId: 'cs_confirmation_fixture',checkoutPaidAt:Date.now(),total:100,currency:'GBP' };
 const ctx = {
   scheduler: { runAfter: async (delay, ref, args) => scheduled.push({ delay, ref, args }) },
   runAction: async (ref, args) => {
@@ -38,7 +38,7 @@ const ctx = {
   },
   runQuery: async (ref, args) => {
     if(ref === 'rmv2Delivery.internalStatus') return {status:'pending',revision:2,deliveredRevision:1};
-    if(ref === 'bookings.pendingCheckoutSessions') return [{bookingId:booking._id,sessionId:booking.stripeCheckoutSessionId,createdAt:Date.now()}];
+    if(ref === 'bookings.pendingCheckoutSessions') return {page:[{bookingId:booking._id,sessionId:booking.stripeCheckoutSessionId,createdAt:Date.now()}],isDone:true,continueCursor:''};
     if(ref === 'bookings.verificationAccess') return booking;
     if(ref === 'bookings.holdContext' || ref === 'savedCardState.context') return null;
     throw new Error(`Unexpected query ${ref}`);
@@ -59,6 +59,14 @@ async function quietExpectedError(run) {
 }
 
 (async () => {
+  const forgedBooking = { ...booking, idVerificationSource: 'manual', idVerifiedAt: undefined };
+  await checkout.confirmAfterVerification.handler({
+    ...ctx,
+    runQuery: async ref => ref === 'bookings.verificationAccess' ? forgedBooking : ctx.runQuery(ref),
+    runMutation: async () => { throw Error('unqualified verification must not confirm'); },
+    runAction: async () => { throw Error('unqualified verification must not access stock or payment'); },
+    scheduler: { runAfter: async () => { throw Error('unqualified verification must not schedule confirmation'); } },
+  }, { bookingId: booking._id });
   retrievalFailures = 1;
   await quietExpectedError(() => checkout.confirmAfterVerification.handler(ctx, { bookingId: booking._id, attempt: 0 }));
   assert.equal(scheduled.at(-1).delay, 15 * 60000);
@@ -93,7 +101,7 @@ async function quietExpectedError(run) {
   managerPushSucceeds=false;
   const confirmationsBeforeSuccessPage=confirmations,stockBeforeSuccessPage=stockRefreshes;
   const paidPending=await checkout.finalize.handler(ctx,{sessionId:'cs_confirmation_fixture'});
-  assert.deepEqual(paidPending,{bookingId:booking._id,paid:true,verificationPending:true},'a paid booking with an unacknowledged manager sync returns its safe pending-verification destination');
+  assert.deepEqual(paidPending,{bookingId:booking._id,paid:true,verificationPending:true,originalRentalCheckout:true},'a paid booking with an unacknowledged manager sync returns its safe pending-verification destination');
   assert.equal(confirmations,confirmationsBeforeSuccessPage,'the renter-facing fallback never confirms a booking before Rental Manager acknowledges stock');
   assert.equal(stockRefreshes,stockBeforeSuccessPage,'the renter-facing fallback never skips past the manager acknowledgement to a stock-confirmation attempt');
   managerPushSucceeds=true;
@@ -101,7 +109,7 @@ async function quietExpectedError(run) {
   stockRefreshFails=true;
   const confirmationsBeforeStockFailure=confirmations;
   const paidStockPending=await checkout.finalize.handler(ctx,{sessionId:'cs_confirmation_fixture'});
-  assert.deepEqual(paidStockPending,{bookingId:booking._id,paid:true,verificationPending:true},'a paid booking with a failed live stock refresh still routes to its pending rental instead of a generic payment error');
+  assert.deepEqual(paidStockPending,{bookingId:booking._id,paid:true,verificationPending:true,originalRentalCheckout:true},'a paid booking with a failed live stock refresh still routes to its pending rental instead of a generic payment error');
   assert.equal(confirmations,confirmationsBeforeStockFailure,'live stock refresh failure never confirms the paid rental');
   stockRefreshFails=false;
 
@@ -148,7 +156,7 @@ async function quietExpectedError(run) {
   assert.equal(booking.status,'pending_verification');assert.equal(booking.paidConfirmedAt,undefined);
   assert.equal(trackedPurchases,beforePaidPending.trackedPurchases,'A paid webhook cannot record a confirmed purchase before Didit approval');
 
-  const reconcileCtx={...ctx,runQuery:async(ref,args)=>ref==='bookings.pendingCheckoutSessions'?[{bookingId:booking._id,sessionId:booking.stripeCheckoutSessionId,createdAt:Date.now()}]:ctx.runQuery(ref,args)};
+  const reconcileCtx={...ctx,runQuery:async(ref,args)=>ref==='bookings.pendingCheckoutSessions'?{page:[{bookingId:booking._id,sessionId:booking.stripeCheckoutSessionId,createdAt:Date.now()}],isDone:true,continueCursor:''}:ctx.runQuery(ref,args)};
   const reconciled=await checkout.reconcilePendingPayments.handler(reconcileCtx,{});
   assert.equal(reconciled.confirmed,0,'Payment reconciliation leaves a Didit-pending rental unconfirmed');
   assert.equal(booking.status,'pending_verification');assert.equal(booking.paidConfirmedAt,undefined);

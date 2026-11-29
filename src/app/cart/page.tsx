@@ -22,25 +22,29 @@ import { stockDisplayState } from "@/lib/stockDisplayState";
 import { CartItemDates } from "@/components/cart/CartItemDates";
 import { CartThirdDayOffer } from "@/components/cart/CartThirdDayOffer";
 import { IconX, IconArrowRight, IconLock } from "@/components/icons";
+import { rentalTitle } from "@/lib/rentalPresentation";
+import { useAsyncCartAction } from "@/components/cart/useAsyncCartAction";
 
 
 export default function CartPage() {
   const {
     items,
-    remove,
-    duplicateItem,
-    clear,
+    removeAsync,
+    duplicateItemAsync,
+    clearAsync,
     subtotal,
     eligibleSubtotal,
     membership,
     setMembership,
   } = useCart();
+  const cartAction = useAsyncCartAction();
   const { quote, recommendations, error: quoteError, loading } = useBasketPrice();
   const promo = usePromo(eligibleSubtotal);
   const checkout = useCheckoutStatus();
 
   const stock=useCartStockCheck(items),avail=stock.availability,router=useRouter();
-  const blocked = !!items.length && !stock.needsTimes && !stock.invalidTimeOrder && (!stock.ready || !avail || items.some(i => !avail[i.listingId]?.ok));
+  const canReviewAtCheckout = (lines: { ok: boolean | null }[] | undefined) => !!lines && lines.length === items.length && items.every((item, index) => lines[index]?.ok === true || (item.marketingOnly === true && lines[index]?.ok === false));
+  const blocked = !!items.length && !stock.needsTimes && !stock.invalidTimeOrder && (!stock.ready || !avail || !canReviewAtCheckout(stock.lineAvailability));
   const checkoutActionRef = useRef<HTMLDivElement | null>(null);
   const [showCheckoutDock, setShowCheckoutDock] = useState(true);
   const basketDue = quote ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100) : "Calculating…";
@@ -55,7 +59,7 @@ export default function CartPage() {
     if (!checkout.enabled) return;
     if (stock.needsTimes||stock.invalidTimeOrder) { router.push("/checkout"); return; }
     const receipt=await stock.recheck();
-    if(receipt&&items.every(i=>receipt.availability[i.listingId]?.ok))router.push("/checkout");
+    if(receipt&&canReviewAtCheckout(receipt.lines))router.push("/checkout");
   }
   const checkoutControl = (className: string, compact = false) => !checkout.enabled ? (
     <button type="button" data-testid={!checkout.enabled ? "checkout-paused-button" : undefined} disabled className={`${className} cursor-not-allowed bg-white/10 text-white/50`}>
@@ -105,7 +109,7 @@ export default function CartPage() {
           </div>
         ) : (
           <>
-            <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} onRetry={()=>void stock.recheck()}/>
+            <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} marketingReview={items.some(item => item.marketingOnly === true)} onRetry={()=>void stock.recheck()}/>
             <CheckoutMembership
               compact
               loading={loading}
@@ -117,10 +121,10 @@ export default function CartPage() {
             <div className="mt-8 grid min-w-0 gap-8 lg:grid-cols-[minmax(0,1fr)_330px]">
               <div className="flex min-w-0 flex-col gap-3">
                 {items.map((it, idx) => {
-                  const a = avail?.[it.listingId];
+                  const a = stock.lineAvailability?.[idx];
                   const state = stockDisplayState(a);
-                  const unavailable = state === "unavailable";
-                  const over = state === "kit-limit";
+                  const unavailable = state === "unavailable" && !it.marketingOnly;
+                  const over = state === "kit-limit" && !it.marketingOnly;
                   const dim = unavailable || over;
                   return (
                     <Fragment key={`${it.listingId}|${it.start}|${idx}`}>
@@ -134,40 +138,42 @@ export default function CartPage() {
                         href={`/gear/${it.slug}`}
                         className="block h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-charcoal-800 sm:h-20 sm:w-20"
                       >
-                        <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={it.title} className="h-full w-full" imgClassName={dim ? "grayscale" : ""} />
+                        <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={rentalTitle(it.title)} className="h-full w-full" imgClassName={dim ? "grayscale" : ""} />
                       </Link>
                       <div className="min-w-0 flex-1">
                         <Link
                           href={`/gear/${it.slug}`}
                           className="break-words leading-snug text-white/85 transition-colors hover:text-white [overflow-wrap:anywhere]"
                         >
-                          {it.title}
+                          {rentalTitle(it.title)}
                         </Link>
                         <div data-testid="cart-item-date-range" className="mt-1.5 font-mono text-xs text-white/40">
                           {dateRangeLabel(it.start, it.end)} · {it.days}d
                         </div>
-                        {unavailable ? (
+                        {it.marketingOnly ? (
+                          <div className="mt-1.5 text-xs text-white/55">Availability checked at checkout.</div>
+                        ) : unavailable ? (
                           <div className="mt-1.5 text-xs text-red-300">
                             Unavailable for your selected dates — choose an alternative below
                           </div>
                         ) : over ? (
                           <div className="mt-1.5 text-xs text-red-300">
-                            Only {a?.available} available for these dates (you
-                            have {a?.demanded})
+                            Your selections exceed available equipment for these dates. Adjust your kit or dates.
                           </div>
                         ) : null}
                       </div>
                       <div className="col-start-2 row-start-2 flex flex-row items-center justify-end gap-3 sm:col-start-auto sm:row-start-auto sm:flex-col sm:items-end sm:justify-between">
                         <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total}/></div>
                         <button
-                          onClick={() => remove(it.key)}
+                          onClick={() => void cartAction.run(() => removeAsync(it.key))}
+                          disabled={cartAction.pending}
                           className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-full text-white/30 transition-colors hover:bg-white/5 hover:text-rec-500 sm:h-7 sm:w-7"
-                          aria-label={`Remove ${it.title}`}
+                          aria-label={`Remove ${rentalTitle(it.title)}`}
                         >
                           <IconX className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      <div className="col-span-full"><CartItemDates item={it} /><button type="button" onClick={() => duplicateItem(it.key)} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>
+                      <div className="col-span-full"><CartItemDates item={it} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>
                     </div>
                     {dim && <ReplacementSets item={it} />}
                     </Fragment>
@@ -191,6 +197,7 @@ export default function CartPage() {
                     {promo.applied ? (
                       <button
                         onClick={promo.remove}
+                        disabled={promo.pending}
                         className="btn-ghost px-3 text-xs"
                       >
                         remove
@@ -198,13 +205,14 @@ export default function CartPage() {
                     ) : (
                       <button
                         onClick={promo.apply}
-                        disabled={!quote}
+                        disabled={!quote || promo.pending}
                         className="btn-primary px-4 text-sm"
                       >
                         apply
                       </button>
                     )}
                   </div>
+                  {promo.error && <p role="alert" className="mt-1.5 text-xs text-red-300">{promo.error}</p>}
                   {promo.applied && promo.status && !promo.status.valid && (
                     <div className="mt-1.5 text-xs text-red-300">
                       {(promo.status as any).reason ?? "invalid code"}
@@ -282,11 +290,13 @@ export default function CartPage() {
                   <button
                     type="button"
                     data-testid="clear-basket"
-                    onClick={clear}
+                    onClick={() => void cartAction.run(clearAsync)}
+                    disabled={cartAction.pending}
                     className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-xs text-white/50 transition-colors hover:bg-white/10 hover:text-white/75"
                   >
-                    Clear basket
+                    {cartAction.pending ? "Updating…" : "Clear basket"}
                   </button>
+                  {cartAction.error && <p role="alert" className="text-xs text-amber-200">{cartAction.error}</p>}
                 </div>
               </aside>
             </div>

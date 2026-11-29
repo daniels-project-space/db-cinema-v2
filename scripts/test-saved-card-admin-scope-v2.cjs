@@ -119,6 +119,21 @@ process.env.ADMIN_TOKEN = "legacy-token-must-not-authorize";
   );
   const renterRows = await state.list.handler(ctx, { token: renterToken, bookingId: booking._id, admin: false });
   assert.equal(renterRows.rows.length, 1, "the renter's own rental view remains available");
+  const depositBooking = harness.put("bookings", {
+    accountId: account._id, guestEmail: account.email, status: "returned", lineItems: [],
+    securityPolicyVersion: "2026-10-refundable-assessment-v2", depositAmount: 50,
+    depositKept: 0, depositRefundAmount: 50, depositRefunded: true,
+  });
+  for (const status of ["pending", "failed", "awaiting_approval", "succeeded"]) {
+    depositBooking.depositReturnReceipts = [{ status, amountPence: 5000, paymentIntentId: "pi_fixture", stripeRefundId: "re_fixture" }];
+    for (const args of [{ token: readToken, admin: true }, { token: renterToken, admin: false }]) {
+      const projection = await state.list.handler(ctx, { ...args, bookingId: depositBooking._id });
+      assert.equal(projection.depositRefundConfirmed, status === "succeeded", `${status} refund confirmation is accurate for ${args.admin ? "admin" : "renter"}`);
+    }
+  }
+  depositBooking.depositReturnReceipts = [];
+  assert.equal((await state.list.handler(ctx, { token: renterToken, bookingId: depositBooking._id })).depositRefundConfirmed, false, "a recorded refund amount alone does not confirm a refund");
+  await harness.db.delete(depositBooking._id);
   await assert.rejects(
     state.list.handler({ ...ctx, auth: { getUserIdentity: async () => ({ tokenIdentifier: "renter|identity" }) } }, {
       token: renterToken,

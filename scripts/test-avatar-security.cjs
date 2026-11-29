@@ -58,6 +58,13 @@ const request = (token = "owner", body = jpeg, type = "image/jpeg", origin = "ht
   assert.equal((tables.get("sessions") ?? []).length, sessionsBeforeMismatch, "mismatched Google identity cannot mint a session");
   await upsertGoogle({ email: other.email, googleId: "google-profile-fixture", token: "matching-google-session" });
   assert.equal((tables.get("sessions") ?? []).length, sessionsBeforeMismatch + 1, "the already linked Google subject can still sign in");
+  const staleGoogle = put("accounts", { email: "stale-google@example.invalid", googleId: "stale-google-subject", hash: "old-hash", salt: "old-salt", emailVerificationRequired: true, emailVerifiedAt: Date.now() - 10000 });
+  put("sessions", { accountId: staleGoogle._id, token: "stale-google-old-session", expiresAt: Date.now() + 10000 });
+  await upsertGoogle({ email: staleGoogle.email, googleId: "stale-google-subject", token: "stale-google-new-session" });
+  assert.equal(staleGoogle.emailVerificationRequired, false, "verified Google proof clears the pending flag");
+  assert.equal(staleGoogle.hash, undefined, "Google recovery does not activate stale credentials");
+  assert.equal((tables.get("sessions") ?? []).some(session => session.token === "stale-google-old-session"), false, "Google recovery revokes old sessions");
+  assert.equal((tables.get("sessions") ?? []).some(session => session.token === "stale-google-new-session"), true, "Google recovery creates a fresh session");
   const accountCountBeforeEmailChange = (tables.get("accounts") ?? []).length;
   const sessionCountBeforeEmailChange = (tables.get("sessions") ?? []).length;
   await assert.rejects(

@@ -57,7 +57,7 @@ const ctx = { db };
   assert.deepEqual(await customerAdmin.history.handler(ctx, {
     token: customerToken,
     accountId: account._id,
-  }), []);
+  }), {accountId: account._id, items: []});
   assert.deepEqual(await customerAdmin.possibleRestrictedIdentityMatches.handler(ctx, {
     token: customerToken,
     bookingId: "synthetic-booking",

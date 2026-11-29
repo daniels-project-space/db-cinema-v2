@@ -13,6 +13,8 @@ const connect = new Function("require", helper.slice(0, helper.indexOf("const { 
 async function main() {
   const homePage = fs.readFileSync(path.join(root, "src/app/page.tsx"), "utf8");
   const homeSearchComponent = fs.readFileSync(path.join(root, "src/components/HomeGearSearch.tsx"), "utf8");
+  assert.match(homeSearchComponent, /select pickup and return times at checkout/, "Quick booking explains when exact times are chosen");
+  assert.doesNotMatch(homeSearchComponent, /Pick your dates and times/, "Quick booking must not ask for times before checkout");
   const proofTiles = homePage.indexOf("London, on the label");
   const gearSearchSection = homePage.indexOf('aria-label="Find and book rental gear"');
   const cameraDeconstruct = homePage.indexOf("<CameraDeconstruct />");
@@ -235,14 +237,14 @@ async function main() {
       await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
       for(let attempt=0;attempt<80&&!await browser.evaluate(`!!document.querySelector('nav[aria-label="Browse gear categories"] button')`);attempt++)await wait(40);
       await browser.evaluate(`document.querySelector('nav[aria-label="Browse gear categories"] button')?.click()`);
-      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('button[aria-label="Choose rental times for 2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods"]')`); attempt++) await wait(40);
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('button[aria-label="Choose rental dates for 2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods"]')`); attempt++) await wait(40);
       const categoryBrowse = await browser.evaluate(`(()=>({path:location.pathname,input:document.querySelector('input[type="search"]')?.value,items:[...document.querySelectorAll('[aria-label="Gear search results"] > *')].map(node=>node.textContent.replace(/\\s+/g,' ').trim())}))()`);
       assert.equal(categoryBrowse.path, "/", `Choosing a category does not navigate away from the landing page at ${width}px`);
       assert.equal(categoryBrowse.input, "Cameras", `The selected department is shown in the homepage search at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelector('[class*="examplePlaceholder"]')?.className.includes('examplePlaceholderVisible')`), false, `Selecting a category immediately drops the prompt's visible state at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelector('nav[aria-label="Matching gear departments"] button')?.getAttribute('aria-pressed')`), "true", `The active category is exposed to assistive technology at ${width}px`);
       assert(categoryBrowse.items.some(text=>text.includes("2x Sony FX3 Cameras")), `The category expands into a matching inline rail at ${width}px: ${JSON.stringify(categoryBrowse)}`);
-      assert(categoryBrowse.items.some(text=>text.includes("Display only")), `The category rail clearly labels marketing listings as display-only at ${width}px: ${JSON.stringify(categoryBrowse)}`);
+      assert(categoryBrowse.items.some(text=>text.includes("View details")), `The category rail uses neutral marketing discovery wording at ${width}px: ${JSON.stringify(categoryBrowse)}`);
       assert(!categoryBrowse.items.some(text=>text.includes("Available by request")), `The category rail does not imply a non-bookable marketing listing can be requested at ${width}px`);
       const categoryShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       fs.writeFileSync(`/tmp/dbc-home-category-search-${width}.png`, Buffer.from(categoryShot.data, "base64"));
@@ -272,12 +274,17 @@ async function main() {
       const result = await browser.evaluate(`(()=>{const link=document.querySelector('a[aria-label="View RED Komodo Cinema Camera"]');const image=link?.querySelector('img');return{href:link?.getAttribute('href'),text:link?.textContent?.replace(/\\s+/g,' ').trim(),imageSrc:image?.getAttribute('src'),imageAlt:image?.getAttribute('alt'),imageLoaded:!!image?.complete&&image.naturalWidth>0,requests:window.__searchRequests.flatMap(group=>Object.values(group)).map(request=>request.args),bookingDialog:!!document.querySelector('dialog'),bookingButtons:[...document.querySelectorAll('button')].map(button=>button.getAttribute('aria-label')).filter(label=>label?.includes('RED Komodo'))}})()`);
       assert(result.requests.length > 0 && result.requests.every(request => request.search === "red" && request.category === "Cameras"), `The typed query routes only to RED camera results at ${width}px: ${JSON.stringify(result)}`);
       assert.equal(result.href, "/gear/red-komodo", `A marketing-only result opens its product details at ${width}px`);
-      assert(result.text.includes("Display only"), `The result clearly states the marketing listing is display-only at ${width}px: ${result.text}`);
+      assert(result.text.includes("View details"), `The result uses neutral discovery wording at ${width}px: ${result.text}`);
+      assert(await browser.evaluate(`document.querySelector('[aria-label="Gear search results"] [role="status"]')?.textContent.includes('unavailable to book')`), `The search summary does not imply that display-only results have hire rates at ${width}px`);
+      assert.match(await browser.evaluate(`document.querySelector('[aria-label="Gear search results"] [role="status"]')?.textContent`), /^1 matching item(?:\s|·|$)/, `A single result uses a singular label at ${width}px`);
       assert.equal(result.imageSrc, redListing.heroImage, `The exact listing photo is used, not an icon or category illustration, at ${width}px`);
       assert.equal(result.imageAlt, redListing.title, `The photo has product-specific alternative text at ${width}px`);
       assert.equal(result.imageLoaded, true, `The listing photograph loads in the rendered result at ${width}px`);
       assert.equal(result.bookingDialog, false, `Marketing-only search results never open the booking dialog at ${width}px`);
       assert.deepEqual(result.bookingButtons, [], `Marketing-only search results expose no quick-book action at ${width}px`);
+      await wait(700);
+      const bounds = await browser.evaluate(`(()=>{const card=document.querySelector('a[href="/gear/red-komodo"]'),region=document.querySelector('[aria-label="Gear search results"]');if(!card||!region)return null;const item=card.getBoundingClientRect(),area=region.getBoundingClientRect();return {itemBottom:item.bottom,areaBottom:area.bottom}})()`);
+      assert(bounds && bounds.itemBottom <= bounds.areaBottom + 1, `The complete result remains visible once the reveal settles at ${width}px: ${JSON.stringify(bounds)}`);
       const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       const screenshotPath = `/tmp/dbc-home-marketing-search-${width}.png`;
       fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, "base64"));
@@ -287,7 +294,7 @@ async function main() {
       assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"]')?.children.length`), 0, `A one-character query never displays results from the previous search at ${width}px`);
       assert.equal(await browser.evaluate(`!!document.querySelector('nav[aria-label="Matching gear departments"]')`), false, `A one-character query does not show stale departments at ${width}px`);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'Cameras');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
-      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('button[aria-label="Choose rental times for 2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods"]')`); attempt++) await wait(40);
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('button[aria-label="Choose rental dates for 2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods"]')`); attempt++) await wait(40);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'Orion');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"]')?.children.length`), 0, `Changing a query immediately hides old listings while the new search loads at ${width}px`);
     }

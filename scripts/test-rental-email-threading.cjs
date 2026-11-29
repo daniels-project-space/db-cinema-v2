@@ -35,9 +35,11 @@ const plainAudit = auditMessageText({
 assert.doesNotMatch(plainAudit, /fixture-secret-token|123456/, "plain-text audit copies omit URLs and one-time verification codes");
 const account = h.put("accounts", {
   email: "renter@example.invalid",
+  normalizedEmail: "renter@example.invalid",
   emailVerifiedAt: Date.now(),
   name: "Verified renter",
 });
+h.put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
 const booking = h.put("bookings", {
   accountId: account._id,
   guestEmail: account.email,
@@ -195,7 +197,7 @@ const ctx = {
   assert.equal(guestReply.threadId, guestThread._id);
   assert.equal(guestReply.accountId, null, "a guest booking reply stays unlinked until verified account ownership exists");
   assert.equal(guestReply.bookingId, null, "a reply alias alone does not attach a guest booking to an unverified account");
-  const guestAccount = h.put("accounts", { email: guestEmail, emailVerifiedAt: Date.now(), name: "Guest renter" });
+  const guestAccount = h.put("accounts", { email: guestEmail, normalizedEmail: guestEmail, emailVerifiedAt: Date.now(), name: "Guest renter" });
   const guestMergeJobs = [];
   const guestMergeScheduler = { runAfter: async (_delay, refName, args) => guestMergeJobs.push({ refName: String(refName), args }) };
   assert.deepEqual(await inbox.claimForAccount.handler({ db: h.db, scheduler: guestMergeScheduler }, { token: guestAccount._id }), { ok: true });
@@ -218,7 +220,7 @@ const ctx = {
   assert.deepEqual(mergedEmailThread.rentalConversation, { accountId: guestAccount._id, bookingId: guestBooking._id }, "unified inbox links a verified guest reply to its rental");
 
   const miniEmail = "paid-mini-renter@example.invalid";
-  const miniAccount = h.put("accounts", { email: miniEmail, emailVerificationRequired: true, name: "Paid renter" });
+  const miniAccount = h.put("accounts", { email: miniEmail, normalizedEmail: miniEmail, emailVerificationRequired: true, name: "Paid renter" });
   const miniBooking = h.put("bookings", { _id: "bookings-paid-mini-threading", accountId: miniAccount._id, guestEmail: miniEmail, status: "confirmed" });
   const miniDelivery = h.put("rental_email_deliveries", {
     _id: "rental_email_deliveries-paid-mini-threading",

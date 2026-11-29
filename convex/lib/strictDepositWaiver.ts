@@ -2,6 +2,7 @@ import { loyaltyProgress } from "./loyalty";
 import { accountVerificationReady } from "./accountVerificationReady";
 import { checkoutCreditFullyCoversDue } from "./cleanCompletedRental";
 import { ASSESSMENT_SECURITY_POLICY_VERSION, isCardHoldSecurityPolicy } from "../../shared/rentalSecurity";
+import { verificationPickupInstants } from "../../shared/rentalWindow";
 
 export { checkoutCreditFullyCoversDue };
 
@@ -9,7 +10,7 @@ export async function checkoutWaiverReason(ctx: any, booking: any, replacementVa
   const waiverPolicy = booking.securityPolicyVersion === ASSESSMENT_SECURITY_POLICY_VERSION || isCardHoldSecurityPolicy(booking.securityPolicyVersion);
   const signedAccount = booking.accountId ? await ctx.db.get(booking.accountId) : null;
   return waiverPolicy && !booking.membershipCheckoutId && signedAccount && signedAccount._id === customerAccount?._id
-    ? strictDepositWaiverReason(ctx, signedAccount, replacementValuePence, booking.lineItems.map((line: any) => line.start), booking.agreementName, booking.billingAddress) : undefined;
+    ? strictDepositWaiverReason(ctx, signedAccount, replacementValuePence, verificationPickupInstants(booking) ?? [], booking.agreementName, booking.billingAddress) : undefined;
 }
 
 export async function strictDepositWaiverReason(

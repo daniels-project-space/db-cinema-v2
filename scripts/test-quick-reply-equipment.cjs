@@ -70,7 +70,7 @@ function snapshot() {
   );
   await assert.rejects(
     state.preview.handler(ctx, { ...args(b), token: "foreign" }),
-    /unauthorized/,
+    /unauthorized/i,
   );
   assert.equal(snapshot(), before, "Unauthorized preview must not write");
   assert.equal(
@@ -86,7 +86,7 @@ function snapshot() {
   assert.equal(snapshot(), before);
   await assert.rejects(
     ops.equipmentCatalog.handler(ctx, { token: "foreign" }),
-    /unauthorized/,
+    /unauthorized/i,
   );
   const reviewed = {
     ...args(b),

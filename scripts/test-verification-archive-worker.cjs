@@ -17,6 +17,12 @@ async function run(options = {}) {
     bookingId: booking._id, sessionId: 'fixture-session', email: 'fixture@example.invalid',
     status: 'pending', attempts: 0, dueAt: Date.now(), createdAt: Date.now(),
   });
+  if (options.laterHandover) {
+    const account = put('accounts', { email: job.email });
+    booking.accountId = account._id;
+    const claim = put('didit_later_handover_claims', { bookingId: booking._id, accountId: account._id, sessionId: job.sessionId, contactEmail: job.email, attemptId: 'attempt-fixture' });
+    Object.assign(job, { accountId: account._id, source: 'didit', laterHandoverClaimId: claim._id, laterHandoverAttemptId: claim.attemptId, laterHandoverApprovedAt: Date.now() - 1000 });
+  }
   const stored = new Map(), removed = [], requests = [];
   const report = {
     session_id: job.sessionId, vendor_data: `dbc-booking-${booking._id}`,
@@ -25,14 +31,15 @@ async function run(options = {}) {
     poa_verifications: [{ document_file: 'https://media.didit.me/address' }],
     ...options.report,
   };
+  if (options.laterHandover) Object.assign(report, { vendor_data: `dbc-later-${job.laterHandoverClaimId}`, metadata: { dbc_creation_attempt: job.laterHandoverAttemptId } }, options.report);
   if (options.existing) {
     put('verification_documents', { archiveId: job._id, bookingId: booking._id,sessionId:job.sessionId,
       kind: 'identity-0-front_image', storageId: 'old-file', sha256: sha(image),
-      size: image.length, contentType: 'image/jpeg', savedAt: 123 });
-    if (options.existing !== 'missing') stored.set('old-file', new Blob([options.existing === 'corrupt' ? Buffer.from('bad!') : image],{type:'image/jpeg'}));
+      size: options.existing === 'wrong-row-size' ? image.length + 1 : image.length, contentType: options.existing === 'wrong-row-type' ? 'application/octet-stream' : 'image/jpeg', savedAt: 123 });
+    if (options.existing !== 'missing') stored.set('old-file', new Blob([options.existing === 'corrupt' ? Buffer.from('bad!') : image],{type:options.existing === 'wrong-type' ? 'application/octet-stream' : 'image/jpeg'}));
   }
   const storage = {
-    store: async blob => { const id = `file-${++counter}`; stored.set(id, options.corruptStore ? new Blob(['broken']) : blob); return id; },
+    store: async blob => { const id = `file-${++counter}`; stored.set(id, options.corruptStore ? new Blob(['broken']) : options.wrongStoredType ? new Blob([await blob.arrayBuffer()], {type:'application/octet-stream'}) : blob); return id; },
     get: async id => stored.get(id) ?? null,
     delete: async id => { removed.push(id); if(!stored.has(id))throw Error('Storage object not found');stored.delete(id); },
   };
@@ -48,15 +55,32 @@ async function run(options = {}) {
     assert.equal(init.redirect, 'error', 'Provider document redirects cannot escape the host boundary');
     if (url.endsWith('/address') && options.addressError || url.endsWith('/selfie') && options.selfieError) return new Response('', { status: 403 });
     if(url.endsWith('/selfie')&&options.onSelfie)options.onSelfie();
-    return new Response(/\/(id|selfie|source|target|portrait)$/.test(url) ? (url.endsWith('/selfie')&&options.selfieBytes?options.selfieBytes:image) : address,
+    return new Response(/\/(id|selfie|source|target|portrait)$/.test(url) ? (url.endsWith('/selfie')&&options.selfieBytes?options.selfieBytes:url.endsWith('/id')&&options.identityBytes?options.identityBytes:image) : address,
       options.oversize ? { headers: { 'content-length': String(16 * 1024 * 1024) } } : {});
   };
   await worker.capture.handler(ctx, { archiveId: job._id });
   const documents = (tables.get('verification_documents') ?? []).filter(d => d.archiveId === job._id);
-  if (job.status === "complete") { assert.equal(booking.rmv2SyncStatus, "pending"); assert(scheduled.some(call => call.ref === "rmv2_webhook.push" && call.args.bookingId === booking._id), "Archive completion must deliver fresh approval readiness"); }
+  if (job.status === "complete" && !options.laterHandover) { assert.equal(booking.rmv2SyncStatus, "pending"); assert(scheduled.some(call => call.ref === "rmv2_webhook.push" && call.args.bookingId === booking._id), "Archive completion must deliver fresh approval readiness"); }
+  if (options.laterHandover) assert(!scheduled.some(call => call.ref === 'rmv2_webhook.push'), 'A disabled later-handover archive cannot synchronize approval');
   return { job,booking, documents, stored, removed, requests,ctx,mutationCtx,report };
 }
 (async () => {
+  const later = await run({ laterHandover: true });
+  assert.equal(later.job.status, 'complete', 'A correctly bound later-handover report archives through the real worker');
+  const mismatch = await run({ laterHandover: true, report: { vendor_data: 'wrong' } });
+  assert.notEqual(mismatch.job.status, 'complete', 'A mismatched later-handover provider report cannot be archived');
+  assert.equal(mismatch.documents.length, 0);
+  {
+    const calls=[];
+    const retryCtx={runQuery:async ref=>ref==='verificationArchive.due'?[{_id:'slow'},{_id:'healthy'}]:[{_id:'extra'}],scheduler:{runAfter:async(delay,ref,args)=>{calls.push({delay,ref,args});if(args.archiveId==='slow')throw Error('unavailable');}}};
+    await worker.retryDue.handler(retryCtx,{});
+    assert.deepEqual(calls.map(call=>call.args.archiveId),['slow','healthy','extra'],'one scheduling failure cannot starve later required or supplemental archives');
+    assert.deepEqual(calls.map(call=>call.delay),[0,2000,4000],'retry dispatch is staggered rather than bursting all provider calls');
+    assert.equal(calls[2].args.supplemental,true);
+    calls.length=0;
+    await worker.retryDue.handler({...retryCtx,runQuery:async ref=>{if(ref==='verificationArchive.due')throw Error('unavailable');return [{_id:'extra'}];}},{});
+    assert.deepEqual(calls.map(call=>call.args.archiveId),['extra'],'a failed required-archive query does not starve supplemental retries');
+  }
   const good = await run();
   assert.equal(good.job.status, 'complete'); assert.equal(good.documents.length, 2);
   assert.equal(good.job.supplementalStatus,'pending','missing extra images are retried without reopening the required archive');
@@ -67,6 +91,19 @@ async function run(options = {}) {
   const extra=(tables.get('verification_documents')??[]).filter(d=>d.archiveId===good.job._id);
   assert.equal(extra.length,5);assert(extra.some(d=>d.kind.startsWith('selfie-')));assert.equal(extra.filter(d=>d.kind.startsWith('face-match-')).length,2);
   assert(!good.requests.some(request=>request.url.endsWith('/video')),'liveness video is never captured');
+  const wrongType = await run({existing:'wrong-type'});
+  assert.equal(wrongType.job.status, 'complete', 'matching bytes with the wrong stored content type are repaired');
+  assert(wrongType.removed.includes('old-file'), 'the incorrect storage object is replaced');
+  assert.equal(wrongType.stored.get(wrongType.documents.find(document => document.kind === 'identity-0-front_image').storageId).type, 'image/jpeg');
+  const wrongRowType = await run({existing:'wrong-row-type'});
+  assert.equal(wrongRowType.job.status, 'complete', 'incorrect document metadata is repaired even when stored bytes and type match');
+  assert.equal(wrongRowType.documents.find(document => document.kind === 'identity-0-front_image').contentType, 'image/jpeg');
+  const wrongRowSize = await run({existing:'wrong-row-size'});
+  assert.equal(wrongRowSize.job.status, 'complete', 'incorrect document size metadata is repaired');
+  assert.equal(wrongRowSize.documents.find(document => document.kind === 'identity-0-front_image').size, image.length);
+  const wrongStoredType = await run({wrongStoredType:true});
+  assert.equal(wrongStoredType.job.status, 'pending', 'a storage provider returning an incorrect type cannot complete the archive');
+  assert.equal(wrongStoredType.documents.length, 0, 'incorrectly typed storage objects are not attached to the archive');
   const missingImages=await run();missingImages.job.readProofVersion=2;missingImages.job.readVerifiedAt=Date.now();
   await assert.rejects(()=>archive.assertVerificationArchive(missingImages.mutationCtx,missingImages.booking),/fully archived/,'legacy unknown supplemental state is not reused');
   await worker.capture.handler(missingImages.ctx,{archiveId:missingImages.job._id,supplemental:true});
@@ -91,7 +128,7 @@ async function run(options = {}) {
   assert.equal(failedImages.job.supplementalAssetsPending,false,'saving every supplied kind resolves the pending-assets gate');
   assert.equal(failedImages.job.readVerifiedAt,undefined,'saved supplemental files still require a new complete byte proof');
   failedImages.job.readProofVersion=2;failedImages.job.readVerifiedAt=Date.now();failedImages.job.supplementalDueAt=0;
-  failedOptions.selfieBytes=Buffer.from([255,216,1,2]);let pendingDuringDownload=false;failedOptions.onSelfie=()=>{pendingDuringDownload=failedImages.job.supplementalAssetsPending===true};
+  failedOptions.selfieBytes=Buffer.from([255,216,255,1,2,255,217]);let pendingDuringDownload=false;failedOptions.onSelfie=()=>{pendingDuringDownload=failedImages.job.supplementalAssetsPending===true};
   await worker.capture.handler(failedImages.ctx,{archiveId:failedImages.job._id,supplemental:true});
   assert.equal(pendingDuringDownload,true,'same-kind provider bytes cannot race an old proof');
   assert.equal(failedImages.job.readVerifiedAt,undefined,'changed bytes of the same kind require a fresh full-set proof');
@@ -123,6 +160,12 @@ async function run(options = {}) {
   const addressOnly=await run({report:{id_verifications:[]}});assert.equal(addressOnly.job.status,'pending');assert.equal(addressOnly.documents.length,1);assert.equal(addressOnly.documents[0].kind,'address-0');
   const siblingFailure=await run({report:{id_verifications:[{front_image:'https://evil.invalid/id'}]}});
   assert.equal(siblingFailure.documents.length,1,'A failed identity download cannot discard a healthy address copy');assert.equal(siblingFailure.job.status,'pending');
+  for (const identityBytes of [Buffer.from([0xff,0xd8]), Buffer.from([0xff,0xd8,0xff,0x00])]) {
+    const malformedIdentity = await run({identityBytes});
+    assert.equal(malformedIdentity.job.status,'pending','truncated JPEGs cannot be marked complete before a read proof rejects them');
+    assert.equal(malformedIdentity.documents.length,1,'a malformed identity copy does not discard a valid address document');
+    assert.equal(malformedIdentity.documents[0].kind,'address-0');
+  }
   for (const existing of ['valid', 'missing', 'corrupt']) {
     const result = await run({ existing });
     assert.equal(result.job.status, 'complete'); assert.equal(result.documents.length, 2);

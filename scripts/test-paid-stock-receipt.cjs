@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { load, db, put, setMock } = require('./lib/rentalTestHarness.cjs');
+const { load, db, put, setMock, putFreshSharedStock } = require('./lib/rentalTestHarness.cjs');
 
 let session;
 let stockChecks = 0;
@@ -10,7 +10,10 @@ setMock('stripe', { default: Stripe });
 process.env.STRIPE_SECRET_KEY = 'sk_test_fixture';
 const bookings = load('convex/bookings.ts');
 const checkout = load('convex/checkout.ts');
-const booking = put('bookings', { status: 'pending_payment', stripeCheckoutSessionId: 'cs_fixture', lineItems: [], guestEmail: 'test@example.invalid',total:100,currency:'GBP' });
+const unit = put('inventory_units',{name:'Fixture camera',active:true,quantityOwned:1});
+const listing = put('listings',{title:'Fixture camera',active:true,components:[{inventoryUnitId:unit._id,qty:1}]});
+const start=Date.UTC(2030,0,1),end=start+86400000;
+const booking = put('bookings', { status: 'pending_payment', stripeCheckoutSessionId: 'cs_fixture', lineItems: [{listingId:listing._id,title:'Fixture camera',qty:1,start,end}], guestEmail: 'test@example.invalid',total:100,currency:'GBP' });
 session = { id: 'cs_fixture', status: 'complete', payment_status: 'paid', payment_intent: 'pi_fixture',amount_total:10000,currency:'gbp',metadata: { bookingId: booking._id } };
 const ctx = {
   db,
@@ -20,6 +23,7 @@ const ctx = {
 };
 
 (async () => {
+  putFreshSharedStock();await bookings.placeHolds.handler(ctx,{bookingId:booking._id,ttlMs:60000});
   await assert.rejects(checkout.finalize.handler(ctx, { sessionId: session.id }), /availability could not be refreshed/);
   assert.equal(booking.stripePaymentIntentId, 'pi_fixture');
   assert.equal(booking.status, 'pending_payment');

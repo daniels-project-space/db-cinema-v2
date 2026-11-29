@@ -49,6 +49,7 @@ export function Recommendations({
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const quoteRequest = useRef(0);
+  const addInFlight = useRef(false);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const listing=useQuery(api.catalog.getListingBySlug,slug?{slug}:"skip");
@@ -89,11 +90,14 @@ export function Recommendations({
       pickupTime: reference?.pickupTime,
       returnTime: reference?.returnTime,
     }))];
-    const availability = await convex.query(api.availability.forCart, { items: availabilityItems });
-    const unavailable = items.find((r) => availability[String(r._id)]?.ok !== true);
-    if (unavailable) throw new Error(`${unavailable.title} is not available for those dates. Try another item or a shorter rental.`);
-    const unavailableBasketLine = cart.items.find((item) => availability[String(item.listingId)]?.ok !== true);
-    if (unavailableBasketLine) throw new Error(`Your basket availability changed for ${unavailableBasketLine.title}. Review your basket before adding more gear.`);
+    const checkAvailability = async () => {
+      const availability = await convex.query(api.availability.forCart, { items: availabilityItems });
+      const unavailable = items.find((r) => availability[String(r._id)]?.ok !== true);
+      if (unavailable) throw new Error(`${unavailable.title} is not available for those dates. Try another item or a shorter rental.`);
+      const unavailableBasketLine = cart.items.find((item) => availability[String(item.listingId)]?.ok !== true);
+      if (unavailableBasketLine) throw new Error(`Your basket availability changed for ${unavailableBasketLine.title}. Review your basket before adding more gear.`);
+    };
+    await checkAvailability();
     const args = {
       items: items.map((r) => ({
         listingId: r._id as any,
@@ -122,8 +126,15 @@ export function Recommendations({
           })
         : Promise.resolve(null),
     ]);
-    if (quoted.items.length !== items.length || (daily && daily.items.length !== items.length))
+    const sameQuoteLines = (quoteItems: typeof quoted.items, requested: typeof args.items) =>
+      quoteItems.length === requested.length && quoteItems.every((line, index) => {
+        const input = requested[index];
+        return String(line.listingId) === String(input.listingId) && line.start === input.start && line.end === input.end &&
+          (line.pickupTime ?? null) === (input.pickupTime ?? null) && (line.returnTime ?? null) === (input.returnTime ?? null) && !line.offerType;
+      });
+    if (!sameQuoteLines(quoted.items, args.items) || (daily && !sameQuoteLines(daily.items, args.items.map((item) => ({ ...item, end: dayMs(start!), pickupTime: undefined, returnTime: undefined })))))
       throw new Error("The live rental quote changed. Please select the items again.");
+    if (!includeDailyBaseline) await checkAvailability();
     const total = quoted.items.reduce((sum, item) => sum + item.total, 0);
     const baseline = daily ? daily.items.reduce((sum, item) => sum + item.total, 0) * rentalPricingDays(dayMs(start!), dayMs(rentalEnd), reference?.pickupTime, reference?.returnTime) : total;
     const saving = Math.max(0, Math.round((baseline - total) * 100) / 100);
@@ -179,7 +190,8 @@ export function Recommendations({
     });
 
   async function addSelected() {
-    if (!haveDates || !offerEnd || selectedRecs.length === 0 || adding) return;
+    if (!haveDates || !offerEnd || selectedRecs.length === 0 || addInFlight.current) return;
+    addInFlight.current = true;
     setAdding(true);
     setAddError(null);
     try {
@@ -187,10 +199,10 @@ export function Recommendations({
       if (!mounted.current) return;
       if (latestQuoteKey.current !== quoteKey) throw new Error("Your dates or basket changed. Review the updated quote and try again.");
       if (result.items.length !== selectedRecs.length) throw new Error("The live quote could not be matched to all selected items.");
-      for (const r of selectedRecs) {
+      const verifiedLines = selectedRecs.map((r) => {
         const line = result.items.find((item) => item.id === r._id);
-        if (!line || !Number.isFinite(line.total) || !Number.isFinite(line.dailyRate)) throw new Error(`The price for ${r.title} could not be verified.`);
-        cart.add({
+        if (!line || !Number.isFinite(line.total) || line.total < 0 || !Number.isFinite(line.dailyRate) || line.dailyRate < 0) throw new Error(`The price for ${r.title} could not be verified.`);
+        return {
           listingId: r._id,
           slug: r.slug,
           title: r.title,
@@ -203,13 +215,15 @@ export function Recommendations({
           perDay: line.dailyRate,
           total: line.total,
           deposit: r.depositAmount,
-        });
-      }
+        };
+      });
+      if (!await cart.addManyAsync(verifiedLines)) throw new Error("Could not add these items. Check your basket and try again.");
       setSelected(new Set());
       setExtraDays(0);
     } catch (reason) {
       if (mounted.current) setAddError(reason instanceof Error ? reason.message : "Could not add the selected items. Please try again.");
     } finally {
+      addInFlight.current = false;
       if (mounted.current) setAdding(false);
     }
   }

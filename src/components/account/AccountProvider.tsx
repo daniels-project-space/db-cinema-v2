@@ -14,6 +14,7 @@ import { api } from "@cvx/_generated/api";
 import { LoyaltyCelebration } from "./LoyaltyCelebration";
 import { useFreshVerification } from "./useFreshVerification";
 import { PrivatePortraitOnboarding } from "./PrivatePortraitOnboarding";
+import { PendingCheckoutPhoto } from "./PendingCheckoutPhoto";
 
 type Me = {
   _id: string;
@@ -24,11 +25,13 @@ type Me = {
   marketingEmails: boolean;
   favorites: string[];
   avatarUrl: string | null;
+  hasUploadedAvatar?: boolean;
+  canReuseCheckoutPhoto?: boolean;
   idVerified: boolean;
   verificationReadyUntil: number | null;
   hasPassword: boolean;
-  storeCredit: number;
-  earnedCredit:number;refundCredit:number;referralCode:string|null;
+  storeCredit: number | null;
+  earnedCredit:number | null;refundCredit:number | null;creditBalanceStatus:"available" | "unavailable";referralCode:string|null;
   loyaltyLevel:number;loyaltyPercent:number;loyaltyCelebratedLevel:number;
   loyaltyHistoricalLevel:number;
   membershipTier: string | null;
@@ -141,6 +144,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     [signInGoogleA],
   );
   const signOut = useCallback(async () => {
+    window.dispatchEvent(new Event("dbc:chat-scope-changing"));
     if (token) await signOutM({ token });
     persist(null);
   }, [token, signOutM]);
@@ -159,7 +163,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   // invalid token (me === null) → clear it
   useEffect(() => {
-    if (token && meRes === null) persist(null);
+    if (token && meRes === null) {
+      window.dispatchEvent(new Event("dbc:chat-scope-changing"));
+      persist(null);
+    }
   }, [token, meRes]);
 
   return (
@@ -178,6 +185,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      {token && meRes && <PendingCheckoutPhoto key={token} token={token} />}
       {token && meRes && <PrivatePortraitOnboarding key={token} token={token} />}
       {token && meRes?.loyaltyCompleted != null && meRes.loyaltyCompleted > 0 && !meRes.loyaltyCelebrated && <LoyaltyCelebration level={meRes.loyaltyCompleted} subscriptionActive={meRes.membershipActive} onAcknowledge={()=>acknowledgeLoyalty({token,level:meRes.loyaltyCompleted!})}/> }
     </Ctx.Provider>

@@ -37,10 +37,10 @@ async function configurationGuards(){
  const {apply}=loadBoundary('convex/rentalContents.ts');let writes=0;
  await assert.rejects(apply.handler({db:{query:()=>({withIndex:()=>({unique:async()=>({title:'New package'})})}),patch:async()=>writes++}},{token:'test',items:[{productId:1,listingTitle:'Old package',contents:{sources:[],status:'unknown'}}]}),/configuration changed/);
  assert.equal(writes,0,'old acquired contents must not attach to a renamed package');
- const {applyCatalog}=loadBoundary('convex/sync.ts');
+ const {applyCatalog}=require('./lib/rentalTestHarness.cjs').load('convex/sync.ts');
  for(const changed of [false,true]){
   const writes=[];const row={_id:'listing',title:'Old package',hyggloProductId:1,components:[{inventoryUnitId:'unit',qty:1}],rentalContents:{included:['Old lens']}};
-  const ctx={db:{query:table=>({withIndex:()=>({first:async()=>table==='inventory_units'?{_id:'unit',quantityOwned:1}:row,collect:async()=>[]})}),patch:async(id,patch)=>writes.push({id,patch})}};
+  const ctx={db:{query:table=>({withIndex:()=>({first:async()=>table==='inventory_units'?{_id:'unit',quantityOwned:1}:table==='listings'?row:null,take:async()=>table==='listings'?[row]:[],collect:async()=>[]})}),patch:async(id,patch)=>writes.push({id,patch}),insert:async()=>{}}};
   await applyCatalog.handler(ctx,{items:[{hyggloProductId:1,stockMappingStatus:'complete',stockComponents:[{masterItemId:'camera',name:'Camera',qty:1,quantityOwned:1,active:true,replacementCost:100}],slug:'listing',title:changed?'New package':'Old package',category:'Cameras',itemType:'camera-body',sourceImages:[],pricing:{daily:20},depositAmount:100,replacementCost:100,minimumRentalDays:1,unavailableDates:[]}]});
   const patch=writes.find(x=>x.id==='listing').patch;
   assert.equal(Object.hasOwn(patch,'rentalContents'),changed);

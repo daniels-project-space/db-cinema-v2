@@ -30,7 +30,7 @@ global.fetch = async (url, options) => {
       references: ["<thread-root@example.invalid>", "<renter-message@example.invalid>"],
     };
 
-    assert.equal(OWNER_EMAIL(), "dbcinemarentals@gmail.com", "legacy OWNER_EMAIL cannot override the monitored inbox");
+    assert.equal(OWNER_EMAIL(), "info@dbcinemarentals.com", "legacy OWNER_EMAIL cannot override the monitored inbox");
     assert.equal(await sendMail(message), true);
     assert.equal(requests.length, 1, "mail uses the centralized Resend transport even if legacy Gmail SMTP credentials exist");
     assert.equal(requests[0].url, "https://api.resend.com/emails");
@@ -51,7 +51,7 @@ global.fetch = async (url, options) => {
 
     delete process.env.INBOUND_REPLY_ADDRESS;
     assert.equal(await sendBusinessMail({ ...message, deliveryKey: "bookings-qa:fallback:1" }), true);
-    assert.equal(JSON.parse(requests.at(-1).options.body).reply_to, "dbcinemarentals@gmail.com", "unconfigured central routing preserves the monitored Gmail fallback");
+    assert.equal(JSON.parse(requests.at(-1).options.body).reply_to, "info@dbcinemarentals.com", "unconfigured central routing preserves the monitored Gmail fallback");
     process.env.INBOUND_REPLY_ADDRESS = "support@resend-inbox.example.invalid";
 
     global.fetch = async () => new Response(JSON.stringify({ error: "invalid_recipient" }), { status: 422 });

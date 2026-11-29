@@ -8,6 +8,8 @@ import { remainingRentalPayment } from "./lib/rentalStripeBalance";
 import { rentalRefundPlan } from "./lib/rentalPaymentPlan";
 import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { ASYNC_PAYMENT_FAILURE_RETRY_ERROR } from "./rentalSwapState";
+import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
+import { assertSwapRefundIdentity } from "./lib/swapRefundIdentity";
 
 function stripe() {
   if (!process.env.STRIPE_SECRET_KEY) throw Error("Stripe is not configured.");
@@ -67,8 +69,8 @@ export const syncFailedRefundReview = action({
       throw Error("This equipment change has no failed refund to review.");
 
     const job = await ctx.runQuery(internal.rentalOperations.refundJob, { id: swap.refundJobId });
-    if (!job || job.bookingId !== swap.bookingId)
-      throw Error("The equipment refund is not linked to this rental.");
+    if (!job) throw Error("The equipment refund is not linked to this change. Keep it locked for review.");
+    assertSwapRefundIdentity(swap,job);
     if(job.refundAmbiguity){
       const ambiguity=await inspectAmbiguousRefundAttempts(ctx,stripe(),swap,job);
       const refunds=ambiguity.attempts.filter((row:any)=>row.stripeRefundId).map((row:any)=>({id:row.stripeRefundId,amountPence:job.allocations?.find((allocation:any)=>allocation.paymentIntentId===ambiguity.paymentIntentId)?.amountPence??0,status:row.status,dashboardUrl:`https://dashboard.stripe.com/refunds/${encodeURIComponent(row.stripeRefundId)}`}));
@@ -151,7 +153,8 @@ export const resolveRefundAmbiguity=action({args:{token:v.string(),id:v.id("rent
   const context:any=await ctx.runQuery(internal.rentalSwapState.context,{id:args.id}),swap=context?.swap;
   if(!swap||swap.status!=="review"||!swap.refundJobId||swap.quote.deltaPence>=0)throw Error("This equipment change has no unresolved Stripe refund conflict.");
   const job:any=await ctx.runQuery(internal.rentalOperations.refundJob,{id:swap.refundJobId});
-  if(!job||job.bookingId!==swap.bookingId||!job.refundAmbiguity)throw Error("The conflicting refund receipts are no longer available.");
+  assertSwapRefundIdentity(swap,job);
+  if(!job.refundAmbiguity)throw Error("The conflicting refund receipts are no longer available.");
   const ambiguity=await inspectAmbiguousRefundAttempts(ctx,stripe(),swap,job);
   if(!ambiguity.canResolve)throw Error(ambiguity.multipleSucceeded?"More than one Stripe refund succeeded. Keep the equipment change locked and resolve the excess refund separately.":"Stripe has not confirmed one successful refund with every other attempt failed. Keep the equipment change locked and sync again later.");
   const result:any=await ctx.runMutation(internal.rentalOperations.resolveSwapRefundAmbiguity,{id:job._id,paymentIntentId:ambiguity.paymentIntentId,attempts:ambiguity.attempts.filter((row:any)=>row.stripeRefundId).map((row:any)=>({stripeRefundId:row.stripeRefundId,status:row.status,...(row.attemptKey?{attemptKey:row.attemptKey}:{})})),reason});
@@ -181,8 +184,7 @@ export const retryFailedRefund = action({
     if (!swap?.refundJobId || swap.quote.deltaPence >= 0)
       throw Error("This rental has no equipment-change refund to retry.");
     const job: any = await ctx.runQuery(internal.rentalOperations.refundJob, { id: swap.refundJobId });
-    if (!job || job.bookingId !== swap.bookingId || job.expectedAccountId !== swap.accountId || job.amountPence !== -swap.quote.deltaPence)
-      throw Error("The equipment refund is not linked to this rental.");
+    assertSwapRefundIdentity(swap,job);
 
     const previous = job.retryHistory?.find((row: any) => row.requestId === args.requestId);
     if (previous) {
@@ -275,25 +277,58 @@ function expiredUnpaidEvidence(session:any) {
   return {sessionId:session.id,status:"expired" as const,paymentStatus:"unpaid" as const,checkedAt:Date.now(),expiresAt:session.expires_at};
 }
 
+function matchesSwapSession(session:any,swap:any,duePence:number) {
+  const metadata=session?.metadata,creditPence=swap.creditAppliedPence??0;
+  return session?.mode==="payment"&&session.currency==="gbp"&&session.amount_total===duePence&&metadata?.itemSwapId===String(swap._id)&&
+    (metadata.cardDuePence===undefined||metadata.cardDuePence===String(duePence))&&
+    (metadata.creditAppliedPence===undefined||metadata.creditAppliedPence===String(creditPence))&&
+    (creditPence===0||metadata.cardDuePence===String(duePence)&&metadata.creditAppliedPence===String(creditPence));
+}
+
+function assertOpenSwapSessionUrl(session:any) {
+  if(session.status!=="open")return;
+  const url=approvedStripeCheckoutUrl(session.url);
+  if(!url||new URL(url).pathname!==`/c/pay/${session.id}`)throw Error("The equipment payment link needs provider review.");
+}
+
+function payableSwapSessionUrl(session:any):string {
+  if(session.status!=="open"||session.payment_status!=="unpaid")throw Error("This equipment payment link has expired or is processing. Ask the team to check the existing request.");
+  assertOpenSwapSessionUrl(session);
+  return session.url;
+}
+
+async function findUniqueSwapSession(client:Stripe,swap:any,duePence:number):Promise<Stripe.Checkout.Session|undefined> {
+  if(!Number.isFinite(swap.acceptedAt))throw Error("The equipment payment acceptance needs review.");
+  let scanned=0,recovered:Stripe.Checkout.Session|undefined;
+  for await(const found of client.checkout.sessions.list({created:{gte:Math.floor(swap.acceptedAt/1000)-5},limit:100})) {
+    if(++scanned>100)throw Error("The original equipment payment needs receipt review.");
+    if(found.metadata?.itemSwapId===String(swap._id)) {
+      if(!matchesSwapSession(found,swap,duePence))throw Error("The original equipment payment session needs review.");
+      if(recovered)throw Error("Multiple equipment payment sessions need review before settlement.");
+      recovered=found;
+    }
+  }
+  return recovered;
+}
+
 async function ensureSession(ctx:any, swap:any) {
   const client = stripe();
   const duePence=cardDuePence(swap);
   if(duePence<=0)throw Error("No card payment is due for this equipment change.");
   if (swap.sessionId) {
     const session=await client.checkout.sessions.retrieve(swap.sessionId);
+    if(!session||session.id!==swap.sessionId||!matchesSwapSession(session,swap,duePence))throw Error("The original equipment payment session needs review.");
+    assertOpenSwapSessionUrl(session);
     if(session.status==="open")await reserveStock(ctx,swap._id);
     return session;
   }
   if (swap.expiresAt <= Date.now()) {
-    let scanned=0;
-    for await (const found of client.checkout.sessions.list({created:{gte:Math.floor(swap.acceptedAt/1000)-5},limit:100})) {
-      if (++scanned>100) throw Error("The original equipment payment needs receipt review.");
-      if (found.metadata?.itemSwapId===swap._id) {
-        if(found.currency!=="gbp"||found.amount_total!==duePence||found.metadata?.cardDuePence&&found.metadata.cardDuePence!==String(duePence)||swap.creditAppliedPence>0&&(found.metadata?.cardDuePence!==String(duePence)||found.metadata?.creditAppliedPence!==String(swap.creditAppliedPence)))throw Error("The original equipment payment session needs review.");
-        if(found.status!=="complete"||found.payment_status!=="paid")await ctx.runMutation(internal.rentalSwapState.bindSession,{id:swap._id,sessionId:found.id,url:found.url??""});
-        if(found.status==="open")await reserveStock(ctx,swap._id);
-        return found;
-      }
+    const recovered=await findUniqueSwapSession(client,swap,duePence);
+    if(recovered){
+      assertOpenSwapSessionUrl(recovered);
+      if(recovered.status!=="complete"||recovered.payment_status!=="paid")await ctx.runMutation(internal.rentalSwapState.bindSession,{id:swap._id,sessionId:recovered.id,url:recovered.url??""});
+      if(recovered.status==="open")await reserveStock(ctx,swap._id);
+      return recovered;
     }
     throw Error("The original equipment payment session needs review before releasing stock.");
   }
@@ -302,7 +337,9 @@ async function ensureSession(ctx:any, swap:any) {
   const origin = new URL(process.env.APP_URL ?? "https://dbcinemarentals.com").origin;
   await ctx.runMutation(internal.rentalSwapState.markSessionCreationStarted,{id:swap._id});
   const session = await client.checkout.sessions.create({mode:"payment",adaptive_pricing:{enabled:false},customer_email:swap.acceptedEmail,expires_at:Math.floor(swap.expiresAt/1000),line_items:[{quantity:1,price_data:{currency:"gbp",unit_amount:duePence,product_data:{name:"DB Cinema · equipment change",description:swapDescription(swap)}}}],success_url:`${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,cancel_url:`${origin}/account?rental=${swap.bookingId}#chat`,metadata:{itemSwapId:swap._id,cardDuePence:String(duePence),creditAppliedPence:String(swap.creditAppliedPence??0)},payment_intent_data:{metadata:{itemSwapId:swap._id,cardDuePence:String(duePence),creditAppliedPence:String(swap.creditAppliedPence??0)}}},{idempotencyKey:`dbc-rental-swap-${swap._id}`});
-  if(!session.url)throw Error("The equipment payment link is unavailable; retry to recover it.");
+  if(session.status==="complete"&&session.payment_status==="paid"&&matchesSwapSession(session,swap,duePence))return session;
+  const url=approvedStripeCheckoutUrl(session.url);
+  if(session.mode!=="payment"||session.status!=="open"||session.payment_status!=="unpaid"||!matchesSwapSession(session,swap,duePence)||session.metadata?.cardDuePence!==String(duePence)||session.metadata?.creditAppliedPence!==String(swap.creditAppliedPence??0)||!url||new URL(url).pathname!==`/c/pay/${session.id}`)throw Error("The equipment payment needs provider review before a link can be sent.");
   await ctx.runMutation(internal.rentalSwapState.bindSession,{id:swap._id,sessionId:session.id,url:session.url});return session;
 }
 
@@ -311,10 +348,14 @@ async function finishPayment(ctx:any, session:Stripe.Checkout.Session):Promise<a
   const context:any=await ctx.runQuery(internal.rentalSwapState.context,{id});if(!context)throw Error("Equipment proposal is missing.");let swap=context.swap;
   if(session.status!=="complete"||session.payment_status!=="paid")return {bookingId:swap.bookingId,paid:false};
   const duePence=cardDuePence(swap);
-  if(duePence<=0||swap.sessionId&&session.id!==swap.sessionId||session.currency!=="gbp"||session.amount_total!==duePence||session.metadata?.cardDuePence&&session.metadata.cardDuePence!==String(duePence)||session.metadata?.creditAppliedPence&&session.metadata.creditAppliedPence!==String(swap.creditAppliedPence??0)||swap.creditAppliedPence>0&&(session.metadata?.cardDuePence!==String(duePence)||session.metadata?.creditAppliedPence!==String(swap.creditAppliedPence)))throw Error("Equipment payment receipt does not match the accepted quote.");
+  if(duePence<=0||swap.sessionId&&session.id!==swap.sessionId||!matchesSwapSession(session,swap,duePence))throw Error("Equipment payment receipt does not match the accepted quote.");
   const paymentId=typeof session.payment_intent==="string"?session.payment_intent:session.payment_intent?.id;if(!paymentId)throw Error("Equipment payment is missing.");
   const payment=await stripe().paymentIntents.retrieve(paymentId);
-  if(payment.status!=="succeeded"||payment.currency!=="gbp"||payment.amount_received!==session.amount_total||payment.metadata.itemSwapId!==id||payment.metadata?.cardDuePence&&payment.metadata.cardDuePence!==String(duePence)||payment.metadata?.creditAppliedPence&&payment.metadata.creditAppliedPence!==String(swap.creditAppliedPence??0)||swap.creditAppliedPence>0&&(payment.metadata?.cardDuePence!==String(duePence)||payment.metadata?.creditAppliedPence!==String(swap.creditAppliedPence)))throw Error("Stripe has not confirmed the equipment payment.");
+  if(!payment||payment.id!==paymentId||payment.status!=="succeeded"||payment.currency!=="gbp"||payment.amount_received!==session.amount_total||payment.metadata?.itemSwapId!==id||payment.metadata?.cardDuePence!==undefined&&payment.metadata.cardDuePence!==String(duePence)||payment.metadata?.creditAppliedPence!==undefined&&payment.metadata.creditAppliedPence!==String(swap.creditAppliedPence??0)||swap.creditAppliedPence>0&&(payment.metadata?.cardDuePence!==String(duePence)||payment.metadata?.creditAppliedPence!==String(swap.creditAppliedPence)))throw Error("Stripe has not confirmed the equipment payment.");
+  if(!swap.sessionId){
+    const recovered=await findUniqueSwapSession(stripe(),swap,duePence);
+    if(!recovered||recovered.id!==session.id)throw Error("The equipment payment session needs receipt review before settlement.");
+  }
   if(!swap.sessionId||swap.paymentIntentId!==paymentId){await ctx.runMutation(internal.rentalSwapState.bindSession,{id,sessionId:session.id,url:session.url??"",paymentIntentId:paymentId});swap={...swap,sessionId:session.id,paymentIntentId:paymentId};}
   if(swap.status==="applied")return ctx.runMutation(internal.rentalSwapState.apply,{id,sessionId:session.id,paymentIntentId:paymentId,amountPence:payment.amount_received});
   if(swap.status==="refunded"&&swap.paymentIntentId===paymentId)return {refunded:true};
@@ -348,7 +389,7 @@ async function checkAsyncPaymentFailure(ctx:any,id:any):Promise<any> {
     const expectedAmount=cardDuePence(swap);
     if(!swap.sessionId||expectedAmount<=0||swap.paymentIntentId||swap.refundJobId)throw Error("The stored equipment payment is not safe to close.");
     const client=stripe(),expectedId=String(swap._id);
-    const matchesSession=(session:any)=>session?.id===swap.sessionId&&session.metadata?.itemSwapId===expectedId&&session.currency==="gbp"&&session.amount_total===expectedAmount;
+    const matchesSession=(session:any)=>session?.id===swap.sessionId&&matchesSwapSession(session,swap,expectedAmount);
     let session:any=await client.checkout.sessions.retrieve(swap.sessionId);
     if(!matchesSession(session))throw Error("The stored Checkout Session does not match this equipment change.");
     if(session.status==="complete"&&session.payment_status==="paid")return await finishPayment(ctx,session);
@@ -380,7 +421,8 @@ async function checkAsyncPaymentFailure(ctx:any,id:any):Promise<any> {
     return await ctx.runMutation(internal.rentalSwapState.finalizeAsyncPaymentFailure,{id:swap._id,evidence});
   } catch(error) {
     const message=error instanceof Error?error.message:"Stripe has not confirmed the final equipment-payment result.";
-    await ctx.runMutation(internal.rentalSwapState.reconcileResult,{...snapshot,error:message});
+    if(typeof snapshot.expectedDue==="number")
+      await ctx.runMutation(internal.rentalSwapState.reconcileResult,{...snapshot,error:message});
     return {status:"review",error:message};
   }
 }
@@ -437,7 +479,7 @@ async function finishRefund(ctx:any, swap:any) {
   if(!allocations){
     if(readOnly)return {status:"pending"};
     const sources:any[]=await ctx.runQuery(internal.rentalOperations.paymentSources,{bookingId:swap.bookingId});
-    const balances=await Promise.all(sources.map(async(source:any)=>{const payment=await client.paymentIntents.retrieve(source.paymentIntentId);if(payment.status!=="succeeded"||payment.currency!=="gbp"||payment.metadata?.bookingId&&payment.metadata.bookingId!==String(swap.bookingId))throw Error("The original rental payment needs review.");return {...source,availablePence:await remainingRentalPayment(client,payment,source.maxPaidPence)};}));
+    const balances=await Promise.all(sources.map(async(source:any)=>{const payment=await client.paymentIntents.retrieve(source.paymentIntentId);if(!payment||payment.id!==source.paymentIntentId||payment.status!=="succeeded"||payment.currency!=="gbp"||payment.metadata?.bookingId&&payment.metadata.bookingId!==String(swap.bookingId))throw Error("The original rental payment needs review.");return {...source,availablePence:await remainingRentalPayment(client,payment,source.maxPaidPence)};}));
     allocations=await ctx.runMutation(internal.rentalOperations.bindRefundAllocations,{id:job._id,allocations:rentalRefundPlan(balances,job.amountPence)});
   }
   let pending=false;
@@ -470,7 +512,7 @@ export const accept=action({args:{token:v.string(),id:v.id("rental_item_swaps"),
   if(swap.status==="applied")return {applied:true};
   if(swap.quote.deltaPence===0||swap.quote.deltaPence>0&&cardDuePence(swap)===0){await ensureStock(ctx,swap._id);return ctx.runMutation(internal.rentalSwapState.apply,{id:swap._id,...(swap.quote.deltaPence>0?{amountPence:0}:{})});}
   if(swap.quote.deltaPence<0)return finishRefund(ctx,swap);
-  const session:any=await ensureSession(ctx,swap);if(session.status==="complete")return finishPayment(ctx,session);return {url:session.url};
+  const session:any=await ensureSession(ctx,swap);if(session.status==="complete")return finishPayment(ctx,session);const url=payableSwapSessionUrl(session);if(!await ctx.runQuery((internal as any).diditShadow.bookingSourceAllowed,{bookingId:swap.bookingId}))throw Error("Verification is being checked; the original payment remains locked.");return {url};
 }});
 export const finalize=internalAction({args:{sessionId:v.string()},handler:async(ctx,{sessionId}):Promise<any>=>{
   const session=await stripe().checkout.sessions.retrieve(sessionId);
@@ -486,21 +528,22 @@ export const refundPaidReview=action({args:{token:v.string(),id:v.id("rental_ite
   if(!swap||!swap.paymentIntentId||!swap.sessionId||cardDuePence(swap)<=0)throw Error("A recorded paid equipment change is required.");
   if(swap.status==="refunded")return {refunded:true,already:true};
   const client=stripe(),session=await client.checkout.sessions.retrieve(swap.sessionId),paymentId=typeof session.payment_intent==="string"?session.payment_intent:session.payment_intent?.id;
-  if(session.id!==swap.sessionId||session.status!=="complete"||session.payment_status!=="paid"||session.currency!=="gbp"||session.amount_total!==cardDuePence(swap)||session.metadata?.itemSwapId!==String(swap._id)||!paymentId||paymentId!==swap.paymentIntentId)throw Error("The original equipment checkout needs review before refunding.");
+  if(session.id!==swap.sessionId||session.status!=="complete"||session.payment_status!=="paid"||!matchesSwapSession(session,swap,cardDuePence(swap))||!paymentId||paymentId!==swap.paymentIntentId)throw Error("The original equipment checkout needs review before refunding.");
   const payment=await client.paymentIntents.retrieve(paymentId);
   if(payment.id!==swap.paymentIntentId||payment.status!=="succeeded"||payment.currency!=="gbp"||payment.amount_received!==cardDuePence(swap)||payment.metadata?.itemSwapId!==String(swap._id))throw Error("The original equipment payment needs review before refunding.");
   const decision:any=await ctx.runMutation(internal.rentalSwapState.beginReviewedCompensation,{id:args.id,sessionId:session.id,paymentIntentId:payment.id,amountPence:payment.amount_received,reason});
   if(decision.refunded)return decision;
   return compensate(ctx,args.id);
 }});
-export const resumeReview=action({args:{token:v.string(),id:v.id("rental_item_swaps"),confirmed:v.boolean()},handler:async(ctx,args):Promise<any>=>{await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:args.token,fn:"rentalSwapPayments.resumeReview"});if(!args.confirmed)throw Error("Confirm resuming the original equipment settlement first.");const swap:any=await ctx.runMutation(internal.rentalSwapState.resumeReview,{id:args.id});if(swap.status==="awaiting_acceptance")return {status:"awaiting_acceptance"};if(swap.asyncPaymentFailureAt)return checkAsyncPaymentFailure(ctx,swap._id);if(swap.compensationStartedAt)return compensate(ctx,swap._id);if(swap.quote.deltaPence<0)return finishRefund(ctx,swap);if(swap.quote.deltaPence===0||swap.quote.deltaPence>0&&cardDuePence(swap)===0){await ensureStock(ctx,swap._id);return ctx.runMutation(internal.rentalSwapState.apply,{id:swap._id,...(swap.quote.deltaPence>0?{amountPence:0}:{})});}const session:any=await ensureSession(ctx,swap);return session.status==="complete"?finishPayment(ctx,session):{url:session.url};}});
+export const resumeReview=action({args:{token:v.string(),id:v.id("rental_item_swaps"),confirmed:v.boolean()},handler:async(ctx,args):Promise<any>=>{await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:args.token,fn:"rentalSwapPayments.resumeReview"});if(!args.confirmed)throw Error("Confirm resuming the original equipment settlement first.");const swap:any=await ctx.runMutation(internal.rentalSwapState.resumeReview,{id:args.id});if(swap.status==="awaiting_acceptance")return {status:"awaiting_acceptance"};if(swap.asyncPaymentFailureAt)return checkAsyncPaymentFailure(ctx,swap._id);if(swap.compensationStartedAt)return compensate(ctx,swap._id);if(swap.quote.deltaPence<0)return finishRefund(ctx,swap);if(swap.quote.deltaPence===0||swap.quote.deltaPence>0&&cardDuePence(swap)===0){await ensureStock(ctx,swap._id);return ctx.runMutation(internal.rentalSwapState.apply,{id:swap._id,...(swap.quote.deltaPence>0?{amountPence:0}:{})});}const session:any=await ensureSession(ctx,swap);if(session.status==="complete")return finishPayment(ctx,session);const url=payableSwapSessionUrl(session);if(!await ctx.runQuery((internal as any).diditShadow.bookingSourceAllowed,{bookingId:swap.bookingId}))throw Error("Verification is being checked; the original payment remains locked.");return {url};}});
 export const checkRefundApproval=action({args:{token:v.string(),id:v.id("rental_item_swaps")},handler:async(ctx,args):Promise<any>=>{
   await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:args.token,fn:"rentalSwapPayments.checkRefundApproval"});
   const context:any=await ctx.runQuery(internal.rentalSwapState.context,{id:args.id}),swap=context?.swap;
   if(!swap)throw Error("Equipment proposal is missing.");
   if(swap.status==="refund_pending"&&swap.quote.deltaPence<0&&swap.acceptedAt&&swap.refundJobId){
     const job:any=await ctx.runQuery(internal.rentalOperations.refundJob,{id:swap.refundJobId});
-    const pendingApproval=job?.bookingId===swap.bookingId&&job.refundReceipts?.some((receipt:RefundReceipt)=>receipt.status==="awaiting_approval"&&!!receipt.approvalRequestId);
+    assertSwapRefundIdentity(swap,job);
+    const pendingApproval=job.refundReceipts?.some((receipt:RefundReceipt)=>receipt.status==="awaiting_approval"&&!!receipt.approvalRequestId);
     if(!pendingApproval)throw Error("This equipment refund has no pending Stripe approval to check.");
     return finishRefund(ctx,swap);
   }

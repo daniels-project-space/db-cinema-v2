@@ -21,7 +21,7 @@ function verifiedAccount(email) {
   const account=put('accounts',{email,name:'Waiver Customer',address:'1 Example Road, London',emailVerifiedAt:now-DAY});
   const source=put('bookings',{accountId:account._id,accountAccessRequired:false,guestEmail:account.email,
     agreementName:account.name,billingAddress:account.address,diditSessionId:`didit-${account._id}`,
-    verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',
+    verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:now-10*DAY,
     verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},status:'confirmed'});
   account.rentalVerification={sourceBookingId:source._id,name:'waiver customer',address:'1 example road, london',
     verifiedAt:now-10*DAY,expiresAt:now+80*DAY};
@@ -272,9 +272,12 @@ function cleanPriorRental(account, index) {
   assert.equal(quoted,created,'the quote and checkout use the same server eligibility decision');
   const pending=put('bookings',{status:'pending_payment',accountId:member._id,securityPolicyVersion:security.ASSESSMENT_SECURITY_POLICY_VERSION,
     securityWaiverReason:'active_membership',agreementName:member.name,billingAddress:member.address,
-    lineItems:[{listingId:'waiver-listing',start:Date.now()+DAY,end:Date.now()+2*DAY,qty:1}],
+    lineItems:[{listingId:'waiver-listing',start:Date.now()+DAY,end:Date.now()+2*DAY,qty:1,pickupTime:'10:00'}],
     replacementValues:[{listingId:'waiver-listing',unitPence:399999}]});
   assert.equal(await currentCheckoutWaiver.handler(ctx,{bookingId:pending._id}),'active_membership','an unpaid session retains its waiver only while the current proof still qualifies');
+  delete pending.lineItems[0].pickupTime;
+  assert.equal(await currentCheckoutWaiver.handler(ctx,{bookingId:pending._id}),undefined,'an unpaid session without a pickup time cannot qualify');
+  pending.lineItems[0].pickupTime='10:00';
   member.membershipPaidThrough=Date.now()-1;
   assert.equal(await currentCheckoutWaiver.handler(ctx,{bookingId:pending._id}),undefined,'a pending unpaid session detects a membership that stopped qualifying');
   member.membershipPaidThrough=Date.now()+DAY;

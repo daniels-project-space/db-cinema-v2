@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables, putFreshSharedStock } = require("./lib/rentalTestHarness.cjs");
 
 process.env.ADMIN_TOKEN = "fixture-rental-date-admin";
 const operations = load("convex/rentalOperations.ts");
@@ -27,8 +27,8 @@ const listing = put("listings", {
   unavailableDates: [],
 });
 const day = 86400000;
-const originalStart = Date.UTC(2030, 0, 3);
-const requestedStart = Date.UTC(2030, 0, 7);
+const originalStart = Math.floor(Date.now() / day) * day + 3 * day;
+const requestedStart = originalStart + 4 * day;
 const booking = put("bookings", {
   accountId: account._id,
   guestEmail: account.email,
@@ -39,13 +39,16 @@ const booking = put("bookings", {
   idVerifyStatus: "verified",
   idVerificationSource: "didit",
   idVerifiedAt: Date.now() - 1000,
+  pickupTime: "10:00",
+  returnTime: "12:00",
   verificationExpiresAt: Date.now() + 89 * day,
   verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
-  lineItems: [{ listingId: listing._id, title: listing.title, qty: 1, start: originalStart, end: originalStart + day, lineTotal: 75 }],
+  lineItems: [{ lineInstanceId: '00000000-0000-4000-8000-000000000001', listingId: listing._id, title: listing.title, qty: 1, start: originalStart, end: originalStart + day, lineTotal: 75 }],
 });
 const originalReservation = put("reservations", {
   inventoryUnitId: unit._id,
   listingId: listing._id,
+  lineInstanceId: booking.lineItems[0].lineInstanceId,
   bookingId: booking._id,
   start: originalStart,
   end: originalStart + day,
@@ -55,6 +58,7 @@ const originalReservation = put("reservations", {
 });
 
 (async () => {
+  putFreshSharedStock();
   const preview = await operations.renterReschedulePreview.handler(ctx, {
     token: "renter-date-session",
     bookingId: booking._id,
@@ -172,6 +176,7 @@ const originalReservation = put("reservations", {
     "the booking receives the approved date window");
   assert.equal(originalReservation.status, "cancelled", "the old allocation is released only after new availability passes");
   const newReservation = tables.get("reservations").find(row => row.bookingId === booking._id && row.status === "confirmed");
+  assert.equal(newReservation.lineInstanceId,booking.lineItems[0].lineInstanceId,'Rescheduling preserves the existing booking-line identity');
   assert.deepEqual([newReservation.start, newReservation.end], [requestedStart, requestedStart + day],
     "the shared reservation ledger moves with the booking");
   assert.equal(request.execution.status, "applied", "the request stores an idempotent applied receipt");

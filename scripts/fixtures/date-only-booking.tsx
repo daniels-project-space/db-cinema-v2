@@ -6,6 +6,15 @@ import { pickRentalDates } from "@/lib/dateSelection";
 
 let version = 0;
 let basket: any[] = [];
+let addMode: "normal" | "fail" | "wait" = "normal";
+let releaseAdd: (() => void) | null = null;
+async function fixtureAdd(item: any) {
+  if (addMode === "fail") throw Error("Add failed");
+  if (addMode === "wait") await new Promise<void>(resolve => { releaseAdd = resolve; });
+  basket = [...basket, { ...item, key: item.key ?? `${item.listingId}|${item.start}|${item.days}` }];
+  notify();
+  return true;
+}
 const listeners = new Set<() => void>();
 const notify = () => { version++; listeners.forEach(listener => listener()); };
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); };
@@ -17,6 +26,8 @@ const listing = {
   pricing: { daily: 100, day3: 90 },
   depositAmount: 50,
   minimumRentalDays: 1,
+  marketingOnly: false,
+  bookable: true,
 };
 
 export function useFixtureQuery(path: any, args: any) {
@@ -49,8 +60,8 @@ export function useFixtureAction(path: any) {
   };
 }
 
-export const useFixtureMutation = () => async () => null;
-export const useFixtureConvex = () => ({ query: async () => ({}) });
+export function useFixtureMutation(path: any) { return async (args: any) => { if (String(path) === "analytics.track") (window as any).fixture.events.push(args); return null; }; }
+export function useFixtureConvex() { return { query: async () => ({}) }; }
 export const useFixtureAccount = () => ({ me: null, token: null });
 
 export function useFixtureCart() {
@@ -60,6 +71,7 @@ export function useFixtureCart() {
     membership: null,
     promo: null,
     add: (item: any) => { basket = [...basket, { ...item, key: item.key ?? `${item.listingId}|${item.start}|${item.days}` }]; notify(); },
+    addAsync: fixtureAdd,
     updateDates: () => {},
     updateAllTimes: () => {},
   };
@@ -67,7 +79,13 @@ export function useFixtureCart() {
 
 (window as any).fixture = {
   queryLog: [] as Array<{ key: string; args: any }>,
+  events: [] as any[],
   extensionAvailable: true,
+  setMinimumDays(value: number) { listing.minimumRentalDays = value; notify(); },
+  setAddMode(value: "normal" | "fail" | "wait") { addMode = value; },
+  releaseAdd() { releaseAdd?.(); releaseAdd = null; },
+  setMarketingOnly(value: boolean) { listing.marketingOnly = value; listing.bookable = !value; notify(); },
+  clearBasket() { basket = []; notify(); },
   setExtensionAvailable(value: boolean) { this.extensionAvailable = value; notify(); },
   getBasket: () => basket,
   getCart: () => ({
@@ -75,12 +93,14 @@ export function useFixtureCart() {
     membership: null,
     promo: null,
     add: (item: any) => { basket = [...basket, { ...item, key: item.key ?? `${item.listingId}|${item.start}|${item.days}` }]; notify(); },
+    addAsync: fixtureAdd,
     updateDates: () => {},
     updateAllTimes: () => {},
   }),
 };
 
 function App() {
+  useSyncExternalStore(subscribe, () => version, () => version);
   const [page, setPage] = useState<"browse" | "cart" | "checkout">("browse");
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
@@ -88,6 +108,7 @@ function App() {
   const pick = (date: string) => { const next = pickRentalDates(start, end, date); setStart(next.start); setEnd(next.end); };
   return <main>
     <nav aria-label="Fixture navigation">
+      <button data-testid="open-browse" onClick={() => setPage("browse")}>Browse</button>
       <button data-testid="open-cart" onClick={() => setPage("cart")}>Open kit</button>
       <button data-testid="open-checkout" onClick={() => setPage("checkout")}>Continue to checkout</button>
     </nav>

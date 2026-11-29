@@ -28,16 +28,26 @@ const listing = {
   inventoryFacts: { owned: true, contents: ["Sony FX3 cinema camera"] },
 };
 let account = null;
+let bookings = [];
 let intent = {};
 let narration = "";
+let stockRefreshFails = false;
 const rows = [listing];
 
 setMock("convex/browser", {
   ConvexHttpClient: class {
+    async action(name, args) {
+      if (name === "sync.refreshCartStock") {
+        assert.ok(args.items.length > 0, "stock refresh receives the proposed gear");
+        if (stockRefreshFails) throw new Error("Synthetic stock refresh failure");
+        return { ok: true };
+      }
+      throw new Error(`Unexpected action ${name}`);
+    }
     async query(name, args) {
       if (name === "settings.get") return { openingHours: "", deliveryMaxKm: 20, checkoutEnabled: true };
       if (name === "accounts.me") return account;
-      if (name === "accounts.myBookings") return [];
+      if (name === "accounts.myBookings") return bookings;
       if (name === "catalog.listListings") return rows;
       if (name === "catalog.byItemType") return rows.filter(row => args.types.includes(row.itemType));
       if (name === "catalog.listingsByIds") return rows.filter(row => args.ids.includes(row._id));
@@ -83,7 +93,7 @@ function accountFor({ membershipActive = false, membershipTier = null, loyaltyLe
   };
 }
 
-async function recommend({ nextAccount = null, token = null, start = "2035-11-20", end = start } = {}) {
+async function recommend({ nextAccount = null, token = null, start = "2035-11-20", end = start, rentalBookingId, message = "Recommend a camera" } = {}) {
   account = nextAccount;
   intent = {
     intent: "recommend",
@@ -97,7 +107,7 @@ async function recommend({ nextAccount = null, token = null, start = "2035-11-20
     requirementsComplete: true,
   };
   narration = "";
-  return handleChat({ token, messages: [{ role: "user", content: "Recommend a camera" }] });
+  return handleChat({ token, rentalBookingId, messages: [{ role: "user", content: message }] });
 }
 
 async function exactQuote(nextAccount, start = "2035-11-23", end = "2035-11-25") {
@@ -170,6 +180,21 @@ async function exactQuote(nextAccount, start = "2035-11-23", end = "2035-11-25")
   assert.equal(result.cards[0].item.memberSaving, 70);
   assert.equal(result.cards[0].item.memberTotal, 200);
 
+  result = await recommend({
+    token: "signed-session", rentalBookingId: "existing-rental",
+    nextAccount: accountFor({ membershipActive: true, membershipTier: "pro", membershipStatus: "active", membershipFirstCleanRentalCompletedAt: Date.now() - 86400000 }),
+    start: "2035-11-23", end: "2035-11-25",
+  });
+  assert.equal(result.cards[0].item.memberTotal, undefined, "an existing rental cannot display a fresh weekend allowance as an addition price");
+  bookings = [{_id:'existing-rental',status:'active',lineItems:[{title:'Camera',start:Date.UTC(2035,10,23),end:Date.UTC(2035,10,25),pickupTime:'10:00',returnTime:'17:00'}]}];
+  result = await recommend({ token:"signed-session",nextAccount:accountFor({membershipActive:true,membershipTier:"pro",membershipStatus:"active",membershipFirstCleanRentalCompletedAt:Date.now()-86400000}),start:"2035-11-23",end:"2035-11-25" });
+  assert.equal(result.cards[0].item.memberTotal, 200, "an unscoped recommendation is a standalone new-rental estimate even when an account has an active rental");
+  assert.equal(result.cards[0].item.addonBookingId, undefined, "an unscoped recommendation cannot silently select an existing rental");
+  result = await recommend({ token:"signed-session",nextAccount:accountFor({membershipActive:true,membershipTier:"pro",membershipStatus:"active",membershipFirstCleanRentalCompletedAt:Date.now()-86400000}),start:"2035-11-23",end:"2035-11-25",message:"Recommend a camera for my existing rental" });
+  assert.equal(result.cards[0].item.memberTotal, undefined, "an explicit existing-rental request never promises a fresh allowance");
+  assert.equal(result.cards[0].item.addonBookingId, 'existing-rental', "an explicit, uniquely scoped rental with valid times may offer the rental addition");
+  bookings = [];
+
   result = await exactQuote(accountFor({ membershipActive: true, membershipTier: "pro", membershipStatus: "active", loyaltyLevel: 3, loyaltyPercent: 10, membershipFirstCleanRentalCompletedAt: Date.now() - 86400000 }));
   assert.equal(result.enquiry.total, 270, "structured quote retains the undiscounted gear subtotal as evidence");
   assert.deepEqual(result.enquiry.memberBenefit, { kind: "weekend", label: "Member weekend deal · £100 cap", saving: 70, total: 200 });
@@ -216,6 +241,18 @@ async function exactQuote(nextAccount, start = "2035-11-23", end = "2035-11-25")
   assert.equal(result.enquiry.total, 100);
   assert.equal(result.enquiry.memberBenefit.total, 90, "the single eligible member saving applies without stacking a fee or a second discount");
 
+  stockRefreshFails = true;
+  result = await exactQuote(null, "2026-11-02", "2026-11-02");
+  assert.equal(result.enquiry.stockVerified, false, "a failed stock refresh cannot confirm availability");
+  assert.equal(result.enquiry.total, null, "a failed stock refresh cannot produce a bookable quote total");
+  stockRefreshFails = false;
+
+  account = accountFor(); bookings = [{ _id: 'booking-unknown-quantity', status: 'returned', lineItems: [{ title: 'Sony FX3', start: '2026-11-01', end: '2026-11-02', pickupTime: '10:30', returnTime: '17:00' }] }];
+  intent = { intent: 'general', subject: '', itemTypes: [], requests: [], requirementsComplete: false }; narration = '';
+  await handleChat({ token: 'synthetic', messages: [{ role: 'user', content: 'What items are in my rental?' }] });
+  assert.match(narration, /Sony FX3 \(quantity not recorded; do not guess\)/, 'The actual chat handler passes the non-invented quantity to the model');
+  assert.doesNotMatch(narration, /1 × Sony FX3/);
+  assert.match(narration, /pickup 10:30; due back 17:00/, 'The actual chat handler supplies the recorded item-specific handover times');
   console.log("PASS Gaffer member quote parity: guest, first-trial, paid subscription, Encore I–III, strongest single benefit, and structured basket total. No provider writes.");
 })().catch(error => {
   console.error(error);

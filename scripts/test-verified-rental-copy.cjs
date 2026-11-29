@@ -2,7 +2,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const ts=require('typescript');
 const {contentsFor,contentsText}=require('../shared/rentalContents');
-const {bundleContentSimilarity,displayListingCopy,sanitizeCustomerCopy}=require('../shared/verifiedRentalCopy');
+const {bundleContentSimilarity,displayListingCopy,displayListingTitle,sanitizeCustomerCopy}=require('../shared/verifiedRentalCopy');
+const {load}=require('./lib/rentalTestHarness.cjs');
 
 function owner(model='DJI RS3 Pro'){
   return {_id:'verified-gimbal',active:true,category:'Stabilizers',itemType:'gimbal',stockMappingStatus:'complete',
@@ -19,7 +20,7 @@ function loadPublicCopyBoundary(evidence){
   const file=require.resolve('../convex/lib/publicListingCopy.ts');
   const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
   const mod={exports:{}};
-  new Function('require','module','exports',code)((id)=>id==='../../shared/verifiedRentalCopy'?require('../shared/verifiedRentalCopy'):require(id),mod,mod.exports);
+  new Function('require','module','exports',code)((id)=>id==='../../shared/verifiedRentalCopy'?require('../shared/verifiedRentalCopy'):id==='./marketingInventory'?load('convex/lib/marketingInventory.ts'):require(id),mod,mod.exports);
   let indexName=null,takeCount=0,conditions=[];
   const query={eq:(key,value)=>{conditions.push([key,value]);return query;}};
   const ctx={db:{query(table){assert.equal(table,'listings');return {withIndex(name,build){indexName=name;build(query);return {take:async count=>{takeCount=count;return evidence;}};}};}}};
@@ -46,6 +47,10 @@ assert.ok(contentsFor(displayed).includes.some(line=>/extended tripod grip/i.tes
 assert.match(sanitizeCustomerCopy('Sony FE 24–70mm f/2.8 GM. Confirm the cable pack.'),/f\/2\.8 GM/);
 assert.equal(sanitizeCustomerCopy('A camera hire kit with the two listed batteries. Choose your dates to check live stock.'),'A camera hire kit with the two listed batteries. Choose your dates to check live stock.');
 assert.doesNotMatch(sanitizeCustomerCopy('Confirm the gimbal cable pack.'),/Confirm/i);
+assert.equal(displayListingTitle('Sony FX3  Cinema Camera | Search tags: FX 3, a7siii'), 'Sony FX3 Cinema Camera');
+assert.equal(displayListingTitle('2x Canon 16–35mm f/2.8 & 24–105mm f/4 | RF mount'), '2x Canon 16–35mm f/2.8 & 24–105mm f/4 | RF mount', 'unlabelled suffixes may describe real equipment and remain visible');
+assert.equal(displayListingTitle('Sony FX3 (FX 3, with 24–70mm GM)'), 'Sony FX3 (FX 3, with 24–70mm GM)', 'ambiguous parentheses are never removed');
+assert.equal(displayListingTitle('A | Tags: unknown'), 'A | Tags: unknown', 'a marker cannot remove the entire meaningful title');
 
 const wrongUnit=displayListingCopy(packageListing('different-gimbal-unit'),[owner()]);
 assert.match(wrongUnit.title,/RS 2 Kit/,'an unproven physical match never changes the listing name');
@@ -60,6 +65,9 @@ assert.ok(bundleContentSimilarity(displayed,close)>bundleContentSimilarity(displ
 
 (async()=>{
   const boundary=loadPublicCopyBoundary([owner()]);
+  const [taggedMarketing]=await boundary.decorate([{title:'Sony FX3 Camera | Search tags: Sony FX6',active:true,itemType:'camera-body',components:[]}]);
+  assert.equal(taggedMarketing.title,'Sony FX3 Camera');
+  assert.equal(taggedMarketing.marketingOnly,true,'clean display text cannot erase canonical marketing classification');
   const first=await boundary.decorate([packageListing()]);
   assert.match(first[0].title,/RS3 Pro/);
   assert.deepEqual(boundary.readback(),{indexName:'by_active_itemType',takeCount:65,conditions:[['active',true],['itemType','gimbal']]},'owner evidence uses the bounded indexed gimbal lookup');

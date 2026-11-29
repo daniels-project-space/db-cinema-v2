@@ -11,9 +11,14 @@ import { useBasketPrice } from "./useBasketPrice";
 import { CartItemDates } from "./CartItemDates";
 import { CartThirdDayOffer } from "./CartThirdDayOffer";
 import { BasketRecoveryConsent } from "./BasketRecoveryConsent";
+import { rentalTitle } from "@/lib/rentalPresentation";
+import { useAsyncCartAction } from "./useAsyncCartAction";
+import { BasketVersionRecovery } from "./BasketVersionRecovery";
+import { GuestBasketTransfer } from "./GuestBasketTransfer";
 
 export function CartDrawer() {
-  const { items, remove, clear, isOpen, close, membership, setMembership } = useCart();
+  const { items, removeAsync, clearAsync, isOpen, close, membership, setMembership } = useCart();
+  const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
   const { quote, recommendations, error, loading } = useBasketPrice(isOpen);
 
@@ -52,6 +57,8 @@ export function CartDrawer() {
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <GuestBasketTransfer />
+          <BasketVersionRecovery />
           {items.length === 0 ? (
             <div className="mt-20 text-center text-white/30">
               <div className="hud-label mb-3">Empty slate</div>
@@ -70,7 +77,7 @@ export function CartDrawer() {
             <div className="flex flex-col gap-3">
               {items.map((it, i) => (
                 <div
-                  key={it.key}
+                  key={`${it.listingId}|${it.start}|${i}`}
                   className="glass grid grid-cols-[64px_minmax(0,1fr)_28px] gap-x-3 rounded-xl p-3"
                   style={
                     isOpen
@@ -81,7 +88,7 @@ export function CartDrawer() {
                   }
                 >
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-charcoal-800">
-                    <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={it.title} className="h-full w-full" />
+                    <SmartImage fit="contain" src={it.heroImage} fallbackSources={it.imageSources} alt={rentalTitle(it.title)} className="h-full w-full" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <Link
@@ -89,7 +96,7 @@ export function CartDrawer() {
                       onClick={close}
                       className="line-clamp-1 text-sm text-white/80 transition-colors hover:text-white"
                     >
-                      {it.title}
+                      {rentalTitle(it.title)}
                     </Link>
                     <div className="mt-0.5 font-mono text-[11px] text-white/40">
                       {it.start} → {it.end} · {it.days}d
@@ -97,7 +104,8 @@ export function CartDrawer() {
                     <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total}/></div>
                   </div>
                   <button
-                    onClick={() => remove(it.key)}
+                    onClick={() => void cartAction.run(() => removeAsync(it.key))}
+                    disabled={cartAction.pending}
                     className="flex h-7 w-7 items-center justify-center self-start rounded-full text-white/30 transition-colors hover:bg-white/5 hover:text-rec-500"
                     aria-label="Remove"
                   >
@@ -131,7 +139,7 @@ export function CartDrawer() {
                 {formatGbp(quote.totalReduction - quote.membershipSignupOfferSaving)}
               </p>
             )}
-            {!!quote?.sameDayFee && <p className="mt-1 text-xs text-white/45">Same-day booking fee · {formatGbp(quote.sameDayFee)}</p>}
+            {!!quote?.sameDayFee && <p className="mt-1 text-xs text-white/45">Same-day booking fee · 10% of today’s discounted gear · {formatGbp(quote.sameDayFee)}</p>}
             {!!membership && <div className="mt-2 flex justify-between gap-3 text-[11px] text-white/40"><span>{membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"}</span><span className="font-mono">{quote ? formatGbp(quote.membershipFee) : "…"}</span></div>}
             <p className="mt-1 text-[11px] leading-snug text-white/35">
               Delivery and saved-card permission are calculated at checkout.
@@ -161,11 +169,13 @@ export function CartDrawer() {
               <button
                 type="button"
                 data-testid="clear-basket"
-                onClick={clear}
+                onClick={() => void cartAction.run(clearAsync)}
+                disabled={cartAction.pending}
                 className="rounded-lg border border-white/10 bg-white/5 px-4 py-2 text-xs text-white/50 transition-colors hover:bg-white/10 hover:text-white/75"
               >
-                Clear basket
+                {cartAction.pending ? "Updating…" : "Clear basket"}
               </button>
+              {cartAction.error && <p role="alert" className="text-xs text-amber-200">{cartAction.error}</p>}
             </div>
           </div>
         )}

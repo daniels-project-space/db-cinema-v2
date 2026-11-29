@@ -20,6 +20,8 @@ assert.match(GAFFER_VOICE_PROMPT, /camera-only\/no-extras request/i);
 assert.match(GAFFER_VOICE_PROMPT, /Call request_callback only when the caller explicitly asks/i);
 assert.doesNotMatch(GAFFER_VOICE_PROMPT, /Always call request_callback|for any booking, inquiry, issue/i);
 assert.match(GAFFER_VOICE_PROMPT, /pickup is in Trafalgar Square/i);
+assert.match(GAFFER_VOICE_PROMPT, /Voice calls do not authenticate those checks.*never disclose or confirm an exact meeting point/i);
+assert.match(GAFFER_SYSTEM_PROMPT, /voice call does not authenticate a specific rental/i);
 assert.doesNotMatch(GAFFER_VOICE_PROMPT, /The Grand Building|Waterstones|WC2N\s*5EJ/i);
 assert.match(GAFFER_VOICE_PROMPT, /Never infer booking status from payment, a saved card or an estimate/);
 assert.match(GAFFER_VOICE_PROMPT, /authorized booking result containing their signed cancellation terms, current booking status and scheduled pickup time/i);
@@ -32,6 +34,7 @@ assert.match(GAFFER_SYSTEM_PROMPT, /Static knowledge and the current general pol
 assert.match(GAFFER_SYSTEM_PROMPT, /A standard new-rental quote is not an extension quote/i);
 const voiceKnowledgeSource = fs.readFileSync(path.join(__dirname, "../scripts/gaffer-knowledge.js"), "utf8");
 const policyDocument = voiceKnowledgeSource.match(/const POLICY_DOC = `([\s\S]*?)`;/)?.[1] ?? "";
+assert.match(policyDocument, /unauthenticated voice call cannot verify/i);
 assert.match(policyDocument, /static\s+knowledge document is not authoritative for amounts, permissions, refunds or eligibility/i);
 assert.match(policyDocument, /only an authorized booking result that[\s\S]*?includes the signed terms and scheduled pickup time/i);
 assert.match(policyDocument, /A normal new-rental quote is not an extension quote/i);

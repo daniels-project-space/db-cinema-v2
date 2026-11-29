@@ -2,15 +2,20 @@ import { cronJobs } from "convex/server";
 import { api, internal } from "./_generated/api";
 
 const crons = cronJobs();
+crons.interval("purge-expired-basket-consents", { hours: 1 }, (internal as any).accountBasketSnapshot.purgeExpiredConsent, {});
+crons.interval("recover-checkout-profile-photo-cleanup", { minutes: 5 }, (internal as any).checkoutPhotos.recoverDue, {});
+crons.interval("sync-business-gmail", { minutes: 1 }, (internal as any).gmailSync.sync, {});
 crons.interval("recover-guest-rental-claims", { minutes: 5 }, (internal as any).guestRentalClaims.dispatchDue, {});
 crons.interval("purge-component-replacement-quotes", { hours: 1 }, (internal as any).componentReplacementQuoteState.purgeExpired, {});
 crons.interval("recover-membership-refunds", { minutes: 5 }, (internal as any).membershipRefundJobs.dispatchDue, {});
+crons.interval("reconcile-unmatched-refunds", { minutes: 5 }, (internal as any).cancellationRefundAlerts.dispatchUnmatched, {});
 
 // Durable pickup scheduling recovery; requests only due/new-policy bookings.
 crons.interval("pickup-rental-security-holds", { minutes: 5 }, internal.holdRenewal.pickupsDue, {});
 
 // Release expired soft cart holds.
 crons.interval("release-holds", { minutes: 5 }, internal.bookings.releaseExpiredHolds, {});
+crons.interval("audit-orphan-inventory-holds", { hours: 24 }, internal.bookings.auditOrphanHolds, {});
 
 // Reconcile paid checkouts when webhooks are delayed; retire only Stripe-confirmed unpaid ones.
 crons.interval("reconcile-rental-checkouts", { minutes: 5 }, internal.checkout.reconcilePendingPayments, {});
@@ -18,10 +23,14 @@ crons.interval("reconcile-requested-cancellations", { minutes: 5 }, internal.che
 
 crons.interval("reconcile-rental-extensions",{minutes:5},internal.rentalExtensionPayments.reconcile,{});
 crons.interval("reconcile-rental-prices",{minutes:5},internal.rentalPricePayments.reconcile,{});
+crons.interval("audit-unlocked-price-refunds",{hours:24},internal.rentalPriceState.auditUnlockedRefunds,{});
 
 crons.interval("reconcile-rental-additions",{minutes:5},internal.rentalAdditions.reconcile,{});
+crons.interval("reconcile-legacy-addition-refunds",{minutes:5},internal.checkout.reconcileLegacyAddonRefunds,{});
+crons.interval("audit-addition-stock-markers",{hours:24},(internal as any).additionStockAudit.audit,{});
 crons.interval("reconcile-rental-delivery-quotes",{minutes:5},internal.rentalDelivery.reconcile,{});
 crons.interval("reconcile-rental-item-swaps",{minutes:5},internal.rentalSwapPayments.reconcile,{});
+crons.interval("recover-manager-marketing-receipts", { minutes: 5 }, (internal as any).marketingAdmin.recoverManagerReceipts, {});
 crons.interval("reconcile-swap-stock-operations",{minutes:5},internal.swapStockOperations.reconcile,{});
 crons.interval("recover-safe-legacy-swap-receipts",{minutes:5},internal.swapStockAudit.recoverSafeLegacyReceipts,{});
 crons.interval("audit-converted-swap-stock",{minutes:5},internal.swapStockAudit.runDue,{});
@@ -31,10 +40,12 @@ crons.interval("case-identity-alerts", { minutes: 2 }, (internal as any).caseIde
 crons.interval("case-identity-backfill", { minutes: 5 }, (internal as any).caseIdentity.runBackfill, {});
 crons.interval("retry-owner-telegram-alerts", { minutes: 2 }, internal.ownerTelegram.retryDue, {});
 crons.interval("recover-gaffer-inquiry-alerts", { minutes: 5 }, internal.chat.recoverGafferAlerts, {});
+crons.interval("recover-gaffer-auto-resume", { minutes: 2 }, internal.chat.recoverGafferAutoResume, {});
 crons.interval("purge-rental-chat-reminder-metadata", { hours: 24 }, (internal as any).rentalChatReminders.purgeMetadata, {});
 crons.interval("purge-gaffer-inquiry-alerts", { hours: 1 }, internal.chat.purgeGafferAlerts, {});
 crons.interval("purge-gaffer-call-telemetry", { hours: 24 }, internal.analytics.purgeGafferCallTelemetry, {});
 crons.interval("retry-rental-account-links", { minutes: 5 }, internal.accountAccess.retryRentalAccess, {});
+crons.interval("recover-paid-account-bootstrap", { minutes: 5 }, (internal as any).accountClaims.recoverPaidBootstraps, {});
 
 // Lapse membership perks with the real Stripe subscription (deactivates cancelled/unpaid members).
 crons.interval("reconcile-memberships", { hours: 6 }, internal.checkout.reconcileMemberships, {});
@@ -61,6 +72,7 @@ crons.interval("send-return-statements", { hours: 1 }, internal.invoice.retryRet
 // several opportunities to resolve any authentication request for long rentals.
 crons.interval("renew-rental-security-holds", { hours: 6 }, internal.holdRenewal.renewDue, {});
 crons.interval("reconcile-rental-verifications", { hours: 1 }, internal.diditSweep.start, {});
+crons.interval("retry-verification-reconcile-alerts", { minutes: 5 }, internal.diditSweep.retryFailureAlerts, {});
 crons.interval("archive-verification-documents", { minutes: 5 }, internal.verificationArchiveWorker.retryDue, {});
 crons.interval("retry-rental-manager-delivery", { minutes: 1 }, internal.rmv2_webhook.retryDue, {});
 crons.interval("purge-expired-verification-documents", { hours: 24 }, internal.verificationArchive.purgeExpired, {});
@@ -100,7 +112,10 @@ crons.interval("sweep-rate-limits", { hours: 24 }, internal.rateLimit.sweep, {})
 crons.interval("waitlist-check", { minutes: 15 }, internal.waitlist.checkAndNotify, {});
 
 crons.interval("automatic-basket-followups", { minutes: 1 }, internal.checkoutRecoveryMail.processDue, {});
+crons.interval("purge-guest-basket-followups", { hours: 24 }, (internal as any).checkoutRecovery._purgeExpiredGuests, {});
 crons.interval("consented-film-fund-opening", { minutes: 15 }, internal.filmFundNotifications.processOpeningAnnouncements, {});
+crons.interval("reconcile-film-fund-refunds", { minutes: 5 }, internal.filmFundEntries.dispatchPendingRefunds, {});
+crons.interval("backfill-film-fund-refund-recovery", { hours: 24 }, internal.filmFundEntries.backfillPendingRefunds, {});
 
 crons.interval("expire-referral-vouchers",{hours:1},internal.referrals.expire,{});
 crons.interval("reconcile-completed-referrals",{hours:1},internal.referrals.reconcile,{});

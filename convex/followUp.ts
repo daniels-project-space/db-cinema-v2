@@ -12,9 +12,8 @@ import { bump } from "./rateLimit";
  * writing here, addressed so that a reply comes back into the same thread
  * rather than landing as an orphan in the owner's inbox.
  *
- * Sending is deliberately rate-limited and validated: this is reachable from
- * the browser (Gaffer calls it as a client tool), so without a cap it is an
- * open relay for sending mail to arbitrary addresses.
+ * Browser follow-ups require an authenticated, email-verified account and
+ * may only be sent to that account's verified address.
  */
 
 /** Conservative: no display names, no quoted locals, no spaces. */
@@ -23,13 +22,6 @@ const EMAIL_RE = /^[^\s@,;:<>"'\\]+@[^\s@.,;:<>"'\\]+\.[a-z]{2,}$/i;
 export function isEmail(s: string): boolean {
   const e = String(s ?? "").trim();
   return e.length <= 254 && EMAIL_RE.test(e);
-}
-
-/** Opaque thread handle — used in the reply-to address, so keep it URL-safe. */
-function makeReplyKey(): string {
-  const b = new Uint8Array(12);
-  crypto.getRandomValues(b);
-  return Array.from(b, (n) => n.toString(16).padStart(2, "0")).join("");
 }
 
 /** Per-address cap, so one caller can't be used to mail-bomb someone. */
@@ -51,32 +43,41 @@ export const _byReplyKey = internalQuery({
       .first(),
 });
 
-/**
- * Send the customer what was agreed on the call.
- *
- * Public because Gaffer calls it from the browser mid-conversation; the guards
- * above are what make that safe. Returns a short sentence — the agent reads the
- * result aloud, so it doubles as its own confirmation of what happened.
- */
+export const _verifiedRecipient = internalQuery({
+  args: { token: v.string(), email: v.string() },
+  handler: async (ctx, { token, email }) => {
+    const account = await accountForToken(ctx, token, true);
+    return account && Number.isFinite(account.emailVerifiedAt) && account.emailVerifiedAt > 0 &&
+      !account.emailVerificationRequired && account.email.trim().toLowerCase() === email.trim().toLowerCase() ? account._id : null;
+  },
+});
+
 export const send = action({
   args: {
+    token: v.optional(v.string()),
+    requestKey: v.string(),
     email: v.string(),
     name: v.optional(v.string()),
     summary: v.string(),
     subject: v.optional(v.string()),
   },
-  handler: async (ctx, { email, name, summary, subject }): Promise<string> => {
+  handler: async (ctx, { token, requestKey, email, name, summary, subject }): Promise<string> => {
     const to = String(email ?? "").trim();
     if (!isEmail(to)) return `That email address doesn't look right — can you say it again?`;
+
+    const accountId = token ? await ctx.runQuery(internal.followUp._verifiedRecipient, { token, email: to }) : null;
+    if (!token || !accountId)
+      return "Please sign in with a verified email address to receive a call follow-up, or contact the team using the contact form.";
+    if (!/^[a-f0-9]{24}$/.test(requestKey)) return "I couldn't safely identify this email request. Please try again.";
 
     const text = String(summary ?? "").trim();
     if (!text) return "I need something to put in the email first.";
     if (text.length > 4000) return "That's too long to send — shorten it.";
 
     const rate: { allowed: boolean } = await ctx.runMutation(internal.followUp._checkRate, { email: to });
-    if (!rate.allowed) return `I've already sent a couple to ${to} — check the inbox, including spam.`;
+    if (!rate.allowed) return "I can't send another email just now. Please use the contact form to reach the team.";
 
-    const replyKey = makeReplyKey();
+    const replyKey = requestKey;
     const subj = String(subject ?? "").trim() || "Following up on your call with Db Cinema Rentals";
 
     const delivered: any = await ctx.runAction(internal.emailInbox.sendGafferFollowUp, {
@@ -85,7 +86,10 @@ export const send = action({
       subject: subj,
       text,
       replyKey,
+      auth: { token, accountId },
     });
+    if (delivered?.authorizationExpired) return "Your email authorization changed before sending. Please sign in again and retry.";
+    if (delivered?.humanRequested) return "A team member is handling this conversation, so I haven't sent another follow-up.";
     if (delivered?.uncertain) return "The email may have reached them, so I won’t send a duplicate. Our team needs to check delivery first.";
     if (delivered?.rejected) return "The email provider did not accept the message. Please try again shortly.";
     if (!delivered?.ok) return "The follow-up is already being sent. Give it a moment before trying again.";
@@ -94,6 +98,22 @@ export const send = action({
     } catch { /* the durable email conversation is already saved */ }
 
     return `Sent it to ${to} — they can reply straight to that email and it comes back to us.`;
+  },
+});
+
+export const sendVoice = action({
+  args: { secret:v.string(), email:v.string(), name:v.string(), summary:v.string(), subject:v.string(), requestKey:v.string() },
+  handler: async (ctx, {secret,email,name,summary,subject,requestKey}): Promise<{ok:boolean;rateLimited?:boolean;duplicate?:boolean;busy?:boolean;uncertain?:boolean;humanRequested?:boolean;rejected?:boolean}> => {
+    const expected=process.env.VOICE_WEBHOOK_SECRET;
+    if (!expected || secret !== expected) throw Error("Unauthorized voice follow-up.");
+    const to=email.trim().toLowerCase(), text=summary.trim();
+    if (!isEmail(to) || !text || text.length>12000 || !/^[a-f0-9]{24}$/.test(requestKey) || name.length>120 || subject.length>500)
+      throw Error("Invalid voice follow-up.");
+    const rate=await ctx.runMutation(internal.followUp._checkRate,{email:to});
+    if (!rate.allowed) return {ok:false,rateLimited:true};
+    return await ctx.runAction(internal.emailInbox.sendGafferFollowUp,{
+      email:to,name,subject,text,replyKey:requestKey,
+    });
   },
 });
 
@@ -118,12 +138,11 @@ export const resolveInbound = mutation({
       .query("gaffer_follow_ups")
       .withIndex("by_replyKey", (q) => q.eq("replyKey", replyKey))
       .order("desc")
-      .take(20);
+      .take(21);
     const normalizedEmail = email.trim().toLowerCase();
-    const original = matches.find((row) =>
-      row.direction === "out" && row.email.trim().toLowerCase() === normalizedEmail,
-    );
-    if (!original) return { ok: false as const };
+    const outbound = matches.filter((row) => row.direction === "out");
+    const original = outbound[0];
+    if (matches.length > 20 || outbound.length !== 1 || original.email.trim().toLowerCase() !== normalizedEmail) return { ok: false as const };
 
     // This verifies the plus-address token and sender only. The HTTP route then
     // sends every accepted reply through the same Gaffer/emailInbox pipeline as
@@ -146,8 +165,11 @@ export const resolveInbound = mutation({
 export const claimForAccount = mutation({
   args: { token: v.string(), email: v.string() },
   handler: async (ctx, { token, email }) => {
-    const account = await accountForToken(ctx,token);
-    if (!account || account.blockedAt!=null || email.trim().toLowerCase()!==account.email.trim().toLowerCase()) return { ok: false };
+    const account = await accountForToken(ctx,token,true);
+    if (!account || account.blockedAt!=null || account.emailVerificationRequired || !Number.isFinite(account.emailVerifiedAt) || account.emailVerifiedAt <= 0 || email.trim().toLowerCase()!==account.email.trim().toLowerCase()) return { ok: false };
+    const candidates = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", account.email.trim().toLowerCase())).order("desc").take(21);
+    const verified = candidates.filter(candidate => candidate.blockedAt == null && !candidate.emailVerificationRequired && Number.isFinite(candidate.emailVerifiedAt) && candidate.emailVerifiedAt! > 0);
+    if (candidates.length > 20 || verified.length !== 1 || verified[0]._id !== account._id) return { ok: false };
     const rows = await ctx.db
       .query("gaffer_follow_ups")
       .withIndex("by_email", (q) => q.eq("email", account.email.trim().toLowerCase()))

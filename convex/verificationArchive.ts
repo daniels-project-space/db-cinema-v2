@@ -2,16 +2,23 @@ import { query, mutation, internalQuery, internalMutation, type QueryCtx, type M
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import { accountForRental } from "./lib/rentalAccount";
+import { accountForRental, rentalOwnedByAccount } from "./lib/rentalAccount";
+import { PROPOSED_DATE_REVERIFICATION_READY, verificationCoversPickups, verificationProposalStillValid } from "../shared/verificationPickupValidity";
+import { isPaidPendingVerificationBooking } from "../shared/renterRentalActionGate";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { reuseSourceSessionMatches } from "./lib/verificationSourceIdentity";
+import { LATER_HANDOVER_REVERIFICATION_READY } from "../shared/laterHandoverRollout";
+import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { linkVerificationCopies } from "./lib/verificationOwnership";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { deletePrivateFile } from "./lib/privateStorage";
 import { verificationReadSnapshot } from "./lib/verificationReadProof";
-import { saveAccountDiditVerification } from "./lib/verificationReuse";
-import { retainVerificationArchiveLink } from "./lib/verificationArchiveLink";
+import { saveAccountDiditVerification, VERIFICATION_REUSE_DAYS } from "./lib/verificationReuse";
+import { retainVerificationArchiveLink, verificationRetentionSessionMatches } from "./lib/verificationArchiveLink";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
-import { retentionReviewSnapshot, retentionReviewStatus } from "./verificationRetentionReview";
+import { retentionCaseClosedAt, retentionRentalClosedAt, retentionReviewSnapshot, retentionReviewStatus } from "./verificationRetentionReview";
+import { resolveRotatedVerificationSource, verificationSourceReady } from "./lib/verificationSourceFence";
+import { verificationDocumentMetadataMatches } from "./lib/verificationDocumentCopy";
 
 async function verificationAdminRead(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled") {
@@ -37,6 +44,14 @@ const READ_PROOF_MAX_AGE_MS=24*3600000;
 const READ_PROOF_INTERVAL_MS=12*3600000;
 function hasReadProof(archive:any){return archive.supplementalAssetsPending!==true&&(archive.supplementalStatus==="complete"||archive.supplementalCheckVersion===2)&&archive.readProofVersion===2&&Number.isFinite(archive.readVerifiedAt)&&archive.readVerifiedAt<=Date.now()&&(archive.readProofFailures??0)===0;}
 function hasFreshReadProof(archive:any){return hasReadProof(archive)&&archive.readVerifiedAt>Date.now()-READ_PROOF_MAX_AGE_MS;}
+async function retryHistoricalApproval(ctx:MutationCtx,archive:any){
+  if(!LATER_HANDOVER_REVERIFICATION_READY || typeof archive?.sessionId!=="string")return;
+  const records=await ctx.db.query("verification_source_sessions").withIndex("by_session",q=>q.eq("sessionId",archive.sessionId)).take(2);
+  if(records.length!==1)return;
+  const record=records[0];
+  if(record.archiveId!==archive._id || record.bookingId!==archive.bookingId || record.accountId!==archive.accountId || record.needsReconciliation!==true || !record.eventRevision || record.providerObservation?.eventRevision!==record.eventRevision || record.providerObservation.status!=="Approved")return;
+  await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.restoreHistoricalSource,{ledgerId:record._id,eventRevision:record.eventRevision});
+}
 async function flagArchiveFailure(ctx:any,archive:any){
  const booking=await ctx.db.get(archive.bookingId),account=await accountForRental(ctx,booking);
  await queueOwnerNotification(ctx,{eventKey:`verification-archive-failed:${archive._id}:${archive.generation??0}`,kind:"verification_archive",...(account?{accountId:account._id}:{}),bookingId:archive.bookingId,
@@ -46,16 +61,6 @@ async function flagSupplementalFailure(ctx:any,archive:any){
  const booking=await ctx.db.get(archive.bookingId),account=await accountForRental(ctx,booking);
  await queueOwnerNotification(ctx,{eventKey:`verification-images-failed:${archive._id}:${archive.supplementalGeneration??0}`,kind:"verification_archive",...(account?{accountId:account._id}:{}),bookingId:archive.bookingId,title:"Verification images need attention",body:"Some additional provider images could not be saved. Review this rental's documents."});
 }
-function rentalClosedAt(booking: any): number | undefined {
-  if (booking?.status === "returned") {
-    // Physical return starts the verification-file retention clock. `returnedAt`
-    // is recorded when the return/deposit settlement is finalized, which can be
-    // later; use it only for legacy rentals without a physical-return timestamp.
-    const physicalReturn = booking.actualReturnedAt ?? booking.returnDecision?.actualReturnedAt;
-    return physicalReturn ?? booking.returnedAt;
-  }
-  return booking?.status === "cancelled" ? booking.cancelledAt : undefined;
-}
 function validReviewStartedAt(archive: any): number | null {
   const at = archive.retentionReviewStartedAt;
   return Number.isFinite(at) && at > 0 && at <= Date.now() ? at : null;
@@ -64,7 +69,15 @@ function validReviewStartedAt(archive: any): number | null {
 /** One retention decision shared by the admin screen and byte deletion. */
 export async function archiveRetention(ctx: any, archive: any, includeReviewDetails = false) {
   if (archive.status === "deleted") return { status: "deleted" as const, expiresAt: null, activeRentals: 0, openCases: 0, viewable: false, permanent: false };
+  if (archive.laterHandoverClaimId) {
+    const claim=await ctx.db.get(archive.laterHandoverClaimId);
+    if (!claim || archive.source!=="didit" || archive.shadowId || claim.bookingId!==archive.bookingId || claim.accountId!==archive.accountId || claim.sessionId!==archive.sessionId || claim.contactEmail!==archive.email ||
+        claim.attemptId!==archive.laterHandoverAttemptId || !Number.isSafeInteger(archive.laterHandoverApprovedAt) || archive.laterHandoverApprovedAt<=0 || archive.laterHandoverApprovedAt>Date.now())
+      return {status:"unknown-closure" as const,expiresAt:null,activeRentals:0,openCases:0,viewable:false,permanent:false,needsReview:true,reviewWindowEligible:false,reviewStartedAt:validReviewStartedAt(archive),reviewReason:"Verification archive binding needs review"};
+  }
   const bookingForRetention = await ctx.db.get(archive.bookingId);
+  const approvedAt = archive.laterHandoverClaimId ? archive.laterHandoverApprovedAt : bookingForRetention?.diditSessionId === archive.sessionId ? bookingForRetention?.idVerifiedAt : null;
+  const approvalExpiry = Math.max(...[approvedAt,archive.retentionApprovedAt].map(at=>Number.isSafeInteger(at) && at > 0 && at <= Date.now() ? at + VERIFICATION_REUSE_DAYS * 86400000 : 0));
   const retentionAccountId = archive.accountId ?? bookingForRetention?.accountId;
   const retentionAccount = retentionAccountId ? await ctx.db.get(retentionAccountId) : null;
   const identitySafetyHistory = retentionAccount?.identitySafetyRetentionAt != null ||
@@ -85,33 +98,31 @@ export async function archiveRetention(ctx: any, archive: any, includeReviewDeta
     if (reconciled.activeRentals) return { ...base, status: "active-rental" as const };
     if (reconciled.openCases) return { ...base, status: "insurance-case" as const };
     if (reconciled.unknownRentalStatuses || reconciled.unknownCaseStatuses || !reconciled.linkedRentals) return { ...base, status: "unknown-closure" as const, viewable: false, needsReview: true, reviewWindowEligible: false, reviewStartedAt: validReviewStartedAt(archive), reviewReason: "History needs review" };
+    if (reconciled.missingRentalClosure) return { ...base, status: "unknown-closure" as const, needsReview: true, missingRentalClosure: true, reviewWindowEligible: false, reviewStartedAt: validReviewStartedAt(archive), reviewReason: "Rental closure date is missing · reconcile before deletion" };
     const knownExpiries = [reconciled.latestRentalClosureAt, reconciled.latestCaseClosureAt].filter((at): at is number => Number.isFinite(at)).map(at => at + DOCUMENT_RETENTION_MS);
     const knownExpiry = knownExpiries.length ? Math.max(...knownExpiries) : null;
     if (reconciled.closureNeedsReview) {
-      const reviewStartedAt = validReviewStartedAt(archive);
-      const fallbackExpiry = reviewStartedAt === null ? null : reviewStartedAt + DOCUMENT_RETENTION_MS;
-      const expiresAt = fallbackExpiry === null ? null : knownExpiry === null ? fallbackExpiry : Math.max(fallbackExpiry, knownExpiry);
-      return { ...base, status: "unknown-closure" as const, expiresAt, viewable: expiresAt === null || expiresAt > Date.now(), needsReview: true, reviewWindowEligible: true, reviewStartedAt, reviewReason: "Closed rental or case date needs review", ...(includeReviewDetails && reconciled.reviewDetails ? { reviewDetails: reconciled.reviewDetails } : {}) };
+      return { ...base, status: "unknown-closure" as const, needsReview: true, invalidCaseClosure: true, reviewWindowEligible: false, reviewStartedAt: validReviewStartedAt(archive), reviewReason: "Case closure date needs review", ...(includeReviewDetails && reconciled.reviewDetails ? { reviewDetails: reconciled.reviewDetails } : {}) };
     }
     if (knownExpiry === null) return { ...base, status: "unknown-closure" as const, viewable: false, needsReview: true, reviewWindowEligible: false, reviewStartedAt: validReviewStartedAt(archive), reviewReason: "Closure date missing" };
-    return { ...base, status: "expires" as const, expiresAt: knownExpiry, viewable: knownExpiry > Date.now() };
+    const expiresAt = Math.max(knownExpiry, approvalExpiry);
+    return { ...base, status: "expires" as const, expiresAt, viewable: expiresAt > Date.now() };
   }
   const booking = await ctx.db.get(archive.bookingId);
   const review = { status: "unknown-closure" as const, expiresAt: null, activeRentals: 0, openCases: 0, viewable: false, permanent: false, needsReview: true, reviewWindowEligible: false, reviewStartedAt: validReviewStartedAt(archive), reviewReason: "Rental history needs review" };
   const current = archive.source === "drone" ? [] : await ctx.db.query("bookings").withIndex("by_verification_reused", (q: any) => q.eq("verificationReusedFrom", archive.bookingId)).take(31);
   const links = archive.source === "drone" ? [] : await ctx.db.query("verification_archive_links").withIndex("by_source_booking", (q: any) => q.eq("sourceBookingId", archive.bookingId)).take(31);
   if (current.length > 30 || links.length > 30) return { ...review, reviewReason: "More than 30 linked rentals · run a full history scan" };
-  const linked = await Promise.all(links.map((link:any)=>ctx.db.get(link.bookingId)));
-  const reused = [...new Map([...current,...linked].filter(Boolean).map((item:any)=>[String(item._id),item])).values()];
+  const relevantLinks = links.filter((link:any)=>verificationRetentionSessionMatches(archive,link.sourceSessionId));
+  const linked = await Promise.all(relevantLinks.map((link:any)=>ctx.db.get(link.bookingId)));
+  const reused = [...new Map([...current.filter((item:any)=>verificationRetentionSessionMatches(archive,item.verificationReusedSourceSessionId)),...linked].filter(Boolean).map((item:any)=>[String(item._id),item])).values()];
   const rentals = [booking, ...reused].filter(Boolean);
   const activeRentals = rentals.filter((b: any) => !["returned", "cancelled"].includes(b.status)).length;
   const base = { expiresAt: null as number | null, activeRentals, openCases: 0, viewable: true, permanent: false };
   if (activeRentals) return { ...base, status: "active-rental" as const };
-  let closureNeedsReview = false;
-  for (const rental of rentals) {
-    const closedAt = rentalClosedAt(rental);
-    if (!Number.isFinite(closedAt) || closedAt! <= 0 || closedAt! > Date.now()) closureNeedsReview = true;
-  }
+  const rentalClosureDates = await Promise.all(rentals.map((rental: any) => retentionRentalClosedAt(ctx, rental)));
+  const rentalClosureMissing = rentalClosureDates.some(closedAt => !Number.isFinite(closedAt) || closedAt! <= 0 || closedAt! > Date.now());
+  let closureNeedsReview = rentalClosureMissing;
   let openCases = 0;
   let caseChronologyNeedsReview = false;
   let reviewDetails: { kind: "case-chronology"; bookingId: any; caseId: any; openedAt: number | null; closedAt: number | null } | undefined;
@@ -122,32 +133,30 @@ export async function archiveRetention(ctx: any, archive: any, includeReviewDeta
     for (const rentalCase of cases) {
       if (rentalCase.status === "open") openCases++;
       else if (rentalCase.status !== "closed") return { ...review, reviewReason: "A case status cannot be read safely" };
-      else if (!Number.isFinite(rentalCase.openedAt) || !Number.isFinite(rentalCase.closedAt) || rentalCase.openedAt <= 0 || rentalCase.closedAt < rentalCase.openedAt || rentalCase.closedAt > Date.now()) {
+      else {
+        const accountId = archive.accountId ?? booking?.accountId;
+        const caseClosedAt = await retentionCaseClosedAt(ctx, rentalCase, accountId);
+        if (caseClosedAt === undefined) {
         closureNeedsReview = true;
         caseChronologyNeedsReview = true;
         reviewDetails ??= { kind: "case-chronology", bookingId: id, caseId: rentalCase._id, openedAt: Number.isFinite(rentalCase.openedAt) ? rentalCase.openedAt : null, closedAt: Number.isFinite(rentalCase.closedAt) ? rentalCase.closedAt : null };
-      } else caseRetentionExpiries.push(rentalCase.closedAt + DOCUMENT_RETENTION_MS);
+        } else caseRetentionExpiries.push(caseClosedAt + DOCUMENT_RETENTION_MS);
+      }
     }
   }
   if (openCases) return { ...base, openCases, status: "insurance-case" as const };
+  if (!booking) return { ...review, reviewReason: "Source rental is missing · link the exact same-account rental" };
+  if (linked.some((b:any)=>!b)) return { ...review, reviewReason: "A linked rental is missing · repair its exact same-account link" };
+  if (rentalClosureMissing)
+    return { ...review, viewable: true, missingRentalClosure: true, reviewReason: "Rental closure date is missing · reconcile before deletion" };
   // Legacy per-archive manual holds are deliberately ignored. Raw verification
   // copies follow the rental/case schedule; only an active rental or linked open
   // case can pause deletion. Restriction and stale hold metadata never do.
-  if (!booking) return { ...review, reviewReason: "Source rental is missing · link the exact same-account rental" };
-  if (linked.some((b:any)=>!b)) return { ...review, reviewReason: "A linked rental is missing · repair its exact same-account link" };
   if (closureNeedsReview) {
-    const startedAt = validReviewStartedAt(archive);
-    const fallbackExpiry = startedAt === null ? null : startedAt + DOCUMENT_RETENTION_MS;
-    const knownRentalExpiries = rentals.map((b: any) => rentalClosedAt(b)).filter((at): at is number => typeof at === "number" && Number.isFinite(at) && at > 0 && at <= Date.now()).map(at => at + DOCUMENT_RETENTION_MS);
-    const knownExpiries = [...knownRentalExpiries, ...caseRetentionExpiries];
-    const knownExpiry = knownExpiries.length ? Math.max(...knownExpiries) : null;
-    // Keep reviewable bytes available until the first sweep records a stable
-    // review start; do not expose an already-expired known date before then.
-    const expiresAt = fallbackExpiry === null ? null : knownExpiry === null ? fallbackExpiry : Math.max(fallbackExpiry, knownExpiry);
-    return { ...base, status: "unknown-closure" as const, expiresAt, viewable: expiresAt === null || expiresAt > Date.now(), needsReview: true, reviewWindowEligible: true, reviewStartedAt: startedAt,
+    return { ...base, status: "unknown-closure" as const, needsReview: true, invalidCaseClosure: true, reviewWindowEligible: false, reviewStartedAt: validReviewStartedAt(archive), reviewReason: "Case closure date needs review",
       ...(includeReviewDetails && caseChronologyNeedsReview && reviewDetails ? { reviewDetails } : {}) };
   }
-  const expiresAt = Math.max(...rentals.map((b: any) => rentalClosedAt(b)! + DOCUMENT_RETENTION_MS), ...caseRetentionExpiries);
+  const expiresAt = Math.max(approvalExpiry, ...rentalClosureDates.map(closedAt => closedAt! + DOCUMENT_RETENTION_MS), ...caseRetentionExpiries);
   return { ...base, status: "expires" as const, expiresAt, viewable: expiresAt > Date.now() };
 }
 
@@ -162,8 +171,10 @@ export async function queueVerificationArchive(ctx: any, booking: any,refresh=fa
     if(!refresh)return;
     // A new provider event invalidates an older in-flight report. Its worker
     // must not save stale bytes or declare the newer revision complete.
+    const wasComplete=previous.status==="complete";
     await ctx.db.patch(previous._id, { status: "pending", attempts: 0, dueAt: Date.now(),
       generation:(previous.generation??0)+1,leaseUntil:undefined,error:undefined });
+    if(wasComplete)await syncArchiveRentals(ctx,previous);
     await ctx.scheduler.runAfter(0, internal.verificationArchiveWorker.capture, { archiveId: previous._id });
     return;
   }
@@ -180,18 +191,8 @@ async function archiveOwnerMatches(ctx: any, archive: any) {
   return archive.accountId === accountId;
 }
 export async function documentCopyAvailable(ctx: any, archive: any, document: any, ownerMatches?: boolean) {
-  if (document.archiveId !== archive._id || document.bookingId !== archive.bookingId ||
-      document.sessionId !== archive.sessionId || document.accountId !== archive.accountId ||
-      !Number.isSafeInteger(document.size) || document.size <= 0 ||
-      !/^[a-f0-9]{64}$/.test(document.sha256) ||
-      !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(document.contentType)) return false;
   if (!(ownerMatches ?? await archiveOwnerMatches(ctx, archive))) return false;
-  // System metadata uses base64; legacy metadata APIs can return hexadecimal.
-  const encodedHash = btoa(String.fromCharCode(...document.sha256.match(/../g).map((byte: string) => parseInt(byte, 16))));
-  const metadata = await ctx.db.system.get(document.storageId);
-  return !!metadata && metadata.size === document.size &&
-    (metadata.sha256 === document.sha256 || metadata.sha256 === encodedHash) &&
-    metadata.contentType === document.contentType;
+  return verificationDocumentMetadataMatches(ctx,archive,document);
 }
 async function archiveCopies(ctx: any, archive: any, adminView=false) {
   const query = ctx.db.query("verification_documents").withIndex("by_archive", (q: any) => q.eq("archiveId", archive._id));
@@ -211,7 +212,18 @@ function requiredReadDocuments(copies:any){
   return documents.map((document:any)=>({storageId:document.storageId,sha256:document.sha256,size:document.size,contentType:document.contentType}));
 }
 export async function assertVerificationArchive(ctx: any, booking: any) {
-  const source = booking.verificationReusedFrom ? await ctx.db.get(booking.verificationReusedFrom) : booking;
+  if (booking?.diditProviderPendingRevision != null) throw Error("Verification status is being checked. Handover is paused until the provider result is confirmed.");
+  if (booking.verificationReusedFrom && (booking.idVerificationSource !== "reused_didit" || booking.verificationReusedFrom === booking._id))
+    throw Error("Verification source is inconsistent. Complete a new verification before handover.");
+  let source = booking.verificationReusedFrom ? await ctx.db.get(booking.verificationReusedFrom) : booking;
+  let rotatedArchiveId:any;
+  if(booking.verificationReusedFrom&&!reuseSourceSessionMatches(booking,source)){
+    const rotated=await resolveRotatedVerificationSource(ctx,booking,source);
+    if(!rotated)throw Error("Verification source changed. Handover is paused until the provider result is confirmed.");
+    source=rotated.source;rotatedArchiveId=rotated.archive._id;
+  }
+  if((SOURCE_LEVEL_FENCE_READY && booking.verificationReusedFrom || source?.diditShadowSourceId)&&!await verificationSourceReady(ctx,booking))throw Error("Verification source changed. Handover is paused until the provider result is confirmed.");
+  if (source?.diditProviderPendingRevision!=null) throw Error("Verification status is being checked. Handover is paused until the provider result is confirmed.");
   if (!source?.diditSessionId) {
     if (source && !booking.verificationReusedFrom && source.verificationProvider !== "didit" && !["didit", "reused_didit"].includes(source.idVerificationSource)) return;
     throw Error("Verification document copies must be fully archived and within their retention period before handover. Check account documents or complete a new verification.");
@@ -221,13 +233,13 @@ export async function assertVerificationArchive(ctx: any, booking: any) {
   // is still pending. Do not reuse it and thereby revive expired documents.
   for (const archive of archives) {
     const retention=await archiveRetention(ctx,archive);
-    if (archive.sessionId === source.diditSessionId && archive.status === "complete" && hasFreshReadProof(archive) &&
+    if ((!rotatedArchiveId || archive._id===rotatedArchiveId) && archive.sessionId === source.diditSessionId && archive.status === "complete" && hasFreshReadProof(archive) &&
         retention.viewable && (await archiveCopies(ctx, archive)).ready) return Math.min(archive.readVerifiedAt!+READ_PROOF_MAX_AGE_MS,retention.expiresAt??Number.MAX_SAFE_INTEGER);
   }
   throw Error("Verification document copies must be fully archived and within their retention period before handover. Check account documents or complete a new verification.");
 }
 export async function verificationArchiveHasIntegrity(ctx:any,booking:any){
-  if(!booking?.diditSessionId)return false;
+  if(!booking?.diditSessionId||booking.diditProviderPendingRevision!=null)return false;
   const archives=await ctx.db.query("verification_archives").withIndex("by_booking",(q:any)=>q.eq("bookingId",booking._id)).collect();
   for(const archive of archives){
     if(archive.sessionId!==booking.diditSessionId||archive.status!=="complete"||!hasReadProof(archive))continue;
@@ -236,6 +248,54 @@ export async function verificationArchiveHasIntegrity(ctx:any,booking:any){
   }
   return false;
 }
+export async function laterHandoverArchiveEvidence(ctx:any,claim:any,promoted=false){
+  if(!claim?.archiveId || !claim.sessionId || !claim.attemptId || claim.needsReconciliation!==(promoted?true:false) ||
+      claim.mappedStatus!=="verified" || claim.providerStatus!=="Approved" ||
+      claim.archiveEventRevision!==(claim.providerEventRevision??0)) return null;
+  const archive=await ctx.db.get(claim.archiveId);
+  if(!archive || archive.bookingId!==claim.bookingId || archive.accountId!==claim.accountId || archive.sessionId!==claim.sessionId ||
+      archive.email!==claim.contactEmail || archive.laterHandoverClaimId!==claim._id || archive.laterHandoverAttemptId!==claim.attemptId ||
+      archive.laterHandoverApprovedAt!==claim.decisionAt || archive.shadowId || archive.source!=="didit" || archive.status!=="complete" ||
+      !hasFreshReadProof(archive) || !(await archiveRetention(ctx,archive)).viewable || !(await archiveCopies(ctx,archive)).ready) return null;
+  return {archiveId:archive._id,generation:archive.generation??0,proofGeneration:archive.readProofGeneration??0,
+    readVerifiedAt:archive.readVerifiedAt,eventRevision:claim.providerEventRevision??0};
+}
+export async function shadowArchiveEvidence(ctx:any,shadow:any){
+  if(!PROPOSED_DATE_REVERIFICATION_READY||!shadow||shadow.state!=="open"||!shadow.sessionId||!shadow.attemptId||
+      shadow.needsReconciliation!==false||shadow.mappedStatus!=="verified"||shadow.providerStatus!=="Approved"||
+      !Number.isSafeInteger(shadow.decisionAt)||shadow.decisionAt<=0||shadow.decisionAt>Date.now()||shadow.decisionAt+90*86400000<=Date.now()||
+      !["identity","selfie","address"].every(key=>shadow.checks?.[key]==="approved"))return null;
+  const booking=await ctx.db.get(shadow.bookingId),account=await ctx.db.get(shadow.accountId);
+  if(!booking||!account||account.blockedAt!=null||account.activeDiditShadow!==shadow._id||!await rentalOwnedByAccount(ctx,booking,account)||
+      booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision||booking.guestEmail!==shadow.contactEmail||
+      booking.verificationRenewalProposal?.start!==shadow.proposalStart||!verificationProposalStillValid(booking)||
+      booking.verificationRenewalProposal.snapshot!==shadow.snapshot)return null;
+  const firstStart=Math.min(...booking.lineItems.map((line:any)=>line.start));
+  const proposedLines=booking.lineItems.map((line:any)=>({...line,start:line.start+shadow.proposalStart-firstStart}));
+  if(!verificationCoversPickups({...booking,lineItems:proposedLines,idVerifiedAt:shadow.decisionAt}))return null;
+  const archives=await ctx.db.query("verification_archives").withIndex("by_booking",(q:any)=>q.eq("bookingId",shadow.bookingId)).take(101);
+  if(archives.length>100)return null;
+  const matching=archives.filter((archive:any)=>archive.sessionId===shadow.sessionId);
+  if(matching.length!==1)return null;
+  const archive=matching[0];
+  if(archive.shadowId!==shadow._id||archive.shadowAttemptId!==shadow.attemptId||archive.accountId!==shadow.accountId||
+      archive.source!=="didit"||archive.status!=="complete"||!hasFreshReadProof(archive)||
+      !(await archiveRetention(ctx,archive)).viewable||!(await archiveCopies(ctx,archive)).ready)return null;
+  return {archiveId:archive._id,generation:archive.generation??0,proofGeneration:archive.readProofGeneration??0,
+    readVerifiedAt:archive.readVerifiedAt,eventRevision:shadow.providerEventRevision??0,sessionId:shadow.sessionId,attemptId:shadow.attemptId,snapshot:shadow.snapshot};
+}
+export const shadowEvidenceCandidate=internalQuery({args:{shadowId:v.id("didit_shadow_verifications")},handler:async(ctx,{shadowId})=>shadowArchiveEvidence(ctx,await ctx.db.get(shadowId))});
+export async function saveAccountDiditVerificationWithArchive(ctx:any,booking:any,verifiedAt:number,documentExpiresAt:number|undefined,checks:any,personKey:string|undefined,options?:{suppressResume?:boolean}){
+  const saved=await saveAccountDiditVerification(ctx,booking,verifiedAt,documentExpiresAt,checks,personKey,{assertArchive:assertVerificationArchive,hasIntegrity:verificationArchiveHasIntegrity});
+  const account=booking.accountId?await ctx.db.get(booking.accountId):null;
+  if(saved && !booking.diditReviewClaim?.outcomeUnknown && account?.activeDiditVerification?.bookingId===booking._id && account.activeDiditVerification.sessionId===booking.diditSessionId) {
+    try { await assertVerificationArchive(ctx,booking); } catch { return saved; }
+    await ctx.db.patch(account._id,{activeDiditVerification:undefined});
+    if(!options?.suppressResume && account.rentalVerification?.sourceBookingId)
+      await ctx.scheduler.runAfter(0,internal.verificationArchive.resumeReuses,{accountId:account._id,sourceBookingId:account.rentalVerification.sourceBookingId,cursor:null});
+  }
+  return saved;
+}
 export const reuseReadCandidate=internalQuery({args:{bookingId:v.id("bookings")},handler:async(ctx,{bookingId})=>{
   const booking=await ctx.db.get(bookingId);if(!booking?.diditSessionId)return null;
   const archives=await ctx.db.query("verification_archives").withIndex("by_booking",query=>query.eq("bookingId",bookingId)).collect();
@@ -243,32 +303,72 @@ export const reuseReadCandidate=internalQuery({args:{bookingId:v.id("bookings")}
     if(archive.sessionId!==booking.diditSessionId||archive.status!=="complete"||!(await archiveRetention(ctx,archive)).viewable)continue;
     const copies=await archiveCopies(ctx,archive);if(!copies.ready)continue;
     const documents=requiredReadDocuments(copies);
-    if(documents)return {archiveId:archive._id,generation:archive.generation??0,readVerifiedAt:archive.readVerifiedAt??null,documents};
+    if(documents)return {archiveId:archive._id,generation:archive.generation??0,readVerifiedAt:archive.readVerifiedAt??null,proofGeneration:archive.readProofGeneration??null,activeProofGeneration:archive.readProofActiveGeneration??null,documents};
   }
   return null;
 }});
 export const readProofCandidate=internalQuery({args:{archiveId:v.id("verification_archives"),proofGeneration:v.number()},handler:async(ctx,args)=>{
   const archive=await ctx.db.get(args.archiveId);
-  if(!archive||archive.status!=="complete"||archive.readProofGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now()||!(await archiveRetention(ctx,archive)).viewable)return null;
+  if(!archive||archive.status!=="complete"||archive.readProofGeneration!==args.proofGeneration||archive.readProofActiveGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now()||!(await archiveRetention(ctx,archive)).viewable)return null;
   const copies=await archiveCopies(ctx,archive);if(!copies.ready)return null;
   const documents=requiredReadDocuments(copies);if(!documents)return null;
   return {archiveId:archive._id,generation:archive.generation??0,documents};
 }});
+async function syncArchiveRentals(ctx:any,archive:any){
+  if (archive.laterHandoverClaimId) {
+    if(!LATER_HANDOVER_REVERIFICATION_READY)return;
+    const claim=await ctx.db.get(archive.laterHandoverClaimId),source=await ctx.db.get(archive.bookingId);
+    if(!claim || claim.state!=="promoted" || claim.bookingId!==archive.bookingId || claim.accountId!==archive.accountId || claim.sessionId!==archive.sessionId || claim.attemptId!==archive.laterHandoverAttemptId || source?.accountId!==claim.accountId || source.diditLaterHandoverSourceId!==claim._id || source.diditSessionId!==claim.sessionId)return;
+  }
+  const current=await ctx.db.get(archive._id);
+  if(!current)return;
+  const revision=(current.rmv2ReadinessRevision??0)+1;
+  await ctx.db.patch(archive._id,{rmv2ReadinessRevision:revision});
+  const booking=await ctx.db.get(archive.bookingId);
+  if(booking&&["confirmed","active"].includes(booking.status))await queueRmv2Sync(ctx,booking._id);
+  await ctx.scheduler.runAfter(0,internal.verificationArchive.syncReusedRentals,{archiveId:archive._id,revision,cursor:null});
+}
+async function scheduleProofExpirySync(ctx:any,archive:any,verifiedAt:number){
+  if(archive.rmv2ProofExpiryScheduledAt===verifiedAt)return;
+  await ctx.db.patch(archive._id,{rmv2ProofExpiryScheduledAt:verifiedAt});
+  await ctx.scheduler.runAfter(Math.max(0,verifiedAt+READ_PROOF_MAX_AGE_MS-Date.now()),internal.verificationArchive.syncProofExpiry,{archiveId:archive._id,verifiedAt});
+}
+export const syncProofExpiry=internalMutation({args:{archiveId:v.id("verification_archives"),verifiedAt:v.number()},handler:async(ctx,args)=>{
+  const archive=await ctx.db.get(args.archiveId);
+  if(!archive||archive.status!=="complete"||archive.readVerifiedAt!==args.verifiedAt||archive.rmv2ProofExpiryScheduledAt!==args.verifiedAt||archive.rmv2ProofExpiryHandledAt===args.verifiedAt||!hasReadProof(archive))return;
+  const remaining=args.verifiedAt+READ_PROOF_MAX_AGE_MS-Date.now();
+  if(remaining>0){await ctx.scheduler.runAfter(remaining,internal.verificationArchive.syncProofExpiry,args);return;}
+  await ctx.db.patch(archive._id,{rmv2ProofExpiryHandledAt:args.verifiedAt});
+  await syncArchiveRentals(ctx,archive);
+}});
+export const syncReusedRentals=internalMutation({args:{archiveId:v.id("verification_archives"),revision:v.number(),cursor:v.union(v.string(),v.null())},handler:async(ctx,args)=>{
+  const archive=await ctx.db.get(args.archiveId);
+  if(!archive||archive.rmv2ReadinessRevision!==args.revision)return;
+  const page=await ctx.db.query("bookings").withIndex("by_verification_reused",query=>query.eq("verificationReusedFrom",archive.bookingId)).paginate({numItems:20,cursor:args.cursor});
+  const marker=`${archive._id}:${args.revision}`;
+  for(const booking of page.page){
+    if(!(["confirmed","active"].includes(booking.status)||isPaidPendingVerificationBooking(booking))||booking.rmv2ArchiveSyncMarker===marker)continue;
+    await ctx.db.patch(booking._id,{rmv2ArchiveSyncMarker:marker});
+    await queueRmv2Sync(ctx,booking._id);
+  }
+  if(!page.isDone)await ctx.scheduler.runAfter(0,internal.verificationArchive.syncReusedRentals,{...args,cursor:page.continueCursor});
+}});
 async function failReadProof(ctx:any,archive:any){
   const failures=(archive.readProofFailures??0)+1,attention=failures>=8;
-  await ctx.db.patch(archive._id,{status:attention?"attention":"complete",readVerifiedAt:undefined,readProofFailures:failures,readProofDueAt:Date.now()+Math.min(3600000,60000*2**Math.min(failures-1,6)),error:"Required verification copies could not be read or checked."});
+  await ctx.db.patch(archive._id,{status:attention?"attention":"complete",readVerifiedAt:undefined,readProofActiveGeneration:undefined,readProofFailures:failures,readProofDueAt:Date.now()+Math.min(3600000,60000*2**Math.min(failures-1,6)),error:"Required verification copies could not be read or checked."});
+  await syncArchiveRentals(ctx,archive);
   if(!attention)return;
   const booking=await ctx.db.get(archive.bookingId),account=await accountForRental(ctx,booking);
   await queueOwnerNotification(ctx,{eventKey:`verification-proof-failed:${archive._id}:${archive.generation??0}`,kind:"verification_archive",...(account?{accountId:account._id}:{}),bookingId:archive.bookingId,title:"Verification document check failed",body:"Required saved verification copies repeatedly failed a private read or integrity check. Review them before relying on verification."});
 }
-export const reuseReadFailure=internalMutation({args:{archiveId:v.id("verification_archives"),generation:v.number(),proofGeneration:v.optional(v.number()),expectedVerifiedAt:v.optional(v.union(v.number(),v.null()))},handler:async(ctx,args)=>{
+export const reuseReadFailure=internalMutation({args:{archiveId:v.id("verification_archives"),generation:v.number(),proofGeneration:v.optional(v.number()),expectedVerifiedAt:v.optional(v.union(v.number(),v.null())),expectedProofGeneration:v.optional(v.union(v.number(),v.null())),expectedActiveProofGeneration:v.optional(v.union(v.number(),v.null()))},handler:async(ctx,args)=>{
   const archive=await ctx.db.get(args.archiveId);
-  if(!archive||archive.status!=="complete"||(archive.generation??0)!==args.generation||args.proofGeneration!==undefined&&archive.readProofGeneration!==args.proofGeneration||args.expectedVerifiedAt!==undefined&&(archive.readVerifiedAt??null)!==args.expectedVerifiedAt)return;
+  if(!archive||archive.status!=="complete"||(archive.generation??0)!==args.generation||args.proofGeneration===undefined&&(args.expectedVerifiedAt===undefined||args.expectedProofGeneration===undefined||args.expectedActiveProofGeneration===undefined)||args.proofGeneration!==undefined&&(archive.readProofGeneration!==args.proofGeneration||archive.readProofActiveGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now())||args.expectedVerifiedAt!==undefined&&(archive.readVerifiedAt??null)!==args.expectedVerifiedAt||args.expectedProofGeneration!==undefined&&(archive.readProofGeneration??null)!==args.expectedProofGeneration||args.expectedActiveProofGeneration!==undefined&&(archive.readProofActiveGeneration??null)!==args.expectedActiveProofGeneration)return;
   await failReadProof(ctx,archive);
 }});
 export const readProofUnavailable=internalMutation({args:{archiveId:v.id("verification_archives"),proofGeneration:v.number()},handler:async(ctx,args)=>{
   const archive=await ctx.db.get(args.archiveId);
-  if(!archive||archive.status!=="complete"||archive.readProofGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now())return;
+  if(!archive||archive.status!=="complete"||archive.readProofGeneration!==args.proofGeneration||archive.readProofActiveGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now())return;
   await failReadProof(ctx,archive);
 }});
 export const context = internalQuery({ args: { archiveId: v.id("verification_archives") }, handler: async (ctx, { archiveId }) => {
@@ -280,40 +380,62 @@ export const scheduleReadProofs=internalMutation({args:{},handler:async ctx=>{
   const now=Date.now();
   const legacyQuery=()=>ctx.db.query("verification_archives").withIndex("by_status_read_version",query=>query.eq("status","complete").eq("readProofVersion",undefined));
   const dueQuery=()=>ctx.db.query("verification_archives").withIndex("by_status_read_proof",query=>query.eq("status","complete").gte("readProofDueAt",0).lte("readProofDueAt",now));
-  const [legacy,due]=await Promise.all([legacyQuery().take(20),dueQuery().take(20)]);
+  const missingQuery=(version:number)=>ctx.db.query("verification_archives").withIndex("by_status_read_version_due",query=>query.eq("status","complete").eq("readProofVersion",version).eq("readProofDueAt",undefined));
+  const [legacy,due,missingV1,missingV2]=await Promise.all([legacyQuery().take(20),dueQuery().take(20),missingQuery(1).take(10),missingQuery(2).take(10)]);
   if(due[0]&&now-(due[0].readProofDueAt??now)>6*3600000)await queueOwnerNotification(ctx,{eventKey:`verification-proof-backlog:${Math.floor(now/86400000)}`,kind:"verification_archive",title:"Verification document checks are delayed",body:"Private document integrity checks are behind schedule. Some verification badges may be temporarily unavailable; review the archive worker capacity."});
   const rows:any[]=[],selected=new Set<string>();
   const add=(archive:any)=>{if(rows.length<20&&!selected.has(String(archive._id))){selected.add(String(archive._id));rows.push(archive);}};
-  legacy.slice(0,10).forEach(add);due.forEach(add);legacy.forEach(add);
+  const missing=[...missingV1.slice(0,3),...missingV2.slice(0,2),...missingV1.slice(3),...missingV2.slice(2)];
+  missing.slice(0,5).forEach(add);legacy.slice(0,10).forEach(add);due.forEach(add);legacy.forEach(add);missing.forEach(add);
   for(const archive of rows){
     if(archive.readProofVersion!==undefined&&(archive.readProofDueAt??0)>now)continue;
+    if(hasReadProof(archive))await scheduleProofExpirySync(ctx,archive,archive.readVerifiedAt);
     if(archive.source==="drone"||!(await archiveRetention(ctx,archive)).viewable){await ctx.db.patch(archive._id,{readProofVersion:1,readProofDueAt:now+READ_PROOF_MAX_AGE_MS});continue;}
     const proofGeneration=(archive.readProofGeneration??0)+1;
     const legacySupplemental=archive.supplementalCheckVersion===undefined&&archive.supplementalStatus!=="complete";
-    await ctx.db.patch(archive._id,{readProofVersion:archive.readProofVersion??1,readProofGeneration:proofGeneration,readProofDueAt:now+CAPTURE_LEASE_MS,...(legacySupplemental?{supplementalCheckVersion:1,supplementalStatus:"pending",supplementalAttempts:0,supplementalDueAt:now,supplementalGeneration:(archive.supplementalGeneration??0)+1,supplementalLeaseUntil:undefined}: {})});
+    await ctx.db.patch(archive._id,{readProofVersion:archive.readProofVersion??1,readProofGeneration:proofGeneration,readProofActiveGeneration:proofGeneration,readProofDueAt:now+CAPTURE_LEASE_MS,...(legacySupplemental?{supplementalCheckVersion:1,supplementalStatus:"pending",supplementalAttempts:0,supplementalDueAt:now,supplementalGeneration:(archive.supplementalGeneration??0)+1,supplementalLeaseUntil:undefined}: {})});
     await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.checkReadability,{archiveId:archive._id,proofGeneration});
   }
-  const displayFailures=await ctx.db.query("verification_archives").withIndex("by_status_due",query=>query.eq("status","attention").lte("dueAt",now)).take(10);
+  const displayFailures=await ctx.db.query("verification_archives").withIndex("by_status_error_due",query=>query.eq("status","attention").eq("error","An administrator could not open a saved document. Review document access and retry the archive.").lte("dueAt",now)).take(10);
   for(const archive of displayFailures){
-    if(archive.source==="drone"||archive.error!=="An administrator could not open a saved document. Review document access and retry the archive."||!(await archiveRetention(ctx,archive)).viewable||!(await archiveCopies(ctx,archive)).ready)continue;
+    if(archive.source==="drone"||!(await archiveRetention(ctx,archive)).viewable){await ctx.db.patch(archive._id,{dueAt:now+3600000});continue;}
+    if(!(await archiveCopies(ctx,archive)).ready){
+      await ctx.db.patch(archive._id,{status:"pending",attempts:0,dueAt:now,error:undefined,generation:(archive.generation??0)+1,leaseUntil:undefined});
+      await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.capture,{archiveId:archive._id});
+      continue;
+    }
     const proofGeneration=(archive.readProofGeneration??0)+1;
-    await ctx.db.patch(archive._id,{status:"complete",readVerifiedAt:undefined,readProofGeneration:proofGeneration,readProofDueAt:now+CAPTURE_LEASE_MS,error:undefined});
+    await ctx.db.patch(archive._id,{status:"complete",readVerifiedAt:undefined,readProofGeneration:proofGeneration,readProofActiveGeneration:proofGeneration,readProofDueAt:now+CAPTURE_LEASE_MS,error:undefined});
     await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.checkReadability,{archiveId:archive._id,proofGeneration});
   }
 }});
 export const recordReadProof=internalMutation({args:{archiveId:v.id("verification_archives"),generation:v.number(),proofGeneration:v.number(),snapshot:v.string()},handler:async(ctx,args)=>{
   const archive=await ctx.db.get(args.archiveId);
-  if(!archive||archive.status!=="complete"||(archive.generation??0)!==args.generation||archive.readProofGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now()||!(await archiveRetention(ctx,archive)).viewable)return false;
+  if(!archive||archive.status!=="complete"||(archive.generation??0)!==args.generation||archive.readProofGeneration!==args.proofGeneration||archive.readProofActiveGeneration!==args.proofGeneration||(archive.readProofDueAt??0)<=Date.now()||!(await archiveRetention(ctx,archive)).viewable)return false;
   const copies=await archiveCopies(ctx,archive);if(!copies.ready)return false;
   const documents=requiredReadDocuments(copies);if(!documents)return false;
   const snapshot=verificationReadSnapshot(documents);
   if(snapshot!==args.snapshot)return false;
   const wasFresh=hasFreshReadProof(archive);
-  await ctx.db.patch(archive._id,{readProofVersion:2,readVerifiedAt:Date.now(),readProofDueAt:Date.now()+READ_PROOF_INTERVAL_MS,readProofFailures:0,error:undefined});
+  const verifiedAt=Date.now();
+  await ctx.db.patch(archive._id,{readProofVersion:2,readVerifiedAt:verifiedAt,readProofActiveGeneration:undefined,readProofDueAt:verifiedAt+READ_PROOF_INTERVAL_MS,readProofFailures:0,error:undefined});
+  await retryHistoricalApproval(ctx,archive);
+  if(archive.laterHandoverClaimId&&LATER_HANDOVER_REVERIFICATION_READY){await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.tryRestorePromotedApproval,{claimId:archive.laterHandoverClaimId});await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.tryPrepareOriginalSource,{claimId:archive.laterHandoverClaimId});}
+  if(archive.shadowId&&PROPOSED_DATE_REVERIFICATION_READY)await ctx.scheduler.runAfter(0,(internal as any).didit.qualifyShadowApproval,{shadowId:archive.shadowId});
+  await scheduleProofExpirySync(ctx,archive,verifiedAt);
+  if(!wasFresh)await syncArchiveRentals(ctx,archive);
   const booking=await ctx.db.get(archive.bookingId);
-  if(booking && booking.accountId===archive.accountId && booking.diditSessionId===archive.sessionId && booking.idVerifyStatus==="verified" && booking.idVerificationSource==="didit" && booking.idVerifiedAt)
-    await saveAccountDiditVerification(ctx,booking,booking.idVerifiedAt,booking.documentExpiresAt,booking.verificationChecks,booking.renterPersonKey);
-  if(!wasFresh&&archive.accountId)await ctx.scheduler.runAfter(0,internal.verificationArchive.resumeReuses,{accountId:archive.accountId,sourceBookingId:archive.bookingId,cursor:null});
+  let releasedSlot=false;
+  let reuseSourceBookingId=archive.bookingId;
+  if(booking && booking.accountId===archive.accountId && booking.diditSessionId===archive.sessionId && booking.idVerifyStatus==="verified" && booking.idVerificationSource==="didit" && booking.idVerifiedAt) {
+    const before=booking.accountId?await ctx.db.get(booking.accountId):null;
+    const matchedSlot=before?.activeDiditVerification?.bookingId===booking._id && before.activeDiditVerification.sessionId===booking.diditSessionId;
+    const saved=await saveAccountDiditVerificationWithArchive(ctx,booking,booking.idVerifiedAt,booking.documentExpiresAt,booking.verificationChecks,booking.renterPersonKey,{suppressResume:true});
+    const account=booking.accountId?await ctx.db.get(booking.accountId):null;
+    if(saved && account?.rentalVerification?.sourceBookingId)reuseSourceBookingId=account.rentalVerification.sourceBookingId;
+    releasedSlot=!!matchedSlot && !account?.activeDiditVerification;
+  }
+  if((!wasFresh||releasedSlot)&&archive.accountId)await ctx.scheduler.runAfter(0,internal.verificationArchive.resumeReuses,{accountId:archive.accountId,sourceBookingId:reuseSourceBookingId,cursor:null});
   return true;
 }});
 export const resumeReuses=internalMutation({args:{accountId:v.id("accounts"),sourceBookingId:v.id("bookings"),cursor:v.union(v.string(),v.null())},handler:async(ctx,args)=>{
@@ -327,7 +449,7 @@ export const resumeReuses=internalMutation({args:{accountId:v.id("accounts"),sou
   const status=statuses[statusIndex];
   const page=await ctx.db.query("bookings").withIndex("by_account_status",query=>query.eq("accountId",args.accountId).eq("status",status)).paginate({numItems:20,cursor:pageCursor});
   let scheduled=0;
-  for(const booking of page.page)if(booking.accountAccessRequired===false&&booking.verificationProvider==="didit"&&!booking.diditSessionId&&
+  for(const booking of page.page)if((booking.accountAccessRequired===false||process.env.GUEST_VERIFICATION_REUSE_ENABLED==="true")&&booking.verificationProvider==="didit"&&!booking.diditSessionId&&
     ((["required","processing"].includes(booking.idVerifyStatus??"required")&&!booking.diditSessionId)||
       ["requires_input","manual_review","rejected"].includes(booking.idVerifyStatus??"required"))&&
     booking.idVerificationSource!=="manual"&&!booking.diditManualDecisionAt){
@@ -338,7 +460,11 @@ export const resumeReuses=internalMutation({args:{accountId:v.id("accounts"),sou
 }});
 export const claim=internalMutation({args:{archiveId:v.id("verification_archives")},handler:async(ctx,{archiveId})=>{
  const archive=await ctx.db.get(archiveId),now=Date.now();
- if(!archive || archive.source==="drone" || archive.status!=="pending" || archive.dueAt>now || (archive.leaseUntil??0)>now || !(await archiveRetention(ctx,archive)).viewable)return null;
+ if(!archive || archive.status!=="pending" || archive.dueAt>now || (archive.leaseUntil??0)>now)return null;
+ if(archive.source==="drone" || !(await archiveRetention(ctx,archive)).viewable){
+   await ctx.db.patch(archiveId,{dueAt:now+3600000,leaseUntil:undefined});
+   return null;
+ }
  if(archive.attempts>=12){await ctx.db.patch(archiveId,{status:"attention",leaseUntil:undefined,error:"Document copying could not finish. Retry the archive from account documents."});await flagArchiveFailure(ctx,archive);return null;}
  const patch={generation:(archive.generation??0)+1,leaseUntil:now+CAPTURE_LEASE_MS,dueAt:now+CAPTURE_LEASE_MS,attempts:archive.attempts+1};
  await ctx.db.patch(archiveId,patch);
@@ -363,7 +489,7 @@ export const save = internalMutation({ args: { archiveId: v.id("verification_arc
     if (args.replaceStorageId === existing.storageId) {
       const replacedStorageId = existing.storageId;
       await ctx.db.patch(existing._id, { storageId: args.storageId, size: args.size, contentType: args.contentType });
-      if(args.supplemental)await ctx.db.patch(archive._id,{readVerifiedAt:undefined,readProofGeneration:(archive.readProofGeneration??0)+1,readProofDueAt:Date.now()});
+      if(args.supplemental){await ctx.db.patch(archive._id,{readVerifiedAt:undefined,readProofGeneration:(archive.readProofGeneration??0)+1,readProofDueAt:Date.now()});await syncArchiveRentals(ctx,archive);}
       await deletePrivateFile(ctx,replacedStorageId);
     } else await deletePrivateFile(ctx,args.storageId);
     return true;
@@ -371,13 +497,13 @@ export const save = internalMutation({ args: { archiveId: v.id("verification_arc
   if(documents.length>=30){await deletePrivateFile(ctx,args.storageId);return false;}
   const { replaceStorageId: _replaceStorageId,generation:_generation,supplemental:_supplemental, ...document } = args;
   await ctx.db.insert("verification_documents", { ...document, bookingId: archive.bookingId, accountId: archive.accountId, sessionId: archive.sessionId, savedAt: Date.now() });
-  if(args.supplemental)await ctx.db.patch(archive._id,{readVerifiedAt:undefined,readProofGeneration:(archive.readProofGeneration??0)+1,readProofDueAt:Date.now()});
+  if(args.supplemental){await ctx.db.patch(archive._id,{readVerifiedAt:undefined,readProofGeneration:(archive.readProofGeneration??0)+1,readProofDueAt:Date.now()});await syncArchiveRentals(ctx,archive);}
   return true;
 } });
 export const markSupplementalExpected=internalMutation({args:{archiveId:v.id("verification_archives"),generation:v.number(),kinds:v.array(v.string())},handler:async(ctx,args)=>{
  const archive=await ctx.db.get(args.archiveId);
  if(!archive||archive.status!=="complete"||archive.supplementalStatus!=="pending"||archive.supplementalGeneration!==args.generation||(archive.supplementalLeaseUntil??0)<=Date.now()||args.kinds.length>30||!(await archiveRetention(ctx,archive)).viewable)return false;
- if(args.kinds.length)await ctx.db.patch(archive._id,{supplementalAssetsPending:true,readVerifiedAt:undefined,readProofGeneration:(archive.readProofGeneration??0)+1,readProofDueAt:Date.now()});
+ if(args.kinds.length){await ctx.db.patch(archive._id,{supplementalAssetsPending:true,readVerifiedAt:undefined,readProofGeneration:(archive.readProofGeneration??0)+1,readProofDueAt:Date.now()});await syncArchiveRentals(ctx,archive);}
  return true;
 }});
 export const finishSupplemental=internalMutation({args:{archiveId:v.id("verification_archives"),generation:v.number(),complete:v.boolean(),observedKinds:v.optional(v.array(v.string())),observedSaved:v.optional(v.boolean()),observedResponse:v.optional(v.boolean())},handler:async(ctx,args)=>{
@@ -389,6 +515,7 @@ export const finishSupplemental=internalMutation({args:{archiveId:v.id("verifica
  const saved=args.observedSaved===true&&supplied.length>0&&supplied.length<=30&&supplied.every(kind=>copies.copies.some(copy=>copy.document.kind===kind&&copy.available));
  const confirmedOmission=args.observedResponse===true&&supplied.length===0&&archive.supplementalAssetsPending!==true;
  await ctx.db.patch(archive._id,{...(saved?{supplementalAssetsPending:false,supplementalCheckVersion:2}:confirmedOmission?{supplementalCheckVersion:2}:{}),supplementalLeaseUntil:undefined,supplementalStatus:args.complete?"complete":attention?"attention":"pending",supplementalDueAt:Date.now()+Math.min(3600000,30000*2**Math.min(attempts,7)),supplementalError:args.complete?undefined:"Additional verification images are unavailable or could not be copied."});
+ if(args.complete&&archive.laterHandoverClaimId&&LATER_HANDOVER_REVERIFICATION_READY){await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.tryRestorePromotedApproval,{claimId:archive.laterHandoverClaimId});await ctx.scheduler.runAfter(0,(internal as any).laterHandoverAuthority.tryPrepareOriginalSource,{claimId:archive.laterHandoverClaimId});}
  if(attention)await flagSupplementalFailure(ctx,archive);
 }});
 async function queueSupplemental(ctx:any,archive:any){
@@ -407,17 +534,13 @@ export const finish = internalMutation({ args: { archiveId: v.id("verification_a
   if(args.complete && !(await archiveCopies(ctx,archive)).ready)args.complete=false;
   const attempts = archive.attempts;
   const proofGeneration=(archive.readProofGeneration??0)+1;
-  await ctx.db.patch(archive._id, {leaseUntil:undefined,...(args.complete ? { status: "complete", completedAt: Date.now(), readVerifiedAt:undefined,readProofGeneration:proofGeneration,readProofDueAt:Date.now()+CAPTURE_LEASE_MS,readProofFailures:0,error: undefined } : { status: attempts >= 12 ? "attention" : "pending", attempts, dueAt: Date.now() + Math.min(3600000, 30000 * 2 ** Math.min(attempts, 7)), error: "Document archive incomplete. Available copies are saved; remaining provider documents must be checked and retried." })});
+  await ctx.db.patch(archive._id, {leaseUntil:undefined,...(args.complete ? { status: "complete", completedAt: Date.now(), readVerifiedAt:undefined,readProofGeneration:proofGeneration,readProofActiveGeneration:proofGeneration,readProofDueAt:Date.now()+CAPTURE_LEASE_MS,readProofFailures:0,error: undefined } : { status: attempts >= 12 ? "attention" : "pending", attempts, dueAt: Date.now() + Math.min(3600000, 30000 * 2 ** Math.min(attempts, 7)), error: "Document archive incomplete. Available copies are saved; remaining provider documents must be checked and retried." })});
   if(!args.complete && attempts>=12)await flagArchiveFailure(ctx,archive);
   if (args.complete) {
     await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.checkReadability,{archiveId:archive._id,proofGeneration});
     if(args.imagesPresent===true)await ctx.db.patch(archive._id,{supplementalStatus:"complete",supplementalError:undefined,supplementalLeaseUntil:undefined});
     else if(args.imagesPresent===false)await queueSupplemental(ctx,{...archive,status:"complete",supplementalStatus:undefined});
-    const reused = await ctx.db.query("bookings").withIndex("by_verification_reused", (q: any) => q.eq("verificationReusedFrom", archive.bookingId)).collect();
-    for (const bookingId of [archive.bookingId, ...reused.map((b: any) => b._id)]) {
-      const booking = await ctx.db.get(bookingId as typeof archive.bookingId);
-      if (booking && ["confirmed", "active"].includes(booking.status)) await queueRmv2Sync(ctx, bookingId);
-    }
+    await syncArchiveRentals(ctx,archive);
   }
 } });
 export const due = internalQuery({ args: {}, handler: async ctx => ctx.db.query("verification_archives").withIndex("by_status_due", q => q.eq("status", "pending").lte("dueAt", Date.now())).take(10) });
@@ -438,15 +561,18 @@ export const retry = mutation({ args: { token: v.string(), archiveId: v.id("veri
   if (!archive || archive.status === "deleted") throw Error("Document retention period ended. Expired archives cannot be reopened.");
   if(!(await archiveRetention(ctx,archive)).viewable)throw Error("Document retention period ended.");
   if (archive.source === "drone") throw Error("Ask the renter to upload a new drone licence copy through this rental.");
-  if (["complete","attention"].includes(archive.status) && (await archiveCopies(ctx, archive)).ready) {
+  const failedReadProof=archive.status==="attention" && archive.error==="Required verification copies could not be read or checked.";
+  if (!failedReadProof && ["complete","attention"].includes(archive.status) && (await archiveCopies(ctx, archive)).ready) {
     if(archive.status==="attention"||!hasFreshReadProof(archive)){
       const proofGeneration=(archive.readProofGeneration??0)+1;
-      await ctx.db.patch(archive._id,{status:"complete",readVerifiedAt:undefined,readProofGeneration:proofGeneration,readProofDueAt:Date.now()+CAPTURE_LEASE_MS,error:undefined});
+      await ctx.db.patch(archive._id,{status:"complete",readVerifiedAt:undefined,readProofGeneration:proofGeneration,readProofActiveGeneration:proofGeneration,readProofDueAt:Date.now()+CAPTURE_LEASE_MS,error:undefined});
       await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.checkReadability,{archiveId:archive._id,proofGeneration});
     }
     return;
   }
+  const wasComplete=archive.status==="complete";
   await ctx.db.patch(archive._id, { status: "pending", attempts: 0, dueAt: Date.now(), error: undefined,generation:(archive.generation??0)+1,leaseUntil:undefined });
+  if(wasComplete)await syncArchiveRentals(ctx,archive);
   await ctx.scheduler.runAfter(0, internal.verificationArchiveWorker.capture, { archiveId: archive._id });
 } });
 export const reportDisplayFailure=mutation({args:{token:v.string(),documentId:v.id("verification_documents"),generation:v.number()},handler:async(ctx,args)=>{
@@ -454,7 +580,8 @@ export const reportDisplayFailure=mutation({args:{token:v.string(),documentId:v.
   const document=await ctx.db.get(args.documentId);
   const archive=document?await ctx.db.get(document.archiveId):null;
   if(!archive||archive.status!=="complete"||(archive.generation??0)!==args.generation||!(await archiveRetention(ctx,archive)).viewable)return false;
-  await ctx.db.patch(archive._id,{status:"attention",generation:(archive.generation??0)+1,leaseUntil:undefined,readVerifiedAt:undefined,error:"An administrator could not open a saved document. Review document access and retry the archive."});
+  await ctx.db.patch(archive._id,{status:"attention",generation:(archive.generation??0)+1,leaseUntil:undefined,readVerifiedAt:undefined,dueAt:Date.now(),error:"An administrator could not open a saved document. Review document access and retry the archive."});
+  await syncArchiveRentals(ctx,archive);
   const booking=await ctx.db.get(archive.bookingId),account=await accountForRental(ctx,booking);
   await queueOwnerNotification(ctx,{eventKey:`verification-display-failed:${archive._id}:${archive.generation??0}`,kind:"verification_archive",...(account?{accountId:account._id}:{}),bookingId:archive.bookingId,title:"Verification document could not open",body:"A saved document failed to open in the admin site. Review document access and retry the archive before relying on the verification."});
   return true;
@@ -505,7 +632,7 @@ async function linkVerifiedAccountPage(ctx: any, accountId: any, cursor: string 
     if (booking.idVerifyStatus !== "verified" || booking.idVerificationSource !== "didit" || !booking.idVerifiedAt) continue;
     try {
       await assertVerificationArchive(ctx, booking);
-      await saveAccountDiditVerification(ctx, booking, booking.idVerifiedAt, booking.documentExpiresAt, booking.verificationChecks, booking.renterPersonKey);
+      await saveAccountDiditVerificationWithArchive(ctx, booking, booking.idVerifiedAt, booking.documentExpiresAt, booking.verificationChecks, booking.renterPersonKey);
     } catch {}
   }
   if (!page.isDone) await ctx.scheduler.runAfter(0, internal.verificationArchive.linkVerifiedAccount, { accountId, cursor: page.continueCursor });
@@ -567,6 +694,12 @@ export const purgeExpired = internalMutation({ args: { generation:v.optional(v.n
     if (archive.status === "deleted") continue;
     const retention = await archiveRetention(ctx, archive);
     if (retention.permanent) continue;
+    if ("missingRentalClosure" in retention && retention.missingRentalClosure) {
+      await queueOwnerNotification(ctx, { eventKey: `verification-retention-closure:${archive._id}`, kind: "verification_archive", ...(archive.accountId ? { accountId: archive.accountId } : {}), bookingId: archive.bookingId, title: "Rental closure date needs review", body: "Verification documents are retained. Review the rental closure date before their retention can end." });
+    }
+    if ("invalidCaseClosure" in retention && retention.invalidCaseClosure) {
+      await queueOwnerNotification(ctx, { eventKey: `verification-retention-case-closure:${archive._id}`, kind: "verification_archive", ...(archive.accountId ? { accountId: archive.accountId } : {}), bookingId: archive.bookingId, title: "Case closure date needs review", body: "Verification documents are retained. Review the case dates before their retention can end." });
+    }
     if (retention.status === "active-rental" || retention.status === "insurance-case") {
       if (archive.retentionReviewStartedAt !== undefined) await ctx.db.patch(archive._id, { retentionReviewStartedAt: undefined });
       continue;

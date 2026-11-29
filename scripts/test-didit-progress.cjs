@@ -16,7 +16,10 @@ const {verificationDeadlineAt,verificationWindowClosed,verificationCanStart}=loa
 const {londonRentalInstant}=load('shared/rentalWindow.ts');
 const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.ts');
 (async()=>{
- const lateStart=Date.UTC(2026,10,19),lateBooking={_id:'late-booking',accountId:'same-renter',status:'pending_verification',verificationProvider:'didit',diditSessionId:'late-session',idVerifyStatus:'processing',checkoutPaidAt:Date.now()-60*60*1000,guestEmail:'late@example.test',lineItems:[{start:lateStart,end:lateStart+6*60*60*1000,pickupTime:'16:00'}]};
+ const repair=put('bookings',{status:'confirmed',verificationProvider:'didit',idVerifyStatus:'verified',verificationExpiresAt:Date.now()+86400000,guestEmail:'repair@example.test',pickupTime:'10:00',lineItems:[{start:Date.now()+3*86400000,end:Date.now()+4*86400000}],depositHoldAmount:0,diditSessionClaim:{claimId:'repair-claim',leaseUntil:Date.now()+60000}});
+ assert.equal(await setDiditSession.handler(ctx,{bookingId:repair._id,sessionId:'repair-session',claimId:'repair-claim'}),true,'a verified flag without provider evidence can reopen before the deadline');
+ assert.equal(repair.idVerifyStatus,'processing');assert.equal(repair.idVerifiedAt,undefined,'opening a repair session does not grant approval');
+ const lateStart=Date.UTC(2026,10,19),lateBooking={_id:'late-booking',accountId:'same-renter',status:'pending_verification',verificationProvider:'didit',diditSessionId:'late-session',idVerifyStatus:'processing',checkoutPaidAt:lateStart-60*60*1000,guestEmail:'late@example.test',lineItems:[{start:lateStart,end:lateStart+6*60*60*1000,pickupTime:'16:00'}]};
  const lateDeadline=verificationDeadlineAt(lateBooking);
  assert.equal(lateDeadline,londonRentalInstant(lateStart,'18:00'),'the deadline uses London local rental time and a two-hour grace period');
  assert.equal(verificationWindowClosed(lateBooking,lateDeadline-1),false,'verification remains available immediately before the exact two-hour limit');
@@ -31,23 +34,30 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  assert.equal(verificationWindowClosed(futureBooking,lateDeadline),false,'a later rental remains eligible with no account-wide block');
  assert.equal(verificationCanStart(futureBooking,lateDeadline),true,'the same renter can verify a future rental normally');
  const promptAccount=put('accounts',{_id:'verification-prompt-account',email:'prompt@example.test',name:'Prompt Renter'});
- const paidPromptBooking=put('bookings',{_id:'verification-prompt-booking',accountId:promptAccount._id,guestEmail:promptAccount.email,status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'required',checkoutPaidAt:Date.now(),pickupTime:'10:00',lineItems:[{start:Date.now()+48*60*60*1000,end:Date.now()+50*60*60*1000}],depositHoldAmount:0});
+ const paidPromptBooking=put('bookings',{_id:'verification-prompt-booking',accountId:promptAccount._id,guestEmail:promptAccount.email,status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'required',checkoutPaidAt:Date.now(),diditSessionClaim:{claimId:'prompt-claim-001',leaseUntil:Date.now()+300000},pickupTime:'10:00',lineItems:[{start:Date.now()+48*60*60*1000,end:Date.now()+50*60*60*1000}],depositHoldAmount:0});
  await db.patch(promptAccount._id,{activeDiditVerification:{bookingId:paidPromptBooking._id,claimId:'prompt-claim-001',leaseUntil:Date.now()+300000}});
  assert.equal(await setDiditSession.handler(ctx,{bookingId:paidPromptBooking._id,sessionId:'prompt-session-001',claimId:'prompt-claim-001'}),true,'paid verification session binds successfully');
+ assert.equal(paidPromptBooking.verificationEvidenceRevision,1,'session binding establishes the evidence revision');
  assert.equal(verificationMessages.length,1,'a newly bound session posts exactly one renter-chat prompt');
  assert.equal(verificationMessages[0].meta.kind,'verification_update');assert.equal(verificationMessages[0].meta.status,'processing');
  assert.match(verificationMessages[0].text,/paid/i);assert.match(verificationMessages[0].text,/not confirmed/i);
  assert.doesNotMatch(verificationMessages[0].text,/https?:\/\/.*didit/i,'the message never exposes a provider session URL');
  assert.equal(await setDiditSession.handler(ctx,{bookingId:paidPromptBooking._id,sessionId:'prompt-session-001',claimId:'prompt-claim-001'}),true,'retrying the same binding is harmless');
+ assert.equal(paidPromptBooking.verificationEvidenceRevision,1,'replayed session binding does not change the evidence revision');
  assert.equal(verificationMessages.length,1,'a session-binding replay does not duplicate the chat prompt');
  const handoverAccount=put('accounts',{email:'handover@example.test',name:'Handover Renter'});
  put('settings',{businessAddress:'The Grand Building\nTrafalgar Square\nLondon\nWC2N 5EJ'});
- const approvedPickup=put('bookings',{accountId:handoverAccount._id,guestEmail:handoverAccount.email,status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup',lineItems:[]});
+ const approvedPickup=put('bookings',{accountId:handoverAccount._id,guestEmail:handoverAccount.email,status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup',pickupTime:'10:00',lineItems:[{start:Date.now()+3*86400000,end:Date.now()+4*86400000,pickupTime:'10:00'}]});
+ const messageCountBeforePending=verificationMessages.length;approvedPickup.diditProviderPendingRevision=1;await verificationUpdateMessage(ctx,approvedPickup._id,'manual_review','verified');assert.equal(verificationMessages.length,messageCountBeforePending,'a pending provider revision must not create an approval message');delete approvedPickup.diditProviderPendingRevision;
  await verificationUpdateMessage(ctx,approvedPickup._id,'manual_review','verified');
  const approvedPickupMessage=verificationMessages.at(-1);
  assert.match(approvedPickupMessage.meta.pickupMapUrl,/^https:\/\/www\.google\.com\/maps\/search\//,'the gated approval message includes the configured pickup map');
  assert.equal(approvedPickupMessage.meta.supportPhone,'+44 7933 019849','the approval card carries Leo’s actual callback number');
  assert.equal(approvedPickupMessage.meta.handoverMode,'pickup');
+ const noPickupTime=put('bookings',{...approvedPickup,_id:'no-pickup-time',lineItems:[]});
+ await verificationUpdateMessage(ctx,noPickupTime._id,'manual_review','verified');
+ assert.equal(verificationMessages.at(-1).meta.pickupMapUrl,undefined,'a missing pickup window cannot disclose handover details');
+ assert.equal(verificationMessages.at(-1).meta.supportPhone,undefined,'a missing pickup window cannot expose the handover contact');
  const notConfirmed=put('bookings',{accountId:handoverAccount._id,guestEmail:handoverAccount.email,status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup',lineItems:[]});
  await verificationUpdateMessage(ctx,notConfirmed._id,'manual_review','verified');
  assert.equal(verificationMessages.at(-1).meta.supportPhone,undefined,'Leo’s number is withheld until payment and booking confirmation gates pass');
@@ -56,16 +66,66 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const unpaidPromptBooking=put('bookings',{_id:'unpaid-verification-prompt',accountId:promptAccount._id,guestEmail:promptAccount.email,status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'required',pickupTime:'10:00',lineItems:[{start:Date.now()+48*60*60*1000,end:Date.now()+50*60*60*1000}],depositHoldAmount:0});
  assert.equal(await setDiditSession.handler(ctx,{bookingId:unpaidPromptBooking._id,sessionId:'unpaid-session-001'}),false,'internal session binding refuses pending rentals without a completed checkout receipt');
  assert.equal(unpaidPromptBooking.diditSessionId,undefined);assert.equal(verificationMessages.length,messagesBeforeUnpaidPrompt,'unpaid rentals receive no verification prompt');
+ const changedRequest=put('bookings',{accountId:handoverAccount._id,guestEmail:handoverAccount.email,status:'pending_verification',idVerifyStatus:'requires_input',verificationChecks:{identity:'processing',selfie:'approved',address:'approved'}});
+ const priorRequest={identity:'requires_input',selfie:'approved',address:'approved'};
+ await verificationUpdateMessage(ctx,changedRequest._id,'requires_input','requires_input',priorRequest);
+ assert.equal(verificationMessages.length,messagesBeforeUnpaidPrompt+1,'cleared document-specific requirements update the conversation');
+ assert.doesNotMatch(verificationMessages.at(-1).text,/photo ID/i,'the updated prompt no longer names the old requested document');
+ await verificationUpdateMessage(ctx,changedRequest._id,'requires_input','requires_input',changedRequest.verificationChecks);
+ assert.equal(verificationMessages.length,messagesBeforeUnpaidPrompt+1,'replaying unchanged checks does not create another message');
+ const processingConcern=put('bookings',{...changedRequest,_id:'processing-concern',idVerifyStatus:'processing',verificationChecks:{identity:'review',selfie:'approved',address:'approved'}});
+ await verificationUpdateMessage(ctx,processingConcern._id,'processing','processing',{identity:'requires_input',selfie:'approved',address:'approved'});
+ assert.match(verificationMessages.at(-1).text,/Didit is reviewing your photo ID/i,'a live change from renter input to provider review updates the advice');
+ assert.doesNotMatch(verificationMessages.at(-1).text,/team has been notified/i,'the shared message does not claim an alert was delivered by every caller');
+ assert.doesNotMatch(verificationMessages.at(-1).text,/Open verification/);
+ const afterReview=verificationMessages.length;
+ await verificationUpdateMessage(ctx,processingConcern._id,'processing','processing',processingConcern.verificationChecks);
+ assert.equal(verificationMessages.length,afterReview,'unchanged review replays do not duplicate messages');
+ await db.patch(processingConcern._id,{verificationChecks:{identity:'rejected',selfie:'approved',address:'approved'}});
+ await verificationUpdateMessage(ctx,processingConcern._id,'processing','processing',{identity:'review',selfie:'approved',address:'approved'});
+ assert.equal(verificationMessages.length,afterReview+1,'a review-to-rejection change is not suppressed when overall status stays processing');
+ assert.match(verificationMessages.at(-1).text,/did not approve your photo ID/i);
+ await db.patch(processingConcern._id,{verificationChecks:{identity:'rejected',selfie:'approved',address:'requires_input'}});
+ await verificationUpdateMessage(ctx,processingConcern._id,'processing','processing',{identity:'rejected',selfie:'approved',address:'approved'});
+ assert.match(verificationMessages.at(-1).text,/did not approve your photo ID/i,'a rejected check is not described as merely under review');
+ assert.match(verificationMessages.at(-1).text,/Open verification to update your proof of address/i,'a separate document request remains actionable');
+ assert.match(verificationMessages.at(-1).text,/update you here when there is a decision/i,'a rejected check offers a follow-up without claiming delivery of an alert');
+ const afterRejection=verificationMessages.length;
+ await verificationUpdateMessage(ctx,processingConcern._id,'processing','processing',processingConcern.verificationChecks);
+ assert.equal(verificationMessages.length,afterRejection,'replayed rejection does not duplicate the message');
+ await db.patch(processingConcern._id,{verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
+ await verificationUpdateMessage(ctx,processingConcern._id,'processing','processing',{identity:'rejected',selfie:'approved',address:'requires_input'});
+ assert.doesNotMatch(verificationMessages.at(-1).text,/Didit is reviewing your|Didit did not approve your/i,'clearing a provider concern replaces the outdated instruction');
+ for (const status of ['manual_review','rejected']) {
+  const reviewCase=put('bookings',{...changedRequest,_id:`changing-${status}`,idVerifyStatus:status,verificationChecks:{identity:'approved',selfie:'approved',address:status==='rejected'?'rejected':'review'}});
+  const previousChecks={identity:status==='rejected'?'rejected':'review',selfie:'approved',address:'approved'};
+  await verificationUpdateMessage(ctx,reviewCase._id,status,status,previousChecks);
+  assert.match(verificationMessages.at(-1).text,/proof of address/i,`${status}: changed concerns identify the affected document`);
+  assert.doesNotMatch(verificationMessages.at(-1).text,/photo ID/i,`${status}: changed concerns do not repeat the old document`);
+  const afterChange=verificationMessages.length;
+  await verificationUpdateMessage(ctx,reviewCase._id,status,status,reviewCase.verificationChecks);
+  assert.equal(verificationMessages.length,afterChange,`${status}: unchanged provider replays do not duplicate messages`);
+ }
+ const unpaidLegacy=put('bookings',{accountId:promptAccount._id,guestEmail:promptAccount.email,status:'pending_payment',idVerifyStatus:'processing'});
+ const beforeUnpaidLegacy=verificationMessages.length;
+ await verificationUpdateMessage(ctx,unpaidLegacy._id,'required','processing');
+ assert.equal(verificationMessages.length,beforeUnpaidLegacy,'a pending-payment rental receives no verification update or false payment claim');
  let blockedFetches=0;const priorFetch=global.fetch;global.fetch=async()=>{blockedFetches++;throw Error('a closed rental must not contact Didit')};
- const lateAccessCtx={runQuery:async ref=>ref==='bookings.verificationAccess'?lateBooking:null,runMutation:async()=>{throw Error('closed verification must not mutate') }};
+ const lateAccessCtx={runQuery:async ref=>ref==='bookings.verificationAccess'?lateBooking:ref==='accounts._ownsRental'?true:null,runMutation:async()=>{throw Error('closed verification must not mutate') }};
  await assert.rejects(bookingSession.handler(lateAccessCtx,{bookingId:'late-booking',accountToken:'owner'}),/closed two hours after its scheduled start/);
- await assert.rejects(retryRejected.handler({...lateAccessCtx,runQuery:async ref=>ref==='bookings.verificationAccess'?{...lateBooking,idVerifyStatus:'rejected'}:null},{bookingId:'late-booking',accountToken:'owner'}),/closed two hours after its scheduled start/);
+ await assert.rejects(retryRejected.handler({...lateAccessCtx,runQuery:async ref=>ref==='bookings.verificationAccess'?{...lateBooking,idVerifyStatus:'rejected'}:ref==='accounts._ownsRental'?true:null},{bookingId:'late-booking',accountToken:'owner'}),/closed two hours after its scheduled start/);
+ for(const target of [null, lateBooking, {...lateBooking,idVerifyStatus:'rejected'}, {...lateBooking,status:'returned'}]) {
+  const outsider={runQuery:async ref=>ref==='bookings.verificationAccess'?target:false,runMutation:async()=>{throw Error('outsider must not mutate')}};
+  await assert.rejects(bookingSession.handler(outsider,{bookingId:'late-booking',accountToken:'outsider'}),/sign in to verify/i,'session opening must not disclose another rental’s state');
+  await assert.rejects(retryRejected.handler(outsider,{bookingId:'late-booking',accountToken:'outsider'}),/sign in to retry/i,'retry must not disclose another rental’s state');
+ }
  assert.equal(blockedFetches,0,'the closed rental cannot create, reopen, or retry a Didit session');global.fetch=priorFetch;
  const lateRow=put('bookings',lateBooking),lateEvent={bookingId:lateRow._id,sessionId:lateRow.diditSessionId,eventId:'late-approved-event',status:'verified',providerStatus:'Approved',poaPostcodes:[],eventAt:lateDeadline,decisionAt:lateDeadline,checks:{identity:'approved',selfie:'approved',address:'approved'}};
  assert.equal(await setDiditResult.handler(ctx,lateEvent),true,'a late webhook is acknowledged to stop provider retries');
  assert.equal(lateRow.status,'pending_verification','a late approval does not confirm or cancel the paid rental');
  assert.equal(lateRow.idVerifyStatus,'processing','a late approval is not accepted as verification');
  assert.equal(lateRow.verificationLateBlockedEventId,lateEvent.eventId,'the late provider event is recorded for audit');
+ assert.equal(lateRow.verificationEvidenceRevision,1,'a blocked late provider decision invalidates earlier manual evidence');
  assert.equal(lateRow.verificationLateBlockedEventAt,lateDeadline,'the provider event timestamp is retained as a separate stale-event fence');
  assert.equal(lateRow.verificationLateBlockedDecisionAt,lateDeadline,'the provider decision timestamp is retained separately from the local event fence');
  assert.equal(lateRow.verificationLateBlockedProviderStatus,'Approved','the renter/admin UI can distinguish a final Didit approval from a Didit review hold');
@@ -75,6 +135,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  assert.equal(lateAlert()?.title,'Didit approved after cutoff','a paid booking with a late Didit approval creates an actionable owner alert');
  assert(!scheduledJobs.some(([,ref,args])=>String(ref).includes('confirmAfterVerification')&&args.bookingId===lateRow._id),'a blocked late approval never schedules automatic booking confirmation');
  assert.equal(await setDiditResult.handler(ctx,lateEvent),true,'a duplicate blocked webhook is acknowledged');
+ assert.equal(lateRow.verificationEvidenceRevision,1,'duplicate blocked events do not change the evidence revision');
  assert.equal(tables.get('admin_notifications').filter(row=>row.eventKey===lateAlertKey).length,1,'replaying the same late approval does not duplicate the owner alert');
  const staleAfterBlocked={...lateEvent,eventId:'older-approval-delivered-late',eventAt:lateDeadline-1,decisionAt:lateDeadline-2};
  assert.equal(await setDiditResult.handler(ctx,staleAfterBlocked),true,'a provider event older than the blocked late result is acknowledged without applying');
@@ -82,6 +143,10 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  assert.equal(lateRow.diditEventId,undefined,'a stale provider event does not advance the accepted event fence');
  assert.equal(lateRow.verificationLateBlockedEventId,lateEvent.eventId,'the latest blocked provider event remains auditable');
  assert.equal(lateAlert()?.read,false,'a stale event does not resolve the late approval alert');
+ const futureOverride=put('bookings',{...lateBooking,_id:'future-override-booking',verificationLateOverrideAt:Date.now()+86400000});
+ await setDiditResult.handler(ctx,{...lateEvent,bookingId:futureOverride._id,eventId:'future-override-approval'});
+ assert.equal(futureOverride.idVerifyStatus,'processing','a future-dated override cannot authorize a late provider approval');
+ assert.equal(futureOverride.verificationLateBlockedEventId,'future-override-approval','the late provider result remains auditable');
  const staleLate=put('bookings',{...lateBooking,_id:'stale-late-approval',diditEventId:'newer-provider-event',diditEventAt:lateDeadline+60_000});
  await setDiditResult.handler(ctx,{...lateEvent,bookingId:staleLate._id,eventId:'stale-late-provider-event',eventAt:lateDeadline});
  assert.equal(staleLate.verificationLateBlockedEventId,undefined,'an older approval cannot mark a newer provider decision as blocked');
@@ -91,6 +156,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const messagesBeforeReopenedReview=verificationMessages.length;
  assert.equal(await setDiditResult.handler(ctx,{bookingId:previouslyApproved._id,sessionId:previouslyApproved.diditSessionId,eventId:'late-review-after-approved',status:'manual_review',providerStatus:'In Review',eventAt:Date.now(),poaPostcodes:[],checks:{identity:'approved',selfie:'approved',address:'approved'}}),true,'a provider In Review event from the original session is accepted');
  assert.equal(previouslyApproved.idVerifyStatus,'manual_review','a later Didit review disables the previously approved reuse pass');
+ assert.equal(previouslyApproved.verificationEvidenceRevision,1,'a changed provider decision advances the evidence revision');
  assert.equal(previouslyApproved.status,'pending_verification','the rental waits while Didit itself requires human review');
  assert.equal(previouslyApproved.verificationExpiresAt,undefined,'the original 90-day reuse window is revoked while Didit reviews the case');
  assert.notEqual(previouslyApproved.diditEventId,'approved-event-123','the accepted review advances the provider event fence');
@@ -114,7 +180,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   assert.equal(override.allowed,true);assert.ok(lateRow.verificationLateOverrideAt,'the override is audited and saved only on this booking');
   assert.equal(scheduledJobs.at(-1)[2].bookingId,lateRow._id,'the one-rental override queues a Didit refresh immediately');
   assert.match(String(scheduledJobs.at(-1)[1]),/reconcileLateVerificationOverride/,'the override uses the guarded Didit reconciliation action');
-  assert.equal(verificationWindowClosed(lateRow,lateDeadline),false);
+  assert.equal(verificationWindowClosed(lateRow,lateRow.verificationLateOverrideAt),false);
   const acceptedLateApproval=await setDiditResult.handler(ctx,{...lateEvent,eventId:'late-approved-after-override',eventAt:lateDeadline+1});
   assert.equal(acceptedLateApproval,true);assert.equal(lateRow.idVerifyStatus,'verified','the explicit per-rental override allows Didit’s final approval to flow through');
   assert.equal(lateRow.verificationLateBlockedProviderStatus,undefined,'an accepted result clears the stale blocked-approval marker');
@@ -127,9 +193,30 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const account={_id:'account-1',email:booking.guestEmail};
  let mutations=[],gets=0,claim=true;
  const provider={session_id:booking.diditSessionId,session_kind:'user',vendor_data:'dbc-booking-booking-1',contact_details:{email:booking.guestEmail},workflow_id:'workflow-1',status:'In Review',id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'In Review'}],poa_verifications:[{status:'In Review'}]};
- const actionCtx={runQuery:async ref=>ref==='bookings.verificationAccess'?booking:account,runMutation:async(ref,a)=>{mutations.push([ref,a]);return ref==='bookings.claimDiditProgressRefresh'?claim:true;}};
+ const claimValue=()=>claim?{sessionId:booking.diditSessionId,email:booking.guestEmail,eventId:booking.diditEventId??null,eventAt:booking.diditEventAt??null,manualDecisionAt:booking.diditManualDecisionAt??null,lateEventId:booking.verificationLateBlockedEventId??null,lateEventAt:booking.verificationLateBlockedEventAt??null,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(booking),ownerAccountId:'account-1',readGeneration:1}:false;
+ const actionCtx={runQuery:async(ref,args)=>ref==='bookings.verificationAccess'?booking:ref==='accounts._ownsRental'?args.token==='owner':account,runMutation:async(ref,a)=>{mutations.push([ref,a]);return ref==='bookings.claimDiditProgressRefresh'?claimValue():true;}};
  const previousFetch=global.fetch;
  try{
+  const auditMarker='c'.repeat(32),auditStartedAt=Date.now()-1000;
+  const auditBooking={...booking,status:'confirmed',idVerifyStatus:'rejected',lineItems:[{start:Date.now()+86400000,end:Date.now()+2*86400000,pickupTime:'10:00'}],diditReviewClaim:{requestId:'retry-audit',sessionId:booking.diditSessionId,decision:'renter-resubmit',startedAt:auditStartedAt,outcomeUnknown:true,auditMarker}};
+  const auditReport={...provider,status:'Approved',decision_trace:{decided_at:new Date().toISOString()},id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}]};
+  let auditComment=`retry\n[DBC review ${auditMarker}]`,auditTime=new Date().toISOString(),auditReconciliations=0;
+  const auditCtx={runQuery:async()=>auditBooking,runMutation:async(ref,args)=>{if(ref==='bookings.claimDiditProgressRefresh')return true;if(ref==='diditReviewClaims.reconcileConfirmed'){auditReconciliations++;assert.equal(args.providerStatus,'Approved');assert.equal(args.expectedMarker,auditMarker);return true;}return true;}};
+  global.fetch=async url=>({ok:true,json:async()=>String(url).includes('/reviews/')?{results:[{activity_type:'STATUS_UPDATED',actor_type:'API_KEY',new_status:'Resubmitted',comment:auditComment,created_at:auditTime}]}:auditReport});
+  assert.equal((await refreshForGaffer.handler(auditCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'updated','a matching provider audit resolves a renter retry followed by approval');
+  assert.equal(auditReconciliations,1);
+  auditComment='different request';
+  assert.equal((await refreshForGaffer.handler(auditCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'decision_uncertain','an approval without the exact retry audit remains fenced');
+  assert.equal(auditReconciliations,1,'a different provider audit cannot release the claim');
+  auditComment=`retry\n[DBC review ${auditMarker}]`;auditTime=new Date(auditStartedAt-120000).toISOString();
+  assert.equal((await refreshForGaffer.handler(auditCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'decision_uncertain','an old provider audit cannot resolve a later retry');
+  assert.equal(auditReconciliations,1);
+  auditBooking.diditReviewClaim.decision='resubmit';auditTime=new Date().toISOString();
+  assert.equal((await refreshForGaffer.handler(auditCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'updated','an exact admin-requested resubmission audit also resolves after the renter is approved');
+  assert.equal(auditReconciliations,2,'admin resubmission follows the same audited recovery path as a renter retry');
+  auditComment='different request';
+  assert.equal((await refreshForGaffer.handler(auditCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'decision_uncertain','a later approval cannot release an unrelated admin decision');
+  assert.equal(auditReconciliations,2);
   global.fetch=async()=>{gets++;return{ok:true,json:async()=>provider}};
   const gafferCtx={...actionCtx,runQuery:async(ref,args)=>{assert.equal(ref,'chat._gafferVerificationAccess');assert.deepEqual(args,{accountId:'account-1',bookingId:'booking-1'});return booking;}};
   assert.equal((await refreshForGaffer.handler(gafferCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'updated');
@@ -138,11 +225,11 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   await assert.rejects(refreshForGaffer.handler(deniedCtx,{accountId:'other',bookingId:'booking-1'}),/unavailable/);assert.equal(gets,beforeDenied);
   mutations=[];global.fetch=async()=>{throw Error('provider unavailable')};
   await assert.rejects(refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'}),/Could not check the current verification decision/);
-  assert.deepEqual(mutations.filter(([ref])=>ref==='bookings.flagDiditProcessingFailure'),[['bookings.flagDiditProcessingFailure',{bookingId:'booking-1',sessionId:booking.diditSessionId}]],'authenticated refresh failure alerts the owner for the bound session');
+  assert.deepEqual(mutations.filter(([ref])=>ref==='bookings.recordDiditReconcileFailure'),[['bookings.recordDiditReconcileFailure',{bookingId:'booking-1',...claimValue()}]],'authenticated refresh failure records the fenced owner alert');
   mutations=[];
   await assert.rejects(refreshForGaffer.handler(gafferCtx,{accountId:'account-1',bookingId:'booking-1'}),/Could not check the current verification decision/);
-  assert.equal(mutations.filter(([ref])=>ref==='bookings.flagDiditProcessingFailure').length,1,'Gaffer refresh failure uses the same owner alert');
-  const alertDown={...actionCtx,runMutation:async(ref,args)=>{mutations.push([ref,args]);if(ref==='bookings.flagDiditProcessingFailure')throw Error('alert unavailable');return true;}};
+  assert.equal(mutations.filter(([ref])=>ref==='bookings.recordDiditReconcileFailure').length,1,'Gaffer refresh failure uses the same owner alert');
+  const alertDown={...actionCtx,runMutation:async(ref,args)=>{mutations.push([ref,args]);if(ref==='bookings.recordDiditReconcileFailure')throw Error('alert unavailable');return ref==='bookings.claimDiditProgressRefresh'?claimValue():true;}};
   const previousError=console.error;console.error=()=>{};
   try { await assert.rejects(refreshProgress.handler(alertDown,{bookingId:'booking-1',accountToken:'owner'}),/Could not check the current verification decision/,'alert failure must not hide the original provider failure'); }
   finally { console.error=previousError; }
@@ -151,6 +238,17 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');
   const saved=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];
   assert.equal(saved.status,'manual_review');assert.deepEqual(saved.checks,{identity:'approved',selfie:'review',address:'review'});
+  const unchangedBooking={...booking,status:'pending_verification',idVerifyStatus:saved.status,diditProviderStatus:'In Review',verificationChecks:saved.checks,verificationNote:saved.note};
+  const claimSnapshot={sessionId:unchangedBooking.diditSessionId,email:unchangedBooking.guestEmail,eventId:null,eventAt:null,manualDecisionAt:null,lateEventId:null,lateEventAt:null,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(unchangedBooking),ownerAccountId:'account-1',readGeneration:42};
+  let successfulRead;
+  const unchangedCtx={runQuery:async()=>unchangedBooking,runMutation:async(ref,args)=>{if(ref==='bookings.claimDiditProgressRefresh')return claimSnapshot;if(ref==='bookings.markDiditSuccessfulRead')successfulRead=args;return true;}};
+  assert.equal((await refreshForGaffer.handler(unchangedCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'unchanged');
+  assert.equal(successfulRead.readGeneration,42,'the unchanged read advances the database-issued generation');
+  const legacyReview={...unchangedBooking,diditProviderStatus:undefined};
+  let recoveredStatus;
+  const legacyCtx={runQuery:async()=>legacyReview,runMutation:async(ref,args)=>{if(ref==='bookings.claimDiditProgressRefresh')return {...claimSnapshot,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(legacyReview)};if(ref==='bookings.setDiditResult')recoveredStatus=args;return true;}};
+  assert.equal((await refreshForGaffer.handler(legacyCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'updated');
+  assert.equal(recoveredStatus.providerStatus,'In Review','legacy reviews backfill the real provider decision on refresh');
   assert.equal(saved.sessionId,booking.diditSessionId);
   assert.equal(saved.expectedEventId,null);assert.equal(saved.expectedEventAt,null);assert.equal(saved.expectedManualDecisionAt,null);
   const concurrent=put('bookings',{_id:'booking-1',verificationProvider:'didit',status:'confirmed',diditSessionId:booking.diditSessionId,diditEventId:'webhook-arrived',diditEventAt:Date.now()});
@@ -170,7 +268,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   assert(!staleReadCalls.some(([ref])=>ref==='bookings.flagDiditProcessingFailure'),'a concurrent provider event is not mislabeled as a Didit processing failure');
   mutations=[];gets=0;claim=false;
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'throttled');assert.equal(gets,0);assert(!mutations.some(([ref])=>ref==='bookings.setDiditResult'));claim=true;
-  const foreign={...actionCtx,runQuery:async ref=>ref==='bookings.verificationAccess'?booking:{_id:'someone-else',email:'other@example.test'}};
+  const foreign={...actionCtx,runQuery:async ref=>ref==='bookings.verificationAccess'?booking:ref==='accounts._ownsRental'?false:{_id:'someone-else',email:'other@example.test'}};
   await assert.rejects(refreshProgress.handler(foreign,{bookingId:'booking-1',accountToken:'other'}),/Sign in/);assert.equal(gets,0);
   await assert.rejects(refreshProgress.handler(actionCtx,{bookingId:'booking-1',checkoutSessionId:'cs_unrelated'}),/Sign in/);assert.equal(gets,0);
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',checkoutSessionId:'cs_bound'});assert.equal(gets,1);
@@ -180,6 +278,12 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   }
   provider.status='Approved';provider.decision_trace={decided_at:'2026-11-05T16:41:24.177118Z',decided_by:'manual',automatic_status:'In Review'};provider.id_verifications=[{status:'Approved'}];provider.liveness_checks=[{status:'Approved'}];provider.face_matches=[{status:'Approved'}];provider.poa_verifications=[{status:'Approved'}];mutations=[];
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'verified','Didit approval with all required checks passes');assert.deepEqual(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].checks,{identity:'approved',selfie:'approved',address:'approved'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].decisionAt,Date.parse(provider.decision_trace.decided_at),'the provider decision time is retained separately from the later refresh time');
+  for(const field of ['id_verifications','liveness_checks','face_matches','poa_verifications']){
+   const original=provider[field];provider[field]=[{status:'Skipped'}];mutations=[];
+   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});
+   assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'manual_review',`${field}: a skipped required check cannot grant a pass even when the overall session says Approved`);
+   provider[field]=original;
+  }
   Object.assign(booking,{status:'pending_verification',idVerifyStatus:'manual_review',lineItems:[{start:Date.UTC(2026,10,6),end:Date.UTC(2026,10,7),pickupTime:'16:00'}],pickupTime:'16:00'});mutations=[];
   const delayedFinalApproval=await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});const delayedApprovalArgs=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];
   assert.equal(delayedFinalApproval.status,'updated','an existing session can reconcile an approval made before the deadline after the rental window closes');assert.equal(delayedApprovalArgs.status,'verified');assert.ok(delayedApprovalArgs.decisionAt<verificationDeadlineAt(booking)&&delayedApprovalArgs.eventAt>verificationDeadlineAt(booking),'the provider decision time, not delayed delivery time, determines eligibility');
@@ -193,12 +297,16 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'verified','Didit approval is not blocked by unavailable cross-account matching');
   provider.id_verifications=[{status:'Approved',full_name:'Test Rental Customer',date_of_birth:'1990-01-01'}];mutations=[];
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'verified');
-  const approvedResult=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];Object.assign(booking,{idVerifyStatus:'verified',verificationChecks:approvedResult.checks,verificationNote:approvedResult.note,documentExpiresAt:approvedResult.documentExpiresAt,renterPersonKey:approvedResult.personKey,identityRiskNotice:'The overlapping allocation needs attention'});mutations=[];
+  const approvedResult=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];Object.assign(booking,{idVerifyStatus:'verified',idVerificationSource:'didit',diditProviderStatus:'Approved',idVerifiedAt:approvedResult.decisionAt,diditDecisionAt:approvedResult.decisionAt,diditSessionApprovalSeen:true,verificationChecks:approvedResult.checks,verificationNote:approvedResult.note,documentExpiresAt:approvedResult.documentExpiresAt,renterPersonKey:approvedResult.personKey,identityRiskNotice:'The overlapping allocation needs attention'});mutations=[];
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');assert(mutations.some(([ref])=>ref==='bookings.setDiditResult'),'An unchanged provider decision still re-evaluates an existing advisory');
   provider.id_verifications=[{status:'Approved'}];booking.identityRiskNotice='Didit approved the identity, but cross-account identity matching is unavailable.';booking.renterPersonKey=undefined;mutations=[];
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'confirmation_retry_queued');assert(!mutations.some(([ref])=>ref==='bookings.setDiditResult'),'An unchanged missing-key advisory does not repeatedly write');assert(mutations.some(([ref])=>ref==='bookings.retryPaidDiditConfirmation'),'A provider-approved paid rental that remains pending re-enters the checkout/stock confirmation path');
+  const originalDecisionTrace=provider.decision_trace;provider.decision_trace={...originalDecisionTrace,decided_at:new Date(approvedResult.decisionAt+1000).toISOString()};mutations=[];
+  assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'confirmation_retry_queued');assert(!mutations.some(([ref])=>ref==='bookings.setDiditResult'),'A later approval refresh does not repeatedly rewrite the retained original decision');
+  provider.decision_trace={...originalDecisionTrace,decided_at:new Date(approvedResult.decisionAt-1000).toISOString()};mutations=[];
+  assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');assert(mutations.some(([ref])=>ref==='bookings.setDiditResult'),'An earlier provider decision still reconciles the approval date');provider.decision_trace=originalDecisionTrace;
   provider.id_verifications=[{status:'Approved',full_name:'Test Rental Customer',date_of_birth:'1990-01-01'}];mutations=[];assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');assert(mutations.some(([ref])=>ref==='bookings.setDiditResult'),'A newly available key re-evaluates and can clear the advisory');
-  booking.identityRiskNotice='Didit approved the identity, but cross-account identity matching is unavailable.';booking.renterPersonKey=approvedResult.personKey;provider.id_verifications=[{status:'Approved'}];mutations=[];
+  booking.identityRiskNotice='Didit approved the identity, but cross-account identity matching is unavailable.';booking.renterPersonKey=approvedResult.personKey;booking.diditPersonKeySessionId=booking.diditSessionId;provider.id_verifications=[{status:'Approved'}];mutations=[];
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');assert(mutations.some(([ref])=>ref==='bookings.setDiditResult'),'An approved refresh clears a stale missing-key advisory when this booking already has its trusted identity key');
   Object.assign(booking,{status:'returned',returnedAt:Date.now()-86400000,idVerifyStatus:'manual_review'});provider.status='Approved';provider.decision_trace={decided_at:'2026-11-05T16:41:24.177118Z',decided_by:'manual',automatic_status:'In Review'};mutations=[];gets=0;
   assert.equal((await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated','a recent returned rental can reconcile a missed final Didit approval');
@@ -211,14 +319,17 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const alertBooking=put('bookings',{accountId:owner._id,status:'confirmed',verificationProvider:'didit',diditSessionId:'alert-session',guestEmail:owner.email});
  const scheduled=[],alertCtx={db,scheduler:{runAfter:async(...args)=>scheduled.push(args)}};
  const bookingHandlers=load('convex/bookings.ts');
- const refreshCtx={runQuery:async ref=>ref==='bookings.verificationAccess'?alertBooking:owner,runMutation:async(ref,args)=>{
+ const refreshCtx={runQuery:async ref=>ref==='bookings.verificationAccess'?alertBooking:ref==='accounts._ownsRental'?true:owner,runMutation:async(ref,args)=>{
   if(ref==='bookings.claimDiditProgressRefresh')return bookingHandlers.claimDiditProgressRefresh.handler(alertCtx,args);
-  if(ref==='bookings.flagDiditProcessingFailure')return bookingHandlers.flagDiditProcessingFailure.handler(alertCtx,args);
+  if(ref==='bookings.recordDiditReconcileFailure')return bookingHandlers.recordDiditReconcileFailure.handler(alertCtx,args);
   throw Error('Unexpected mutation');
  }};
  global.fetch=async()=>{throw Error('synthetic provider outage')};
  try {await assert.rejects(refreshProgress.handler(refreshCtx,{bookingId:alertBooking._id,accountToken:'owner'}),/Could not check the current verification decision/);}
  finally {global.fetch=previousFetch;}
+ const pendingAlert=(tables.get('didit_reconcile_alerts')??[]).find(row=>row.bookingId===alertBooking._id);
+ assert.ok(pendingAlert,'a real authorized refresh failure records a durable alert');
+ await load('convex/diditSweep.ts').deliverFailureAlert.handler(alertCtx,{alertId:pendingAlert._id});
  const incident=(tables.get('admin_notifications')??[]).find(row=>row.bookingId===alertBooking._id&&row.kind==='verification_failure');
  assert.ok(incident,'a real authorized refresh failure creates a durable owner incident');
  assert.match(incident.body,/verification processing could not complete/i);
@@ -228,7 +339,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const latePollBooking=put('bookings',{_id:'late-poll-booking',accountId:latePollOwner._id,guestEmail:latePollOwner.email,status:'pending_verification',verificationProvider:'didit',diditSessionId:'late-poll-session',idVerifyStatus:'processing',checkoutPaidAt:Date.now()-86400000,lineItems:[{start:latePollStart,end:latePollStart+86400000,pickupTime:'16:00'}]});
  const latePollDeadline=verificationDeadlineAt(latePollBooking);
  const latePollProvider={session_id:latePollBooking.diditSessionId,session_kind:'user',vendor_data:`dbc-booking-${latePollBooking._id}`,contact_details:{email:latePollOwner.email},workflow_id:'workflow-1',status:'Approved',decision_trace:{decided_at:new Date(latePollDeadline+60000).toISOString(),decided_by:'manual'},id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}]};
- const latePollCtx={runQuery:async(ref)=>ref==='bookings.verificationAccess'?latePollBooking:ref==='accounts._byToken'?latePollOwner:null,runMutation:async(ref,args)=>{
+ const latePollCtx={runQuery:async(ref)=>ref==='bookings.verificationAccess'?latePollBooking:ref==='accounts._ownsRental'?true:ref==='accounts._byToken'?latePollOwner:null,runMutation:async(ref,args)=>{
   if(ref==='bookings.claimDiditProgressRefresh')return true;
   if(ref==='bookings.setDiditResult')return bookingHandlers.setDiditResult.handler(alertCtx,args);
   if(ref==='bookings.flagDiditProcessingFailure')return bookingHandlers.flagDiditProcessingFailure.handler(alertCtx,args);
@@ -256,18 +367,20 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  assert.equal(latePollAccepted,true,'an explicitly overridden provider approval applies through the ordinary verification path');
  assert((tables.get('admin_notifications')??[]).filter(row=>row.bookingId===latePollBooking._id&&row.title==='Didit approved after cutoff').every(row=>row.read),'accepting the overridden result resolves all prior alerts for the same Didit session');
  const row=put('bookings',{_id:'claimed-booking',status:'confirmed',diditSessionId:'claimed-session'});
- assert.equal(await claimDiditProgressRefresh.handler(ctx,{bookingId:row._id,sessionId:row.diditSessionId}),true);
+ assert.equal((await claimDiditProgressRefresh.handler(ctx,{bookingId:row._id,sessionId:row.diditSessionId})).sessionId,row.diditSessionId);
+ assert.equal(row.diditReconciledAt,undefined,'claiming an interactive read cannot pretend the provider returned and deprioritize the sweep');
+ assert.ok(row.diditProgressReadAt,'interactive provider reads use their own throttle clock');
  assert.equal(await claimDiditProgressRefresh.handler(ctx,{bookingId:row._id,sessionId:row.diditSessionId}),false,'concurrent replay throttled');
  assert.equal(await claimDiditProgressRefresh.handler(ctx,{bookingId:row._id,sessionId:'changed-session'}),false);
  await ctx.db.patch(row._id,{status:'cancelled',diditReconciledAt:0});assert.equal(await claimDiditProgressRefresh.handler(ctx,{bookingId:row._id,sessionId:row.diditSessionId}),false);
- const ready={status:'confirmed',idVerifyStatus:'verified',idVerifiedAt:Date.now(),depositHoldAmount:100,depositHoldStatus:'held',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
+ const ready={status:'confirmed',idVerifyStatus:'verified',verificationProvider:'didit',idVerificationSource:'didit',idVerifiedAt:Date.now(),depositHoldAmount:100,depositHoldStatus:'held',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
   const paidPending={...ready,status:'pending_verification'};
   assert.equal(rentalProgress(paidPending).index,1,'Paid pending verification is past the payment stage');
   assert.match(rentalProgress(paidPending).caption,/Verification passed.*confirming/,'A paid and verified rental reports confirmation in progress');
   assert.doesNotMatch(rentalStageLabel(paidPending),/payment/i,'Paid renters must not be told to pay again');
  assert.equal(rentalStageLabel({...ready,idVerifyStatus:'processing'}),'Awaiting verification');
  assert.equal(rentalStageLabel({...ready,verificationChecks:{...ready.verificationChecks,address:'review'}}),'Awaiting verification');
- assert.equal(rentalStageLabel({...ready,verificationArchiveReady:false}),'Document storage not confirmed');
+ assert.equal(rentalStageLabel({...ready,verificationArchiveReady:false}),'Verification approved','a confirmed rental does not wait for the separate archive');
  assert.equal(rentalStageLabel({...ready,requiresDroneLicence:true,droneLicenceStatus:'review'}),'Awaiting drone licence');
  assert.equal(rentalStageLabel({...ready,verificationExpiresAt:Date.now()-1}),'Verification approved','the first complete approval grants the full 90-day window despite a stale legacy expiry');
  assert.equal(rentalStageLabel({...ready,idVerifiedAt:Date.now()-91*86400000}),'Verification approved','an already confirmed rental remains approved after the reusable account pass expires');

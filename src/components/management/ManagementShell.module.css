@@ -16,23 +16,21 @@
   .management .shell[data-management-role=admin][data-management-screen=accounts] .content { max-width:none; padding:24px 6px 24px 20px; }
 }
 @media (max-width: 640px) { .managementHeader { gap: 9px; padding: 8px 12px; min-height: 60px; } .managementHeader .headerLogo { font-size: 15px; gap: 3px; } .managementHeader .headerLogo small { display: none; } .managementHeader .breadcrumb { gap: 6px; } .managementHeader .breadcrumb i { display: inline; } .managementHeader .actor > span:not(.avatar) { display: none; } .managementHeader .actor { gap: 5px; } .managementHeader .avatar { display: none; } }
-@media (max-width: 400px) {
-  .management:has(.shell[data-management-role="renter"]) .managementHeader { gap: 5px; padding-inline: 8px; }
-  .management:has(.shell[data-management-role="renter"]) .managementHeader .headerLogo { font-size: 13px; gap: 2px; }
-  .management:has(.shell[data-management-role="renter"]) .managementHeader .breadcrumb { min-width: 0; gap: 2px; font-size: 9px; }
-  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] { gap: 2px; }
+@media (max-width: 640px) {
+  .management:has(.shell[data-management-role="renter"]) .managementHeader { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 9px; padding: 8px 12px; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader .breadcrumb { min-width: 0; font-size: 11px; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader .actor { grid-column: 1 / -1; justify-content: flex-end; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] { gap: 6px; }
   .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] > a,
   .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] > button,
-  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] > div > button { width: 28px !important; height: 28px !important; }
-  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-credit-shortcut"] { width: 28px !important; min-width: 28px !important; height: 28px !important; padding-inline: 0; font-size: 8px; white-space: nowrap; }
-}
-@media (min-width: 401px) and (max-width: 640px) {
-  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-credit-shortcut"] { width: 32px !important; min-width: 32px !important; height: 32px !important; padding-inline: 0; font-size: 8px; white-space: nowrap; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-top-actions"] > div > button { min-width: 44px; height: 44px; }
+  .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-credit-shortcut"] { width: auto; padding-inline: 10px; font-size: 11px; white-space: nowrap; }
 }
 @media (max-width: 640px) {
   .management:has(.shell[data-management-role=admin][data-management-screen=accounts]) .managementHeader { gap: 6px; padding-inline: 9px; }
   .management:has(.shell[data-management-role=admin][data-management-screen=accounts]) .managementHeader .headerLogo { font-size: 14px; gap: 2px; }
   .management:has(.shell[data-management-role=admin][data-management-screen=accounts]) .managementHeader .breadcrumb { gap: 4px; font-size: 10px; }
+  .management .shell[data-management-role=admin][data-management-screen=accounts] .content { padding-top: 8px; }
 }
 .shell { font-family:var(--font-inter, Arial),sans-serif; --management-copper: #bd8d6c; display: grid; grid-template-columns: 237px minmax(0, 1fr); min-height: calc(100dvh - var(--management-site-header-height)); position: relative; isolation: isolate; background: #171817; color: #eeeae4; }
 .sidebar { background: #101213; border-right: 1px solid #ffffff0f; display: flex; flex-direction: column; position: sticky; top: var(--management-site-header-height); height: calc(100dvh - var(--management-site-header-height)); overflow-y: auto; }

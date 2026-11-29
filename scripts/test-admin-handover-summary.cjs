@@ -34,19 +34,39 @@ const rental = {
   lineItems: [{ start: Date.UTC(2027, 0, 4), end: Date.UTC(2027, 0, 5), pickupTime: "09:00", returnTime: "18:00" }],
 };
 let html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, { booking: rental }));
+assert.match(html, /data-testid="admin-handover-summary" tabindex="-1"/, "Admin search can focus the handover summary without changing the rental");
 assert.match(html, /Delivery \+ return collection/);
 assert.match(html, /12 North Road/);
 assert.match(html, /WC2N 5EJ/);
 assert.match(html, /Delivery time/);
 assert.match(html, /Return collection/);
-assert.match(html, /09:00/);
-assert.match(html, /18:00/);
+assert.match(html, /4 Jan 2027 · 09:00/);
+assert.match(html, /5 Jan 2027 · 18:00/);
+assert.doesNotMatch(html, /Times by item/, "a shared schedule should not repeat each item");
+
+html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
+  booking: { ...rental, lineItems: [
+    { ...rental.lineItems[0], title: "Camera", qty: 2 },
+    { ...rental.lineItems[0], title: "Lens", returnTime: "16:00" },
+    { ...rental.lineItems[0], title: "Tripod", pickupTime: null },
+  ] },
+}));
+assert.match(html, /Times by item/);
+assert.match(html, /Camera ×2/);
+assert.match(html, /Lens/);
+assert.match(html, /5 Jan 2027 · 16:00/);
+assert.match(html, /Time to confirm/, "explicit unknown item time must not inherit the booking time");
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "delivery", deliveryLegs: "one_way", address: "12 North Road, London, WC2N 5EJ", lineItems: rental.lineItems },
+  pickupAddress: "The Grand Building, Trafalgar Square, London, WC2N 5EJ",
+  pickupInstructions: "Meet outside Waterstones at the confirmed time.",
 }));
 assert.match(html, /One-way delivery/);
-assert.match(html, /Return to The Grand Building, Trafalgar Square, London, WC2N 5EJ · 18:00/);
+assert.match(html, /Return address/);
+assert.match(html, /Meet outside Waterstones at the confirmed time/, "one-way returns retain the configured meeting instructions");
+assert.match(html, /The Grand Building, Trafalgar Square, London, WC2N 5EJ/);
+assert.match(html, /5 Jan 2027 · 18:00/);
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "delivery", address: "12 North Road, London, WC2N 5EJ", lineItems: rental.lineItems },
@@ -60,10 +80,26 @@ assert.match(html, /Address not recorded/);
 assert.match(html, /Not recorded/);
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
+  booking: { fulfilment: "delivery", address: "12 North Road, WC2N 5EJ, formerly SW1A 1AA", lineItems: rental.lineItems },
+}));
+assert.match(html, /Check address/, "ambiguous postcodes must not select the first match");
+assert.match(html, /Confirm the postcode with the renter before dispatch/);
+
+html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
+  booking: { fulfilment: "delivery", address: "12 North Road, London, wc2n5ej", lineItems: rental.lineItems },
+}));
+assert.match(html, /WC2N 5EJ/, "canonical postcode format is readable when entered without spaces");
+
+html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "pickup", lineItems: rental.lineItems },
+  pickupAddress: "The Grand Building, Trafalgar Square, London, WC2N 5EJ\nPlease meet us outside the Waterstones bookstore.",
 }));
 assert.match(html, /Trafalgar Square/);
 assert.match(html, /Waterstones bookstore/);
 assert.doesNotMatch(html, /Delivery address/);
+
+html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, { booking: { fulfilment: "pickup", lineItems: rental.lineItems } }));
+assert.match(html, /Address unavailable/, "missing authenticated settings must not expose a fallback address");
+assert.doesNotMatch(html, /Grand Building|Waterstones|WC2N 5EJ/);
 
 console.log("Admin handover summary: delivery mode, full address/postcode, per-leg times, one-way return and pickup display passed.");

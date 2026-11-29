@@ -6,11 +6,33 @@ const { load: loadProjectModule } = require("./lib/rentalTestHarness.cjs");
 const chatLinks = loadProjectModule("src/lib/chatLinks.ts");
 const supportActions = loadProjectModule("shared/gafferSupportActions.ts");
 
+for (const [path, label] of [
+  ["/gear", "Browse equipment"],
+  ["/gear/sony-fx3", "View equipment"],
+  ["/cart", "View your basket"],
+  ["/cart/quote/example", "View your quoted basket"],
+  ["/checkout", "Continue checkout"],
+  ["/account", "Open your account"],
+  ["/account/verification/booking123", "Continue verification"],
+  ["/legal/delivery-disclaimer", "Read delivery terms"],
+]) {
+  assert.equal(chatLinks.resolveRentalChatLink(path)?.label, label, `Bare ${path} explains its destination`);
+}
+assert.equal(chatLinks.resolveRentalChatLink("/gear/sony-fx3", "See the FX3")?.label, "See the FX3", "A meaningful supplied action label is preserved");
+assert.equal(chatLinks.resolveRentalChatLink("https://verify.didit.me/session/abc")?.ariaLabel, "Continue verification (opens in a new tab)", "Screen readers hear the visible verification action and its new-tab behaviour");
+assert.equal(chatLinks.resolveRentalChatLink("https://maps.google.com/maps?q=London", "View pickup map")?.ariaLabel, "View pickup map (opens in a new tab)", "Custom action labels stay understandable when opening a new tab");
+
 const duplicateEmailMessage = "Contact email: dbcinemarentals@gmail.com.\n\n[Email the team](mailto:dbcinemarentals@gmail.com)";
 assert.equal(chatLinks.removeRedundantBusinessEmailLines(duplicateEmailMessage, "dbcinemarentals@gmail.com"), "\n[Email the team](mailto:dbcinemarentals@gmail.com)",
   "rental chat keeps one clear email button instead of an orphaned duplicate contact label");
 assert.equal(chatLinks.removeRedundantBusinessEmailLines("Contact email: dbcinemarentals@gmail.com", "dbcinemarentals@gmail.com"), "Contact email: dbcinemarentals@gmail.com",
   "an email address stays visible when the message has no explicit email action");
+assert.equal(chatLinks.removeRedundantBusinessEmailLines("dbcinemarentals@gmailXcom\n[Email](mailto:dbcinemarentals@gmail.com)", "dbcinemarentals@gmail.com"), "dbcinemarentals@gmailXcom\n[Email](mailto:dbcinemarentals@gmail.com)",
+  "a similar but different address is never removed as a duplicate");
+assert.equal(chatLinks.removeRedundantBusinessEmailLines("Contact: dbcinemarentals@gmail.com\n[Email](mailto:dbcinemarentals@gmail.com)", "dbcinemarentals@gmail.com"), "[Email](mailto:dbcinemarentals@gmail.com)",
+  "a contact-labelled standalone address is removed only when the actual email action exists");
+assert.equal(chatLinks.removeRedundantBusinessEmailLines("dbcinemarentals@gmail.com\n[Email](mailto:dbcinemarentals@gmail.com.evil)", "dbcinemarentals@gmail.com"), "dbcinemarentals@gmail.com\n[Email](mailto:dbcinemarentals@gmail.com.evil)",
+  "an unapproved lookalike mailto cannot hide the legitimate contact address");
 
 const root = path.resolve(__dirname, "..");
 const compilerOptions = {
@@ -20,7 +42,7 @@ const compilerOptions = {
   esModuleInterop: true,
 };
 const jsx = (type, props, key) => ({ type, props: props ?? {}, key });
-const emailLink = ({ label, className, ariaLabel }) => jsx("a", { href: "mailto:dbcinemarentals@gmail.com", className, "aria-label": ariaLabel, children: label });
+const emailLink = ({ label, className, ariaLabel }) => jsx("a", { href: "mailto:info@dbcinemarentals.com", className, "aria-label": ariaLabel, children: label });
 const formatterSource = ts.transpileModule(fs.readFileSync(path.join(root, "src/components/chat/FormattedChatMessage.tsx"), "utf8"), {
   compilerOptions,
 }).outputText;
@@ -74,8 +96,17 @@ assert.equal(supportActions.renterExplicitlyRequestedSupport("Could you email th
   "a direct request for the team to contact the renter is recognized");
 assert.equal(supportActions.renterExplicitlyRequestedSupport("Could you recommend a camera?"), false,
   "ordinary gear questions are not mistaken for contact requests");
+for (const text of ["Could you message me the price?", "Please email me the quote.", "Can you call this lens a wide angle?", "Can you call Leo lights LED fixtures?"]) {
+  assert.equal(supportActions.renterExplicitlyRequestedSupport(text), false, `${text} is not a request for human support`);
+}
 assert.equal(supportActions.renterExplicitlyRequestedSupport("Could you connect me with a person?"), true,
   "a direct request to be connected with a person is recognized");
+for (const text of ["I don't want to talk to a person", "You can talk to a human if needed"]) {
+  assert.equal(supportActions.renterExplicitlyRequestedSupport(text), false, text);
+}
+for (const text of ["I'd like to speak with a person", "I don't need a callback and I want to talk to a person"]) {
+  assert.equal(supportActions.renterExplicitlyRequestedSupport(text), true, text);
+}
 assert.equal(supportActions.mayOfferGafferSupportActions({ latestCustomerMessage: "Thanks, that answers my question.", humanRequested: false, resolvedInquiry: true, asksDates: false, asksTimes: false, hasQuote: false }), false,
   "a solved, ordinary question does not receive an unsolicited contact action");
 assert.equal(supportActions.mayOfferGafferSupportActions({ latestCustomerMessage: "Can you recommend a camera?", humanRequested: false, resolvedInquiry: false, asksDates: true, asksTimes: false, hasQuote: false }), false,
@@ -87,6 +118,11 @@ assert.equal(supportActions.mayOfferGafferSupportActions({ latestCustomerMessage
 assert.equal(supportActions.mayOfferGafferSupportActions({ latestCustomerMessage: "That sounds good, thank you.", humanRequested: false, resolvedInquiry: true, asksDates: false, asksTimes: false, hasQuote: false }), false,
   "eligibility uses the actual renter message, not a model-generated support-request classification");
 const gatedAnswer = supportActions.suppressIneligibleGafferSupportActions("The studio opens at 9am. [Open contact form](https://dbcinemarentals.com/contact) or email dbcinemarentals@gmail.com", false);
+const repeatedSuppressed = supportActions.suppressIneligibleGafferSupportActions("The rate is £30. Contact us at https://dbcinemarentals.com/contact\n\nhttps://dbcinemarentals.com/contact", false);
+assert.equal(repeatedSuppressed, "The rate is £30.", "Suppression removes repeated support links across separate paragraphs while preserving the answer");
+const mixedSupport = "The rate is £30. Contact us at https://dbcinemarentals.com/contact\n\n[Email the team](mailto:info@dbcinemarentals.com)\n\nPickup is in Trafalgar Square.";
+assert.equal(supportActions.suppressIneligibleGafferSupportActions(mixedSupport, false), "The rate is £30.\n\nPickup is in Trafalgar Square.", "Repeated different support channels are removed without losing other paragraphs");
+assert.equal(supportActions.suppressIneligibleGafferSupportActions(mixedSupport, true), mixedSupport, "An eligible human-support request keeps all supplied actions");
 assert.equal(gatedAnswer, "The studio opens at 9am.", "the support CTA is removed while preserving the answered content");
 assert.equal(supportActions.suppressIneligibleGafferSupportActions("I can help check that.\n\nhttps://www.dbcinemarentals.com/contact/?source=chat", false), "I can help check that.",
   "www/query aliases and bare contact URLs are removed from an otherwise resolved answer");
@@ -101,23 +137,29 @@ assert.equal(contact.props.target, undefined, "the internal contact form opens i
 const relativeContact = anchors(ChatBubble({ role: "assistant", text: "[Open contact form](/contact)" }))[0];
 assert.equal(relativeContact.props.href, "/contact", "a root-relative contact action is recognized and normalized to the site route");
 assert.equal(relativeContact.props.target, undefined, "a root-relative internal contact action stays in the current tab");
+const urgentContact = anchors(ChatBubble({ role: "assistant", text: "If anyone is in immediate danger, call 999 immediately. Please [contact the team](/contact) so they can review this. Nothing has been charged or changed." }))[0];
+assert.equal(urgentContact.props.href, "/contact", "urgent public guidance includes a working internal contact action");
+assert.match(urgentContact.props.className, /inline-flex/, "the urgent contact action renders as a button");
 
 const pastedContact = anchors(ChatBubble({ role: "assistant", text: "You can also reach us at https://dbcinemarentals.com/contact." }))[0];
 assert.equal(pastedContact.props.href, "/contact", "a pasted contact URL becomes an internal action");
-assert.equal(textOf(pastedContact.props.children), "Open contact form↗", "the pasted URL is replaced with a clear action label");
+assert.equal(textOf(pastedContact.props.children), "Open contact form", "the pasted URL is replaced with a clear action label");
 const wwwContact = anchors(ChatBubble({ role: "assistant", text: "https://www.dbcinemarentals.com/contact/" }))[0];
+assert.equal(mod.exports.hasChatContactAction("https://www.dbcinemarentals.com./contact"), true, "Trailing-dot contact aliases count as existing support actions");
 assert.equal(wwwContact.props.href, "/contact", "the www contact URL also stays inside the site");
 
 const email = anchors(ChatBubble({ role: "assistant", text: "[Email the team](mailto:dbcinemarentals@gmail.com)" }))[0];
-assert.equal(email.props.href, "mailto:dbcinemarentals@gmail.com");
+assert.equal(email.props.href, "mailto:info@dbcinemarentals.com", "historical mailto links use the current support mailbox");
 assert.equal(email.props.target, undefined, "the mailto link uses the browser's configured mail handler without opening a blank tab");
 assert.equal(email.props["aria-label"], "Email the team", "the email action has a clear accessible name");
 assert.match(email.props.className, /underline/, "the email action is a compact, visibly identifiable text link");
 assert.doesNotMatch(email.props.className, /inline-flex/, "the compact email link does not use the larger contact-button styling");
 
 const pastedEmail = anchors(ChatBubble({ role: "assistant", text: "Email dbcinemarentals@gmail.com" }))[0];
-assert.equal(pastedEmail.props.href, "mailto:dbcinemarentals@gmail.com", "a pasted approved email becomes an email action");
+assert.equal(pastedEmail.props.href, "mailto:info@dbcinemarentals.com", "a legacy pasted support address routes to the current mailbox");
 assert.equal(textOf(pastedEmail.props.children), "Email the team");
+const repeatedStandaloneEmail = ChatBubble({ role: "assistant", text: "Contact: dbcinemarentals@gmail.com.\n[Email the team](mailto:dbcinemarentals@gmail.com)" });
+assert.equal((textOf(repeatedStandaloneEmail).match(/Email the team/g) || []).length, 1, "A redundant standalone email action does not leave an unclickable duplicate label");
 const duplicateContactActions = anchors(ChatBubble({ role: "assistant", text: "[Contact](https://dbcinemarentals.com/contact) or use [this contact form](https://dbcinemarentals.com/contact)." }));
 assert.equal(duplicateContactActions.filter(anchor => anchor.props.href === "/contact").length, 1, "Repeated URLs create only one clickable action in the same message");
 assert.doesNotMatch(textOf(ChatBubble({ role: "assistant", text: "[Contact](https://dbcinemarentals.com/contact) or use [this contact form](https://dbcinemarentals.com/contact)." })), /this contact form|\bor\b/, "Repeated contact actions and their connector are removed together");
@@ -127,7 +169,67 @@ assert.doesNotMatch(textOf(ChatBubble({ role: "assistant", text: "[Contact](http
 const repeatedContactParagraphs = ChatBubble({ role: "assistant", text: "[Open contact form](https://dbcinemarentals.com/contact)\n\n[Contact us](https://www.dbcinemarentals.com/contact/?source=chat)" });
 assert.equal(anchors(repeatedContactParagraphs).filter(anchor => anchor.props.href === "/contact").length, 1, "Repeated contact actions across paragraphs still render as a single CTA");
 assert.doesNotMatch(textOf(repeatedContactParagraphs), /Contact us/, "Deduplicating an action on a later line does not leave a second unclickable CTA label");
+function elements(node, type, result = []) {
+  if (Array.isArray(node)) node.forEach(item => elements(item, type, result));
+  else if (node && typeof node === "object") {
+    if (typeof node.type === "function") return elements(node.type(node.props), type, result);
+    if (node.type === type) result.push(node);
+    elements(node.props?.children, type, result);
+  }
+  return result;
+}
+for (const tone of ["gaffer", "rental"]) {
+  const render = text => formatterMod.exports.FormattedChatMessage({ text, resolveLink: (raw, label) => chatLinks.resolveRentalChatLink(raw, label), tone });
+  const emphasis = render("Please *confirm the pickup time* before you arrive.");
+  assert.equal(elements(emphasis, "em").length, 1, `${tone}: emphasis renders without raw Markdown`);
+  assert.match(textOf(emphasis), /Please confirm the pickup time before you arrive\./, `${tone}: emphasized text stays readable`);
+  assert.match(textOf(render("3 * 4 * 5")), /3 \* 4 \* 5/, `${tone}: multiplication is not treated as emphasis`);
+  const rates = render("The rate is £30 /day, available 24 /7.");
+  assert.equal(anchors(rates).length, 0, `${tone}: rates and ratios are not mistaken for internal links`);
+  assert.match(textOf(rates), /£30 \/day, available 24 \/7\./, `${tone}: rates and ratios remain readable`);
+  const decimalRates = render("Hire is £50.00 /day, £280 /week and £1,200 /month.");
+  assert.equal(anchors(decimalRates).length, 0, `${tone}: spaced monetary rates are not links`);
+  assert.match(textOf(decimalRates), /£50\.00 \/day, £280 \/week and £1,200 \/month\./, `${tone}: decimal and grouped prices stay readable`);
+  const combinedRate = render("This package costs £50 /day/person.");
+  assert.equal(anchors(combinedRate).length, 0, `${tone}: combined rate units are not links`);
+  assert.match(textOf(combinedRate), /£50 \/day\/person\./, `${tone}: combined rate units stay readable`);
+  const compactRates = render("The rate is £48/day or £280/week, available 24/7.");
+  assert.equal(anchors(compactRates).length, 0, `${tone}: compact rates are not links`);
+  assert.match(textOf(compactRates), /£48\/day or £280\/week, available 24\/7\./, `${tone}: compact rates stay readable`);
+  const ratios = render("Use an aperture of f /2.8 and a 1 /2.5 crop.");
+  assert.match(textOf(ratios), /f \/2\.8 and a 1 \/2\.5 crop\./, `${tone}: aperture and decimal ratios remain readable`);
+  const explicit = render("[Day guide](/day)\n/gear");
+  assert.equal(anchors(explicit).length, 2, `${tone}: explicit and standalone approved routes remain actionable`);
+  assert.equal(anchors(render("[Lens details](/2.8)\n/2.5")).length, 2, `${tone}: explicit decimal paths stay actionable`);
+  const unsafeAfterRate = render("£30 [unsafe](javascript:alert(1))");
+  assert.equal(anchors(unsafeAfterRate).length, 0, `${tone}: rate handling never authorizes unsafe links`);
+  const repeatedInProse = render("[FX3 details](/gear/fx3)\n\nFor more details, see [the FX3 listing](/gear/fx3).");
+  assert.equal(anchors(repeatedInProse).length, 1, `${tone}: a repeated action is shown only once`);
+  assert.match(textOf(repeatedInProse), /For more details, see the FX3 listing\./, `${tone}: duplicate suppression keeps meaningful sentence text`);
+  const mixedList = render("- [Contact](https://dbcinemarentals.com/contact)\n- [Contact us](https://dbcinemarentals.com/contact)\n- Keep this detail");
+  assert.equal(elements(mixedList, "li").length, 2, `${tone}: duplicate-only actions do not leave empty list rows`);
+  assert.match(textOf(mixedList), /Keep this detail/, `${tone}: removing a duplicate preserves real list content`);
+  const emptyList = render("[Contact](https://dbcinemarentals.com/contact)\n\n- [Contact us](https://dbcinemarentals.com/contact)");
+  assert.equal(elements(emptyList, "ul").length, 0, `${tone}: a list containing only duplicate actions is omitted`);
+}
+const manyLinks = Array.from({ length: 6 }, (_, index) => `[Listing ${index + 1}](https://dbcinemarentals.com/gear/item-${index + 1})`).join("\n") + "\n[Continue verification](https://verify.didit.me/session/last)";
+for (const tone of ["gaffer", "rental"]) {
+  const rendered = formatterMod.exports.FormattedChatMessage({ text: manyLinks, resolveLink: (raw, label) => chatLinks.resolveRentalChatLink(raw, label), tone });
+  assert.equal(anchors(rendered).length, 7, `${tone} preserves every distinct approved action`);
+  assert(anchors(rendered).some(anchor => anchor.props.href === "https://verify.didit.me/session/last"), `${tone} does not silently hide a later verification action`);
+}
+for (const tone of ["gaffer", "rental"]) {
+  const rendered = formatterMod.exports.FormattedChatMessage({ text: "[View the kit](https://dbcinemarentals.com/gear/lens(test))", resolveLink: (raw, label) => chatLinks.resolveRentalChatLink(raw, label), tone });
+  assert.equal(anchors(rendered)[0]?.props.href, "https://dbcinemarentals.com/gear/lens(test)", `${tone} preserves balanced parentheses in Markdown action destinations`);
+  assert.doesNotMatch(textOf(rendered), /\)$/, `${tone} does not leave a stray Markdown closing parenthesis`);
+}
 assert.equal(hasChatContactAction("Need help? https://dbcinemarentals.com/contact"), true);
+assert.equal(hasChatContactAction("Need help? https://dbcinemarentals.com/contactevil"), false, "A non-contact path is not treated as the contact action");
+assert.equal(hasChatContactAction("Need help? https://dbcinemarentals.com/contact/other"), false, "Nested paths are not treated as the contact page");
+assert.equal(hasChatContactAction("Need help? https://dbcinemarentals.com/contact.html"), false, "A different file is not treated as the contact page");
+assert.equal(hasChatContactAction("Need help? https://dbcinemarentals.com.evil.example/contact"), false, "A lookalike host is not treated as the contact page");
+assert.equal(hasChatContactAction("Need help? https://dbcinemarentals.com/contact/."), true, "A trailing slash and sentence punctuation are recognized");
+assert.equal(hasChatContactAction("[Open contact form](https://dbcinemarentals.com/contact/?source=chat)"), true, "An actual contact page with a query remains recognized");
 assert.equal(hasChatContactAction("You can also email dbcinemarentals@gmail.com"), true);
 assert.equal(hasChatContactAction("The retired inbox was bookings@dbcinemarentals.com"), false);
 assert.equal(hasChatContactAction("A normal rental answer with no contact handoff"), false);
@@ -142,9 +244,24 @@ assert.equal(external.props.target, "_blank");
 assert.equal(external.props.rel, "noopener noreferrer", "external provider actions cannot access the opener");
 const mapAction = anchors(ChatBubble({ role: "assistant", text: "https://www.google.com/maps/search/Trafalgar+Square" }))[0];
 assert.equal(mapAction.props.href, "https://www.google.com/maps/search/Trafalgar+Square");
-assert.equal(textOf(mapAction), "Open map↗", "Google Maps links are labelled as map actions instead of raw addresses");
+assert.equal(textOf(mapAction), "Open map", "Google Maps links are labelled as map actions instead of raw addresses");
 assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Admin](https://dbcinemarentals.com/admin) [API](https://dbcinemarentals.com/api/account)" })).length, 0,
   "Gaffer never offers customer chat links to admin or API routes");
+for (const route of ["/%61dmin", "/admin%2Fsettings", "/%2561dmin", "/%61pi/account", "/account%2F..%2Fapi%2Faccount", "/%5cadmin", "/admin%3Fsection=customers", "/api%23fragment"]) {
+  assert.equal(chatLinks.resolveRentalChatLink(route), null, `encoded restricted route ${route} is not offered to renters`);
+  assert.equal(anchors(ChatBubble({ role: "assistant", text: `[Restricted](https://dbcinemarentals.com${route})` })).length, 0, `Gaffer also rejects encoded restricted route ${route}`);
+}
+assert.equal(chatLinks.resolveRentalChatLink("/%61dmin", undefined, { allowAdminNavigation: true })?.href, "https://dbcinemarentals.com/%61dmin", "admins can still navigate to admin routes");
+assert.equal(chatLinks.resolveRentalChatLink("/%61pi/account", undefined, { allowAdminNavigation: true }), null, "API links are not offered even in admin navigation");
+for (const path of ["/admin", "/%61dmin", "/api/account"]) {
+  assert.equal(chatLinks.resolveRentalChatLink(`https://dbcinemarentals.com.${path}`), null, "A trailing-dot first-party hostname cannot bypass customer route restrictions");
+  assert.equal(chatLinks.resolveRentalChatLink(`https://www.dbcinemarentals.com.${path}`), null, "The www trailing-dot alias cannot bypass customer route restrictions");
+  assert.equal(anchors(ChatBubble({ role: "assistant", text: `[Restricted](https://dbcinemarentals.com.${path})` })).length, 0, "Gaffer also rejects restricted trailing-dot routes");
+}
+assert.equal(chatLinks.resolveRentalChatLink("https://dbcinemarentals.com./contact")?.openInNewTab, false, "A first-party alias remains an internal contact action");
+assert.equal(chatLinks.resolveRentalChatLink("https://dbcinemarentals.com./contact")?.href, "https://dbcinemarentals.com/contact", "The internal link uses the canonical host");
+assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Contact](https://dbcinemarentals.com/contact) [Contact again](https://www.dbcinemarentals.com./contact)" })).length, 1, "Trailing-dot contact aliases do not create duplicate actions");
+assert.ok(chatLinks.resolveRentalChatLink("/gear/caf%C3%A9"), "legitimate encoded first-party listing paths remain available");
 assert.equal(anchors(ChatBubble({ role: "assistant", text: "[Form Seven](https://form7.net)" })).length, 0,
   "unapproved external destinations never become clickable chat links");
 assert.match(textOf(ChatBubble({ role: "assistant", text: "[Form Seven](https://form7.net)" })), /Form Seven · unavailable/,

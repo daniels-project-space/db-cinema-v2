@@ -1,7 +1,12 @@
-import { action, internalAction, internalQuery } from "./_generated/server";
+import { action, internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import { normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
+import { groupDeliveryItems } from "../shared/deliveryGroups";
+import { issueDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
+import { accountForToken } from "./lib/rentalChat";
+import { bump } from "./rateLimit";
 
 // Delivery-zone pricing starts from the agreed Trafalgar Square collection area.
 // These coordinates are a pricing origin, not a promise of a precise meeting pin.
@@ -83,10 +88,10 @@ async function quoteDelivery(
     | { ok: true; fee: number; deliveryLegs: "one_way" | "round_trip"; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number; isLondon: boolean; pricingSettings: {marginPct:number;maxKm:number}; groups: Array<{ start: number; end: number; fee: number; oneWayFee: number; roundTripFee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number }> }
     | { ok: false; reason: string }
   > {
-    if (!groups.length || groups.some(group => !group.listingIds.length || group.end < group.start))
+    if (!groups.length || groups.length > 100 || groups.reduce((total,group)=>total+group.listingIds.length,0)>100 || groups.some(group => !group.listingIds.length || !Number.isSafeInteger(group.start) || !Number.isSafeInteger(group.end) || group.end < group.start))
       return { ok: false, reason: "Add valid rental dates and equipment before quoting delivery." };
-    const pc = postcode.replace(/\s+/g, "").toUpperCase();
-    if (pc.length < 5) return { ok: false, reason: "Enter a full UK postcode" };
+    const pc = normalizeDeliveryPostcode(postcode);
+    if (!pc) return { ok: false, reason: "Enter a full UK postcode" };
     let res: any;
     try {
       const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`);
@@ -95,7 +100,9 @@ async function quoteDelivery(
     } catch {
       return { ok: false, reason: "Postcode lookup failed, try again" };
     }
-    if (!res?.latitude) return { ok: false, reason: "We couldn't find that postcode" };
+    if (typeof res?.latitude !== "number" || !Number.isFinite(res.latitude) || Math.abs(res.latitude) > 90 ||
+        typeof res?.longitude !== "number" || !Number.isFinite(res.longitude) || Math.abs(res.longitude) > 180)
+      return { ok: false, reason: "We couldn't find that postcode" };
 
     const cfg: any = await ctx.runQuery(api.settings.get, {});
     const maxKm = cfg.deliveryMaxKm ?? MAX_KM;
@@ -140,7 +147,48 @@ async function quoteDelivery(
 
 export const quote = action({
   args: deliveryArgs,
-  handler: (ctx, args) => quoteDelivery(ctx, args),
+  handler: async (ctx, args) => {
+    const quote = await quoteDelivery(ctx, args);
+    const secret = process.env.DELIVERY_PREVIEW_SECRET;
+    if (!quote.ok || !secret || secret.length < 32) return quote;
+    const postcode = normalizeDeliveryPostcode(args.postcode);
+    if (!postcode) return quote;
+    try {
+      const previewProof = await issueDeliveryPreviewProof(secret, { postcode, groups:args.groups.map(group=>({start:group.start,end:group.end,listingIds:group.listingIds.map(String)})), pricedGroups:quote.groups.map(group=>({start:group.start,end:group.end,oneWayFee:group.oneWayFee,roundTripFee:group.roundTripFee})), isLondon:quote.isLondon, issuedAt:Date.now() });
+      return {...quote,previewProof};
+    } catch { return quote; }
+  },
+});
+
+export const allowBenefitPreview = internalMutation({
+  args:{token:v.string()},
+  handler:async(ctx,{token})=>{
+    const account=await accountForToken(ctx,token,true);
+    return !!account && (await bump(ctx,`delivery-benefit-preview:${account._id}`,20,60_000)).allowed;
+  },
+});
+
+export const quoteReplacement = action({
+  args: { postcode: v.string(), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))), items: v.array(v.object({ listingId: v.id("listings"), start: v.number(), end: v.number(), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()), componentReplacementOptionId: v.optional(v.string()) })) },
+  handler: async (ctx, { postcode, deliveryLegs, items }) => {
+    if (process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED !== "true") throw Error("Replacement delivery quotes are unavailable.");
+    if (!items.length || items.length > 100) throw Error("The basket needs a fresh check.");
+    const indexes = items.flatMap((item, index) => item.componentReplacementOptionId ? [index] : []);
+    if (indexes.length !== 1) throw Error("Choose one replacement for this quote.");
+    const index = indexes[0], line = items[index];
+    const selection = await ctx.runQuery((internal as any).componentReplacementPreview.resolveOption, { listingId: line.listingId, optionId: line.componentReplacementOptionId! });
+    const resolved: any = await ctx.runQuery((internal as any).componentReplacementPreview.resolveForPricing, {
+      listingId: line.listingId, ...selection, start: line.start, end: line.end, quantity: 1,
+      ...(line.pickupTime ? { pickupTime: line.pickupTime } : {}), ...(line.returnTime ? { returnTime: line.returnTime } : {}),
+      otherItems: items.filter((_, otherIndex) => otherIndex !== index).map(item => ({ listingId: item.listingId, start: item.start, end: item.end, qty: 1, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}) })),
+    });
+    if (!resolved?.kitStockAvailable || !resolved.providedBasketStockAvailable || !resolved.deliverySpec) throw Error("The changed kit needs a fresh delivery and stock check.");
+    const groups = groupDeliveryItems(items);
+    const groupIndex = groups.findIndex(group => group.start === line.start && group.end === line.end);
+    const itemIndex = items.slice(0, index).filter(item => item.start === line.start && item.end === line.end).length;
+    if (groupIndex < 0) throw Error("The changed kit needs a fresh delivery check.");
+    return quoteDelivery(ctx, { postcode, groups, deliveryLegs }, [{ groupIndex, itemIndex, ...resolved.deliverySpec }]);
+  },
 });
 
 export const quoteResolved = internalAction({

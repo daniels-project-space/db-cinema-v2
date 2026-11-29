@@ -69,7 +69,7 @@ export function BookingTile({
     try {
       await del({ token, bookingId: booking._id as any });
     } catch (e: any) {
-      setErr(e?.message ?? "Couldn't remove");
+      setErr(e?.message ?? "Could not cancel the unpaid checkout.");
       setBusy(false);
     }
   }
@@ -111,7 +111,7 @@ export function BookingTile({
         <div data-rental-progress className="mt-6 border-t border-white/10 pt-5"><BookingProgress booking={booking} detailed /></div>
         <dl data-rental-security className="mt-6 grid gap-3 border-t border-white/10 pt-5 sm:grid-cols-2">
           {setupIntentPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Saved-card future-claim ceiling</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.savedCardLimit ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">Not charged or held. Any permitted future claim follows the rental agreement you accepted.</p></div> : cardHoldPolicy ? <div className="sm:col-span-2"><dt className="text-xs text-white/45">Temporary card hold</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No hold required under the accepted quote"}. An issue-free return cancels the hold; your bank controls when funds are available.</p></div> : <>
-            <div><dt className="text-xs text-white/45">Refundable deposit</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositAmount)}</dd><p className="mt-1 text-[10px] text-white/45">{booking.depositRefunded ? "Refund issued" : isPending ? "Due with payment" : "Charged separately from the card hold"}</p></div>
+            <div><dt className="text-xs text-white/45">Refundable deposit</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositAmount)}</dd><p className="mt-1 text-[10px] text-white/45">{booking.depositRefunded ? "Contact the team for refund status" : isPending ? "Due with payment" : "Charged separately from the card hold"}</p></div>
             <div><dt className="text-xs text-white/45">Card authorisation</dt><dd className="mt-1 font-display text-xl text-white">{formatGbp(booking.depositHoldAmount ?? 0)}</dd><p className="mt-1 text-[10px] text-white/45">{(booking.depositHoldAmount ?? 0) > 0 ? `${booking.depositHoldStatus ?? "Pending"} · not a payment` : "No card hold requested"}</p></div>
           </>}
         </dl>
@@ -124,12 +124,12 @@ export function BookingTile({
 
       <div data-rental-actions className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4">
         {showVerify && featured && <VerificationLink booking={booking} compact />}
-        <button onClick={chat} className={`${isHistory ? "text-white/65 hover:text-white" : "rounded-full bg-accent-500 px-5 py-2.5 text-white hover:bg-accent-400"} text-xs font-medium`}>{isHistory ? "Conversation ↗" : "Open conversation"}</button>
+        <button onClick={chat} className={`${isHistory ? "text-white/65 hover:text-white" : "rounded-full bg-accent-500 px-5 py-2.5 text-white hover:bg-accent-400"} text-xs font-medium`}>Open rental chat</button>
         {isHistory && <Link href={`/plan?booking=${booking._id}`} className="rounded-full bg-white/[0.06] px-4 py-2 text-xs text-white/75 hover:bg-white/10">Rent this kit again ↗</Link>}
-        {isPending && <button onClick={abort} disabled={busy} className="text-xs text-white/40 hover:text-rose-300 disabled:opacity-30">{busy ? "Removing…" : "Remove draft"}</button>}
+        {isPending && <button onClick={abort} disabled={busy} className="text-xs text-white/40 hover:text-rose-300 disabled:opacity-30">{busy ? "Cancelling unpaid checkout…" : "Cancel unpaid checkout"}</button>}
       </div>
       <details open={reviewRequested} className="mt-4 border-t border-white/[0.06] pt-3">
-        <summary className="cursor-pointer text-xs font-medium text-white/55 hover:text-white">Rental details &amp; actions</summary>
+        <summary className="cursor-pointer text-xs font-medium text-white/55 hover:text-white">View rental details and options</summary>
         {!featured && <div className="mt-4"><BookingProgress booking={booking}/></div>}
       {/* price breakdown */}
       <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-white/40">
@@ -141,7 +141,6 @@ export function BookingTile({
         {!setupIntentPolicy && !cardHoldPolicy && booking.depositAmount > 0 && (
           <span>
             Refundable security payment {formatGbp(booking.depositAmount)}
-            {booking.depositRefunded ? " ↩" : ""}
           </span>
         )}
         {cardHoldPolicy && (booking.depositHoldAmount ?? 0) > 0 && <span>Temporary card hold {formatGbp(booking.depositHoldAmount!)} · {booking.depositHoldStatus ?? "pending"}</span>}
@@ -164,8 +163,7 @@ export function BookingTile({
       {/* actions */}
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-white/[0.06] pt-2.5 text-xs">
         <CancelButton booking={booking} />
-        <button onClick={chat} className="font-medium text-white/55 hover:text-white">{["confirmed", "active"].includes(booking.status) ? "Rental chat & requests" : "Chat"}</button>
-        {booking.lineItems.length > 0 && (
+        {!isHistory && booking.lineItems.length > 0 && (
           <Link href={`/plan?booking=${booking._id}`} className="font-medium text-white/55 hover:text-white">
             Rent this kit again
           </Link>
@@ -181,7 +179,7 @@ export function BookingTile({
         )}
         {group === "past" && booking.status === "returned" && (
           <div id={`rental-review-${booking._id}`} className="scroll-mt-24">
-            <BookingReview bookingId={booking._id} reviewed={booking.reviewed} token={token} inline={reviewRequested} />
+            <BookingReview key={booking._id} bookingId={booking._id} reviewed={booking.reviewed} token={token} inline={reviewRequested} />
           </div>
         )}
       </div>

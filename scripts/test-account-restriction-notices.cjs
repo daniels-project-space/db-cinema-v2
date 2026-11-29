@@ -2,8 +2,9 @@ const assert = require('node:assert/strict');
 const {load, db, put, tables, setMock} = require('./lib/rentalTestHarness.cjs');
 process.env.ADMIN_TOKEN = 'fixture-admin';
 delete process.env.RMV2_WEBHOOK_URL;
-let sends = 0, transportFails = false;
+let sends = 0, transportFails = false, gmailOutcome='accepted';
 const sentMessages = [];
+const gmailMessages=[];
 setMock('./lib/mailer', {sendBusinessMail: async message => { sends++; sentMessages.push(message); if (transportFails) throw Error('Simulated uncertain delivery'); return true; }});
 const admin = load('convex/accountAdmin.ts');
 const notices = load('convex/accountRestrictionNotice.ts');
@@ -11,6 +12,7 @@ const mail = load('convex/accountRestrictionMail.ts');
 const scheduled = [];
 let mutationTail = Promise.resolve();
 const ctx = {db, scheduler: {runAfter: async (_delay, ref, args) => scheduled.push({ref, args})},
+  runAction:async(ref,args)=>{assert.equal(ref,'gmailTransport.send');gmailMessages.push(args.mail);return gmailOutcome==='accepted'?{status:'accepted',providerMessageId:'gmail-notice'}:{status:gmailOutcome}},
   runMutation: (ref, args) => {
     const result = mutationTail.then(() => notices[ref.split('.')[1]].handler(ctx, args));
     mutationTail = result.catch(() => {});
@@ -88,5 +90,13 @@ const block = (blocked, restrictionClass=account.restrictionClass??'access_only'
   assert.equal(uncertain.state, 'attention');
   await mail.deliver.handler(ctx, {noticeId:uncertain._id});
   assert.equal(sends, afterUncertain, 'An uncertain provider result is never automatically sent again');
+  process.env.GMAIL_TRANSACTIONAL_ENABLED='true';
+  const gmailAccount=put('accounts',{email:'gmail-restricted@example.invalid',emailVerifiedAt:1,createdAt:1});
+  await admin.setBlocked.handler(ctx,{token:'fixture-admin',accountId:gmailAccount._id,blocked:true,restrictionClass:'access_only',reason:restrictionReason,expected:expected(gmailAccount)});
+  const gmailNotice=tables.get('account_restriction_notices').at(-1);await notices.dispatchOne.handler(ctx,{noticeId:gmailNotice._id});assert.equal(gmailNotice.transport,'gmail');
+  process.env.GMAIL_TRANSACTIONAL_ENABLED='false';const beforeResend=sends;await mail.deliver.handler(ctx,{noticeId:gmailNotice._id});assert.equal(sends,beforeResend,'a config flip never moves the pinned Gmail notice to Resend');assert.equal(gmailNotice.state,'sent');assert.equal(gmailMessages.at(-1).to,gmailAccount.email);assert.equal(gmailMessages.at(-1).deliveryKey,`account-restriction:${gmailNotice._id}`);assert.match(gmailMessages.at(-1).html,/&lt;review&gt;/);
+  process.env.GMAIL_TRANSACTIONAL_ENABLED='true';gmailOutcome='uncertain';
+  const unknownAccount=put('accounts',{email:'gmail-unknown@example.invalid',emailVerifiedAt:1,createdAt:1});await admin.setBlocked.handler(ctx,{token:'fixture-admin',accountId:unknownAccount._id,blocked:true,restrictionClass:'access_only',reason:restrictionReason,expected:expected(unknownAccount)});
+  const unknownNotice=tables.get('account_restriction_notices').at(-1);await notices.dispatchOne.handler(ctx,{noticeId:unknownNotice._id});await mail.deliver.handler(ctx,{noticeId:unknownNotice._id});assert.equal(unknownNotice.state,'attention');const gmailCount=gmailMessages.length;delete process.env.GMAIL_TRANSACTIONAL_ENABLED;await notices.dispatchOne.handler(ctx,{noticeId:unknownNotice._id});await mail.deliver.handler(ctx,{noticeId:unknownNotice._id});assert.equal(gmailMessages.length,gmailCount,'ambiguous Gmail delivery never retries or falls back');
   console.log('PASS simulated serialized restriction notices: authorization, reason snapshot and HTML escaping, plain text, verified recipient, replay/idempotency, stale prevention and email failure.');
 })().catch(error => { console.error(error); process.exitCode=1; });

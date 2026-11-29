@@ -7,6 +7,7 @@ import {forContext} from '../../convex/recommendations';
 import {forCart as availabilityForCart} from '../../convex/availability';
 import {quote as rentalQuote} from '../../shared/rentalPricing';
 import {rentalPricingDays} from '../../shared/rentalDuration';
+import {planCartAdditions} from '../../shared/cartAdditions';
 import {Recommendations} from '../../src/components/Recommendations';
 import {BotBubble} from '../../src/components/BotBubble';
 import {OpenGafferChat} from '../../src/components/gaffer/OpenGafferChat';
@@ -43,7 +44,7 @@ class Rows{
 }
 const ctx={db:{get:async(id:any)=>records.get(String(id))??null,query:(table:string)=>new Rows(table)}};
 put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({checkedAt:Date.now()}),lastSyncedAt:Date.now()});
-let queryDelay=0,extensionUnavailable=false,availabilityVersion=0;
+let queryDelay=0,extensionUnavailable=false,availabilityVersion=0,changeStockDuringQuote=false,disableListingDuringQuote=false,corruptNextQuote=false,pauseStock=0,stockPaused=false,resumeStock:(()=>void)|null=null;
 async function runFixtureQuery(path:any,args:any){
  if(String(path)==='availability.forCart'&&extensionUnavailable&&args.items.some((item:any)=>item.end>Date.parse(end+'T00:00:00Z')))
   return Object.fromEntries(args.items.map((item:any)=>[String(item.listingId),{available:0,demanded:1,ok:false}]));
@@ -62,7 +63,7 @@ export function useFixtureQuery(path:any,args:any){
  }
  return cache.get(key).value;
 }
-export function useFixtureConvex(){return {query:runFixtureQuery};}
+export function useFixtureConvex(){return {query:async(path:any,args:any)=>{if(String(path)==='availability.forCart'&&pauseStock>0&&--pauseStock===0){stockPaused=true;await new Promise<void>(resolve=>{resumeStock=resolve;});stockPaused=false;}return runFixtureQuery(path,args);}};}
 export function useFixtureAction(path:any){
  if(String(path)!=='checkout.priceQuote')throw Error('Unexpected fixture action '+String(path));
  return async(args:any)=>{
@@ -71,14 +72,18 @@ export function useFixtureAction(path:any){
    if(!listing)throw Error('Fixture listing disappeared.');
    const days=rentalPricingDays(item.start,item.end,item.pickupTime,item.returnTime);
    const priced=rentalQuote(listing.pricing,days);
-   return {title:listing.title,total:priced.total,dailyRate:priced.perDay};
+   return {listingId:String(item.listingId),start:item.start,end:item.end,...(item.pickupTime?{pickupTime:item.pickupTime}:{}),...(item.returnTime?{returnTime:item.returnTime}:{}),title:listing.title,total:priced.total,dailyRate:priced.perDay};
   });
+  if(changeStockDuringQuote){changeStockDuringQuote=false;extensionUnavailable=true;}
+  if(disableListingDuringQuote){disableListingDuringQuote=false;records.get('key-light').active=false;}
+  if(corruptNextQuote && items.length){corruptNextQuote=false;items[0].listingId='wrong-listing';}
   return {items};
  };
 }
 export function useFixtureCart(){
  useSyncExternalStore(subscribe,()=>version,()=>version);
- return {items:basket,add:(item:any)=>{basket=[...basket,{...item,key:item.key??item.listingId}];notify();},remove:(key:string)=>{basket=basket.filter(i=>i.key!==key);notify();},switchItem:(key:string,item:any)=>{basket=basket.map(i=>i.key===key?{...item,key}:i);notify();}};
+ const addMany=(items:any[])=>{const plan=planCartAdditions(basket,items);if(!plan.ok)return false;basket=[...basket,...plan.lines];notify();return true;};
+ return {items:basket,add:(item:any)=>addMany([item]),addAsync:async(item:any)=>addMany([item]),addMany,addManyAsync:async(items:any[])=>addMany(items),remove:(key:string)=>{basket=basket.filter(i=>i.key!==key);notify();},switchItem:(key:string,item:any)=>{basket=basket.map(i=>i.key===key?{...item,key}:i);notify();}};
 }
 const card=(l:any)=>({kind:'add',reason:'Original planned choice',item:{...cartItem(l),image:null,itemType:l.itemType,available:true}});
 const requestCounts={model:0};const originalFetch=window.fetch;window.fetch=(input:any,args:any)=>String(input)==='/api/assemble'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Build your kit',stages:mode==='assembly-constraint'||mode==='assembly-constraint-empty'?[{key:'camera',label:'camera',recommendedId:mode==='assembly-constraint-empty'?'':fxBody._id,cameraPreferredId:fxBody._id,cameraConstraint:{model:'fx3',brief:'FX3 camera body only, no lens or gimbal',strict:true,count:1},options:[],note:'Choose your equipment'}]:mode==='assembly-lens-constraint'?[{key:'camera',label:'camera',recommendedId:plCamera._id,cameraConstraint:{model:'',brief:'Blazar Remus 45mm PL lens',strict:false,count:1,requiresLens:true,requestedLens:remus},options:[],note:'Choose your equipment'},{key:'lens',label:'lens',recommendedId:remus._id,briefPreferredId:remus._id,briefConstraint:{tokens:['blazar','remus','45mm','pl']},options:[],note:'Choose your equipment'}]:['camera','lens','light','monitor'].map(key=>({key,label:key,recommendedId:key==='camera'?ef._id:undefined,options:[],note:'Choose your equipment'})),compatibilityKits:[]})))):String(input)==='/api/bot'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Here are choices for your kit.',cards:[card(light),card(efLens)]})))):originalFetch(input,args);
@@ -95,6 +100,15 @@ const requestCounts={model:0};const originalFetch=window.fetch;window.fetch=(inp
  release:()=>{tables.set('reservations',[]);dbVersion++;notify();},
  reset:()=>{tables.set('reservations',[]);basket=[cartItem(ef),cartItem(bag)];localStorage.clear();dbVersion++;mode='recommendations';notify();},
  setExtensionUnavailable:(value:boolean)=>{extensionUnavailable=value;availabilityVersion++;notify();},
+ changeStockDuringNextQuote:()=>{changeStockDuringQuote=true;},
+ disableListingDuringNextQuote:()=>{disableListingDuringQuote=true;},
+ corruptNextQuote:()=>{corruptNextQuote=true;},
+ restoreLight:()=>{records.get('key-light').active=true;dbVersion++;notify();},
+ pauseNextStockRead:()=>{pauseStock=2;},
+ stockReadPaused:()=>stockPaused,
+ resumeStockRead:()=>{resumeStock?.();resumeStock=null;},
+ changeBasketDuringCheck:(kind:string)=>{const first=cartItem(ef),second=cartItem(bag);basket=kind==='quantity'?[first,second,{...second,key:'second-bag'}]:kind==='date'?[first,{...second,end:new Date(Date.parse(second.end+'T00:00:00Z')+86400000).toISOString().slice(0,10)}]:[first,cartItem(spare)];notify();},
+ restoreBasket:()=>{basket=[cartItem(ef),cartItem(bag)];notify();},
  expected:(id:string,days:number)=>{const l=records.get(id);return rentalQuote(l.pricing,days);},
  period:{start,end},
  ids:{ef:ef._id,e:sony._id,light:light._id,spare:spare._id,efLens:efLens._id,eLens:eLens._id},

@@ -1,0 +1,36 @@
+const assert=require('node:assert/strict');
+const h=require('./lib/rentalTestHarness.cjs');
+const sync=h.load('convex/sync.ts');
+const realFetch=global.fetch,realNow=Date.now;let now=Date.now(),requests=[];
+Object.assign(process.env,{RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-secret'});
+Date.now=()=>now;
+global.fetch=async()=>new Promise(resolve=>requests.push(resolve));
+const ctx={db:h.db,runQuery:async()=>null,runMutation:async(ref,args)=>{
+ const name=ref.slice('sync.'.length);if(!sync[name])throw Error(`Unexpected mutation ${ref}`);return sync[name].handler({db:h.db},args);
+}};
+const response=()=>({ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:now,units:[]}]})});
+const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+(async()=>{try{
+ const first=sync.syncHyggloReservations.handler(ctx,{force:false});await tick();assert.equal(requests.length,1);
+ await assert.rejects(sync.syncHyggloReservations.handler(ctx,{force:false}),/already in progress/);assert.equal(requests.length,1);
+ const forced=sync.syncHyggloReservations.handler(ctx,{force:true});await tick();assert.equal(requests.length,2,'Forced checkout does not reuse or wait for the foreground lease');
+ requests[1](response());await forced;
+ now+=31000;const takeover=sync.syncHyggloReservations.handler(ctx,{force:false});await tick();assert.equal(requests.length,3,'A crashed holder expires');
+ requests[0](response());await assert.rejects(first,/lease expired/);
+ await assert.rejects(sync.syncHyggloReservations.handler(ctx,{force:false}),/already in progress/,'An old holder cannot release its successor');
+ requests[2](response());await takeover;
+ const failure=sync.syncHyggloReservations.handler(ctx,{force:false});await tick();requests[3]({ok:false,status:503,json:async()=>({})});await assert.rejects(failure);
+ await assert.rejects(sync.syncHyggloReservations.handler(ctx,{force:false}),/already in progress/,'A failed foreground refresh briefly fails closed without another provider read');assert.equal(requests.length,4);
+ const forcedDuringBackoff=sync.syncHyggloReservations.handler(ctx,{force:true});await tick();assert.equal(requests.length,5,'The foreground failure backoff never blocks forced checkout or reconciliation');requests[4](response());await forcedDuringBackoff;
+ now+=3000;const retry=sync.syncHyggloReservations.handler(ctx,{force:false});await tick();assert.equal(requests.length,6,'Foreground refresh automatically recovers after the bounded backoff');requests[5](response());await retry;
+ process.env.SHARED_STOCK_QUARANTINE_EXPERIMENTAL='true';
+ const quarantined=sync.syncHyggloReservations.handler(ctx,{force:false});await tick();assert.equal(requests.length,7);
+ await assert.rejects(sync.syncHyggloReservations.handler(ctx,{force:false}),/already in progress/,'Quarantine cache misses still share a foreground lease');
+ requests[6]({ok:false,status:503,json:async()=>({})});await assert.rejects(quarantined);
+ assert.equal(await sync.acquireForegroundStockLease.handler({db:h.db},{owner:'during-quarantine-backoff'}),false,'Quarantined failures also back off without reusing a snapshot');
+ now+=3000;
+ assert.equal(await sync.acquireForegroundStockLease.handler({db:h.db},{owner:'after-quarantine-failure'}),true);
+ await sync.releaseForegroundStockLease.handler({db:h.db},{owner:'after-quarantine-failure'});
+ delete process.env.SHARED_STOCK_QUARANTINE_EXPERIMENTAL;
+ console.log('PASS foreground stock refresh single-flight, forced-read independence, expired-holder fencing and failure retry; synthetic source only.');
+}finally{global.fetch=realFetch;Date.now=realNow}})().catch(error=>{console.error(error);process.exitCode=1});

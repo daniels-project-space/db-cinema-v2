@@ -8,6 +8,7 @@ import { Calendar } from "@/components/booking/Calendar";
 import { useCart } from "@/components/cart/CartProvider";
 import { dayMs } from "@/lib/dates";
 import { formatGbp } from "@/lib/pricing";
+import { sameVisibleReplacementOffers } from "../../../shared/cartReplacementOffer";
 
 type Listing = {
   _id: string;
@@ -32,7 +33,7 @@ type Alternative = {
 
 type Results =
   | { status: "refresh_required" }
-  | { status: "ready"; requested: number; options: { id: string; total: number; items: Alternative[] }[]; singles: Alternative[]; searchLimited: boolean }
+  | { status: "ready"; keys: string[]; requested: number; options: { id: string; total: number; items: Alternative[] }[]; singles: Alternative[]; searchLimited: boolean }
   | null;
 
 const validWindow = (start: string | null, end: string | null) => {
@@ -58,8 +59,11 @@ export function GearDetailAlternatives({
 }) {
   const convex = useConvex();
   const cart = useCart();
+  const [selectedSourceKey, setSelectedSourceKey] = useState("");
   const latestCartItems = useRef(cart.items);
   latestCartItems.current = cart.items;
+  const latestSelection = useRef("");
+  latestSelection.current = JSON.stringify([listing._id, listing.bookable, listing.displayOnly, start, end, selectedSourceKey]);
   const [result, setResult] = useState<Results>(null);
   const [loading, setLoading] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -69,6 +73,14 @@ export function GearDetailAlternatives({
 
   const sourceInCart = cart.items.some((item) => item.listingId === listing._id);
   const dateWindowReady = validWindow(start, end);
+  const sourceGroups = new Map<string, typeof cart.items>();
+  for (const item of cart.items.filter(item => item.listingId === listing._id && item.start === start && item.end === end)) {
+    const timeKey = JSON.stringify([item.pickupTime ?? null, item.returnTime ?? null]);
+    sourceGroups.set(timeKey, [...(sourceGroups.get(timeKey) ?? []), item]);
+  }
+  const groups = [...sourceGroups.values()];
+  const matchingSources = (groups.length === 1 ? groups[0] : groups.find(group => group.some(item => item.key === selectedSourceKey))) ?? [];
+  const canReplace = matchingSources.length > 0 && matchingSources.every(item => !!item.pickupTime === !!item.returnTime);
   const args = useMemo(() => {
     if (!dateWindowReady || !start || !end) return null;
     return {
@@ -82,22 +94,22 @@ export function GearDetailAlternatives({
           returnTime: item.returnTime,
           qty: 1,
         })),
-        {
+        ...(!canReplace ? [{
           key: `detail-${listing._id}`,
           listingId: listing._id as any,
           start: dayMs(start),
           end: dayMs(end),
           qty: 1,
-        },
+        }] : []),
       ],
-      sourceKey: `detail-${listing._id}`,
+      sourceKey: canReplace ? matchingSources[0].key : `detail-${listing._id}`,
       limit: 3,
     };
-  }, [cart.items, dateWindowReady, end, listing._id, start]);
+  }, [cart.items, canReplace, dateWindowReady, end, listing._id, selectedSourceKey, start]);
 
   useEffect(() => {
     let current = true;
-    if (listing.displayOnly || listing.bookable !== false || sourceInCart || !args || cart.items.length >= 100) {
+    if (listing.displayOnly || listing.bookable !== false || (sourceInCart && !canReplace) || !args || (!canReplace && cart.items.length >= 100)) {
       setResult(null);
       setLoading(false);
       setError("");
@@ -118,7 +130,7 @@ export function GearDetailAlternatives({
       .catch(() => { if (current) setError("Couldn’t check these dates. Try again."); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [args, cart.items.length, convex, listing.bookable, listing.displayOnly, retry, sourceInCart]);
+  }, [args, canReplace, cart.items.length, convex, listing.bookable, listing.displayOnly, retry, sourceInCart]);
 
   if (listing.displayOnly || listing.bookable !== false) return null;
 
@@ -134,13 +146,14 @@ export function GearDetailAlternatives({
     perDay: item.perDay,
     total: item.total,
     deposit: item.deposit,
+    ...(canReplace ? { pickupTime: matchingSources[0].pickupTime, returnTime: matchingSources[0].returnTime } : {}),
   }));
 
   const blockReason = (choices: Alternative[]) => {
-    if (cart.items.length + choices.length > 100) return "Your kit is full";
+    if (cart.items.length - (canReplace ? matchingSources.length : 0) + choices.length > 100) return "Your kit is full";
     const ids = choices.map((choice) => choice.listingId);
-    if (new Set(ids).size !== ids.length) return "This set needs the same listing more than once";
-    if (choices.some((choice) => cart.items.some((item) => item.listingId === choice.listingId && item.start === start && item.end === end))) return "Already in your kit for these dates";
+    if (!canReplace && new Set(ids).size !== ids.length) return "This set needs the same listing more than once";
+    if (!canReplace && choices.some((choice) => cart.items.some((item) => item.listingId === choice.listingId && item.start === start && item.end === end))) return "Already in your kit for these dates";
     return "";
   };
 
@@ -148,11 +161,13 @@ export function GearDetailAlternatives({
     if (!args || !start || !end || loading || inFlight.current) return;
     inFlight.current = true;
     const expectedBasket = JSON.stringify(latestCartItems.current);
+    const expectedSelection = latestSelection.current;
     setLoading(true);
     setError("");
     setAdded("");
     try {
       const fresh = await convex.query(api.cartReplacements.sets, args) as Results;
+      if (latestSelection.current !== expectedSelection) throw Error("Your selected dates changed. Check the alternatives again.");
       if (fresh?.status !== "ready") {
         setResult(fresh);
         setError(fresh?.status === "refresh_required" ? "Shared stock is refreshing. Check again shortly." : "This option changed. Refresh the results.");
@@ -165,10 +180,19 @@ export function GearDetailAlternatives({
         : fresh.options.find((option) => option.id === id)?.items;
       const choices = choice ? (Array.isArray(choice) ? choice : [choice]) : [];
       if (!choices.length) throw Error("That alternative is no longer available. Choose another option.");
+      const shownOption = result?.status === "ready" ? result.options.find(option => option.id === id) : undefined;
+      const freshOption = fresh.options.find(option => option.id === id);
+      const shownChoices = result?.status !== "ready" ? undefined : single ? result.singles.filter(item => item.listingId === id) : shownOption?.items;
+      if (!sameVisibleReplacementOffers(shownChoices, choices) || (!single && shownOption?.total !== freshOption?.total)) throw Error("The price or included equipment changed. Review the updated alternative before choosing it.");
+      if (canReplace && single) throw Error("Choose a complete alternative set to replace this request.");
       const reason = blockReason(choices);
       if (reason) throw Error(reason);
-      for (const item of requestDates(choices)) cart.add(item);
-      setAdded(choices.length === 1 ? `${choices[0].title} added to your kit.` : `${choices.length} available alternatives added to your kit.`);
+      if (canReplace) {
+        const expectedKeys = matchingSources.map(item => item.key).sort();
+        if (!Array.isArray(fresh.keys) || JSON.stringify([...fresh.keys].sort()) !== JSON.stringify(expectedKeys)) throw Error("Your kit changed. Check the alternatives again.");
+        await cart.switchSetAsync(expectedBasket, expectedKeys, requestDates(choices));
+      } else if (!await cart.addManyAsync(requestDates(choices))) throw Error("Could not add these alternatives. Check your basket and try again.");
+      setAdded(canReplace ? cart.items.filter(item => item.listingId === listing._id).length > matchingSources.length ? "Selected rental replaced; your other requests remain in your kit." : "Your unavailable request was replaced with the selected alternative." : choices.length === 1 ? `${choices[0].title} added to your kit.` : `${choices.length} available alternatives added to your kit.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Couldn’t add this alternative. Try again.");
     } finally {
@@ -180,7 +204,7 @@ export function GearDetailAlternatives({
   const displayResult = result;
   const options = displayResult?.status === "ready" ? displayResult.options : [];
   const hasAddableOption = options.some((option) => !blockReason(option.items));
-  const singles = displayResult?.status === "ready" && !hasAddableOption ? displayResult.singles : [];
+  const singles = displayResult?.status === "ready" && !hasAddableOption && !canReplace ? displayResult.singles : [];
 
   return (
     <section data-testid="gear-detail-alternatives" className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.035] shadow-[0_18px_50px_rgba(0,0,0,.24)] backdrop-blur-xl">
@@ -197,15 +221,26 @@ export function GearDetailAlternatives({
         <div role="group" aria-label="Select rental dates" data-testid="gear-alternative-calendar">
           <Calendar month={month} onMonthChange={onMonthChange} start={start} end={end} unavailable={new Set()} onPick={onPick} touchFriendly />
         </div>
-        <p className="rounded-xl border border-white/[.07] bg-black/20 px-3 py-2.5 text-[11px] leading-4 text-white/55">Exact pickup and return times are chosen at checkout.</p>
+        <p className="rounded-xl border border-white/[.07] bg-black/20 px-3 py-2.5 text-[11px] leading-4 text-white/55">{canReplace && matchingSources[0].pickupTime ? `Your ${matchingSources[0].pickupTime} pickup and ${matchingSources[0].returnTime} return stay the same.` : groups.length > 1 ? "Choose an existing rental time to keep it unchanged." : "Exact pickup and return times are chosen at checkout."}</p>
+        {groups.length > 1 && <div role="group" aria-label="Choose which rental time to replace" className="space-y-2 rounded-xl border border-white/[.07] bg-white/[.025] p-3">
+          <p className="text-xs font-medium text-white/80">Choose which rental to replace</p>
+          {groups.map(group => {
+            const item = group[0];
+            const incomplete = !!item.pickupTime !== !!item.returnTime;
+            const selected = group.some(candidate => candidate.key === selectedSourceKey);
+            return <button key={item.key} type="button" aria-pressed={selected} disabled={incomplete} onClick={() => setSelectedSourceKey(item.key)} className={`min-h-11 w-full rounded-lg border px-3 text-left text-xs hover:border-accent-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200 disabled:opacity-45 ${selected ? "border-accent-300/70 bg-accent-300/10 text-accent-100" : "border-white/10 text-white/75"}`}>
+              {incomplete ? "Finish choosing times in your kit" : item.pickupTime ? `${item.pickupTime} pickup · ${item.returnTime} return` : "Times not selected"}{group.length > 1 ? ` · ${group.length} items` : ""}
+            </button>;
+          })}
+        </div>}
 
-        {sourceInCart ? (
+        {sourceInCart && !canReplace ? (
           <div role="status" className="rounded-xl border border-amber-200/20 bg-amber-200/[.06] p-3 text-xs leading-5 text-amber-100/80">
-            This listing is already in your kit and can’t be booked online. <a href="/cart" className="ml-1 underline underline-offset-2">Remove it in your kit</a> before checking alternatives.
+            {groups.length > 1 ? "Choose a rental time above to see its alternatives." : groups.length === 1 ? "Finish choosing this item's times in your kit first." : "Choose the same dates as the item in your kit to replace it here."} <a href="/cart" className="ml-1 underline underline-offset-2">Review your kit</a>.
           </div>
         ) : !dateWindowReady ? (
           <p className="rounded-xl border border-white/[.07] bg-white/[.025] px-3 py-3 text-xs text-white/55" role="status">{start && end ? "Choose dates no more than 365 days apart." : start ? "Choose an end date to check alternatives." : "Choose dates to check current availability and price."}</p>
-        ) : cart.items.length >= 100 ? (
+        ) : !canReplace && cart.items.length >= 100 ? (
           <p role="status" className="rounded-xl border border-amber-200/20 bg-amber-200/[.06] p-3 text-xs text-amber-100/80">Your kit is full. Remove an item before adding alternatives.</p>
         ) : loading ? (
           <div role="status" aria-live="polite" className="rounded-xl border border-accent-200/15 bg-accent-200/[.05] p-3 text-xs text-white/65">Checking live stock and price…</div>
@@ -223,19 +258,22 @@ export function GearDetailAlternatives({
           <div aria-live="polite" className="space-y-3">
             {options.length ? options.map((option, index) => {
               const reason = blockReason(option.items);
+              const previousTotal = canReplace && matchingSources.every(item => Number.isFinite(item.total)) ? matchingSources.reduce((sum, item) => sum + item.total, 0) : null;
+              const difference = previousTotal === null ? null : Math.round((option.total - previousTotal) * 100) / 100;
               return (
                 <article key={option.id} data-testid="alternative-option" className="rounded-xl border border-white/10 bg-gradient-to-br from-white/[.065] to-white/[.02] p-3 shadow-inner shadow-white/[.015]">
                   <div className="flex items-start justify-between gap-3">
                     <div><p className="text-[10px] uppercase tracking-[.12em] text-accent-200/75">{index ? "Available match" : "Closest available match"}</p><p className="mt-1 text-sm font-semibold text-white">{option.items.length === 1 ? option.items[0].title : `${option.items.length} items · complete alternative set`}</p></div>
                     <div className="shrink-0 text-right"><p className="text-sm font-semibold text-white">{formatGbp(option.total)}</p><p className="text-[10px] text-white/45">{option.items[0]?.days} days</p></div>
                   </div>
+                  {difference !== null && <p className="mt-2 text-[11px] text-white/55">Estimated item change: {difference > 0 ? "+" : difference < 0 ? "−" : ""}{formatGbp(Math.abs(difference))} before checkout savings.</p>}
                   <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
                     {option.items.map((item, itemIndex) => <div key={`${item.listingId}-${itemIndex}`} className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-white/[.07] bg-black/20 p-2">
                       <SmartImage fit="contain" src={item.heroImage} fallbackSources={item.imageSources} alt={item.title} className="h-14 w-16 shrink-0 rounded-md bg-black/30" />
                       <div className="min-w-0"><p className="line-clamp-2 text-[11px] leading-4 text-white/85">{item.title}</p><p className="mt-1 text-[10px] text-white/45">{formatGbp(item.total)} · {item.days} days</p></div>
                     </div>)}
                   </div>
-                  <button type="button" data-testid="add-available-alternative" disabled={loading || !!reason} onClick={() => void addFreshOption(option.id)} className="mt-3 min-h-11 w-full rounded-xl bg-gradient-to-r from-accent-400 to-accent-300 px-4 text-xs font-semibold text-charcoal-950 shadow-[0_6px_22px_rgba(225,165,100,.18)] transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200 disabled:cursor-not-allowed disabled:opacity-45">{loading ? "Refreshing quote…" : reason || (option.items.length > 1 ? "Add this available set" : "Add alternative to kit")}</button>
+                  <button type="button" data-testid="add-available-alternative" disabled={loading || !!reason} onClick={() => void addFreshOption(option.id)} className="mt-3 min-h-11 w-full rounded-xl bg-gradient-to-r from-accent-400 to-accent-300 px-4 text-xs font-semibold text-charcoal-950 shadow-[0_6px_22px_rgba(225,165,100,.18)] transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200 disabled:cursor-not-allowed disabled:opacity-45">{loading ? "Refreshing quote…" : reason || (canReplace ? "Replace item in kit" : option.items.length > 1 ? "Add this available set" : "Add alternative to kit")}</button>
                 </article>
               );
             }) : singles.length ? (

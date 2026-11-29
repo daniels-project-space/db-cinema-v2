@@ -7,6 +7,20 @@ const path = require("node:path");
 const gateCase = process.env.DBC_CHECKOUT_GATE_CASE;
 
 async function runSavedSessionGateCase() {
+  if (gateCase.startsWith("public-readiness-")) {
+    const { setMock } = require("./lib/rentalTestHarness.cjs");
+    setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "public-readiness-agreement" });
+    setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => gateCase !== "public-readiness-stock" });
+    setMock("../../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "public-readiness-agreement" });
+    setMock("./rentalSwapAuthority", { swapAuthorityAvailable: () => gateCase !== "public-readiness-stock" });
+    process.env.RENTAL_CHECKOUT_ENABLED = "true";
+    const settings = load("convex/settings.ts");
+    const ctx = { db: { query: () => ({ first: async () => ({ acceptingOrders: true }) }) } };
+    const publicConfig = await settings.get.handler(ctx, {});
+    assert.equal(publicConfig.checkoutEnabled, true, "membership checkout remains independently available");
+    assert.equal(publicConfig.rentalCheckoutEnabled, gateCase === "public-readiness-ready", "public rental readiness requires both release and stock gates");
+    return;
+  }
   if (gateCase === "membership-replay-paid") return runSavedMembershipReplayPaid();
   const { setMock } = require("./lib/rentalTestHarness.cjs");
   let stockAuthorityReady = gateCase !== "stock";
@@ -48,6 +62,11 @@ async function runSavedSessionGateCase() {
     BUSINESS_INVOICE_ADDRESS: "Trafalgar Square, London",
     RESEND_API_KEY: "fixture",
     RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>",
+    SETUP_INTENT_SECURITY_POLICY_ENABLED: "false",
+    CARD_HOLD_SECURITY_POLICY_ENABLED: "false",
+    ASSESSMENT_SECURITY_POLICY_ENABLED: "false",
+    REFUNDABLE_DEPOSIT_POLICY_ENABLED: "false",
+    CANCELLATION_PROTECTION_POLICY_ENABLED: "false",
   });
   if (gateCase === "checkout") process.env.RENTAL_CHECKOUT_ENABLED = "false";
   if (gateCase === "didit") delete process.env.DIDIT_API_KEY;
@@ -69,15 +88,15 @@ async function runSavedSessionGateCase() {
 
   const checkout = require("./lib/rentalTestHarness.cjs").load("convex/checkout.ts");
   const args = {
-    items: [{ listingId: "listings-fixture", title: "Fixture camera", start: 1_900_000_000_000, end: 1_900_086_400_000, qty: 1, total: 100, deposit: 50 }],
-    customer: { email: "renter@example.invalid", name: "Fixture Renter", billingAddress: "123 Fixture Street, London" },
+    items: [{ listingId: "listings-fixture", title: "Fixture camera", start: Date.UTC(2035, 0, 1), end: Date.UTC(2035, 0, 2), qty: 1, total: 100, deposit: 50 }],
+    customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London" },
     fulfilment: "pickup",
     deliveryFee: 0,
     expectedTotalDue: 100,
     expectedSavedCardLimit: 100,
     pickupTime: "10:00",
     returnTime: "18:00",
-    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: [] },
+    agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: require("./lib/rentalTestHarness.cjs").load("src/lib/legal.ts").agreementsForSecurityPolicy(require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts").SECURITY_POLICY_VERSION, false).map(({kind,version}) => ({kind,version})) },
   };
   const priorAttempt = { bookingId: "bookings-saved", sessionId: "cs-saved", fingerprintMatches: true, membershipCheckoutId: "membership-checkout-saved" };
   const ctx = {
@@ -138,7 +157,7 @@ async function runSavedMembershipReplayPaid() {
   const requestId = "membership-replay-request-000000000000";
   const args = {
     items: [{ listingId: "listings-fixture", title: "Fixture camera", start: 1_900_000_000_000, end: 1_900_086_400_000, qty: 1, total: 100, deposit: 50 }],
-    customer: { email: "renter@example.invalid", name: "Fixture Renter", billingAddress: "123 Fixture Street, London" },
+    customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London" },
     fulfilment: "pickup", deliveryFee: 0, expectedTotalDue: 100, expectedSavedCardLimit: 100, pickupTime: "10:00", returnTime: "18:00",
     agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: [] },
     selectedMembership: { requestId, intro: "none", tier: "pro" },
@@ -207,9 +226,11 @@ async function runReadinessSuite() {
     "The current scaled SetupIntent quote has an explicit UI path once the unchanged release gate is opened");
   assert.match(checkoutPageSource, /savedCardLimit === expectedSetupIntentLimit/,
     "The UI validates the exact £50/£100/£200 or scaled limit against catalog replacement value");
-  assert.match(checkoutPageSource, /rental-agreement-checkbox"[^\n]+disabled=\{!savedCardQuoteReady/,
+  assert.match(checkoutPageSource, /const agreementQuoteReady = draftReady && \(replacementCheckout \? RENTAL_DRAFT_RELEASE_READY && effectiveConsentMatches : !componentSelection && savedCardQuoteReady &&/,
+    "Both replacement and ordinary acceptance remain subordinate to the release-gated security quote");
+  assert.match(checkoutPageSource, /rental-agreement-checkbox"[^\n]+disabled=\{!agreementQuoteReady/,
     "A renter cannot accept or sign terms while the shared release gate is closed");
-  assert.match(checkoutPageSource, /disabled=\{!draftReady \|\| !savedCardQuoteReady/,
+  assert.match(checkoutPageSource, /disabled=\{!draftReady \|\| !agreementQuoteReady/,
     "The signature field remains disabled until both the draft and exact security quote are ready");
   process.env.RENTAL_CHECKOUT_ENABLED = "true";
   const checkout = load("convex/checkout.ts");
@@ -228,7 +249,7 @@ async function runReadinessSuite() {
   };
   const args = {
     items: [{ listingId: "listings-fixture", title: "Fixture camera", start: 1_900_000_000_000, end: 1_900_086_400_000, qty: 1, total: 100, deposit: 50 }],
-    customer: { email: "renter@example.invalid", name: "Fixture Renter", billingAddress: "123 Fixture Street, London" },
+    customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London" },
     fulfilment: "pickup", deliveryFee: 0, expectedTotalDue: 100, expectedSavedCardLimit: 100, pickupTime: "10:00", returnTime: "18:00",
     agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: [] },
   };
@@ -236,7 +257,7 @@ async function runReadinessSuite() {
     "Checkout explains that the saved basket is preserved while rental handover review is incomplete");
   assert.equal(externalCalls, 0, "A blocked new checkout never reads/writes database, inventory, Didit, or Stripe");
 
-  for (const childCase of ["checkout", "release", "stock", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail"]) {
+  for (const childCase of ["checkout", "release", "stock", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "public-readiness-agreement", "public-readiness-stock", "public-readiness-ready"]) {
     const result = spawnSync(process.execPath, [__filename], {
       encoding: "utf8",
       env: { ...process.env, DBC_CHECKOUT_GATE_CASE: childCase },

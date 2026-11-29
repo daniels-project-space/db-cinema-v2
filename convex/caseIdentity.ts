@@ -12,6 +12,30 @@ const stages = ["pending_verification", "confirmed", "active"] as const;
 const currentPaid = (booking: any) => ["pending_verification", "confirmed", "active"].includes(booking?.status) &&
   ((Number.isSafeInteger(booking.checkoutPaidAt) && booking.checkoutPaidAt > 0) || (Number.isSafeInteger(booking.paidConfirmedAt) && booking.paidConfirmedAt > 0));
 
+async function updateCaseMatchAlert(ctx: any, bookingId: any, linkId: any, active: boolean, accountId?: any, knownRenter = false) {
+  const state = await ctx.db.query("rental_case_identity_match_states").withIndex("by_booking_link", (query: any) => query.eq("bookingId", bookingId).eq("linkId", linkId)).unique();
+  const legacyEventKey = `case-identity-match:v2:${bookingId}:${linkId}`;
+  if (!active) {
+    const eventKey = state?.eventKey ?? legacyEventKey;
+    const alert = await ctx.db.query("admin_notifications").withIndex("by_event", (query: any) => query.eq("eventKey", eventKey)).first();
+    if (alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
+    if (state?.active) await ctx.db.patch(state._id, { active: false, updatedAt: Date.now() });
+    else if (!state && alert) await ctx.db.insert("rental_case_identity_match_states", { bookingId, linkId, active: false, generation: 0, eventKey, updatedAt: Date.now() });
+    return;
+  }
+  const title = knownRenter ? "Renter has a previous rental case" : "Possible match to a rental case";
+  if (state?.active) {
+    const previous = state.eventKey ? await ctx.db.query("admin_notifications").withIndex("by_event", (query: any) => query.eq("eventKey", state.eventKey)).first() : null;
+    if (previous?.title === title) return;
+    if (previous && !previous.read) await ctx.db.patch(previous._id, { read: true });
+  }
+  const generation = (state?.generation ?? 0) + 1;
+  const eventKey = `case-identity-match:v3:${bookingId}:${linkId}:${generation}`;
+  await queueOwnerNotification(ctx, { eventKey, kind: "identity_match", ...(accountId ? { accountId } : {}), bookingId, title, body: knownRenter ? "This account has a previous or open rental case. Open the account to review it. No automatic block was applied." : "An approved identity matches a renter with a previous or open rental case. Open the renter’s account to compare the case. No automatic block was applied." });
+  if (state) await ctx.db.patch(state._id, { active: true, generation, eventKey, updatedAt: Date.now() });
+  else await ctx.db.insert("rental_case_identity_match_states", { bookingId, linkId, active: true, generation, eventKey, updatedAt: Date.now() });
+}
+
 export const backfill = internalMutation({ args: { generation: v.number(), attempt: v.number(), cursor: v.optional(v.string()) }, handler: async (ctx, args) => {
   let state = await ctx.db.query("rental_case_identity_backfill").withIndex("by_key", query => query.eq("key", "v1")).unique();
   if (!state) {
@@ -75,7 +99,21 @@ export const due = internalQuery({ args: {}, handler: async ctx => ({
   bookings: await ctx.db.query("rental_case_identity_jobs").withIndex("by_state_due", query => query.eq("state", "pending").lte("dueAt", Date.now())).take(10),
   rechecks: await ctx.db.query("rental_case_identity_rechecks").withIndex("by_state_due", query => query.eq("state", "pending").lte("dueAt", Date.now())).take(10),
   scans: await ctx.db.query("rental_case_identity_scans").withIndex("by_state_due", query => query.eq("state", "pending").lte("dueAt", Date.now())).take(10),
+  cleanups: await ctx.db.query("rental_case_identity_cleanups").withIndex("by_state_due", query => query.eq("state", "pending").lte("dueAt", Date.now())).take(10),
 }) });
+
+export const processCleanup = internalMutation({ args: { id: v.id("rental_case_identity_cleanups"), generation: v.number(), attempt: v.number() }, handler: async (ctx, args) => {
+  const job = await ctx.db.get(args.id);
+  if (!job || job.state !== "pending" || job.generation !== args.generation || job.attempts !== args.attempt || job.dueAt > Date.now()) return;
+  const booking = await ctx.db.get(job.bookingId);
+  if (booking?.renterPersonKey === job.personKey) { await ctx.db.delete(job._id); return; }
+  const page = await ctx.db.query("rental_case_identity_links").withIndex("by_person", query => query.eq("personKey", job.personKey)).paginate({ cursor: job.cursor ?? null, numItems: 25, maximumRowsRead: 25 });
+  for (const link of page.page) {
+    await updateCaseMatchAlert(ctx, job.bookingId, link._id, false);
+  }
+  if (page.isDone) await ctx.db.delete(job._id);
+  else await ctx.db.patch(job._id, { cursor: page.continueCursor, generation: job.generation + 1, attempts: 0, dueAt: Date.now(), updatedAt: Date.now() });
+} });
 
 export const processBooking = internalMutation({ args: { id: v.id("rental_case_identity_jobs"), generation: v.number(), attempt: v.number() }, handler: async (ctx, args) => {
   const job = await ctx.db.get(args.id);
@@ -84,7 +122,7 @@ export const processBooking = internalMutation({ args: { id: v.id("rental_case_i
   if (!booking) throw Error("Case rental is unavailable.");
   const page = await ctx.db.query("rental_damage_cases").withIndex("by_booking", query => query.eq("bookingId", job.bookingId)).paginate({ cursor: job.cursor ?? null, numItems: 25, maximumRowsRead: 25 });
   for (const record of page.page) await linkCaseIdentity(ctx, record, booking);
-  await ctx.db.patch(job._id, { state: page.isDone ? "complete" : "pending", cursor: page.isDone ? undefined : page.continueCursor, attempts: 0, dueAt: Date.now(), updatedAt: Date.now() });
+  await ctx.db.patch(job._id, { state: page.isDone ? "complete" : "pending", generation: job.generation + 1, cursor: page.isDone ? undefined : page.continueCursor, attempts: 0, dueAt: Date.now(), updatedAt: Date.now() });
 } });
 
 export const processRecheck = internalMutation({ args: { id: v.id("rental_case_identity_rechecks"), generation: v.number(), attempt: v.number() }, handler: async (ctx, args) => {
@@ -98,7 +136,7 @@ export const processRecheck = internalMutation({ args: { id: v.id("rental_case_i
   const page = await ctx.db.query("bookings").withIndex("by_person_status", query => query.eq("renterPersonKey", job.personKey).eq("status", status)).order("asc").paginate({ cursor: job.cursor ?? null, numItems: 25, maximumRowsRead: 25 });
   for (const booking of page.page) if (currentPaid(booking) && await approvedRestrictedIdentitySource(ctx, booking)) await notifyRestrictedIdentityMatch(ctx, booking, job.personKey);
   const complete = page.isDone && job.stage === stages.length - 1;
-  await ctx.db.patch(job._id, { state: complete ? "complete" : "pending", stage: page.isDone ? job.stage + 1 : job.stage, cursor: page.isDone ? undefined : page.continueCursor, attempts: 0, dueAt: Date.now(), updatedAt: Date.now() });
+  await ctx.db.patch(job._id, { state: complete ? "complete" : "pending", generation: job.generation + 1, stage: page.isDone ? job.stage + 1 : job.stage, cursor: page.isDone ? undefined : page.continueCursor, attempts: 0, dueAt: Date.now(), updatedAt: Date.now() });
 } });
 
 export const processScan = internalMutation({ args: { id: v.id("rental_case_identity_scans"), generation: v.number(), attempt: v.number() }, handler: async (ctx, args) => {
@@ -107,25 +145,21 @@ export const processScan = internalMutation({ args: { id: v.id("rental_case_iden
   const booking = await ctx.db.get(job.bookingId);
   const alertEventKey = job.alertEventKey;
   const alert = alertEventKey ? await ctx.db.query("admin_notifications").withIndex("by_event", query => query.eq("eventKey", alertEventKey)).first() : null;
-  if (!booking || booking.renterPersonKey !== job.personKey || !currentPaid(booking) || !await approvedRestrictedIdentitySource(ctx, booking)) {
-    if (alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
-    await ctx.db.patch(job._id, { state: "complete", updatedAt: Date.now() });
-    return;
-  }
+  const eligible = !!booking && booking.renterPersonKey === job.personKey && currentPaid(booking) && await approvedRestrictedIdentitySource(ctx, booking);
   const page = await ctx.db.query("rental_case_identity_links").withIndex("by_person", query => query.eq("personKey", job.personKey)).paginate({ cursor: job.cursor ?? null, numItems: 25, maximumRowsRead: 25 });
-  let found = job.found;
   for (const link of page.page) {
     const record = !link.revokedAt ? await ctx.db.get(link.caseId) : null;
     const source = record && record.bookingId === link.bookingId ? await ctx.db.get(link.bookingId) : null;
-    if (source && Number.isSafeInteger(link.verifiedAt) && link.verifiedAt > 0 && ["didit", "reused_didit"].includes(link.source)) found = true;
+    const sameRental = source && booking && String(source._id) === String(booking._id);
+    const sameAccount = source?.accountId && booking?.accountId && String(source.accountId) === String(booking.accountId);
+    if (eligible && booking && source && !sameRental && Number.isSafeInteger(link.verifiedAt) && link.verifiedAt > 0 && ["didit", "reused_didit"].includes(link.source)) {
+      await updateCaseMatchAlert(ctx, job.bookingId, link._id, true, booking.accountId, !!sameAccount);
+    } else {
+      await updateCaseMatchAlert(ctx, job.bookingId, link._id, false);
+    }
   }
-  if (found && !job.hadMatch) {
-    const eventKey = `case-identity-match:${booking._id}:${job.generation}:${job.round ?? 0}`;
-    await queueOwnerNotification(ctx, { eventKey, kind: "identity_match", ...(booking.accountId ? { accountId: booking.accountId } : {}), bookingId: booking._id, title: "Possible match to a rental case", body: "An approved identity matches a renter with a previous or open rental case. Open the renter’s account to compare the case. No automatic block was applied." });
-    await ctx.db.patch(job._id, { alertEventKey: eventKey });
-  }
-  if (page.isDone && !found && alert && !alert.read) await ctx.db.patch(alert._id, { read: true });
-  await ctx.db.patch(job._id, { cursor: page.isDone ? undefined : page.continueCursor, found: page.isDone ? false : found, ...(found ? { hadMatch: true } : page.isDone ? { hadMatch: false } : {}), ...(page.isDone ? { round: (job.round ?? 0) + 1 } : {}), attempts: 0, dueAt: Date.now() + (page.isDone ? 3600000 : 0), updatedAt: Date.now() });
+  if (page.isDone && alert && alert.bookingId === job.bookingId && alert.kind === "identity_match" && alert.title === "Possible match to a rental case" && alert.eventKey.startsWith(`case-identity-match:${job.bookingId}:`) && !alert.read) await ctx.db.patch(alert._id, { read: true });
+  await ctx.db.patch(job._id, { state: page.isDone && !eligible ? "complete" : "pending", generation: job.generation + 1, cursor: page.isDone ? undefined : page.continueCursor, found: false, hadMatch: false, ...(page.isDone ? { alertEventKey: undefined, round: (job.round ?? 0) + 1 } : {}), attempts: 0, dueAt: Date.now() + (page.isDone && eligible ? 3600000 : 0), updatedAt: Date.now() });
 } });
 
 export const matchingCases = query({ args: { token: v.string(), bookingId: v.id("bookings"), paginationOpts: paginationOptsValidator }, handler: async (ctx, args) => {
@@ -145,12 +179,16 @@ export const matchingCases = query({ args: { token: v.string(), bookingId: v.id(
     if (link.revokedAt) continue;
     const record = await ctx.db.get(link.caseId);
     const source = record && record.bookingId === link.bookingId ? await ctx.db.get(link.bookingId) : null;
-    if (record && source && Number.isSafeInteger(link.verifiedAt) && link.verifiedAt > 0 && ["didit", "reused_didit"].includes(link.source)) page.push({ caseId: record._id, bookingId: record.bookingId, status: record.status, title: record.title, details: record.details, resolution: record.resolution ?? null, openedAt: record.openedAt });
+    if (record && source && Number.isSafeInteger(link.verifiedAt) && link.verifiedAt > 0 && ["didit", "reused_didit"].includes(link.source)) {
+      const sameRental = String(source._id) === String(booking._id);
+      const sameAccount = !!source.accountId && !!booking.accountId && String(source.accountId) === String(booking.accountId);
+      page.push({ caseId: record._id, bookingId: record.bookingId, status: record.status, title: record.title, details: record.details, resolution: record.resolution ?? null, openedAt: record.openedAt, relationship: sameRental || sameAccount ? "known_renter" as const : "possible_match" as const });
+    }
   }
   return { page, isDone: result.isDone, continueCursor: result.continueCursor };
 } });
 
-export const failure = internalMutation({ args: { id: v.union(v.id("rental_case_identity_jobs"), v.id("rental_case_identity_rechecks"), v.id("rental_case_identity_scans")), generation: v.number(), attempt: v.number() }, handler: async (ctx, args) => {
+export const failure = internalMutation({ args: { id: v.union(v.id("rental_case_identity_jobs"), v.id("rental_case_identity_rechecks"), v.id("rental_case_identity_scans"), v.id("rental_case_identity_cleanups")), generation: v.number(), attempt: v.number() }, handler: async (ctx, args) => {
   const job = await ctx.db.get(args.id);
   if (!job || job.state !== "pending" || job.generation !== args.generation || job.attempts !== args.attempt) return;
   const attempts = job.attempts + 1;
@@ -160,7 +198,7 @@ export const failure = internalMutation({ args: { id: v.union(v.id("rental_case_
 
 export const dispatchDue = internalAction({ args: {}, handler: async ctx => {
   const jobs = await ctx.runQuery((internal as any).caseIdentity.due, {});
-  for (const [rows, handler] of [[jobs.bookings, (internal as any).caseIdentity.processBooking], [jobs.rechecks, (internal as any).caseIdentity.processRecheck], [jobs.scans, (internal as any).caseIdentity.processScan]] as const) {
+  for (const [rows, handler] of [[jobs.bookings, (internal as any).caseIdentity.processBooking], [jobs.rechecks, (internal as any).caseIdentity.processRecheck], [jobs.cleanups, (internal as any).caseIdentity.processCleanup], [jobs.scans, (internal as any).caseIdentity.processScan]] as const) {
     for (const job of rows) {
       const args = { id: job._id, generation: job.generation, attempt: job.attempts };
       try { await ctx.runMutation(handler, args); }

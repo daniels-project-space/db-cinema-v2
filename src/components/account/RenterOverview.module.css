@@ -118,8 +118,11 @@
 .rentalArchive td:last-child,.rentalArchive th:last-child { text-align:right; }
 .archiveRental { display:flex; align-items:center; gap:8px; width:100%; text-align:left; color:#e0e1db; }
 .archiveRental span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.archiveRental .archiveLabel { display:grid; gap:3px; min-width:0; }
+.archiveLabel small { color:#d2a486; font-size:10px; line-height:1.3; }
 .archivePhoto { flex:none; width:40px; height:36px; border-radius:3px; }
-.archiveStatus { display:inline-block; border:1px solid #60776066; background:#37554333; color:#aec4b2; padding:2px 4px; border-radius:3px; font-size:9px; }
+.archiveStatus { display:inline-block; border:1px solid #a7824d66; background:#765a2933; color:#f0cc95; padding:2px 4px; border-radius:3px; font-size:9px; }
+.archiveStatus[data-ready="true"] { border-color:#60776066; background:#37554333; color:#aec4b2; }
 .rentalArchive a { color:#d2a486; text-decoration:underline; text-underline-offset:3px; }
 .allActions { margin-top:14px; padding:14px; border:1px solid #ffffff17; border-radius:5px; background:#1b1c1b; }
 .allActions > summary { font-size:12px; color:#c6c8c1; cursor:pointer; }
@@ -146,6 +149,7 @@
   .rentalArchive td:nth-child(4)::before { margin-bottom:2px; }
   .archiveRental { gap:10px; min-height:48px; }
   .archiveRental span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; text-overflow:ellipsis; line-height:1.35; }
+  .archiveRental .archiveLabel { display:grid; }
   .archivePhoto { width:48px; height:42px; }
   .archiveStatus { max-width:100%; white-space:normal; overflow-wrap:anywhere; line-height:1.25; padding:2px 5px; font-size:9px; }
 }

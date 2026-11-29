@@ -4,8 +4,9 @@ import { internal } from "./_generated/api";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { postRentalMessage } from "./lib/rentalChat";
-import { belongsToRentalAccount } from "./lib/rentalAccount";
-import { bookingVerificationExpired } from "../shared/verificationProgress";
+import { rentalOwnedByAccount } from "./lib/rentalAccount";
+import { swapConfirmationReady } from "../shared/swapConfirmationReadiness";
+import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { assertRentalAllocation } from "./lib/rentalAllocation";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
@@ -64,7 +65,7 @@ async function legacyDeliveryCandidate(ctx:any,receiptId:any,bookingId?:any):Pro
   const receipt=await ctx.db.get(receiptId),booking=receipt?await ctx.db.get(receipt.bookingId):null;
   if(!receipt||bookingId&&receipt.bookingId!==bookingId||receipt.deliveryState!==undefined||receipt.acknowledgedAt!==undefined||receipt.stockRisk===true||!booking||booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision)return {error:"This receipt needs individual stock review."};
   const swap=await ctx.db.get(receipt.swapId);
-  if(!swap||swap.bookingId!==booking._id||swap.status!=="applied"||swap.stockAppliedAt!==receipt.appliedAt||booking.activeItemSwapId&&booking.activeItemSwapId!==swap._id||booking.activeAdditionId||booking.activeDeliveryQuoteId||booking.activeExtensionId||booking.activePriceAdjustmentId)return {error:"The rental has another operation or inconsistent receipt."};
+  if(!swap||swap.bookingId!==booking._id||swap.status!=="applied"||swap.stockAppliedAt!==receipt.appliedAt||booking.activeItemSwapId&&booking.activeItemSwapId!==swap._id||booking.activeExchangeProposalId||booking.activeAdditionId||booking.activeDeliveryQuoteId||booking.activeExtensionId||booking.activePriceAdjustmentId)return {error:"The rental has another operation or inconsistent receipt."};
   if((booking.rmv2SyncLeaseUntil??0)>Date.now()||!Number.isSafeInteger(booking.rmv2Revision)||!Number.isSafeInteger(receipt.bookingRevision)||receipt.bookingRevision>booking.rmv2Revision||receipt.bookingRevision<1||!await exactAllocation(ctx,booking,receipt))return {error:"The current stock allocation or delivery needs individual review."};
   const oldest=await ctx.db.query("swap_stock_applied_receipts").withIndex("by_booking_delivery",(q:any)=>q.eq("bookingId",booking._id).eq("deliveryState",undefined)).first();
   const pending=await ctx.db.query("swap_stock_applied_receipts").withIndex("by_booking_delivery",(q:any)=>q.eq("bookingId",booking._id).eq("deliveryState","pending")).first();
@@ -181,10 +182,10 @@ export const record = internalMutation({args:{id:v.id("swap_stock_applied_receip
   const risk=validResult&&args.result.result.stockRisk===true;
   const attempts=validResult&&!risk?0:(receipt.auditAttempts??0)+1;
   const held=booking.activeItemSwapId===swap._id,account=held?await ctx.db.get(swap.accountId):null;
-  const canFence=(risk||attempts>=3)&&!changed&&!held&&booking.status==="confirmed"&&!booking.activeItemSwapId&&!booking.activeAdditionId&&!booking.activeDeliveryQuoteId&&!booking.activeExtensionId&&!booking.activePriceAdjustmentId&&!booking.cancellationDecision&&!booking.returnDecision;
+  const canFence=(risk||attempts>=3)&&!changed&&!held&&booking.status==="confirmed"&&!booking.activeItemSwapId&&!booking.activeExchangeProposalId&&!booking.activeAdditionId&&!booking.activeDeliveryQuoteId&&!booking.activeExtensionId&&!booking.activePriceAdjustmentId&&!booking.cancellationDecision&&!booking.returnDecision;
   if(canFence)await ctx.db.patch(booking._id,{activeItemSwapId:swap._id});
   const heldAfter=held||canFence;
-  const clear=!changed&&!risk&&args.result?.status==="confirmed"&&args.result.result?.stockRisk===false&&held&&swap.status==="applied"&&booking.status==="confirmed"&&booking.idVerifyStatus==="verified"&&!bookingVerificationExpired(booking,now)&&!booking.cancellationDecision&&!booking.returnDecision&&!!account&&account.blockedAt==null&&belongsToRentalAccount(booking,account);
+  const clear=!changed&&!risk&&args.result?.status==="confirmed"&&args.result.result?.stockRisk===false&&held&&swap.status==="applied"&&swapConfirmationReady(booking,now)&&await rentalVerificationSourceAllowed(ctx,booking)&&!booking.cancellationDecision&&!booking.returnDecision&&!!account&&account.blockedAt==null&&await rentalOwnedByAccount(ctx,booking,account);
   if(changed||risk||attempts>=3){
     await queueOwnerNotification(ctx,{eventKey:`swap-stock-audit:${args.id}:${changed?"changed":risk?"risk":"unavailable"}`,kind:"checkout_failure",accountId:swap.accountId,bookingId:booking._id,title:"Equipment stock needs checking",body:changed?"The rental changed during a stock check. Check current inventory before handover.":risk?heldAfter?"A possible external booking conflicts with this equipment swap. The rental is locked until stock is checked.":"A possible external booking conflicts with this equipment swap. Another rental operation may be in progress; check it before handover.":"Rental Manager could not confirm this equipment swap's availability. Check stock before handover."});
   }
@@ -197,7 +198,7 @@ export const record = internalMutation({args:{id:v.id("swap_stock_applied_receip
       await ctx.scheduler.runAfter(0,internal.notify.changeEmail,{bookingId:booking._id,expectedAccountId:swap.accountId,kind:"equipment updated",detail});
     }
   }
-  const stockRisk=!changed&&validResult?args.result.result.stockRisk:!changed&&attempts>=3?true:receipt.stockRisk;
+  const stockRisk=!changed&&validResult?(args.result.result.stockRisk || (held && !clear)):!changed&&attempts>=3?true:receipt.stockRisk;
   await ctx.db.patch(args.id,{stockRisk,auditDueAt:changed||attempts>=8?undefined:now+(attempts?Math.min(60,2**attempts)*60000:3600000),auditAttempts:attempts,auditLeaseToken:undefined,auditLeaseUntil:undefined,auditRevision:undefined,auditIdentity:undefined,...(clear&&!receipt.confirmationSentAt?{confirmationSentAt:now}:{})});
 }});
 

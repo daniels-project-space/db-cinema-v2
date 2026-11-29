@@ -1,6 +1,6 @@
 import { queueRenterNotification, renterPushNotice } from "./renterPush";
-import { queueOwnerNotification } from "./adminPush";
-import { belongsToRentalAccount } from "./rentalAccount";
+import { acknowledgeOwnerNotificationPage, queueOwnerNotification } from "./adminPush";
+import { rentalOwnedByAccount } from "./rentalAccount";
 import { internal } from "../_generated/api";
 import { bookingHasCaseArchive } from "./chatCaseArchive";
 
@@ -11,6 +11,8 @@ const rentalChangeRequestLabels = {
   extension: "Extension",
   cancel: "Cancellation",
   handover: "Time change",
+  refund: "Refund review",
+  delivery: "Delivery quote",
 } as const;
 /** Shared boundaries for customer and owner rental conversations. */
 export async function accountForToken(ctx: any, token: string, requireExpiry = false) {
@@ -18,13 +20,13 @@ export async function accountForToken(ctx: any, token: string, requireExpiry = f
     .query("sessions")
     .withIndex("by_token", (q: any) => q.eq("token", token))
     .first();
-  if (!s || (requireExpiry && !Number.isFinite(s.expiresAt)) || (s.expiresAt != null && s.expiresAt <= Date.now())) return null;
-  const account=await ctx.db.get(s.accountId);return !account||account.blockedAt!=null||account.emailVerificationRequired&&!account.emailVerifiedAt?null:account;
+  if (!s || (requireExpiry && !Number.isFinite(s.expiresAt)) || (s.expiresAt != null && (!Number.isFinite(s.expiresAt) || s.expiresAt <= Date.now()))) return null;
+  const account=await ctx.db.get(s.accountId);return !account||account.blockedAt!=null||account.emailVerificationRequired===true?null:account;
 }
 export async function ownedBooking(ctx: any, account: any, bookingId: any) {
   const b = await ctx.db.get(bookingId);
   if (
-    !belongsToRentalAccount(b,account)
+    !await rentalOwnedByAccount(ctx,b,account)
   )
     throw new Error("This rental is not available to your account.");
   return b;
@@ -48,6 +50,7 @@ export async function scheduleGafferAutoResume(ctx: any, accountId: any, booking
     await ctx.db.patch(thread._id, { escalatedAt: anchor });
     thread = { ...thread, escalatedAt: anchor };
   }
+  await ctx.db.patch(thread._id, { gafferResumeRecoveryAt: Math.max(Date.now(), anchor + GAFFER_AUTO_RESUME_MS) + 60_000, gafferResumeRecoveryAttempts: 0 });
   await ctx.scheduler.runAfter(Math.max(0, anchor + GAFFER_AUTO_RESUME_MS - Date.now()), internal.chat.autoResumeGaffer, {
     accountId,
     bookingId,
@@ -55,6 +58,12 @@ export async function scheduleGafferAutoResume(ctx: any, accountId: any, booking
     expectedActivityAt: anchor,
     expectedGeneration: thread.gafferGeneration ?? 0,
   });
+}
+export async function startRentalRequestHandoff(ctx:any,accountId:any,bookingId:any){
+  const thread=await rentalThread(ctx,accountId,bookingId),now=Date.now();
+  if(thread)await ctx.db.patch(thread._id,{escalated:true,...(!thread.escalated?{escalatedAt:now,lastHumanActivityAt:undefined,tgMessageId:undefined,gafferGeneration:(thread.gafferGeneration??0)+1}:{})});
+  else await ctx.db.insert("chat_threads",{accountId,bookingId,escalated:true,escalatedAt:now,gafferGeneration:1,updatedAt:now,unreadOwner:0,unreadRenter:0});
+  await scheduleGafferAutoResume(ctx,accountId,bookingId);
 }
 export async function postRentalMessage(
   ctx: any,
@@ -86,10 +95,21 @@ export async function postRentalMessage(
     readByOwner: a.sender !== "renter",
     threadCounted: true,
   });
+  if (a.sender === "renter" || a.sender === "owner") {
+    const saved = await ctx.db.get(id);
+    await acknowledgeOwnerNotificationPage(ctx, {
+      accountId: a.accountId,
+      bookingId: a.bookingId,
+      through: Date.now(),
+      kind: "gaffer_handled",
+      marker: { at: now, creationTime: saved._creationTime },
+    });
+    if (a.sender === "owner" && thread?.gafferProviderFailureFirstMessageId) await acknowledgeOwnerNotificationPage(ctx, {accountId:a.accountId,bookingId:a.bookingId,through:Date.now(),kind:"gaffer_provider_failure"});
+  }
   let threadId=thread?._id;
   const patch = {
-    ...(a.sender === "renter" && !thread?.firstRenterMessageId && !firstExistingRenterMessage ? { firstRenterMessageId: id } : {}),
-    ...((a.sender === "owner" || a.sender === "bot") && thread?.firstRenterMessageId && !thread.notificationPromptMessageId ? { notificationPromptMessageId: id } : {}),
+    ...(a.sender === "renter" && !thread?.firstRenterMessageId ? { firstRenterMessageId: firstExistingRenterMessage?._id ?? id } : {}),
+    ...(a.sender === "owner" && thread?.firstRenterMessageId && !thread.notificationPromptMessageId ? { notificationPromptMessageId: id } : {}),
     closedAt: undefined,
     caseArchivedAt: thread?.caseArchivedAt ?? (caseArchived ? now : undefined),
     updatedAt: now,
@@ -98,6 +118,7 @@ export async function postRentalMessage(
     unreadOwner: (thread?.unreadOwner ?? 0) + (a.sender === "renter" ? 1 : 0),
     unreadRenter: (thread?.unreadRenter ?? 0) + (a.sender !== "renter" ? 1 : 0),
     ...(a.sender === "owner" && thread?.escalated ? { lastHumanActivityAt: now } : {}),
+    ...(a.sender === "owner" ? {gafferProviderFailureFirstMessageId:undefined,gafferProviderFailureAlerted:undefined} : {}),
   };
   if (thread) await ctx.db.patch(thread._id, patch);
   else {
@@ -120,7 +141,7 @@ export async function postRentalMessage(
       chatUnreadRenter: patch.unreadRenter,
     });
   if (a.sender === "renter" && (!deferOwnerAlert || thread?.escalated)) {
-    const requestKind = a.meta?.type === "rental_change_request" && typeof a.meta.kind === "string" &&
+    const requestKind = a.meta?.kind === "extension_request" ? "Extension" : a.meta?.kind === "active_exchange_interest" ? "Equipment estimate" : a.meta?.type === "rental_change_request" && typeof a.meta.kind === "string" &&
       Object.prototype.hasOwnProperty.call(rentalChangeRequestLabels, a.meta.kind)
       ? rentalChangeRequestLabels[a.meta.kind as keyof typeof rentalChangeRequestLabels]
       : undefined;
@@ -133,7 +154,8 @@ export async function postRentalMessage(
   if (a.sender === "owner" || a.sender === "bot" || a.sender === "system") await queueRenterNotification(ctx, {
     eventKey: `rental-message:${id}`, kind: a.sender === "system" ? "booking" : "messages",
     notice: renterPushNotice(a.sender, a.bookingId, a.meta),
-    accountId: a.accountId, bookingId: a.bookingId, messageAt: now,
+    accountId: a.accountId, bookingId: a.bookingId, messageAt: now, messageId: id,
+    ...(a.sender === "system" && a.meta?.kind === "rental_chat_reminder" && Number.isSafeInteger(a.meta?.reminderDueAt) ? {reminderDueAt:a.meta.reminderDueAt} : {}),
   });
   return id;
 }

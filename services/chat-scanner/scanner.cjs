@@ -11,6 +11,15 @@ const MAX_TEXT_BYTES = 1 * 1024 * 1024;
 const TIMEOUT_MS = 12000;
 const MAX_AGE_MS = 48 * 60 * 60 * 1000;
 
+class RejectedFileError extends Error {}
+
+const STRUCTURE_REJECTIONS = new Set([
+  'Image ending is invalid', 'Image metadata requires review',
+  'Image stream contains unused data', 'Image stream exceeds its dimensions',
+  'Image structure is invalid', 'Image structure requires review',
+  'Image validation failed', 'PDF attachments require further security validation',
+]);
+
 function clamdCommand(socketPath, command, bytes, timeoutMs=TIMEOUT_MS) {
   return new Promise((resolve,reject)=>{
     const socket=net.createConnection({path:socketPath});let received=Buffer.alloc(0),settled=false;
@@ -38,7 +47,8 @@ async function scanWithClamd(socketPath, bytes, now=Date.now()) {
   const before=await clamdCommand(socketPath,'VERSION');const version=versionInfo(before,now);
   await verifyTestSignature(socketPath);
   const result=await clamdCommand(socketPath,'INSTREAM',bytes);
-  if(result!=='stream: OK')throw Error('File rejected or scan incomplete');
+  if(/^stream: .+ FOUND$/.test(result))throw new RejectedFileError('File rejected');
+  if(result!=='stream: OK')throw Error('Scan incomplete');
   const after=await clamdCommand(socketPath,'VERSION');if(after!==before)throw Error('Scanner changed during scan');
   return version;
 }
@@ -104,6 +114,9 @@ async function validatePngStream(chunks, width, height) {
       if (output > maximum) throw Error('Image stream exceeds its dimensions');
     }
     if (inflater.bytesWritten !== input.length) throw Error('Image stream contains unused data');
+  } catch (error) {
+    if (error?.code === 'Z_BUF_ERROR' || error?.code === 'Z_DATA_ERROR') throw Error('Image structure is invalid');
+    throw error;
   } finally { inflater.destroy(); }
 }
 
@@ -171,7 +184,8 @@ function isPlainText(bytes) {
 async function validateStructure(bytes) {
   if(bytes.indexOf(Buffer.from('%PDF-'))!==-1)throw Error('PDF attachments require further security validation');
   if(isPlainText(bytes))return 'text/plain';
-  const image=sharp(bytes,{failOn:'error',limitInputPixels:20000000,animated:false});const metadata=await image.metadata();
+  const image=sharp(bytes,{failOn:'error',limitInputPixels:20000000,animated:false});let metadata;
+  try{metadata=await image.metadata();}catch(error){if(error?.message==='Input buffer contains unsupported image format')throw Error('Image validation failed');throw error;}
   if(!['jpeg','png','webp'].includes(metadata.format)||!Number.isSafeInteger(metadata.width)||!Number.isSafeInteger(metadata.height)||metadata.width<1||metadata.height<1||metadata.width*metadata.height>20000000||metadata.pages&&metadata.pages!==1)throw Error('Image validation failed');
   if(metadata.format==='jpeg'&&(bytes.length<4||bytes[bytes.length-2]!==0xff||bytes[bytes.length-1]!==0xd9))throw Error('Image ending is invalid');
   if(metadata.format==='png'&&(bytes.length<12||!bytes.subarray(-12).equals(Buffer.from('0000000049454e44ae426082','hex'))))throw Error('Image ending is invalid');
@@ -183,7 +197,7 @@ async function validateStructure(bytes) {
   return `image/${metadata.format}`;
 }
 
-function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000}) {
+function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,validate=validateStructure}) {
   if(typeof token!=='string'||token.length<32||!socketPath||!socketPath.startsWith('/'))throw Error('Scanner configuration unavailable');
   if(!Number.isInteger(bodyTimeoutMs)||bodyTimeoutMs<100||bodyTimeoutMs>15000)throw Error('Scanner configuration unavailable');
   tmpDir=checkedTmpDir(tmpDir);
@@ -210,11 +224,16 @@ function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000}) {
       const bodyTimer=setTimeout(()=>req.destroy(Error('Upload timed out')),bodyTimeoutMs);
       try{for await(const chunk of req){size+=chunk.length;if(size>MAX_BYTES)throw Error('Too large');chunks.push(chunk);}}finally{clearTimeout(bodyTimer);}
       const bytes=Buffer.concat(chunks,size);if(!size||crypto.createHash('sha256').update(bytes).digest('hex')!==digest)throw Error('Digest mismatch');
-      const contentType=await validateStructure(bytes,tmpDir);
+      let contentType;
+      try{contentType=await validate(bytes,tmpDir);}catch(error){
+        if(error instanceof RejectedFileError)throw error;
+        if(!error?.code&&STRUCTURE_REJECTIONS.has(error?.message))throw new RejectedFileError('File structure rejected');
+        throw error;
+      }
       const version=await scanWithClamd(socketPath,bytes);
       if(cleanupFailed)throw Error('Private temporary storage needs cleanup');
       res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({nonce,sha256:digest,size,contentType,verdict:'clean',complete:true,encrypted:false,truncated:false,limitExceeded:false,...version}));
-    }catch(error){if(error?.code==='PRIVATE_CLEANUP_FAILED')cleanupFailed=true;reject(422);}finally{active--;}
+    }catch(error){if(error?.code==='PRIVATE_CLEANUP_FAILED')cleanupFailed=true;reject(error instanceof RejectedFileError?422:503);}finally{active--;}
   });
 }
 

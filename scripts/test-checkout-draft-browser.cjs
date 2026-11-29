@@ -5,6 +5,7 @@ const src=fs.readFileSync(root+'/scripts/test-membership-browser.cjs','utf8');
 const connect=new Function('require',src.slice(0,src.indexOf('const { ConvexHttpClient }'))+'\nreturn connect;')(require);
 const {ConvexHttpClient}=require('convex/browser'),{api}=require('../convex/_generated/api.js');
 const {resolveConvexTestTarget}=require('./lib/convexTestTarget.cjs');
+const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('shared/rentalAgreementRelease.ts');
 const base=process.env.DBC_CHECKOUT_ROOT||process.env.DBC_BROWSER_ROOT||'http://localhost:41848';
 const cv=new ConvexHttpClient(resolveConvexTestTarget(process.env));
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -42,7 +43,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await until(`![...document.querySelectorAll('[data-checkout-item-times]')].some(e=>e.innerText.includes('Updating rental duration and price…'))`,'Rental time price update settles');
   await ready();
  }
- async function navigate(path){const epoch=await c.evaluate('performance.timeOrigin');await c.cmd('Page.navigate',{url:base+path});await until(`performance.timeOrigin!==${epoch}&&document.readyState==='complete'`,'New checkout document');await ready();}
+ async function navigate(path){const epoch=await c.evaluate('performance.timeOrigin');await c.cmd('Page.navigate',{url:base+path});await until(`performance.timeOrigin!==${epoch}&&document.readyState==='complete'`,'New checkout document');if(RENTAL_DRAFT_RELEASE_READY)await ready();}
  try{
   await c.cmd('Page.enable');await c.cmd('Network.enable');await c.cmd('Network.setBlockedURLs',{urls:['*.mp4*','*.webm*','*.mov*']});
   await c.cmd('Page.navigate',{url:base+'/gear'});
@@ -50,6 +51,13 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await c.evaluate(`sessionStorage.clear()`);
   await c.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin===${JSON.stringify(new URL(base).origin)}&&location.pathname==='/checkout'&&!sessionStorage.getItem('draft-browser-seeded')){localStorage.removeItem('dbc_acct');localStorage.removeItem('dbc_membership_selection_v1');localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(cart))});sessionStorage.setItem('draft-browser-seeded','1')}`});
   await navigate('/checkout');
+  if(!RENTAL_DRAFT_RELEASE_READY){
+   await until(`document.querySelector('[data-testid="refundable-security"]')?.dataset.quoteCurrent==='true'`,'Closed gate is checked against the current quote');
+   assert.equal(await c.evaluate(`document.getElementById('co-sig')?.disabled`),true,'Closed rental release gate disables signing');
+   assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled`),true,'Closed rental release gate disables consent');
+   assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled`),true,'Closed rental release gate disables payment');
+   console.log('PASS real checkout fails closed with current quote; ready-state browser coverage runs in test-checkout-ready-consent-browser.cjs. No payment submitted.');return;
+  }
   await fill('co-email','draft-review@example.invalid');await fill('co-name','Draft Review Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London SW1A 1AA');await ready();
   await ensureTimePickers();
   for(const [index,time] of [[0,'10:00'],[1,'18:00']]){

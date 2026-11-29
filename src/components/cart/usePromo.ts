@@ -1,15 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useCart } from "./CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
 
 export function usePromo(eligibleSubtotal: number) {
-  const { promo, setPromo, subtotal } = useCart();
+  const { promo, setPromoAsync, subtotal } = useCart();
   const account = useAccount();
   const [draft, setDraft] = useState(promo ?? "");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { setDraft(promo ?? ""); }, [promo]);
 
   const res = useQuery(
     api.promo.validate,
@@ -33,10 +36,9 @@ export function usePromo(eligibleSubtotal: number) {
     applied: promo,
     status: res,
     discount,
-    apply: () => setPromo(draft.trim() || null),
-    remove: () => {
-      setPromo(null);
-      setDraft("");
-    },
+    pending,
+    error,
+    apply: async () => { setPending(true); setError(null); try { await setPromoAsync(draft.trim() || null); } catch { setError("Couldn’t confirm the code change. Review your basket before trying again."); } finally { setPending(false); } },
+    remove: async () => { setPending(true); setError(null); try { await setPromoAsync(null); setDraft(""); } catch { setError("Couldn’t confirm the code removal. Review your basket before trying again."); } finally { setPending(false); } },
   };
 }

@@ -357,7 +357,7 @@ function GearPageInner() {
             <div role="status" aria-live="polite" className="min-w-0">
               {listings === undefined
                 ? "Loading gear…"
-                : `${visibleListings.length} ${visibleListings.length === 1 ? "item" : "items"} ${hasRefinements ? "match these filters" : search.trim() ? "match your search" : cat !== "All" ? "in this category" : "in the catalogue"}`}
+                : `${visibleListings.length} ${visibleListings.length === 1 ? "item" : "items"} ${hasRefinements ? `${visibleListings.length === 1 ? "matches" : "match"} these filters` : search.trim() ? `${visibleListings.length === 1 ? "matches" : "match"} your search` : cat !== "All" ? "in this category" : "in the catalogue"}`}
             </div>
             {hasActiveSelection && (
               <button type="button" onClick={clearFilters} aria-label="Reset gear search and filters" className="min-h-11 shrink-0 rounded-full border border-white/10 px-3 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/40 hover:text-white sm:text-xs">

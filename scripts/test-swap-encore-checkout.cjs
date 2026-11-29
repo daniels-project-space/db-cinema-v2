@@ -3,7 +3,9 @@ const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 const bookings = load("convex/bookings.ts");
 const { loyaltyProgress } = load("convex/lib/loyalty.ts");
 const ctx = { db, scheduler: { runAfter: async () => {} } };
-const account = put("accounts", { email: "encore-fixture@example.invalid", adminEncoreLevel: 3 });
+const account = put("accounts", { email: "encore-fixture@example.invalid", adminEncoreLevel: 3, emailVerifiedAt: Date.now() - 1000, avatarStorageId: "fixture-owned-photo", avatarOwnedStorageId: "fixture-owned-photo" });
+const systemGet = db.system.get;
+db.system.get = async id => id === "fixture-owned-photo" ? { _id: id } : systemGet(id);
 const listing = put("listings", { title: "Camera", active: true, depositAmount: 100, components: [] });
 for (let index = 0; index < 3; index++) {
   const line = { listingId: `prior-${index}`, title: "Camera", qty: 1, start: Date.UTC(2025, 0, 1 + index * 5), end: Date.UTC(2025, 0, 2 + index * 5), lineTotal: 100 };
@@ -22,7 +24,7 @@ for (let index = 0; index < 3; index++) {
 }
 const start = Date.UTC(2030, 1, 1);
 const args = {
-  pricingVersion: "single-benefit-v1", benefitKind: "loyalty", customerEmail: account.email, accountId: account._id, creditAccountId: account._id,
+  pricingVersion: "single-benefit-v1", benefitKind: "loyalty", customerEmail: account.email, phone: "+447700900123", accountId: account._id, accountAccessRequired: false, creditAccountId: account._id,
   fulfilment: "pickup", deliveryFee: 0, lineItems: [{ listingId: listing._id, title: listing.title, start, end: start, qty: 1, lineTotal: 100 }],
   subtotal: 100, discount: 10, loyaltySaving: 10, total: 90, expectedTotalDue: 90, depositAmount: 0, currency: "GBP",
 };

@@ -16,7 +16,7 @@ import { IconCheck } from "@/components/icons";
 
 export default function MembershipPage() {
   const account = useAccount();
-  const checkout = useCheckoutStatus();
+  const checkout = useCheckoutStatus("membership");
   const start = useAction(api.checkout.startMembership);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);

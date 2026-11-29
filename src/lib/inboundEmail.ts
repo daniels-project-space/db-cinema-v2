@@ -9,6 +9,8 @@
  * capitalisation, nesting and whether recipients are strings or arrays.
  */
 
+import { explicitlyRequestsHuman, requestsHumanIntroductionOrCallback } from "../../convex/lib/gafferHumanIntent";
+
 /** gaffer+<key>@domain — the key that says which conversation this belongs to. */
 export function replyKeyFrom(...candidates: unknown[]): string | null {
   for (const c of candidates) {
@@ -19,6 +21,22 @@ export function replyKeyFrom(...candidates: unknown[]): string | null {
   return null;
 }
 
+export function inboundReplyRoute(configuredAddress: string | undefined, ...candidates: unknown[]): { kind: "none" } | { kind: "quarantine" } | { kind: "reply"; key: string } {
+  const domain = configuredAddress?.trim().toLowerCase().match(/^[^@\s]+@([^@\s]+)$/)?.[1];
+  const addresses = candidates.flatMap(value => Array.isArray(value) ? value : [value])
+    .filter((value): value is string => typeof value === "string")
+    .flatMap(value => value.match(/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+/gi) ?? []);
+  const aliases = addresses.filter(address => /^gaffer\+/i.test(address));
+  if (!aliases.length) return { kind: "none" };
+  const keys = new Set<string>();
+  for (const alias of aliases) {
+    const match = alias.toLowerCase().match(/^gaffer\+([a-f0-9]{24})@([^@\s]+)$/);
+    if (!match || !domain || match[2] !== domain) return { kind: "quarantine" };
+    keys.add(match[1]);
+  }
+  return keys.size === 1 ? { kind: "reply", key: [...keys][0] } : { kind: "quarantine" };
+}
+
 /**
  * Just the new text.
  *
@@ -27,11 +45,11 @@ export function replyKeyFrom(...candidates: unknown[]): string | null {
  * back to the customer.
  */
 export function newTextOnly(body: string): string {
-  return String(body ?? "")
-    .replace(/\r/g, "")
-    .split(/^\s*(?:On .+?wrote:|-{2,}\s*Original Message|_{5,}|>{1,}\s?)/m)[0]
-    .trim()
-    .slice(0, 4000);
+  const text = String(body ?? "").replace(/\r/g, "");
+  const quoted = /^[ \t]*(?:On [^\n]{1,200}(?:\n[^\n]{1,200})? wrote:|Am [^\n]{1,200}(?:\n[^\n]{1,200})? schrieb(?: [^\n]{1,100})?:|-{2,}[ \t]*Original Message|_{5,}|>{1,}[ \t]?)/im.exec(text);
+  const outlook = /^[ \t]*From:[^\n]+\n(?=(?:[^\n]*\n){0,4}[ \t]*(?:Sent|Date):[^\n]+\n)(?=(?:[^\n]*\n){0,5}[ \t]*(?:To|Subject):)/im.exec(text);
+  const end = Math.min(quoted?.index ?? text.length, outlook?.index ?? text.length);
+  return text.slice(0, end).trim().slice(0, 4000);
 }
 
 /** "Dan <dan@x.com>" and "dan@x.com" both mean dan@x.com. */
@@ -58,27 +76,156 @@ export function isGmailForwardingConfirmation(sender: string, subject: string): 
 const HUMAN_CONTACT_REQUEST_RE = /\b(?:can you|could you|would you|may i|can i|could i|please|i(?:['’]d like| would like| want| need| prefer| request))\b[^.!?;,\n]{0,40}\b(?:speak|talk|chat|connect|transfer|put me through|escalate|hand(?: me)? off|contact|email|call|phone|ring|reach out|get back|respond|reply)\b[^.!?;,\n]{0,40}\b(?:human|real person|person|someone|somebody|team member|(?:your|the) team|staff|(?:live|support) agent|(?:the )?owner|support)\b/i;
 const PERSON_CONTACT_REQUEST_RE = /\b(?:can|could|would|please)\s+(?:human|real person|person|someone|somebody|team member|(?:your|the) team|staff|(?:live|support) agent|(?:the )?owner|support)\b[^.!?;,\n]{0,40}\b(?:call|phone|ring|email|contact|reach(?: out)?|get back|follow up|respond|reply)\b[^.!?;,\n]{0,20}\b(?:me|us)\b|\b(?:can you|could you|would you|please)\b[^.!?;,\n]{0,35}\b(?:have|ask|send|connect|put|pass|forward)\b[^.!?;,\n]{0,35}\b(?:human|real person|person|someone|somebody|team member|(?:your|the) team|staff|(?:live|support) agent|(?:the )?owner|support)\b[^.!?;,\n]{0,35}\b(?:call|phone|ring|email|contact|reach(?: out)?|get back|follow up|respond|reply)\b[^.!?;,\n]{0,20}\b(?:me|us)\b/i;
 const HUMAN_DIRECT_REQUEST_RE = /\b(?:i(?:['’]d| would| want| need| prefer| request)|can i|could i|may i)\b[^.!?;,\n]{0,24}\b(?:human|real person|person|live agent|support agent|someone|somebody)\b(?:\s+to\s+(?:speak|talk|chat)\s+(?:to|with))?\s*(?:please)?$/i;
-const NEGATED_HUMAN_REQUEST_RE = /\b(?:(?:i\s+)?(?:do not|don't|dont|never|not looking for|not asking for|don't want|do not want|don't need|do not need|no need for|no need to|not interested in|unable to|not able to|can't|cannot)|(?:can|could|would)\s+you\s+not)\b[^.!?;,\n]{0,55}\b(?:human|real person|person|someone|somebody|team member|(?:your|the) team|staff|(?:live|support) agent|(?:the )?owner|support)\b/i;
+const HUMAN_ASSISTANCE_REQUEST_RE = /\b(?:i\s+(?:need|want|would like|prefer)|i['’]d\s+like)\s+(?:a\s+)?(?:human|real person|person|live agent|support agent|team member)\s+to\s+(?:help|assist|check|review|look|handle|resolve|investigate)\b|\b(?:can|could|would)\s+(?:a\s+)?(?:human|real person|person|live agent|support agent|team member|someone(?:\s+from\s+(?:your|the)\s+team)?)\s+(?:please\s+)?(?:help|assist|check|review|look|handle|resolve|investigate)\b/i;
+const NEGATED_HUMAN_REQUEST_RE = /\b(?:(?:i\s+)?(?:do not|don't|dont|never|not looking for|not asking for|don't want|do not want|don't need|do not need|no need for|no need to|not interested in|unable to|not able to|can't|cannot)|(?:can|could|would)\s+you\s+not)\b[^.!?;,\n]{0,55}\b(?:human|real person|person|someone|somebody|team member|(?:your|the) team|staff|(?:live|support) agent|(?:the )?owner|support|daniel|dan|leo)\b/i;
 const NEGATED_CALLBACK_REQUEST_RE = /\b(?:do not|don't|dont|never|not|can't|cannot)\b[^.!?;,\n]{0,20}\b(?:call|phone|ring|callback)\b/i;
 const CALLBACK_REQUEST_RE = /\b(?:please\s+)?(?:call|phone|ring)\s+me(?:\s+back)?(?:\s+please)?\b|\b(?:can|could|would)\s+(?:you|someone|somebody|anyone|the team|the owner|a person|a human)\s+(?:please\s+)?(?:call|phone|ring)\s+me(?:\s+back)?\b|\b(?:can|could|would|please)\s+(?:you\s+)?(?:arrange|schedule|set up)\s+(?:a\s+)?callback\b|\b(?:i(?:['’]d| would| want| need| prefer)\s+(?:a\s+)?callback)\b/i;
 
 /** Escalate only an explicit request for a person or a callback. Include the subject,
  * and evaluate clauses independently so a negated mention does not trigger a handoff. */
 export function isHumanHandoffRequested(subject: string, body: string): boolean {
-  const clauses = `${subject ?? ""}\n${body ?? ""}`.split(/[.!?;,\n]+/);
-  return clauses.some((value) => {
+  const clauses = (value: string) => value.split(/[.!?;,\n]+|\b(?:but|however|instead)\b|\band\s+(?=(?:i\s+(?:would|want|need|prefer)|i['’]d|please|can\s+(?:i|you)|could\s+(?:i|you))\b)/i);
+  const requestsPerson = (value: string) => clauses(value).some((value) => {
     const clause = value.trim();
     if (!clause || NEGATED_HUMAN_REQUEST_RE.test(clause) || NEGATED_CALLBACK_REQUEST_RE.test(clause)) return false;
-    return CALLBACK_REQUEST_RE.test(clause) || HUMAN_CONTACT_REQUEST_RE.test(clause) || PERSON_CONTACT_REQUEST_RE.test(clause) || HUMAN_DIRECT_REQUEST_RE.test(clause);
+    return (/\b(?:daniel|dan|leo)\b/i.test(clause) && explicitlyRequestsHuman(clause)) || requestsHumanIntroductionOrCallback(clause) || CALLBACK_REQUEST_RE.test(clause) || HUMAN_CONTACT_REQUEST_RE.test(clause) || PERSON_CONTACT_REQUEST_RE.test(clause) || HUMAN_DIRECT_REQUEST_RE.test(clause) || HUMAN_ASSISTANCE_REQUEST_RE.test(clause) || /^(?:have|ask)\s+(?:someone|somebody|a human|a person|the team|a team member)\b[^.!?;\n]{0,45}\b(?:call|phone|ring|email|contact|reach out|get back|respond|reply)\s+(?:to\s+)?(?:me|us)\b/i.test(clause);
   });
+  if (requestsPerson(body ?? "")) return true;
+  const declinesPerson = clauses(body ?? "").some(clause => NEGATED_HUMAN_REQUEST_RE.test(clause) || NEGATED_CALLBACK_REQUEST_RE.test(clause));
+  if (declinesPerson) return false;
+  return requestsPerson(subject ?? "");
+}
+
+export function emailAlternativeConsent(subject: string, history: { role?: string; content?: unknown }[], enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote) {
+  const context = subject.trim() ? [{ role: "user", content: `Email subject (customer text): ${subject}` }, ...history] : history;
+  const caps = alternativeBudgetCapsInConversation(context);
+  const verified = !alternativeBudgetNeedsBasis(context) && (!caps.length || !!enquiry && caps.every(cap => alternativeQuoteWithinBudget(enquiry, cap)));
+  const consentHistory = verified ? alternativeBudgetConsentHistory(history) : history;
+  return { allowed: verified && alternativesAllowedInConversation(consentHistory), history: consentHistory };
+}
+
+export function emailQuoteCustomerContext(subject: string, history: Array<{ role: string; content: string }>, latestText: string): string {
+  const additionChain = explicitModelAdditionChain(history);
+  if (additionChain) return [...additionChain.map(entry => entry.source), latestText].filter(Boolean).join("\n");
+  const readdition = explicitSingleModelReaddition(history);
+  if (readdition) return [readdition.source, readdition.addition, latestText === readdition.addition ? "" : latestText].filter(Boolean).join("\n");
+  const removal = explicitSingleModelRemoval(history) ?? explicitSingleModelReplacement(history);
+  if (removal) return [removal.source, removal.removal, latestText === removal.removal ? "" : latestText].filter(Boolean).join("\n");
+  const namedRequests = history.filter(message => message.role === "user" && equipmentModelTokens(message.content).length > 0);
+  const priorRequest = namedRequests.at(-1);
+  const quantityHistory = normalizeEquipmentQuantityAnswers(history);
+  const relativeQuantityTurn = priorRequest ? quantityHistory.slice(history.lastIndexOf(priorRequest) + 1).findLast(message => message.role === "user" && relativeEquipmentQuantity(message.content) !== undefined) : undefined;
+  const priorLensRequest = history.findLast(message => message.role === "user" && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message.content));
+  const source = priorRequest?.content ?? [subject, priorLensRequest?.content].filter(Boolean).join("\n");
+  const addedLens = priorRequest && priorLensRequest && history.lastIndexOf(priorLensRequest) > history.lastIndexOf(priorRequest) && /\b(?:add|include|also want|also need)\b/i.test(priorLensRequest.content) && !/\b(?:not|never|don't|do not|without|remove|exclude)\b/i.test(priorLensRequest.content) ? priorLensRequest.content : undefined;
+  const lensFollowUps = priorRequest ? history.slice(history.lastIndexOf(priorRequest) + 1).filter(message => message.role === "user" && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message.content)) : [];
+  const selectiveLensChanges = lensFollowUps.some(message => /\b(?:remove|exclude)\b/i.test(message.content)) && lensFollowUps.every(message => /\b(?:add|include|also want|also need|remove|exclude)\b/i.test(message.content) && !/\b(?:instead|replace|swap|change|switch)\b/i.test(message.content)) ? lensFollowUps.map(message => message.content) : [];
+  const additiveLenses = lensFollowUps.length > 1 && lensFollowUps.every(message => /\b(?:add|include|also want|also need)\b/i.test(message.content) && !/\b(?:not|never|don['’]?t|do not|without|remove|exclude|instead|replace|swap|change|switch)\b/i.test(message.content)) ? lensFollowUps.map(message => message.content) : [];
+  const lastLensAction = history.findLast(message => message.role === "user" && (/^\s*(?:please\s+)?(?:remove|exclude)\s+(?:the\s+|any\s+)?lens(?:es)?(?:\s+please)?[.!]?\s*$/i.test(message.content) || /\b(?:add|include|also want|also need)\b.{0,60}(?:\blens(?:es)?\b|\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b)/i.test(message.content)));
+  const removeLens = lastLensAction && /^\s*(?:please\s+)?(?:remove|exclude)\s+(?:the\s+|any\s+)?lens(?:es)?(?:\s+please)?[.!]?\s*$/i.test(lastLensAction.content) ? lastLensAction.content : undefined;
+  const earlierRequest = namedRequests.at(-2);
+  const additiveSource = earlierRequest && isExplicitAdditiveModelFollowUp(earlierRequest.content, source) ? earlierRequest.content : undefined;
+  const preferenceSource = earlierRequest && /\b(?:alternatives?|substitutes?)\b/i.test(source) && !/\b(?:remove|exclude|replace|swap|instead|cancel)\b/i.test(`${earlierRequest.content} ${source}`) &&
+    new Set(equipmentModelTokens(earlierRequest.content)).size > 1 && equipmentModelTokens(source).every(model => equipmentModelTokens(earlierRequest.content).includes(model))
+    ? earlierRequest.content : undefined;
+  const lastExclusiveRequest = history.findLastIndex(message => message.role === "user" &&
+    /\b(?:only|just)\s+(?:(?:a|an|the|one|want|need|hire|quote|rent|for|please)\s+){0,4}(?:(?:sony|canon|nikon|panasonic|blackmagic)\s+)?[a-z]+[\s-]*\d/i.test(message.content) &&
+    equipmentModelTokens(message.content).length > 0);
+  const correction = history.slice(Math.max(0, lastExclusiveRequest)).reverse().find(message => message.role === "user" &&
+    /\b(?:instead|replace|swap|change|switch)\b/i.test(message.content) &&
+    /\blen(?:s|ses)\b/i.test(message.content) && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message.content));
+  const laterLensChanges = correction ? history.slice(history.lastIndexOf(correction) + 1).filter(message => message.role === "user" &&
+    /\b(?:add|include|also want|also need|remove|exclude)\b/i.test(message.content) && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message.content)) : [];
+  return [additiveSource ?? preferenceSource, source, ...(removeLens ? [] : selectiveLensChanges.length ? selectiveLensChanges : additiveLenses.length ? additiveLenses : [addedLens]), correction?.content, ...laterLensChanges.map(message => message.content), removeLens, relativeQuantityTurn?.content, latestText].filter(Boolean).join("\n");
 }
 
 /** Stop an exact-model request from leaving the email route as a different model or bundle. */
-export function hasSpecificModelQuoteMismatch(customerText: string, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote): boolean {
+export function hasSpecificModelQuoteMismatch(customerText: string, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote, alternativesAllowed = explicitlyAllowsAlternatives(customerText), alternativeHistory?: { role?: string; content?: unknown }[]): boolean {
   const requestedModels = equipmentModelTokens(String(customerText ?? ""));
-  if (!enquiry || !requestedModels.length) return false;
-  const acceptsAlternatives = explicitlyAllowsAlternatives(customerText);
+  const lensOnlyRequest = !requestedModels.length && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(customerText);
+  if (!enquiry || (!requestedModels.length && !lensOnlyRequest)) return false;
+  const messages = customerText.split("\n").map(content => ({ role: "user", content }));
+  const removal = explicitSingleModelRemoval(messages) ?? explicitSingleModelReplacement(messages);
+  if (removal && enquiry.requests.some(request => equipmentModelTokens(request.displaySubject || request.subject).includes(removal.removed) || request.lines.some(line => equipmentModelTokens(line.displayTitle || line.title).includes(removal.removed)))) return true;
+  const activeModels = requestedModels.filter(model => model !== removal?.removed);
+  const representedModels = new Set(enquiry.requests.flatMap(request => equipmentModelTokens(request.displaySubject || request.subject)));
+  if (activeModels.some(model => !representedModels.has(model))) return true;
+  const relativeQuantity = customerText.split("\n").map(relativeEquipmentQuantity).findLast(quantity => quantity !== undefined);
+  const clarification = alternativeHistory ? clarifiedRelativeEquipmentQuantity(normalizeEquipmentQuantityAnswers(alternativeHistory), enquiry.requests) : undefined;
+  const categoryClarifications = alternativeHistory ? clarifiedCategoryQuantities(normalizeEquipmentQuantityAnswers(alternativeHistory), enquiry.requests) : [];
+  if (categoryClarifications === null || categoryClarifications.some(entry => enquiry.requests[entry.index].quantity !== entry.quantity)) return true;
+  if (clarification && enquiry.requests[clarification.index].quantity !== clarification.quantity) return true;
+  if (relativeQuantity !== undefined && !clarification) {
+    if (new Set(activeModels).size !== 1 || /\blen(?:s|ses)\b|\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(customerText)) return true;
+    const matching = enquiry.requests.filter(request => equipmentModelTokens(request.displaySubject || request.subject).includes(activeModels[0]));
+    if (matching.length !== 1 || matching[0].quantity !== relativeQuantity) return true;
+  }
+  for (const model of activeModels) {
+    const quantity = (!clarification ? relativeQuantity : undefined) ?? explicitEquipmentQuantityNearModel(customerText, model, false);
+    if (quantity === undefined) continue;
+    const matching = enquiry.requests.filter(request => equipmentModelTokens(request.displaySubject || request.subject).includes(model));
+    if (matching.length !== 1 || matching[0].quantity !== quantity) return true;
+  }
+  const lensAction = customerText.split("\n").findLast(message => /^\s*(?:please\s+)?(?:remove|exclude)\s+(?:the\s+|any\s+)?lens(?:es)?(?:\s+please)?[.!]?\s*$/i.test(message) || /\b(?:add|include|also want|also need)\b.{0,60}(?:\blens(?:es)?\b|\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b)/i.test(message));
+  if (lensAction && /^\s*(?:please\s+)?(?:remove|exclude)\s+(?:the\s+|any\s+)?lens(?:es)?(?:\s+please)?[.!]?\s*$/i.test(lensAction)) {
+    const hasLens = (value: string) => /\blens(?:es)?\b|\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(value);
+    if (enquiry.requests.some(request => hasLens(request.displaySubject || request.subject) || request.lines.some(line => hasLens(line.displayTitle || line.title)))) return true;
+  }
+  const explicitLensAddition = customerText.split("\n").findLast(message => /\b(?:add|include|also want|also need)\b/i.test(message) && !/\b(?:not|never|don't|do not|without|remove|exclude)\b/i.test(message) && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message));
+  if (explicitLensAddition && !(lensAction && /^\s*(?:please\s+)?(?:remove|exclude)\s+(?:the\s+|any\s+)?lens(?:es)?(?:\s+please)?[.!]?\s*$/i.test(lensAction))) {
+    const requestedFocal = explicitLensAddition.match(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/i)?.slice(1).filter(Boolean).join("-");
+    const focal = (value: string) => value.match(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/i)?.slice(1).filter(Boolean).join("-");
+    const matches = enquiry.requests.filter(request => focal(request.displaySubject || request.subject) === requestedFocal);
+    if (!matches.length || matches.some(request => request.lines.some(line => focal(line.displayTitle || line.title) !== requestedFocal && !(line.alternative && alternativesAllowed && (!alternativeHistory || alternativesAllowedForSubject(alternativeHistory, request.subject)))))) return true;
+  }
+  const correction = customerText.split("\n").reverse().find(message => /\b(?:instead|replace|swap|change|switch)\b/i.test(message) && /\blen(?:s|ses)\b/i.test(message));
+  const lensAdditions = customerText.split("\n").filter(message => /\b(?:add|include|also want|also need)\b/i.test(message) && !/\b(?:not|never|don['’]?t|do not|without|remove|exclude)\b/i.test(message) && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message));
+  const focalChanges = customerText.split("\n").filter(message => /\b(?:add|include|also want|also need|remove|exclude)\b/i.test(message) && /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(message));
+  const focalKey = (value: string) => value.match(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/i)?.slice(1).filter(Boolean).join("-");
+  if (focalChanges.some(message => /\b(?:remove|exclude)\b/i.test(message))) {
+    const states = new Map<string, boolean>();
+    for (const change of focalChanges) {
+      const focal = focalKey(change);
+      if (focal) states.set(focal, !/\b(?:remove|exclude|not|never|don['’]?t|do not|without)\b/i.test(change));
+    }
+    for (const [focal, wanted] of states) {
+      const matching = enquiry.requests.some(request => [request.displaySubject || request.subject, ...request.lines.map(line => line.displayTitle || line.title)].some(value => focalKey(value) === focal));
+      if (matching !== wanted) return true;
+    }
+  }
+  if (!correction && !(lensAction && /^\s*(?:please\s+)?(?:remove|exclude)\s+(?:the\s+|any\s+)?lens(?:es)?(?:\s+please)?[.!]?\s*$/i.test(lensAction)) && lensAdditions.length > 1) {
+    const focal = (value: string) => value.match(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/i)?.slice(1).filter(Boolean).join("-");
+    if (lensAdditions.some(addition => {
+      const latestChange = focalChanges.findLast(change => focalKey(change) === focal(addition));
+      return !/\b(?:remove|exclude|not|never|don['’]?t|do not|without)\b/i.test(latestChange ?? "") && !enquiry.requests.some(request => focal(request.displaySubject || request.subject) === focal(addition) && request.lines.some(line => focal(line.displayTitle || line.title) === focal(addition)));
+    })) return true;
+  }
+  const correctedFocals = correction
+    ? [...correction.matchAll(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/gi)].map(match => `${match[1]}${match[2] ? `-${match[2]}` : ""}`)
+    : [];
+  if (correctedFocals.length === 1) {
+    const lensRequests = enquiry.requests.filter(request => /\blen(?:s|ses)\b/i.test(request.displaySubject || request.subject));
+    const focalMatches = (value: string) => [...value.matchAll(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/gi)]
+      .some(match => `${match[1]}${match[2] ? `-${match[2]}` : ""}` === correctedFocals[0]);
+    if (!lensRequests.length || !lensRequests.some(request => focalMatches(request.displaySubject || request.subject) && request.lines.some(line => focalMatches(line.displayTitle || line.title)))) return true;
+    const earlierFocals = new Set(customerText.split("\n").filter(message => message !== correction && /\blen(?:s|ses)\b/i.test(message))
+      .flatMap(message => [...message.matchAll(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/gi)].map(match => `${match[1]}${match[2] ? `-${match[2]}` : ""}`))
+      .filter(focal => focal !== correctedFocals[0]));
+    if (earlierFocals.size === 1) {
+      const replacedFocal = [...earlierFocals][0];
+      const hasReplacedFocal = (value: string) => [...value.matchAll(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/gi)]
+        .some(match => `${match[1]}${match[2] ? `-${match[2]}` : ""}` === replacedFocal);
+      const turns = customerText.split("\n");
+      const correctionIndex = turns.lastIndexOf(correction!);
+      const latestLensChange = turns.slice(correctionIndex + 1).findLast(turn => /\b(?:add|include|also want|also need|exclude|remove)\b/i.test(turn) && hasReplacedFocal(turn));
+      const explicitlyReadded = !!latestLensChange && /\b(?:add|include|also want|also need)\b/i.test(latestLensChange) &&
+        !/\b(?:not|never|don['’]?t|do not|without|exclude|remove)\b/i.test(latestLensChange);
+      if (!explicitlyReadded && lensRequests.some(request => request.lines.some(line => hasReplacedFocal(line.displayTitle || line.title) &&
+        !(line.alternative && alternativesAllowed && (!alternativeHistory || alternativesAllowedForSubject(alternativeHistory, request.subject)))))) return true;
+    }
+  }
   return enquiry.requests.some(request => {
+    const acceptsAlternatives = alternativesAllowed && (!alternativeHistory || alternativesAllowedForSubject(alternativeHistory, request.subject));
     const requestModels = equipmentModelTokens(request.displaySubject || request.subject);
     const requestModelMismatch = requestModels.length > 0 && !requestModels.some(model => requestedModels.includes(model));
     if (requestModelMismatch && !(acceptsAlternatives && request.lines.length > 0 && request.lines.every(line => line.alternative))) return true;
@@ -88,6 +235,18 @@ export function hasSpecificModelQuoteMismatch(customerText: string, enquiry?: im
     return request.lines.some(line => {
       if (line.alternative && acceptsAlternatives) return false;
       const offerModels = equipmentModelTokens(equipmentOfferLabel(line.displayTitle || line.title));
+      const requestedLens = lensOnlyRequest ? customerText : request.subject;
+      const offeredLens = line.displayTitle || line.title;
+      if (!requestModels.length && !offerModels.length && (enquiry.requests.length > 1 || lensOnlyRequest) &&
+        (/\blen(?:s|ses)\b/i.test(requestedLens) || /\b\d{1,3}(?:\s*[-–—]\s*\d{1,3})?\s*mm\b/i.test(requestedLens)) && /\blen(?:s|ses)\b/i.test(offeredLens)) {
+        const focal = (value: string) => value.match(/\b(\d{1,3})(?:\s*[-–—]\s*(\d{1,3}))?\s*mm\b/i)?.slice(1).filter(Boolean).join("-");
+        const mount = (value: string) => value.match(/\b(e|ef|rf|pl|mft|l|x)[\s-]?mount\b/i)?.[1].toLowerCase();
+        const brand = (value: string) => value.match(/\b(sony|canon|nikon|sigma|tamron|panasonic|zeiss|samyang|rokinon)\b/i)?.[1].toLowerCase();
+        const aperture = (value: string) => value.match(/\bf\s*\/?\s*(\d+(?:\.\d+)?)\b/i)?.[1];
+        const requestedFocal = focal(requestedLens), requestedMount = mount(requestedLens);
+        const requestedBrand = brand(requestedLens), requestedAperture = aperture(requestedLens);
+        return !!(requestedFocal && focal(offeredLens) !== requestedFocal || requestedMount && mount(offeredLens) !== requestedMount || requestedBrand && brand(offeredLens) !== requestedBrand || requestedAperture && aperture(offeredLens) !== requestedAperture);
+      }
       return !expectedModels.some(model => offerModels.includes(model)) ||
         offerModels.some(model => !expectedModels.includes(model));
     });
@@ -95,7 +254,7 @@ export function hasSpecificModelQuoteMismatch(customerText: string, enquiry?: im
 }
 
 /** Preserve Gaffer's exact catalogue cards in email, where there is no separate card UI. */
-export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote, preparedBasketUrl?: string, additionalAnswer?: string, recipientName?: string, customerText?: string): string {
+export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: import("../../shared/gafferEmailQuote").GafferEmailQuote, preparedBasketUrl?: string, additionalAnswer?: string, recipientName?: string, customerText?: string, alternativesAllowed?: boolean, alternativeHistory?: { role?: string; content?: unknown }[], includeGreeting = true): string {
   const gbp = (value: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(value);
   const quoteAmount = (quote: import("../../shared/gafferEmailQuote").GafferEmailQuote) => quote.sameDayFee
     ? gafferQuotePriceBreakdown(quote)
@@ -107,9 +266,9 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
   const customer = String(customerText ?? "");
   const firstName = String(recipientName ?? "").trim().replace(/^['"]|['"]$/g, "").split(/\s+/)[0] ?? "";
   const greeting = /^[\p{L}][\p{L}\p{M}'’-]{0,31}$/u.test(firstName) ? `Hi ${firstName},` : "Hi there,";
-  const sections: string[] = [greeting];
+  const sections: string[] = includeGreeting ? [greeting] : [];
   const requestedModels = equipmentModelTokens(customer);
-  const mismatchedSpecificQuote = hasSpecificModelQuoteMismatch(customer, enquiry);
+  const mismatchedSpecificQuote = hasSpecificModelQuoteMismatch(customer, enquiry, alternativesAllowed, alternativeHistory);
 
   if (mismatchedSpecificQuote) {
     const requestedItem = requestedModels.length === 1 ? `the ${requestedModels[0].toUpperCase()}` : "your requested model";
@@ -173,7 +332,20 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
         return `The ${subjectLabel(request)} is listed as ${offer}, with a different package configuration.${contents} ${stock}${price} ${next}`;
       }).join("\n\n"));
     } else if (enquiry.estimated) {
-      sections.push(`What dates and pickup and return times would suit for ${requested}?`);
+      const options = lines.filter(({ line }) => !line.alternative).map(({ line }) => {
+        const card = rows.find(row => String(row?.item?.listingId) === line.listingId);
+        const item = card?.item;
+        if (!item || !line.slug) return "";
+        const price = Number.isFinite(item.catalogueDaily) && item.catalogueDaily > 0
+          ? ` The standard one-day equipment rate is ${gbp(item.catalogueDaily)}${item.minimumRentalDays > 1 ? ` per day, with a ${item.minimumRentalDays}-day minimum` : ""}.`
+          : "";
+        const contents = Array.isArray(item.catalogueIncluded) && item.catalogueIncluded.length
+          ? ` Owner-confirmed contents: ${item.catalogueIncluded.join(", ")}.`
+          : " I don't have confirmed included-item details for this listing yet.";
+        return `${link(line.displayTitle || line.title, line.slug)}.${price}${contents}`;
+      }).filter(Boolean);
+      if (options.length) sections.push(options.join("\n\n"));
+      sections.push(`That is a catalogue rate, not a final quote; the rental period and any same-day fee can change the price. Availability has not been checked. What dates and pickup and return times would suit for ${requested}?`);
     } else if (enquiry.availabilityIssue === "no_common_window") {
       sections.push(`I couldn't find one pickup and return window for all the gear on ${period}. Could you move either time?`);
     } else if (unresolved.length) {
@@ -249,11 +421,14 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
       sections.push(`I couldn't confirm ${requested} for ${period}. Would a different time work?`);
     }
 
+    const bundled = enquiry.requests.filter(request => request.includedInListingId).map(request => subjectLabel(request));
+    if (bundled.length) sections.push(`${bundled.join(" and ")} ${bundled.length === 1 ? "is" : "are"} included in the listed kit; there is no additional charge for ${bundled.length === 1 ? "it" : "them"}.`);
+
     if (enquiry.timeWindowPricingConservative && !minimumPeriodRequests.length) {
       sections.push("I've priced the full time windows, so this is the maximum hire cost. The total may be lower once you choose exact times.");
     }
 
-    if (lines.length && !compactSingleItemQuote && !suggestedDateOnlyWindow) {
+    if (lines.length && !enquiry.estimated && !compactSingleItemQuote && !suggestedDateOnlyWindow) {
       const lineText = lines.map(({ request, line }) => {
         const suppliedUnits = typeof line.providedUnits === "number" && Number.isSafeInteger(line.providedUnits) ? line.providedUnits : line.quantity;
         const packNote = suppliedUnits > line.quantity ? ` (one listing supplies ${suppliedUnits} × ${subjectLabel(request)})` : "";
@@ -283,10 +458,11 @@ export function formatGafferEmailReply(reply: string, cards: unknown, enquiry?: 
     }
     const clarification = enquiry.requests.find(request => request.quantityUnit);
     if (clarification) sections.push(`How many complete ${clarification.quantityUnit} would you like?`);
+    if (enquiry.alternativeBudgetNeedsBasis) sections.push("Is your alternative budget per day, per item, or for the full rental? I haven't checked alternatives against it yet.");
     const extraAnswer = sanitizeQuoteSupplementalAnswer(additionalAnswer, customerText);
     if (extraAnswer) sections.push(extraAnswer);
     if (preparedBasketUrl) {
-      const label = minimumRentalBasketLines(enquiry) ? "Review this option and its later return" : "Review your gear and continue to checkout";
+      const label = minimumRentalBasketLines(enquiry) ? "Review this option and its later return" : enquiry.timed ? "Review your gear and continue to checkout" : "Review your gear and choose times";
       sections.push(`[${label}](${preparedBasketUrl})`);
     }
     else if (lines.length && enquiry.timed) sections.push("Availability is checked again when you book.");
@@ -347,8 +523,9 @@ export function recipientCandidates(msg: any): unknown[] {
 
 /** Providers disagree on where the plain-text body lives. */
 export function plainBody(msg: any): string {
-  return msg?.text ?? msg?.TextBody ?? msg?.plain ?? msg?.["body-plain"] ?? "";
+  const candidates = [msg?.text, msg?.TextBody, msg?.plain, msg?.["body-plain"]];
+  return candidates.find((candidate): candidate is string => typeof candidate === "string" && candidate.trim().length > 0) ?? "";
 }
-import { equipmentModelTokens, equipmentOfferLabel } from "../../shared/equipmentIdentity";
-import { explicitlyAllowsAlternatives, gafferEmailQuoteIntro, gafferQuotePriceBreakdown, minimumRentalBasketLines, sanitizeQuoteSupplementalAnswer } from "../../shared/gafferEmailQuote";
+import { equipmentModelTokens, equipmentOfferLabel, explicitEquipmentQuantityNearModel, normalizeEquipmentQuantityAnswers, relativeEquipmentQuantity } from "../../shared/equipmentIdentity";
+import { alternativeBudgetCapsInConversation, alternativeBudgetConsentHistory, alternativeBudgetNeedsBasis, alternativeQuoteWithinBudget, alternativesAllowedForSubject, alternativesAllowedInConversation, clarifiedCategoryQuantities, clarifiedRelativeEquipmentQuantity, explicitModelAdditionChain, explicitSingleModelReaddition, explicitSingleModelRemoval, explicitSingleModelReplacement, explicitlyAllowsAlternatives, gafferEmailQuoteIntro, gafferQuotePriceBreakdown, isExplicitAdditiveModelFollowUp, minimumRentalBasketLines, sanitizeQuoteSupplementalAnswer } from "../../shared/gafferEmailQuote";
 import { spokenPackingReview } from "./voiceQuoteFormatting";

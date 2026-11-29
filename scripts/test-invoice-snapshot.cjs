@@ -39,7 +39,31 @@ ctx.runMutation=async(reference,args)=>bookings[reference.split(".").at(-1)].han
   assert.equal(downloaded.total,80,"Later booking edits do not rewrite the issued invoice total");
 
   const refund=put("rental_refunds", { bookingId: booking._id, amountPence: 1500, reason: "Rental adjustment", status: "succeeded" });
+  const credit=put("credits",{accountId:account._id,bookingId:booking._id,amount:5,remaining:5,status:"active"});
+  put("credit_issues",{requestId:"rental-credit-restore-addition-example",bookingId:booking._id,accountId:account._id,creditId:credit._id,amountPence:500,createdAt:Date.now(),expiresAt:Date.now()+86400000});
+  put("credit_issues",{requestId:`rental-cancellation-${booking._id}`,bookingId:booking._id,accountId:account._id,creditId:credit._id,amountPence:1300,bonusPence:300,createdAt:Date.now(),expiresAt:Date.now()+86400000});
   const afterRefund=await bookings.invoiceData.handler(ctx,{bookingId:booking._id,key:process.env.INVOICE_SECRET});
+  assert.equal(afterRefund.accountCreditIssued,13,"Invoice uses the cancellation receipt, not a separate operation-credit restoration");
+  assert.equal(afterRefund.accountCreditBonus,3);
+  const legacyAccount=put("accounts",{email:"legacy-invoice@example.invalid",normalizedEmail:"legacy-invoice@example.invalid",emailVerifiedAt:Date.now()});
+  put("normalized_account_email_migrations",{key:"accounts-v1",complete:true});
+  const legacy=put("bookings",{...booking,_id:"legacy-credit-invoice",accountId:undefined,guestEmail:legacyAccount.email,invoiceSnapshot:undefined});
+  const legacyCredit=put("credits",{accountId:legacyAccount._id,bookingId:legacy._id,amount:12,remaining:12,status:"active"});
+  put("credit_issues",{requestId:`rental-cancellation-${legacy._id}`,bookingId:legacy._id,accountId:legacyAccount._id,creditId:legacyCredit._id,amountPence:1200,createdAt:Date.now(),expiresAt:Date.now()+86400000});
+  assert.equal((await bookings.invoiceData.handler(ctx,{bookingId:legacy._id,key:process.env.INVOICE_SECRET})).accountCreditIssued,12,"A uniquely verified legacy owner retains its own cancellation receipt");
+  const unowned=put("bookings",{...legacy,_id:"unowned-credit-invoice",guestEmail:"unowned@example.invalid",creditIssuedId:legacyCredit._id});
+  put("credit_issues",{requestId:`rental-cancellation-${unowned._id}`,bookingId:unowned._id,accountId:legacyAccount._id,creditId:legacyCredit._id,amountPence:9900,createdAt:Date.now(),expiresAt:Date.now()+86400000});
+  assert.equal((await bookings.invoiceData.handler(ctx,{bookingId:unowned._id,key:process.env.INVOICE_SECRET})).accountCreditIssued,0,"An unresolved legacy owner cannot expose an unproven receipt or credit");
+  for(const [table,status,extra] of [["rental_additions","applied",{}],["rental_item_swaps","applied",{}],["rental_delivery_quotes","paid",{}],["booking_change_requests","approved",{}],["rental_item_swaps","review",{stockAppliedAt:1}]]){
+    const changed=put("bookings",{...legacy,_id:`changed-${table}-${status}`,guestEmail:account.email,accountId:account._id});
+    put(table,{bookingId:changed._id,status,...extra});
+    assert.equal(await bookings.invoiceData.handler(ctx,{bookingId:changed._id,key:process.env.INVOICE_SECRET}),null,`${table}: changed legacy rental must not be presented as its original invoice`);
+    await assert.rejects(bookings.saveInitialInvoiceSnapshot.handler(ctx,{bookingId:changed._id,snapshot:serialized}),/original invoice needs review/);
+    await assert.rejects(invoice.invoiceEmail.handler(ctx,{bookingId:changed._id,prepareOnly:true}),/original invoice is unavailable or needs review/);
+  }
+  const unchanged=put("bookings",{...legacy,_id:"pending-change-invoice",guestEmail:account.email,accountId:account._id});
+  put("rental_additions",{bookingId:unchanged._id,status:"awaiting_payment"});
+  assert.ok(await bookings.invoiceData.handler(ctx,{bookingId:unchanged._id,key:process.env.INVOICE_SECRET}),"An unapplied request does not prevent issuing an unchanged invoice");
   assert.equal(afterRefund.rentalRefunded,15,"A later successful refund is visible beside the immutable original invoice");
   assert.deepEqual(afterRefund.rentalRefunds,[{reference:`DBC-R-${String(refund._id).slice(-8).toUpperCase()}`,amount:15,status:"succeeded",reason:"Rental adjustment"}],"The refreshed invoice includes the settled refund line and stable reference");
   assert.equal(afterRefund.lineItems[0].title,"Sony FX3","Refund reconciliation does not rewrite original invoice items");

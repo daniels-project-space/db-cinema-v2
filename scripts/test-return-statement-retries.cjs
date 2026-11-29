@@ -55,7 +55,7 @@ function add(status, count, attemptAt) {
     // Claiming advances each row out of its old position/state, so the next
     // sweep reaches the remaining pending and failed messages plus stale leases.
     for (const bookingId of first) {
-      assert.equal(await bookings.claimReturnStatementEmail.handler(ctx, { bookingId }), true);
+      assert.equal(await bookings.claimReturnStatementEmail.handler(ctx, { bookingId }), 1);
     }
     const second = await bookings.dueReturnStatementEmails.handler(ctx, {});
     assert.equal(second.length, 45);

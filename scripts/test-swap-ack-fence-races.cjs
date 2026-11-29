@@ -6,7 +6,7 @@ setMock('./lib/adminPush',{queueOwnerNotification:async(_ctx,args)=>alerts.push(
 const delivery=load('convex/rmv2Delivery.ts'),webhook=load('convex/rmv2_webhook.ts'),ctx={db,scheduler:{runAfter:async(_delay,ref,args)=>emails.push({ref,args})}};
 function scenario(kind){
  const account=put('accounts',{email:`${kind}@example.invalid`}),other=put('accounts',{email:`other-${kind}@example.invalid`});
- const booking=put('bookings',{accountId:kind==='owner-changed'?other._id:account._id,status:'confirmed',idVerifyStatus:'verified',idVerifiedAt:Date.now(),rmv2Revision:4,rmv2SyncStatus:'pending',rmv2SyncLeaseGeneration:1,rmv2SyncLeaseUntil:Date.now()+60000});
+ const booking=put('bookings',{accountId:kind==='owner-changed'?other._id:account._id,status:'confirmed',paidConfirmedAt:Date.now()-1000,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now()-(kind==='pickup-after-expiry'?89*86400000:kind==='already-expired'?91*86400000:0),lineItems:[{start:Math.floor(Date.now()/86400000)*86400000+2*86400000,pickupTime:'10:00'}],...(kind==='pending-provider-revision'?{diditProviderPendingRevision:2}:{}),verificationChecks:{identity:'approved',selfie:'approved',address:kind==='unproven-verification'?'review':'approved'},rmv2Revision:4,rmv2SyncStatus:'pending',rmv2SyncLeaseGeneration:1,rmv2SyncLeaseUntil:Date.now()+60000});
  const changes=kind==='remove-first'?[{action:'remove',oldLine:{qty:1,title:'Camera'},newLine:null},{action:'replace',oldLine:{qty:2,title:'Prime lens'},newLine:{qty:2,title:'Zoom lens'}}]:undefined;
  const swap=put('rental_item_swaps',{bookingId:booking._id,accountId:account._id,status:'applied',oldLine:changes?.[0].oldLine??{qty:1,title:'Camera'},newLine:changes?.[0].newLine??{qty:1,title:'Lens'},...(changes?{changes}:{})});
  booking.activeItemSwapId=swap._id;
@@ -14,7 +14,7 @@ function scenario(kind){
  return {booking,swap,receipt,ack:{swapId:swap._id,bookingRevision:4,managerRequestId:receipt.managerRequestId,fingerprint:'fingerprint',executionKey:'execution'}};
 }
 (async()=>{
- for(const kind of ['owner-changed','stock-risk','clear','remove-first']){
+ for(const kind of ['owner-changed','stock-risk','unproven-verification','pickup-after-expiry','already-expired','pending-provider-revision','clear','remove-first']){
   const {booking,swap,receipt,ack}=scenario(kind),beforeMessages=messages.length,beforeEmails=emails.length;
   await delivery.record.handler(ctx,{bookingId:booking._id,revision:4,generation:1,ok:true,stockAcknowledgement:ack});
   assert.equal(receipt.deliveryState,'acknowledged');assert.equal(booking.rmv2SyncStatus,'delivered');
@@ -31,7 +31,7 @@ function scenario(kind){
    }
   }else{assert.equal(booking.activeItemSwapId,swap._id,`${kind} must preserve the handover fence`);assert.equal(messages.length,beforeMessages);assert.equal(emails.length,beforeEmails);assert.ok(alerts.some(alert=>alert.eventKey===`swap-acknowledgement-review:${swap._id}`));}
  }
- const account=put('accounts',{email:'rmv2-recovery@example.invalid'}),booking=put('bookings',{accountId:account._id,status:'confirmed',idVerifyStatus:'verified',idVerifiedAt:Date.now(),rmv2Revision:1,rmv2SyncStatus:'pending',rmv2SyncDueAt:0}),swap=put('rental_item_swaps',{bookingId:booking._id,accountId:account._id,status:'applied',oldLine:{qty:1,title:'Camera'},newLine:{qty:1,title:'Lens'}});booking.activeItemSwapId=swap._id;
+ const account=put('accounts',{email:'rmv2-recovery@example.invalid'}),booking=put('bookings',{accountId:account._id,status:'confirmed',paidConfirmedAt:Date.now()-1000,lineItems:[{start:Math.floor(Date.now()/86400000)*86400000+2*86400000,pickupTime:'10:00'}],verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},rmv2Revision:1,rmv2SyncStatus:'pending',rmv2SyncDueAt:0}),swap=put('rental_item_swaps',{bookingId:booking._id,accountId:account._id,status:'applied',oldLine:{qty:1,title:'Camera'},newLine:{qty:1,title:'Lens'}});booking.activeItemSwapId=swap._id;
  const receipt=put('swap_stock_applied_receipts',{swapId:swap._id,bookingId:booking._id,bookingRevision:1,managerRequestId:'claim-recovery',fingerprint:'recovery-fingerprint',executionKey:'recovery-execution',deliveryState:'pending',stockRisk:false,appliedAt:Date.now(),windows:[]});
  const stockApplicationReceipt={swapId:String(swap._id),bookingId:String(booking._id),bookingRevision:1,managerRequestId:receipt.managerRequestId,fingerprint:receipt.fingerprint,executionKey:receipt.executionKey,appliedAt:receipt.appliedAt,windows:[]};
  const payload={id:booking._id,revision:1,status:'confirmed',verification:{status:'verified'},stockApplicationReceipt};let transmitted=0;

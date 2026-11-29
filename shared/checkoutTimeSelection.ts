@@ -1,7 +1,10 @@
-import { dayMs } from "../src/lib/dates";
+import { dayMs, isCalendarDate } from "../src/lib/dates";
 import { rentalPricingDays } from "./rentalDuration";
 
 export type SharedTimePair = { pickupTime: string; returnTime: string };
+export function assertCheckoutTimeMode(expectedVersion: number, currentVersion: number): void {
+  if (expectedVersion !== currentVersion) throw new Error("Schedule setting changed while checking the price. Choose your times again.");
+}
 export type SharedTimeLine = {
   key: string;
   listingId: string;
@@ -16,19 +19,47 @@ export type SharedTimeLine = {
   [key: string]: unknown;
 };
 
+export function uniqueCheckoutTimeKey(baseKey: string, existingKeys: Iterable<string>): string {
+  const keys = new Set(existingKeys);
+  let key = baseKey, suffix = 1;
+  while (keys.has(key)) key = `${baseKey}|${suffix++}`;
+  return key;
+}
+
+export function repairDuplicateCartKeys<T extends {key:string}>(items: T[]): T[] {
+  const reserved = new Set(items.map(item => item.key));
+  const seen = new Set<string>();
+  return items.map(item => {
+    if (!seen.has(item.key)) { seen.add(item.key); return item; }
+    const key = uniqueCheckoutTimeKey(item.key, reserved);
+    reserved.add(key);
+    seen.add(key);
+    return { ...item, key };
+  });
+}
+
 export function selectSharedTimePair(pairs: SharedTimePair[], pickupTime?: string, returnTime?: string, prefer: "pickup" | "return" = "pickup"): SharedTimePair | null {
   if (!pairs.length) return null;
+  const nearest = (candidates: SharedTimePair[], field: "pickupTime" | "returnTime", target?: string) => {
+    if (!candidates.length) return null;
+    if (!target || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(target)) return candidates[0];
+    const minutes = (value: string) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+    const targetMinutes = minutes(target);
+    return [...candidates].sort((first, second) =>
+      Math.abs(minutes(first[field]) - targetMinutes) - Math.abs(minutes(second[field]) - targetMinutes) || first[field].localeCompare(second[field])
+    )[0];
+  };
   if (pickupTime && returnTime) {
     const exact = pairs.find(pair => pair.pickupTime === pickupTime && pair.returnTime === returnTime);
     if (exact) return exact;
   }
   if (prefer === "pickup" && pickupTime) {
-    const matchingPickup = pairs.find(pair => pair.pickupTime === pickupTime);
-    if (matchingPickup) return matchingPickup;
+    const matchingPickup = nearest(pairs.filter(pair => pair.pickupTime === pickupTime), "returnTime", returnTime);
+    return matchingPickup ?? null;
   }
   if (prefer === "return" && returnTime) {
-    const matchingReturn = pairs.find(pair => pair.returnTime === returnTime);
-    if (matchingReturn) return matchingReturn;
+    const matchingReturn = nearest(pairs.filter(pair => pair.returnTime === returnTime), "pickupTime", pickupTime);
+    return matchingReturn ?? null;
   }
   if (pickupTime) {
     const matchingPickup = pairs.find(pair => pair.pickupTime === pickupTime);
@@ -48,10 +79,13 @@ export function applySharedTimePair<T extends SharedTimeLine>(items: T[], totals
   return items.map((item, index) => {
     const total = totals[index];
     if (!Number.isFinite(total) || total < 0) throw new Error("The updated price could not be verified. Please try again.");
+    for (const date of [item.start, item.end]) {
+      if (!isCalendarDate(date))
+        throw new Error("Choose valid rental dates for your kit.");
+    }
     const days = rentalPricingDays(dayMs(item.start), dayMs(item.end), pickupTime, returnTime);
     const baseKey = `${item.listingId}|${item.start}|${days}|${item.offerType ?? ""}|${pickupTime}|${returnTime}`;
-    let key = baseKey, suffix = 1;
-    while (keys.has(key)) key = `${baseKey}|${suffix++}`;
+    const key = uniqueCheckoutTimeKey(baseKey, keys);
     keys.add(key);
     return { ...item, key, pickupTime, returnTime, days, total, perDay: Math.round(total / days * 100) / 100 };
   });

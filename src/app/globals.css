@@ -630,11 +630,6 @@ body {
   -webkit-backdrop-filter: blur(20px) saturate(125%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 12px 32px rgba(0, 0, 0, 0.24);
 }
-.cancel-policy-quick-guide.cancel-policy-quick-guide p { margin: 0; font-size: inherit; line-height: inherit; color: inherit; }
-.cancel-policy-quick-guide.cancel-policy-quick-guide h2 { flex: none; font-size: 1.25rem; letter-spacing: normal; }
-.cancel-policy-quick-guide.cancel-policy-quick-guide > p:first-child { font-size: 10px; line-height: 1.5; color: #d4ac6b; }
-.cancel-policy-quick-guide.cancel-policy-quick-guide article p { margin-top: .5rem; font-size: 12px; line-height: 1.6; color: rgba(255,255,255,.65); }
-.cancel-policy-quick-guide.cancel-policy-quick-guide > p:last-child { margin-top: 1rem; font-size: 11px; line-height: 1.5; color: rgba(255,255,255,.45); }
 .hygglo-trust-review-quote {
   height: 3.375rem;
   min-height: 3.375rem;
@@ -2525,6 +2520,7 @@ body[data-aperture-transition="revealing"] #main-content { position: relative; z
   transition: grid-template-columns 0.55s var(--gc-ease), opacity 0.3s ease;
 }
 .gc-seg[data-open="true"] { grid-template-columns: 1fr; opacity: 1; }
+.gaffer-call[data-state="connecting"] .gc-seg { transition: opacity 0.3s ease; }
 .gc-seg-in {
   display: flex;
   align-items: center;

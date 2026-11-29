@@ -49,7 +49,9 @@ export const expirePendingAvatar = internalMutation({args:{codeId:v.id("account_
  await ctx.db.patch(row._id,{pendingAvatarId:undefined});
 }});
 
-export const prepare = internalMutation({args:{email:v.string(),name:v.optional(v.string()),phone:v.optional(v.string()),purpose:v.union(v.literal("setup"),v.literal("reset")),challengeHash:v.string(),codeHash:v.string(),cartKey:v.optional(v.string())},handler:async(ctx,a)=>{
+export const normalizeReturnBooking = internalQuery({args:{bookingId:v.string()},handler:async(ctx,{bookingId})=>ctx.db.normalizeId("bookings",bookingId)});
+
+export const prepare = internalMutation({args:{email:v.string(),name:v.optional(v.string()),phone:v.optional(v.string()),purpose:v.union(v.literal("setup"),v.literal("reset")),challengeHash:v.string(),codeHash:v.string(),cartKey:v.optional(v.string()),gmailAttemptKey:v.optional(v.string())},handler:async(ctx,a)=>{
  const email=a.email.trim().toLowerCase();
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)throw Error("Enter a valid email address.");
  if(!(await bump(ctx,`account-code:${email}`,3,3600000)).allowed||!(await bump(ctx,"account-code:global",120,3600000)).allowed)return null;
@@ -57,9 +59,26 @@ export const prepare = internalMutation({args:{email:v.string(),name:v.optional(
  if(account?.blockedAt!=null||a.purpose==="reset"&&!account||a.purpose==="setup"&&account?.emailVerifiedAt!=null)return null;
  if(a.cartKey){const cart=await ctx.db.query("checkout_carts").withIndex("by_share",q=>q.eq("shareKey",a.cartKey!)).unique();if(!cart||cart.email!==email||cart.expiresAt<=Date.now())throw Error("This cart does not belong to this email.");}
  const old=await ctx.db.query("account_codes").withIndex("by_email",q=>q.eq("email",email)).collect();
+ for(const code of old){
+  if(code.deliveryState!=="sending"&&code.deliveryState!=="uncertain")continue;
+  const attempt=code.deliveryTransport==="gmail"&&code.gmailAttemptKey?await ctx.db.query("gmail_send_attempts").withIndex("by_key",q=>q.eq("keyDigest",code.gmailAttemptKey!)).unique():null;
+  if(attempt?.privacyClass==="account_security"&&attempt.state==="claimed"&&attempt.leaseUntil<=Date.now()){
+   await ctx.db.patch(attempt._id,{state:"failed_before_dispatch",updatedAt:Date.now()});
+   await ctx.db.patch(code._id,{deliveryState:"failed",expiresAt:Date.now()});
+   continue;
+  }
+  if(attempt?.privacyClass!=="account_security"||!(attempt.state==="accepted"&&attempt.providerMessageId||attempt.state==="failed_before_dispatch"))return null;
+  await ctx.db.patch(code._id,{deliveryState:attempt.state==="accepted"?"sent":"failed"});
+ }
  for(const code of old)if(!code.usedAt)await ctx.db.patch(code._id,{expiresAt:Date.now()});
- await ctx.db.insert("account_codes",{...a,email,name:a.name?.trim().slice(0,100),phone:a.phone?.trim().slice(0,40),attempts:0,expiresAt:Date.now()+15*60000});
- return {email};
+ const deliveryTransport=process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail" as const:"resend" as const;
+ await ctx.db.insert("account_codes",{...a,email,name:a.name?.trim().slice(0,100),phone:a.phone?.trim().slice(0,40),attempts:0,expiresAt:Date.now()+15*60000,deliveryTransport,deliveryState:"sending"});
+ return {email,deliveryTransport};
+}});
+export const finishDelivery = internalMutation({args:{challengeHash:v.string(),result:v.union(v.literal("sent"),v.literal("failed"),v.literal("uncertain"))},handler:async(ctx,{challengeHash,result})=>{
+ const row=await ctx.db.query("account_codes").withIndex("by_challenge",q=>q.eq("challengeHash",challengeHash)).unique();
+ if(!row||row.deliveryState!=="sending")return false;
+ await ctx.db.patch(row._id,{deliveryState:result,...(result==="failed"?{expiresAt:Date.now()}: {})});return true;
 }});
 export const verify = internalMutation({args:{challengeHash:v.string(),codeHash:v.string(),setupHash:v.string()},handler:async(ctx,a)=>{
  const row=await ctx.db.query("account_codes").withIndex("by_challenge",q=>q.eq("challengeHash",a.challengeHash)).unique();
@@ -75,7 +94,7 @@ export const finish = internalMutation({args:{setupHash:v.string(),salt:v.string
  if(row.purpose==="setup"&&(!a.termsAndPrivacyAcknowledged||!a.termsVersion||!a.privacyNoticeVersion))throw Error("Please accept the current Terms and Conditions and Privacy Notice before setting up your account.");
  let account=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",row.email)).unique();
  if(account?.blockedAt!=null||row.purpose==="reset"&&!account||row.purpose==="setup"&&account?.emailVerifiedAt!=null)throw Error("Account access is unavailable.");
- if(!account){const id=await ctx.db.insert("accounts",{email:row.email,name:row.name,phone:row.phone,createdAt:Date.now()});await ensureReferralCode(ctx,id);account=(await ctx.db.get(id))!;}
+ if(!account){const id=await ctx.db.insert("accounts",{email:row.email,normalizedEmail:row.email.trim().toLowerCase(),name:row.name,phone:row.phone,createdAt:Date.now()});await ensureReferralCode(ctx,id);account=(await ctx.db.get(id))!;}
  if(row.pendingAvatarId){
   if(a.acceptPendingAvatar===true){
    if(account!.avatarStorageId&&account!.avatarStorageId===account!.avatarOwnedStorageId)await deletePrivateFile(ctx,account!.avatarStorageId);

@@ -14,8 +14,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const timestamp = Date.UTC(2026, 10, 21, 12, 0, 0);
 const data = {
   configured: true,
+  managerPaused: true, managerWaiting: true,
   telegramConfigured: true,
   moreDevices: false,
+  managerNeedsReview: [{ _id: 'manager-review', title: 'Rental message', createdAt: timestamp, lastError: 'Manager bridge configuration needs review', href: '/admin?rental=fixture#messages' }],
+  moreManagerNeedsReview: false,
   devices: [
     { deviceId: 'phone-1', label: 'Daniel’s iPhone', enabled: true, humanRequests: true, renterMessages: true, createdAt: timestamp },
     { deviceId: 'desktop-1', label: 'Studio admin desktop', enabled: false, humanRequests: true, renterMessages: false, createdAt: timestamp - 86400000, lastError: 'The browser permission is blocked. Allow alerts in browser settings, then reconnect this device.' }
@@ -101,6 +104,13 @@ async function main() {
     assert(metrics.phoneControl, 'The owner phone-alert control renders with the settings');
     assert(metrics.buttons.some(button => button.includes('Retry delivery')), 'Retry control remains visible and actionable');
     assert.match(metrics.text, /Retry needed/, 'A retry state is shown as a clear action state');
+    assert.match(metrics.text, /Rental Manager alerts paused/, 'A paused Manager queue is visible');
+    assert.match(metrics.text, /Queued alerts are waiting/, 'Queued alerts are not described as delivered');
+    assert.equal(await browser.evaluate(`document.querySelector('details summary')?.textContent.includes('Rental Manager alerts need attention')`),true,'Manager delivery failure is visible');
+    assert.equal(await browser.evaluate(`document.querySelector('details')?.open`),false,'Manager delivery details are collapsed by default');
+    await browser.evaluate(`document.querySelector('details summary').click()`);
+    assert.equal(await browser.evaluate(`document.querySelector('details a')?.getAttribute('href')`),'/admin?rental=fixture#messages','Manager failures link to the scoped conversation');
+    await browser.evaluate(`document.querySelector('details summary').click()`);
     return metrics;
   }
 

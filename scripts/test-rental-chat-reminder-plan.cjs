@@ -18,6 +18,8 @@ assert(events.some(event=>event.kind==='halfway'&&event.dueAt===pickup+Math.floo
 assert.deepEqual(events.map(event=>event.key).sort(),rentalChatReminderPlan({lineItems:[different,second,line]}).map(event=>event.key).sort(),'item reorder does not create a new reminder');
 assert.notDeepEqual(events.map(event=>event.key).sort(),rentalChatReminderPlan({lineItems:[{...line,returnTime:'17:00'},second,different]}).map(event=>event.key).sort(),'reschedules invalidate old snapshots');
 assert.deepEqual(rentalChatReminderPlan({lineItems:[{...line,pickupTime:null}]}),[],'unknown time never gets guessed');
+for(const qty of [0,-1,1.5,Number.MAX_SAFE_INTEGER+1]) assert.deepEqual(rentalChatReminderPlan({lineItems:[{...line,qty}]}),[],'invalid quantities cannot produce misleading reminders');
+assert.deepEqual(rentalChatReminderPlan({lineItems:[{...line,listingId:''}]}),[],'a reminder needs a valid listing identity');
 assert.deepEqual(rentalChatReminderPlan({lineItems:[{...line,start:day(2030,3,31),pickupTime:'01:30'}]}),[],'nonexistent London wall times are rejected');
 assert.equal(londonRentalInstant(day(2030,6,1),'10:00'),Date.UTC(2030,5,1,9),'summer London clock is converted to BST');
 console.log('PASS chat reminder planning: exact London instants, split item windows, stable snapshots, changes and invalid times.');

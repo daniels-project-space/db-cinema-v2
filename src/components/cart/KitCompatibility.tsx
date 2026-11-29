@@ -1,13 +1,16 @@
 "use client";
 import { SmartImage } from "@/components/SmartImage";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCart } from "@/components/cart/CartProvider";
 import { IconSpark } from "@/components/icons";
 
 export function KitCompatibility() {
   const cart = useCart();
   const [data, setData] = useState<any>(null);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const addPending = useRef(false);
   const key = JSON.stringify(cart.items.map(({ key, listingId, start, end, pickupTime, returnTime, total }) => ({ key, listingId, start, end, pickupTime, returnTime, total })));
 
   useEffect(() => {
@@ -65,12 +68,28 @@ export function KitCompatibility() {
           <div className="mb-2 text-[11px] uppercase tracking-wide text-white/40">Suggested upgrades</div>
           <div className="flex gap-3 overflow-x-auto pb-1">
             {data.upgrades.map((u: any) => {
-              const add = () =>
-                cart.add({ listingId: u.listingId, slug: u.slug, title: u.title, heroImage: u.image ?? null, start: u.start, end: u.end, pickupTime: u.pickupTime, returnTime: u.returnTime, days: u.days, perDay: u.perDay, total: u.total, deposit: u.deposit ?? 0 });
+              const add = async () => {
+                if (addPending.current) return;
+                addPending.current = true;
+                setAdding(u.listingId);
+                setAddError(null);
+                try {
+                  if (!await cart.addAsync({ listingId: u.listingId, slug: u.slug, title: u.title, heroImage: u.image ?? null, start: u.start, end: u.end, pickupTime: u.pickupTime, returnTime: u.returnTime, days: u.days, perDay: u.perDay, total: u.total, deposit: u.deposit ?? 0 })) setAddError("Couldn’t add this upgrade. Check your basket.");
+                } catch {
+                  setAddError("Couldn’t confirm the update. Check your basket before trying again.");
+                } finally {
+                  addPending.current = false;
+                  setAdding(null);
+                }
+              };
               const isSwap = !!u.replaceListingId;
-              const swap = () => {
+              const swap = async () => {
                 const hit = cart.items.find((i) => i.listingId === u.replaceListingId);
-                if (hit) cart.switchItem(hit.key, { listingId: u.listingId, slug: u.slug, title: u.title, heroImage: u.image ?? null, imageSources: u.imageSources, start: u.start, end: u.end, pickupTime: u.pickupTime, returnTime: u.returnTime, days: u.days, perDay: u.perDay, total: u.total, deposit: u.deposit ?? 0 });
+                if (!hit || addPending.current) return;
+                addPending.current = true; setAdding(u.listingId); setAddError(null);
+                try { await cart.switchItemAsync(hit.key, { listingId: u.listingId, slug: u.slug, title: u.title, heroImage: u.image ?? null, imageSources: u.imageSources, start: u.start, end: u.end, pickupTime: u.pickupTime, returnTime: u.returnTime, days: u.days, perDay: u.perDay, total: u.total, deposit: u.deposit ?? 0 }); }
+                catch { setAddError("Couldn’t confirm the swap. Check your basket before trying again."); }
+                finally { addPending.current = false; setAdding(null); }
               };
               return (
                 <div key={u.listingId} className="flex w-64 shrink-0 gap-3 rounded-xl border border-amber-400/30 bg-amber-500/[0.05] p-2">
@@ -79,14 +98,15 @@ export function KitCompatibility() {
                     <div className="line-clamp-2 text-xs font-medium text-white/85">{u.title}</div>
                     <div className="text-[11px] font-medium text-amber-300">{isSwap ? `${u.diffPerDay < 0 ? "−" : "+"}£${Math.abs(u.diffPerDay)}/day vs your lens` : `£${u.total} · ${u.days}d`}</div>
                     <div className="line-clamp-1 text-[10px] text-white/35">{u.reason}</div>
-                    <button onClick={isSwap ? swap : add} className="press mt-1 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-medium text-black hover:bg-amber-300">
-                      {isSwap ? "Swap to this" : "Add upgrade"}
+                    <button onClick={isSwap ? swap : add} disabled={adding !== null} className="press mt-1 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-medium text-black hover:bg-amber-300 disabled:opacity-50">
+                      {adding === u.listingId ? "Adding…" : isSwap ? "Swap to this" : "Add upgrade"}
                     </button>
                   </div>
                 </div>
               );
             })}
           </div>
+          {addError && <p role="alert" className="mt-2 text-xs text-amber-200">{addError}</p>}
         </div>
       )}
     </section>

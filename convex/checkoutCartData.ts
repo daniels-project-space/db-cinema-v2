@@ -5,14 +5,17 @@ import { v } from "convex/values";
 import { bump } from "./rateLimit";
 import { accountForToken, postRentalMessage } from "./lib/rentalChat";
 import { assertRentalInventory } from "./lib/rentalInventory";
+import { hasFreshSharedStock } from "./lib/shared_stock_sync";
 import { quote } from "./lib/pricing";
 import { rentalPricingDays } from "../shared/rentalDuration";
 import { listingImages } from "./lib/catalogImages";
 import { assertAdmin } from "./adminAuth";
 import { isPubliclyBookable } from "./lib/bookability";
+import { validNewRentalDateRange } from "../shared/newRentalDates";
 
 export const cartLine = v.object({
   listingId: v.id("listings"),
+  qty: v.optional(v.number()),
   start: v.optional(v.number()),
   end: v.optional(v.number()),
   pickupTime: v.optional(v.string()),
@@ -23,10 +26,11 @@ function validEmail(email: string) {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function validateLines(lines: Array<{ listingId: any; start?: number; end?: number; pickupTime?: string; returnTime?: string }>) {
+function validateLines(lines: Array<{ listingId: any; qty?: number; start?: number; end?: number; pickupTime?: string; returnTime?: string }>) {
   if (!lines.length || lines.length > 100) throw Error("Add between 1 and 100 items to the cart.");
   const seen = new Set<string>();
   for (const line of lines) {
+    if (!Number.isSafeInteger(line.qty ?? 1) || (line.qty ?? 1) < 1 || (line.qty ?? 1) > 10) throw Error("Choose a valid item quantity.");
     const id = String(line.listingId);
     if (seen.has(id)) throw Error("Each listing can appear only once in a shared cart.");
     seen.add(id);
@@ -34,7 +38,7 @@ function validateLines(lines: Array<{ listingId: any; start?: number; end?: numb
     const hasEnd = line.end !== undefined;
     if (hasStart !== hasEnd) throw Error("Add both rental dates, or leave both blank.");
     if (!hasStart && (line.pickupTime || line.returnTime)) throw Error("Add rental dates before collection times.");
-    if (hasStart && (!Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end! < line.start! || line.end! - line.start! > 365 * 86400000)) {
+    if (hasStart && !validNewRentalDateRange(line.start, line.end)) {
       throw Error("Check your cart items and dates.");
     }
     if (!!line.pickupTime !== !!line.returnTime) throw Error("Add both collection times, or leave both blank.");
@@ -45,15 +49,17 @@ function validateLines(lines: Array<{ listingId: any; start?: number; end?: numb
       throw Error("Return time must be later than collection time on the same day.");
     }
   }
+  if (lines.reduce((sum, line) => sum + (line.qty ?? 1), 0) > 100) throw Error("Add at most 100 items to the cart.");
 }
 
 function sameLines(
-  left: Array<{ listingId: any; start?: number; end?: number; pickupTime?: string; returnTime?: string }>,
-  right: Array<{ listingId: any; start?: number; end?: number; pickupTime?: string; returnTime?: string }>,
+  left: Array<{ listingId: any; qty?: number; start?: number; end?: number; pickupTime?: string; returnTime?: string }>,
+  right: Array<{ listingId: any; qty?: number; start?: number; end?: number; pickupTime?: string; returnTime?: string }>,
 ) {
   return left.length === right.length && left.every((line, index) => {
     const other = right[index];
     return String(line.listingId) === String(other.listingId)
+      && (line.qty ?? 1) === (other.qty ?? 1)
       && line.start === other.start
       && line.end === other.end
       && line.pickupTime === other.pickupTime
@@ -195,19 +201,24 @@ export const get = query({
     const cart = await ctx.db.query("checkout_carts").withIndex("by_share", q => q.eq("shareKey", args.shareKey)).unique();
     if (!cart || cart.expiresAt <= Date.now()) return null;
     const hasRequestedRange = args.start !== undefined || args.end !== undefined;
-    if (hasRequestedRange && (args.start === undefined || args.end === undefined || !Number.isSafeInteger(args.start) || !Number.isSafeInteger(args.end) || args.end < args.start || args.end - args.start > 365 * 86400000)) {
+    if (hasRequestedRange && !validNewRentalDateRange(args.start, args.end)) {
       throw Error("Choose a valid start and return date.");
     }
-    const lines = cart.lines.map(line => line.start === undefined && args.start !== undefined
+    const sourceLines = cart.lines.map(line => line.start === undefined && args.start !== undefined
       ? { ...line, start: args.start, end: args.end }
       : line);
+    if (sourceLines.some(line => !Number.isSafeInteger(line.qty ?? 1) || (line.qty ?? 1) < 1 || (line.qty ?? 1) > 10) || sourceLines.reduce((sum, line) => sum + (line.qty ?? 1), 0) > 100) return null;
+    const lines = sourceLines.flatMap(line => Array.from({ length: line.qty ?? 1 }, () => line));
     const dated = lines.every(line => line.start !== undefined && line.end !== undefined);
     let available: boolean | null = null;
     let availabilityCheckFailed = false;
-    if (dated) {
-      available = true;
+    if (dated && lines.every(line => line.pickupTime && line.returnTime)) {
       try {
-        await assertRentalInventory(ctx, lines.map(line => ({ ...line, qty: 1 })));
+        if (!await hasFreshSharedStock(ctx)) availabilityCheckFailed = true;
+        else {
+          await assertRentalInventory(ctx, lines.map(line => ({ ...line, qty: 1 })));
+          available = true;
+        }
       } catch (error) {
         if ((error as { code?: string } | null)?.code === "RENTAL_INVENTORY_UNAVAILABLE") available = false;
         else { available = null; availabilityCheckFailed = true; }

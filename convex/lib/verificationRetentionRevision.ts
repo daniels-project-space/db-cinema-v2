@@ -3,7 +3,6 @@ export function verificationRetentionScopeKey(accountId: unknown) {
     ? `account:${accountId}`
     : "guest:all";
 }
-
 export async function verificationRetentionRevision(ctx: any, scopeKey: string) {
   const row = await ctx.db.query("verification_retention_revisions")
     .withIndex("by_scope", (q: any) => q.eq("scopeKey", scopeKey)).unique();

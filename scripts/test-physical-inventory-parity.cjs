@@ -45,6 +45,14 @@ async function check(lines, allowed) {
   await db.patch(replacement._id, { replacementCost: 2500 });
   assert.equal((await valueIntervals(ctx, booking))[0].valuePence, 250000, "Current physical replacement value may raise the exposure");
   await db.patch(replacement._id, { replacementCost: 2000 });
+  const duplicateKit = put("listings", { active: true, title: "Two kits", components: [{ inventoryUnitId: original._id, qty: 1 }] });
+  const ordinary = { listingId: duplicateKit._id, lineInstanceId: "00000000-0000-4000-8000-000000000001", start, end, qty: 1 };
+  const substituted = { ...savedLine, listingId: duplicateKit._id, lineInstanceId: "00000000-0000-4000-8000-000000000002" };
+  const mixed = put("bookings", { lineItems: [ordinary, substituted] });
+  assert.deepEqual((await bookingClaimItems(ctx, mixed)).map(item => item.itemId), ["original", "replacement"], "Manager claims preserve ordinary and substituted copies of the same kit");
+  const mixedReservations = [original, replacement].map(component => ({ listingId: duplicateKit._id, inventoryUnitId: component._id, start, end, qty: 1, status: "confirmed", source: "site" }));
+  assert.equal(await assertRentalAllocation(ctx, mixed, mixedReservations), "legacy", "Stock reconciliation distinguishes both physical kits");
+  await assert.rejects(assertRentalAllocation(ctx, mixed, mixedReservations.map(row => ({ ...row, inventoryUnitId: original._id }))), /inventory mapping changed/i, "The original component cannot stand in for an accepted replacement");
   await assert.rejects(rentalInventoryDemands(ctx, [savedLine]), /allocation needs review/i);
   await assert.rejects(rentalInventoryDemands(ctx, [{ ...savedLine, physicalAllocation: { ...savedLine.physicalAllocation, components: [{ inventoryUnitId: original._id, qty: 1 }] } }], undefined, booking._id), /allocation needs review/i);
   await assert.rejects(rentalInventoryDemands(ctx, [{ ...savedLine, qty: 2 }], undefined, booking._id), /allocation needs review/i);

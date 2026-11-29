@@ -35,7 +35,7 @@ const row = (slug, title, extra = {}) => put('listings', {
   assert.equal((await catalog.featured.handler(ctx, {})).find(item => item._id === unconfirmed._id).bookable, false);
   assert.equal((await catalog.byItemType.handler(ctx, { types: ['camera-body'] })).find(item => item._id === unconfirmed._id).bookable, false);
   assert.equal((await catalog.byItemTypeInternal.handler(ctx, { types: ['camera-body'] })).length, 6);
-  const byId = await catalog.listingsByIds.handler(ctx, { ids: [owned._id, marketing._id, suppressed._id, automatic._id, inactive._id, unconfirmed._id, emptyMapping._id] });
+  const byId = await catalog.listingsByIds.handler(ctx, { ids: [owned._id, 'invalid-stale-favourite', 'accounts-123', 'listings-deleted', owned._id, marketing._id, suppressed._id, automatic._id, inactive._id, unconfirmed._id, emptyMapping._id] });
   assert.deepEqual(byId.map(item => item._id), [owned._id, marketing._id, automatic._id, unconfirmed._id, emptyMapping._id]);
   assert.equal(byId.find(item => item._id === marketing._id).bookable, false);
   assert.equal(byId.find(item => item._id === automatic._id).bookable, false);

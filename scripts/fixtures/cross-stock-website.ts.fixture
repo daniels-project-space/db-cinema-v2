@@ -5,6 +5,28 @@ import { internal } from "./_generated/api";
 import { stockWindow } from "./lib/stockWindows";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 
+export const seedFirstImport = mutation({args:{managerItemId:v.string(),start:v.number(),end:v.number()},handler:async(ctx,args)=>{
+  const now=Date.now(),unit=await ctx.db.insert("inventory_units",{sku:"first-import",name:"Synthetic",quantityOwned:1,replacementCost:100,active:true,rmv2ItemId:args.managerItemId} as any);
+  const listing=await ctx.db.insert("listings",{slug:"first-import",title:"Synthetic",category:"camera",pricing:{daily:50},depositAmount:0,active:true,components:[{inventoryUnitId:unit,qty:1}]} as any);
+  const line={listingId:listing,title:"Synthetic",lineTotal:50,start:args.start,end:args.end,pickupTime:"09:00",returnTime:"18:00",qty:1},doc={kind:"rental-agreement",version:"v1"};
+  const snapshot=JSON.stringify({format:1,version:"v1",signer:"Renter",acceptedAt:now-2000,documents:[{...doc,text:{sections:[]}}],particulars:{timeZone:"Europe/London",lineItems:[line]}});
+  const booking=await ctx.db.insert("bookings",{status:"pending_verification",fulfilment:"pickup",deliveryFee:0,subtotal:50,discount:0,depositAmount:0,total:50,currency:"GBP",verificationProvider:"didit",rmv2Revision:3,lineItems:[line],agreementSnapshot:snapshot,agreementName:"Renter",agreementSignedAt:now-2000,agreementDocs:[doc],checkoutPaidAt:now-1000,stripeCheckoutSessionId:"cs_fixture",stripePaymentIntentId:"pi_fixture",checkoutPaymentStatus:"paid",checkoutPaymentAmountPence:5000,checkoutExpectedAmountPence:5000,checkoutPaymentCurrency:"gbp"} as any);
+  await ctx.db.insert("shared_stock_quarantine",{bookingId:booking,revision:2,generation:2,state:"open",evidenceFingerprint:"a".repeat(64),updatedAt:now} as any);
+  await ctx.db.insert("shared_stock_quarantine_generation",{key:"shared-stock",generation:2} as any);
+  await ctx.db.insert("reservations",{bookingId:booking,listingId:listing,inventoryUnitId:unit,source:"site",status:"hold",...stockWindow(line,true),qty:1} as any);
+  return {booking};
+}});
+export const reserveFirstImport = action({args:{managerEpoch:v.number()},handler:async(ctx,args)=>ctx.runAction((internal as any).stockRecoveryPreflight.reserveFirstImport,args)});
+export const inspectFirstImport = query({args:{booking:v.id("bookings")},handler:async(ctx,args)=>({receipt:await ctx.db.query("shared_stock_recovery_receipts").withIndex("by_booking",q=>q.eq("bookingId",args.booking)).collect(),booking:await ctx.db.get(args.booking),generation:await ctx.db.query("shared_stock_quarantine_generation").withIndex("by_key",q=>q.eq("key","shared-stock")).unique()})});
+export const approveFirstImport = mutation({args:{booking:v.id("bookings")},handler:async(ctx,args)=>{
+  const now=Date.now(), rows=await ctx.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",args.booking)).collect();
+  if(rows.length!==1||rows[0].status!=="hold")throw Error("Synthetic allocation changed.");
+  await ctx.db.patch(args.booking,{status:"active",rmv2Revision:4,paidConfirmedAt:now,idVerifyStatus:"verified",idVerificationSource:"didit",idVerifiedAt:now-1,verificationChecks:{identity:"approved",selfie:"approved",address:"approved"}});
+  await ctx.db.patch(rows[0]._id,{status:"active"});
+}});
+export const projectFirstImport = query({args:{booking:v.id("bookings")},handler:async(ctx,args)=>ctx.runQuery((internal as any).rmv2_sync.forRmv2SyncOne,{bookingId:args.booking})});
+export const prepareFirstImportRelease = action({args:{managerEpoch:v.number()},handler:async(ctx,args)=>ctx.runAction((internal as any).stockRecoveryPreflight.prepareFinalRelease,args)});
+
 export const send = action({ args: { request: v.any(), site: v.string(), loseResponse: v.boolean() }, handler: async (_ctx, args) => {
   const target = new URL(args.site);
   if (target.protocol !== "http:" || target.hostname !== "127.0.0.1" || target.pathname !== "/dbcinema/shared-stock" || target.search || target.hash || target.username || target.password) throw Error("Only an isolated loopback fixture is allowed.");
@@ -16,16 +38,20 @@ export const send = action({ args: { request: v.any(), site: v.string(), loseRes
 } });
 
 export const seedSwap = mutation({ args: { oldManagerId: v.string(), newManagerId: v.string(), newPrice: v.optional(v.number()), paymentIntentId: v.optional(v.string()), renterToken: v.optional(v.string()) }, handler: async (ctx, args) => {
-  const now = Date.now(), date = Date.UTC(2031, 0, 2);
-  await ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: now, cursor: JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: now }) });
+  const now = Date.now(), date = Math.floor(now / 86400000) * 86400000 + 14 * 86400000;
+  const syncStates = await ctx.db.query("rmv2_sync_state").withIndex("by_key", q => q.eq("key", "shared-stock-v1")).take(2);
+  if (syncStates.length > 1) throw Error("Duplicate synthetic sync state.");
+  const syncState = { status: "ok" as const, lastSyncedAt: now, cursor: JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: now }) };
+  if (syncStates[0]) await ctx.db.patch(syncStates[0]._id, syncState);
+  else await ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", ...syncState });
   const accountId = await ctx.db.insert("accounts", { email: "synthetic@example.invalid", createdAt: now });
   await ctx.db.insert("sessions", { token: args.renterToken ?? "synthetic-renter-token", accountId, expiresAt: now + 3600000 });
   const oldUnit = await ctx.db.insert("inventory_units", { sku: "synthetic-old", name: "Original", quantityOwned: 1, replacementCost: 100, active: true, rmv2ItemId: args.oldManagerId });
   const newUnit = await ctx.db.insert("inventory_units", { sku: "synthetic-new", name: "Replacement", quantityOwned: 1, replacementCost: 100, active: true, rmv2ItemId: args.newManagerId });
   const oldId = await ctx.db.insert("listings", { slug: "synthetic-old", title: "Original", category: "camera", pricing: { daily: 10 }, depositAmount: 100, components: [{ inventoryUnitId: oldUnit, qty: 1 }], active: true });
   const newId = await ctx.db.insert("listings", { slug: "synthetic-new", title: "Replacement", category: "camera", pricing: { daily: args.newPrice ?? 10 }, depositAmount: 100, components: [{ inventoryUnitId: newUnit, qty: 1 }], active: true });
-  const oldLine = { listingId: oldId, title: "Original", start: date, end: date, qty: 1, lineTotal: 10 };
-  const bookingId = await ctx.db.insert("bookings", { accountId, guestEmail: "synthetic@example.invalid", status: "confirmed", fulfilment: "pickup", deliveryFee: 0, subtotal: 10, discount: 0, total: 10, currency: "GBP", depositAmount: 0, idVerifyStatus: "verified", idVerifiedAt: now, verificationProvider: "stripe", verificationChecks: { identity: "approved", selfie: "approved", address: "approved" }, ...(args.paymentIntentId ? { stripePaymentIntentId: args.paymentIntentId } : {}), pricingVersion: "single-benefit-v1", benefitKind: "none", creditAllocations: [], checkoutLineCreditSources: [], checkoutLineFunding: [{ listingId: oldId, start: date, end: date, qty: 1, gross: 10, discount: 0, membershipCredit: 0, accountCredit: 0, card: 10 }], lineItems: [oldLine], replacementValues: [{ listingId: oldId, unitPence: 10000 }] });
+  const oldLine = { listingId: oldId, title: "Original", start: date, end: date, pickupTime: "09:00", returnTime: "18:00", qty: 1, lineTotal: 10 };
+  const bookingId = await ctx.db.insert("bookings", { accountId, guestEmail: "synthetic@example.invalid", status: "confirmed", paidConfirmedAt: now, fulfilment: "pickup", deliveryFee: 0, subtotal: 10, discount: 0, total: 10, currency: "GBP", depositAmount: 0, idVerifyStatus: "verified", idVerifiedAt: now, verificationProvider: "didit", idVerificationSource: "didit", verificationChecks: { identity: "approved", selfie: "approved", address: "approved" }, ...(args.paymentIntentId ? { stripePaymentIntentId: args.paymentIntentId } : {}), pricingVersion: "single-benefit-v1", benefitKind: "none", creditAllocations: [], checkoutLineCreditSources: [], checkoutLineFunding: [{ listingId: oldId, start: date, end: date, qty: 1, gross: 10, discount: 0, membershipCredit: 0, accountCredit: 0, card: 10 }], lineItems: [oldLine], replacementValues: [{ listingId: oldId, unitPence: 10000 }] });
   await ctx.db.insert("reservations", { bookingId, listingId: oldId, inventoryUnitId: oldUnit, ...stockWindow(oldLine, true), qty: 1, source: "site", status: "confirmed" });
   const window = stockWindow(oldLine, true);
   return { bookingId, newId, start: window.start, returnAt: window.end - 3600000 };

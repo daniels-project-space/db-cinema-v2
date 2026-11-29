@@ -22,7 +22,7 @@ async function testReceiptAndRace() {
   });
   const outbound = put("email_messages", {
     threadId: thread._id, direction: "out", sender: "bookings@dbcinemarentals.com", recipient: thread.email,
-    subject: thread.subject, text: "Answer", at: 11, providerId: "out:email-auto:inbound-fixture",
+    subject: thread.subject, text: "Answer", at: 11, providerId: `out:email-auto:${inbound._id}`,
     state: "processing", leaseUntil: Date.now() + 60_000, humanRequested: false,
   });
   const deliveryEvent = {

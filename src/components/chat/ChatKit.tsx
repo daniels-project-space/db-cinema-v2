@@ -2,24 +2,22 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { BotAvatarBadge, type BotMood } from "./BotAvatar";
-import { CONTACT_EMAIL } from "@/lib/site";
-import { approvedChatLink } from "@/lib/chatLinks";
+import { approvedChatLink, resolveRentalChatLink } from "@/lib/chatLinks";
 import { FormattedChatMessage, type FormattedChatLinkResolver } from "./FormattedChatMessage";
 
 /** Contact details become clear actions even when the model accidentally emits a
  * bare URL or address instead of Markdown. Other web links must be Markdown links. */
-const CONTACT_ROUTE_RE = /https:\/\/(?:www\.)?dbcinemarentals\.com\/contact\/?(?:[?#][^\s<>()]*)?/i;
+const CONTACT_ROUTE_RE = /https:\/\/(?:www\.)?dbcinemarentals\.com\.?\/contact\/?(?=$|[?#\s<>()]|[.,!;](?:$|[\s<>()]))(?:[?#][^\s<>()]*)?/i;
 
 export function hasChatContactAction(text: string): boolean {
-  return CONTACT_ROUTE_RE.test(text) || text.toLowerCase().includes(CONTACT_EMAIL.toLowerCase());
+  return CONTACT_ROUTE_RE.test(text) || (text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? []).some(address => !!approvedChatLink(`mailto:${address}`));
 }
 
 const resolveGafferLink: FormattedChatLinkResolver = (rawUrl, suppliedLabel, isMarkdownLink) => {
-  const isBareBusinessEmail = rawUrl.trim().toLowerCase() === CONTACT_EMAIL.toLowerCase();
-  const url = isBareBusinessEmail ? new URL(`mailto:${CONTACT_EMAIL}`) : approvedChatLink(rawUrl);
-  if (!url) return null;
-  const safeHostname = url.hostname.toLowerCase().replace(/^www\./, "");
-  if (safeHostname === "dbcinemarentals.com" && /^\/(?:admin|api)(?:\/|$)/i.test(url.pathname)) return null;
+  const isBareEmail = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(rawUrl.trim());
+  const url = approvedChatLink(isBareEmail ? `mailto:${rawUrl.trim()}` : rawUrl);
+  if (!url || !resolveRentalChatLink(rawUrl, suppliedLabel)) return null;
+  const safeHostname = url.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
   const isEmail = url.protocol === "mailto:";
   const hostname = safeHostname;
   const pathname = url.pathname.replace(/\/$/, "");
@@ -28,7 +26,7 @@ const resolveGafferLink: FormattedChatLinkResolver = (rawUrl, suppliedLabel, isM
   const isStripe = hostname === "checkout.stripe.com";
   const isDidit = hostname === "verify.didit.me" || hostname === "verification.didit.me";
   const isMaps = hostname === "maps.google.com" || hostname === "google.com" && /^\/maps(?:\/|$)/.test(pathname);
-  const href = isContact ? "/contact" : isFirstParty ? `${url.pathname}${url.search}${url.hash}` : url.toString();
+  const href = isContact ? "/contact" : isFirstParty && !url.pathname.startsWith("//") ? `${url.pathname}${url.search}${url.hash}` : url.toString();
   const label = suppliedLabel?.trim().slice(0, 72) || (isEmail ? "Email the team" : isContact ? "Open contact form" : isStripe ? "Open secure payment" : isDidit ? "Continue verification" : isMaps ? "Open map" : isFirstParty ? "Open DB Cinema page" : "Open approved link");
   const openInNewTab = !isEmail && !isFirstParty;
   return {
@@ -43,11 +41,14 @@ const resolveGafferLink: FormattedChatLinkResolver = (rawUrl, suppliedLabel, isM
 
 /** Hold a half-written `[label](url)` back rather than typing raw markdown out one
  * character at a time — it reveals as a finished link the moment the `)` lands. */
-function trimPartialLink(s: string): string {
+export function trimPartialLink(s: string): string {
   const open = s.lastIndexOf("[");
   if (open === -1) return s;
   const tail = s.slice(open);
-  if (tail.includes(")") || tail.includes("\n")) return s; // finished, or just a stray bracket
+  if (tail.includes("\n")) return s;
+  const closeLabel = tail.indexOf("]");
+  if (closeLabel !== -1 && tail[closeLabel + 1] !== "(") return s;
+  if (closeLabel !== -1 && tail.slice(closeLabel + 2).includes(")")) return s;
   return s.slice(0, open);
 }
 
@@ -78,7 +79,7 @@ export function Stream({ text, speed = 2, onComplete }: { text: string; speed?: 
   const live = n < text.length;
   return (
     <>
-      <FormattedChatMessage text={trimPartialLink(text.slice(0, n))} resolveLink={resolveGafferLink} tone="gaffer" />
+      <FormattedChatMessage text={live ? trimPartialLink(text.slice(0, n)) : text} resolveLink={resolveGafferLink} tone="gaffer" />
       {live && <span className="ml-0.5 inline-block h-3.5 w-[7px] animate-pulse rounded-[1px] bg-accent-400/80 align-middle" />}
     </>
   );
@@ -128,20 +129,30 @@ const THINKING = ["sizing up the shot…", "checking the shelves…", "matching 
 /** Animated typing indicator with rotating status line. */
 export function TypingIndicator({ label }: { label?: string }) {
   const [i, setI] = useState(0);
+  const [reduceMotion, setReduceMotion] = useState(false);
   useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduceMotion(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (label || reduceMotion) return;
     const t = setInterval(() => setI((x) => (x + 1) % THINKING.length), 1800);
     return () => clearInterval(t);
-  }, []);
+  }, [label, reduceMotion]);
   return (
-    <div className="msg-left flex items-end gap-2.5">
+    <div data-testid="gaffer-typing-indicator" className="msg-left flex min-w-0 items-end gap-2.5" role="status">
+      <span className="sr-only">{label ?? "Gaffer is preparing a reply"}</span>
       <BotAvatarBadge mood="thinking" size={30} className="mb-0.5" />
-      <div className="flex items-center gap-2.5 rounded-2xl rounded-bl-md border border-white/[0.07] bg-white/[0.045] px-4 py-3">
-        <span className="flex items-center gap-1">
+      <div aria-hidden="true" className="flex min-w-0 items-center gap-3 rounded-2xl rounded-bl-md border border-white/15 bg-[radial-gradient(ellipse_at_100%_100%,rgba(186,133,76,.12),transparent_55%),linear-gradient(145deg,rgba(43,44,48,.96),rgba(23,24,27,.97))] px-4 py-3 shadow-[inset_0_1px_rgba(255,255,255,.08),0_12px_28px_rgba(0,0,0,.2)] backdrop-blur-xl">
+        <span className="flex shrink-0 items-center gap-1">
           <span className="typing-dot" />
           <span className="typing-dot" />
           <span className="typing-dot" />
         </span>
-        <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-white/35">
+        <span className="min-w-0 break-words text-xs font-medium leading-relaxed text-white/70">
           {label ?? THINKING[i]}
         </span>
       </div>

@@ -4,6 +4,13 @@ const path = require("node:path");
 const ts = require("typescript");
 const { load } = require("./lib/rentalTestHarness.cjs");
 const sharedKnowledge = load("shared/gafferPublicKnowledge.ts");
+const setupFaq = sharedKnowledge.faqsForSecurityPolicy({}).find(faq => /set up.*equipment/i.test(faq.q));
+assert.match(setupFaq?.a ?? "", /do not set up/i, "Gaffer must not promise onsite equipment setup");
+const voiceKnowledge = fs.readFileSync(path.join(__dirname, "gaffer-knowledge.js"), "utf8");
+assert.match(voiceKnowledge, /do not set up equipment/i, "the voice knowledge source must carry the same delivery boundary");
+assert.match(voiceKnowledge, /one-way delivery\s+with return in Trafalgar Square/i, "voice knowledge must describe the one-way option");
+assert.match(voiceKnowledge, /delivery and collection/i, "voice knowledge must also describe the round-trip option");
+assert.doesNotMatch(voiceKnowledge, /quoted both ways/i, "voice must not imply delivery only has a round-trip quote");
 assert.equal(sharedKnowledge.isCancellationProtectionEnabled({ cancellationProtectionEnabled: true, assessmentSecurityEnabled: false }), false,
   "cancellation protection is unavailable unless the required assessment policy is active too");
 assert.equal(sharedKnowledge.isCancellationProtectionEnabled({ cancellationProtectionEnabled: true, assessmentSecurityEnabled: true }), true);
@@ -35,6 +42,7 @@ const moduleRequire = (identifier) => {
     PREVIOUS_IMMEDIATE_CLAIM_LEGAL_VERSION: "2026-11-v22",
     IMMEDIATE_CLAIM_LEGAL_VERSION: "2026-11-v29",
     IMMEDIATE_CLAIM_LEGAL_VERSIONS: ["2026-11-v22", "2026-11-v23", "2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29"],
+    SCALED_IMMEDIATE_CLAIM_LEGAL_VERSIONS: ["2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29"],
     COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS: ["2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29"],
     INCLUSIVE_SEVEN_DAY_CANCELLATION_LEGAL_VERSIONS: ["2026-11-v23", "2026-11-v24", "2026-11-v25", "2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29"],
     LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS: ["2026-11-v28", "2026-11-v29"],
@@ -66,6 +74,13 @@ assert.doesNotMatch(answerFor(sharedKnowledge.FAQS, questions.rates), /members s
   "public FAQ must not promise a membership discount percentage that is not configured");
 
 const setupFaqs = faqsForPolicy({ setupIntentSecurityEnabled: true });
+for (const faqs of [sharedKnowledge.FAQS, sharedKnowledge.faqsForSecurityPolicy({}), setupFaqs]) {
+  assert.match(answerFor(faqs, questions.workflow), /exact pickup and return times at checkout/i, "All FAQ paths put exact times at checkout");
+  assert.match(answerFor(faqs, questions.changes), /request an extension or compatible extra gear/i);
+  assert.match(answerFor(faqs, questions.changes), /checks the dates, stock and price/i);
+  assert.match(answerFor(faqs, questions.changes), /must approve the request/i);
+  assert.doesNotMatch(answerFor(faqs, questions.changes), /you can add compatible gear up to an hour/i, "No FAQ path guarantees an unapproved change");
+}
 const immediateFaqs = faqsForLegalVersion("2026-11-v24");
 const currentImmediateFaqs = faqsForLegalVersion("2026-11-v29");
 const previousImmediateFaqs = faqsForLegalVersion("2026-11-v23");
@@ -75,6 +90,12 @@ assert.match(answerFor(setupFaqs, questions.workflow), /account shows the status
 assert.match(answerFor(setupFaqs, questions.workflow), /confirm the rental by email only after payment succeeds and required verification is approved/i);
 assert.doesNotMatch(answerFor(setupFaqs, questions.workflow), /confirmation by email, then collect/i);
 assert.match(answerFor(setupFaqs, questions.delivery), /eligible addresses/);
+for (const faqs of [sharedKnowledge.FAQS, setupFaqs, faqsForPolicy({})]) {
+  const delivery = answerFor(faqs, questions.delivery);
+  assert.match(delivery, /one-way delivery with return in Trafalgar Square/i);
+  assert.match(delivery, /delivery and collection/i);
+  assert.doesNotMatch(delivery, /quoted both ways/i);
+}
 assert.match(answerFor(setupFaqs, questions.rates), /any account benefits eligible for that rental/);
 assert.doesNotMatch(answerFor(setupFaqs, questions.rates), /members save a further 10.?30%/i);
 assert.match(answerFor(setupFaqs, questions.changes), /not complete until your account shows the updated rental/);
@@ -82,6 +103,9 @@ assert.match(answerFor(setupFaqs, questions.deposits), /no deposit or card hold/
 assert.match(answerFor(setupFaqs, questions.deposits), /rises by £100 per extra £1,000/);
 assert.match(answerFor(setupFaqs, questions.deposits), /final itemised invoice.*evidence/);
 assert.match(answerFor(faqsForLegalVersion("2026-11-v25"), questions.deposits), /£200 at £4,000 or more/);
+for (const version of ["2026-11-v26", "2026-11-v27", "2026-11-v28", "2026-11-v29"]) {
+  assert.match(answerFor(faqsForLegalVersion(version), questions.deposits), /rises by £100 per extra £1,000/, `${version} must retain its scaled ceiling`);
+}
 assert.match(answerFor(currentImmediateFaqs, questions.deposits), /rises by £100 per extra £1,000/);
 assert.match(answerFor(setupFaqs, questions.cancellations), /cancelling seven or more London calendar days before the earliest equipment start/);
 assert.match(answerFor(setupFaqs, questions.cancellations), /Cancelling at least 48 hours before scheduled pickup, but fewer than seven London calendar days/);
@@ -142,8 +166,8 @@ assert.match(supportChatSource, /checkoutUi:\{[^\n]*cancellationProtectionEnable
 const contactStarter = fs.readFileSync(path.join(__dirname, "../src/components/gaffer/OpenGafferChat.tsx"), "utf8");
 assert.match(contactStarter, /label: "Ask a question"/);
 assert.match(contactStarter, /label: "Build a kit"/);
-assert.match(contactStarter, /label: "Check dates"/);
-assert.match(contactStarter, /label: "Get a quote"/);
+assert.match(contactStarter, /label: "Check availability"/);
+assert.match(contactStarter, /label: "Get a rental quote"/);
 assert.match(contactStarter, /dbc:open-gaffer-chat/);
 const botBubble = fs.readFileSync(path.join(__dirname, "../src/components/BotBubble.tsx"), "utf8");
 assert.match(botBubble, /dbc:open-gaffer-chat/);

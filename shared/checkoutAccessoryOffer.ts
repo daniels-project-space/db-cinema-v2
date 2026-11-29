@@ -1,12 +1,12 @@
 import { equipmentModelTokens, equipmentModelsMatch } from "./equipmentIdentity";
-import { alreadySupplied, rentableCandidate, type RecommendationItem } from "./recommendationPolicy";
+import { alreadySupplied, recommendationCompatible, rentableCandidate, type RecommendationItem } from "./recommendationPolicy";
 
 export const CHECKOUT_ACCESSORY_OFFER = "checkout-accessory-v1";
 export const CHECKOUT_ACCESSORY_OFFER_LIMIT = 3;
 export const CHECKOUT_ACCESSORY_MINIMUM_BASKET = 150;
 export const CHECKOUT_ACCESSORY_MAXIMUM_BASKET = 400;
 
-const OFFERABLE_TYPES = new Set(["accessory"]);
+const OFFERABLE_TYPES = new Set(["accessory", "gimbal", "tripod", "slider", "nd-filter"]);
 
 export type CheckoutAccessoryListing = RecommendationItem & {
   _id?: string;
@@ -38,11 +38,14 @@ export function checkoutAccessoryCompatible(
   evidence: RecommendationItem[] = [],
 ): boolean {
   if (!isCheckoutAccessory(candidate)) return false;
+  const isNdFilter = (candidate.catalogItemType ?? candidate.itemType) === "nd-filter" || /\b(?:nd[\s-]?filter|variable\s+nd|vnd|neutral[\s-]+density)\b/i.test(candidate.title ?? "");
   const compatibleTargets = basket.filter(item => item.itemType === "camera-body" || item.itemType === "lens");
-  return compatibleTargets.some(item =>
-    !!item.title && !!candidate.title && equipmentModelTokens(item.title).length > 0 && equipmentModelsMatch(item.title, candidate.title) ||
-    sharesVerifiedKitComponents(candidate.components, item.components, evidence),
-  );
+  return compatibleTargets.some(item => {
+    if (item.itemType === "lens" && !isNdFilter) return false;
+    if (isNdFilter) return recommendationCompatible({ ...candidate, itemType: "nd-filter" }, [item], evidence);
+    return !!item.title && !!candidate.title && equipmentModelTokens(item.title).length > 0 && equipmentModelsMatch(item.title, candidate.title) ||
+      sharesVerifiedKitComponents(candidate.components, item.components, evidence);
+  });
 }
 
 function sharesVerifiedKitComponents(
@@ -51,18 +54,23 @@ function sharesVerifiedKitComponents(
   evidence: RecommendationItem[],
 ): boolean {
   if (!candidateComponents?.length || !targetComponents?.length) return false;
-  const componentsCovered = (required: NonNullable<CheckoutAccessoryListing["components"]>,
-    kit: NonNullable<RecommendationItem["components"]>) => {
+  const componentsCovered = (kit: NonNullable<RecommendationItem["components"]>) => {
     const quantities = new Map<string, number>();
     for (const component of kit) {
       if (!component.inventoryUnitId || !Number.isSafeInteger(component.qty) || component.qty < 1) continue;
-      quantities.set(component.inventoryUnitId, (quantities.get(component.inventoryUnitId) ?? 0) + component.qty);
+      const total = (quantities.get(component.inventoryUnitId) ?? 0) + component.qty;
+      if (!Number.isSafeInteger(total)) return false;
+      quantities.set(component.inventoryUnitId, total);
     }
-    return required.every(component => !!component.inventoryUnitId && Number.isSafeInteger(component.qty) && component.qty > 0 &&
-      (quantities.get(component.inventoryUnitId) ?? 0) >= component.qty);
+    for (const component of [...candidateComponents, ...targetComponents]) {
+      if (!component.inventoryUnitId || !Number.isSafeInteger(component.qty) || component.qty < 1) return false;
+      const remaining = (quantities.get(component.inventoryUnitId) ?? 0) - component.qty;
+      if (remaining < 0) return false;
+      quantities.set(component.inventoryUnitId, remaining);
+    }
+    return true;
   };
-  return evidence.some(kit => !!kit.components?.length &&
-    componentsCovered(candidateComponents, kit.components) && componentsCovered(targetComponents, kit.components));
+  return evidence.some(kit => !!kit.components?.length && componentsCovered(kit.components));
 }
 
 export function checkoutAccessoryWindowMatches(
@@ -71,6 +79,21 @@ export function checkoutAccessoryWindowMatches(
 ): boolean {
   return compatibleBaseItems.some(item => item.start === candidate.start && item.end === candidate.end &&
     item.pickupTime === candidate.pickupTime && item.returnTime === candidate.returnTime);
+}
+
+export function checkoutAccessoryAlreadySupplied(
+  candidate: CheckoutAccessoryListing,
+  window: { start: number; end: number; pickupTime?: string; returnTime?: string },
+  baseLines: { item: { start: number; end: number; pickupTime?: string; returnTime?: string }; listing: CheckoutAccessoryListing }[],
+): boolean {
+  const instant = (date: number, time?: string) => {
+    if (!time || !/^\d{2}:\d{2}$/.test(time)) return NaN;
+    const [hours, minutes] = time.split(":").map(Number);
+    return date + (hours * 60 + minutes) * 60_000;
+  };
+  const start = instant(window.start, window.pickupTime), end = instant(window.end, window.returnTime);
+  const covering = baseLines.filter(({ item }) => instant(item.start, item.pickupTime) <= start && instant(item.end, item.returnTime) >= end);
+  return alreadySupplied(candidate, covering.map(row => row.listing));
 }
 
 export function checkoutAccessoryTotals(originalTotal: number, percent: number) {
@@ -108,7 +131,7 @@ export function validateCheckoutAccessoryOfferSet(
     if (seenListings.has(listingId) || !isCheckoutAccessory(candidate) || !rentableCandidate(candidate) ||
         candidate.marketingOnly || candidate.displayOnly ||
         (candidate.stockMappingStatus !== undefined && candidate.stockMappingStatus !== "complete") ||
-        baseLines.some(row => String(row.item.listingId) === listingId) || alreadySupplied(candidate, baseLines.map(row => row.listing)))
+        checkoutAccessoryAlreadySupplied(candidate, item, baseLines))
       throw new Error("One of the selected accessories no longer qualifies. Remove it and choose a checked offer.");
     seenListings.add(listingId);
 

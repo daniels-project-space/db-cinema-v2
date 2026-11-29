@@ -1,9 +1,12 @@
 import { returnInspectionSchedule } from "./returnInspection";
 import { sameReturnInspection } from "../../shared/returnInspection";
 import { belongsToRentalAccount } from "./rentalAccount";
+import { hasCashDepositPolicy } from "../../shared/rentalSecurity";
+import { cashDepositSettlementConfirmed } from "../../shared/depositRefundStatus";
 
 export function checkoutCreditFullyCoversDue(booking:any){
-  const fullDue=booking?.subtotal+(booking?.deliveryFee??0)+(booking?.depositAmount??0)-(booking?.discount??0);
+  if(booking?.sameDayFee!=null&&(!Number.isFinite(booking.sameDayFee)||booking.sameDayFee<0))return false;
+  const fullDue=booking?.subtotal+(booking?.deliveryFee??0)+(booking?.sameDayFee??0)+(booking?.depositAmount??0)-(booking?.discount??0);
   const applied=booking?.creditApplied??0;
   return Number.isFinite(fullDue)&&fullDue>0&&Number.isFinite(applied)&&applied>0&&
     Math.round(applied*100)>=Math.round(fullDue*100);
@@ -12,7 +15,7 @@ export function checkoutCreditFullyCoversDue(booking:any){
 export function hasCheckoutPaymentProof(booking:any,expectedPaidPence:number){
   if(Number.isSafeInteger(booking?.checkoutExpectedAmountPence)&&expectedPaidPence!==booking.checkoutExpectedAmountPence)return false;
   const at=booking?.checkoutPaidAt;
-  if(!Number.isSafeInteger(at)||at<=0||!Number.isSafeInteger(booking?.checkoutPaymentAmountPence===undefined?0:booking.checkoutPaymentAmountPence))return false;
+  if(!Number.isSafeInteger(at)||at<=0||at>Date.now()||!Number.isSafeInteger(booking?.checkoutPaymentAmountPence===undefined?0:booking.checkoutPaymentAmountPence))return false;
   const currency=typeof booking.checkoutPaymentCurrency==="string"?booking.checkoutPaymentCurrency:booking.currency;
   if(typeof currency!=="string"||currency.toLowerCase()!==String(booking.currency??"GBP").toLowerCase()||booking.currency?.toLowerCase()!=="gbp")return false;
   const hasNewFields=booking.checkoutPaymentAmountPence!==undefined||booking.checkoutPaymentCurrency!==undefined||booking.checkoutPaymentStatus!==undefined;
@@ -45,7 +48,9 @@ export async function cleanCompletedRental(ctx:any,booking:any,account:any){
   const expectedPaidPence=expectedCheckoutPaymentPence(booking);
   const paymentProof=hasCheckoutPaymentProof(booking,expectedPaidPence);
   if(!booking||booking.status!=="returned"||!belongsToRentalAccount(booking,account)||
-      !Number.isSafeInteger(booking.paidConfirmedAt)||!Number.isSafeInteger(booking.actualReturnedAt)||
+      !Number.isSafeInteger(booking.paidConfirmedAt)||booking.paidConfirmedAt<=0||booking.paidConfirmedAt>Date.now()||!Number.isSafeInteger(booking.actualReturnedAt)||
+      !Number.isSafeInteger(booking.pickedUpAt)||booking.pickedUpAt<=0||booking.pickedUpAt>Date.now()||
+      booking.actualReturnedAt<=0||booking.actualReturnedAt>Date.now()||booking.pickedUpAt>booking.actualReturnedAt||
       !Number.isSafeInteger(expectedPaidPence)||expectedPaidPence<0||!paymentProof||
       !decision||decision.actualReturnedAt!==booking.actualReturnedAt||decision.chargeLate||
       (decision.lateClaimReason??"").trim()||(decision.damageKept??0)!==0||(decision.depositKept??0)!==0||
@@ -81,7 +86,7 @@ export async function cleanCompletedRental(ctx:any,booking:any,account:any){
       String(actual.inventoryUnitId??"")!==String(item.inventoryUnitId??"");
   }))return false;
 
-  if((booking.depositAmount??0)>0&&(!booking.depositRefunded||
+  if((booking.depositAmount??0)>0&&(!booking.depositRefunded||hasCashDepositPolicy(booking.securityPolicyVersion)&&!cashDepositSettlementConfirmed(booking)||
       Math.round((booking.depositRefundAmount??0)*100)!==Math.round(booking.depositAmount*100)||
       Math.round((statement.securityRefunded??0)*100)!==Math.round((statement.securityPaid??0)*100)))return false;
   if((booking.depositHoldAmount??0)>0&&

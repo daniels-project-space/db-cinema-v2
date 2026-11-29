@@ -27,8 +27,14 @@ try {
   assert.equal(rentalPricingDays(day("2026-06-10"), day("2026-06-11"), "09:00", "09:01"), 2, "a started second 24-hour period bills a second day");
   assert.equal(rentalPricingDays(day("2026-06-10"), day("2026-06-12"), "09:00", "09:00"), 2, "exactly 48 hours bills two days");
   assert.equal(rentalPricingDays(day("2026-06-10"), day("2026-06-11")), 2, "date-only legacy baskets keep inclusive-day pricing");
+  assert.throws(() => rentalPricingDays(day("2026-06-10"), day("2026-06-11"), "invalid", undefined), /Invalid rental time/, "a malformed pickup time must not silently become a date-only quote");
+  assert.throws(() => rentalPricingDays(day("2026-06-10"), day("2026-06-11"), undefined, "invalid"), /Invalid rental time/, "a malformed return time must not silently become a date-only quote");
+  assert.equal(rentalPricingDays(day("2026-06-10"), day("2026-06-11"), "09:00", undefined), 2, "a valid partial time still gives the date-only preview");
+  assert.throws(() => rentalPricingDays(day("2026-03-29"), day("2026-03-30"), "01:30", undefined), /ambiguous or does not exist/, "a nonexistent London pickup cannot become a date-only quote");
   assert.equal(rentalPricingDays(day("2026-03-28"), day("2026-03-29"), "09:00", "09:00"), 1, "London spring clock change uses elapsed time");
   assert.equal(rentalPricingDays(day("2026-10-24"), day("2026-10-25"), "09:00", "09:00"), 2, "London autumn clock change uses elapsed time");
+  assert.equal(rentalPricingDays(day("2027-03-26"), day("2027-03-27"), "10:00", "11:00"), 2, "A 25-hour rental uses two billable days");
+  assert.equal(rentalPricingDays(day("2027-03-26"), day("2027-03-28"), "10:00", "11:00"), 2, "Extending across the spring change can add a calendar day without adding a billable day");
   assert.throws(() => rentalPricingDays(day("2026-06-10"), day("2026-06-10"), "09:00", "09:00"), /after pickup/);
   assert.equal(quote({ daily: 120, day3: 270 }, rentalPricingDays(day("2026-06-10"), day("2026-06-11"), "09:00", "09:00")).total, 120, "authoritative price tier uses the one-day duration");
   assert.equal(quote({ daily: 120, day3: 270 }, rentalPricingDays(day("2026-06-10"), day("2026-06-11"), "09:00", "09:01")).total, 240, "crossing 24 hours triggers authoritative two-day pricing");
@@ -49,7 +55,8 @@ try {
   assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).perDay), [59, 53.33, 41.43, 38.36, 35.4], "per-day averages derive from the final rounded duration totals");
   const migrationFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, undefined, 4, newListingPrice);
   const migratedPrice = websitePricing.applyWebsitePriceFactors(sourcePrice, migrationFactors);
-  assert.equal(migratedPrice.daily, newListingPrice.daily, "a pricing-policy migration preserves the renter-visible daily rate instead of adding another 22.7%");
+  assert.equal(migratedPrice.daily, 54, "a pricing-policy migration lowers the current renter-visible daily rate by 10%, rounding upward");
+  assert.equal(sharedQuote(migratedPrice, 3).total, 146, "the migrated 3-day checkout total is 10% below the current visible 3-day total, rounded upward");
   const stableFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, migrationFactors, websitePricing.WEBSITE_PRICE_POLICY_VERSION, migratedPrice);
   assert.deepEqual(websitePricing.applyWebsitePriceFactors(sourcePrice, stableFactors), migratedPrice, "subsequent catalogue syncs do not compound the approved price increase");
   const gearCard = fs.readFileSync("src/components/GearCard.tsx", "utf8");
@@ -100,8 +107,8 @@ try {
   assert.doesNotMatch(cartPage, /<CartItemTimes\b/, "adding or editing basket dates does not prompt for exact times");
   assert.doesNotMatch(cartDrawer, /<CartItemTimes\b/, "the basket drawer does not prompt for exact times before checkout");
   assert.doesNotMatch(checkout, /pickupTime:\s*i\.pickupTime\s*\|\|\s*effectivePickupTime/, "checkout does not reuse a global clock across rental lines");
-  assert.match(dateEditor, /pickupTime,\s*returnTime,\s*qty:\s*1/, "cart date editor forwards selected clocks when repricing");
-  assert.match(timeEditor, /isFirstBasketItem\s*\?\s*"\. Each started 24-hour block counts as a day, so crossing a 24-hour boundary adds a rental day; the checkout total updates with your times\./, "checkout explains additional-day repricing once without repeating the warning per basket line");
+  assert.match(dateEditor, /pickupTime:\s*line\.key === item\.key \? pickupTime : line\.pickupTime,\s*returnTime:\s*line\.key === item\.key \? returnTime : line\.returnTime,\s*qty:\s*1/, "cart date editor forwards every line's selected clocks when repricing");
+  assert.match(timeEditor, /isFirstBasketItem\s*\?\s*"[^"\n]*Each started 24 hours adds a day\. Your total updates with your times\./, "checkout explains additional-day repricing once without repeating the warning per basket line");
   assert.match(cartPage, /<CartThirdDayOffer\s+item=\{it\}/, "full cart exposes the authoritative third-day offer");
   assert.match(cartDrawer, /<CartThirdDayOffer\s+item=\{it\}[^>]*currentTotal=\{quote\?\.items\[i\]\?\.total\s*\?\?\s*it\.total\}/, "cart drawer exposes the same authoritative third-day offer and current quote");
   console.log("Rental duration pricing: PASS");

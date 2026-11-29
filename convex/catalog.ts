@@ -16,7 +16,7 @@ import { createPublicListingCopy } from "./lib/publicListingCopy";
 import { bumpCatalogRevision, catalogRevision } from "./lib/catalogRevision";
 import { normalizeEquipmentName } from "../shared/equipmentIdentity";
 import { contentsFor } from "../shared/rentalContents";
-import { sanitizeCustomerCopy } from "../shared/verifiedRentalCopy";
+import { displayListingTitle, sanitizeCustomerCopy } from "../shared/verifiedRentalCopy";
 
 /**
  * SERVER-AUTHORITATIVE line pricing for checkout (anti-tamper). Recomputes each line's
@@ -84,7 +84,7 @@ export const allBasic = query({
       .query("listings")
       .withIndex("by_active", (q) => q.eq("active", true))
       .collect();
-    return ls.filter(publicVisible).map((l) => ({ _id: l._id, title: l.title }));
+    return ls.filter(publicVisible).map((l) => ({ _id: l._id, title: displayListingTitle(l.title) }));
   },
 });
 
@@ -175,8 +175,8 @@ export const listListings = query({
     }
     rows = rows.filter(publicVisible);
     if (search) {
-      const s = search.toLowerCase();
-      rows = rows.filter((r) => r.title.toLowerCase().includes(s));
+      const terms = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
+      rows = rows.filter((r) => terms.every((term) => r.title.toLowerCase().includes(term)));
     }
     rows.sort(
       (a, b) =>
@@ -209,7 +209,7 @@ export const searchHomeGear = query({
     if (/camera|cinema|video/.test(categoryKey)) {
       ["camera", "cameras", "cam", "camcorder", "body", "bodies", "cinema", "video"].forEach((word) => ignoredCategoryWords.add(word));
     } else if (/lens|optic/.test(categoryKey)) {
-      ["lens", "lenses", "prime", "zoom", "optics", "glass"].forEach((word) => ignoredCategoryWords.add(word));
+      ["lens", "lenses", "optics", "glass"].forEach((word) => ignoredCategoryWords.add(word));
     } else if (/light/.test(categoryKey)) {
       ["light", "lights", "lighting", "led", "tube"].forEach((word) => ignoredCategoryWords.add(word));
     } else if (/audio|sound/.test(categoryKey)) {
@@ -238,7 +238,7 @@ export const searchHomeGear = query({
         if (++scanned > 100) { searchLimited = true; break; }
         const titleWords = normalizeEquipmentName(listing.title).match(/[a-z0-9]+/g) ?? [];
         const hasEveryRequestedWord = requiredTitleWords.every(word => titleWords.some(titleWord =>
-          titleWord === word || (/^\d+$/.test(word) && titleWord.startsWith(word)),
+          titleWord === word || (word === "set" && titleWord === "sets") || (/^\d+$/.test(word) && titleWord.startsWith(word)),
         ));
         if (publicVisible(listing) && hasEveryRequestedWord) candidates.push(listing);
         if (candidates.length >= 24) break;
@@ -313,10 +313,12 @@ export const itemTypes = query({
 });
 
 export const listingsByIds = query({
-  args: { ids: v.array(v.id("listings")) },
+  args: { ids: v.array(v.string()) },
   handler: async (ctx, { ids }) => {
     const out: any[] = [];
-    for (const id of new Set(ids)) {
+    for (const rawId of new Set(ids)) {
+      const id = ctx.db.normalizeId("listings", rawId);
+      if (!id) continue;
       const l = await ctx.db.get(id);
       if (l && publicVisible(l)) out.push(l);
     }
@@ -483,7 +485,7 @@ export const discovery = query({
     if(paginationOpts.numItems>200)throw Error("Discovery page limit is 200");
     const page=await ctx.db.query("listings").withIndex("by_active",q=>q.eq("active",true)).paginate(paginationOpts);
     return {...page,page:page.page.filter(isPubliclyBookable).map(l=>({
-      slug:l.slug,title:l.title,category:l.category,image:images(l)[0]??null,
+      slug:l.slug,title:displayListingTitle(l.title),category:l.category,image:images(l)[0]??null,
       lastModified:l.copyReview?.reviewedAt??l._creationTime,
     }))};
   },

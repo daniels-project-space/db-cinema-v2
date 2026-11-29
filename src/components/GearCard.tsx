@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
@@ -35,6 +35,9 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
   const router = useRouter();
   const track = useMutation(api.analytics.track);
   const [registered, setRegistered] = useState(false);
+  const [savingFavourite, setSavingFavourite] = useState(false);
+  const [favouriteError, setFavouriteError] = useState(false);
+  const favouritePending = useRef(false);
   const faved = !!account.me?.favorites?.includes(listing._id);
   // lit up when Gaffer names this item on a call, just before it goes in the basket
   const { focusedId, suggestedIds } = useGafferFocus();
@@ -59,14 +62,25 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
     track({ type: "register_interest", path: slug, listingId: listing._id, title, qty: 1, sessionId: getSessionId() }).catch(() => {});
   }
 
-  function toggleFav(e: React.MouseEvent) {
+  async function toggleFav(e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     if (!account.me) {
       router.push("/account");
       return;
     }
-    account.toggleFavorite(listing._id);
+    if (favouritePending.current) return;
+    favouritePending.current = true;
+    setSavingFavourite(true);
+    setFavouriteError(false);
+    try {
+      await account.toggleFavorite(listing._id);
+    } catch {
+      setFavouriteError(true);
+    } finally {
+      favouritePending.current = false;
+      setSavingFavourite(false);
+    }
   }
 
   return (
@@ -79,6 +93,8 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
       <button
         onClick={toggleFav}
         aria-label={faved ? "Remove favourite" : "Add favourite"}
+        aria-pressed={faved}
+        disabled={savingFavourite}
         className={`absolute right-2.5 top-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full transition-all ${
           faved
             ? "bg-accent-500/90 text-white"
@@ -87,6 +103,7 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
       >
         <IconHeart filled={faved} className="h-4 w-4" />
       </button>
+      {favouriteError && <p role="alert" className="absolute right-2 top-14 z-20 max-w-[12rem] rounded-lg bg-black/90 px-3 py-2 text-xs text-white">Couldn’t update favourite. Try again.</p>}
 
       <Link href={`/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
 

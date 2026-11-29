@@ -5,7 +5,7 @@ import Link from "next/link";
 import { legalVersionForPolicy } from "../../../shared/legalVersioning";
 import { COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS } from "@/lib/legal";
 export const CHECKOUT_PAUSED_MESSAGE = "Checkout is temporarily paused while we improve the booking experience. Your basket is saved; please check back soon.";
-export function useCheckoutStatus() {
+export function useCheckoutStatus(mode: "rental" | "membership" = "rental") {
   const config = useQuery(api.settings.get, {});
   const version = config ? legalVersionForPolicy(config) : null;
   const cancellationProtection = !!config && !!version && (
@@ -13,7 +13,7 @@ export function useCheckoutStatus() {
     (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(version)
   );
   return {
-    enabled: config?.checkoutEnabled === true,
+    enabled: mode === "membership" ? config?.checkoutEnabled === true : config?.rentalCheckoutEnabled === true,
     loading: config === undefined,
     cancellationProtection,
     cancellationPolicyVersion: version,
@@ -34,7 +34,6 @@ export function CancellationProtectionSummary({
 }) {
   if (!enabled) return null;
   return <p data-testid={testId} className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-300/15 bg-sky-300/[.045] px-3 py-2 text-xs">
-    <span className="text-white/70">Cancellation protection <strong className="ml-1 font-semibold text-sky-200">Free</strong></span>
-    <Link href={`/legal/cancellation${version ? `?version=${encodeURIComponent(version)}` : ""}`} className="font-medium text-sky-300 underline decoration-sky-300/50 underline-offset-4 hover:text-sky-200">View terms</Link>
+    <Link href={`/legal/cancellation${version ? `?version=${encodeURIComponent(version)}` : ""}`} className="inline-flex min-h-11 items-center gap-1 font-medium text-sky-300 underline decoration-sky-300/50 underline-offset-4 hover:text-sky-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-sky-200">Cancellation protection <strong className="font-semibold">Free</strong></Link>
   </p>;
 }

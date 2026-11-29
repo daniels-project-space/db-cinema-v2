@@ -6,7 +6,7 @@ const { buildGafferRenterBookingFacts } = load("shared/gafferBookingContext.ts")
 const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS, LEO_SUPPORT_PHONE } = load("shared/pickupLocation.ts");
 
 const adminInboxUi = fs.readFileSync(path.join(__dirname, "../src/components/admin/RentalInbox.tsx"), "utf8");
-assert.match(adminInboxUi, /replyConfigured\s*\?\s*"Configured"\s*:\s*"Needs setup"/, "admin status describes configuration, not verified delivery");
+assert.match(adminInboxUi, /replyConfigured\s*\?\s*"Configured · test needed"\s*:\s*"Needs setup"/, "admin status describes configuration, not verified delivery");
 assert.match(adminInboxUi, /live delivery still needs a test/i, "admin status does not imply provider or forwarding delivery was tested");
 assert.doesNotMatch(adminInboxUi, /"Sending ready"/, "configured credentials are not presented as proof of live sending readiness");
 
@@ -57,6 +57,7 @@ const thread = put("email_threads", {
 
   let sentReply, finalizedReply;
   const replyCtx = {
+    runQuery: async ref => { assert.match(ref, /automaticReplyDispatchSafe$/); return true; },
     runMutation: async (ref, payload) => {
       if (ref.endsWith("claimAutomaticReply")) return { state: "claimed", outboundId: "email_messages:out", deliveryKey: "fixture-key", text: payload.text, humanRequested: payload.humanRequested, thread: { email: "renter@example.invalid", subject: "Rental question", replyKey: "a".repeat(24) }, inbound: { messageId: "<inbound@example.invalid>", references: [] } };
       if (ref.endsWith("finishAutomaticReply")) finalizedReply = payload;
@@ -81,6 +82,19 @@ const thread = put("email_threads", {
   assert.equal(sentReply.to, "renter@example.invalid");
   assert.equal(sentReply.deliveryKey, "fixture-key");
   assert.equal(finalizedReply.resendEmailId, "resend-email-fixture", "the Resend message ID reaches the durable central thread finalizer");
+
+  await inbox.sendAssistantReply.handler(replyCtx, {
+    secret: process.env.INBOUND_EMAIL_SECRET,
+    threadId: "email_threads:fixture",
+    inboundId: "email_messages:in",
+    text: "Use https://dbcinemarentals.com/contact?source=chat&next=email. Avoid https://dbcinemarentals.com.evil.example/contact and https://dbcinemarentals.com/contact/other.",
+    humanRequested: false,
+  });
+  assert.match(sentReply.html, /href="https:\/\/dbcinemarentals\.com\/contact\?source=chat&amp;next=email" style="display:inline-block/,
+    "a bare contact URL becomes a working button with its query preserved");
+  assert.match(sentReply.html, /Open contact form<\/a>\./, "sentence punctuation stays outside the button");
+  assert.doesNotMatch(sentReply.html, /href="https:\/\/dbcinemarentals\.com(?:\.evil\.example\/contact|\/contact\/other)/,
+    "lookalike domains and other paths are never converted to the trusted contact button");
 
   const legacyThread = put("email_threads", {
     email: "legacy-renter@example.invalid",
@@ -145,7 +159,8 @@ const thread = put("email_threads", {
     verificationExpiresAt: Date.now() - 1,
     verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
     fulfilment: "pickup",
-    lineItems: [{ title: "Verified camera", start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 2), qty: 1 }],
+    total: 120, depositAmount: 20, subtotal: 110, discount: 0, creditApplied: 10,
+    lineItems: [{ title: "Verified camera", start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 2), qty: 1, lineTotal: 110 }],
   });
   const rentalThread = put("email_threads", {
     email: renterEmail,
@@ -170,6 +185,8 @@ const thread = put("email_threads", {
   });
   const claimedRental = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: inbound._id, humanRequested: false });
   assert.equal(claimedRental.state, "claimed");
+  assert.equal(claimedRental.rentalContext.booking.verificationApprovalProven, true);
+  assert.equal(claimedRental.rentalContext.booking.verificationExpiredForRental, false, "a previously approved active rental retains its approval even after the reusable badge expires");
   assert.deepEqual(claimedRental.rentalContext.booking.handoverDetails, {
     phone: LEO_SUPPORT_PHONE,
     pickupAddress: TRAFALGAR_PICKUP_ADDRESS,
@@ -180,6 +197,7 @@ const thread = put("email_threads", {
   assert.equal(claimedRental.history[0].content, oldPickupMessage, "verified email history retains handover instructions for the same authorized active rental");
   const expiredRentalFacts = buildGafferRenterBookingFacts([claimedRental.rentalContext.booking])[0];
   assert.match(expiredRentalFacts, /passed for this rental; re-verification is required for future rentals/);
+  assert.match(expiredRentalFacts, /Recorded booking figure excluding refundable security: £100\.00.*not the original checkout total, an outstanding balance, or proof of payment/, "verified rental email uses its owned saved figure without presenting a deposit as rental charge or claiming settlement");
   assert.match(expiredRentalFacts, /Approved handover details: pickup/);
 
   const nextRental = put("bookings", {

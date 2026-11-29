@@ -56,10 +56,10 @@ const trustTiles = [
     alt: "Cinema cases being delivered through central London",
   },
   {
-    eyebrow: "Booking",
+    eyebrow: "Verification",
     icon: BadgeClock,
-    title: "Ready when you are",
-    copy: "Choose your kit and request your rental online in minutes.",
+    title: "Verification: 3 min average",
+    copy: "Get booked in minutes",
     image: "/images/home/ready-to-shoot-kit-20261028.webp",
     alt: "A complete cinema kit prepared for a film shoot",
   },

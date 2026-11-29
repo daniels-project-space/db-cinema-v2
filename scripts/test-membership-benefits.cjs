@@ -47,6 +47,12 @@ const version = shared.MEMBERSHIP_TERMS_VERSION;
   const returningBenefitAccount=await membershipRentalBenefitAccount(ctx,returningMember);
   assert.equal(returningBenefitAccount.membershipFirstCleanRentalCompletedAt,completedAt,'only clean returned history is recovered as a membership benefit marker');
   assert.equal(shared.membershipRentalBenefitsActiveNow(returningBenefitAccount),false,'a returning account in a free trial still waits for its first successful paid subscription invoice');
+  const projectedTrial={membershipActive:true,membershipTier:'pro',membershipStatus:'trialing',membershipTrialEnd:Date.now()+604800000,membershipHasBillingSubscription:true,membershipFirstCleanRentalCompletedAt:completedAt};
+  assert.equal(shared.membershipRentalBenefitsActiveNow(projectedTrial),false,'the signed-in projection retains the paid-invoice gate without exposing the Stripe subscription ID');
+  assert.equal(rentalBenefits.memberRentalBenefitCandidates({account:projectedTrial,subtotalPence:10000,weekendSavingPence:500}).find(candidate=>candidate.kind==='weekend').savingPence,0,'Gaffer cannot quote a weekend saving during a free trial');
+  assert.equal(shared.membershipRentalBenefitsActiveNow({...projectedTrial,membershipStatus:'active',membershipPaidThrough:Date.now()+86400000}),true,'a paid signed-in projection receives the same rental benefit as the source account');
+  assert.equal(shared.membershipRentalBenefitsActiveNow({...projectedTrial,membershipAdminGranted:true}),true,'an explicit admin membership grant remains usable');
+  assert.equal(shared.membershipRentalBenefitsActiveNow({...projectedTrial,membershipIsCollectiveComp:true}),true,'a collective complimentary membership remains usable');
   returningBenefitAccount.membershipPaidThrough=Date.now()+30*86400000;
   assert.equal(shared.membershipRentalBenefitsActiveNow(returningBenefitAccount),true,'a returning account gets perks after both the historical clean rental and first successful subscription payment');
   for (const status of ['confirmed','active','returned']) {
@@ -57,7 +63,8 @@ const version = shared.MEMBERSHIP_TERMS_VERSION;
     assert.equal(!!recovered.membershipFirstCleanRentalCompletedAt,status==='returned',`${status} history ${status==='returned'?'with a clean return':'without a completed clean return'} determines benefit eligibility`);
     if(status==='returned')assert.equal(recovered.membershipFirstCleanRentalCompletedAt,completedAt,'legacy clean return time is recovered accurately');
   }
-  const emailMatchAccount=put('accounts',{email:'legacy-email@example.invalid',createdAt:Date.now()});
+  put('normalized_account_email_migrations',{key:'accounts-v1',cursor:null,complete:true,updatedAt:Date.now()});
+  const emailMatchAccount=put('accounts',{email:'legacy-email@example.invalid',normalizedEmail:'legacy-email@example.invalid',createdAt:Date.now()});
   const otherEmailAccount=put('accounts',{email:'unrelated-email@example.invalid',createdAt:Date.now()});
   const unlinkedLegacyBooking=put('bookings',{accountId:undefined,guestEmail:emailMatchAccount.email,status:'returned',pickedUpAt:completedAt-86400000,returnedAt:completedAt,actualReturnedAt:completedAt,returnDecision:{actualReturnedAt:completedAt,inspection:[{key:'camera',title:'Camera',condition:'good',details:'',openCase:false}]}});
   assert.equal((await membershipRentalBenefitAccount(ctx,emailMatchAccount)).membershipFirstCleanRentalCompletedAt,undefined,'an unverified matching email cannot use legacy rental history');

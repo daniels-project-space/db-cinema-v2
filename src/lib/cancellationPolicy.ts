@@ -1,3 +1,5 @@
+import { londonRentalInstant } from "../../shared/rentalWindow";
+
 /** One policy for the cancellation action, account UI, and signed agreement. */
 export const CANCELLATION_FULL_REFUND_DAYS = 14;
 export const CANCELLATION_CREDIT_DAYS = 365;
@@ -67,11 +69,26 @@ export function cancellationTimingBasis(
 
 type CancellationBooking = {
   lineItems: { start: number; pickupTime?: string | null }[];
-  removedItems?: { start: number }[];
+  removedItems?: { start: number; pickupTime?: string | null }[];
   cancellationPolicyStart?: number;
   pickupTime?: string;
   agreementDocs?: { kind: string; version: string }[];
 };
+
+export function assertCancellationRequestCurrent(booking: CancellationBooking, request: {
+  cancellationTermsVersion?: string;
+  cancellationKindAtRequest?: "full_refund" | "store_credit" | "no_refund";
+  cancellationChoice?: "refund" | "credit";
+  createdAt: number;
+}, customerChoice?: "refund" | "credit") {
+  const acceptedTermsVersion = booking.agreementDocs?.find(doc => doc.kind === "cancellation")?.version ?? "2026-10-v10";
+  if (request.cancellationTermsVersion && request.cancellationTermsVersion !== acceptedTermsVersion)
+    throw Error("The accepted cancellation terms changed since this request. Ask the renter to submit it again.");
+  if (request.cancellationKindAtRequest && bookingCancelKind(booking, request.createdAt) !== request.cancellationKindAtRequest)
+    throw Error("The rental dates changed since this cancellation request. Ask the renter to submit it again.");
+  if (request.cancellationChoice !== customerChoice)
+    throw Error("The settlement choice does not match the renter’s saved request.");
+}
 
 export function londonStartOfDay(ms: number): number {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -89,46 +106,38 @@ export function cancelKind(start: number, now: number, fullRefundDays = CANCELLA
 }
 
 /** Preserve the more generous policy already agreed by earlier renters. */
-export function cancellationDaysForBooking(booking: { agreementDocs?: { kind: string; version: string }[] }): number {
-  if(booking.agreementDocs?.some(d=>d.kind==="cancellation"&&SEVEN_DAY_CANCELLATION_VERSIONS.includes(d.version)))return 7;
-  return booking.agreementDocs?.some(d=>d.kind==="cancellation"&&["2026-10-v11","2026-10-v12","2026-10-v13","2026-10-v14","2026-10-v15","2026-11-v17"].includes(d.version))?CANCELLATION_FULL_REFUND_DAYS:3;
+export function cancellationDaysForBooking(booking: { agreementDocs?: { kind: string; version: string }[] }): number | null {
+  const versions = [...new Set((booking.agreementDocs ?? []).filter(doc => doc.kind === "cancellation").map(doc => doc.version))];
+  if (versions.length > 1) return null;
+  const version = versions[0];
+  if (!versions.length || ["2026-10-v8", "2026-10-v9", "2026-10-v10"].includes(version)) return 3;
+  if (SEVEN_DAY_CANCELLATION_VERSIONS.includes(version)) return 7;
+  if (["2026-10-v11", "2026-10-v12", "2026-10-v13", "2026-10-v14", "2026-10-v15", "2026-11-v17"].includes(version)) return CANCELLATION_FULL_REFUND_DAYS;
+  return null;
 }
 
-function londonPickupInstant(start: number, pickupTime: string): number {
-  const dateParts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date(start));
-  const value = (type: string) => Number(dateParts.find(part => part.type === type)?.value);
-  const [hour, minute] = pickupTime.split(":").map(Number);
-  const localAsUtc = Date.UTC(value("year"), value("month") - 1, value("day"), hour, minute);
-  let instant = localAsUtc;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
-      hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    }).formatToParts(instant);
-    const partValue = (type: string) => Number(parts.find(part => part.type === type)?.value);
-    const representedLocalAsUtc = Date.UTC(partValue("year"), partValue("month") - 1, partValue("day"), partValue("hour"), partValue("minute"));
-    const correction = localAsUtc - representedLocalAsUtc;
-    if (!correction) break;
-    instant += correction;
-  }
-  return instant;
-}
+export class CancellationTimingUnavailableError extends Error {}
 
 export function bookingCancelKind(booking: CancellationBooking, now: number) {
+  const fullRefundDays = cancellationDaysForBooking(booking);
+  if (fullRefundDays === null) throw new CancellationTimingUnavailableError("Cancellation terms are unavailable or conflicting. Check the signed agreement before proceeding.");
+  const dates = [...booking.lineItems, ...(booking.removedItems ?? [])].map(item => item.start);
+  const validInstant = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
+  if (!dates.length || !dates.every(validInstant) || !validInstant(now) || (booking.cancellationPolicyStart !== undefined && !validInstant(booking.cancellationPolicyStart))) throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the rental dates before proceeding.");
   const cancellationVersion=booking.agreementDocs?.find(d=>d.kind==="cancellation")?.version;
   if(isNoRefundWithin48HoursCancellationVersion(cancellationVersion)){
     const start=rentalCancellationStart(booking);
     const validTime=(time:unknown):time is string=>typeof time==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-    // Checkout records the booking's canonical pickup time from the earliest
-    // item start/time. Prefer it; older bookings may lack it, so derive the
-    // earliest valid time deterministically instead of trusting cart order.
-    const pickup=validTime(booking.pickupTime)?booking.pickupTime:booking.lineItems
-      .filter(item=>item.start===start&&validTime(item.pickupTime))
-      .map(item=>item.pickupTime!)
-      .sort((a,b)=>a.localeCompare(b))[0]??"00:00";
-    const pickupInstant=londonPickupInstant(start,pickup);
+    const firstDayItems=[...booking.lineItems,...(booking.removedItems??[])]
+      .filter(item=>londonStartOfDay(item.start)===londonStartOfDay(start));
+    if (!firstDayItems.length) throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the original scheduled pickup time before proceeding.");
+    const times=firstDayItems.map(item=>item.pickupTime===undefined?booking.pickupTime:item.pickupTime);
+    if (times.some(time=>!validTime(time))) throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the scheduled pickup time before proceeding.");
+    const pickup=times.length?(times as string[]).sort((a,b)=>a.localeCompare(b))[0]:booking.pickupTime;
+    if (!validTime(pickup)) throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the scheduled pickup time before proceeding.");
+    let pickupInstant: number;
+    try { pickupInstant = londonRentalInstant(londonStartOfDay(start), pickup); }
+    catch { throw new CancellationTimingUnavailableError("Cancellation timing is unavailable. Check the scheduled pickup time before proceeding."); }
     const untilPickup=pickupInstant-now;
     if(isLessThan48HoursCancellationVersion(cancellationVersion)?untilPickup<48*60*60*1000:untilPickup<=48*60*60*1000)return "no_refund" as const;
     const days=Math.round((londonStartOfDay(start)-londonStartOfDay(now))/86400000);
@@ -138,7 +147,12 @@ export function bookingCancelKind(booking: CancellationBooking, now: number) {
     const days=Math.round((londonStartOfDay(rentalCancellationStart(booking))-londonStartOfDay(now))/86400000);
     return days>7?"full_refund" as const:"store_credit" as const;
   }
-  return cancelKind(rentalCancellationStart(booking), now, cancellationDaysForBooking(booking));
+  return cancelKind(rentalCancellationStart(booking), now, fullRefundDays);
+}
+
+export function bookingCancelKindOrNull(booking: CancellationBooking, now: number) {
+  try { return bookingCancelKind(booking, now); }
+  catch (error) { if (error instanceof CancellationTimingUnavailableError) return null; throw error; }
 }
 
 /** Amounts in pence. The card refund is bounded by Stripe's captured payment;
@@ -154,7 +168,7 @@ export function cancellationSettlement(
     Number.isSafeInteger(amount) && amount >= 0)) throw new Error("Invalid cancellation amount");
   const restored = restoreRedeemedCredit ? redeemedCreditPence : 0;
   if (kind === "full_refund") return { refundPence: paidPence, creditPence: restored };
-  if (kind === "no_refund") return { refundPence: securityPence, creditPence: 0 };
+  if (kind === "no_refund") return { refundPence: Math.min(paidPence, securityPence), creditPence: 0 };
   const refundPence = Math.min(paidPence, securityPence);
   return { refundPence, creditPence: paidPence - refundPence + restored };
 }

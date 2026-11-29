@@ -46,11 +46,15 @@ export function CancellationProtection({
           <path className={styles.spark} d="m35 4 1.2 2.4L39 7l-2.6 1.2L35 11l-1-2.8L31.5 7l2.5-.6L35 4Z" pathLength="1" />
         </svg>
       </span>
-      <span><strong>Cancellation protection</strong><small>Included free · see your options</small></span>
-      <span className={styles.free}>Free</span>
-      <span aria-hidden className={styles.arrow}>↗</span>
+      <span className={styles.copy}><strong>Cancellation protection</strong><small>Included free · see your options</small></span>
+      <svg aria-hidden="true" className={styles.arrow} viewBox="0 0 20 20" fill="none"><path d="M5 15 15 5M7 5h8v8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
     </button>
-    {renterPolicySummary && <p className="mt-2 px-1 text-xs leading-5 text-white/55">{renterPolicySummary}</p>}
+    {renterPolicySummary && <ul className={styles.policySummary} aria-label="Your cancellation options">
+      {renterPolicySummary.split(" · ").map(option => {
+        const separator = option.indexOf(": ");
+        return <li key={option}><span>{separator < 0 ? option : option.slice(0, separator)}</span>{separator >= 0 && <strong>{option.slice(separator + 2).replace(/\.$/, "")}</strong>}</li>;
+      })}
+    </ul>}
 
     <dialog
       ref={dialog}

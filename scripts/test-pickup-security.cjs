@@ -96,8 +96,8 @@ const ctx = {
   db,
   scheduler,
   runQuery: async (ref, a) =>
-    ref === "accounts._byToken"
-      ? { _id: "acct", email: "renter@example.invalid" }
+    ref === "accounts._ownsRental"
+      ? a.token === "valid" && (await db.get(a.bookingId))?.accountId === "acct"
       : { pickupSecurity: security, holdRenewal: holds, checkout }[
           ref.split(".")[0]
         ][ref.split(".")[1]].handler(ctx, a),
@@ -472,10 +472,10 @@ async function due(b) {
 
   error = null;
   methods.set("pm_card", { id: "pm_card", type: "card", customer: "cus_test" });
-  intents.set("pi_paid", { status: "succeeded", customer:"cus_test", setup_future_usage:"off_session", payment_method: "pm_card" });
-  setups.set("seti", { status: "succeeded", customer:"cus_test", usage:"off_session", payment_method: "pm_card" });
-  subscriptions.set("sub_paid", { customer:"cus_test", default_payment_method: "pm_card" });
-  subscriptions.set("sub_trial", { customer:"cus_test", pending_setup_intent: "seti" });
+  intents.set("pi_paid", { id:"pi_paid", status: "succeeded", customer:"cus_test", setup_future_usage:"off_session", payment_method: "pm_card" });
+  setups.set("seti", { id:"seti", status: "succeeded", customer:"cus_test", usage:"off_session", payment_method: "pm_card" });
+  subscriptions.set("sub_paid", { id:"sub_paid", customer:"cus_test", default_payment_method: "pm_card" });
+  subscriptions.set("sub_trial", { id:"sub_trial", customer:"cus_test", pending_setup_intent: "seti" });
   for (const s of [
     { payment_intent: "pi_paid" },
     { setup_intent: "seti" },

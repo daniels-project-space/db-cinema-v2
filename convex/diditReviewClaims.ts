@@ -1,6 +1,9 @@
 import { internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { verificationBookingOpen, verificationCanStart, verificationWindowClosed } from "../shared/verificationProgress";
+import { guestDiditConflict, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
+import { saveAccountDiditVerificationWithArchive } from "./verificationArchive";
+import { assertAdminScopeSession } from "./adminAccountSessionV2";
 
 /** Keep provider I/O in the Node action module and reservation state in a
  * regular Convex mutation module. Mutations are not supported from a `use node`
@@ -44,14 +47,20 @@ export const release = internalMutation({
 });
 
 export const markUnknown = internalMutation({
-  args: { bookingId: v.id("bookings"), requestId: v.string(), sessionId: v.string(), expectedAccountId: v.union(v.id("accounts"), v.null()), expectedEmail: v.string(), auditMarker: v.string() },
+  args: { bookingId: v.id("bookings"), requestId: v.string(), sessionId: v.string(), expectedAccountId: v.union(v.id("accounts"), v.null()), expectedEmail: v.string(), expectedEventId: v.union(v.string(), v.null()), expectedEventAt: v.union(v.number(), v.null()), expectedManualDecisionAt: v.union(v.number(), v.null()), auditMarker: v.string(), adminToken: v.optional(v.string()) },
   handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") {
+      if (!args.adminToken) throw new Error("unauthorized");
+      await assertAdminScopeSession(ctx, args.adminToken, "verification:write");
+    }
     const booking: any = await ctx.db.get(args.bookingId);
     const lock = booking?.diditReviewClaim;
     if (!/^[a-f0-9]{32}$/.test(args.auditMarker) || !lock || lock.requestId !== args.requestId || lock.sessionId !== args.sessionId || lock.outcomeUnknown ||
         booking.diditSessionId !== args.sessionId || booking.verificationProvider !== "didit" || booking.idVerifyStatus !== "manual_review" ||
         !verificationBookingOpen(booking.status) || verificationWindowClosed(booking) || booking.cancellationDecision || booking.returnDecision ||
-        (booking.accountId ?? null) !== args.expectedAccountId || booking.guestEmail !== args.expectedEmail)
+        (booking.accountId ?? null) !== args.expectedAccountId || booking.guestEmail !== args.expectedEmail ||
+        (booking.diditEventId ?? null) !== args.expectedEventId || (booking.diditEventAt ?? null) !== args.expectedEventAt ||
+        (booking.diditManualDecisionAt ?? null) !== args.expectedManualDecisionAt)
       throw new Error("The review claim changed. Refresh the case before deciding.");
     await ctx.db.patch(args.bookingId, { diditReviewClaim: { ...lock, outcomeUnknown: true, auditMarker: args.auditMarker } });
   },
@@ -62,10 +71,48 @@ export const reconcileConfirmed = internalMutation({
   handler: async (ctx, args) => {
     const booking: any = await ctx.db.get(args.bookingId);
     const lock = booking?.diditReviewClaim;
-    const expected = lock?.decision === "approve" ? ["Approved", "verified"] : lock?.decision === "decline" ? ["Declined", "rejected"] : lock?.decision === "resubmit" ? ["Resubmitted", "requires_input"] : null;
-    if (!lock?.outcomeUnknown || !/^[a-f0-9]{32}$/.test(args.expectedMarker) || lock.auditMarker !== args.expectedMarker || lock.sessionId !== args.sessionId || booking.diditSessionId !== args.sessionId || !expected || args.providerStatus !== expected[0] || booking.idVerifyStatus !== expected[1]) return false;
+    const expected = lock?.decision === "approve" ? ["Approved", "verified"] : lock?.decision === "decline" ? ["Declined", "rejected"] : ["resubmit", "renter-resubmit"].includes(lock?.decision) ? ["Resubmitted", "requires_input"] : null;
+    const approvedAfterResubmission = ["resubmit", "renter-resubmit"].includes(lock?.decision) && args.providerStatus === "Approved" &&
+      booking.diditProviderStatus === "Approved" && booking.idVerifyStatus === "verified" && booking.idVerificationSource === "didit" &&
+      Number.isSafeInteger(booking.idVerifiedAt) && booking.idVerifiedAt > 0 && booking.idVerifiedAt <= Date.now() &&
+      ["identity", "selfie", "address"].every(key => booking.verificationChecks?.[key] === "approved");
+    if (!lock?.outcomeUnknown || !/^[a-f0-9]{32}$/.test(args.expectedMarker) || lock.auditMarker !== args.expectedMarker || lock.sessionId !== args.sessionId || booking.diditSessionId !== args.sessionId || booking.diditProviderStatus !== args.providerStatus || !expected || (!approvedAfterResubmission && (args.providerStatus !== expected[0] || booking.idVerifyStatus !== expected[1]))) return false;
     await ctx.db.patch(args.bookingId, { diditReviewClaim: undefined });
+    if (approvedAfterResubmission) {
+      const current = await ctx.db.get(args.bookingId);
+      if (current) await saveAccountDiditVerificationWithArchive(ctx, current, current.idVerifiedAt!, current.documentExpiresAt, current.verificationChecks, current.renterPersonKey);
+    }
     return true;
+  },
+});
+
+export const markRenterRetryUnknown = internalMutation({
+  args: { bookingId: v.id("bookings"), requestId: v.string(), sessionId: v.string(), expectedAccountId: v.union(v.id("accounts"), v.null()), expectedEmail: v.string(), expectedEventId: v.union(v.string(), v.null()), expectedEventAt: v.union(v.number(), v.null()), expectedIdVerifyStatus: v.union(v.literal("rejected"), v.literal("requires_input")), auditMarker: v.string() },
+  handler: async (ctx, args) => {
+    const booking = await ctx.db.get(args.bookingId);
+    const lock = booking?.diditReviewClaim;
+    if (!/^[a-f0-9]{32}$/.test(args.auditMarker) || !booking || !lock || lock.requestId !== args.requestId ||
+        lock.sessionId !== args.sessionId || lock.decision !== "renter-resubmit" || lock.outcomeUnknown ||
+        booking.verificationProvider !== "didit" || booking.diditSessionId !== args.sessionId ||
+        !verificationCanStart(booking) || booking.idVerifyStatus !== args.expectedIdVerifyStatus ||
+        (booking.accountId ?? null) !== args.expectedAccountId || booking.guestEmail !== args.expectedEmail ||
+        (booking.diditEventId ?? null) !== args.expectedEventId || (booking.diditEventAt ?? null) !== args.expectedEventAt)
+      throw new Error("Your verification changed. Refresh this page before trying again.");
+    if (booking.accountId) {
+      const account = await ctx.db.get(booking.accountId);
+      if (!account || account.blockedAt != null) throw new Error("The rental account is unavailable.");
+      if (account.activeDiditShadow) throw new Error("Another rental's verification is already in progress. Complete that verification first.");
+      {
+        if (await guestDiditConflict(ctx, account, args.bookingId, true, process.env.GUEST_VERIFICATION_REUSE_ENABLED !== "true"))
+          throw new Error("Another rental's verification is already in progress. Complete that verification first.");
+        const active = account.activeDiditVerification;
+        if (active && (active.bookingId !== args.bookingId || (active.sessionId && active.sessionId !== args.sessionId)))
+          throw new Error("Another rental's verification is already in progress. Complete that verification first.");
+        await ctx.db.patch(account._id, { activeDiditVerification: { bookingId: args.bookingId, sessionId: args.sessionId } });
+        if (booking.accountAccessRequired === true) await recordGuestDiditFence(ctx, account._id, args.bookingId);
+      }
+    }
+    await ctx.db.patch(args.bookingId, { diditReviewClaim: { ...lock, outcomeUnknown: true, auditMarker: args.auditMarker } });
   },
 });
 

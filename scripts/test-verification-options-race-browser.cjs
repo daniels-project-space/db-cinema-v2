@@ -1,0 +1,24 @@
+const fs = require("node:fs");
+const Module = require("node:module");
+const path = require("node:path");
+
+const fixturePath = path.resolve("scripts/test-verification-review-card-browser.cjs");
+let fixture = fs.readFileSync(fixturePath, "utf8");
+const provider = "if(action==='options')return [";
+if (!fixture.includes(provider)) throw new Error("Didit options fixture changed");
+fixture = fixture.replace(provider, "if(action==='options'&&window.deferOptions)return await new Promise(resolve=>window.finishOptions=resolve);if(action==='options')return [");
+const target = "    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Choose steps to redo')).click()`); await wait(80);";
+if (!fixture.includes(target)) throw new Error("Didit options test location changed");
+fixture = fixture.replace(target, `    await client.evaluate(\`window.deferOptions=true;Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Choose steps to redo')).click()\`); await wait(80);
+    assert.deepEqual(await client.evaluate(\`['Check Didit status','Approve Didit review','Request Didit resubmission','Decline Didit review'].map(label=>document.querySelector('[aria-label="'+label+'"]').disabled)\`),[true,true,true,true],'A pending provider options request cannot race a status refresh or decision');
+    await client.evaluate(\`window.finishOptions([{node_id:'fixture-ocr',feature:'OCR',label:'photo ID'}]);window.deferOptions=false\`); await wait(80);
+    assert.equal(await client.evaluate(\`document.querySelector('[aria-label="Approve Didit review"]').disabled\`),false,'Decisions are available again after the provider response');
+    await client.evaluate(\`window.deferOptions=true;Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Choose steps to redo')).click()\`); await wait(80);
+    assert.equal(await client.evaluate(\`!!document.querySelector('fieldset')\`),false,'Reloading removes stale selections immediately');
+    assert.equal(await client.evaluate(\`document.querySelector('[aria-label="Request Didit resubmission"]').disabled\`),true,'A prior selection cannot be submitted during reload');
+    await client.evaluate(\`window.finishOptions([{node_id:'fixture-ocr',feature:'OCR',label:'photo ID'}]);window.deferOptions=false\`); await wait(80);
+${target}`);
+const runner = new Module(fixturePath, module);
+runner.filename = fixturePath;
+runner.paths = module.paths;
+runner._compile(fixture, fixturePath);

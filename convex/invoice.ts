@@ -1,16 +1,15 @@
 "use node";
 import { createHash } from "node:crypto";
 import {rentalEmail,emailRows} from "../shared/rentalEmail";
-import { sendRentalContextEmail } from "./lib/rentalContextEmail";
+import { sendPinnedBusinessMail, sendRentalContextEmail } from "./lib/rentalContextEmail";
+import { sendBusinessMailTracked } from "./lib/mailer";
 import { returnStatementEmail } from "../shared/returnStatement";
 import { rentalBillingLines } from "./lib/rentalBillingLines";
 
 import { rentalSecurityEmailRows, rentalSecurityEmailNote } from "../shared/rentalSecurityEmail";
-import { initialInvoiceSnapshot } from "./lib/initialInvoiceSnapshot";
 import { internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
-import { sendBusinessMailTracked } from "./lib/mailer";
 import { swapAdjustmentDocumentIdentity } from "../shared/swapAdjustmentDocument";
 import { rentalRefundReference } from "../shared/rentalRefundReference";
 import { RETURN_EVIDENCE_LINK_TTL_MS, signReturnEvidenceLink } from "../shared/returnEvidenceLink";
@@ -47,7 +46,7 @@ export const invoiceEmail = internalAction({
     if(refundId){
       refund=await ctx.runQuery(internal.rentalOperations.refundJob,{id:refundId});
       const providerConfirmed=!!refund?.stripeRefundId||Array.isArray(refund?.allocations)&&refund.allocations.length>0&&Array.isArray(refund?.parts)&&refund.parts.length===refund.allocations.length&&refund.parts.every((part:any)=>part.status==="succeeded"&&!!part.stripeRefundId);
-      if(!refund||refund.bookingId!==bookingId||refund.status!=="succeeded"||!providerConfirmed||refund.refundAmbiguity||refund.requestId.startsWith("swap-")||(!refund.expectedAccountId&&refund.expectedRecipientEmail===undefined))throw Error("Only an identity-bound, provider-confirmed rental refund can issue an updated invoice.");
+      if(!refund||refund.bookingId!==bookingId||refund.status!=="succeeded"||!providerConfirmed||refund.refundAmbiguity||refund.refundStatusConflict||refund.requestId.startsWith("swap-")||(!refund.expectedAccountId&&refund.expectedRecipientEmail===undefined))throw Error("Only an identity-bound, provider-confirmed rental refund can issue an updated invoice.");
       refundRecipient=await ctx.runQuery(internal.rentalOperations.changeRecipient,{bookingId,...(refund.expectedAccountId?{expectedAccountId:refund.expectedAccountId}:{}),...(refund.expectedRecipientEmail!==undefined?{expectedRecipientEmail:refund.expectedRecipientEmail}:{})});
       if(!refundRecipient)throw Error("The original renter contact changed before the refund invoice could be sent.");
       if(!b.invoiceSnapshot)throw Error("The original paid invoice snapshot is unavailable; an updated invoice cannot safely replace it.");
@@ -56,7 +55,7 @@ export const invoiceEmail = internalAction({
     let invoice:any=b.invoiceSnapshot;
     if(!invoice){
       if(process.env.INVOICE_SECRET)try{invoice=await ctx.runQuery(api.bookings.invoiceData,{bookingId,key:process.env.INVOICE_SECRET});}catch{}
-      if(!invoice)invoice=initialInvoiceSnapshot(b,b.invoiceCustomerName,b.guestEmail);
+      if(!invoice)throw Error("The original invoice is unavailable or needs review before it can be issued.");
       if(ctx.runMutation)invoice=await ctx.runMutation(internal.bookings.saveInitialInvoiceSnapshot,{bookingId,snapshot:invoice});
     }
 
@@ -91,6 +90,7 @@ export const invoiceEmail = internalAction({
     if(invoice.discount>0)rows.push(["Discount",`−${amount(invoice.discount)}`]);
     if(invoice.creditApplied>0)rows.push(["Account credit applied",`−${amount(invoice.creditApplied)}`]);
     if(invoice.deliveryFee>0)rows.push([invoice.deliveryLegs === "one_way" ? "One-way delivery" : "Delivery and collection",amount(invoice.deliveryFee)]);
+    if((invoice.sameDayFee ?? 0)>0)rows.push(["Same-day booking fee",amount(invoice.sameDayFee)]);
     rows.push(...rentalSecurityEmailRows(invoice),["Total paid",amount(invoice.total)]);
     if(refundLine){
       rows.push([`Confirmed rental refund · ${refundLine.reference}`,`−${amount(refundLine.amount)}`]);
@@ -117,16 +117,17 @@ export const invoiceEmail = internalAction({
 export const returnSettlementEmail = internalAction({
   args: { bookingId: v.id("bookings") },
   handler: async (ctx, { bookingId }) => {
-    if (!(await ctx.runMutation(internal.bookings.claimReturnStatementEmail, { bookingId }))) return;
+    const generation = await ctx.runMutation(internal.bookings.claimReturnStatementEmail, { bookingId });
+    if (!generation) return;
     const context: any = await ctx.runQuery(internal.bookings.returnStatementContext, { bookingId });
     const s = context?.statement;
     const secret = process.env.INVOICE_SECRET;
     const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
     if (!s?.customerEmail || !secret) {
-      await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, sent: false });
+      await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: false });
       return;
     }
-    let sent = false, ambiguous = false;
+    let sent = false, ambiguous = false, deliveryStarted = false;
     try {
       const pdf=await fetchInvoicePdf(`${app}/api/invoice/${bookingId}?phase=return`,secret);
       const evidence = await ctx.runQuery(internal.bookings.returnStatementEvidenceContext, { bookingId });
@@ -152,42 +153,73 @@ export const returnSettlementEmail = internalAction({
       const content = returnStatementEmail(s,false,`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`,evidenceUrl);
       const tracked = await ctx.runMutation(internal.emailInbox.prepareReturnStatementEmail, {
         bookingId,
+        generation,
         recipientEmail: content.to,
         subject: content.subject,
         text: content.subject,
       });
       if (!tracked?.ok) {
-        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, sent: false });
+        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: false });
         return;
       }
       if (tracked.state === "busy") return;
-      if (tracked.state === "sent") {
-        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, sent: true });
+      if (tracked.state === "uncertain") {
+        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent:false, ambiguous:true });
         return;
       }
-      const delivery = await sendBusinessMailTracked({
+      if (tracked.state === "sent") {
+        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: true });
+        return;
+      }
+      deliveryStarted = true;
+      const mail={
         ...content,
+        ...(tracked.transport==="gmail"?{text:content.subject}:{}),
         deliveryKey: tracked.deliveryKey,
         replyTo: tracked.replyTo,
         attachments: [{ filename: `DbCinema-return-${String(bookingId).slice(-8)}.pdf`, content: pdf.toString("base64") }],
-      });
+      };
+      const delivery:Awaited<ReturnType<typeof sendPinnedBusinessMail>> = tracked.transport==="gmail"?await sendPinnedBusinessMail(ctx,"gmail",mail):await sendBusinessMailTracked(mail);
       sent = delivery.sent;
       ambiguous = delivery.ambiguous ?? false;
       const trackedResult = await ctx.runMutation(internal.emailInbox.finishReturnStatementEmail, {
         bookingId,
+        generation,
         result: sent ? "sent" : ambiguous ? "uncertain" : "failed",
         ...(delivery.resendEmailId ? { resendEmailId: delivery.resendEmailId } : {}),
+        ...(delivery.gmailMessageId?{gmailMessageId:delivery.gmailMessageId}:{}),...(delivery.gmailThreadId?{gmailThreadId:delivery.gmailThreadId}:{}),...(delivery.gmailRfcMessageId?{gmailRfcMessageId:delivery.gmailRfcMessageId}:{}),
       });
       if (!trackedResult) {
         sent = false;
         ambiguous = true;
       }
-    } catch (error) { console.error("Return statement email failed", bookingId, error); }
-    await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, sent, ambiguous });
+    } catch (error) {
+      if (deliveryStarted) { sent = false; ambiguous = true; }
+      console.error("Return statement email failed", bookingId, error);
+    }
+    await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent, ambiguous });
   },
 });
 
 const poundsFromPence=(pence:number)=>amount(pence/100);
+
+export const deliveryAdjustmentEmail = internalAction({ args: { receiptId: v.id("rental_delivery_receipts") }, handler: async (ctx, { receiptId }) => {
+  const receipt: any = await ctx.runMutation((internal as any).deliveryInvoice.claimDeliveryInvoiceEmail, { receiptId });
+  if (!receipt) return { sent: false, waiting: true };
+  const secret = process.env.INVOICE_SECRET;
+  if (!secret) throw Error("Delivery invoice rendering is not configured.");
+  const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
+  const pdf = await fetchInvoicePdf(`${app}/api/invoice/${encodeURIComponent(String(receipt.bookingId))}?phase=delivery-adjustment&receiptId=${encodeURIComponent(String(receiptId))}`, secret);
+  const number = `DBC-D-${receipt.quoteId}`;
+  const rows: Array<[string,string]> = [[receipt.deliveryLegs === "one_way" ? "One-way delivery" : receipt.deliveryLegs === "collection_only" ? "Return collection" : "Delivery and collection", poundsFromPence(receipt.amountPence)], ["Paid by card", poundsFromPence(receipt.cardPaidPence)], ["Account credit applied", poundsFromPence(receipt.creditAppliedPence)]];
+  const result = await sendRentalContextEmail(ctx, receipt.bookingId, `rental-invoice:delivery-${receiptId}`, {
+    to: receipt.recipientEmail, subject: `Delivery supplementary invoice · ${number}`,
+    html: rentalEmail({ title: "Delivery added to your rental", preview: "Your delivery invoice is ready.", url: `${app}/account?rental=${encodeURIComponent(String(receipt.bookingId))}#chat`, button: "View rental details", body: `<p>Your delivery supplementary invoice is attached.${receipt.originalInvoiceNumber ? ` It references invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>; the original invoice remains unchanged.` : ""}</p>${emailRows(rows)}<p>DB Cinema Rentals Ltd is not VAT registered.</p>` }),
+    attachments: [{ filename: `${number}.pdf`, content: pdf.toString("base64") }],
+  });
+  if (result.sent) await ctx.runMutation((internal as any).deliveryInvoice.markDeliveryInvoiceEmailSent, { receiptId, claimAt: receipt.claimAt });
+  return { sent: result.sent };
+}});
 
 export const swapAdjustmentEmail=internalAction({args:{receiptId:v.id("rental_swap_adjustment_receipts")},handler:async(ctx,{receiptId})=>{
   const secret=process.env.INVOICE_SECRET;
@@ -217,12 +249,24 @@ export const swapAdjustmentEmail=internalAction({args:{receiptId:v.id("rental_sw
       title:`Equipment change ${documentTitle}`,
       preview:`Your ${documentTitle} ${documentNumber} is ready.`,
       url,button:"View rental details",
-      body:`<p>Your equipment change ${documentTitle} is attached as a PDF. It references rental invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>; the original invoice remains unchanged.</p><table role="presentation" style="width:100%;border-collapse:collapse"><thead><tr><th align="left" style="padding:8px 12px;border-bottom:1px solid #ddd">Equipment</th><th align="right" style="padding:8px 12px;border-bottom:1px solid #ddd">Rental line</th></tr></thead><tbody>${equipmentRows}</tbody></table><div style="margin-top:14px">${settlements.join("")}</div><p style="font-size:12px;color:#777">Document ${esc(documentNumber)} · issued ${new Date(receipt.issuedAt).toLocaleDateString("en-GB",{timeZone:"Europe/London",day:"numeric",month:"short",year:"numeric"})}. DB Cinema Rentals Ltd is not VAT registered; no VAT is charged.</p>`,
+      body:`<p>Your equipment change ${documentTitle} is attached as a PDF.${receipt.originalInvoiceNumber?` It references rental invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>; the original invoice remains unchanged.`:""}</p><table role="presentation" style="width:100%;border-collapse:collapse"><thead><tr><th align="left" style="padding:8px 12px;border-bottom:1px solid #ddd">Equipment</th><th align="right" style="padding:8px 12px;border-bottom:1px solid #ddd">Rental line</th></tr></thead><tbody>${equipmentRows}</tbody></table><div style="margin-top:14px">${settlements.join("")}</div><p style="font-size:12px;color:#777">Document ${esc(documentNumber)} · issued ${new Date(receipt.issuedAt).toLocaleDateString("en-GB",{timeZone:"Europe/London",day:"numeric",month:"short",year:"numeric"})}. DB Cinema Rentals Ltd is not VAT registered; no VAT is charged.</p>`,
     }),
     attachments:[{filename:`${documentNumber}.pdf`,content:pdf.toString("base64")}],
   })).sent;
   if(result)await ctx.runMutation(internal.invoiceAdjustments.markSwapAdjustmentEmailSent,{receiptId,claimAt:receipt.claimAt});
   return {sent:result};
+}});
+
+export const activeExchangeAdjustmentEmail=internalAction({args:{receiptId:v.id("active_exchange_adjustment_receipts")},handler:async(ctx,{receiptId})=>{
+  if(process.env.ACTIVE_EXCHANGE_INVOICE_EMAIL_ENABLED!=="enabled")return {sent:false};
+  const secret=process.env.INVOICE_SECRET;if(!secret)throw Error("Active exchange invoice rendering is unavailable.");
+  const receipt:any=await ctx.runMutation((internal as any).activeExchangeInvoice.claimAdjustmentEmail,{receiptId});
+  if(!receipt)return {sent:false};
+  const app=process.env.APP_URL??"https://dbcinemarentals.com";
+  const pdf=await fetchInvoicePdf(`${app}/api/invoice/${encodeURIComponent(String(receipt.bookingId))}?phase=active-exchange-adjustment&receiptId=${encodeURIComponent(String(receiptId))}`,secret);
+  const result=await sendRentalContextEmail(ctx,receipt.bookingId,`active-exchange-invoice:${receiptId}`,{deliveryKey:`active-exchange-invoice-${receiptId}`,to:receipt.recipientEmail,subject:`Equipment change invoice · ${receipt.documentNumber}`,html:rentalEmail({title:"Your equipment change invoice",preview:"Your supplementary invoice is ready.",url:`${app}/account?rental=${encodeURIComponent(String(receipt.bookingId))}#chat`,button:"View rental",body:`<p>Your supplementary invoice is attached. It references your original invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>.</p><p>${esc(receipt.oldTitle)} → ${esc(receipt.newTitle)}</p><p><strong>Additional payment:</strong> ${poundsFromPence(receipt.cardChargePence)}</p><p>DB Cinema Rentals Ltd is not VAT registered.</p>`}),attachments:[{filename:`${receipt.documentNumber}.pdf`,content:pdf.toString("base64")} ]});
+  if(result.sent)await ctx.runMutation((internal as any).activeExchangeInvoice.markAdjustmentEmailSent,{receiptId,claimAt:receipt.claimAt});
+  return {sent:result.sent};
 }});
 
 export const retryReturnStatements = internalAction({
@@ -238,5 +282,9 @@ export const retryReturnStatements = internalAction({
     }
     const adjustmentIds:any[]=await ctx.runQuery(internal.invoiceAdjustments.dueSwapAdjustmentEmails,{});
     for(const receiptId of adjustmentIds)try{await ctx.runAction((internal as any).invoice.swapAdjustmentEmail,{receiptId});}catch(error){console.error("Equipment adjustment email will retry",receiptId,error);}
+    const deliveryIds:any[]=await ctx.runQuery((internal as any).deliveryInvoice.dueDeliveryInvoiceEmails,{});
+    for(const receiptId of deliveryIds)try{await ctx.runAction((internal as any).invoice.deliveryAdjustmentEmail,{receiptId});}catch(error){console.error("Delivery invoice email will retry",receiptId,error);}
+    const exchangeIds:any[]=await ctx.runQuery((internal as any).activeExchangeInvoice.dueAdjustmentEmails,{});
+    for(const receiptId of exchangeIds)try{await ctx.runAction((internal as any).invoice.activeExchangeAdjustmentEmail,{receiptId});}catch(error){console.error("Active exchange invoice email will retry",receiptId,error);}
   },
 });

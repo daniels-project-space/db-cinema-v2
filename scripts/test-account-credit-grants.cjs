@@ -22,6 +22,8 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}}},args={token:process.env.ADM
  const receipt=await credits.grantStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,accountId:account._id,requestId:args.requestId});assert.equal(receipt.revision,1);assert.equal(receipt.receipt.amount,10);assert.equal(receipt.latest.requestId,args.requestId);assert.equal(receipt.availablePence,1000,'An issued grant increases the account balance');
  const row=await h.db.get(result.creditId);assert.equal(row.expiresAt-row.createdAt,365*86400000);assert.equal(row.kind,'earned');
  const oldNow=Date.now;Date.now=()=>now+86400000;try{const retry=await credits.grantAdmin.handler(ctx,args);assert.equal(retry.creditId,result.creditId);assert.equal(retry.expiresAt,result.expiresAt);assert.equal(retry.replayed,true);}finally{Date.now=oldNow}
+ const boundRental=h.put('bookings',{accountId:account._id,status:'confirmed'});
+ await assert.rejects(credits.grantAdmin.handler(ctx,{...args,bookingId:boundRental._id}),/different particulars/,'a legacy unbound request cannot be replayed with a rental');
  assert.equal(creditMessages.length,1,'An idempotent retry does not duplicate the renter notification');
  assert.equal((await credits.statement.handler(ctx,{token:process.env.ADMIN_TOKEN,creditId:row._id})).amount,10);
  assert.equal((await credits.statement.handler(ctx,{token:'owned-credit-token',creditId:row._id})).email,account.email);
@@ -52,5 +54,18 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}}},args={token:process.env.ADM
  await assert.rejects(credits.grantAdmin.handler(ctx,{...args,amount:7,requestId:'fixture-admin-credit-stale-01',expectedRevision:1}),/changed in another tab/,'A stale tab cannot create a second grant');
  assert.equal(h.tables.get('credits').length,2);assert.equal(h.tables.get('credit_issues').length,2);
  assert.equal(h.tables.get('account_admin_changes').filter(r=>r.kind==='credit_grant').length,2);
+ const historyAccount=h.put('accounts',{email:'history-boundary@example.invalid'}),historyBooking=h.put('bookings',{accountId:historyAccount._id}),summaryKey='rental-cancellation-'+historyBooking._id;
+ h.put('credit_issues',{requestId:summaryKey,accountId:historyAccount._id,bookingId:historyBooking._id,creditId:row._id,amountPence:1000,reason:'Cancellation',createdAt:now,expiresAt:now+86400000});
+ for(let index=0;index<49;index++)h.put('credit_issues',{requestId:`history-filler-${index}`,accountId:historyAccount._id,creditId:row._id,amountPence:100,reason:'Separate grant',createdAt:now+index+1,expiresAt:now+86400000});
+ h.put('credit_issues',{requestId:'restored-part',summaryRequestId:summaryKey,accountId:historyAccount._id,bookingId:historyBooking._id,creditId:row._id,amountPence:400,reason:'Restored addition',createdAt:now+51,expiresAt:now+86400000});
+ const boundaryHistory=await credits.adminHistory.handler(ctx,{token:process.env.ADMIN_TOKEN,accountId:historyAccount._id});
+ assert.equal(boundaryHistory.filter(item=>item.reason==='Cancellation').length,1,'The authoritative cancellation summary is shown even outside the first 50 records');
+ assert(!boundaryHistory.some(item=>item.reason==='Restored addition'),'The linked audit part is not displayed as another credit');
+ assert.equal(boundaryHistory.filter(item=>item.reason==='Separate grant').length,49,'Unrelated grants remain visible');
+ const orphanAccount=h.put('accounts',{email:'history-orphan@example.invalid'});
+ h.put('credit_issues',{requestId:'foreign-linked',summaryRequestId:summaryKey,accountId:orphanAccount._id,bookingId:historyBooking._id,creditId:row._id,amountPence:400,reason:'Foreign summary link',createdAt:now,expiresAt:now+86400000});
+ h.put('credit_issues',{requestId:'missing-linked',summaryRequestId:'missing-summary',accountId:orphanAccount._id,creditId:row._id,amountPence:500,reason:'Missing summary link',createdAt:now+1,expiresAt:now+86400000});
+ const orphanHistory=await credits.adminHistory.handler(ctx,{token:process.env.ADMIN_TOKEN,accountId:orphanAccount._id});
+ assert.deepEqual(new Set(orphanHistory.map(item=>item.reason)),new Set(['Foreign summary link','Missing summary link']),'A missing or foreign summary never hides a valid issue');
  console.log('PASS account credit grants: admin-only, exact GBP/365-day expiry, immutable same-request retry, new grants without receipt approval, account-bound reservations, foreign and expired exclusion. Synthetic data only.');
 })().catch(e=>{console.error(e);process.exitCode=1});

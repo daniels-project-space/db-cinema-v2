@@ -16,6 +16,7 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const activeOption = available.includes(active) ? active : available[0];
   useEffect(()=>{if(disabled||!available.length)setOpen(false);},[disabled,available.length]);
   const [position, setPosition] = useState({ top: 0, left: 0, width: 260, maxHeight: 320 });
   function show() { if(disabled||!available.length)return; setActive(allowed(value)?Math.max(0,slots.indexOf(value)):available[0]); setOpen(true); }
@@ -36,6 +37,15 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
     place(); window.addEventListener("resize", place); window.addEventListener("scroll", place, true);
     return () => { window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
   }, [open]);
+  useLayoutEffect(() => {
+    const container = menu.current;
+    const option = document.getElementById(`${menuId}-${activeOption}`);
+    if (!open || !container || !option) return;
+    const containerBounds = container.getBoundingClientRect();
+    const optionBounds = option.getBoundingClientRect();
+    if (optionBounds.top < containerBounds.top) container.scrollTop -= Math.ceil(containerBounds.top - optionBounds.top) + 2;
+    else if (optionBounds.bottom > containerBounds.bottom) container.scrollTop += Math.ceil(optionBounds.bottom - containerBounds.bottom) + 2;
+  }, [open, activeOption, menuId, position.maxHeight]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -48,7 +58,7 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
     <label id={`${id}-label`} htmlFor={id} className={styles.label}>{label}</label>
     <button ref={trigger} id={id} type="button" disabled={disabled||!available.length} role="combobox" aria-required="true"
       aria-labelledby={`${id}-label ${id}-value`} aria-haspopup="listbox" aria-expanded={open}
-      aria-controls={open ? menuId : undefined} aria-activedescendant={open ? `${menuId}-${active}` : undefined}
+      aria-controls={open ? menuId : undefined} aria-activedescendant={open && activeOption !== undefined ? `${menuId}-${activeOption}` : undefined}
       className={`${styles.trigger} ${value ? styles.selected : ""}`}
       onClick={() => open ? setOpen(false) : show()}
       onBlur={event => { if (!menu.current?.contains(event.relatedTarget as Node)) setOpen(false); }}
@@ -56,8 +66,8 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
         if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           event.preventDefault();
           if (!open) show();
-          else if(available.length)setActive(index=>event.key==="Home"?available[0]:event.key==="End"?available.at(-1)!:available[(Math.max(0,available.indexOf(index))+(event.key==="ArrowDown"?1:-1)+available.length)%available.length]);
-        } else if (open && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); choose(active); }
+          else if(available.length)setActive(event.key==="Home"?available[0]:event.key==="End"?available.at(-1)!:available[(available.indexOf(activeOption)+(event.key==="ArrowDown"?1:-1)+available.length)%available.length]);
+        } else if (open && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); if(activeOption !== undefined) choose(activeOption); }
         else if (event.key === "Escape") { event.preventDefault(); setOpen(false); }
         else if (event.key === "Tab") setOpen(false);
       }}>
@@ -69,8 +79,8 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
       <div className={styles.caption}>London time · 09:00–22:00</div>
       <div id={menuId} role="listbox" aria-labelledby={`${id}-label`} className={styles.slots}>
         {slots.map((time, index) => <div key={time} id={`${menuId}-${index}`} role="option"
-          aria-selected={value === time} aria-disabled={!allowed(time)} style={!allowed(time)?{opacity:0.3,cursor:"not-allowed"}:undefined} className={`${styles.option} ${active === index ? styles.active : ""} ${value === time ? styles.chosen : ""}`}
-          onPointerMove={() => {if(allowed(time))setActive(index)}} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>{time}</div>)}
+          aria-selected={value === time} aria-disabled={!allowed(time)} style={!allowed(time)?{opacity:0.3,cursor:"not-allowed"}:undefined} className={`${styles.option} ${activeOption === index ? styles.active : ""} ${value === time ? styles.chosen : ""}`}
+          onPointerMove={event => {if(event.pointerType === "mouse" && allowed(time))setActive(index)}} onMouseDown={event => event.preventDefault()} onClick={() => choose(index)}>{time}</div>)}
       </div>
     </div>, trigger.current?.closest("dialog") ?? document.body)}
   </div>;

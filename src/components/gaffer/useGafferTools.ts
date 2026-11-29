@@ -1,6 +1,7 @@
 "use client";
 import { listingMentions, createSpokenListingTracker, type Alignment } from "./spokenListings";
 import { contentsText } from "../../../shared/rentalContents";
+import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -14,7 +15,6 @@ import {useCreditBalance} from "@/components/account/useCreditBalance";
 import { refundableDepositFor, assessmentDepositFor, cardHoldFor, savedCardChargeLimit, immediateClaimSecurityLimit } from "../../../shared/rentalSecurity";
 import { resolveDate, inclusiveDays, londonToday } from "@/lib/voiceDates";
 import { dayMs } from "@/lib/dates";
-import { rentalPricingDays } from "../../../shared/rentalDuration";
 import { useGafferFocus, scrollToId } from "@/components/gaffer/GafferFocus";
 import { voiceCartReviewSignature, voiceCartShareSignature } from "@/components/gaffer/cartSnapshot";
 
@@ -249,14 +249,7 @@ export function useGafferTools() {
     const startIso = invalidDate ? "" : s?.ok ? s.date : inheritBasketWindow ? oneBasketWindow!.start : "";
     const endIso = invalidDate ? "" : e?.ok ? e.date : inheritBasketWindow ? oneBasketWindow!.end : "";
     const needsDates = !startIso || !endIso;
-    const matching = cart.items.filter(line => line.start === startIso && line.end === endIso);
-    const selected = matching[0];
-    const timesAgree = !!selected?.pickupTime && !!selected?.returnTime && matching.every(line =>
-      line.pickupTime === selected.pickupTime && line.returnTime === selected.returnTime,
-    );
-    const days = needsDates ? 0 : timesAgree
-      ? rentalPricingDays(dayMs(startIso), dayMs(endIso), selected.pickupTime, selected.returnTime)
-      : inclusiveDays(startIso, endIso);
+    const days = needsDates ? 0 : inclusiveDays(startIso, endIso);
     return { startIso, endIso, days, needsDates, inheritedDates: inheritBasketWindow && !needsDates };
   }, [cart.items]);
 
@@ -382,8 +375,9 @@ export function useGafferTools() {
   }, [cart]);
 
   const securitySummary = useCallback(() => {
-    const credit=accountCredit&&accountCredit.accountId===account.me?._id?` Available account credit is £${accountCredit.available.toFixed(2)}. ${accountCredit.available>0?"Choose Use account credit at checkout to apply it; the checkbox is hidden without an available balance.":"No account credit is currently available for this checkout."} Credit cannot pay separately quoted security amounts or membership fees and cannot be withdrawn as cash; the account receipts show its expiry.`:" Account credit is selected at checkout only when an available signed-in balance exists.";
+    const credit=accountCredit?.status==="unavailable"?" Account credit is temporarily unavailable to check; do not claim the balance is zero. Ask the team for help.":accountCredit&&accountCredit.accountId===account.me?._id?` Available account credit is £${accountCredit.available.toFixed(2)}. ${accountCredit.available>0?"Choose Use account credit at checkout to apply it; the checkbox is hidden without an available balance.":"No account credit is currently available for this checkout."} Credit cannot pay separately quoted security amounts or membership fees and cannot be withdrawn as cash; the account receipts show its expiry.`:" Account credit is selected at checkout only when an available signed-in balance exists.";
     const protection=checkoutSettings?.cancellationProtectionEnabled?` The free cancellation-protection shield card opens the policy. If DB cancels before pickup, all accounts can receive a refund. Accounts not rejected or restricted for a terms violation may receive private email choices after the one-hour decision: original-payment refund or 130% rental credit valid 365 days; rejected or restricted accounts receive the refund only.${checkoutSettings?.setupIntentSecurityEnabled?" No security funds are held.":checkoutSettings?.cardHoldSecurityEnabled?" The uncaptured card hold is cancelled separately.":" Deposits are returned separately."} Opening an email link does not execute a choice.`:"";
+    if (cart.depositTotal === null) return `The equipment replacement value is unavailable in this saved basket. Checkout must confirm current security terms before payment; please review the current quote.${credit}${protection}`;
     if(checkoutSettings?.setupIntentSecurityEnabled) return `No security deposit or card hold is charged or reserved. Stripe saves the card for a combined post-return claim ceiling of £${immediateClaimSecurityLimit(cart.depositTotal).toFixed(2)} based on equipment value. A team member records evidence and sends an itemised notice before one immediate attempt; no automatic charge on an on-time return without a reported issue. The bank may decline it or require authentication. Insurance is separate.${credit}${protection}`;
     if(checkoutSettings?.cardHoldSecurityEnabled) return `The temporary card hold is £${cardHoldFor(cart.depositTotal).toFixed(2)} based on equipment replacement value. A £0 exemption applies only below £4,000 after the same account completes a clean rental with settled security and has a paid active subscription after its first recurring payment or the final Encore tier; first rentals and free trials never qualify. The hold is not a payment, but your bank may reduce available balance. If pickup is over seven days away, the hold may expire; we request a replacement five hours before pickup and release the old hold only after the new one succeeds. An issue-free return cancels the uncaptured hold; the bank controls release timing. Any claim needs a specific recorded reason and evidence.${credit}${protection}`;
     if(checkoutSettings?.assessmentSecurityEnabled) return `The refundable deposit is £20 below £1,000 equipment value, £50 from £1,000 and £100 from £4,000. A £0 waiver applies only below £4,000 after the same account completes a clean rental with settled security, and has either a paid active subscription after its first recurring payment or final Encore tier. First rentals and free trials do not qualify. Stripe saves a card for evidenced claims; any retained deposit reduces that same assessment. Collection needs itemised notice and review.${credit}${protection}`;
@@ -413,7 +407,7 @@ export function useGafferTools() {
           const current = await convex.query(api.promo.validate, { ...args, code: cart.promo });
           if (current.valid && current.discount >= deal.discount) return `Your existing code already saves £${current.discount}; kept the better price.`;
         }
-        cart.setPromo(GAFFER_PRICE_CODE);
+        try { await cart.setPromoAsync(GAFFER_PRICE_CODE); } catch { return "I couldn’t update the code safely. Please review your basket and try again."; }
         return `Applied 10% to the eligible rental lines: saving £${deal.discount}, rental total £${cart.subtotal - deal.discount}. Already-discounted add-ons keep their existing price. Deposits and delivery are unchanged; checkout keeps any better membership discount.`;
       },
       /** "Show me your lighting" / "take me to the basket". */
@@ -493,7 +487,7 @@ export function useGafferTools() {
           const a = await availabilityFor(h.id, w.startIso, w.endIso);
           (a.unknown ? unconfirmed : a.available >= 1 ? free : taken).push(`${h.title} at £${h.daily} a day. ${contentsText(h)}`);
         }
-        if (unconfirmed.length) return `${shown ? "On screen now." : "Found options, but the catalogue has not finished loading on screen."} Catalogue options: ${unconfirmed.join("; ")}. Availability could not be confirmed just now. Exact times are selected at checkout, where stock is checked again.${minimumPeriod.length ? ` ${minimumPeriod.join(" ")}` : ""}`;
+        if (unconfirmed.length) return `${shown ? "On screen now." : "Found options, but the catalogue has not finished loading on screen."}${free.length ? ` Free ${w.startIso} to ${w.endIso}: ${free.join("; ")}.` : ""}${taken.length ? ` Already booked: ${taken.join("; ")}.` : ""} Availability could not be confirmed just now for: ${unconfirmed.join("; ")}. Exact times are selected at checkout, where stock is checked again.${minimumPeriod.length ? ` ${minimumPeriod.join(" ")}` : ""}`;
         if (!free.length && minimumPeriod.length && !taken.length) return `For ${w.startIso} to ${w.endIso}, ${minimumPeriod.join(" ")} Would you like to choose dates that meet the minimum?`;
         if (!free.length) return `Nothing matching ${q} is free ${w.startIso} to ${w.endIso}.${taken.length ? ` Booked: ${taken.join("; ")}.` : ""}${minimumPeriod.length ? ` ${minimumPeriod.join(" ")}` : ""}`;
         return (
@@ -563,7 +557,7 @@ export function useGafferTools() {
         }
 
         const picks = [...(res.standalone ?? []), ...(res.bundles ?? [])];
-        if (!picks.length) return `Nothing in the catalogue matches ${q || cat || "that"}.`;
+        if (!picks.length) return `I couldn't find a suitable bookable match for ${q || cat || "that"} just now. Would you like me to look for alternatives?`;
 
         // put them on the real page, filtered the same way
         const qs = new URLSearchParams();
@@ -737,7 +731,7 @@ export function useGafferTools() {
         focus(hit.id);
         await new Promise((r) => setTimeout(r, 1000));
 
-        cart.add({
+        const added = await cart.addAsync({
           listingId: hit.id,
           slug: hit.slug,
           title: hit.title,
@@ -749,6 +743,7 @@ export function useGafferTools() {
           total: q.total,
           deposit: hit.deposit ?? 0,
         });
+        if (!added) return "I couldn’t add that item. Check your basket and try again.";
         if (catalogOnlyLines.current.some(line => line.listingId === hit.id)) {
           const next = catalogOnlyLines.current.filter(line => line.listingId !== hit.id);
           catalogOnlyLines.current = next;
@@ -804,7 +799,7 @@ export function useGafferTools() {
           setCatalogOnlyLinesView(next);
           return `Removed ${proposed.title} from the proposed kit.`;
         }
-        cart.remove(line.key);
+        await cart.removeAsync(line.key);
         return `Removed ${line.title}. Basket is now ${cart.count - 1} items.`;
       },
 
@@ -836,13 +831,18 @@ export function useGafferTools() {
           : "inquiry";
 
         try {
-          await convex.mutation(api.voice.lead, {
+          const response = await fetch("/api/voice/lead", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
             kind: k,
             name: who,
             phone: phone ? String(phone) : undefined,
             email: addr,
             message: detail,
+            }),
           });
+          if (!response.ok) throw new Error("Voice lead could not be saved.");
           return (
             `Logged it as a ${k} for ${who}${addr ? ` (${addr})` : ""} — the team has it now ` +
             `and will pick it up.`
@@ -861,20 +861,25 @@ export function useGafferTools() {
        * answers it there.
        */
       send_follow_up: async ({ email, name, summary, subject }: { email?: string; name?: string; summary: string; subject?: string }) => {
-        // A signed-in caller has already told us their address — don't make them
-        // say it out loud again.
+        if (!account.token || !account.me?.email) return "For a follow-up email, please sign in with a verified email address or use the contact form.";
         const to = String(email ?? "").trim() || ((account as any)?.me?.email ?? "");
+        if (to.toLowerCase() !== account.me.email.trim().toLowerCase()) return "I can only send the follow-up to your verified account email. For a different address, please use the contact form.";
         if (!to) return "I need an email address before I can send that — what's the best one?";
         if (!summary?.trim()) return "Tell me what to put in it first.";
+        const requestKey = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, "0")).join("");
+        const request = {
+          token: account.token,
+          requestKey,
+          email: to,
+          name: name ?? account.me.name ?? undefined,
+          summary: String(summary),
+          subject: subject ? String(subject) : undefined,
+        };
         try {
-          return await convex.action(api.followUp.send, {
-            email: to,
-            name: name ?? (account as any)?.me?.name ?? undefined,
-            summary: String(summary),
-            subject: subject ? String(subject) : undefined,
-          });
+          return await convex.action(api.followUp.send, request);
         } catch {
-          return "Couldn't get that email away just now — I'll flag it for the team instead.";
+          try { return await convex.action(api.followUp.send, request); }
+          catch { return "I couldn't confirm that email was sent. Please use the contact form to reach the team."; }
         }
       },
 
@@ -901,11 +906,12 @@ export function useGafferTools() {
       switch_unavailable: async ({item,replacement}:{item:string;replacement:string}) => {
         const source=cart.items.find(i=>i.title.toLowerCase()===String(item).trim().toLowerCase());
         if(!source)return "Name the exact unavailable basket item before switching it.";
+        const expected=cartReplacementSnapshot(cart.items);
         const rows=await convex.query(api.cartReplacements.forCart,{items:cart.items.map(i=>({key:i.key,listingId:i.listingId as any,start:dayMs(i.start),end:dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime})),limit:100});
         if(rows.status!=="ready")throw new Error("Rental Manager stock is refreshing. Try the replacement again once availability has refreshed.");
         const choice=rows.results[source.key]?.find(i=>i.title.toLowerCase()===String(replacement).trim().toLowerCase());
         if(!choice)return "That replacement is not currently available for this basket. Use check_basket for the current alternatives.";
-        cart.switchItem(source.key,{...choice,start:source.start,end:source.end,pickupTime:source.pickupTime,returnTime:source.returnTime});return `Switched ${source.title} to ${choice.title}, keeping ${source.start} to ${source.end}. Recheck the basket before checkout.`;
+        await cart.switchItemAsync(source.key,{...choice,start:source.start,end:source.end,pickupTime:source.pickupTime,returnTime:source.returnTime},expected);return `Switched ${source.title} to ${choice.title}, keeping ${source.start} to ${source.end}. Recheck the basket before checkout.`;
       },
       setup_account: async ({email,name,phone}:{email:string;name:string;phone:string}) => {
         if(!email?.trim()||!name?.trim()||!phone?.trim())return "Ask for their name, phone number and email address, and confirm they want an account.";
@@ -921,7 +927,7 @@ export function useGafferTools() {
       },
       reset_password: async ({email}:{email:string}) => {
         if(!email?.trim())return "Ask for the account email address.";
-        try{const result=await convex.action(api.accountCodes.request,{email,purpose:"reset"});router.push(`/account/setup?purpose=reset&challenge=${result.challenge}`);return "Forgot password is open. If an eligible account uses this address, a code was emailed. Ask them to enter the code themselves and choose a new password. Never ask them to share either.";}catch(e){return e instanceof Error?e.message:"Password reset could not start.";}
+        try{const result=await convex.action(api.accountCodes.request,{email,purpose:"reset"});router.push(`/account/setup?purpose=reset&challenge=${result.challenge}`);return "Forgot password is open. If an eligible account uses this address, check the inbox for a code. If it does not arrive, contact the team. Enter the code privately and choose a new password; never share either.";}catch(e){return e instanceof Error?e.message:"Password reset could not start.";}
       },
       offer_account: async () => {
         if ((account as any)?.me) {
@@ -1042,7 +1048,7 @@ export function useGafferTools() {
         const iso = (m: number) => new Date(m).toISOString().slice(0, 10);
         focus(hit.listingId);
         await new Promise((r) => setTimeout(r, 1000));
-        cart.add({
+        const added = await cart.addAsync({
           listingId: hit.listingId,
           slug: hit.slug,
           title: hit.title,
@@ -1055,6 +1061,7 @@ export function useGafferTools() {
           deposit: hit.deposit ?? 0,
           offerType: hit.offerType,
         });
+        if (!added) return "I couldn’t add that offer. Check your basket and try again.";
         await new Promise((r) => setTimeout(r, 450));
         cart.open();
         return `Added ${hit.title} at ${hit.pct}% off — £${hit.total} for ${hit.days} day${hit.days > 1 ? "s" : ""}. Basket is now ${cart.count + 1} items.`;
@@ -1065,7 +1072,7 @@ export function useGafferTools() {
         const bad = await basketProblems();
         if (!bad) return "Availability could not be confirmed, so nothing was removed. Check the selected dates again; exact times are selected at checkout.";
         if (!bad.length) return "Nothing in the basket needs removing — it looks available for the selected dates.";
-        for (const line of bad) cart.remove(line.key);
+        await cart.removeManyAsync(bad.map(line => line.key));
         const left = cart.items.length - bad.length;
         return (
           `Took ${bad.map((b) => b.title).join(" and ")} off. ` +

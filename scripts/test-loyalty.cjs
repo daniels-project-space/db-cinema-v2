@@ -164,14 +164,27 @@ assert.equal(qualifyingRentalCount([row('a',DAY,'cs-a'),row('a2',DAY*4,'cs-a'),r
  const promotedReturning=put('accounts',{email:'promoted-returning@example.invalid',adminEncoreLevel:3,firstCleanRentalCompletedAt:now-DAY});put('sessions',{accountId:promotedReturning._id,token:'promoted-returning',expiresAt:now+DAY});
  const promotedReturningQuote=await calculateRentalPrice(pricingCtx,{...input,token:'promoted-returning',customer:{email:promotedReturning.email}});
  assert.equal(promotedReturningQuote.loyaltySaving,30,'An authenticated admin Encore promotion applies after the first eligible completed rental');
+ const today=Date.parse(`${load('shared/sameDayRentalFee.ts').londonDateKey(Date.now())}T00:00:00Z`);
+ const memberSameDay={...input,items:[{...input.items[0],start:today,end:today,pickupTime:'10:00',returnTime:'18:00'}],token:'promoted-returning',customer:{email:promotedReturning.email}};
+ const realClock=Date.now;Date.now=()=>londonRentalInstant(today,'09:00');
+ try {
+ const sameDayMember=await calculateRentalPrice(pricingCtx,memberSameDay);
+ const tomorrowMember=await calculateRentalPrice(pricingCtx,{...memberSameDay,items:[{...memberSameDay.items[0],start:today+DAY,end:today+DAY}]});
+ assert.equal(sameDayMember.loyaltySaving,30);assert.equal(sameDayMember.sameDayFee,27,'Same-day fee is 10% of equipment after the assigned Encore III saving');
+ assert.equal(tomorrowMember.sameDayFee,0,'The identical member rental tomorrow has no short-notice fee');
+ const endpointArgs={...memberSameDay,customerEmail:promotedReturning.email};delete endpointArgs.customer;
+ const endpointQuote=await load('convex/checkout.ts').priceQuote.handler(pricingCtx,endpointArgs);
+ assert.equal(endpointQuote.sameDayFee,sameDayMember.sameDayFee,'The public checkout quote uses the same member-adjusted fee');
+ assert.equal(endpointQuote.totalDue,sameDayMember.totalDue,'The public checkout quote matches authoritative pricing');
+ } finally { Date.now=realClock; }
  for(const [level,percent] of [[1,2],[2,4],[3,10]]){
   await db.patch(promotedReturning._id,{adminEncoreLevel:level});
   const levelQuote=await calculateRentalPrice(pricingCtx,{...input,token:'promoted-returning',customer:{email:promotedReturning.email}});
   assert.equal(levelQuote.reductionLabel,`Encore · ${percent}% rental saving`,`An admin-assigned Encore ${level} checkout quote shows the correct renter-facing saving label`);
  }
  let quote=await calculateRentalPrice(pricingCtx,input);assert.equal(quote.loyaltySaving,30);assert.equal(quote.totalReduction,30);assert.equal(quote.depositAmount,0);assert.equal(quote.securityWaiverReason,undefined);assert.equal(quote.deliveryReduction,0);
- const pendingArgs={customerEmail:account.email,fulfilment:'pickup',deliveryFee:quote.deliveryFee,lineItems:quote.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:quote.subtotal,depositAmount:quote.depositAmount,discount:quote.totalReduction,total:quote.totalBeforeCredit,expectedTotalDue:quote.totalDue,creditAccountId:account._id,loyaltySaving:quote.loyaltySaving,currency:'GBP'};
- const promotedPendingArgs={...pendingArgs,customerEmail:promoted.email,customerName:'Admin-assigned Encore renter',billingAddress:'Fixture billing address London',accountId:promoted._id,creditAccountId:promoted._id,
+ const pendingArgs={customerEmail:account.email,checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},account.email).capabilityHash,phone:'+447700900123',fulfilment:'pickup',deliveryFee:quote.deliveryFee,lineItems:quote.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),subtotal:quote.subtotal,depositAmount:quote.depositAmount,discount:quote.totalReduction,total:quote.totalBeforeCredit,expectedTotalDue:quote.totalDue,creditAccountId:account._id,loyaltySaving:quote.loyaltySaving,currency:'GBP'};
+ const promotedPendingArgs={...pendingArgs,customerEmail:promoted.email,checkoutPhotoCapabilityHash:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},promoted.email).capabilityHash,customerName:'Admin-assigned Encore renter',billingAddress:'Fixture billing address London',accountId:promoted._id,creditAccountId:promoted._id,
   lineItems:promotedQuote.items.map(i=>({listingId:i.listingId,title:i.title,start:i.start,end:i.end,qty:1,lineTotal:i.total})),
   subtotal:promotedQuote.subtotal,depositAmount:promotedQuote.depositAmount,depositHoldAmount:promotedQuote.depositHoldAmount,
   discount:promotedQuote.totalReduction,total:promotedQuote.totalBeforeCredit,expectedTotalDue:promotedQuote.totalDue,

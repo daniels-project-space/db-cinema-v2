@@ -5,6 +5,7 @@ import { linkVerificationCopies } from "./lib/verificationOwnership";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
+import { hasUniqueVerifiedRentalEmail } from "./lib/rentalAccount";
 
 export const reviewStatus = query({
   args:{token:v.string(),accountId:v.id("accounts")},
@@ -67,8 +68,7 @@ export const claimVerifiedPage = internalMutation({
       await queueOwnerNotification(ctx,{eventKey:`guest-claim-email:${jobId}:${generation}`,kind:"verification_failure",accountId,title:"Rental account link needs review",body:"The account email changed or is not normalized. No further rentals were linked."});
       return;
     }
-    const unique = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", email)).take(2);
-    if (unique.length !== 1 || unique[0]._id !== accountId) {
+    if (!await hasUniqueVerifiedRentalEmail(ctx, account)) {
       await ctx.db.patch(jobId,{state:"review",updatedAt:Date.now()});
       await queueOwnerNotification(ctx,{eventKey:`guest-claim-identity:${jobId}:${generation}`,kind:"verification_failure",accountId,title:"Rental account link needs review",body:"The account email does not identify one unique account. No rentals were linked."});
       return;
@@ -77,7 +77,7 @@ export const claimVerifiedPage = internalMutation({
     let conflicts = job.conflicts;
     let linked = 0;
     for (const booking of page.page) {
-      if (booking.accountId || booking.guestEmail !== email) continue;
+      if (booking.accountId || booking.guestEmail !== email || booking.accountAccessRequired === true) continue;
       if (!["confirmed", "active", "returned", "cancelled", "pending_verification"].includes(booking.status)) continue;
       if (["pending_verification", "cancelled"].includes(booking.status) && !(Number.isSafeInteger(booking.checkoutPaidAt) && booking.checkoutPaidAt! > 0)) continue;
       const threads = await ctx.db.query("chat_threads").withIndex("by_booking_updated", q => q.eq("bookingId",booking._id)).take(21);

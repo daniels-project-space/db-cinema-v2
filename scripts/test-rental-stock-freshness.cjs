@@ -22,6 +22,48 @@ const stockWindow = load("convex/lib/stockWindows.ts").stockWindow;
 const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end, pickupTime: "10:00", returnTime: "17:00" };
 
 (async () => {
+  const refresh = load('convex/sync.ts').refreshCartStock;
+  let sourceReads = 0;
+  const refreshContext = { runAction: async () => { sourceReads++; return {checkedAt:1}; }, runQuery: async (_ref,args) => ({grouped:{[listing._id]:{available:1,demanded:1,ok:true}},lines:args.items.map(()=>({available:1,demanded:1,ok:true}))}) };
+  const direct = [availability.forCart,availability.forCartLines];
+  const year = {...line,end:start+365*86400000};
+  for (const query of direct) await query.handler(ctx,{items:[year]});
+  await refresh.handler(refreshContext,{items:[year]});
+  assert.equal(sourceReads,1,'A 365-day span remains valid through the refresh action');
+  for (const invalid of [{...line,end:start+366*86400000},{...line,start:NaN},{...line,start:end,end:start},{...line,start:start+3600000}]) {
+    for (const query of direct) await assert.rejects(query.handler(ctx,{items:[invalid]}));
+    await assert.rejects(refresh.handler(refreshContext,{items:[invalid]}),/Invalid basket/);
+  }
+  assert.equal(sourceReads,1,'Invalid direct and refresh requests never dispatch a provider read');
+  for (const read of [
+    () => availability.listingAvailability(ctx, { ...line, pickupTime: '25:00' }),
+    () => availability.forListing.handler(ctx, { ...line, pickupTime: '25:00' }),
+  ]) await assert.rejects(read(), /Invalid rental time/, 'Invalid clocks must not be hidden by stale stock');
+  const invalidDate = { ...line, start: start + 3600000 };
+  for (const read of [
+    () => availability.listingAvailability(ctx, invalidDate),
+    () => availability.forListing.handler(ctx, invalidDate),
+    () => availability.forCart.handler(ctx, { items: [invalidDate] }),
+    () => availability.forCartLines.handler(ctx, { items: [invalidDate] }),
+    () => availability.forTimeSlots.handler(ctx, { ...line, items: [invalidDate] }),
+    () => availability.forCheckoutTimeSlots.handler(ctx, { items: [invalidDate] }),
+    () => availability.nextAvailableForCart.handler(ctx, { items: [invalidDate], lineIndices: [0] }),
+    () => replacements.forCart.handler(ctx, { items: [{ ...invalidDate, key: 'invalid' }] }),
+    () => replacements.sets.handler(ctx, { items: [{ ...invalidDate, key: 'invalid' }], sourceKey: 'invalid' }),
+    () => liveRecommendations.options.handler(ctx, { groups: [group], basket: [invalidDate] }),
+  ]) await assert.rejects(read(), /UTC-midnight/, 'Invalid dates must be rejected even when stock is stale');
+  const reversedDate = { ...line, start: end, end: start };
+  for (const read of [
+    () => availability.listingAvailability(ctx, reversedDate),
+    () => availability.forListing.handler(ctx, reversedDate),
+    () => availability.forCart.handler(ctx, { items: [reversedDate] }),
+    () => availability.forTimeSlots.handler(ctx, { ...line, items: [reversedDate] }),
+    () => availability.forCheckoutTimeSlots.handler(ctx, { items: [reversedDate] }),
+    () => availability.nextAvailableForCart.handler(ctx, { items: [reversedDate], lineIndices: [0] }),
+    () => replacements.forCart.handler(ctx, { items: [{ ...reversedDate, key: 'invalid' }] }),
+    () => replacements.sets.handler(ctx, { items: [{ ...reversedDate, key: 'invalid' }], sourceKey: 'invalid' }),
+    () => liveRecommendations.options.handler(ctx, { groups: [group], basket: [reversedDate] }),
+  ]) await assert.rejects(read(), /Invalid rental date range/, 'Reversed dates must be rejected before stale stock handling');
   const absentCart = await availability.forCart.handler(ctx, { items: [line] });
   assert.equal(absentCart[listing._id].ok, null, "missing RM snapshot stays unknown rather than falsely available");
   assert.equal(absentCart[listing._id].stockStatus, "refresh_required");
@@ -38,6 +80,16 @@ const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end
   assert.equal(staleRecommendation.groups.lens.options[0].available, null, "Gaffer recommendations do not claim availability from a stale catalog mirror");
 
   const state = putFreshSharedStock();
+  const otherUnit = put('inventory_units', { name: 'Unrelated unit', active: true, quantityOwned: 1 });
+  const otherListing = put('listings', { active: true, title: 'Unrelated item', components: [{ inventoryUnitId: otherUnit._id, qty: 1 }] });
+  await assert.rejects(availability.forTimeSlots.handler(ctx, { ...line, items: [{ ...invalidDate, listingId: otherListing._id }] }), /UTC-midnight/, 'Every basket line is validated even without a shared physical unit');
+  const invalidOther = { ...invalidDate, listingId: otherListing._id };
+  await assert.rejects(replacements.sets.handler(ctx, { items: [{ ...line, key: 'valid' }, { ...invalidOther, key: 'other' }], sourceKey: 'valid' }), /UTC-midnight/, 'Replacement sets validate unrelated basket dates');
+  await assert.rejects(liveRecommendations.options.handler(ctx, { groups: [group], basket: [invalidOther] }), /UTC-midnight/, 'Recommendations validate unrelated basket dates');
+  const unconfirmed = put("listings", { active: true, title: "Unmapped item", components: [] });
+  const unmappedLine = { ...line, listingId: unconfirmed._id };
+  assert.equal((await availability.nextAvailableForCart.handler(ctx, { items: [unmappedLine], lineIndices: [0] }))[0].stockStatus, "listing_unconfirmed", "an unsearchable listing does not claim a date search found no availability");
+  assert.equal((await availability.nextAvailableForCart.handler(ctx, { items: [line, unmappedLine], lineIndices: [0, 1] }))[1].stockStatus, "listing_unconfirmed", "mixed results preserve the unconfirmed listing state");
   assert.equal((await availability.forCart.handler(ctx, { items: [line] }))[listing._id].ok, true);
   assert.equal((await availability.forListing.handler(ctx, line)).available, 1);
   const freshRecommendation = await liveRecommendations.options.handler(ctx, { groups: [group], basket: [] });

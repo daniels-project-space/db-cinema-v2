@@ -11,11 +11,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 (async () => {
   const root = path.resolve(__dirname, '..');
-  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {AvatarUpload} from './src/components/account/AvatarUpload';createRoot(document.getElementById('root')).render(<AvatarUpload/>);`, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'mocks', setup(build) {
-    build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/components\/account\/AccountProvider)$/ }, args => ({ path: args.path, namespace: 'mock' }));
-    build.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? `export const useMutation=()=>async()=>{window.calls++;await new Promise(r=>setTimeout(r,100));if(window.fail)throw Error('failed')}` : args.path === '@cvx/_generated/api' ? `export const api={accounts:{setAvatar:'setAvatar'}}` : `export const useAccount=()=>({token:'synthetic',me:{name:'Test Renter',email:'test@example.invalid',avatarUrl:'https://example.invalid/photo'}})` }));
+  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {AvatarUpload} from './src/components/account/AvatarUpload';createRoot(document.getElementById('root')).render(<AvatarUpload/>);`, resolveDir: root, loader: 'tsx' }, define: {'process.env.NEXT_PUBLIC_CONVEX_URL': JSON.stringify('https://fixture.convex.cloud')}, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'mocks', setup(build) {
+    build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/components\/account\/AccountProvider|@\/lib\/chatImageCopy)$/ }, args => ({ path: args.path, namespace: 'mock' }));
+    build.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? `export const useMutation=()=>async()=>{window.calls++;await new Promise(r=>setTimeout(r,100));if(window.fail)throw Error('failed')}` : args.path === '@cvx/_generated/api' ? `export const api={accounts:{setAvatar:'setAvatar'}}` : args.path === '@/lib/chatImageCopy' ? `export const createCleanChatImage=async()=>{if(window.failConvert)throw Error('unsupported');return new File(['converted'],'photo.png',{type:'image/png'})}` : `export const useAccount=()=>({token:'synthetic',me:{name:'Test Renter',email:'test@example.invalid',avatarUrl:'https://example.invalid/photo'}})` }));
   } }] });
-  const server = http.createServer((request, response) => request.url === '/bundle.js' ? response.end(bundle.outputFiles[0].text) : response.end('<div id="root"></div><script>window.fail=true;window.calls=0</script><script src="/bundle.js"></script>'));
+  const server = http.createServer((request, response) => request.url === '/bundle.js' ? response.end(bundle.outputFiles[0].text) : response.end('<div id="root"></div><script>window.fail=true;window.calls=0;window.uploads=[];window.fetch=async(url,options)=>{window.uploads.push({url,type:options.headers["Content-Type"],bodyType:options.body.type});return {ok:true}}</script><script src="/bundle.js"></script>'));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-avatar-'));
   const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
@@ -30,7 +30,22 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const screenshot = await client.cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync('/tmp/dbc-avatar-removal-error.png', Buffer.from(screenshot.data, 'base64'));
     await client.evaluate(`window.fail=false;Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Remove').click()`); await wait(150);
     assert.equal(await client.evaluate(`window.calls`), 2); assert.equal(await client.evaluate(`document.querySelector('[role="alert"]')`), null, 'a successful retry clears the error');
-    console.log('PASS avatar removal error, retry, and in-flight controls in a synthetic browser.');
+    const choosePhonePhoto = `(()=>{const input=document.querySelector('input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File(['phone'],'photo.heic',{type:'image/heic'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`;
+    await client.evaluate(choosePhonePhoto); await wait(100);
+    assert.deepEqual(await client.evaluate(`window.uploads`), [{url:'https://fixture.convex.site/renter-avatar',type:'image/png',bodyType:'image/png'}], 'phone photo is converted before upload to the existing secure avatar endpoint');
+    await client.evaluate(`(()=>{const input=document.querySelector('input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File(['bad'],'document.pdf',{type:'application/pdf'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="profile-photo-saved"]')`), null, 'an invalid new selection clears the previous success message');
+    assert.match(await client.evaluate(`document.querySelector('[role="alert"]').textContent`), /Choose a JPG/);
+    await client.evaluate(`window.failConvert=true;${choosePhonePhoto}`); await wait(100);
+    assert.equal(await client.evaluate(`window.uploads.length`), 1, 'unsupported conversion never uploads original HEIC bytes');
+    assert.match(await client.evaluate(`document.querySelector('[role="alert"]').textContent`), /could not prepare/);
+    await client.evaluate(`window.failConvert=false;(()=>{const input=document.querySelector('input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array(6*1024*1024)],'photo.jpg',{type:'image/jpeg'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(100);
+    assert.equal(await client.evaluate(`window.uploads.length`), 2, 'a large phone JPEG is converted and uploaded rather than rejected');
+    assert.equal(await client.evaluate(`window.uploads[1].type`), 'image/png', 'large JPEG uses the bounded converter output');
+    await client.evaluate(`(()=>{const input=document.querySelector('input[type=file]');const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array(25*1024*1024+1)],'huge.jpg',{type:'image/jpeg'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(100);
+    assert.equal(await client.evaluate(`window.uploads.length`), 2, 'oversized JPEG never reaches the upload endpoint');
+    assert.match(await client.evaluate(`document.querySelector('[role="alert"]').textContent`), /25 MB/);
+    console.log('PASS avatar removal, retry, and supported or unsupported phone-photo conversion in a synthetic browser.');
   } finally {
     if (client) client.close(); if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once('exit', resolve)); chrome.kill(); await done; } server.close(); await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

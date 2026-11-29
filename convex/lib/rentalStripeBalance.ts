@@ -1,6 +1,6 @@
 import type Stripe from "stripe";
 import { RefundReviewRequired } from "./approvedRefund";
-import { rentalRefundBalance } from "./rentalRefundBalance";
+import { addMembershipRefund, rentalRefundBalance } from "./rentalRefundBalance";
 
 export async function remainingRentalPayment(stripe: Stripe, payment: Stripe.PaymentIntent, maxPaidPence?: number) {
   const refunds: Stripe.Refund[] = [];
@@ -27,7 +27,7 @@ export async function remainingRentalPayment(stripe: Stripe, payment: Stripe.Pay
         if (!lines.length || lines.some(line => !line.invoice_line_item || !memberLines.has(line.invoice_line_item))) continue;
         for (const allocation of note.refunds) {
           const id = typeof allocation.refund === "string" ? allocation.refund : allocation.refund.id;
-          memberRefunds.set(id,(memberRefunds.get(id) ?? 0) + allocation.amount_refunded);
+          addMembershipRefund(memberRefunds,id,allocation.amount_refunded);
         }
       }
     }

@@ -1,0 +1,33 @@
+const assert = require("node:assert/strict");
+const { load } = require("./lib/rentalTestHarness.cjs");
+const { prepareNotificationSubscription } = load("src/lib/prepareNotificationSubscription.ts");
+
+(async () => {
+  let current = true, finishLookup, removed = 0;
+  const subscription = { options: { applicationServerKey: Uint8Array.of(2).buffer }, unsubscribe: async () => { removed++; return true; } };
+  const registration = { pushManager: { getSubscription: () => new Promise(resolve => { finishLookup = resolve; }) } };
+  const stale = prepareNotificationSubscription(registration, Uint8Array.of(1), () => current);
+  current = false;
+  finishLookup(subscription);
+  assert.equal(await stale, undefined);
+  assert.equal(removed, 0, "A stale lookup cannot remove the current subscription");
+  current = true;
+  registration.pushManager.getSubscription = async () => subscription;
+  assert.equal(await prepareNotificationSubscription(registration, Uint8Array.of(2), () => current), subscription);
+  assert.equal(removed, 0, "Matching the current key preserves the subscription");
+  assert.equal(await prepareNotificationSubscription(registration, Uint8Array.of(1), () => current), null);
+  assert.equal(removed, 0, "Initialisation never removes a mismatched subscription before explicit reconnect");
+  assert.equal(await prepareNotificationSubscription(registration, Uint8Array.of(1), () => current, true), null);
+  assert.equal(removed, 1);
+  let finishUnsubscribe;
+  subscription.unsubscribe = () => new Promise(resolve => { finishUnsubscribe = resolve; });
+  const inFlight = prepareNotificationSubscription(registration, Uint8Array.of(1), () => current, true);
+  await Promise.resolve();
+  current = false;
+  finishUnsubscribe(true);
+  assert.equal(await inFlight, undefined, "An account switch during unsubscribe cannot apply stale state");
+  current = true;
+  subscription.unsubscribe = async () => false;
+  await assert.rejects(prepareNotificationSubscription(registration, Uint8Array.of(1), () => current, true), /could not reconnect/);
+  console.log("PASS notification subscription race: stale lookup cannot unsubscribe; matching keys remain intact and failed replacement is surfaced.");
+})().catch(error => { console.error(error); process.exitCode = 1; });

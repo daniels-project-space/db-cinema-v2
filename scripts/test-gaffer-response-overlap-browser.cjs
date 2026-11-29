@@ -11,7 +11,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 (async () => {
   const root = path.resolve(__dirname, '..');
-  const entry = `import React from 'react';import{createRoot}from'react-dom/client';import{GafferSessionProvider,useGafferSession}from'./src/components/gaffer/GafferSession';function Control(){const call=useGafferSession();return <><button onClick={()=>call.toggle()}>Call</button><output>{call.state}</output><output>{String(call.speaking)}</output></>}createRoot(document.getElementById('root')).render(<GafferSessionProvider><Control/></GafferSessionProvider>);`;
+  const entry = `import React from 'react';import{createRoot}from'react-dom/client';import{GafferSessionProvider,useGafferSession}from'./src/components/gaffer/GafferSession';function Control(){const call=useGafferSession();return <><button onClick={()=>call.toggle()}>Call</button><output>{call.state}</output><output>{String(call.speaking)}</output><output>{call.voiceRecovery}</output></>}createRoot(document.getElementById('root')).render(<GafferSessionProvider><Control/></GafferSessionProvider>);`;
   const fixtures = {
     'convex/react': `export const useMutation=()=>async args=>{window.telemetry.push(args)};`,
     '@cvx/_generated/api': `export const api={analytics:{track:'track',recordGafferCallTelemetry:'recordGafferCallTelemetry'}};`,
@@ -52,6 +52,20 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await client.evaluate('document.querySelectorAll("output")[0].textContent'), 'live');
     await client.evaluate('window.initialUpdateCount=window.updates.length');
 
+    await client.evaluate(`(()=>{const c=window.voiceConfig;const s=window.voiceSession;c.onMessage({source:'user',event_id:60,message:'Can you check the kit?'});s.updateMode('speaking');c.onAgentChatResponsePart({type:'start',event_id:62,response_id:'stale-test-current'});c.onAgentChatResponsePart({type:'start',event_id:61,response_id:'stale-test-prior'});c.onAgentChatResponsePart({type:'start',event_id:62});c.onAudio('AQI=');s.output.playAudio(new Uint8Array([1,2]).buffer);window.staleStartInterrupts=s.output.interrupts;c.onAgentChatResponsePart({type:'delta',event_id:63,response_id:'stale-test-current',text:'I can check the kit.'});c.onAgentChatResponsePart({type:'stop',event_id:64,response_id:'stale-test-current'});c.onMessage({source:'ai',event_id:65,message:'I can check the kit.'});s.updateMode('listening')})()`);
+    assert.equal(await client.evaluate('window.staleStartInterrupts'), 0, 'A delayed start or anonymous replay must not interrupt current speech');
+    assert.deepEqual(await client.evaluate('window.voiceSession.output.played.at(-1)'), [1, 2], 'The current response audio remains audible after stale events');
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[2].textContent'), '', 'Stale starts must not show an interruption recovery prompt');
+
+    await client.evaluate(`(()=>{const c=window.voiceConfig;const s=window.voiceSession;c.onMessage({source:'user',event_id:70,message:'Can you check the dates?'});s.updateMode('speaking');c.onAgentChatResponsePart({type:'start',event_id:71});c.onAgentChatResponsePart({type:'start',event_id:72});window.recoveryInterrupts=s.output.interrupts})()`);
+    await wait(30);
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[2].textContent'), 'The answer was interrupted. Please repeat your question.');
+    assert.equal(await client.evaluate('window.recoveryInterrupts'), 1, 'Ambiguous overlapping speech clears queued audio');
+    await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:73,message:'Can you check the dates again?'});c.onAgentChatResponsePart({type:'start',event_id:74});c.onAgentChatResponsePart({type:'stop',event_id:75});c.onMessage({source:'ai',event_id:76,message:'I can check those dates.'});c.onModeChange({mode:'listening'})})()`);
+    await wait(30);
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[2].textContent'), '', 'Only a genuine fresh caller turn clears the recovery prompt');
+    await client.evaluate('window.agentAnswers=[];window.customerMessages=[];window.telemetry=[];window.voiceSession.output.played=[]');
+
     await client.evaluate(`(()=>{const c=window.voiceConfig;const s=window.voiceSession;const output=s.output;c.onMessage({source:'user',event_id:90,message:'Tell me one clear answer.'});s.updateMode('speaking');c.onAgentChatResponsePart({type:'start',event_id:91});const first=Uint8Array.of(1,2,3);c.onAudio(btoa(String.fromCharCode(...first)));output.playAudio(first.buffer);c.onAgentChatResponsePart({type:'start',event_id:92});const overlap=Uint8Array.of(4,5,6);c.onAudio(btoa(String.fromCharCode(...overlap)));output.playAudio(overlap.buffer);window.audioAfterOverlap=output.played.slice();c.onMessage({source:'user',event_id:94,message:'Please stop and answer my new question.'});s.connection.handleMessage({type:'interruption',interruption_event:{event_id:95}});const delayed=Uint8Array.of(6,6,6);c.onAudio(btoa(String.fromCharCode(...delayed)));output.playAudio(delayed.buffer);window.audioCountAfterDelayedChunk=output.played.length;c.onAgentChatResponsePart({type:'start',event_id:96,response_id:'replacement-response'});const replacement=Uint8Array.of(7,7,7);c.onAudio(btoa(String.fromCharCode(...replacement)));output.playAudio(replacement.buffer);window.audioCountBeforeInterruption=output.played.length-1;window.audioAfterReplacement=output.played.at(-1)})()`);
     assert.deepEqual(await client.evaluate('window.audioAfterOverlap'), [[1, 2, 3]], 'Audio from an overlapping response is suppressed while the original answer remains intact');
     assert.equal(await client.evaluate('window.audioCountAfterDelayedChunk'), await client.evaluate('window.audioCountBeforeInterruption'), 'Delayed audio after caller-first interruption is blocked');
@@ -62,7 +76,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     // while A is speaking, then emits late text/stop/final events. None may
     // reset A's stream or replace its answer.
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:100,message:'Can I extend this rental?'});window.agentMode='speaking';c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'start',event_id:101,response_id:'response-A'});c.onAgentChatResponsePart({type:'delta',event_id:102,response_id:'response-A',text:'A: I can check the requested '});c.onAgentResponseCorrection({event_id:103,original_agent_response:'A: I can check the requested',corrected_agent_response:'B: the booking is cancelled.'});c.onAgentChatResponsePart({type:'start',event_id:104,response_id:'response-B'});c.onAgentChatResponsePart({type:'delta',event_id:105,response_id:'response-B',text:'B: the booking is cancelled.'});c.onAgentChatResponsePart({type:'stop',event_id:106,response_id:'response-B'});c.onMessage({source:'ai',event_id:107,message:'B: the booking is cancelled.'});window.updatesBeforeInterim=window.updates.length;window.agentMode='listening';c.onModeChange({mode:'listening'});window.intermediateUpdateCount=window.updates.length;window.agentMode='speaking';c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'delta',event_id:108,response_id:'response-A',text:'dates and show the available extension options.'});c.onMessage({source:'ai',event_id:109,message:'A: I can check the requested dates and show the available extension options.'});window.answersBeforeAudioDone=window.agentAnswers.slice();c.onAgentChatResponsePart({type:'stop',event_id:110,response_id:'response-A'});window.agentMode='listening';c.onModeChange({mode:'listening'})})()`);
-    assert.deepEqual(await client.evaluate('window.answersBeforeAudioDone'), ['A: I can check the requested dates and show the available extension options.'], 'Only the matching active response transcript is accepted');
+    assert.deepEqual(await client.evaluate('window.answersBeforeAudioDone'), [], 'A potentially truncated answer is not presented as complete');
     const correctionTrace = await client.evaluate(`window.telemetry.filter(e=>e.kind==='agent_correction').map(e=>({providerEventId:e.providerEventId,originalResponseChars:e.originalResponseChars,correctedResponseChars:e.correctedResponseChars}))`);
     assert.equal(correctionTrace.length, 1, 'A mid-speech correction is observed without mutating the active transcript');
     assert.equal(correctionTrace[0].providerEventId, 103);
@@ -71,14 +85,13 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await client.evaluate('window.intermediateUpdateCount'), await client.evaluate('window.updatesBeforeInterim'), 'A brief listening edge during one answer does not flush new context or release the turn');
     const responseEvents = await client.evaluate(`window.telemetry.filter(e=>e.event==='agent_response_start'||e.event==='agent_response_stop'||e.kind==='agent_response_start'||e.kind==='agent_response_stop').map(e=>({event:e.event,kind:e.kind,providerEventId:e.providerEventId}))`);
     assert.equal(responseEvents.filter(event => (event.event ?? event.kind) === 'agent_response_start').length, 1, `The overlapping B start is rejected; telemetry=${JSON.stringify(responseEvents)}`);
-    assert.equal(responseEvents.filter(event => (event.event ?? event.kind) === 'agent_response_stop').length, 1, `The overlapping B stop cannot finish A; telemetry=${JSON.stringify(responseEvents)}`);
+    assert.equal(responseEvents.filter(event => (event.event ?? event.kind) === 'agent_response_stop').length, 0, `Neither overlapping answer is completed; telemetry=${JSON.stringify(responseEvents)}`);
     assert.deepEqual(await client.evaluate('window.userMessages'), [], 'The client does not inject a competing user message to restart Gaffer');
 
     // Late events from B remain stale after A completes; a genuine new caller
     // turn can still start response C normally.
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onAgentChatResponsePart({type:'stop',event_id:109,response_id:'response-B'});c.onMessage({source:'user',event_id:111,message:'What dates are available?'});c.onMessage({source:'ai',event_id:112,message:'B: the booking is cancelled.'});window.agentMode='speaking';c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'start',event_id:113,response_id:'response-C'});c.onAgentChatResponsePart({type:'delta',event_id:114,response_id:'response-C',text:'C: I will check the dates and confirm the available choices.'});c.onAgentChatResponsePart({type:'stop',event_id:115,response_id:'response-C'});c.onMessage({source:'ai',event_id:116,message:'C: I will check the dates and confirm the available choices.'});window.agentMode='listening';c.onModeChange({mode:'listening'})})()`);
     assert.deepEqual(await client.evaluate('window.agentAnswers'), [
-      'A: I can check the requested dates and show the available extension options.',
       'C: I will check the dates and confirm the available choices.',
     ], 'Late B events are ignored and the next caller turn accepts its own coherent response');
     assert.equal(await client.evaluate('window.userMessages.length'), 0);
@@ -89,13 +102,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     // earlier conclusion, and its stop must still release the caller turn.
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:120,message:'Can I extend this rental?'});window.agentMode='speaking';c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'start',event_id:121});c.onAgentChatResponsePart({type:'delta',event_id:122,text:'A: I can check the requested dates'});c.onAgentChatResponsePart({type:'start',event_id:123});c.onAgentChatResponsePart({type:'delta',event_id:124,text:'B: the booking is cancelled.'});c.onAgentChatResponsePart({type:'stop',event_id:125});c.onMessage({source:'ai',event_id:126,message:'B: the booking is cancelled.'});window.agentMode='listening';c.onModeChange({mode:'listening'})})()`);
     assert.deepEqual(await client.evaluate('window.agentAnswers'), [
-      'A: I can check the requested dates and show the available extension options.',
       'C: I will check the dates and confirm the available choices.',
     ], 'Actual SDK payloads without response IDs cannot replace the prior conclusion with an overlapping answer');
     assert.equal(await client.evaluate('document.querySelectorAll("output")[1].textContent'), 'false', 'The ambiguous response closes cleanly after audio ends');
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:130,message:'What dates are available?'});window.agentMode='speaking';c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'start',event_id:131});c.onAgentChatResponsePart({type:'delta',event_id:132,text:'D: I will check the dates.'});c.onAgentChatResponsePart({type:'stop',event_id:133});c.onMessage({source:'ai',event_id:134,message:'D: I will check the dates.'});window.agentMode='listening';c.onModeChange({mode:'listening'})})()`);
     assert.deepEqual(await client.evaluate('window.agentAnswers'), [
-      'A: I can check the requested dates and show the available extension options.',
       'C: I will check the dates and confirm the available choices.',
       'D: I will check the dates.',
     ], 'A later caller turn still accepts its own response after an ambiguous turn is discarded');
@@ -192,8 +203,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const answersBeforeFinalOnlyOverlap = await client.evaluate('window.agentAnswers.length');
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:240,message:'Can you check the pickup time?'});c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'start',event_id:241,response_id:'spoken'});c.onAgentChatResponsePart({type:'delta',event_id:242,response_id:'spoken',text:'I will check the pickup time.'});c.onAgentChatResponsePart({type:'start',event_id:243,response_id:'overlapping-final-only'});c.onMessage({source:'ai',event_id:244,message:'The booking has been cancelled.'});c.onMessage({source:'ai',event_id:245,message:'I will check the pickup time.'});c.onAgentChatResponsePart({type:'stop',event_id:246,response_id:'spoken'});c.onModeChange({mode:'listening'})})()`);
     assert.deepEqual((await client.evaluate('window.agentAnswers')).slice(answersBeforeFinalOnlyOverlap),
-      ['I will check the pickup time.'],
-      'A final-only overlapping response cannot replace the currently spoken answer when the SDK omits response IDs');
+      [],
+      'An overlapping response cannot present a truncated answer as complete');
 
     const answersBeforeStaleStart = await client.evaluate('window.agentAnswers.length');
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:250,message:'What is the pickup time now?'});c.onAgentChatResponsePart({type:'start',event_id:249,response_id:'late-prior-turn'});c.onAgentChatResponsePart({type:'delta',event_id:251,response_id:'late-prior-turn',text:'Old answer: the booking is cancelled.'});c.onAgentChatResponsePart({type:'stop',event_id:252,response_id:'late-prior-turn'});c.onMessage({source:'ai',event_id:253,message:'Old answer: the booking is cancelled.'});c.onModeChange({mode:'speaking'});c.onAgentChatResponsePart({type:'start',event_id:250,response_id:'current-turn'});c.onAgentChatResponsePart({type:'delta',event_id:254,response_id:'current-turn',text:'L: I can check the current pickup time.'});c.onAgentChatResponsePart({type:'stop',event_id:255,response_id:'current-turn'});c.onMessage({source:'ai',event_id:256,response_id:'current-turn',message:'L: I can check the current pickup time.'});c.onModeChange({mode:'listening'})})()`);
@@ -220,6 +231,30 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual((await client.evaluate('window.agentAnswers')).slice(-1),
       ['C: You can cancel from your rental page.'],
       'A late continuation from the old tool cannot interrupt or replace the completed new-turn answer');
+    await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:280,message:'Please check once more.'});c.onAgentChatResponsePart({type:'start',event_id:281});c.onAgentChatResponsePart({type:'start',event_id:282});window.oldVoiceConfig=c})()`);
+    await wait(30);
+    assert.match(await client.evaluate('document.querySelectorAll("output")[2].textContent'), /repeat your question/i);
+    await client.evaluate('document.querySelector("button").click()');
+    for (let attempt = 0; attempt < 100 && !await client.evaluate('document.querySelectorAll("output")[0].textContent === "idle"'); attempt++) await wait(20);
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[2].textContent'), '', 'Ending the call clears recovery state');
+    await client.evaluate('document.querySelector("button").click()');
+    for (let attempt = 0; attempt < 100 && !await client.evaluate('document.querySelectorAll("output")[0].textContent === "live"'); attempt++) await wait(20);
+    await client.evaluate(`(()=>{window.oldVoiceConfig.onAgentChatResponsePart({type:'start',event_id:283});window.oldVoiceConfig.onAgentChatResponsePart({type:'start',event_id:284})})()`);
+    await wait(30);
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[2].textContent'), '', 'Old connection callbacks cannot reopen recovery on a new call');
+    await client.evaluate(`(()=>{const c=window.voiceConfig,s=window.voiceSession;c.onMessage({source:'user',event_id:400,message:'What time is pickup?'});c.onAgentChatResponsePart({type:'start',event_id:399,response_id:'stale-response'});const audio=Uint8Array.of(21,22,23);c.onAudio(btoa(String.fromCharCode(...audio)));s.updateMode('speaking');s.output.playAudio(audio.buffer)})()`);
+    await wait(30);
+    assert.equal(await client.evaluate('window.voiceSession.mode'), 'listening', 'Suppressed stale audio must not make the SDK report that Gaffer is speaking');
+    assert.equal(await client.evaluate('document.querySelectorAll("output")[1].textContent'), 'false', 'Suppressed stale audio cannot leave the caller-facing speaking indicator stuck');
+    await client.evaluate(`(()=>{const c=window.voiceConfig,s=window.voiceSession;c.onAgentChatResponsePart({type:'start',event_id:401,response_id:'current-response'});const audio=Uint8Array.of(31,32,33);c.onAudio(btoa(String.fromCharCode(...audio)));s.updateMode('speaking');s.output.playAudio(audio.buffer)})()`);
+    await wait(30);
+    assert.equal(await client.evaluate('window.voiceSession.mode'), 'speaking', 'The accepted response still enters speaking mode');
+    assert.deepEqual(await client.evaluate('window.voiceSession.output.played.at(-1)'), [31,32,33], 'The accepted response remains audible after stale audio is rejected');
+    await client.evaluate(`(()=>{const c=window.voiceConfig,s=window.voiceSession;window.beforeBlank=window.customerMessages.length;c.onMessage({source:'user',event_id:402,message:'  \\n  '});const audio=Uint8Array.of(34,35,36);c.onAudio(btoa(String.fromCharCode(...audio)));s.output.playAudio(audio.buffer);window.afterBlankAudio=s.output.played.at(-1)})()`);
+    assert.deepEqual(await client.evaluate('window.afterBlankAudio'), [34,35,36], 'A blank user transcription cannot interrupt the current answer or suppress its next audio chunk');
+    assert.equal(await client.evaluate('window.customerMessages.length'), await client.evaluate('window.beforeBlank'), 'A blank transcription does not open a new customer turn');
+    await client.evaluate(`(()=>{const c=window.voiceConfig,s=window.voiceSession;window.blankInterrupts=s.output.interrupts;s.connection.handleMessage({type:'interruption',interruption_event:{event_id:403}})})()`);
+    assert.equal(await client.evaluate('window.voiceSession.output.interrupts'), await client.evaluate('window.blankInterrupts')+1, 'A real provider interruption still stops playback even if no transcript has arrived');
     console.log('PASS synthetic browser overlap regression: overlapping starts, interruption-only starts, and partial parallel-tool results cannot replace a spoken answer; complete results and genuine caller turns still work.');
   } finally {
     if (client) client.close();

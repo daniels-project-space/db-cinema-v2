@@ -51,7 +51,7 @@ put("reservations", {
   status: "confirmed",
   source: "site",
 });
-put("rmv2_sync_state", {
+const stockSync = put("rmv2_sync_state", {
   key: "shared-stock-v1",
   status: "ok",
   lastSyncedAt: Date.now(),
@@ -111,5 +111,19 @@ const context = { db, scheduler: { runAfter: async () => {} } };
     requestedReturnTime: "19:00",
   }), /reserved|unavailable|inventory capacity/i, "the authoritative renter request boundary rechecks the selected return time");
   assert.equal((await db.query("booking_change_requests").collect()).length, 0, "an unavailable selected time creates no pending request");
+  const realNow = Date.now;
+  const now = Date.UTC(2031, 0, 2, 19);
+  Date.now = () => now;
+  try {
+    await db.patch(stockSync._id, { lastSyncedAt: now, cursor: JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: now }) });
+    await db.patch(booking._id, { idVerifiedAt: now, returnTime: undefined, lineItems: [{ ...booking.lineItems[0], returnTime: undefined }] });
+    const unknownDeadline = await extensions.quote.handler(context, { token: account.sessionToken, bookingId: booking._id, extraDays: 1, lineItemIndexes: [0] });
+    assert.equal(unknownDeadline.available, false, "a same-day return without an agreed time must not be treated as not overdue");
+    assert.match(unknownDeadline.reason, /return time needs a team check/i);
+    await assert.rejects(extensions.request.handler(context, { token: account.sessionToken, bookingId: booking._id, requestKey: "extension-unknown-return-001", extraDays: 1, lineItemIndexes: [0], expectedAmount: 0, expectedBase: unknownDeadline.baseLines, requestedReturnTime: "17:00" }), /return time needs a team check/i);
+    assert.equal((await db.query("booking_change_requests").collect()).length, 0, "an unknown deadline cannot create an extension request");
+  } finally {
+    Date.now = realNow;
+  }
   console.log("PASS extension availability uses selected return time at quote and request boundaries.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

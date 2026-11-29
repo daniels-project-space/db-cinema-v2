@@ -4,12 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 
-const source = fs.readFileSync(path.join(__dirname, '../src/lib/cancellationPolicy.ts'), 'utf8');
-const compiled = ts.transpileModule(source, {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-}).outputText;
-const policy = { exports: {} };
-new Function('module', 'exports', compiled)(policy, policy.exports);
+const {load}=require('./lib/rentalTestHarness.cjs');
+const policy = { exports: load('src/lib/cancellationPolicy.ts') };
 const { cancelKind, cancellationSettlement, cancellationTimingBasis, cancellationPolicySummary, CANCELLATION_FULL_REFUND_DAYS, CANCELLATION_CREDIT_DAYS, NO_REFUND_WITHIN_48_HOURS_CANCELLATION_VERSIONS } = policy.exports;
 
 assert.equal(CANCELLATION_FULL_REFUND_DAYS, 14);
@@ -54,9 +50,23 @@ const canonicalPickup={...currentV21,pickupTime:'09:00',lineItems:[...sameDayPic
 assert.equal(bookingCancelKind(canonicalPickup,at(2026,11,8,10)),'no_refund','The booking-level scheduled pickup controls the 48-hour cutoff regardless of item order');
 assert.equal(bookingCancelKind({...canonicalPickup,lineItems:[...canonicalPickup.lineItems].reverse()},at(2026,11,8,10)),'no_refund','Reordering same-day items cannot change the cancellation result');
 const derivedPickup={...currentV21,pickupTime:undefined,lineItems:sameDayPickups};
+for (const version of ['2026-11-v33','2026-11-v34']) {
+ const split={...derivedPickup,pickupTime:'16:00',agreementDocs:[{kind:'cancellation',version}]};
+ assert.equal(bookingCancelKind(split,at(2026,11,8,10)),'no_refund',`${version}: a stale booking time cannot hide an earlier item pickup`);
+ assert.equal(policy.exports.bookingCancelKindOrNull({...split,lineItems:[sameDayPickups[0],{...sameDayPickups[1],pickupTime:null}]},at(2026,11,8,10)),null,`${version}: an unknown item pickup cannot be silently ignored`);
+ assert.equal(policy.exports.bookingCancelKindOrNull({...split,lineItems:[sameDayPickups[0],{...sameDayPickups[1],pickupTime:'25:00'}]},at(2026,11,8,10)),null,`${version}: a malformed item time cannot be silently ignored`);
+ assert.equal(bookingCancelKind({...split,lineItems:[sameDayPickups[1]],removedItems:[sameDayPickups[0]]},at(2026,11,8,10)),'no_refund',`${version}: removing an earlier item does not move the original deadline`);
+ assert.throws(()=>policy.exports.assertCancellationRequestCurrent(split,{createdAt:at(2026,11,8,10),cancellationTermsVersion:version,cancellationKindAtRequest:'store_credit'}),/rental dates changed/,`${version}: admin cannot approve an earlier stale credit determination`);
+}
+assert.equal(bookingCancelKind({...derivedPickup,pickupTime:'16:00',agreementDocs:[{kind:'cancellation',version:'2026-11-v20'}]},at(2026,11,8,10)),'store_credit','legacy terms without a 48-hour cutoff are not changed');
 assert.equal(bookingCancelKind(derivedPickup,at(2026,11,8,10)),'no_refund','Legacy bookings without a booking-level time derive the earliest same-day pickup');
 assert.equal(bookingCancelKind({...derivedPickup,lineItems:[...sameDayPickups].reverse()},at(2026,11,8,10)),'no_refund','Legacy pickup-time fallback is deterministic across item order');
 const dstV21={...booking,lineItems:[{start:at(2026,11,2),pickupTime:'09:00'}],agreementDocs:[{kind:'cancellation',version:'2026-11-v21'}]};
+for (const [day, label] of [[at(2026,3,29), 'nonexistent'], [at(2026,10,25), 'ambiguous']]) {
+ const uncertain={...currentV21,lineItems:[{start:day,pickupTime:'01:30'}]};
+ assert.throws(()=>bookingCancelKind(uncertain,day-48*3600000),/Cancellation timing is unavailable/,`${label} London pickup time cannot decide a monetary cancellation`);
+ assert.equal(policy.exports.bookingCancelKindOrNull(uncertain,day-48*3600000),null,`${label} historical pickup must surface as unavailable to callers`);
+}
 assert.equal(bookingCancelKind(dstV21,at(2026,10,31,9)),'no_refund','The exact 48-hour cutoff follows London local time across the autumn clock change');
 assert.equal(bookingCancelKind(dstV21,at(2026,10,31,9)-60*1000),'store_credit','One minute beyond the DST-adjusted 48-hour boundary remains credit-only');
 const dstV27={...booking,lineItems:[{start:at(2026,10,26),pickupTime:'09:00'}],agreementDocs:[{kind:'cancellation',version:'2026-11-v27'}]};
@@ -66,24 +76,29 @@ const dstV28={...booking,lineItems:[{start:at(2026,10,26),pickupTime:'09:00'}],a
 assert.equal(bookingCancelKind(dstV28,at(2026,10,24,9)),'store_credit','v28 keeps exactly 48 elapsed hours across the UK clock change in the credit-only window');
 assert.equal(bookingCancelKind(dstV28,at(2026,10,24,9)+1),'no_refund','v28 starts the no-refund window strictly inside 48 hours across the UK clock change');
 const allDayV29={lineItems:[{start:at(2026,11,10)}],agreementDocs:[{kind:'cancellation',version:'2026-11-v29'}]};
-assert.equal(bookingCancelKind(allDayV29,at(2026,11,8,0)),'store_credit','v29 treats exactly 48 hours before an all-day booking’s default pickup as credit-only');
-assert.equal(bookingCancelKind(allDayV29,at(2026,11,8,0)+1),'no_refund','v29 uses a strict under-48-hour no-refund boundary for an all-day booking');
+assert.throws(()=>bookingCancelKind(allDayV29,at(2026,11,8,0)),/scheduled pickup time/, 'missing pickup times must not be treated as midnight');
 const multiItemV29={lineItems:[{start:at(2026,11,12),pickupTime:'10:00'},{start:at(2026,11,10),pickupTime:'15:00'}],pickupTime:'15:00',agreementDocs:[{kind:'cancellation',version:'2026-11-v29'}]};
 assert.equal(bookingCancelKind(multiItemV29,at(2026,11,3,15)),'full_refund','the inclusive seven-day rule uses the earliest item start regardless of line-item ordering');
 assert.equal(bookingCancelKind(multiItemV29,at(2026,11,4,15)),'store_credit','the middle window uses the same earliest item start for multi-item rentals');
 assert.equal(bookingCancelKind(multiItemV29,at(2026,11,8,15)),'store_credit','exactly 48 hours before the canonical pickup time is credit-only');
 assert.equal(bookingCancelKind(multiItemV29,at(2026,11,8,15)+1),'no_refund','one millisecond inside the pickup cutoff has no refund or credit');
-assert.equal(bookingCancelKind({...multiItemV29,lineItems:[{start:at(2026,11,12),pickupTime:'10:00'}],cancellationPolicyStart:at(2026,11,10)},at(2026,11,4,15)),'store_credit','the persisted earliest-start anchor remains authoritative after item removal');
+const missingOriginalPickup={...multiItemV29,lineItems:[{start:at(2026,11,12),pickupTime:'10:00'}],cancellationPolicyStart:at(2026,11,10)};
+assert.throws(()=>bookingCancelKind(missingOriginalPickup,at(2026,11,8,15)),/original scheduled pickup time/,'a booking-wide pickup time cannot stand in for a removed item at the 48-hour cutoff');
+assert.equal(policy.exports.bookingCancelKindOrNull(missingOriginalPickup,at(2026,11,8,15)),null,'all policy consumers must receive an unavailable result rather than a guessed settlement');
+assert.throws(()=>policy.exports.assertCancellationRequestCurrent(missingOriginalPickup,{createdAt:at(2026,11,8,15),cancellationTermsVersion:'2026-11-v29',cancellationKindAtRequest:'store_credit'}),/original scheduled pickup time/,'approval or replay cannot settle a request if the original cutoff evidence has been lost');
+const retainedOriginalPickup={...missingOriginalPickup,removedItems:[{start:at(2026,11,10),pickupTime:'12:00'}]};
+assert.equal(bookingCancelKind(retainedOriginalPickup,at(2026,11,8,12)),'store_credit','the retained original pickup controls the exact v29 cutoff');
+assert.equal(bookingCancelKind(retainedOriginalPickup,at(2026,11,8,12)+1),'no_refund','the retained original pickup controls the v29 cutoff after one millisecond');
 const allDayV30={lineItems:[{start:at(2026,11,10)}],agreementDocs:[{kind:'cancellation',version:'2026-11-v30'}]};
-assert.equal(bookingCancelKind(allDayV30,at(2026,11,8,0)),'no_refund','v30 includes exactly 48 hours in the no-refund window');
-assert.equal(bookingCancelKind(allDayV30,at(2026,11,8,0)-1),'store_credit','v30 allows credit only immediately outside the 48-hour cutoff');
+assert.throws(()=>bookingCancelKind(allDayV30,at(2026,11,8,0)),/scheduled pickup time/);
 const multiItemV30={lineItems:[{start:at(2026,11,12),pickupTime:'10:00'},{start:at(2026,11,10),pickupTime:'15:00'}],pickupTime:'15:00',agreementDocs:[{kind:'cancellation',version:'2026-11-v30'}]};
 assert.equal(bookingCancelKind(multiItemV30,at(2026,11,8,15)),'no_refund','exactly 48 hours before canonical pickup has no refund or credit on v30');
 assert.equal(bookingCancelKind(multiItemV30,at(2026,11,8,15)-1),'store_credit','one millisecond beyond the v30 cutoff remains credit-only');
 assert.equal(bookingCancelKind(multiItemV30,at(2026,11,3,15)),'full_refund','v30 preserves the inclusive seven-day boundary');
 assert.equal(bookingCancelKind(multiItemV30,at(2026,11,4,15)),'store_credit','v30 preserves credit-only in the middle window');
 const allDayV32={lineItems:[{start:at(2026,11,10)}],agreementDocs:[{kind:'cancellation',version:'2026-11-v32'}]};
-assert.equal(bookingCancelKind(allDayV32,at(2026,11,8,0)),'no_refund','v32 keeps its already-signed exact-48-hour cutoff');
+assert.throws(()=>bookingCancelKind(allDayV32,at(2026,11,8,0)),/scheduled pickup time/);
+assert.throws(()=>bookingCancelKind({...currentV21,lineItems:[{start:NaN,pickupTime:'15:00'}]},at(2026,11,8)),/rental dates/);
 const multiItemV33={lineItems:[{start:at(2026,11,12),pickupTime:'10:00'},{start:at(2026,11,10),pickupTime:'15:00'}],pickupTime:'15:00',agreementDocs:[{kind:'cancellation',version:'2026-11-v33'}]};
 assert.equal(bookingCancelKind(multiItemV33,at(2026,11,3,15)),'full_refund','v33 grants a full refund or 100% credit exactly seven London calendar days out');
 assert.equal(bookingCancelKind(multiItemV33,at(2026,11,4,15)),'store_credit','v33 gives account credit only between seven calendar days and the 48-hour cutoff');
@@ -231,7 +246,6 @@ assert(v28Legal.includes('Cancelling less than 48 hours before the scheduled pic
 const v29Legal=fs.readFileSync(path.join(__dirname,'../shared/legal-history/2026-11-v29.ts'),'utf8');
 assert(v29Legal.includes('2026-11-v28')&&v29Legal.includes('at least 48 hours before the scheduled London pickup time, but fewer than seven London calendar days before the earliest equipment start'));
 assert(v28Legal.includes('Cancelling at least 48 hours but fewer than seven London calendar days before the earliest equipment start'),'v29 clarifies the clock without rewriting the v28 signed text');
-const {load}=require('./lib/rentalTestHarness.cjs');
 const {LEGAL_ARCHIVE}=load('shared/legalDocuments.ts');
 const archivedV21=LEGAL_ARCHIVE['2026-11-v21'];
 const archivedV22=LEGAL_ARCHIVE['2026-11-v22'];
@@ -342,6 +356,13 @@ for(const agreementDocs of [undefined,[{kind:'cancellation',version:'2026-10-v10
   assert.equal(bookingCancelKind(older,at(2026,10,22)),'full_refund');
   assert.equal(bookingCancelKind(older,at(2026,10,23)),'store_credit');
 }
+for (const agreementDocs of [[{kind:'cancellation',version:''}],[{kind:'cancellation',version:'2026-12-v99'}],[{kind:'cancellation',version:'2026-11-v34'},{kind:'cancellation',version:'2026-10-v10'}]]) {
+ const uncertainTerms={...booking,agreementDocs};
+ assert.equal(cancellationDaysForBooking(uncertainTerms),null,'unknown or conflicting signed terms never advertise a guessed cancellation window');
+ assert.equal(policy.exports.bookingCancelKindOrNull(uncertainTerms,at(2026,10,22)),null,'unknown or conflicting signed terms cannot produce a monetary cancellation decision');
+ assert.throws(()=>bookingCancelKind(uncertainTerms,at(2026,10,22)),/terms are unavailable or conflicting/);
+}
+assert.match(fs.readFileSync(path.join(__dirname,'../convex/gaffer.ts'),'utf8'),/cancellation\.fullRefundDays is null[^`]*set offerCredit=false/, 'Gaffer must not offer legacy credit for unknown signed terms');
 assert.equal(bookingCancelKind({...booking,cancellationPolicyStart:at(2026,10,24)},at(2026,10,11)),'store_credit','A fixed earlier start cannot be bypassed by removing kit');
 
 // A £250 booking: £50 refundable security, £30 redeemed account credit,
@@ -359,7 +380,11 @@ assert.deepEqual(cancellationSettlement('store_credit', 2000, 5000, 0, true),
   { refundPence: 2000, creditPence: 0 });
 assert.deepEqual(cancellationSettlement('no_refund', 22000, 5000, 3000, true),
   { refundPence: 5000, creditPence: 0 },'No-refund cancellation may return separate refundable security but never rental cash or account credit');
+assert.deepEqual(cancellationSettlement('no_refund', 2000, 5000, 0, true),
+  { refundPence: 2000, creditPence: 0 },'Returned security cannot exceed the captured payment');
 const rentalPaymentPlan=require('./lib/rentalTestHarness.cjs').load('convex/lib/rentalPaymentPlan.ts');
+assert.deepEqual(rentalPaymentPlan.cancellationPaymentPlan('no_refund',[{paymentIntentId:'pi_partial',availablePence:2000,securityPence:5000}],0),
+  {allocations:[{paymentIntentId:'pi_partial',amountPence:2000}],refundPence:2000,creditPence:0},'The execution plan enforces the same captured-payment cap');
 const fortyEightHourKind=bookingCancelKind(multiItemV33,at(2026,11,8,15));
 assert.deepEqual(rentalPaymentPlan.cancellationPaymentPlan(fortyEightHourKind,[{paymentIntentId:'pi_v33',availablePence:10000,securityPence:2000}],0),{allocations:[{paymentIntentId:'pi_v33',amountPence:2000}],refundPence:2000,creditPence:8000},'At exactly 48 hours the authoritative cancellation result settles rental value as account credit and returns only separate refundable security');
 const underFortyEightHourKind=bookingCancelKind(multiItemV33,at(2026,11,8,15)+1);
@@ -393,14 +418,15 @@ assert(bookingMutations.includes('of separately refundable security is being ret
 assert(cancellationEmail.includes('mode==="no_refund"||mode==="credit"?"Separately refundable security to original payment method"')&&cancellationEmail.includes('No rental cash refund is issued for the amount converted to credit'),'The cancellation email distinguishes a separate security return from rental cash refund during credit-only cancellation');
 assert(/no rental refund or account credit/i.test(renterTools)&&renterTools.includes('100% account credit'));
 assert(requestApply.includes('No rental refund or account credit')&&requestApply.includes('customerChoice'));
-for(const consumer of [renterTools,requestApply,requestHistory,adminRentalTools,rentalRequests])
+for(const consumer of [renterTools,requestApply,requestHistory,rentalRequests])
  assert(consumer.includes('cancellationTimingBasis'),'Renter, chat and admin cancellation explanations use the shared v21/v22 timing basis');
+assert(adminRentalTools.includes('This starts a team-initiated cancellation') && adminRentalTools.includes('api.checkout.cancelByAdmin'), 'The separate admin cancellation control describes and invokes the team-initiated path rather than the renter policy');
 assert(gafferKnowledge.includes('more than 48 hours before scheduled pickup, but within seven or fewer London calendar days of the earliest equipment start'));
 assert(gafferKnowledge.includes('If DB Cinema cancels a confirmed rental before pickup for any reason'));
 assert(gafferKnowledge.includes('If equipment is unexpectedly unavailable and DB Cinema cancels before pickup'));
 assert(gafferKnowledge.includes('48 hours or less before scheduled pickup'));
 assert(bookingMutations.includes('cancellationTimingBasis("full_refund",acceptedTermsVersion)'),'The server reports the correct refund boundary for the accepted version');
-for(const consumer of [renterTools,requestApply,requestHistory,adminRentalTools,bookingMutations,rentalRequests])
+for(const consumer of [renterTools,requestApply,requestHistory,bookingMutations,rentalRequests])
   assert(consumer.includes('isNoRefundWithin48HoursCancellationVersion'),'Renter/admin UI and server request/settlement guards use the shared versioned cancellation predicate');
 for(const copy of [homeProtection,checkoutProtection,chatPolicy,gafferPolicy])assert(!copy.includes('eligible renters'));
 assert(homeProtection.includes('If DB Cinema cancels your confirmed rental before pickup')&&checkoutProtection.includes('If DB Cinema cancels your confirmed rental before pickup')&&chatPolicy.includes('all accounts can receive a refund'));
@@ -409,7 +435,7 @@ assert(howItWorks.includes('currentLegalVersion()')&&howItWorks.includes('<Cance
 assert(legalPage.includes('const showCancellationGuide = ["cancellation", "terms"].includes(slug)')&&legalPage.includes('...IMMEDIATE_CLAIM_LEGAL_VERSIONS].includes(version)')&&legalPage.includes('showQuickGuide={showCancellationGuide}')&&legalPage.includes('{showCancellationGuide && <CancellationPolicyQuickGuide version={version} />}'), 'The public cancellation route and generic terms page show the version-matched quick guide for active immediate-claim agreements, including v22');
 assert(cancellationExplainer.includes('Full policy wording')&&cancellationExplainer.includes('{section.p}')&&cancellationExplainer.includes('<CancellationPolicyQuickGuide version={version} />'),'The dedicated public cancellation explainer preserves the full legal source text and inserts the shared versioned guide');
 assert(checkoutProtection.includes('showV16RenterPolicy && <CancellationPolicyQuickGuide includeCompanyCancellation={false} version="2026-10-v16" />'));
-assert(checkoutProtection.includes('cancellationPolicySummary(version)')&&checkoutProtection.includes('{renterPolicySummary}')&&cancellationPolicySummary('2026-11-v29')?.includes('scheduled pickup'),'Checkout uses the shared summary with separate start and pickup clocks');
+assert(checkoutProtection.includes('cancellationPolicySummary(version)')&&checkoutProtection.includes('renterPolicySummary.split(" · ")')&&cancellationPolicySummary('2026-11-v29')?.includes('scheduled pickup'),'Checkout renders each shared-summary option with separate start and pickup clocks');
 const landing=fs.readFileSync(path.join(__dirname,'../src/app/page.tsx'),'utf8');
 assert(landing.includes('cancellationPolicySummary(cancellationPolicyVersion)')&&landing.includes('Cancellation terms at a glance'),'The landing page uses the same current-policy summary as checkout');
 const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
@@ -452,7 +478,7 @@ assert.match(renderedV33,/7\+ days before first item starts/);
 assert.match(renderedV33,/48 hours or more before pickup/);
 assert.match(renderedV33,/But fewer than 7 days before the first item starts/);
 assert.match(renderedV33,/Less than 48 hours before pickup/);
-assert.match(renderedV33,/Confirmed rental cancelled before pickup: full refund or eligible 130% account credit/);
+assert.match(renderedV33,/Confirmed rental cancelled before pickup: full refund or 130% account credit\. Restrictions below\./);
 assert.match(renderedV33,/Restricted or rejected accounts cannot receive 130% credit/);
 assert.notEqual(renderedV34,renderedV33,'v34 changes only the exact 48-hour cancellation cutoff');
 assert.match(renderedV34,/More than 48 hours before pickup/);
@@ -461,7 +487,7 @@ assert.match(renderedV34,/No refund or credit/);
 assert.match(renderedV34,/Restricted or rejected accounts cannot receive 130% credit/);
 assert.match(renderedV34,/48 hours or less before pickup/,'the v34 renter-facing guide matches the accepted no-refund boundary');
 assert.match(renderedV24,/If DB Cinema cancels/);
-assert.match(renderedV24,/Confirmed rental cancelled before pickup: full refund or eligible 130% account credit/);
+assert.match(renderedV24,/Confirmed rental cancelled before pickup: full refund or 130% account credit\. Restrictions below\./);
 assert.match(renderedV24,/Restricted or rejected accounts cannot receive 130% credit/);
 assert.match(renderedV25,/If DB Cinema cancels/);
 assert.match(renderedV25,/Restricted or rejected accounts cannot receive 130% credit/);

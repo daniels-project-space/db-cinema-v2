@@ -1,4 +1,10 @@
 const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const workspace=fs.readFileSync('src/components/admin/RentalWorkspace.tsx','utf8');
+assert.match(workspace,/Ask renter to verify again/);
+assert.match(workspace,/Reason for a new check · visible to the renter/);
+assert.match(workspace,/Clears this approval and saved reuse/);
+assert.match(workspace,/chat message and email are queued/);
 const harness=require('./lib/rentalTestHarness.cjs');
 const queuedEmails=[];
 const systemUpdates=[];
@@ -22,6 +28,16 @@ const reset=()=>({idVerifyStatus:booking.idVerifyStatus,provider:booking.verific
   await assert.rejects(bookings.adminRequireReverification.handler(ctx,{token:'wrong',bookingId:booking._id,note:'Start a complete new verification'}),/unauthorized/);
   await assert.rejects(bookings.adminRequireReverification.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:booking._id,note:'retry'}),/recorded reason/);
   assert.deepEqual(reset(),before,'unauthorized and incomplete requests leave the rental unchanged');
+
+  const dependent=harness.put('bookings',{status:'active',idVerifyStatus:'verified',verificationReusedFrom:booking._id});
+  await assert.rejects(bookings.adminRequireReverification.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:booking._id,note:'Identity details need a complete fresh check'}),/protects linked rental records/);
+  assert.deepEqual(reset(),before,'manual reset preserves the source session when another rental relies on it');
+  assert.equal(dependent.idVerifyStatus,'verified');
+  await harness.db.delete(dependent._id);
+  const link=harness.put('verification_archive_links',{sourceBookingId:booking._id,bookingId:'historic-rental',createdAt:now});
+  await assert.rejects(bookings.adminRequireReverification.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:booking._id,note:'Identity details need a complete fresh check'}),/protects linked rental records/);
+  assert.deepEqual(reset(),before,'retained historical links also prevent source session loss');
+  await harness.db.delete(link._id);
 
   await bookings.adminRequireReverification.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:booking._id,note:'Identity details need a complete fresh check'});
   assert.equal(booking.status,'confirmed','the rental remains booked during re-verification');

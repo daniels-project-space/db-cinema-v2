@@ -1,8 +1,8 @@
 import { buildTiers } from "../../shared/rentalPricing";
 
 const LEGACY_WEBSITE_PRICE_INCREASE = 1.227;
-export const WEBSITE_PRICE_POLICY_VERSION = 6;
-const DAILY_PRICE_REDUCTION = 0.95;
+export const WEBSITE_PRICE_POLICY_VERSION = 7;
+const DAILY_PRICE_REDUCTION = 0.9;
 export const WEBSITE_PRICE_DISCOUNTS = {
   daily: 0,
   day3: 0.10,
@@ -101,19 +101,19 @@ export function websitePriceFactorsForPolicy(
     return websitePriceFactors(source, savedFactors);
   }
 
-  if (savedPolicyVersion === 5) {
+  if (savedPolicyVersion === 5 && !currentVisiblePricing) {
     throw new Error("Website price policy v5 needs provenance review before applying the daily reduction");
   }
 
-  // A policy migration must not reapply a markup to existing catalog prices.
-  // Version 4 already includes the daily reduction; older policies do not.
+  // Migrate from the price renters currently see, rather than compounding an
+  // older markup or discount against Rental Manager's source rate.
   if (currentVisiblePricing) {
     const sourceDaily = effectiveRates(source).daily;
     const visibleDaily = effectiveRates(currentVisiblePricing).daily;
     if (!Number.isFinite(sourceDaily) || sourceDaily < 0 || !Number.isFinite(visibleDaily) || visibleDaily < 0) {
       throw new Error("Invalid daily price while migrating website price policy");
     }
-    const reducedDaily = visibleDaily * (savedPolicyVersion === 4 ? 1 : DAILY_PRICE_REDUCTION);
+    const reducedDaily = visibleDaily * DAILY_PRICE_REDUCTION;
     const dailyFactor = sourceDaily > 0
       ? Math.round((reducedDaily / sourceDaily) * 1_000_000_000_000) / 1_000_000_000_000
       : LEGACY_WEBSITE_PRICE_INCREASE;

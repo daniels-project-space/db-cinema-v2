@@ -10,7 +10,7 @@ const isCamera = (listing: ListingDescriptor) =>
 
 const spotlightGroups = [
   { matches: (listing: ListingDescriptor) => /\bvenice\b/i.test(listing.title) && isCamera(listing), limit: 2 },
-  { matches: (listing: ListingDescriptor) => /\borion\b/i.test(listing.title) && (listing.itemType === "lens" || listing.category === "Lenses"), limit: 2 },
+  { matches: (listing: ListingDescriptor) => /\borion\b/i.test(listing.title) && (listing.itemType === "lens" || listing.category === "Lenses" || (listing.itemType !== "camera-body" && listing.category === "Packages" && /\blens(?:es)?\b/i.test(listing.title))), limit: 2 },
   { matches: (listing: ListingDescriptor) => /\bred\b/i.test(listing.title) && isCamera(listing), limit: 2 },
 ] as const;
 

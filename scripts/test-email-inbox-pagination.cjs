@@ -96,8 +96,13 @@ ctx.db.query = table => {
   const component = fs.readFileSync(path.join(__dirname, "../src/components/admin/RentalInbox.tsx"), "utf8");
   const rentalConversation = fs.readFileSync(path.join(__dirname, "../src/components/rentals/RentalConversation.tsx"), "utf8");
   assert.match(component, /usePaginatedQuery\(\s*api\.emailInbox\.adminInboxPage/);
+  assert.match(component, /const emailUnread = emailInbox\?\.authorized\s*\? emailInbox\.items\.reduce/);
+  assert.match(component, /thread\.rentalConversation \? 0 : thread\.unreadOwner/);
+  assert.match(component, /Email, unread messages in recent threads/);
+  assert.match(component, /<details aria-label="Email routing status"/);
+  assert.match(component, /Configured · test needed/);
   assert.match(component, /emailPages\.loadMore\(50\)/);
-  assert.match(component, /Search loaded emails · load older to search further/);
+  assert.match(component, /No matches in loaded emails\. Load older emails to search further/);
   assert.match(component, /visibleEmails\s*=\s*emailItems\s*\.filter/);
   assert.match(component, /!thread\.rentalConversation/);
   assert.match(component, /linkedEmailMatches/);

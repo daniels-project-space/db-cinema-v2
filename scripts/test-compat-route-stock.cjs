@@ -57,6 +57,7 @@ const basket = [
 
 let refreshed = 0;
 let liveAvailable = true;
+let unknownCartDemand = false;
 let refreshFails = false;
 const calls = [];
 setMock("convex/browser", { ConvexHttpClient: class {
@@ -68,6 +69,7 @@ setMock("convex/browser", { ConvexHttpClient: class {
     if (name === "catalog.listListings") return [camera, standardLens, premiumLens].slice(0, args.limit ?? 500);
     if (name === "availability.forTimeSlots") return {
       available: liveAvailable ? 1 : 0,
+      unknownCartDemand,
       pickupSlots: liveAvailable ? ["10:00"] : [],
       returnSlots: liveAvailable ? ["18:00"] : [],
     };
@@ -85,6 +87,11 @@ const { POST } = load("src/app/api/compat/route.ts");
   assert.equal(calls[0], "refresh");
   assert.equal(response.body.upgrades[0]?.listingId, premiumLens._id, "the exact same-focal compatible premium lens is offered");
   assert.equal(response.body.upgrades[0]?.replaceListingId, standardLens._id);
+
+  unknownCartDemand = true;
+  const provisional = await POST({ json: async () => ({ items: basket }) });
+  assert.equal(provisional.body.upgrades.length, 0, "provisional picker slots cannot establish an upgrade's availability");
+  unknownCartDemand = false;
 
   liveAvailable = false;
   const unavailable = await POST({ json: async () => ({ items: basket }) });

@@ -22,6 +22,8 @@
  */
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { rentalWindow, STOCK_DAY } from "../shared/rentalWindow";
+import { isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid } from "../shared/renterRentalActionGate";
 
 type PaidCheckoutEvidence =
   | { status: "succeeded"; paymentIntentId: string; paidAt: number }
@@ -43,7 +45,8 @@ export const push = internalAction({
     const generation = claim.generation;
     let paidPendingStockAcknowledgement:any;
     async function result(ok: boolean, reason?: string, stockAcknowledgement?:any, deferred = false) {
-      await ctx.runMutation(internal.rmv2Delivery.record, { bookingId, revision, generation, ok, ...(reason ? { reason } : {}), ...(stockAcknowledgement?{stockAcknowledgement}:{}), ...(deferred ? {deferred:true} : {}), ...(paidPendingStockAcknowledgement ? {paidPendingStockAcknowledgement} : {}) });
+      const reviewFingerprint = (booking as typeof booking & {stockReviewFingerprint?:string}).stockReviewFingerprint;
+      await ctx.runMutation(internal.rmv2Delivery.record, { bookingId, revision, generation, ok, ...(reason ? { reason } : {}), ...(reason === "stock_reconciliation_needs_review" && reviewFingerprint ? {stockReviewFingerprint:reviewFingerprint} : {}), ...(stockAcknowledgement?{stockAcknowledgement}:{}), ...(deferred ? {deferred:true} : {}), ...(paidPendingStockAcknowledgement ? {paidPendingStockAcknowledgement} : {}) });
       return { ok, ...(reason ? { reason } : {}) };
     }
     const url = process.env.RMV2_WEBHOOK_URL;
@@ -55,29 +58,29 @@ export const push = internalAction({
       return result(false, "missing_config");
     }
 
-    const verification = booking.verification;
     // Every paid, unconfirmed Didit result remains a stock claim until an
     // explicit cancellation or return closes the booking. Acquire it before
     // mirroring the pending_review row: RM availability intentionally ignores
     // pending-review reservations, so reversing this order creates a gap if
     // the mirror succeeds but the following claim request is delayed or lost.
-    const paidPendingVerification = booking.status === "pending_verification" && verification?.provider === "didit" &&
-      typeof booking.checkoutPaidAt === "number" && Number.isSafeInteger(booking.checkoutPaidAt) && booking.checkoutPaidAt > 0;
+    const paidPendingVerification = isPaidPendingVerificationBooking(booking);
+    const stockNeedsReview = (booking as typeof booking & {stockReconciliation?:string}).stockReconciliation === "needs_review";
+    if (!stockNeedsReview && ((booking as typeof booking & {paidPendingTimestampInvalid?:boolean}).paidPendingTimestampInvalid || paidPendingVerificationTimestampInvalid(booking))) return result(false, "paid_pending_timestamp_invalid");
 
     try {
-      if (paidPendingVerification) {
+      if (paidPendingVerification && !stockNeedsReview) {
         // The generated API declaration predates this projection field; keep
         // the runtime payload tied to the explicit sync contract until Convex
         // codegen is available in the deployment workspace.
         const evidence = (booking as typeof booking & { paymentEvidence?: PaidCheckoutEvidence }).paymentEvidence;
         const physical = Array.isArray(booking.physicalReservations) ? booking.physicalReservations : [];
         if (!evidence || !physical.length) return result(false, "paid_pending_stock_evidence_missing");
-        const items = physical.map((row: any) => ({
-          itemId: row.rmv2ItemId,
-          start: row.start,
-          returnAt: row.end - (row.endExclusive ? 60 * 60 * 1000 : 0),
-          quantity: row.qty,
-        }));
+        const items = physical.map((row: any) => {
+          if (row.endExclusive) return { itemId: row.rmv2ItemId, start: row.start, returnAt: row.end - 3600000, quantity: row.qty };
+          if (!Number.isSafeInteger(row.start) || !Number.isSafeInteger(row.end) || row.start % STOCK_DAY || row.end % STOCK_DAY) throw Error("Invalid legacy stock dates");
+          const window = rentalWindow({ start: row.start, end: row.end, pickupTime: row.pickupTime, returnTime: row.returnTime });
+          return { itemId: row.rmv2ItemId, start: window.start, returnAt: window.end, quantity: row.qty };
+        });
         if (items.some((line: any) => typeof line.itemId !== "string" || !line.itemId ||
           !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.returnAt) || line.returnAt <= line.start ||
           !Number.isSafeInteger(line.quantity) || line.quantity < 1))
@@ -116,7 +119,7 @@ export const push = internalAction({
         console.error(
           `[rmv2_webhook] push rejected (${resp.status}) for booking ${bookingId}; fallback poll will reconcile`,
         );
-        return result(false, `http_${resp.status}`);
+        return result(false, stockNeedsReview ? "stock_reconciliation_needs_review" : `http_${resp.status}`);
       }
       const receipt = await resp.json();
       const applied = receipt?.appliedRevision === revision && ["applied", "unchanged"].includes(receipt?.outcome);
@@ -124,6 +127,10 @@ export const push = internalAction({
       const stock=(booking as typeof booking & {stockApplicationReceipt?:{kind?:string;swapId?:string;managerRequestId:string;fingerprint:string;executionKey:string;bookingRevision:number}}).stockApplicationReceipt,ack=receipt.stockAcknowledgement;
       const validRevision = Number.isSafeInteger(revision) && revision >= 0;
       const receiptMatchesPush = validRevision && receipt?.ok === true && receipt.version === 1 && receipt.bookingId === bookingId && receipt.receivedRevision === revision;
+      if (receiptMatchesPush && receipt.outcome === "ignored" && receipt.reason === "stock_reconciliation_needs_review" &&
+          (receipt.appliedRevision === null || Number.isSafeInteger(receipt.appliedRevision) && receipt.appliedRevision >= 0 && receipt.appliedRevision <= revision))
+        return result(false, "stock_reconciliation_needs_review");
+      if (stockNeedsReview) return result(false, "stock_reconciliation_needs_review");
       const deferredStock = receiptMatchesPush && !stock && receipt.outcome === "deferred_stock_claim" &&
         Number.isSafeInteger(receipt.appliedRevision) && receipt.appliedRevision >= 0 && receipt.appliedRevision === revision;
       const releaseReason = booking.status === "returned" ? "booking_returned" as const
@@ -148,15 +155,17 @@ export const push = internalAction({
         "[rmv2_webhook] push failed:",
         err instanceof Error ? err.message : err,
       );
-      return result(false, "fetch_error");
+      return result(false, stockNeedsReview ? "stock_reconciliation_needs_review" : "fetch_error");
     }
   },
 });
 
 export const retryDue = internalAction({ args: {}, handler: async ctx => {
   if(process.env.RMV2_OUTBOUND_ENABLED==="false")return;
-  await ctx.runAction((internal as any).bookingStockClaims.reconcile, {});
-  await ctx.runAction(internal.managerNotifications.retryDue, {});
+  try { await ctx.runAction((internal as any).bookingStockClaims.reconcile, {}); }
+  catch { console.error("[rmv2_webhook] booking stock reconciliation requires attention"); }
+  try { await ctx.runAction(internal.managerNotifications.retryDue, {}); }
+  catch { console.error("[rmv2_webhook] notification delivery requires attention"); }
   try{await ctx.runAction(internal.managerCheckoutStockPush.push, {});}catch{console.error("[rmv2_webhook] website checkout stock sync requires attention");}
   const bookings = await ctx.runQuery(internal.rmv2Delivery.due, {});
   for (const booking of bookings) {

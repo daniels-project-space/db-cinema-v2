@@ -33,6 +33,13 @@ function verifyHeroRenditionAssets() {
       assert.deepEqual(assets[variant].map(asset => [asset.width, asset.height]), Array(3).fill(expected[variant]), `The first, second and looping shot all use the same ${variant} frame size`);
     }
   }
+  const fidelity = spawnSync("ffmpeg", ["-hide_banner", "-i", path.join(root, "public/intro-mobile-portrait.mp4"), "-i", path.join(root, "public/intro.mp4"), "-filter_complex", "[1:v]crop=750:1080:(iw-750)/2:0[ref];[0:v][ref]ssim", "-f", "null", "-"], { encoding: "utf8" });
+  if (fidelity.error?.code !== "ENOENT") {
+    assert.equal(fidelity.status, 0, `ffmpeg compares the first portrait shot: ${fidelity.stderr}`);
+    const score = Number(fidelity.stderr.match(/All:([\d.]+)/)?.[1]);
+    assert(score >= 0.992, `The first portrait retains source detail (SSIM ${score})`);
+    assert(fs.statSync(path.join(root, "public/intro-mobile-portrait.mp4")).size <= 3_500_000, "The portrait rendition stays bounded for mobile connections");
+  }
   return assets;
 }
 
@@ -128,6 +135,7 @@ async function main() {
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
     await browser.cmd("Network.enable");
+    if (process.env.DBC_TEST_OPERA_UA === "1") await browser.cmd("Network.setUserAgentOverride", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 OPR/115.0.0.0" });
     await browser.cmd("Fetch.enable", { patterns: [{ urlPattern: "*intro.mp4", requestStage: "Request" }] });
     let resolveVideoRequest;
     const videoRequest = new Promise(resolve => { resolveVideoRequest = resolve; });
@@ -136,10 +144,11 @@ async function main() {
     });
     await browser.cmd("Page.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    if (process.env.DBC_TEST_OPERA_UA === "1") assert.match(await browser.evaluate("navigator.userAgent"), /\bOPR\/115\.0\.0\.0\b/, "The isolated Chromium fixture actually uses the Opera user-agent override");
     for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelectorAll('video').length===3`); attempt++) await wait(40);
     const sourceManifest = await browser.evaluate(`([...document.querySelectorAll('video')]).map(video=>[...video.querySelectorAll('source')].map(source=>({src:source.getAttribute('src'),media:source.getAttribute('media')})))`);
     assert.deepEqual(sourceManifest, [
-      [{ src: "/intro.mp4", media: "(min-width: 769px)" }, { src: "/intro-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/intro-mobile.mp4", media: null }],
+      [{ src: "/intro.mp4", media: "(min-width: 769px)" }, { src: "/intro-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/intro.mp4", media: "(orientation: landscape)" }, { src: "/intro-mobile.mp4", media: null }],
       [{ src: "/intro2.mp4", media: "(min-width: 769px)" }, { src: "/intro2-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/intro2-mobile.mp4", media: null }],
       [{ src: "/loop.mp4", media: "(min-width: 769px)" }, { src: "/loop-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/loop-mobile.mp4", media: null }],
     ], "The initial, second, and looping clips select matching desktop, mobile portrait and compact landscape encodes");
@@ -179,6 +188,11 @@ async function main() {
     assert(recoveredState.phase > 0.5, "The film continues beyond its initial decoded frame after the network recovers");
     assert.equal(recoveredState.cta, "1", "The visible CTA stays available after video recovery");
     assert.equal(recoveredState.button, false, "The manual fallback clears when video playback succeeds");
+    await browser.evaluate(`document.querySelectorAll('video')[1].dispatchEvent(new Event('error'))`);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "An error from the preloading next clip must not interrupt the currently playing first clip");
+    await browser.evaluate(`(()=>{const next=document.querySelectorAll('video')[1];Object.defineProperty(next,'paused',{configurable:true,get:()=>false});Object.defineProperty(next,'readyState',{configurable:true,get:()=>HTMLMediaElement.HAVE_CURRENT_DATA});next.dispatchEvent(new Event('waiting'))})()`);
+    await wait(2900);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "A buffering event from a preloading clip cannot interrupt the current shot");
     const recoveryShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-startup-recovery.png", Buffer.from(recoveryShot.data, "base64"));
     await browser.evaluate(`(()=>{const video=document.querySelector('video');Object.defineProperty(video,'readyState',{configurable:true,get:()=>HTMLMediaElement.HAVE_CURRENT_DATA});video.dispatchEvent(new Event('waiting'))})()`);
@@ -219,6 +233,21 @@ async function main() {
     const tabletPortraitState = await browser.evaluate(`(()=>({portrait:window.matchMedia('(max-width: 768px) and (orientation: portrait)').matches,source:document.querySelector('video')?.currentSrc}))()`);
     assert.equal(tabletPortraitState.portrait, true, "A 768px portrait viewport matches the portrait rendition instead of the compact landscape fallback");
     assert(tabletPortraitState.source.endsWith("/intro-mobile-portrait.mp4"), "The 768px portrait viewport selects the 750px portrait rendition");
+    await browser.cmd("Page.setDeviceMetricsOverride", { width: 740, height: 360, deviceScaleFactor: 1, mobile: true });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?landscape-quality=1` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0`); attempt++) await wait(50);
+    const landscapeState = await browser.evaluate(`(()=>{const video=document.querySelector('video');return{source:video.currentSrc,width:video.videoWidth,height:video.videoHeight,time:video.currentTime,fit:getComputedStyle(video).objectFit,position:getComputedStyle(video).objectPosition}})()`);
+    assert(landscapeState.source.endsWith("/intro.mp4") && landscapeState.width === 1920 && landscapeState.height === 1080 && landscapeState.time > 0, "Landscape mobile plays the original full-HD opening");
+    assert.equal(landscapeState.fit, "cover");assert.equal(landscapeState.position, "50% 50%", "The higher-resolution same-shot source preserves centered cover framing");
+    await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);window.__secondPlayAttempts=0;videos[1].play=()=>{window.__secondPlayAttempts++;return new Promise(()=>{})};videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('playing'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('playing'));})()`);
+    assert.equal(await browser.evaluate(`window.__secondPlayAttempts`), 1, "A repeated ended event from the previous shot cannot restart the next handoff");
+    await wait(150);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), true, "A late playing event from the previous shot cannot hide a stalled handoff to the second shot");
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?loop-transition=1` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0`); attempt++) await wait(50);
+    await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);videos[1].play=()=>new Promise(()=>{});videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));videos[1].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));})()`);
+    await wait(150);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), true, "A stalled handoff to the looping shot also exposes the fallback");
     console.log(`PASS HeroCinematic startup, slow-network recovery, source-selection, and matching-resolution media checks; assets=${JSON.stringify(assetMetadata)}; throttled=${JSON.stringify(slowNetworkState)}; c1 time=${recoveredState.phase.toFixed(2)}s. Screenshots: /tmp/dbc-hero-video-startup-network-wait.png, /tmp/dbc-hero-video-startup-slow-network.png, /tmp/dbc-hero-video-startup-recovery.png, /tmp/dbc-hero-video-stall-fallback.png, /tmp/dbc-hero-video-startup-mobile.png`);
   } finally {
     browser?.close();

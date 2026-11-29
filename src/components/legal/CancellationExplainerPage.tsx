@@ -47,10 +47,6 @@ export function CancellationExplainerPage({
                 <p className="text-[10px] font-semibold uppercase tracking-[.16em] text-white/40">Last updated</p>
                 <p className="mt-2 text-sm font-medium text-white/85">{doc.updated}</p>
               </div>
-              <a href="#full-policy-wording" className="col-span-2 flex items-center justify-between gap-3 rounded-2xl border border-white/[.08] bg-white/[.025] px-3 py-3 text-xs text-white/60 transition hover:border-accent-200/25 hover:text-white sm:px-4 lg:col-span-1">
-                <span>{doc.sections.length} sections · Full wording</span>
-                <span aria-hidden="true" className="text-accent-200">↓</span>
-              </a>
             </aside>
           </div>
           <div aria-hidden="true" className="h-px bg-gradient-to-r from-transparent via-accent-200/40 to-transparent" />

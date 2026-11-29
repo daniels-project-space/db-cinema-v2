@@ -1,17 +1,26 @@
 import { queueOwnerNotification } from "./adminPush";
 import { verificationValidUntil } from "../../shared/verificationProgress";
 import { queueCaseIdentityScan } from "./caseIdentity";
+import { reuseSourceSessionMatches } from "./verificationSourceIdentity";
+import { resolveRotatedVerificationSource } from "./verificationSourceFence";
 
 export async function approvedRestrictedIdentitySource(ctx:any, booking:any, sessionId?:string) {
   if (!booking || booking.idVerifyStatus !== "verified" || !booking.renterPersonKey || !["identity","selfie","address"].every(key=>booking.verificationChecks?.[key] === "approved")) return false;
   const now = Date.now();
   const bookingValidUntil = verificationValidUntil(booking);
-  if (bookingValidUntil === null || bookingValidUntil <= now) return false;
+  const existingRental = ["confirmed", "active"].includes(booking.status);
+  if (bookingValidUntil === null || (bookingValidUntil <= now && !existingRental)) return false;
   if (booking.idVerificationSource === "didit") return !!booking.diditSessionId && (!sessionId || booking.diditSessionId === sessionId);
   if (booking.idVerificationSource !== "reused_didit" || !booking.verificationReusedFrom || !booking.accountId) return false;
   const source = await ctx.db.get(booking.verificationReusedFrom);
+  if(source && !reuseSourceSessionMatches(booking,source)){
+    const rotated=await resolveRotatedVerificationSource(ctx,booking,source);
+    return !!rotated && rotated.record.personKey===booking.renterPersonKey && (!sessionId || sessionId===rotated.record.sessionId);
+  }
   const sourceValidUntil = verificationValidUntil(source);
-  return !!source && sourceValidUntil !== null && sourceValidUntil > now && source.accountId === booking.accountId && source.idVerifyStatus === "verified" && source.idVerificationSource === "didit" && !!source.diditSessionId && (!sessionId || source.diditSessionId === sessionId) && source.renterPersonKey === booking.renterPersonKey && ["identity","selfie","address"].every(key=>source.verificationChecks?.[key] === "approved");
+  const sourceApproved = source?.idVerifyStatus === "verified" || (existingRental && source?.idVerifyStatus === "requires_input" && source.verificationNote === "Your verification expired. Complete a new check before handover.");
+  const sameApproval = Number.isSafeInteger(source?.idVerifiedAt) && source.idVerifiedAt > 0 && source.idVerifiedAt === booking.idVerifiedAt;
+  return !!source && sameApproval && sourceValidUntil !== null && (sourceValidUntil > now || existingRental) && source.accountId === booking.accountId && sourceApproved && source.idVerificationSource === "didit" && reuseSourceSessionMatches(booking,source) && (!sessionId || source.diditSessionId === sessionId) && source.renterPersonKey === booking.renterPersonKey && ["identity","selfie","address"].every(key=>source.verificationChecks?.[key] === "approved");
 }
 
 export async function sameAccountApprovedDiditSource(ctx:any, booking:any, personKey:string) {

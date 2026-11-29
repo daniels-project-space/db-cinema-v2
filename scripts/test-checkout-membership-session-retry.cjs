@@ -10,7 +10,7 @@ async function runCase() {
   const membershipId = "membership-checkouts-retry";
   const requestId = "membership-request-retry-000000000000";
   const expiryThrowsPaid = scenario.includes("terms-refetch-paid");
-  const expirationRacesPaid = scenario === "params-no-stock-paid-race" || scenario.includes("terms-race-paid");
+  const expirationRacesPaid = scenario === "params-no-stock-paid-race" || scenario.includes("terms-race-paid") || scenario.includes("pickup-race-paid");
   const providerPaid = scenario.includes("paid") && !expirationRacesPaid && !expiryThrowsPaid;
   const paymentSession = {
     id: "cs-membership-retry",
@@ -110,8 +110,8 @@ async function runCase() {
   const { AGREEMENTS } = harness.load("src/lib/legal.ts");
   const { MEMBERSHIP_TERMS_VERSION } = harness.load("shared/membership.ts");
   const args = {
-    items: [{ listingId: "listings-fixture", title: "Fixture camera", start: 1_900_000_000_000, end: 1_900_086_400_000, qty: 1, total: 100, deposit: 50 }],
-    customer: { email: "renter@example.invalid", name: "Fixture Renter", billingAddress: "123 Fixture Street, London" },
+    items: [{ listingId: "listings-fixture", title: "Fixture camera", start: Date.UTC(2035,0,1), end: Date.UTC(2035,0,2), qty: 1, total: 100, deposit: 50 }],
+    customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London SW1A 1AA", billingPostcode: "SW1A 1AA" },
     fulfilment: "pickup",
     deliveryFee: 0,
     expectedTotalDue: 100,
@@ -121,13 +121,22 @@ async function runCase() {
     agreement: { name: "Fixture Renter", requestId: "combined-rental-membership-retry-0001", securityHoldConsent: true, laterChargeConsent: true, documents: AGREEMENTS.map(({kind,version})=>({kind,version})) },
     selectedMembership: { requestId, intro: "none", tier: "pro", termsVersion: MEMBERSHIP_TERMS_VERSION },
   };
+  if(scenario.includes("pickup-")){args.items[0].start=Date.UTC(2020,0,1);args.items[0].end=Date.UTC(2020,0,2);}
+  if(scenario === "prior-attempt-legacy-postcode") delete args.customer.billingPostcode;
   if(scenario.includes("stale-terms")||scenario.includes("terms-race-paid")||expiryThrowsPaid) args.agreement.documents[0].version="expired-version";
   if(scenario.includes("stale-membership")) args.selectedMembership.termsVersion="expired-membership-version";
   const ctx = {
-    runQuery: async ref => {
+    runQuery: async (ref, queryArgs) => {
       trace.push(`query:${ref}`);
       if (ref === "settings.get") return { acceptingOrders: true };
-      if (ref === "bookings.checkoutAttempt") return scenario === "unlinked-session" || scenario.includes("stale-quote-session") ? null : { ...priorAttempt, sessionId: bookingSessionId };
+      if (ref === "bookings.checkoutAttempt") {
+        if (scenario.startsWith("prior-attempt-legacy")) {
+          const { billingPostcode, ...oldCustomer } = args.customer;
+          const oldFingerprint = require('node:crypto').createHash('sha256').update(harness.load('shared/rentalAgreement.ts').agreementRequestFingerprint({ ...args, customer: oldCustomer, token: undefined })).digest('hex');
+          assert.equal(queryArgs.checkoutInputFingerprint, oldFingerprint, "A new postcode field cannot change an existing signed-checkout fingerprint");
+        }
+        return scenario === "unlinked-session" || scenario.includes("stale-quote-session") ? null : { ...priorAttempt, sessionId: bookingSessionId };
+      }
       if (ref === "membershipBenefits.byRequest") return existing;
       if (ref === "bookings.assertCheckoutReservation") {
         trace.push("reservation.assert");
@@ -177,6 +186,18 @@ async function runCase() {
     },
   };
 
+  if (scenario.includes("pickup-")) {
+    if(scenario.includes("paid")) {
+      const result=await checkout.start.handler(ctx,args);
+      assert.deepEqual(result,{bookingId,alreadyPaid:true,sessionId:paymentSession.id},"A paid session is reconciled even if pickup is past");
+      if(scenario.includes("race"))assert(trace.includes("stripe.expire"),"An expiry racing payment is reconciled");
+      assert(trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
+    } else {
+      await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED"&&/pickup time has passed/i.test(error.data.message));
+      assert(trace.includes("stripe.expire"));assert(trace.includes("mutation:bookings.expireUnpaidPending"));assert(!trace.includes("reservation.assert"));
+    }
+    console.log("PASS past pickup closes open unpaid checkout without disrupting paid reconciliation.");return;
+  }
   if (scenario === "unlinked-session") {
     await assert.rejects(checkout.start.handler(ctx, args), /not attached to a rental/i);
     assert.equal(retrieveCount, 0, "An unrelated membership-only Session is never returned as a rental checkout URL");
@@ -231,7 +252,7 @@ async function runCase() {
 
   if (scenario.startsWith("prior-attempt-") && !scenario.includes("no-stock")) {
     const result = await checkout.start.handler(ctx, args);
-    assert.deepEqual(result, { url: paymentSession.url });
+    assert.deepEqual(result, { url: paymentSession.url, sessionId: paymentSession.id });
     assert.equal(retrieveCount, 1);
     assert.equal(createCount, 0);
     assert(trace.indexOf("stripe.retrieve") < trace.indexOf("reservation.assert"));
@@ -270,7 +291,7 @@ async function runCase() {
     assert.equal(existing.sessionId, paymentSession.id, "The membership row records the idempotent Stripe result before booking bind failure");
     assert.equal(bookingSessionId, undefined, "The simulated failure leaves the booking unbound");
     const result = await checkout.start.handler(ctx, args);
-    assert.deepEqual(result, { url: paymentSession.url }, "Retry recovers the existing open Session and returns its URL");
+    assert.deepEqual(result, { url: paymentSession.url, sessionId: paymentSession.id }, "Retry recovers the existing open Session and returns its URL and identity");
     assert.equal(createCount, 1, "Retry retrieves the existing provider Session instead of creating another");
     assert.equal(retrieveCount, 1);
     assert.equal(bookingSessionId, paymentSession.id, "The retry repairs the booking-to-Session binding");
@@ -305,7 +326,7 @@ async function runCase() {
     assert(!trace.includes("mutation:bookings.confirm"));
     console.log("PASS complete/unpaid membership Session remains pending and cannot be paid twice.");
   } else {
-    assert.deepEqual(result, { url: paymentSession.url });
+    assert.deepEqual(result, { url: paymentSession.url, sessionId: paymentSession.id });
     assert.equal(retrieveCount, 0);
     assert.equal(createCount, 1);
     assert(trace.indexOf("mutation:bookings.bindCheckoutSession") < trace.length);
@@ -316,6 +337,11 @@ async function runCase() {
 
 async function runSuite() {
   const cases = [
+    "prior-attempt-pickup-passed",
+    "session-pickup-passed",
+    "params-pickup-passed",
+    "session-pickup-race-paid",
+    "session-pickup-already-paid",
     "partial-bind",
     "session-paid",
     "session-expired",
@@ -327,6 +353,8 @@ async function runSuite() {
     "params-wrong-metadata",
     "session-no-stock",
     "prior-attempt-open",
+    "prior-attempt-legacy-postcode",
+    "prior-attempt-legacy-with-postcode",
     "prior-attempt-no-stock",
     "params-no-stock",
     "params-no-stock-paid-race",

@@ -1,18 +1,20 @@
 const assert=require('node:assert/strict'),fs=require('node:fs');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
 let refunded=2000,holdStatus='canceled';
-class Stripe { constructor(){this.refunds={list:()=>({async *[Symbol.asyncIterator](){yield {id:'re_security',amount:refunded,currency:'gbp',status:'succeeded'}}})};this.paymentIntents={retrieve:async()=>({status:holdStatus,amount_received:0})};} }
+class Stripe { constructor(){this.refunds={list:()=>({async *[Symbol.asyncIterator](){yield {id:'re_security',amount:refunded,currency:'gbp',status:'succeeded'}}})};this.paymentIntents={retrieve:async id=>({id,status:holdStatus,amount_received:0})};} }
 setMock('stripe',{default:Stripe});
 const reviews=load('convex/reviews.ts'),invitations=load('convex/reviewInvitations.ts'),actions=load('convex/reviewActions.ts');
 const {reviewSettlementFingerprint}=load('convex/lib/reviewEligibility.ts');const {reviewContext}=load('convex/lib/reviewContext.ts');
 const {reviewIncentiveDisclosure}=load('shared/reviewDisclosure.ts');
 const {REVIEW_PRIZE_GBP}=load('shared/reviewPrize.ts');
-const account=put('accounts',{email:'review@test.invalid',name:'Reviewer',avatarStorageId:'avatar',avatarOwnedStorageId:'avatar'});
+const account=put('accounts',{email:'review@test.invalid',normalizedEmail:'review@test.invalid',emailVerifiedAt:Date.now()-1000,name:'Reviewer',avatarStorageId:'avatar',avatarOwnedStorageId:'avatar'});
+put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
 put('sessions',{token:'owner',accountId:account._id,expiresAt:Date.now()+100000});
 put('sessions',{token:'expired',accountId:account._id,expiresAt:Date.now()-1});
 const foreign=put('accounts',{email:'other@test.invalid'});put('sessions',{token:'foreign',accountId:foreign._id,expiresAt:Date.now()+100000});
 const booking=put('bookings',{status:'returned',idVerifyStatus:'verified',guestEmail:account.email,total:120,paidConfirmedAt:Date.now()-3*86400000,depositAmount:20,depositRefundAmount:20,depositRefunded:true,stripePaymentIntentId:'pi_card',stripeDepositIntentId:'pi_hold',depositHoldAmount:40,depositHoldStatus:'released',pickedUpAt:Date.now()-3*86400000,actualReturnedAt:Date.now()-2*86400000,returnDecision:{actualReturnedAt:Date.now()-2*86400000,inspection:[{key:'camera',condition:'good'}]},reviewFollowUpDueAt:Date.now()-1,lineItems:[{title:'Camera',listingId:'gear',start:0,end:0}]});
-const ctx={db,storage:{getUrl:async id=>'https://storage.test/'+id},runQuery:async(ref,args)=>invitations.ownedContext.handler(ctx,args),runMutation:async(ref,args)=>invitations.recordEligibility.handler(ctx,args)};
+const scheduled=[];
+const ctx={db,storage:{getUrl:async id=>'https://storage.test/'+id},scheduler:{runAfter:async(delay,ref,args)=>scheduled.push({delay,ref,args})},runQuery:async(ref,args)=>invitations.ownedContext.handler(ctx,args),runMutation:async(ref,args)=>invitations.recordEligibility.handler(ctx,args)};
 const args={token:'owner',bookingId:booking._id,rating:5,text:'Excellent camera rental and helpful team.'};
 const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process.env.STRIPE_SECRET_KEY='fixture';process.env.ADMIN_TOKEN='review-admin-test';
 (async()=>{
@@ -37,9 +39,16 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  await assert.rejects(reviews.submitNative.handler(ctx,args),/fully settled/);
  refunded=1999;assert.equal((await actions.checkEligibility.handler(ctx,args)).eligible,false);assert.equal((tables.get('messages')??[]).length,0);
  refunded=2000;holdStatus='requires_capture';assert.equal((await actions.checkEligibility.handler(ctx,args)).eligible,false);
- holdStatus='canceled';assert.equal((await actions.checkEligibility.handler(ctx,args)).eligible,true);assert.equal(tables.get('messages').length,1);
+ holdStatus='canceled';const originalReturn=booking.actualReturnedAt;await db.patch(booking._id,{actualReturnedAt:Date.now()+86400000});
+ const originalReviewDue=booking.reviewFollowUpDueAt;
+ assert.equal((await actions.checkEligibility.handler(ctx,args)).eligible,false,'A future return cannot qualify a renter for a review');
+ assert.equal(booking.reviewFollowUpDueAt,originalReviewDue,'Rejected return evidence cannot postpone the valid review schedule');
+ await assert.rejects(reviews.submitNative.handler(ctx,args),/fully settled/,'A future return cannot be submitted through the native review handler');
+ assert.equal((tables.get('messages')??[]).length,0,'A future return cannot enqueue a review invitation');
+ await db.patch(booking._id,{actualReturnedAt:originalReturn});assert.equal((await actions.checkEligibility.handler(ctx,args)).eligible,true);assert.equal(tables.get('messages').length,1);
+ const reviewEmails=tables.get('rental_email_deliveries');assert.equal(reviewEmails.length,1);assert.equal(reviewEmails[0].kind,'review');assert.equal(reviewEmails[0].reviewChatCompanion,true);assert.equal(scheduled.length,1);assert.equal(scheduled[0].args.deliveryId,reviewEmails[0]._id,'The chat companion email is scheduled for the same rental');
  assert(tables.get('messages')[0].text.includes(`[Leave your rental review](https://dbcinemarentals.com/account?rental=${booking._id}&review=1#rental-review-${booking._id})`),'Chat invitation contains a directly clickable review-form link');
- await actions.checkEligibility.handler(ctx,args);assert.equal(tables.get('messages').length,1,'one invitation on retries');
+ await actions.checkEligibility.handler(ctx,args);assert.equal(tables.get('messages').length,1,'one invitation on retries');assert.equal(reviewEmails.length,1,'one review email on retries');assert.equal(scheduled.length,1,'retries do not schedule duplicate emails');
  await assert.rejects(reviews.submitNative.handler(ctx,{...args,rating:4.5}),/1-5/);
  await assert.rejects(reviews.submitNative.handler(ctx,{...args,text:'Short'}),/10/);
  await db.patch(booking._id,{depositKept:1});await assert.rejects(reviews.submitNative.handler(ctx,args),/fully settled/);
@@ -161,7 +170,7 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  put('reviews',{source:'native',published:false,author:'Private review',rating:5,text:'This review must not be public.',date:Date.now()+1000});
  const expanded=await reviews.listNativePublished.handler(ctx,{limit:1000});assert.equal(expanded.length,100,'The public native feed is bounded to 100 reviews');assert(expanded.every(review=>review.source==='native'&&review.author!=='Private review'));assert.deepEqual([...new Set(expanded.map(review=>review.rating))].sort(),[1,2,3,4,5],'The expanded feed does not suppress lower ratings');assert(carouselUi.includes('limit: 100'),'The carousel requests up to 100 actual website reviews');
  const reviewForm=fs.readFileSync('src/components/account/BookingReview.tsx','utf8'),moderationUi=fs.readFileSync('src/components/admin/NativeReviewModeration.tsx','utf8'),adminPage=fs.readFileSync('src/app/admin/page.tsx','utf8');
- assert(reviewForm.includes('Submit review')&&reviewForm.includes('It will appear after a team review')&&reviewForm.includes('do not affect your Encore level')&&!reviewForm.includes('Publish review'),'Renter confirmation accurately distinguishes submission from publication and does not imply a loyalty reward');
+ assert(reviewForm.includes('Submit review')&&reviewForm.includes('It will appear after a team review')&&reviewForm.includes('may count toward Encore')&&reviewForm.includes('Every rating counts')&&!reviewForm.includes('do not affect your Encore level')&&!reviewForm.includes('Publish review'),'Renter confirmation distinguishes moderation and accurately discloses possible Encore progress without guaranteeing it');
  assert(moderationUi.includes('api.reviews.adminPendingNative')&&moderationUi.includes('Approve & publish')&&moderationUi.includes('Keep private'),'Admins have a discoverable moderation queue with explicit publish/reject actions');assert(adminPage.includes('href="/admin/reviews"'),'The authenticated admin workspace links to the moderation queue');
  console.log('PASS reviews: rental eligibility and native review; source rating/photo verification gates; authorized export validation; visible homepage placement/navigation; idempotent source-ID upserts; invalid and unauthorized imports denied.');
 })().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{if(old===undefined)delete process.env.STRIPE_SECRET_KEY;else process.env.STRIPE_SECRET_KEY=old;if(oldAdmin===undefined)delete process.env.ADMIN_TOKEN;else process.env.ADMIN_TOKEN=oldAdmin});

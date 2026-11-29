@@ -11,7 +11,11 @@ const helperModule = new Module(helperPath, module);
 helperModule.filename = helperPath;
 helperModule.paths = Module._nodeModulePaths(path.dirname(helperPath));
 helperModule._compile(compiled.outputFiles[0].text, helperPath);
-const { chatNotificationOfferKey, clearChatNotificationOfferDismissal, dismissChatNotificationOffer, isChatNotificationOfferDismissed, isChatNotificationOfferReady, latestAnsweredQuestionReplyId } = helperModule.exports;
+const { chatNotificationOfferKey, chatNotificationSetupUrl, clearChatNotificationOfferDismissal, dismissChatNotificationOffer, isChatNotificationOfferDismissed, isChatNotificationOfferReady, latestAnsweredQuestionReplyId, visibleChatNotificationOfferAnchor } = helperModule.exports;
+
+assert.equal(chatNotificationSetupUrl(null),'/account?conversation=general#chat','General support remains selected even when active rentals exist');
+assert.equal(chatNotificationSetupUrl('booking-1'),'/account?rental=booking-1#chat','A rental chat remains selected in notification setup');
+assert.equal(chatNotificationSetupUrl('booking&next=other'),'/account?rental=booking%26next%3Dother#chat','A rental identifier cannot inject navigation parameters');
 
 const oldHistory = [
   { _id: "renter-old", sender: "renter", text: "An earlier question" },
@@ -22,6 +26,10 @@ const currentUnanswered = [...oldHistory, { _id: "renter-current", sender: "rent
 assert.equal(latestAnsweredQuestionReplyId(currentUnanswered), null, "the prompt waits until Gaffer answers the renter's current question");
 const currentAnswered = [...currentUnanswered, { _id: "bot-current", sender: "bot", text: "The current answer" }];
 assert.equal(latestAnsweredQuestionReplyId(currentAnswered), "bot-current", "the prompt follows the answer to the latest renter question, not old history");
+assert.equal(visibleChatNotificationOfferAnchor(currentAnswered, "bot-old"), "bot-old", "a loaded original answer retains the original placement");
+assert.equal(visibleChatNotificationOfferAnchor(currentAnswered.slice(2), "bot-old"), null, "an unloaded first answer cannot be replaced by an unverified proactive message");
+assert.equal(visibleChatNotificationOfferAnchor(currentUnanswered.slice(2), "bot-old"), null, "an absent first answer does not prompt before the current question is answered");
+assert.equal(visibleChatNotificationOfferAnchor(currentAnswered, null), null, "no prompt appears before the server records a first answer");
 assert.equal(latestAnsweredQuestionReplyId([...currentAnswered, { _id: "renter-next", sender: "renter", text: "Another question" }]), null, "a later unanswered message never places the prompt before the answer");
 const humanFirstAnswered = [
   { _id: "renter-human-first", sender: "renter", text: "Can someone help me?" },
@@ -30,9 +38,11 @@ const humanFirstAnswered = [
 assert.equal(latestAnsweredQuestionReplyId(humanFirstAnswered), "owner-first-answer", "an owner-first support reply also anchors the invitation after the renter has received an answer");
 assert.equal(latestAnsweredQuestionReplyId([...humanFirstAnswered, { _id: "renter-follow-up", sender: "renter", text: "One more question" }]), null, "a human answer never causes the invitation to appear before the renter's next question is answered");
 assert.equal(latestAnsweredQuestionReplyId([{ _id: "renter-question", sender: "renter", text: "Question" }, { _id: "system-note", sender: "system", text: "A system note" }]), null, "system messages are not treated as customer-facing answers");
-assert.equal(isChatNotificationOfferReady("bot-current", null), false, "the notification invitation waits while the answer is still streaming");
-assert.equal(isChatNotificationOfferReady("bot-current", "bot-old"), false, "a completed earlier answer cannot release the invitation for a new answer");
-assert.equal(isChatNotificationOfferReady("bot-current", "bot-current"), true, "the invitation appears immediately after the current answer finishes streaming");
+assert.equal(isChatNotificationOfferReady("bot-current", null, true), false, "the notification invitation waits while the answer is still streaming");
+assert.equal(isChatNotificationOfferReady("bot-current", "bot-old", true), false, "a completed earlier answer cannot release the invitation for a new answer");
+assert.equal(isChatNotificationOfferReady("bot-current", "bot-current", true), true, "the invitation appears immediately after the current answer finishes streaming");
+assert.equal(isChatNotificationOfferReady("bot-current", null, false), true, "an answer shown in full before a later message also displays the invitation");
+assert.equal(isChatNotificationOfferReady(null, null, false), false, "a missing answer never displays an invitation");
 
 function createStorage() {
   const values = new Map();
@@ -67,20 +77,20 @@ const storefrontSetupAction = botBubble.match(/function openNotificationSetup\(\
 assert.match(storefrontSetupAction, /sessionStorage\.setItem\("dbc_open_chat_notification_settings", "1"\)/, "the storefront enable button hands off to the persistent notification setup");
 assert.doesNotMatch(storefrontSetupAction, /dismissChatNotificationOffer|setNotificationOfferDismissed/, "opening setup does not dismiss the invitation");
 assert.match(botBubble, /onClick=\{openNotificationSetup\}/, "the real storefront enable button uses the one-time handoff");
-assert.match(botBubble, /const notificationPromptReplyId = accountThread \? latestAnsweredQuestionReplyId\(accountThread\) : null;/, "the prompt is anchored to the latest answered renter question, not stale account history");
+assert.match(botBubble, /accountThread\?\.find\(message => message\.notificationPromptAnchor\)/, "the storefront uses the server's actual answer anchor, not proactive messages");
 assert.match(botBubble, /onStreamComplete=\{m\.id && m\.id === notificationPromptReplyId \? \(\) => setStreamedNotificationReplyId\(m\.id!\) : undefined\}/, "the exact answer completion releases the notification invitation");
-assert.match(botBubble, /isChatNotificationOfferReady\(notificationPromptReplyId, streamedNotificationReplyId\)/, "the invitation waits until Gaffer's answer has finished typing");
+assert.match(botBubble, /isChatNotificationOfferReady\(notificationPromptReplyId, streamedNotificationReplyId, m\.role === "assistant" && mi === msgs\.length - 1 && !busy\)/, "the invitation follows the same streaming condition as the answer");
 assert.match(botBubble, /m\.id === notificationPromptReplyId/, "the chat-alert prompt is placed immediately after that answer");
-assert.match(botBubble, /Open setup, then choose “Enable notifications\.” On iPhone or iPad, add this site to your Home Screen first\./, "the prompt explains the second permission step and iPhone setup accurately");
-assert.match(botBubble, /<Link href="\/account#chat"[\s\S]*?>Open setup<\/Link>/, "the chat CTA opens the account notification setup rather than claiming to grant permission directly");
+assert.equal((botBubble.match(/Get replies here with chat alerts\. On iPhone or iPad, add this site to your Home Screen first\./g) ?? []).length, 2, "both storefront invitation paths explain alerts and iPhone setup consistently");
+assert.match(botBubble, /<Link href=\{chatNotificationSetupUrl\(rentalBookingId\)\}[\s\S]*?>Open setup<\/Link>/, "the chat CTA opens notification setup on the selected conversation");
 assert.doesNotMatch(botBubble, /Tap to enable|>Turn on notifications<\/Link>/, "chat copy does not imply the navigation tap itself enables browser permission");
 const rentalInvitationAction = rentalConversation.match(/function dismissNotificationInvitation\(openSettings: boolean\)\s*\{([\s\S]*?)\n  \}/)?.[1] ?? "";
 assert.match(rentalInvitationAction, /if \(openSettings\)\s*\{\s*window\.dispatchEvent\(new Event\("dbc:open-renter-notifications"\)\);\s*return;/, "the in-chat enable action opens persistent notification settings");
 assert.doesNotMatch(rentalInvitationAction.split("if (openSettings)")[1]?.split("dismissChatNotificationOffer")[0] ?? "", /dismissChatNotificationOffer|setNotificationInvitation/, "opening settings leaves the invitation visible until permission is active or Not now is chosen");
 assert.match(rentalInvitationAction, /dismissChatNotificationOffer\(String\(invitationAccount\)\)[\s\S]*setNotificationInvitation\(\{ id: invitationId, visible: false \}\)/, "choosing Not now dismisses the in-chat invitation");
 assert.ok(notificationBell.includes("const openFromChat=()=>{if(panelRef.current){panelRef.current.focus();return;}focusOnOpen.current=true;setOpen(true);};") && notificationBell.includes('window.addEventListener("dbc:open-renter-notifications",openFromChat)'), "the persistent bell opens setup without requiring the invitation to disappear");
-assert.match(rentalConversation, /notificationInvitation\?\.id === String\(m\._id\) && notificationInvitation\.visible/, "only the anchored first-answer card is displayed in a rental conversation");
-assert.match(rentalConversation, /notificationDesktop[^>]*>Open setup, then choose Enable notifications for this device\./, "desktop invitation copy is relevant to the current device");
-assert.match(rentalConversation, /onClick=\{\(\) => dismissNotificationInvitation\(true\)\}>Open setup<\/button>/, "rental-chat CTA opens the notification panel without pretending to grant permission");
+assert.match(rentalConversation, /visibleInvitationId === String\(m\._id\) && notificationInvitation\?\.id === invitationId && notificationInvitation\?\.visible/, "the invitation stays bound to the current conversation and is placed after an answered question");
+assert.match(rentalConversation, /notificationDesktop[^>]*>Turn on chat alerts to get replies here\. Installing the app is optional\./, "desktop invitation clearly explains chat alerts");
+assert.match(rentalConversation, /onClick=\{\(\) => dismissNotificationInvitation\(true\)\}>Set up chat alerts<\/button>/, "rental-chat CTA opens the notification panel without pretending to grant permission");
 
 console.log("PASS chat notification invitation: first-answer anchor, persistent setup handoff, Not now dismissal, account/device scoping, and reset.");

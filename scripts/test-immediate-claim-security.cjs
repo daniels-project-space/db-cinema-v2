@@ -20,7 +20,7 @@ process.env.INVOICE_SECRET='fixture-invoice-secret';
 process.env.STRIPE_SECRET_KEY='sk_test_fixture';
 process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';
 const account=put('accounts',{email:'renter@example.invalid',emailVerifiedAt:Date.now(),name:'Fixture renter'});
-const line={listingId:'listing-immediate-fixture',title:'Cinema camera',qty:1,start:Date.now()-2*86400000,end:Date.now()-86400000,lineTotal:100};
+const line={listingId:'listing-immediate-fixture',title:'Cinema camera',qty:1,start:Date.now()-2*86400000,end:Date.now()-86400000,lineTotal:100,dailyRate:20};
 const evidenceBytes=new Map();
 const pdfBytes=Buffer.from('%PDF-fixture-assessment-invoice');
 const originalFetch=global.fetch;
@@ -92,6 +92,18 @@ function rental(policyVersion,agreementVersion){
 }
 (async()=>{
  const v1=security.SETUP_INTENT_SECURITY_POLICY_VERSION;
+ {
+ const delayedReturn=rental(v1,'2026-11-v21'),delayedAt=delayedReturn.actualReturnedAt;
+ const delayedEvidence=await makeEvidence(delayedReturn,'delayed-return-frozen');
+ const delayedReason='Permanent casing damage supported by the inspection.';
+ delayedReturn.returnDecision={actualReturnedAt:delayedAt,damageKept:20,depositKept:0,claimBasis:'severe_cosmetic_damage',damageNote:delayedReason,claimItemKey:'fixture-item',claimEvidenceIds:[delayedEvidence],chargeLate:false,ownerClaimAuthorizedAt:Date.now(),inspection:[{key:'fixture-item',title:line.title,condition:'issue',details:delayedReason,openCase:false}]};
+ const delayedKey=`return-${String(delayedReturn._id).replace(/[^A-Za-z0-9-]/g,'-').slice(-36)}-${Math.trunc(delayedAt)}-combined`;
+ const delayedClaim={bookingId:delayedReturn._id,requestId:delayedKey,kind:'damage',claimBasis:'severe_cosmetic_damage',itemKey:'fixture-item',evidenceIds:[delayedEvidence],returnAssessment:{damageAmountPence:2000,damageOffsetPence:0,damageReason:delayedReason,lateAmountPence:0,lateReason:''},amount:20,reason:`Damage/loss 20.00: ${delayedReason}`,immediate:false};
+ const delayedClaimId=await state.prepareFromFrozenReturnDecision.handler(ctx,delayedClaim);
+ assert.equal((await db.get(delayedClaimId)).state,'notice_pending','Historical owner-authorized returns still prepare the seven-day notice');
+ assert.equal(await state.prepareFromFrozenReturnDecision.handler(ctx,delayedClaim),delayedClaimId,'A delayed return retry reuses the same assessment');
+ await assert.rejects(state.prepareFromFrozenReturnDecision.handler(ctx,{...delayedClaim,amount:19}),/combined claim does not match/,'A delayed retry cannot alter the authorized amount');
+ }
  for(const version of ['2026-11-v20','2026-11-v21']){
   const old=rental(v1,version);
   assert.equal(consent.assertSavedCardConsent(old),100,`historical ${version} consent remains valid`);
@@ -129,6 +141,8 @@ function rental(policyVersion,agreementVersion){
  }
  const clean= rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
  assert.equal(consent.assertSavedCardConsent(clean),100);consent.assertSavedCardCollection(clean);
+ const freshSnapshot=JSON.parse(agreement.snapshotAgreement({...clean,agreementReplacementValues:clean.replacementValues},clean.agreementSignedAt,100,0));
+ assert.deepEqual(freshSnapshot.particulars.replacementValues,clean.replacementValues,'new signatures retain the authoritative original replacement values');
  const highValue=rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
  highValue.replacementValues=[{listingId:line.listingId,unitPence:450000}];
  highValue.savedCardLimit=250;
@@ -138,6 +152,16 @@ function rental(policyVersion,agreementVersion){
  highValue.savedCardConsentText=highSnapshot.particulars.savedCardConsent;
  highValue.agreementSnapshot=JSON.stringify(highSnapshot);
  assert.equal(consent.assertSavedCardConsent(highValue),250,'v27 validates the scaled cap against the saved equipment value');
+ const signedOriginal=JSON.parse(highValue.agreementSnapshot);
+ signedOriginal.particulars.replacementValues=[{listingId:line.listingId,unitPence:450000}];
+ const amended={...highValue,agreementSnapshot:JSON.stringify(signedOriginal),lineItems:[{...line,listingId:'replacement-fixture'}],replacementValues:[{listingId:'replacement-fixture',unitPence:300000}]};
+ assert.equal(consent.assertSavedCardConsent(amended),250,'a lower-value equipment swap preserves the signed original ceiling');
+ assert.doesNotThrow(()=>consent.assertScaledEquipmentChangeConsent(amended,4000),'an addition below the retained signed ceiling is permitted');
+ assert.throws(()=>consent.assertScaledEquipmentChangeConsent(amended,5000),/separate renter consent/,'an addition cannot silently increase the signed ceiling');
+ assert.throws(()=>consent.assertScaledEquipmentChangeConsent(highValue,4000),/separate renter consent/,'legacy consent without original values cannot be reinterpreted after a lower-value change');
+ assert.throws(()=>consent.assertSavedCardConsent({...amended,replacementValues:[{listingId:'replacement-fixture',unitPence:500000}]}),/missing or inconsistent/,'an equipment update above the signed cap fails closed');
+ const missingSignedValue=JSON.parse(amended.agreementSnapshot);missingSignedValue.particulars.replacementValues=[];
+ assert.throws(()=>consent.assertSavedCardConsent({...amended,agreementSnapshot:JSON.stringify(missingSignedValue)}),/missing or inconsistent/,'missing signed equipment values cannot establish consent');
  assert.throws(()=>consent.assertSavedCardConsent({...highValue,savedCardLimit:200}),/missing or inconsistent/,'v27 rejects a mismatched equipment-value cap');
  const historicalHighValue=rental(immediate,'2026-11-v26');historicalHighValue.replacementValues=[{listingId:line.listingId,unitPence:450000}];historicalHighValue.savedCardLimit=250;
  const historicalHighSnapshot=JSON.parse(historicalHighValue.agreementSnapshot);historicalHighSnapshot.particulars.savedCardLimit=250;historicalHighSnapshot.particulars.savedCardConsent=consent.immediateClaimConsentText(250,'2026-11-v26');historicalHighValue.savedCardConsentText=historicalHighSnapshot.particulars.savedCardConsent;historicalHighValue.agreementSnapshot=JSON.stringify(historicalHighSnapshot);
@@ -209,6 +233,9 @@ function rental(policyVersion,agreementVersion){
  const lateItemisation=`Late fee 20.00: ${lateReason}`;
  const beforeLateEvidenceFailure=createCalls;
  await assert.rejects(state.prepare.handler(ctx,{token:owner,bookingId:lateReturn._id,requestId:'late-claim-without-evidence-0001',kind:'late',amount:20,reason:lateReason,immediate:true}),/one combined, frozen itemised/,'the shared saved-card claim boundary rejects a second standalone return claim');
+ await db.patch(lateReturn._id,{lineItems:[{...line,dailyRate:undefined}]});
+ await assert.rejects(state.prepareFromFrozenReturnDecision.handler(ctx,{token:owner,bookingId:lateReturn._id,requestId:lateRequestId,kind:'late',evidenceIds:[lateEvidence],returnAssessment:lateAssessment,amount:20,reason:lateItemisation,immediate:true}),/late rate needs reconciliation/,'a combined claim still fails closed when the saved late rate is ambiguous');
+ await db.patch(lateReturn._id,{lineItems:[line]});
  await assert.rejects(actions.submitReturnDecisionClaim.handler(actionCtx,{token:owner,bookingId:lateReturn._id,requestId:lateRequestId,kind:'late',returnAssessment:lateAssessment,amount:20,reason:lateItemisation}),/combined claim does not match the frozen owner-authorized return decision/,'a return replay cannot omit evidence frozen with its late claim');
  await assert.rejects(actions.submitReturnDecisionClaim.handler(actionCtx,{token:owner,bookingId:lateReturn._id,requestId:lateRequestId,kind:'late',evidenceIds:[cleanEvidence],returnAssessment:lateAssessment,amount:20,reason:lateItemisation}),/combined claim does not match the frozen owner-authorized return decision/,'a return replay cannot substitute a different evidence file');
  assert.equal(createCalls,beforeLateEvidenceFailure,'missing or substituted late-claim evidence never reaches Stripe');
@@ -260,9 +287,11 @@ function rental(policyVersion,agreementVersion){
  emailCalls=[];
 
  const createsBeforePublicSubmit=createCalls;
+ const retentionRevision=load('convex/lib/verificationRetentionRevision.ts');const retentionScope=retentionRevision.verificationRetentionScopeKey(clean.accountId);const beforeCaseRevision=await retentionRevision.verificationRetentionRevision(ctx,retentionScope);
  const first=await actions.submitClaim.handler(actionCtx,args);
  assert.equal(first.status,'paid');assert.equal(createCalls,createsBeforePublicSubmit+1,'One submit makes one idempotent off-session attempt');
  const archivedCase=tables.get('rental_damage_cases').find(row=>row.bookingId===clean._id&&row.itemKey==='fixture-item');assert(archivedCase,'a claimed damaged item opens a rental case');assert(tables.get('chat_case_archives').some(row=>row.caseId===archivedCase._id&&row.bookingId===clean._id),'claim evidence chat is permanently archived for the case');
+ assert.equal(await retentionRevision.verificationRetentionRevision(ctx,retentionScope),beforeCaseRevision+1,'opening a claim case invalidates completed verification retention scans');
  const notice=emailCalls.find(message=>message.subject.includes('assessment'));
  assert(notice.html.includes('£20.00'));assert(notice.html.includes(reason),'notice email includes the exact recorded reason');
  assert(notice.html.includes('attached itemised claim invoice'));assert.equal(notice.attachments.length,2,'claim email attaches the pre-charge PDF and selected evidence');assert.match(notice.attachments[0].filename,/claim-invoice/);assert.match(notice.attachments[1].filename,/damage-main001/);assert.equal(notice.deliveryKey,`rental-context:rental-security:charge-${String(first.id)}`,'notice email has a durable booking-thread idempotency key');

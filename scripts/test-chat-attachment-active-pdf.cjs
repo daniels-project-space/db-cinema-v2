@@ -48,6 +48,12 @@ function makePdf({ active = false } = {}) {
       const response=await fetch(`http://127.0.0.1:${server.address().port}/scan`,{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/octet-stream','x-scan-nonce':'a'.repeat(32),'x-content-sha256':crypto.createHash('sha256').update(body).digest('hex')},body});
       assert.equal(response.status,422,`${label} is rejected by the real scanner HTTP service`);
     }
+    const invalidBinary=Buffer.from([0,1,2,3,4,255]);
+    const invalidResponse=await fetch(`http://127.0.0.1:${server.address().port}/scan`,{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/octet-stream','x-scan-nonce':'b'.repeat(32),'x-content-sha256':crypto.createHash('sha256').update(invalidBinary).digest('hex')},body:invalidBinary});
+    assert.equal(invalidResponse.status,422,'An unsupported binary is a definite rejected file, not a scanner outage');
+    const cleanText=Buffer.from('A valid note');
+    const unavailableResponse=await fetch(`http://127.0.0.1:${server.address().port}/scan`,{method:'POST',headers:{authorization:`Bearer ${token}`,'content-type':'application/octet-stream','x-scan-nonce':'c'.repeat(32),'x-content-sha256':crypto.createHash('sha256').update(cleanText).digest('hex')},body:cleanText});
+    assert.equal(unavailableResponse.status,503,'An antivirus outage remains retryable and cannot be reported as a rejected file');
     assert.deepEqual(fs.readdirSync(tmpDir),[],"Rejected PDFs leave no private scanner files");
   } finally { server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); fs.rmSync(tmpDir,{recursive:true,force:true}); }
   console.log("PASS static, active-JavaScript, and malformed PDFs are rejected before parsing or scanner storage; synthetic fixtures only.");

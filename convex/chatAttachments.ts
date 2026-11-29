@@ -69,8 +69,10 @@ export const reserve = internalMutation({ args: { ...scope, marker: v.string(), 
   if (previous?.status === "removed") throw Error("This attachment was removed; start a new upload if needed.");
   if (previous?.status === "published") {
     if (!(await bump(ctx, `chat-attachment-replay:${account._id}`, 12, 60_000)).allowed) throw Error("Too many attempts.");
+    await assertPublishedAttachmentReadable(ctx,previous,account._id,args.bookingId);
     return { status: "published" as const, sha256: previous.sha256, size: previous.size, contentType: previous.contentType, name: previous.name };
   }
+  await assertRentalAttachmentWindowOpen(ctx, args.bookingId);
   if (previous && previous.status !== "failed" && previous.createdAt > Date.now() - 5 * 60_000) return { status: "pending" as const };
   const now = Date.now(), cutoff = now - 60_000;
   const recent = await ctx.db.query("chat_attachment_attempts").withIndex("by_account_created", q => q.eq("accountId", account._id).gte("createdAt", cutoff)).take(12);
@@ -98,6 +100,7 @@ export const publish = internalMutation({ args: { ...scope, id: v.id("chat_attac
   if (args.admin) await attachmentAdminMutation(ctx, args.token, "customers:write", "chatAttachments.publish");
   const account = await resolveScope(ctx, args);
   const attempt = await ctx.db.get(args.id);
+  await assertRentalAttachmentWindowOpen(ctx, args.bookingId);
   const metadata = await ctx.db.system.get(args.storageId);
   const expectedHash = attempt?.sha256 && /^[a-f0-9]{64}$/.test(attempt.sha256) ? btoa(String.fromCharCode(...attempt.sha256.match(/../g)!.map(byte => parseInt(byte, 16)))) : null;
   if (!attempt || attempt.status !== "scanned" || attempt.marker !== args.marker || attempt.accountId !== account._id || attempt.bookingId !== args.bookingId || attempt.admin !== args.admin || attempt.createdAt < Date.now() - 5 * 60_000 || !metadata || metadata.contentType !== attempt.marker || metadata.size !== attempt.size || !expectedHash || (metadata.sha256 !== attempt.sha256 && metadata.sha256 !== expectedHash)) throw Error("Attachment unavailable.");
@@ -116,17 +119,24 @@ export const fail = internalMutation({ args: { id: v.id("chat_attachment_attempt
   await ctx.db.patch(attempt._id, { status: "failed" });
 } });
 
-export const download = internalMutation({ args: { ...scope, id: v.id("chat_attachment_attempts") }, handler: async (ctx, args) => {
-  if (args.admin) await attachmentAdminMutation(ctx, args.token, "customers:read", "chatAttachments.download");
-  const account = await resolveScope(ctx, args);
-  const attempt = await ctx.db.get(args.id);
-  if (!attempt || attempt.status !== "published" || attempt.accountId !== account._id || attempt.bookingId !== args.bookingId || !attempt.storageId || !attempt.messageId || !attempt.sha256 || !attempt.size || !attempt.name) throw Error("Attachment unavailable.");
+async function assertPublishedAttachmentReadable(ctx:any,attempt:any,accountId:any,bookingId:any){
+  if (!attempt || attempt.status !== "published" || attempt.accountId !== accountId || attempt.bookingId !== bookingId || !attempt.storageId || !attempt.messageId || !attempt.sha256 || !attempt.size || !attempt.name) throw Error("Attachment unavailable.");
   if (!attempt.retentionHoldReason) {
     const retention = await attachmentRetentionWindow(ctx, attempt);
     if (!retention.caseArchived && retention.expiresAt !== null && retention.expiresAt <= Date.now()) throw Error("Attachment unavailable.");
   }
   const message = await ctx.db.get(attempt.messageId);
-  if (!message || message.accountId !== account._id || message.bookingId !== args.bookingId || message.meta?.attachmentId !== attempt._id) throw Error("Attachment unavailable.");
+  if (!message || message.accountId !== accountId || message.bookingId !== bookingId || message.meta?.attachmentId !== attempt._id) throw Error("Attachment unavailable.");
+  const metadata=await ctx.db.system.get(attempt.storageId),hash=/^[a-f0-9]{64}$/.test(attempt.sha256)?btoa(String.fromCharCode(...attempt.sha256.match(/../g)!.map((byte:string)=>parseInt(byte,16)))):null;
+  if(!metadata||!hash||metadata.contentType!==attempt.marker||metadata.size!==attempt.size||(metadata.sha256!==attempt.sha256&&metadata.sha256!==hash))throw Error("Attachment unavailable.");
+}
+
+export const download = internalMutation({ args: { ...scope, id: v.id("chat_attachment_attempts") }, handler: async (ctx, args) => {
+  if (args.admin) await attachmentAdminMutation(ctx, args.token, "customers:read", "chatAttachments.download");
+  const account = await resolveScope(ctx, args);
+  const attempt = await ctx.db.get(args.id);
+  await assertPublishedAttachmentReadable(ctx,attempt,account._id,args.bookingId);
+  if(!attempt?.storageId||!attempt.messageId||!attempt.sha256||!attempt.size||!attempt.name)throw Error("Attachment unavailable.");
   return { storageId: attempt.storageId, messageId: attempt.messageId, sha256: attempt.sha256, size: attempt.size, name: attempt.name, contentType: attempt.contentType };
 } });
 
@@ -158,6 +168,13 @@ async function attachmentRetentionWindow(ctx:any,attempt:any) {
   if(closedAt===undefined)return {closedAt:null,expiresAt:null,needsReview:true,caseArchived};
   if(!Number.isSafeInteger(closedAt)||closedAt<=0||closedAt>Date.now())return {closedAt:null,expiresAt:null,needsReview:true,caseArchived};
   return {closedAt,expiresAt:closedAt+CHAT_FILE_RETENTION_MS,needsReview:false,caseArchived};
+}
+
+async function assertRentalAttachmentWindowOpen(ctx:any,bookingId:any) {
+  if (!bookingId) return;
+  const window = await attachmentRetentionWindow(ctx, { bookingId });
+  if (!window.caseArchived && window.expiresAt !== null && window.expiresAt <= Date.now())
+    throw Error("This rental's attachment retention period has ended. Please contact the team in account support instead.");
 }
 
 async function removePublishedBytes(ctx:any,attempt:any,reason:string,action:"removed"|"retention_removed") {

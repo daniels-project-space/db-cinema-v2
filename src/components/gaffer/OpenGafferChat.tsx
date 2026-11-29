@@ -8,11 +8,11 @@ const QUICK_STARTS = [
     prompt: "Help me build a kit for a film shoot. Ask me about the shoot, camera system, budget, quantities, and rental dates before recommending gear with basket cards.",
   },
   {
-    label: "Check dates",
+    label: "Check availability",
     prompt: "I want to check availability for specific gear. Ask me for the exact items and pickup and return dates and times you need.",
   },
   {
-    label: "Get a quote",
+    label: "Get a rental quote",
     prompt: "I need a rental quote. Ask me which gear and pickup and return dates and times you need before quoting.",
   },
   {
@@ -20,7 +20,7 @@ const QUICK_STARTS = [
     prompt: "I have a general question about renting, delivery, prices, security, opening hours, or changing a booking. Please answer from the current website information, and tell me when something depends on my signed rental terms.",
   },
   {
-    label: "My booking",
+    label: "Check my booking",
     prompt: "I have a question about my booking. Please check the booking details available in my signed-in account and tell me what you can confirm.",
   },
 ];

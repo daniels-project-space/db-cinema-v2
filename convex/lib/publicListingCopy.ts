@@ -3,6 +3,7 @@ import {
   isVerifiedGimbalOwner,
   mayHaveGimbalComponents,
 } from "../../shared/verifiedRentalCopy";
+import { isMarketingOnly } from "./marketingInventory";
 
 /**
  * Public copy is derived from the current catalog row and any exact,
@@ -15,7 +16,8 @@ export function createPublicListingCopy(ctx: any) {
 
   return async (listings: any[]) => {
     const rows = listings.filter(Boolean);
-    if (!rows.some(mayHaveGimbalComponents)) return rows.map((row) => displayListingCopy(row));
+    const decorate = (row: any, evidence?: any[]) => ({ ...displayListingCopy(row, evidence), marketingOnly: isMarketingOnly(row) });
+    if (!rows.some(mayHaveGimbalComponents)) return rows.map((row) => decorate(row));
 
     evidencePromise ??= ctx.db
       .query("listings")
@@ -28,6 +30,6 @@ export function createPublicListingCopy(ctx: any) {
       );
 
     const evidence = await evidencePromise;
-    return rows.map((row) => displayListingCopy(row, evidence ?? undefined));
+    return rows.map((row) => decorate(row, evidence ?? undefined));
   };
 }

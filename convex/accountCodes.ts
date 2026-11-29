@@ -1,21 +1,33 @@
 "use node";
-import { createHash, randomBytes, randomInt, pbkdf2Sync } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, pbkdf2Sync } from "node:crypto";
 import { action } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import { sendMail } from "./lib/mailer";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../shared/legalVersioning";
 const hash=(s:string)=>createHash("sha256").update(s).digest("hex");
-export const request = action({args:{email:v.string(),name:v.optional(v.string()),phone:v.optional(v.string()),purpose:v.union(v.literal("setup"),v.literal("reset")),cartKey:v.optional(v.string()),next:v.optional(v.literal("verification")),bookingId:v.optional(v.id("bookings"))},handler:async(ctx,a):Promise<{challenge:string}>=>{
+export const request = action({args:{email:v.string(),name:v.optional(v.string()),phone:v.optional(v.string()),purpose:v.union(v.literal("setup"),v.literal("reset")),cartKey:v.optional(v.string()),next:v.optional(v.union(v.literal("verification"),v.literal("chat"),v.literal("review"))),bookingId:v.optional(v.string())},handler:async(ctx,a):Promise<{challenge:string;returnBookingId:string|null}>=>{
  if(a.purpose==="setup"&&(!a.name?.trim()||!a.phone?.trim()))throw Error("Enter your name and phone number.");
  const challenge=randomBytes(32).toString("base64url"),code=String(randomInt(100000,1000000));
  const {next,bookingId,...claimInput}=a;
- const claim=await ctx.runMutation(internal.accountCodeClaims.prepare,{...claimInput,challengeHash:hash(challenge),codeHash:hash(challenge+":"+code)});
+ const returnBookingId=bookingId?await ctx.runQuery(internal.accountCodeClaims.normalizeReturnBooking,{bookingId}):null;
+ const fingerprintKey=Buffer.from(process.env.GMAIL_DELIVERY_FINGERPRINT_KEY??"","base64");
+ const deliveryKey=`account-code:${hash(challenge)}`;
+ const gmailAttemptKey=fingerprintKey.length===32?createHmac("sha256",fingerprintKey).update("event").update("\0").update(deliveryKey).digest("hex"):undefined;
+ const claim=await ctx.runMutation(internal.accountCodeClaims.prepare,{...claimInput,challengeHash:hash(challenge),codeHash:hash(challenge+":"+code),...(gmailAttemptKey?{gmailAttemptKey}:{})});
  if(claim){const app=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
-  const url=new URL('/account/setup',app);url.searchParams.set('challenge',challenge);url.searchParams.set('purpose',a.purpose);if(next==='verification'&&bookingId){url.searchParams.set('next',next);url.searchParams.set('rental',bookingId);}
-  if(!await sendMail({to:claim.email,subject:a.purpose==="reset"?"Reset your DB Cinema Rentals password":"Set up your DB Cinema Rentals account",html:`<h2>${a.purpose==="reset"?"Reset your password":"Set up your account"}</h2><p>Your one-time code is <strong>${code}</strong>.</p><p><a href="${url}">Enter your code and choose a new password</a></p><p>The code works once and expires in 15 minutes. Never share it with Gaffer or anyone else. If you did not request this, ignore this email. Your password will only change after you enter the code and choose a new one.</p>`}))throw Error("We could not send your code. Please try again.");
+  const url=new URL('/account/setup',app);url.searchParams.set('challenge',challenge);url.searchParams.set('purpose',a.purpose);if(next&&(next==='chat'||returnBookingId)){url.searchParams.set('next',next);if(returnBookingId)url.searchParams.set('rental',returnBookingId);}
+  const mail={to:claim.email,subject:a.purpose==="reset"?"Reset your DB Cinema Rentals password":"Set up your DB Cinema Rentals account",html:`<h2>${a.purpose==="reset"?"Reset your password":"Set up your account"}</h2><p>Your one-time code is <strong>${code}</strong>.</p><p><a href="${url}">Enter your code and choose a new password</a></p><p>The code works once and expires in 15 minutes. Never share it with Gaffer or anyone else. If you did not request this, ignore this email. Your password will only change after you enter the code and choose a new one.</p>`};
+  let outcome:"sent"|"failed"|"uncertain"="uncertain";
+  try {
+   if(claim.deliveryTransport==="gmail"){
+    const receipt=await ctx.runAction((internal as any).gmailTransport.send,{mail:{...mail,deliveryKey,privacyClass:"account_security"}});
+    outcome=receipt.status==="accepted"?"sent":receipt.status==="failed_before_dispatch"?"failed":"uncertain";
+   }else if(await sendMail(mail))outcome="sent";
+  } finally {await ctx.runMutation(internal.accountCodeClaims.finishDelivery,{challengeHash:hash(challenge),result:outcome});}
+  if(outcome!=="sent")throw Error("We could not confirm that your code was sent. Check your inbox, and contact the team if it does not arrive.");
  }
- return {challenge}; // Same response for unknown reset emails and send throttling.
+ return {challenge,returnBookingId}; // Same response for unknown reset emails and send throttling.
 }});
 export const verify = action({args:{challenge:v.string(),code:v.string()},handler:async(ctx,a):Promise<{setupToken:string}>=>{
  if(!/^[A-Za-z0-9_-]{43}$/.test(a.challenge)||!/^\d{6}$/.test(a.code))throw Error("Enter the six-digit code from your email.");

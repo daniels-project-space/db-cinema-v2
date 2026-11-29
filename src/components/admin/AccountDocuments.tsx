@@ -34,10 +34,10 @@ function DocumentReadinessCard({ archives, verified, verificationExpiresAt }: { 
   return <section className={styles.readiness} aria-label="Customer document readiness">
     <header><h4>Document readiness</h4><span data-ready={state.ready}>{state.ready ? "Approval & copies ready" : "Needs attention"}</span></header>
     <dl><div><dt>Verification</dt><dd data-good={state.approved}>{state.approval}{verificationExpiresAt && <small>Valid until {new Date(verificationExpiresAt).toLocaleDateString("en-GB")}</small>}</dd></div>
-    <div><dt>Proof of identity</dt><dd data-good={state.identitySaved}>{state.identitySaved ? state.approved ? "Approved · copy saved" : "Copy saved · awaiting approval" : retentionNeedsReview ? "Unavailable · review retention" : "Private copy missing"}</dd></div>
-    <div><dt>Proof of address</dt><dd data-good={state.addressSaved}>{state.addressSaved ? state.approved ? "Approved · copy saved" : "Copy saved · awaiting approval" : retentionNeedsReview ? "Unavailable · review retention" : "Private copy missing"}</dd></div></dl>
+    <div><dt>Proof of identity</dt><dd data-good={state.identitySaved}>{state.identitySaved ? state.approved ? "Approved · copy saved" : "Copy saved · check approval" : retentionNeedsReview ? "Unavailable · review retention" : "Private copy missing"}</dd></div>
+    <div><dt>Proof of address</dt><dd data-good={state.addressSaved}>{state.addressSaved ? state.approved ? "Approved · copy saved" : "Copy saved · check approval" : retentionNeedsReview ? "Unavailable · review retention" : "Private copy missing"}</dd></div></dl>
     <p>{boundedReview ? reviewStartedAt && reviewDeadline ? `Closure needs review · copies available until ${new Date(reviewDeadline).toLocaleDateString("en-GB")}; then deleted if unresolved.` : "Closure needs review · copies stay available; a 90-day review window starts at the next retention sweep." : retentionNeedsReview ? "Retention needs review. Copies stay protected until missing or inconsistent records are resolved." : state.daysLeft !== null ? `Earliest archive deletion in ${state.daysLeft} ${state.daysLeft === 1 ? "day" : "days"} · ${new Date(state.archiveExpiry!).toLocaleDateString("en-GB")}` : state.protectedArchive ? "Copies retained during an active rental or linked open case." : "Retention countdown begins after the rental closes."}</p>
-    <small>Admin-only copies are deleted 90 days after rental closure. A linked open case pauses deletion; after it closes, the 90-day period starts. If closed dates are missing, a fixed 90-day review window starts at the first retention sweep. Account restrictions do not extend document retention.</small>
+    <small>Admin-only copies are retained for 90 days after rental closure. An open case pauses deletion; its closure may extend retention. Review unresolved history and check the status above for any deletion deadline.</small>
   </section>;
 }
 
@@ -308,7 +308,7 @@ export function AccountDocuments({
       </div>
       {customer && !embedded && <div className={styles.profile}>
         {customer.avatarUrl ? <SmartImage src={customer.avatarUrl} alt="" className={styles.avatar} /> : <span className={styles.avatar}>{customer.name.slice(0,1).toUpperCase()}</span>}
-        <div className={styles.identity}><div><h2>{customer.name}</h2><span className={customer.verified ? styles.good : styles.pending}>{customer.verified ? "✓ Verified customer" : "Verification pending"}</span></div><p>{customer.email}</p></div>
+        <div className={styles.identity}><div><h2>{customer.name}</h2><span className={customer.verified ? styles.good : styles.pending}>{customer.verified ? "✓ Verified customer" : "Not currently verified"}</span></div><p>{customer.email}</p></div>
         <nav aria-label="Customer profile sections">{["Overview","Rentals","Conversations","Documents","Notes"].map(name => <button type="button" key={name} aria-pressed={name === "Documents"} onClick={() => onSection?.(name.toLowerCase())}>{name}</button>)}</nav>
       </div>}
       <div className={styles.stats}>
@@ -347,8 +347,7 @@ export function AccountDocuments({
             <dl><div><dt>Current rental</dt><dd>{selectedArchive.retention.permanent ? "Identity-safety hold" : "needsReview" in selectedArchive.retention && selectedArchive.retention.needsReview ? "Needs review" : selectedArchive.retention.activeRentals ? "Active" : selectedArchive.retention.status === "unknown-closure" ? "Closure not recorded" : "Closed"}</dd></div><div><dt>Deletion date</dt><dd>{selectedArchive.retention.permanent ? "Permanent admin archive" : "reviewWindowEligible" in selectedArchive.retention && selectedArchive.retention.reviewWindowEligible ? selectedArchive.retention.expiresAt ? `Review until ${shortDate(selectedArchive.retention.expiresAt)}` : "Starts at next retention sweep" : "needsReview" in selectedArchive.retention && selectedArchive.retention.needsReview ? "Paused for review" : selectedArchive.retention.expiresAt ? shortDate(selectedArchive.retention.expiresAt) : selectedArchive.retention.activeRentals ? "Set after return" : selectedArchive.retention.openCases ? "After open case closes" : "Awaiting closure"}</dd></div></dl>
             {selectedArchive.retention.permanent && <p>Kept for repeat-identity review. Admin access only; matches still require human review.</p>}
             {(selectedArchive.retention.status === "deleted" || !selectedArchive.retention.viewable || !!selectedArchive.retention.openCases) && <p>{selectedArchive.retention.status === "deleted" ? "File bytes have been removed." : "needsReview" in selectedArchive.retention && selectedArchive.retention.needsReview ? "Retention needs review. These copies are protected from deletion but cannot be opened until reviewed." : !selectedArchive.retention.viewable ? "Retention ended. These documents cannot be viewed or reopened." : "An open internal damage case preserves these copies. It does not file an insurer claim."}</p>}
-            {"reviewDetails" in selectedArchive.retention && selectedArchive.retention.reviewDetails && <div className={`${styles.repair} ${styles.reviewDetails}`}><strong>Case dates need investigation</strong><p>Check the original case evidence. Copies stay available until the review deadline above, then are deleted if unresolved.</p><dl><div><dt>Rental ID</dt><dd>{selectedArchive.retention.reviewDetails.bookingId}</dd></div><div><dt>Case ID</dt><dd>{selectedArchive.retention.reviewDetails.caseId}</dd></div><div><dt>Opened</dt><dd>{reviewTimestamp(selectedArchive.retention.reviewDetails.openedAt)}</dd></div><div><dt>Closed</dt><dd>{reviewTimestamp(selectedArchive.retention.reviewDetails.closedAt)}</dd></div></dl>{onRental && <button type="button" onClick={() => {const retention=selectedArchive.retention;if("reviewDetails" in retention && retention.reviewDetails)onRental(retention.reviewDetails.bookingId);}}>Open linked rental →</button>}</div>}
-            {selectedArchive.retention.status === "unknown-closure" && <RetentionReviewControls token={token} accountId={accountId} archive={selectedArchive} />}
+            {selectedArchive.retention.status === "unknown-closure" && <RetentionReviewControls token={token} accountId={accountId} archive={selectedArchive} onRental={onRental} />}
             {selectedArchive.retentionHoldReason && <div className={styles.repair}><strong>Legacy manual hold</strong><p>Old note: {selectedArchive.retentionHoldReason}</p><p>This override no longer changes retention. Active rentals and linked open cases control deletion.</p><button type="button" disabled={busy} onClick={() => setHoldEditor({archiveId:selectedArchive._id,expectedReason:selectedArchive.retentionHoldReason ?? "",expectedRevision:selectedArchive.retentionHoldRevision ?? 0})}>Clear old hold</button></div>}
             {holdEditor?.archiveId === selectedArchive._id && <form onSubmit={event => {event.preventDefault();const origin=scope.current;void perform(async()=>{await retentionHold({token,archiveId:selectedArchive._id,reason:"",expectedReason:holdEditor.expectedReason,expectedRevision:holdEditor.expectedRevision,confirmed:true});if(origin===scope.current)setHoldEditor(null);},"Legacy override cleared. The rental and open-case schedule remains in effect.");}}><p>Clear the legacy override. The rental and open-case schedule remains in effect.</p><button disabled={busy || !holdEditor.expectedReason} type="submit" className={styles.primary}>Clear legacy hold</button><button type="button" onClick={() => setHoldEditor(null)}>Cancel</button></form>}
           </> : <p>No document archive is linked to this account yet.</p>}</div>
@@ -362,17 +361,35 @@ export function AccountDocuments({
   );
 }
 
-function RetentionReviewControls({token,accountId,archive}:{token:string;accountId:string;archive:any}) {
+function RetentionReviewControls({token,accountId,archive,onRental}:{token:string;accountId:string;archive:any;onRental?:(bookingId:string)=>void}) {
   const startReview=useMutation(api.verificationRetentionReview.start);
   const repairLink=useMutation(api.verificationRetentionReview.repairLink);
+  const recordClosure=useMutation(api.verificationRetentionReview.recordMissingClosure);
+  const recordCaseClosure=useMutation(api.verificationRetentionReview.recordMissingCaseClosure);
   const [reason,setReason]=useState("");
   const [linkReason,setLinkReason]=useState("");
   const [cursor,setCursor]=useState<string|null>(null);
   const [candidateRows,setCandidateRows]=useState<any[]>([]);
   const [replacementBookingId,setReplacementBookingId]=useState("");
+  const [closureCursor,setClosureCursor]=useState<string|null>(null);
+  const [closureRows,setClosureRows]=useState<any[]>([]);
+  const [closureBooking,setClosureBooking]=useState("");
+  const [closureTime,setClosureTime]=useState("");
+  const [closureEvidence,setClosureEvidence]=useState("");
+  const [closureError,setClosureError]=useState("");
+  const [caseClosureTime,setCaseClosureTime]=useState("");
+  const [caseClosureEvidence,setCaseClosureEvidence]=useState("");
+  const [caseClosureError,setCaseClosureError]=useState("");
+  const [savingClosure,setSavingClosure]=useState(false);
+  const [savingReview,setSavingReview]=useState(false);
+  const [reviewError,setReviewError]=useState("");
+  const closureScope=useRef(0);
   const review=archive.retentionReview;
   const candidates=useQuery(api.verificationRetentionReview.candidates,review?.state==="needs_link"?{token,archiveId:archive._id,cursor}:"skip");
+  const missingClosures=useQuery(api.verificationRetentionReview.missingClosures,review?.state==="complete"&&archive.retention.missingRentalClosure?{token,archiveId:archive._id,generation:review.generation,cursor:closureCursor}:"skip");
   useEffect(()=>{setCursor(null);setCandidateRows([]);setReplacementBookingId("");setReason("");setLinkReason("");},[archive._id]);
+  useEffect(()=>{closureScope.current++;setSavingClosure(false);setSavingReview(false);setReviewError("");setClosureCursor(null);setClosureRows([]);setClosureBooking("");setClosureTime("");setClosureEvidence("");setClosureError("");setCaseClosureTime("");setCaseClosureEvidence("");setCaseClosureError("");},[archive._id,accountId,token,review?.generation,archive.retention.reviewDetails?.caseId]);
+  useEffect(()=>{if(!missingClosures)return;setClosureRows(current=>{const rows=closureCursor===null?[]:[...current];const seen=new Set(rows.map(row=>String(row.bookingId)));for(const row of missingClosures.rentals)if(!seen.has(String(row.bookingId))){rows.push(row);seen.add(String(row.bookingId));}return rows;});},[missingClosures,closureCursor]);
   useEffect(()=>{
     if(!candidates)return;
     setCandidateRows(current=>{
@@ -385,19 +402,40 @@ function RetentionReviewControls({token,accountId,archive}:{token:string;account
   const status=review?.state??"not_started";
   const canStart=status!=="running"&&status!=="needs_link"&&status!=="complete";
   const progress=review?`${review.linkedRentals} rentals · ${review.casesScanned} cases`:"Checks every linked rental and case in pages of 25.";
-  return <section className={styles.repair} aria-label="Full verification retention history review">
-    <strong>Full rental history</strong>
+  return <section className={`${styles.repair} ${styles.retentionReview}`} aria-label="Full verification retention history review">
+    <details className={styles.retentionReviewDisclosure}><summary className={styles.retentionReviewHeader}><span className={styles.retentionReviewIcon}><DocumentIcon type="shieldCheck" /></span><span><strong>Retention review</strong></span><span className={styles.retentionReviewStatus} data-state={status === "running" ? "scanning" : status === "complete" && !archive.retention.missingRentalClosure && !archive.retention.invalidCaseClosure ? "complete" : "attention"}>{status === "running" ? "Scanning" : status === "needs_link" ? "Link needed" : status === "complete" && (archive.retention.missingRentalClosure || archive.retention.invalidCaseClosure) ? "Dates needed" : status === "complete" ? "Scan complete" : "Review needed"}</span></summary>
+    <div className={styles.retentionReviewBody}>
+    {archive.retention.reviewDetails&&<details className={`${styles.retentionTask} ${styles.reviewDetails}`}><summary><strong>Case dates need investigation</strong><span>Details</span></summary><p>Copies stay protected while dates are unresolved.</p><dl><div><dt>Rental ID</dt><dd>{archive.retention.reviewDetails.bookingId}</dd></div><div><dt>Case ID</dt><dd>{archive.retention.reviewDetails.caseId}</dd></div><div><dt>Opened</dt><dd>{reviewTimestamp(archive.retention.reviewDetails.openedAt)}</dd></div><div><dt>Closed</dt><dd>{reviewTimestamp(archive.retention.reviewDetails.closedAt)}</dd></div></dl>{onRental&&<button type="button" onClick={()=>onRental(archive.retention.reviewDetails.bookingId)}>Open linked rental →</button>}</details>}
     <p>{status==="running"?`Scanning safely · ${progress}`:status==="complete"?`History checked · ${progress}`:status==="needs_link"?"A linked rental record is missing. Link the exact same-account rental to continue.":status==="attention"?review?.error??"History could not be reconciled safely. Documents remain protected.":status==="stale"?"Rental or case history changed. Restart the scan to refresh it.":archive.retention.reviewReason??"History exceeds the quick review limit. Start a full paginated scan."}</p>
     {review?.state==="running"&&<p role="status">The scan resumes automatically. Documents stay protected until all pages finish.</p>}
-    {review?.state==="complete"&&<p role="status">No active rentals or open linked cases were missed. Real closure dates still control the 90-day deletion date.</p>}
+    {review?.state==="complete"&&<p role="status">Verified dates and open cases determine retention. Use exact times, not estimates.</p>}
+    {review?.state==="complete"&&archive.retention.missingRentalClosure&&<details className={`${styles.retentionTask} ${styles.rentalClosureTask}`}>
+      <summary><strong>Rental closure evidence</strong><span>Missing date</span></summary><p>Add the verified closure time for this rental.</p>
+      <label>Rental missing a closure time<select value={closureBooking} onChange={event=>{setClosureBooking(event.target.value);setClosureTime("");setClosureEvidence("");setClosureError("");}}><option value="">Choose a rental</option>{closureRows.map(row=><option key={row.bookingId} value={row.bookingId}>{row.title} · {String(row.bookingId).slice(-8)} · {row.status}</option>)}</select></label>
+      {missingClosures?.more&&<button type="button" onClick={()=>setClosureCursor(missingClosures.cursor)}>More rentals</button>}
+      <label>Verified closure time (your device’s time zone)<input type="datetime-local" value={closureTime} onChange={event=>setClosureTime(event.target.value)} /></label>
+      <label>Evidence for this time<input value={closureEvidence} minLength={10} maxLength={400} onChange={event=>setClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
+      <button type="button" disabled={savingClosure||!closureBooking||!closureTime||closureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setClosureError("");setSavingClosure(true);void recordClosure({token,archiveId:archive._id,generation:review.generation,bookingId:closureBooking as any,closedAt:new Date(closureTime).getTime(),reason:closureEvidence}).catch(error=>{if(scope===closureScope.current)setClosureError(error instanceof Error?error.message:"Could not save closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save and rescan</button>
+      {closureError&&<p role="alert">{closureError}</p>}
+    </details>}
+    {review?.state==="complete"&&archive.retention.invalidCaseClosure&&archive.retention.reviewDetails&&<details className={`${styles.retentionTask} ${styles.caseClosureTask}`}>
+      <summary><strong>Case closure evidence</strong><span>Check dates</span></summary>
+      <p>Case {String(archive.retention.reviewDetails.caseId).slice(-8)} · verify its opening and closure dates.</p>
+      <label>Verified case closure time (your device’s time zone)<input type="datetime-local" value={caseClosureTime} onChange={event=>setCaseClosureTime(event.target.value)} /></label>
+      <label>Evidence for this time<input value={caseClosureEvidence} minLength={10} maxLength={400} onChange={event=>setCaseClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
+      <button type="button" disabled={savingClosure||!caseClosureTime||caseClosureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setCaseClosureError("");setSavingClosure(true);void recordCaseClosure({token,archiveId:archive._id,generation:review.generation,caseId:archive.retention.reviewDetails.caseId,closedAt:new Date(caseClosureTime).getTime(),reason:caseClosureEvidence}).catch(error=>{if(scope===closureScope.current)setCaseClosureError(error instanceof Error?error.message:"Could not save case closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save and rescan</button>
+      {caseClosureError&&<p role="alert">{caseClosureError}</p>}
+    </details>}
     {review?.state==="needs_link"&&<div>
       <label>Same-account rental<select aria-label="Replacement rental" value={replacementBookingId} onChange={event=>setReplacementBookingId(event.target.value)}><option value="">Choose a matching rental</option>{candidateRows.map(row=><option key={row.bookingId} value={row.bookingId}>{row.title} · {String(row.bookingId).slice(-8)} · {row.status}</option>)}</select></label>
       {candidates?.more&&<button type="button" onClick={()=>setCursor(candidates.cursor)}>More matching rentals</button>}
       <label>Why is this the correct link?<input value={linkReason} minLength={10} maxLength={400} onChange={event=>setLinkReason(event.target.value)} placeholder="Brief audit reason" /></label>
-      <button type="button" disabled={!replacementBookingId||linkReason.trim().length<10} onClick={()=>void repairLink({token,archiveId:archive._id,generation:review.generation,missingBookingId:review.missingBookingId, ...(review.orphanLinkId?{orphanLinkId:review.orphanLinkId}:{}),replacementBookingId:replacementBookingId as any,reason:linkReason})}>Link and rescan</button>
+      <button type="button" disabled={savingReview||!replacementBookingId||linkReason.trim().length<10} onClick={()=>{const scope=closureScope.current;setReviewError("");setSavingReview(true);void repairLink({token,archiveId:archive._id,generation:review.generation,missingBookingId:review.missingBookingId, ...(review.orphanLinkId?{orphanLinkId:review.orphanLinkId}:{}),replacementBookingId:replacementBookingId as any,reason:linkReason}).catch(()=>{if(scope===closureScope.current)setReviewError("Could not link this rental. Check the selection and try again.");}).finally(()=>{if(scope===closureScope.current)setSavingReview(false);});}}>{savingReview?"Linking…":"Link and rescan"}</button>
     </div>}
-    {canStart&&<div><label>Review reason<input value={reason} minLength={10} maxLength={400} onChange={event=>setReason(event.target.value)} placeholder="Why this history needs reconciliation" /></label><button type="button" disabled={reason.trim().length<10} onClick={()=>void startReview({token,archiveId:archive._id,accountId:accountId as any,reason})}>Scan full history</button></div>}
-    <small>Admin only. Each rental and case is checked against current records. No closure date is invented and there is no manual clear or retention override.</small>
+    {canStart&&<div><label>Review reason<input value={reason} minLength={10} maxLength={400} onChange={event=>setReason(event.target.value)} placeholder="Why this history needs reconciliation" /></label><button type="button" disabled={savingReview||reason.trim().length<10} onClick={()=>{const scope=closureScope.current;setReviewError("");setSavingReview(true);void startReview({token,archiveId:archive._id,accountId:accountId as any,reason}).catch(()=>{if(scope===closureScope.current)setReviewError("Could not start the scan. Please try again.");}).finally(()=>{if(scope===closureScope.current)setSavingReview(false);});}}>{savingReview?"Starting…":"Scan full history"}</button></div>}
+    {reviewError&&<p role="alert">{reviewError}</p>}
+    <details className={styles.retentionSafety}><summary>How document protection works</summary><small>Admin only. Use the exact time supported by evidence, not an estimate. This affects verification retention only. Saving starts a fresh history scan; open cases still protect documents.</small></details>
+    </div></details>
   </section>;
 }
 

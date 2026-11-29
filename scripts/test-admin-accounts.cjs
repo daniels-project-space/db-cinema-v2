@@ -21,8 +21,8 @@ const ctx = {db, scheduler:{runAfter:async()=>{}}, runQuery:async(ref,args)=>{
 const account = put('accounts',{email:'person@example.invalid',name:'QA Renter',salt:'private-salt',hash:'private-hash',createdAt:1});
 const session = put('sessions',{accountId:account._id,token:'person-session',expiresAt:Date.now()+3600000});
 const emailLink = put('account_access_links',{accountId:account._id,secretHash:'private-link',createdAt:1,expiresAt:Date.now()+3600000});
-const change = (level,token='fixture-admin')=>admin.setLevel.handler(ctx,{token,accountId:account._id,level,expectedLevel:account.adminMembershipTier ?? 'automatic',reason:'QA access change'});
-const encore = (level,token='fixture-admin',reason='QA Encore promotion')=>admin.setEncoreLevel.handler(ctx,{token,accountId:account._id,level,expectedLevel:account.adminEncoreLevel ?? 'automatic',reason});
+const change = (level,token='fixture-admin')=>admin.setLevel.handler(ctx,{token,accountId:account._id,level,expectedLevel:account.adminMembershipTier ?? 'automatic',expectedRevision:account.adminEncoreRevision ?? 0,reason:'QA access change'});
+const encore = (level,token='fixture-admin',reason='QA Encore promotion')=>admin.setEncoreLevel.handler(ctx,{token,accountId:account._id,level,expectedLevel:account.adminEncoreLevel ?? 'automatic',expectedRevision:account.adminEncoreRevision??0,reason});
 const restrictionState = value=>({blockedAt:value.blockedAt ?? null,restrictionClass:value.restrictionClass??null,noticeId:value.restrictionNoticeId ?? null,reason:value.blockedReason ?? '',revision:value.restrictionRevision ?? 0});
 const block = (blocked,restrictionClass=account.restrictionClass??'access_only')=>admin.setBlocked.handler(ctx,{token:'fixture-admin',accountId:account._id,blocked,restrictionClass,reason:'QA access change',expected:restrictionState(account)});
 (async()=>{
@@ -35,6 +35,17 @@ const block = (blocked,restrictionClass=account.restrictionClass??'access_only')
     await assert.rejects(admin.addNote.handler(ctx,{token,accountId:account._id,text:'Synthetic internal note'}),/unauthorized/i,'Customer and guest credentials cannot add internal account notes');
   await admin.addNote.handler(ctx,{token:'fixture-admin',accountId:account._id,text:'Synthetic internal note'});
   assert.equal((tables.get('account_admin_notes')??[]).at(-1).text,'Synthetic internal note','An authenticated admin can add an internal note');
+  const noteId='55c37b21-7b1c-4864-afb1-c5dce700b320';
+  const noteArgs={token:'fixture-admin',accountId:account._id,text:'Retry-safe account note',requestId:noteId};
+  const savedNote=await admin.addNote.handler(ctx,noteArgs);
+  assert.equal(await admin.addNote.handler(ctx,noteArgs),savedNote,'A retry after an uncertain response returns the original account note');
+  assert.equal((tables.get('account_admin_notes')??[]).filter(row=>row.requestId===noteId).length,1);
+  await assert.rejects(admin.addNote.handler(ctx,{...noteArgs,text:'Different note'}),/does not match/,'A request ID cannot be reused for another note');
+  await assert.rejects(admin.addNote.handler(ctx,{...noteArgs,token:'person-session'}),/unauthorized/i,'A retry never bypasses authorization');
+  const otherNote=await admin.addNote.handler(ctx,{...noteArgs,requestId:'b8ca09f7-23ca-4e37-8a76-eb069c753621'});
+  assert.notEqual(otherNote,savedNote,'A separate intentional note is not silently deduplicated');
+  const secondAccount=put('accounts',{email:'another@example.invalid',createdAt:1});
+  await assert.rejects(admin.addNote.handler(ctx,{...noteArgs,accountId:secondAccount._id}),/does not match/,'A request ID cannot be reused across accounts');
   const credits=load('convex/accountCredits.ts');
   assert.deepEqual(await credits.adminHistory.handler(ctx,{token:'fixture-admin',accountId:account._id}),[],'An authenticated admin can read account billing history');
   for(const token of ['person-session','guest-session','wrong'])
@@ -54,28 +65,42 @@ const block = (blocked,restrictionClass=account.restrictionClass??'access_only')
   const profileAudit=(tables.get('account_admin_changes')??[]).find(row=>row.accountId===account._id&&row.kind==='profile_update');
   assert.deepEqual([profileAudit.before,profileAudit.after,profileAudit.reason],['name, phone, address','updated','Corrected contact details'],'Profile changes record an admin audit without copying old PII values');
   await assert.rejects(admin.updateProfile.handler(ctx,{token:'fixture-admin',accountId:account._id,name:'QA',phone:'call me',address:'1 Test Street',expected:{name:account.name,phone:account.phone,address:account.address},reason:'Invalid phone'}),/phone number/);
-  await admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'plus',expectedLevel:'automatic',reason:'First admin'});
-  await assert.rejects(admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',expectedLevel:'automatic',reason:'Stale admin'}),/changed in another session/);
+  const oldRevision=account.adminEncoreRevision??0;
+  await admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'plus',expectedLevel:'automatic',expectedRevision:oldRevision,reason:'First admin'});
+  await assert.rejects(admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',expectedLevel:'automatic',expectedRevision:oldRevision,reason:'Stale admin'}),/changed in another session/);
   assert.equal(account.adminMembershipTier,'plus','Stale membership change cannot overwrite a newer one');
-  await admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'plus',expectedLevel:'automatic',reason:'Retry'});
+  await assert.rejects(admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'plus',expectedLevel:'automatic',expectedRevision:oldRevision,reason:'Retry'}),/changed in another session/, 'An old edit cannot silently succeed after the revision changed');
   await change('automatic');
-  await admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:1,expectedLevel:'automatic',reason:'First admin'});
-  await assert.rejects(admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:2,expectedLevel:'automatic',reason:'Stale admin'}),/changed in another session/);
+  const oldEncoreRevision=account.adminEncoreRevision??0;
+  await admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:1,expectedLevel:'automatic',expectedRevision:oldEncoreRevision,reason:'First admin'});
+  await assert.rejects(admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:2,expectedLevel:'automatic',expectedRevision:oldEncoreRevision,reason:'Stale admin'}),/changed in another session/);
   assert.equal(account.adminEncoreLevel,1,'Stale Encore change cannot overwrite a newer one');
-  await admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:1,expectedLevel:'automatic',reason:'Retry'});
+  await assert.rejects(admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:1,expectedLevel:'automatic',expectedRevision:oldEncoreRevision,reason:'Retry'}),/changed in another session/);
   await encore('automatic');
   await assert.rejects(admin.setRentalAccess.handler(ctx,{token:session.token,accountId:account._id,level:'studio',expectedLevel:'automatic',encoreLevel:2,expectedEncoreLevel:'automatic',reason:'Renter cannot promote accounts'}),/unauthorized/i,'A renter session cannot use the combined membership control');
-  const combined=await admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'studio',expectedLevel:'automatic',encoreLevel:2,expectedEncoreLevel:'automatic',reason:'Combined membership correction'});
+  const combined=await admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'studio',expectedLevel:'automatic',encoreLevel:2,expectedEncoreLevel:'automatic',expectedRevision:account.adminEncoreRevision??0,reason:'Combined membership correction'});
   assert.deepEqual(combined,{updated:true,levelChanged:true,encoreChanged:true});
   assert.equal(account.adminMembershipTier,'studio');assert.equal(account.adminEncoreLevel,2,'Both selected access values update in one mutation');
   const combinedAudit=(tables.get('account_admin_changes')??[]).filter(row=>row.accountId===account._id&&['level','encore_level'].includes(row.kind)&&row.reason==='Combined membership correction');
   assert.deepEqual(combinedAudit.map(row=>row.kind).sort(),['encore_level','level'],'A combined promotion records both changed entitlement fields');
   assert.equal(combinedAudit[0].at,combinedAudit[1].at,'Both audit entries share one atomic change timestamp');
-  await assert.rejects(admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',expectedLevel:'automatic',encoreLevel:3,expectedEncoreLevel:'automatic',reason:'Stale combined edit'}),/changed in another session/,'A stale field prevents both changes from being applied');
+  await assert.rejects(admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',expectedLevel:'automatic',encoreLevel:3,expectedEncoreLevel:'automatic',expectedRevision:account.adminEncoreRevision,reason:'Stale combined edit'}),/changed in another session/,'A stale field prevents both changes from being applied');
+  await assert.rejects(admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',expectedLevel:'studio',encoreLevel:3,expectedEncoreLevel:2,reason:'Old cached client'}),/refresh the page/i,'Cached clients without a revision are safely told to refresh');
+  await assert.rejects(admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',expectedLevel:'studio',reason:'Old cached client'}),/refresh the page/i);
+  await assert.rejects(admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:3,expectedLevel:2,reason:'Old cached client'}),/refresh/i);
   assert.equal(account.adminMembershipTier,'studio');assert.equal(account.adminEncoreLevel,2,'A rejected stale save cannot partially change membership');
-  assert.deepEqual(await admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'studio',expectedLevel:'studio',encoreLevel:2,expectedEncoreLevel:2,reason:'No-op membership save'}),{updated:false},'Saving unchanged access values is a no-op');
-  await admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'automatic',expectedLevel:'studio',encoreLevel:'automatic',expectedEncoreLevel:2,reason:'Restore earned access'});
+  assert.deepEqual(await admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'studio',expectedLevel:'studio',encoreLevel:2,expectedEncoreLevel:2,expectedRevision:account.adminEncoreRevision,reason:'No-op membership save'}),{updated:false},'Saving unchanged access values is a no-op');
+  await admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'automatic',expectedLevel:'studio',encoreLevel:'automatic',expectedEncoreLevel:2,expectedRevision:account.adminEncoreRevision,reason:'Restore earned access'});
   assert.equal(account.adminMembershipTier,undefined);assert.equal(account.adminEncoreLevel,undefined,'Returning both selectors to automatic restores earned access');
+  const staleAccessRevision=account.adminEncoreRevision;
+  await change('pro');
+  await change('automatic');
+  const auditCount=(tables.get('account_admin_changes')??[]).length;
+  await assert.rejects(admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'studio',expectedLevel:'automatic',expectedRevision:staleAccessRevision,reason:'Stale after tier changed and returned'}),/changed in another session/);
+  await assert.rejects(admin.setRentalAccess.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'studio',expectedLevel:'automatic',encoreLevel:1,expectedEncoreLevel:'automatic',expectedRevision:staleAccessRevision,reason:'Stale combined after tier changed and returned'}),/changed in another session/);
+  await assert.rejects(admin.setEncoreLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:1,expectedLevel:'automatic',expectedRevision:staleAccessRevision,reason:'Stale Encore after access changed and returned'}),/changed in another session/);
+  assert.equal(account.adminMembershipTier,undefined);assert.equal(account.adminEncoreLevel,undefined);
+  assert.equal((tables.get('account_admin_changes')??[]).length,auditCount,'Rejected stale edits create no entitlement or audit change');
   for(const [level,percent] of [[1,2],[2,4],[3,10]]) {
     await encore(level);
     assert.equal(account.adminEncoreLevel,level);
@@ -96,7 +121,7 @@ const block = (blocked,restrictionClass=account.restrictionClass??'access_only')
   const found = await admin.search.handler(ctx,{token:'fixture-admin',email:' PERSON@'});
   assert.equal(found.items.length,1);
   for(const secret of ['salt','hash','address','stripeSubscriptionId'])assert.equal(secret in found.items[0],false,'Search must not leak private fields');
-  assert.deepEqual(await admin.history.handler(ctx,{token:'wrong',accountId:account._id}),[]);
+  assert.deepEqual(await admin.history.handler(ctx,{token:'wrong',accountId:account._id}),{accountId:account._id,items:[]});
   await assert.rejects(admin.setLevel.handler(ctx,{token:'fixture-admin',accountId:account._id,level:'pro',reason:' '}),/reason/);
   for(const level of ['plus','pro','studio']) {
     await change(level);assert.equal(membershipTierFor(account),level);assert.equal(membershipActiveNow(account),true);
@@ -160,7 +185,7 @@ const block = (blocked,restrictionClass=account.restrictionClass??'access_only')
   put('account_access_links',{accountId:account._id,secretHash:'stale-link',createdAt:1,expiresAt:Date.now()+3600000});
   await assert.rejects(claims.exchange.handler(ctx,{secretHash:'stale-link',sessionToken:'email-session'}),error=>error.data?.code==='ACCOUNT_BLOCKED');
   await assert.rejects(calculateRentalPrice(ctx,{...input,token:undefined}),/blocked/,'Signing out cannot bypass the email booking block');
-  await assert.rejects(bookings.createPending.handler(ctx,{customerEmail:account.email,fulfilment:'pickup',deliveryFee:0,lineItems:[],subtotal:0,depositAmount:0,discount:0,total:0,currency:'GBP'}),/blocked/);
+  await assert.rejects(bookings.createPending.handler(ctx,{customerEmail:account.email,phone:'+447700900123',fulfilment:'pickup',deliveryFee:0,lineItems:[],subtotal:0,depositAmount:0,discount:0,total:0,currency:'GBP'}),/blocked/);
   assert.equal(rental.status,'confirmed','Block preserves owner-manageable rentals');
   assert.deepEqual(tables.get('credits'),balance,'Block never erases balances');
   await block(false);assert.equal(account.blockedAt,undefined);
@@ -169,7 +194,7 @@ const block = (blocked,restrictionClass=account.restrictionClass??'access_only')
   assert(await accounts.me.handler(ctx,{token:'new-session'}),'A new sign-in works after unblocking');
   for(let i=0;i<60;i++)put('accounts',{email:`other${i}@example.invalid`,createdAt:1});
   const bounded=await admin.search.handler(ctx,{token:'fixture-admin',email:'other'});assert.equal(bounded.items.length,50);assert.equal(bounded.more,true);
-  assert((await admin.history.handler(ctx,{token:'fixture-admin',accountId:account._id})).length>0,'Changes retain an account audit history');
+  assert((await admin.history.handler(ctx,{token:'fixture-admin',accountId:account._id})).items.length>0,'Changes retain an account audit history');
   assert((tables.get('account_admin_changes')??[]).some(row=>row.accountId===account._id&&row.kind==='encore_level'),'Encore promotions retain a distinct audit record');
   console.log('PASS admin accounts: authorized profile edits and privacy-safe audit, private email search, level overrides, real rental perks, unchanged billing/credit, password/Google/email/session/guest-booking blocks, revocation and unblocking.');
 })().catch(e=>{console.error(e);process.exitCode=1});

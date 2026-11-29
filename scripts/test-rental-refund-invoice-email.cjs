@@ -25,7 +25,7 @@ function refundFixture(requestId, status = "prepared") {
   });
 }
 
-function callCtx(refund, bookingRecord = booking) {
+function callCtx(refund, bookingRecord = booking, sameDayFee = 0) {
   const invoiceSnapshot = {
     number: `DBC-${String(booking._id).slice(-8).toUpperCase()}`,
     issuedAt: Date.now(),
@@ -42,7 +42,8 @@ function callCtx(refund, bookingRecord = booking) {
     deliveryFee: 0,
     creditApplied: 0,
     depositAmount: 0,
-    total: 80,
+    sameDayFee,
+    total: 80 + sameDayFee,
     promoCode: null,
   };
   const reference = `DBC-R-${String(refund._id).slice(-8).toUpperCase()}`;
@@ -99,6 +100,11 @@ function callCtx(refund, bookingRecord = booking) {
     assert.equal(pendingVerification, null, "Even a provider-confirmed refund cannot email an invoice before renter verification passes");
     assert.equal(fetches, 0, "A pending-verification refund invoice cannot fetch a PDF containing pickup details");
 
+    successful.refundStatusConflict = true;
+    await assert.rejects(invoice.invoiceEmail.handler(callCtx(successful), {bookingId:booking._id,refundId:successful._id,prepareOnly:true}), /provider-confirmed rental refund/i, 'a conflicting refund cannot produce an updated invoice');
+    assert.equal(fetches,0,'no invoice PDF is requested while refund status is conflicted');
+    delete successful.refundStatusConflict;
+
     const payload = await invoice.invoiceEmail.handler(callCtx(successful), { bookingId: booking._id, refundId: successful._id, deliveryKey: queued[0].key, prepareOnly: true });
     const reference = `DBC-R-${String(successful._id).slice(-8).toUpperCase()}`;
     assert.equal(payload.to, account.email);
@@ -111,12 +117,16 @@ function callCtx(refund, bookingRecord = booking) {
     assert.match(payload.html, /−£15\.00/);
     assert.match(payload.html, /Rental adjustment after return/);
     assert.equal(Buffer.from(payload.attachments[0].content, "base64").toString(), "%PDF-refund-test");
+    const feePayload = await invoice.invoiceEmail.handler(callCtx(successful, booking, 8), { bookingId: booking._id, refundId: successful._id, prepareOnly: true });
+    assert.match(feePayload.html, /Same-day booking fee/, 'The email breaks out the fee included in the original paid amount');
+    assert.match(feePayload.html, /£8\.00/);
+    assert.match(feePayload.html, /£88\.00/);
 
     for (const status of ["pending", "failed"]) {
       const unsettled = { ...successful, status };
       await assert.rejects(invoice.invoiceEmail.handler(callCtx(unsettled), { bookingId: booking._id, refundId: successful._id, prepareOnly: true }), /provider-confirmed/);
     }
-    assert.equal(fetches, 1, "unsettled refunds cannot render or deliver an invoice");
+    assert.equal(fetches, 2, "unsettled refunds cannot render or deliver an invoice");
   } finally {
     global.fetch = priorFetch;
     delete process.env.INVOICE_SECRET;

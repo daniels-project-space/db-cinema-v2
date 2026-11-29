@@ -76,7 +76,9 @@ async function main() {
     }
     const blockScript = new URL(req.url, "http://fixture.local").searchParams.has("block-video")
       ? `<script>window.__allowGearVideo=false;window.__nativeGearPlay=HTMLMediaElement.prototype.play;HTMLMediaElement.prototype.play=function(){if(!window.__allowGearVideo){const error=new Error('Autoplay blocked by test');error.name='NotAllowedError';return Promise.reject(error)}return window.__nativeGearPlay.apply(this,arguments)};const auto=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'autoplay');Object.defineProperty(HTMLMediaElement.prototype,'autoplay',{configurable:true,get(){return false},set(value){if(!value&&auto?.set)auto.set.call(this,false)}});const set=Element.prototype.setAttribute;Element.prototype.setAttribute=function(name,value){if(name.toLowerCase()==='autoplay'&&this instanceof HTMLMediaElement)return;return set.call(this,name,value)}</script>`
-      : "";
+      : new URL(req.url, "http://fixture.local").searchParams.has("race-video")
+        ? `<script>window.__nativeGearPlay=HTMLMediaElement.prototype.play;window.__gearPlayCount=0;HTMLMediaElement.prototype.play=function(){if(++window.__gearPlayCount===1)return new Promise((resolve,reject)=>{window.__rejectOldGearPlay=reject});return window.__nativeGearPlay.apply(this,arguments)}</script>`
+        : "";
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/style.css"><style>html,body,#root{margin:0;min-height:100%;background:#08090a;color:#eee}button,input,select{font:inherit}</style></head><body><div id="root"></div>${blockScript}<script>window.__listings=${JSON.stringify(listings)};window.__categories=${JSON.stringify(categories)};window.__analytics=[];window.__catalogCalls=[];</script><script src="/bundle.js"></script></body></html>`;
     res.setHeader("content-type", "text/html"); res.end(html);
   });
@@ -206,6 +208,7 @@ async function main() {
     const final=await browser.evaluate(`(()=>({count:document.querySelectorAll('.gear-card').length,hrefs:[...document.querySelectorAll('.gear-card')].map(e=>e.querySelector('a[href]')?.getAttribute('href')??null),text:document.querySelector('[role="status"]')?.textContent.trim(),tabWidth:document.querySelector('[aria-label="Gear categories"]')?.getBoundingClientRect().width,resetVisible:[...document.querySelectorAll('button')].some(b=>/Clear filters|Reset/.test(b.textContent)&&getComputedStyle(b).display!=='none')}))()`);
 
     assert.equal(final.count,1,"Brand and category filters combine without stale results");
+    assert.equal(final.text,"1 item matches these filters","A single filtered result uses correct status text");
     assert.equal(final.hrefs[0],"/gear/sony-24-70-lens","A real GearCard keeps its product detail destination");
     console.log(`PASS category, search, mobile disclosure, brand filter and product navigation ${JSON.stringify(final)}`);
     await browser.cmd("Emulation.setDeviceMetricsOverride",{width:1440,height:900,deviceScaleFactor:1,mobile:false});
@@ -258,6 +261,15 @@ async function main() {
       assert(await browser.evaluate(`(()=>{const video=document.querySelector('video');return video&&!video.paused&&video.currentTime>.1&&!document.querySelector('[data-testid="gear-video-play"]')})()`),`The gear banner resumes after the user presses Play at ${width}px`);
     }
     console.log("PASS blocked autoplay shows an accessible gear film fallback and resumes from user action at phone and desktop sizes.");
+    await browser.cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await navigateToFreshDocument(`http://127.0.0.1:${server.address().port}/gear?race-video=1`);
+    for(let attempt=0;attempt<100&&!await browser.evaluate(`!!window.__rejectOldGearPlay`);attempt++)await wait(25);
+    assert(await browser.evaluate(`!!window.__rejectOldGearPlay`),'The old mobile play request is pending');
+    await browser.cmd("Emulation.setDeviceMetricsOverride",{width:900,height:844,deviceScaleFactor:1,mobile:false});
+    for(let attempt=0;attempt<100&&!await browser.evaluate(`(()=>{const video=document.querySelector('video');return video&&!video.paused&&video.readyState>=2&&video.currentTime>.1&&video.currentSrc.endsWith('/gear-loop.mp4')})()`);attempt++)await wait(50);
+    assert(await browser.evaluate(`(()=>{const video=document.querySelector('video');return video&&!video.paused&&video.readyState>=2&&video.currentTime>.1&&video.currentSrc.endsWith('/gear-loop.mp4')})()`),'The new desktop source is playing before the older request rejects');
+    await browser.evaluate(`window.__rejectOldGearPlay(Object.assign(new Error('old source aborted'),{name:'AbortError'}))`);await wait(100);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="gear-video-play"]')`),false,'A late error from the old source cannot claim the playing video is blocked');
     await browser.cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:3,mobile:true});
     await browser.cmd("Emulation.setEmulatedMedia",{features:[{name:"prefers-reduced-motion",value:"reduce"}]});
     await navigateToFreshDocument(`http://127.0.0.1:${server.address().port}/gear`);

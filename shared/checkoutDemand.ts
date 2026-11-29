@@ -16,8 +16,14 @@ export function checkoutDemand(events: Event[], now: number) {
     const stage = stages[e.type];
     if (stage) {
       let current=sessions.get(e.sessionId);
-      if(e.type==="checkout_start"&&!current)continue; // Legacy starts lack the new observed journey.
-      if(!current || e.at-current.at>30*60000 || (e.type==="checkout_opened" && current.redirected)){current={at:e.at,stage,redirected:false};episodes.push(current);sessions.set(e.sessionId,current);}
+      if(!current){
+        if(e.type!=="checkout_opened")continue;
+        current={at:e.at,stage,redirected:false};episodes.push(current);sessions.set(e.sessionId,current);
+      }else if(e.type==="checkout_opened"&&(current.redirected||e.at-current.at>30*60000)){
+        current={at:e.at,stage,redirected:false};episodes.push(current);sessions.set(e.sessionId,current);
+      }else if(current.redirected&&e.at-current.at>30*60000){
+        continue;
+      }
       current.at=e.at;current.stage=stage;current.redirected ||= e.type==="payment_redirect";
     }
   }

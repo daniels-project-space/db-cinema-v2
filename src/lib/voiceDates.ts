@@ -81,7 +81,8 @@ export function resolveDate(input: string | undefined, today = londonToday()): R
   const rel = norm.match(/^(?:in\s+)?(?:(a couple of|[a-z]+|\d{1,2})\s+)?(day|days|week|weeks|month|months)$/);
   if (rel) {
     const word = (rel[1] ?? "1").trim();
-    const n = /^\d+$/.test(word) ? Number(word) : word === "a couple of" ? 2 : (WORD_NUM[word] ?? 1);
+    const n = /^\d+$/.test(word) ? Number(word) : word === "a couple of" ? 2 : WORD_NUM[word];
+    if (n === undefined || n < 1) return { ok: false, reason: "unparsed", today };
     const mult = rel[2].startsWith("day") ? 1 : rel[2].startsWith("week") ? 7 : 30;
     return { ok: true, date: addDays(today, n * mult) };
   }
@@ -124,10 +125,11 @@ export function resolveDate(input: string | undefined, today = londonToday()): R
   }
 
   // ISO / near-ISO
-  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:t\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:z|[+-]\d{2}:\d{2})?)?$/);
   if (iso) {
     const date = `${iso[1]}-${iso[2]}-${iso[3]}`;
-    if (Number.isNaN(new Date(`${date}T12:00:00Z`).getTime())) {
+    const parsed = new Date(`${date}T12:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date || Number.isNaN(new Date(raw).getTime())) {
       return { ok: false, reason: "unparsed", today };
     }
     if (date < today) return { ok: false, reason: "past", today };

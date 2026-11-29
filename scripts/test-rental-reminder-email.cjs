@@ -25,6 +25,7 @@ const ctx={
    return {...booking,guestEmail:account?.email??(booking.accountId?null:booking.guestEmail)};
   }
   if(reference==="rentalEmailDelivery.ready")return delivery.ready.handler(ctx,args);
+  if(reference==="rentalEmailDelivery.reminderEmailLines")return delivery.reminderEmailLines.handler(ctx,args);
   throw Error(`Unexpected query ${reference}`);
  },
  runMutation:async(reference,args)=>{
@@ -50,7 +51,7 @@ const ctx={
 function addBooking({status="confirmed",start=Date.UTC(2030,0,2),end=Date.UTC(2030,0,3),idVerifyStatus="verified",remindedPickup=false,remindedReturn=false}={}){
  const account=h.put("accounts",{email:`renter-${feed.length}@example.invalid`,emailVerifiedAt:now,name:"Renter"});
  const booking=h.put("bookings",{
-  accountId:account._id,guestEmail:account.email,status,idVerifyStatus,verificationExpiresAt:Date.UTC(2030,3,1),
+  accountId:account._id,guestEmail:account.email,status,idVerifyStatus,verificationProvider:"didit",idVerificationSource:"didit",idVerifiedAt:now-86400000,verificationChecks:{identity:"approved",selfie:"approved",address:"approved"},paidConfirmedAt:now-86400000,verificationExpiresAt:Date.UTC(2030,3,1),...(status==="active"?{pickedUpAt:start}:{}),
   fulfilment:"pickup",pickupTime:"10:30",returnTime:"18:00",remindedPickup,remindedReturn,
   lineItems:[{title:"Sony FX3 camera",start,end,pickupTime:"10:30",returnTime:"18:00",qty:1}],
  });
@@ -72,12 +73,41 @@ async function send(deliveryRow){
  const returnDue=addBooking({status:"active",start:Date.UTC(2029,11,30),end:Date.UTC(2030,0,1)});
  const expiredApproval=addBooking();expiredApproval.verificationExpiresAt=Date.UTC(2029,11,31);expiredApproval.idVerifiedAt=Date.UTC(2029,8,30);
 
- assert.deepEqual(await notify.sendReminders.handler(ctx,{}),{checked:5,queued:3},"Confirmed pickup reminders survive badge expiry; only a verified upcoming pickup and active due return queue");
+ assert.deepEqual(await notify.sendReminders.handler(ctx,{}),{checked:5,queued:2},"Only the verified upcoming pickup and active due return queue");
  assert.ok(deliveryFor(pickup,"pickup_reminder"));
  assert.ok(deliveryFor(returnDue,"return_reminder"));
  assert.equal(deliveryFor(returned,"return_reminder"),undefined,"A returned rental never gets a due-today return reminder");
  assert.equal(deliveryFor(unverified,"pickup_reminder"),undefined,"Unverified bookings do not get pickup reminders");
- assert.ok(deliveryFor(expiredApproval,"pickup_reminder"),"A confirmed rental keeps reminders after its account-level verification badge expires");
+ const noShow=addBooking({status:"confirmed",start:Date.UTC(2029,11,30),end:Date.UTC(2030,0,1)});
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:noShow._id,kind:"return_reminder"})).queued,false,"a confirmed but uncollected rental cannot queue a return reminder");
+ const noReceipt=addBooking({status:"active",start:Date.UTC(2029,11,30),end:Date.UTC(2030,0,1)});delete noReceipt.pickedUpAt;
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:noReceipt._id,kind:"return_reminder"})).queued,false,"active status alone does not prove collection");
+ const futureReceipt=addBooking({status:"active",start:Date.UTC(2029,11,30),end:Date.UTC(2030,0,1)});futureReceipt.pickedUpAt=now+86400000;
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:futureReceipt._id,kind:"return_reminder"})).queued,false,"a future pickup timestamp cannot prove collection");
+ feed.pop();
+ const noApproval=addBooking({status:"active",start:Date.UTC(2029,11,30),end:Date.UTC(2030,0,1)});noApproval.verificationChecks.address="rejected";
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:noApproval._id,kind:"return_reminder"})).queued,false,"active status cannot bypass Didit approval");
+ const noPayment=addBooking();delete noPayment.paidConfirmedAt;
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:noPayment._id,kind:"pickup_reminder"})).queued,false,"verified status cannot bypass confirmed payment");
+ const cancelledDecision=addBooking();cancelledDecision.cancellationDecision={kind:"no_refund"};
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:cancelledDecision._id,kind:"pickup_reminder"})).queued,false,"a cancellation decision suppresses pickup reminders");
+ const revokedPickup=addBooking({status:"active",start:Date.UTC(2029,11,30),end:Date.UTC(2030,0,1)});
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:revokedPickup._id,kind:"return_reminder"})).queued,true);
+ const revokedRow=deliveryFor(revokedPickup,"return_reminder");delete revokedPickup.pickedUpAt;
+ assert.equal(await delivery.dispatchOne.handler(ctx,{deliveryId:revokedRow._id}),false,"dispatch rechecks pickup evidence before sending");assert.equal(revokedRow.state,"skipped");
+ const revokedApproval=addBooking();assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:revokedApproval._id,kind:"pickup_reminder"})).queued,true);
+ const revokedApprovalRow=deliveryFor(revokedApproval,"pickup_reminder");revokedApproval.verificationChecks.selfie="rejected";
+ assert.equal(await delivery.dispatchOne.handler(ctx,{deliveryId:revokedApprovalRow._id}),false,"dispatch rechecks verification before sending");assert.equal(revokedApprovalRow.state,"skipped");
+ const laterHandover=addBooking({status:'active'});laterHandover.pickedUpAt=now-86400000;
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:laterHandover._id,kind:'pickup_reminder'})).queued,true);
+ const laterRow=deliveryFor(laterHandover,'pickup_reminder');laterHandover.idVerifiedAt=Date.UTC(2030,0,2,10,30)-90*86400000;
+ assert.equal(await delivery.dispatchOne.handler(ctx,{deliveryId:laterRow._id}),false,'a previously queued later-pickup email rechecks expiry at the next handover');assert.equal(laterRow.state,'skipped');
+ feed.splice(feed.findIndex(row=>row._id===laterHandover._id),1);
+ feed.splice(feed.findIndex(row=>row._id===noShow._id),1);feed.splice(feed.findIndex(row=>row._id===noReceipt._id),1);
+ for(const rental of [noApproval,noPayment,cancelledDecision])feed.splice(feed.findIndex(row=>row._id===rental._id),1);
+ feed.splice(feed.findIndex(row=>row._id===revokedPickup._id),1);
+ feed.splice(feed.findIndex(row=>row._id===revokedApproval._id),1);
+ assert.equal(deliveryFor(expiredApproval,"pickup_reminder"),undefined,"An expired verification cannot produce a pickup reminder for an upcoming rental");
  const initialQueueJobs=scheduled.filter(job=>job.reference==="rentalEmailDelivery.dispatchOne").length;
  assert.deepEqual(await notify.sendReminders.handler(ctx,{}),{checked:5,queued:0},"Cron replay reuses the existing reminder delivery");
  assert.equal(scheduled.filter(job=>job.reference==="rentalEmailDelivery.dispatchOne").length,initialQueueJobs,"Idempotent cron replay does not schedule another delivery");
@@ -89,6 +119,21 @@ async function send(deliveryRow){
  assert.equal(mails[0].subject,"Your DB Cinema pickup is tomorrow 🎬");
  assert.equal(mails[0].deliveryKey,deliveryFor(pickup,"pickup_reminder").key,"Provider idempotency key stays stable");
  assert.match(mails[0].html,/Sony FX3 camera/);
+ pickup.lineItems[0].title='Sony FX3 camera | tags: video, mirrorless';
+ const cleanTitleReminder=await notify.rentalReminderEmail.handler(ctx,{bookingId:pickup._id,kind:'pickup',deliveryKey:'test-clean-title',prepareOnly:true});
+ assert.match(cleanTitleReminder.html,/Sony FX3 camera/);
+ assert.doesNotMatch(cleanTitleReminder.html,/tags: video, mirrorless/i,'Reminder hides internal search tags');
+ assert.equal(pickup.lineItems[0].title,'Sony FX3 camera | tags: video, mirrorless','Reminder rendering preserves the booking');
+ pickup.lineItems[0].title='Sony FX3 camera';
+ const originalPickupTime=pickup.lineItems[0].pickupTime;
+ pickup.lineItems[0].pickupTime=undefined;
+ const inheritedTime=await notify.rentalReminderEmail.handler(ctx,{bookingId:pickup._id,kind:'pickup',deliveryKey:'test-inherited',prepareOnly:true});
+ assert.match(inheritedTime.html,/at 10:30/,'A legacy missing item time may inherit the rental time');
+ pickup.lineItems[0].pickupTime=null;
+ const unknownTime=await notify.rentalReminderEmail.handler(ctx,{bookingId:pickup._id,kind:'pickup',deliveryKey:'test-unknown',prepareOnly:true});
+ assert.doesNotMatch(unknownTime.html,/at 10:30/,'An explicitly unknown pickup time must not be replaced by the rental-wide time');
+ assert.notEqual(unknownTime.reminderSnapshot,inheritedTime.reminderSnapshot,'A changed item time invalidates a previously prepared reminder');
+ pickup.lineItems[0].pickupTime=originalPickupTime;
  assert.match(mails[0].html,new RegExp(`/account\\?rental=${pickup._id}#chat`),"Reminder links to the renter's rental conversation");
  assert.ok(threads.has(deliveryFor(pickup,"pickup_reminder")._id),"Pickup email is saved in the rental's tracked email conversation");
 
@@ -98,6 +143,26 @@ async function send(deliveryRow){
  assert.equal(mails[1].to,returnDue.guestEmail);
  assert.match(mails[1].subject,/return is due today/i);
  assert.ok(threads.has(deliveryFor(returnDue,"return_reminder")._id),"Return email is saved in the rental's tracked email conversation");
+ assert.match(mails[1].html,/may incur charges under your rental terms/i);
+ const originalReturnTime=returnDue.lineItems[0].returnTime;
+ returnDue.lineItems[0].returnTime=undefined;
+ const inheritedReturn=await notify.rentalReminderEmail.handler(ctx,{bookingId:returnDue._id,kind:'return',deliveryKey:'test-inherited-return',prepareOnly:true});
+ assert.match(inheritedReturn.html,/at 18:00/);
+ returnDue.lineItems[0].returnTime=null;
+ const unknownReturn=await notify.rentalReminderEmail.handler(ctx,{bookingId:returnDue._id,kind:'return',deliveryKey:'test-unknown-return',prepareOnly:true});
+ assert.doesNotMatch(unknownReturn.html,/at 18:00/,'An explicitly unknown return time is not replaced by the rental-wide time');
+ assert.notEqual(unknownReturn.reminderSnapshot,inheritedReturn.reminderSnapshot,'A changed return time invalidates prepared reminder content');
+ returnDue.lineItems[0].returnTime=originalReturnTime;
+ assert.doesNotMatch(mails[1].html,/are charged per extra day/i,"a reminder does not assert that a late fee is automatic");
+ for(const [legs,event] of [["one_way","return"],["round_trip","courier collection"],[undefined,"return"]]){
+  const savedFulfilment=returnDue.fulfilment,savedLegs=returnDue.deliveryLegs;returnDue.fulfilment="delivery";returnDue.deliveryLegs=legs;
+  const payload=await notify.rentalReminderEmail.handler(ctx,{bookingId:returnDue._id,kind:"return",deliveryKey:`test-${event}`,prepareOnly:true});
+  assert.match(payload.subject,new RegExp(`${event} is due today`));assert.match(payload.html,new RegExp(`rental ${event} is`));
+  returnDue.fulfilment=savedFulfilment;returnDue.deliveryLegs=savedLegs;
+ }
+ pickup.fulfilment="delivery";const deliveryPickup=await notify.rentalReminderEmail.handler(ctx,{bookingId:pickup._id,kind:"pickup",deliveryKey:"test-delivery",prepareOnly:true});pickup.fulfilment="pickup";
+ assert.match(deliveryPickup.subject,/delivery is tomorrow/);assert.match(deliveryPickup.html,/rental delivery is/);
+ assert.equal(expiredApproval.remindedPickup,false,"expired verification does not mark a pickup reminder sent");
 
  const extended=addBooking({status:"active",start:Date.UTC(2029,11,31),end:Date.UTC(2030,0,1)});
  await notify.sendReminders.handler(ctx,{});
@@ -133,5 +198,66 @@ async function send(deliveryRow){
  assert.ok(h.tables.get("admin_notifications").some(row=>row.bookingId===exhausted._id&&row.kind==="email_failure"),"Exhausted reminder retries alert the team");
  assert.deepEqual(await notify.sendReminders.handler(ctx,{}),{checked:7,queued:0},"Exhausted delivery is not duplicated by another cron run");
  assert.equal(h.tables.get("rental_email_deliveries").filter(row=>row.bookingId===exhausted._id&&row.kind==="pickup_reminder").length,1);
+ feed.length=0;now=Date.UTC(2030,6,1,23,30);
+ const londonPickup=addBooking({start:Date.UTC(2030,6,3),end:Date.UTC(2030,6,4)});
+ const londonReturn=addBooking({status:"active",start:Date.UTC(2030,5,30),end:Date.UTC(2030,6,2)});
+ assert.deepEqual(await notify.sendReminders.handler(ctx,{}),{checked:2,queued:2},"Both cron and durable eligibility use the London calendar after UTC midnight differs in summer");
+ assert.ok(deliveryFor(londonPickup,"pickup_reminder"));assert.ok(deliveryFor(londonReturn,"return_reminder"));
+ now=Date.UTC(2030,7,1,12);
+ const split=addBooking({status:"active",start:Date.UTC(2030,6,30),end:Date.UTC(2030,7,1)});
+ split.lineItems.push({title:"Lens",listingId:"lens",start:Date.UTC(2030,6,30),end:Date.UTC(2030,7,2),pickupTime:"10:30",returnTime:"19:00",qty:1});
+ const firstDay="2030-08-01",secondDay="2030-08-02";
+ const first=await delivery.queueReminder.handler(ctx,{bookingId:split._id,kind:"return_reminder",reminderDay:firstDay});assert(first.queued);
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:split._id,kind:"return_reminder",reminderDay:firstDay})).queued,false,"replaying the same day does not queue twice");
+ await send(h.docs.get(first.deliveryId));assert.match(mails.at(-1).html,/Sony FX3 camera/);assert.match(mails.at(-1).html,/the items below are due for return/);assert.doesNotMatch(mails.at(-1).html,/Lens/);
+ now+=86400000;const secondDayResult=await delivery.queueReminder.handler(ctx,{bookingId:split._id,kind:"return_reminder",reminderDay:secondDay});assert(secondDayResult.queued,"a sent first-day notice does not suppress another day's return");
+ await send(h.docs.get(secondDayResult.deliveryId));assert.match(mails.at(-1).html,/Lens/);assert.doesNotMatch(mails.at(-1).html,/Sony FX3 camera/);
+ const rescheduled=addBooking({status:"active",start:Date.UTC(2030,6,30),end:Date.UTC(2030,7,2)});
+ const stale=await delivery.queueReminder.handler(ctx,{bookingId:rescheduled._id,kind:"return_reminder",reminderDay:secondDay});rescheduled.lineItems[0].returnTime="20:00";
+ assert.equal(await delivery.dispatchOne.handler(ctx,{deliveryId:stale.deliveryId}),false,"changed same-day return time invalidates the queued email");
+ const fresh=await delivery.queueReminder.handler(ctx,{bookingId:rescheduled._id,kind:"return_reminder",reminderDay:secondDay});assert(fresh.queued);assert.notEqual(fresh.deliveryId,stale.deliveryId);
+ await send(h.docs.get(fresh.deliveryId));assert.match(mails.at(-1).html,/20:00/);
+ const legacy=addBooking({status:"active",start:Date.UTC(2030,6,30),end:Date.UTC(2030,7,2),remindedReturn:true});
+ assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:legacy._id,kind:"return_reminder",reminderDay:secondDay})).queued,false,"migration does not duplicate a legacy sent reminder");
+ const legacyExtended=addBooking({status:"active",start:Date.UTC(2030,6,30),end:Date.UTC(2030,7,2),remindedReturn:true});
+ h.put("rental_email_deliveries",{bookingId:legacyExtended._id,kind:"return_reminder",key:"legacy-return",sequence:1,state:"sent",createdAt:now-86400000,sentAt:now-86400000});
+ assert((await delivery.queueReminder.handler(ctx,{bookingId:legacyExtended._id,kind:"return_reminder",reminderDay:secondDay})).queued,"a previous legacy reminder must not suppress the extended return date");
+ const oldPrepared=addBooking({status:"active",start:Date.UTC(2030,6,30),end:Date.UTC(2030,7,2)});
+ const oldPreparedRow=h.put("rental_email_deliveries",{bookingId:oldPrepared._id,kind:"return_reminder",key:"old-prepared",sequence:1,state:"sending",generation:1,attempts:1,createdAt:now,dueAt:now+60000,payloadStorageId:"old-payload",recipientEmail:oldPrepared.guestEmail});
+ assert.equal(await delivery.ready.handler(ctx,{deliveryId:oldPreparedRow._id,generation:1}),null,"a legacy prepared payload with no snapshot fails closed");
+ await worker.deliver.handler(ctx,{deliveryId:oldPreparedRow._id,generation:1});assert.equal(oldPreparedRow.state,"skipped");
+ assert((await delivery.queueReminder.handler(ctx,{bookingId:oldPrepared._id,kind:"return_reminder",reminderDay:secondDay})).queued,"cron can replace a skipped legacy payload with a fresh fingerprinted notice");
+ now=Date.UTC(2030,8,1,12);feed.length=0;
+ const cronSplit=addBooking({status:"active",start:Date.UTC(2030,7,28),end:Date.UTC(2030,8,1)});
+ cronSplit.lineItems.push({title:"Tripod",listingId:"tripod",start:Date.UTC(2030,7,28),end:Date.UTC(2030,8,2),pickupTime:"10:30",returnTime:"17:00",qty:1});
+ feed[0].returnDays=["2030-09-01","2030-09-02"];
+ assert.equal((await notify.sendReminders.handler(ctx,{})).queued,1,"cron queues an early split return, not just the latest return");
+ const firstCron=deliveryFor(cronSplit,"return_reminder");await send(firstCron);
+ assert.equal((await notify.sendReminders.handler(ctx,{})).queued,0,"cron replay preserves the per-day sent record");
+ now+=86400000;assert.equal((await notify.sendReminders.handler(ctx,{})).queued,1,"cron queues the later return separately");
+ const secondCron=deliveryFor(cronSplit,"return_reminder");assert.notEqual(firstCron.key,secondCron.key);await send(secondCron);assert.match(mails.at(-1).html,/Tripod/);
+ now=Date.UTC(2030,9,1,12);
+ const splitValidity=addBooking({status:'confirmed',start:Date.UTC(2030,9,2),end:Date.UTC(2030,9,3)});
+ splitValidity.idVerifiedAt=Date.UTC(2030,9,3,12)-90*86400000;
+ splitValidity.lineItems.push({...splitValidity.lineItems[0],listingId:'late-lens',title:'Late lens',start:Date.UTC(2030,9,4),end:Date.UTC(2030,9,5)});
+ const earlyValidity=await delivery.queueReminder.handler(ctx,{bookingId:splitValidity._id,kind:'pickup_reminder',reminderDay:'2030-10-02'});assert(earlyValidity.queued,'an early valid pickup is not blocked by a later uncovered item');
+ await send(h.docs.get(earlyValidity.deliveryId));assert.match(mails.at(-1).html,/Sony FX3/);assert.doesNotMatch(mails.at(-1).html,/Late lens/);
+ now+=2*86400000;assert.equal((await delivery.queueReminder.handler(ctx,{bookingId:splitValidity._id,kind:'pickup_reminder',reminderDay:'2030-10-04'})).queued,false,'the later uncovered pickup remains blocked');now=Date.UTC(2030,9,1,12);
+ const partial=addBooking({status:"active",start:Date.UTC(2030,9,2),end:Date.UTC(2030,9,3)});
+ partial.lineItems=[{title:"Cameras",listingId:"camera",lineInstanceId:"camera-1",start:Date.UTC(2030,9,2),end:Date.UTC(2030,9,3),pickupTime:"10:00",returnTime:"18:00",qty:3},{title:"Lens",listingId:"lens",lineInstanceId:"lens-1",start:Date.UTC(2030,9,2),end:Date.UTC(2030,9,3),pickupTime:"10:00",returnTime:"18:00",qty:1}];
+ h.put("rental_handover_receipts",{bookingId:partial._id,items:[{lineInstanceId:"camera-1",quantity:2}],createdAt:now});
+ const partialPickup=await delivery.queueReminder.handler(ctx,{bookingId:partial._id,kind:"pickup_reminder",reminderDay:"2030-10-02"});assert(partialPickup.queued);
+ await send(h.docs.get(partialPickup.deliveryId));assert.match(mails.at(-1).html,/1× Cameras/);assert.match(mails.at(-1).html,/1× Lens/);
+ partial.pickedUpAt=now;now+=2*86400000;
+ const partialReturn=await delivery.queueReminder.handler(ctx,{bookingId:partial._id,kind:"return_reminder",reminderDay:"2030-10-03"});assert(partialReturn.queued);
+ const returnRow=h.docs.get(partialReturn.deliveryId);assert.equal(await delivery.dispatchOne.handler(ctx,{deliveryId:returnRow._id}),true);
+ const pendingSend=scheduled.at(-1);h.put("rental_handover_receipts",{bookingId:partial._id,items:[{lineInstanceId:"lens-1",quantity:1}],createdAt:now});
+ const beforeChanged=mails.length;await worker.deliver.handler(ctx,pendingSend.args);assert.equal(mails.length,beforeChanged,"changed handover invalidates an email already dispatched for preparation");assert.equal(returnRow.state,"skipped");
+ const updatedReturn=await delivery.queueReminder.handler(ctx,{bookingId:partial._id,kind:"return_reminder",reminderDay:"2030-10-03"});assert(updatedReturn.queued);await send(h.docs.get(updatedReturn.deliveryId));assert.match(mails.at(-1).html,/2× Cameras/);assert.match(mails.at(-1).html,/1× Lens/);
+ const afterPrepare=addBooking({status:"active",start:Date.UTC(2030,8,30),end:Date.UTC(2030,9,3)});afterPrepare.lineItems[0].lineInstanceId="after-prepare";afterPrepare.lineItems[0].qty=2;
+ h.put("rental_handover_receipts",{bookingId:afterPrepare._id,items:[{lineInstanceId:"after-prepare",quantity:1}],createdAt:now});
+ const beforeStore=await delivery.queueReminder.handler(ctx,{bookingId:afterPrepare._id,kind:"return_reminder",reminderDay:"2030-10-03"});assert(beforeStore.queued);
+ const originalStore=ctx.storage.store;ctx.storage.store=async blob=>{const id=await originalStore(blob);h.put("rental_handover_receipts",{bookingId:afterPrepare._id,items:[{lineInstanceId:"after-prepare",quantity:1}],createdAt:now});return id;};
+ const beforeStoreSend=mails.length;await send(h.docs.get(beforeStore.deliveryId));ctx.storage.store=originalStore;assert.equal(mails.length,beforeStoreSend,"receipt changes during payload preparation cannot send stale quantities");assert.equal(h.docs.get(beforeStore.deliveryId).state,"skipped");
  console.log("PASS tracked pickup/return reminders: booking status gates, durable inbox thread, linked chat, duplicate cron replay, provider idempotency, bounded retries and failure alerting.");
 })().catch(error=>{console.error(error);process.exitCode=1});

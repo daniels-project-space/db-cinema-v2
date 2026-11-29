@@ -28,6 +28,7 @@ const inbox = h.load("convex/emailInbox.ts");
 const mailer = h.load("convex/lib/rentalContextEmail.ts");
 const account = h.put("accounts", {
   email: "renter@example.invalid",
+  normalizedEmail: "renter@example.invalid",
   emailVerifiedAt: Date.now(),
   name: "Verified renter",
 });
@@ -38,6 +39,7 @@ const booking = h.put("bookings", {
 });
 const otherAccount = h.put("accounts", {
   email: "another-renter@example.invalid",
+  normalizedEmail: "another-renter@example.invalid",
   emailVerifiedAt: Date.now(),
   name: "Another renter",
 });
@@ -59,15 +61,18 @@ const guestOnlyBooking = h.put("bookings", {
   guestEmail: "guest-only@example.invalid",
   status: "returned",
 });
+h.put("normalized_account_email_migrations", {key:"accounts-v1",complete:true});
 
 const ctx = {
   db: h.db,
+  runAction:async(ref,args)=>{assert.equal(ref,"gmailTransport.send");gmailSends.push(args.mail);return gmailOutcome==="accepted"?{status:"accepted",providerMessageId:"gmail-direct",providerThreadId:"gmail-thread",messageId:"<gmail-direct@example.invalid>"}:{status:gmailOutcome}},
   runMutation: async (ref, args) => {
     if (String(ref) === "emailInbox.prepareRentalContextEmail") return inbox.prepareRentalContextEmail.handler(ctx, args);
     if (String(ref) === "emailInbox.finishRentalContextEmail") return inbox.finishRentalContextEmail.handler(ctx, args);
     throw new Error(`Unexpected mutation ${ref}`);
   },
 };
+const gmailSends=[];let gmailOutcome="accepted";
 
 const message = {
   to: account.email,
@@ -91,9 +96,10 @@ const message = {
   assert.equal(thread.verifiedRenterEmail, account.email);
   assert.equal(outbound.resendEmailId, `resend-${firstMail.deliveryKey}`);
 
-  const inbound = await inbox.ingest.handler({ db: h.db }, {
+  const inboundArguments = {
     secret: process.env.INBOUND_EMAIL_SECRET,
-    providerId: "provider-reply-to-rental-context-email",
+    providerId: "gmail:provider-reply-to-rental-context-email",
+    providerThreadId: "gmail-thread-1",
     references: [],
     replyThreadId: thread._id,
     replyCapabilityKey: thread.replyKey,
@@ -101,10 +107,15 @@ const message = {
     to: firstMail.replyTo,
     subject: `Re: ${message.subject}`,
     text: "I have a question about this rental assessment.",
-  });
+  };
+  await assert.rejects(() => inbox.ingest.handler({ db: h.db }, inboundArguments), /Gmail sync lease lost/, "a Gmail inbound without an active lease cannot enter the renter thread");
+  h.put("gmail_connections", { email:"info@dbcinemarentals.com", syncGeneration:7, syncLeaseUntil:Date.now()+60_000, syncPendingMessageIds:["provider-reply-to-rental-context-email"] });
+  await assert.rejects(() => inbox.ingest.handler({ db: h.db }, { ...inboundArguments, gmailLease:{generation:6,historical:false} }), /Gmail sync lease lost/, "a stale Gmail generation cannot import the message");
+  const inbound = await inbox.ingest.handler({ db: h.db }, { ...inboundArguments, gmailLease:{generation:7,historical:false} });
   assert.equal(inbound.threadId, thread._id, "reply alias resolves to its exact transactional email thread");
   assert.equal(inbound.bookingId, booking._id, "inbound reply keeps the exact booking association");
   assert.equal(inbound.accountId, account._id);
+  assert.equal(h.docs.get(inbound.inboundId).providerThreadId, "gmail-thread-1", "Gmail thread identity survives the inbound storage boundary");
   const mirroredReply = h.docs.get(h.docs.get(inbound.inboundId).profileMessageId);
   assert.equal(mirroredReply.bookingId, booking._id, "reply is mirrored into the matching renter conversation");
 
@@ -161,6 +172,7 @@ const message = {
   assert.equal(failedOutbound.state, "failed");
   const failedReplyTo = sends.at(-1).replyTo;
   outcome = "sent";
+  process.env.GMAIL_TRANSACTIONAL_ENABLED="true";
   const retried = await mailer.sendRentalContextEmail(ctx, booking._id, "rental-late:result-fixture-2", {
     ...message,
     subject: "Late rental payment result",
@@ -168,6 +180,8 @@ const message = {
   assert.deepEqual(retried, { sent: true, state: "sent" }, "a definite provider rejection can retry with the same durable key");
   assert.equal(sends.at(-1).deliveryKey, "rental-context:rental-late:result-fixture-2");
   assert.equal(sends.at(-1).replyTo, failedReplyTo, "retries retain the same per-message renter reply route");
+  assert.equal(gmailSends.length,0,"a legacy Resend row remains pinned after the Gmail flag changes");
+  delete process.env.GMAIL_TRANSACTIONAL_ENABLED;
 
   outcome = "uncertain";
   const uncertain = await mailer.sendRentalContextEmail(ctx, booking._id, "rental-hold:renewal-fixture-3", {
@@ -184,6 +198,38 @@ const message = {
   });
   assert.deepEqual(uncertainRetry, { sent: false, state: "uncertain" }, "an uncertain provider outcome is not sent again automatically");
   assert.equal(sends.length, sentCount);
+
+  for (const transport of ["resend", "gmail"]) {
+    process.env.GMAIL_TRANSACTIONAL_ENABLED = transport === "gmail" ? "true" : "false";
+    const deliveryKey = `rental-invoice:interrupted-${transport}`;
+    const prepareArgs = { bookingId: booking._id, deliveryKey, recipientEmail: account.email, subject: message.subject, text: mailer.auditMessageText(message) };
+    assert.equal((await inbox.prepareRentalContextEmail.handler(ctx, prepareArgs)).state, "claimed");
+    const pending = h.tables.get("email_messages").find(row => row.providerId === `rental-context:${deliveryKey}`);
+    assert.equal((await mailer.sendRentalContextEmail(ctx, booking._id, deliveryKey, message)).state, "busy", "an active send cannot be claimed by another worker");
+    pending.leaseUntil = Date.now() - 1;
+    const beforeResend = sends.length, beforeGmailSend = gmailSends.length;
+    assert.deepEqual(await mailer.sendRentalContextEmail(ctx, booking._id, deliveryKey, message), { sent: false, state: "uncertain" });
+    assert.equal(pending.state, "uncertain", "an expired claim has an unknown provider outcome");
+    assert.equal(sends.length, beforeResend);
+    assert.equal(gmailSends.length, beforeGmailSend, "a potentially delivered message must not be sent again");
+    assert.equal((await mailer.sendRentalContextEmail(ctx, booking._id, deliveryKey, message)).state, "uncertain");
+  }
+
+  process.env.GMAIL_TRANSACTIONAL_ENABLED="true";
+  const pdf=Buffer.from("%PDF-1.7\nfixture\n%%EOF"),gmailMessage={...message,subject:"Supplementary invoice",text:"View your invoice at https://example.invalid/invoice. Access code: abcd1234",attachments:[{filename:"invoice.pdf",content:pdf.toString("base64")}]};
+  assert.deepEqual(await mailer.sendRentalContextEmail(ctx,booking._id,"rental-invoice:gmail-fixture",gmailMessage),{sent:true,state:"sent"});
+  assert.deepEqual(Buffer.from(gmailSends.at(-1).attachments[0].content,"base64"),pdf);
+  const gmailOutbound=h.tables.get("email_messages").find(row=>row.providerId==="rental-context:rental-invoice:gmail-fixture");
+  assert.equal(gmailSends.at(-1).text,gmailMessage.text,"the customer receives the original plain text, including working links and codes");
+  assert.doesNotMatch(gmailOutbound.text,/example\.invalid\/invoice|abcd1234/,"stored audit text still redacts links and codes");
+  assert.equal(gmailOutbound.transport,"gmail");assert.equal(gmailOutbound.gmailMessageId,"gmail-direct");assert.equal(gmailOutbound.messageId,"<gmail-direct@example.invalid>");assert.equal(gmailOutbound.providerThreadId,"gmail-thread");
+  await mailer.sendPinnedBusinessMail(ctx,"gmail",{...message,deliveryKey:"html-only",replyTo:firstMail.replyTo});
+  assert.equal(Object.hasOwn(gmailSends.at(-1),"text"),false,"HTML-only messages must not receive a misleading redacted text alternative");
+  gmailOutcome="uncertain";const beforeGmail=gmailSends.length;
+  assert.deepEqual(await mailer.sendRentalContextEmail(ctx,booking._id,"rental-return:swap-gmail-uncertain",gmailMessage),{sent:false,state:"uncertain"});
+  delete process.env.GMAIL_TRANSACTIONAL_ENABLED;
+  assert.deepEqual(await mailer.sendRentalContextEmail(ctx,booking._id,"rental-return:swap-gmail-uncertain",gmailMessage),{sent:false,state:"uncertain"});
+  assert.equal(gmailSends.length,beforeGmail+1,"an ambiguous Gmail send is never repeated or switched to Resend");
 
   console.log("PASS rental-context transactional email: exact booking/address binding, inbound reply routing, retry idempotency, and uncertain-send protection. Mock transport only; no email sent.");
 })().catch(error => {

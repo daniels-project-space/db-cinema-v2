@@ -1,6 +1,19 @@
 const settlementStatuses = ["awaiting_acceptance", "accepted", "awaiting_payment", "refund_pending", "refund_compensating", "review"] as const;
 
+export async function swapTerminalStockReleased(ctx: any, swap: any) {
+  const status = swap?.status;
+  if (!["refunded", "withdrawn", "expired"].includes(status)) return false;
+  const acquire = await ctx.db.query("swap_stock_operations").withIndex("by_swap_operation", (index: any) => index.eq("swapId", swap._id).eq("operation", "acquire")).unique();
+  if (status !== "refunded" && !acquire) return true;
+  const operation = status === "refunded" ? "releaseCompensated" : "releasePrepared";
+  const release = await ctx.db.query("swap_stock_operations").withIndex("by_swap_operation", (index: any) => index.eq("swapId", swap._id).eq("operation", operation)).unique();
+  const expected = status === "refunded" ? "compensated_released" : "released";
+  return !!(acquire && acquire.state === "confirmed" && typeof acquire.receipt?.requestId === "string" && acquire.receipt.requestId && typeof acquire.receipt?.fingerprint === "string" && acquire.receipt.fingerprint && release && release.state === "confirmed" && release.request?.args?.id === acquire.receipt.requestId && release.request?.args?.fingerprint === acquire.receipt.fingerprint && release.receipt?.state === expected && typeof release.receipt?.replayed === "boolean");
+}
+
 export async function assertSwapStockReconciled(ctx: any, bookingId: any, ownSwapId?: any, allowUnacceptedProposal = false) {
+  const booking = await ctx.db.get(bookingId);
+  if (booking?.activeExchangeProposalId) throw Error("An active equipment exchange needs stock reconciliation before changing this rental.");
   for (const status of settlementStatuses) {
     // An unaccepted proposal has not changed inventory or money. Handover and
     // cancellation may proceed while it is open; the caller still validates
@@ -15,12 +28,7 @@ export async function assertSwapStockReconciled(ctx: any, bookingId: any, ownSwa
     const swaps = await ctx.db.query("rental_item_swaps").withIndex("by_booking_status", (index: any) => index.eq("bookingId", bookingId).eq("status", status)).take(101);
     if (swaps.length > 100) throw Error("Equipment change history needs stock reconciliation before this rental can be changed.");
     for (const swap of swaps) {
-      const acquire = await ctx.db.query("swap_stock_operations").withIndex("by_swap_operation", (index: any) => index.eq("swapId", swap._id).eq("operation", "acquire")).unique();
-      if (status !== "refunded" && !acquire) continue;
-      const operation = status === "refunded" ? "releaseCompensated" : "releasePrepared";
-      const release = await ctx.db.query("swap_stock_operations").withIndex("by_swap_operation", (index: any) => index.eq("swapId", swap._id).eq("operation", operation)).unique();
-      const expected = status === "refunded" ? "compensated_released" : "released";
-      if (!acquire || acquire.state !== "confirmed" || typeof acquire.receipt?.requestId !== "string" || !acquire.receipt.requestId || typeof acquire.receipt?.fingerprint !== "string" || !acquire.receipt.fingerprint || !release || release.state !== "confirmed" || release.request?.args?.id !== acquire.receipt.requestId || release.request?.args?.fingerprint !== acquire.receipt.fingerprint || release.receipt?.state !== expected || typeof release.receipt?.replayed !== "boolean")
+      if (!await swapTerminalStockReleased(ctx, swap))
         throw Error("A previous equipment change needs stock reconciliation before this rental can be changed.");
     }
   }
@@ -33,6 +41,7 @@ export async function assertSwapStockReconciled(ctx: any, bookingId: any, ownSwa
 }
 
 export async function assertActiveItemSwapReady(ctx: any, booking: any, allowUnacceptedProposal = false) {
+  if (booking?.activeExchangeProposalId) throw Error("An active equipment exchange needs stock reconciliation before continuing.");
   if (!booking?.activeItemSwapId) return;
   const swap = await ctx.db.get(booking.activeItemSwapId);
   if (!swap || String(swap.bookingId) !== String(booking._id)) {

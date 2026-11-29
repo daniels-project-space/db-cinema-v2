@@ -10,6 +10,26 @@ const moduleContext = { exports: {} };
 vm.runInNewContext(compiled, { module: moduleContext, exports: moduleContext.exports });
 const gate = moduleContext.exports.createResponseTurnGate();
 
+assert.equal(gate.noteCallerTurn({ event_id: 1 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 2 }, true), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 2 }, true), false,
+  'A replay of the same anonymous start is ignored');
+assert.equal(gate.suppressAudio, false, 'A duplicate start must not silence the answer already playing');
+assert.equal(gate.isAmbiguous, false, 'A duplicate start is not an overlapping answer');
+assert.equal(gate.acceptPart({ type: 'delta', event_id: 3, text: 'I can help.' }, true), true);
+assert.equal(gate.acceptMessage({ event_id: 4, message: 'I can help.' }, true), true,
+  'The original answer remains usable after a replay');
+gate.reset();
+assert.equal(gate.noteCallerTurn({ event_id: 10 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 12, response_id: 'active' }, true), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 11, response_id: 'delayed' }, true), false);
+assert.equal(gate.suppressAudio, false, 'A delayed older start cannot interrupt the newer answer');
+assert.equal(gate.isAmbiguous, false, 'An ordered stale event is not an overlapping response');
+assert.equal(gate.acceptPart({ type: 'start', event_id: 12 }, true), false);
+assert.equal(gate.suppressAudio, false, 'An anonymous replay of the active start must not mute speech');
+assert.equal(gate.acceptPart({ type: 'delta', event_id: 13, response_id: 'active', text: 'Still speaking.' }, true), true);
+assert.equal(gate.acceptMessage({ event_id: 14, message: 'Still speaking.' }, true), true);
+gate.reset();
 assert.equal(gate.acceptPart({ type: 'start', event_id: 1 }, true), true);
 assert.equal(gate.acceptPart({ type: 'start', event_id: 2 }, true), false);
 assert.equal(gate.isAmbiguous, true);
@@ -30,6 +50,16 @@ assert.equal(gate.interrupt({ event_id: 23, response_id: 'current' }), true,
 assert.equal(gate.hasActiveResponse, false);
 assert.equal(gate.canInterrupt({ event_id: 22 }), false,
   'An interruption older than the most recent response start is rejected before provider audio state changes');
+gate.reset();
+assert.equal(gate.noteCallerTurn({ event_id: 40 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 41, response_id: 'old-answer' }, true), true);
+gate.complete();
+assert.equal(gate.noteCallerTurn({ event_id: 42 }), true);
+assert.equal(gate.canInterrupt({ response_id: 'old-answer' }), false,
+  'An identified interruption for a closed response cannot interrupt a new caller turn even without an event ID');
+assert.equal(gate.acceptPart({ type: 'start', event_id: 43, response_id: 'new-answer' }, true), true);
+assert.equal(gate.interrupt({ response_id: 'new-answer' }), true,
+  'An identified interruption of the current response remains allowed without an event ID');
 gate.reset();
 assert.equal(gate.noteCallerTurn({ event_id: 30 }), true);
 assert.equal(gate.acceptPart({ type: 'start', event_id: 31, response_id: 'spoken-response' }, true), true);
@@ -54,4 +84,20 @@ assert.equal(gate.acceptPart({ type: 'start', event_id: 199, response_id: 'late-
 assert.equal(gate.hasActiveResponse, false, 'Rejecting a stale start leaves the current turn available to answer');
 assert.equal(gate.acceptPart({ type: 'start', event_id: 200, response_id: 'same-turn-response' }, true), true,
   'A provider response sharing the caller turn event ID remains valid');
+gate.reset();
+assert.equal(gate.noteCallerTurn({ event_id: 300 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 301, response_id: 'interrupted' }, true), true);
+assert.equal(gate.acceptPart({ type: 'delta', event_id: 302, response_id: 'interrupted', text: 'Please try again.' }), true);
+assert.equal(gate.interrupt({ event_id: 303, response_id: 'interrupted' }), true);
+assert.equal(gate.noteCallerTurn({ event_id: 304 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 305, response_id: 'new-answer' }, true), true);
+assert.equal(gate.acceptPart({ type: 'delta', event_id: 306, response_id: 'new-answer', text: 'Please try again.' }), true);
+assert.equal(gate.acceptMessage({ event_id: 307, message: 'Please try again.' }, true), true,
+  'A new spoken response may legitimately repeat the text of an interrupted response');
+gate.complete();
+assert.equal(gate.noteCallerTurn({ event_id: 308 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 309, response_id: 'another-answer' }, true), true);
+assert.equal(gate.acceptPart({ type: 'delta', event_id: 310, response_id: 'another-answer', text: 'I will check' }), true);
+assert.equal(gate.acceptMessage({ event_id: 311, message: 'I will check.' }, true), true,
+  'Old interrupted text must not reject a later final transcript with harmless formatting differences');
 console.log('Gaffer response reset regression passed');

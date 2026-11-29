@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { useAccount } from "@/components/account/AccountProvider";
 import { api } from "@cvx/_generated/api";
@@ -12,6 +12,7 @@ import { rentalPricingDays } from "../../../shared/rentalDuration";
 import { useCart } from "@/components/cart/CartProvider";
 import { IconCheck, IconX } from "@/components/icons";
 import { stockDisplayState } from "@/lib/stockDisplayState";
+import { recordUnavailableDemand } from "@/lib/demandTracking";
 
 
 function WaitlistForm({ listingId, start, end }: { listingId: string; start: number; end: number }) {
@@ -104,6 +105,10 @@ export function BookingPanel({
   touchFriendlyCalendar?: boolean;
 }) {
   const cart = useCart();
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  const addPending = useRef(false);
+  const track = useMutation(api.analytics.track);
   const policy = useQuery(api.settings.get, {});
   const calendarStock=useCalendarStock(listing._id,month,cart.items,!!listing.marketingOnly,start&&!end?start:null);
   const validOrder = !start || !end || start <= end;
@@ -169,22 +174,40 @@ export function BookingPanel({
   // Marketing requests are recorded by cart.add; the basket checks stock and
   // offers replacements before checkout rather than blocking demand collection.
   const needsRequestReview = !!(listing.marketingOnly || listing.bookable === false || candidateState === "unavailable" || candidateState === "kit-limit");
-  const canAdd = !!(start && end && q && validOrder && !listing.marketingOnly && listing.bookable !== false);
+  const minimumDays = listing.minimumRentalDays ?? 1;
+  const validMinimum = Number.isSafeInteger(minimumDays) && minimumDays > 0;
+  const meetsMinimum = validMinimum && days >= minimumDays;
+  const canAdd = !!(start && end && q && validOrder && meetsMinimum && (listing.marketingOnly || listing.bookable !== false));
 
-  function addToKit() {
-    if (!canAdd || !q || !start || !end) return;
-    cart.add({
-      listingId: listing._id,
-      slug: listing.slug,
-      title: listing.title,
-      heroImage: listing.heroImage,
-      start,
-      end,
-      days,
-      perDay: q.perDay,
-      total: q.total,
-      deposit: listing.depositAmount,
-    });
+  async function addToKit() {
+    if (!canAdd || !q || !start || !end || addPending.current) return;
+    addPending.current = true;
+    setAdding(true);
+    setAddError(null);
+    let added: boolean;
+    try {
+      added = await cart.addAsync({
+        listingId: listing._id,
+        slug: listing.slug,
+        title: listing.title,
+        heroImage: listing.heroImage,
+        start,
+        end,
+        days,
+        perDay: q.perDay,
+        total: q.total,
+        deposit: listing.depositAmount,
+        marketingOnly: listing.marketingOnly,
+      });
+    } catch {
+      setAddError("Couldn’t confirm the update. Check your kit before trying again.");
+      return;
+    } finally {
+      addPending.current = false;
+      setAdding(false);
+    }
+    if (!added) return;
+    if (listing.marketingOnly) void recordUnavailableDemand(track, { listingId: listing._id, title: listing.title, start, end }, 1).catch(() => {});
     onAdded?.();
   }
 
@@ -205,7 +228,7 @@ export function BookingPanel({
       {!calendarStock.ready && <div role="status" className="text-sm text-white/70">{calendarStock.error ? <>Couldn’t check these dates. <button type="button" className="underline text-accent-300" onClick={()=>void calendarStock.retry()}>Retry availability</button></> : "Checking available dates…"}</div>}
 
       {start&&end&&<p className="rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5 text-xs text-white/50">Exact pickup and return times are chosen at checkout.</p>}
-      {start&&end&&needsRequestReview&&<p role="status" className="rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100/80">{listing.bookable === false ? "This listing needs an availability check. Add it to your kit and we’ll confirm before payment." : "These dates need a check. Add the item to your kit and we’ll confirm the full kit before payment."}</p>}
+      {start&&end&&needsRequestReview&&!listing.marketingOnly&&<p role="status" className="rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100/80">{listing.bookable === false ? "This listing needs an availability check." : "These dates need a check. Add the item to your kit and we’ll confirm the full kit before payment."}</p>}
       <div className="spot gradient-border rounded-2xl p-5">
         {/* base rate row */}
         <div className="flex items-baseline justify-between">
@@ -327,14 +350,16 @@ export function BookingPanel({
           <WaitlistForm listingId={listing._id} start={startMs} end={endMs} />
         )}
 
+        {start && end && validOrder && !meetsMinimum && <p role="status" className="mt-3 text-center text-xs text-amber-200">{validMinimum ? `Choose at least ${minimumDays} rental days for this item.` : "This item's minimum rental period needs a fresh check."}</p>}
         <button
           onClick={addToKit}
-          disabled={!canAdd}
+          disabled={!canAdd || adding}
           data-testid="booking-add-to-kit"
           className="btn-primary mt-5 w-full py-3"
         >
-          {!start || !end ? "Choose rental dates" : needsRequestReview ? "Add request to kit" : "Add to kit"}
+          {adding ? "Adding…" : !start || !end ? "Choose rental dates" : needsRequestReview && !listing.marketingOnly ? "Add request to kit" : "Add to kit"}
         </button>
+        {addError && <p role="alert" className="mt-3 text-center text-sm text-amber-200">{addError}</p>}
 
         <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/40">
           <span>✓ Delivered across London</span>

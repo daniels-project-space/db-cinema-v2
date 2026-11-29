@@ -22,7 +22,7 @@ async function find(search, filter = "all", tier = "all", verification = "all", 
   pageCount++; rows.push(...result.page);
   if (result.isDone) break;
   assert.notEqual(result.continueCursor, cursor); cursor = result.continueCursor;
-  assert.ok(pageCount <= (encore === "1" || encore === "2" || encore === "3" ? 20 : 3), "a sparse search must finish at the real end of the directory");
+  assert.ok(pageCount <= (encore !== "all" && encore !== "automatic" ? 20 : 3), "a sparse search must finish at the real end of the directory");
  } while (true);
  return { rows, pageCount };
 }
@@ -119,9 +119,9 @@ async function find(search, filter = "all", tier = "all", verification = "all", 
  put("bookings", { guestEmail: old.email, status: "confirmed" });
  put("bookings", { accountId: "foreign-account", guestEmail: old.email, status: "active" });
  put("bookings", { accountId: old._id, guestEmail: old.email, status: "returned" });
- const credit = put("credits", { accountId: old._id, amount: 25, remaining: 25, status: "active", expiresAt: Date.now() + 100000, reason: "rental_refund:test" });
- put("credits", { accountId: old._id, amount: 100, remaining: 100, status: "active", expiresAt: 1 });
- put("bookings", { guestEmail: old.email, status: "pending_payment", creditAllocations: [{ creditId: credit._id, amount: 5 }] });
+ const credit = put("credits", { accountId: old._id, amount: 25, remaining: 25, status: "active", createdAt: Date.now()-1000, expiresAt: Date.now() + 100000, reason: "rental_refund:test" });
+ put("credits", { accountId: old._id, amount: 100, remaining: 100, status: "active", createdAt: 0, expiresAt: 1 });
+ const creditBooking = put("bookings", { guestEmail: old.email, status: "pending_payment", creditApplied: 5, creditAllocations: [{ creditId: credit._id, amount: 5, kind: "refund" }] });
  put("chat_threads", { accountId: old._id, unreadOwner: 2, escalated: false, updatedAt: 1 });
  put("chat_threads", { accountId: old._id, unreadOwner: 3, escalated: false, updatedAt: 2 });
  put("chat_threads", { accountId: "foreign-account", unreadOwner: 9, escalated: false, updatedAt: 3 });
@@ -136,6 +136,9 @@ async function find(search, filter = "all", tier = "all", verification = "all", 
  const beforeMetrics = scans;
  assert.deepEqual(await admin.directoryMetrics.handler(ctx, { token: "wrong", accountIds: [old._id] }), []);
  assert.equal(scans, beforeMetrics, "Unauthorized metrics must not query data");
+ await db.patch(creditBooking._id, { creditApplied: 4 });
+ await assert.rejects(admin.directoryMetrics.handler(ctx, { token: "fixture-admin", accountIds: [old._id] }), /credit reservation needs reconciliation/, "An inconsistent pending checkout cannot produce a misleading available credit balance");
+ await db.patch(creditBooking._id, { creditApplied: 5 });
  const [metric] = await admin.directoryMetrics.handler(ctx, { token: "fixture-admin", accountIds: [old._id, old._id] });
  assert.deepEqual(metric, { id: old._id, activeRentals: 2, activeRentalsMore: false, credit: 20, unreadMessages: 5, lastMessage: null }, "Metrics contain only operational counts; Encore data arrives with the directory row");
  const mismatchedOnly = put("accounts", { email: "mismatched@example.invalid", name: "Mismatched" });
@@ -158,9 +161,9 @@ async function find(search, filter = "all", tier = "all", verification = "all", 
  const earned = put("accounts", { email: "earned@example.invalid", name: "Earned Encore", loyaltyLevel: 0, loyaltyPolicyVersion: "reviewed-clean-completed-rental-earned-v6" });
  const earnedBookings = [];
  for (let index = 0; index < 3; index++) {
-  const start = index * 4 * 86400000;
+  const start = Date.UTC(2020, 0, 1) + index * 4 * 86400000;
   const title = `Fixture camera ${index}`;
-  const actualReturnedAt = Date.now();
+  const actualReturnedAt = start + 86400000;
   const inspection = [{ key: "legacy:0:0", title, condition: "good", details: "", openCase: false }];
   const paymentIntentId = `pi-earned-${index}`;
   const paidPence = 10000;
@@ -184,6 +187,18 @@ async function find(search, filter = "all", tier = "all", verification = "all", 
  assert.equal(assignedDirectoryRow.earnedEncoreLevel, 0, "The initial directory response keeps manual access out of earned progress");
  assert.equal(assignedDirectoryRow.encoreLevel, 2, "The initial directory response still reports the selected manual access level");
  assert.equal(assignedDirectoryRow.visualTier, "assigned", "Manual access remains visually distinct from earned Encore");
+ assert.equal((await find("Assigned Encore", "all", "all", "all", "assigned2")).rows[0]?.id, assignedEncore._id, "The assigned Encore II filter finds the manually granted tier");
+ assert.equal((await find("Assigned Encore", "all", "all", "all", "assigned1")).rows.length, 0, "Other assigned tiers do not match");
+ put("messages", { accountId: assignedEncore._id, sender: "renter", text: "Assigned tier message fixture", at: 11 });
+ assert.equal((await admin.searchMessages.handler(ctx, { ...messageArgs, search: "Assigned tier message", encore: "assigned2" })).page[0]?.id, assignedEncore._id, "Message search uses the same assigned Encore filter");
+ assert.equal((await admin.searchMessages.handler(ctx, { ...messageArgs, search: "Assigned tier message", encore: "2" })).page.length, 0, "Assigned access does not appear as earned progress in message search");
+ for (const level of [1, 3]) {
+  const name = `Manual tier ${level} fixture`;
+  const customer = put("accounts", { email: `manual-tier-${level}@example.invalid`, name, adminEncoreLevel: level });
+  put("messages", { accountId: customer._id, sender: "renter", text: name, at: 12 + level });
+  assert.equal((await find(name, "all", "all", "all", `assigned${level}`)).rows[0]?.id, customer._id, `Directory finds assigned Encore ${level}`);
+  assert.equal((await admin.searchMessages.handler(ctx, { ...messageArgs, search: name, encore: `assigned${level}` })).page[0]?.id, customer._id, `Message search finds assigned Encore ${level}`);
+ }
  const assignedMetric = (await admin.directoryMetrics.handler(ctx, { token: "fixture-admin", accountIds: [assignedEncore._id] }))[0];
  assert.equal(Object.hasOwn(assignedMetric, "encoreLevel"), false, "The operational metrics response does not duplicate account tier state");
  put("messages", { accountId: earned._id, sender: "renter", text: "Earned Encore search fixture", at: 10 });

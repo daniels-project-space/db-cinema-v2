@@ -15,6 +15,34 @@ export function ownerPushAllowed(subscription: {humanRequests?:boolean;renterMes
   return kind === "human_request" ? subscription.humanRequests !== false : ["renter_message", "gaffer_handled"].includes(kind) ? subscription.renterMessages !== false : true;
 }
 
+export function isOwnerChatNotification(kind: string) {
+  return ["human_request", "renter_message", "gaffer_handled", "gaffer_resumed", "gaffer_alert_failure", "gaffer_provider_failure"].includes(kind);
+}
+
+export async function gafferHandledStillCurrent(ctx: any, notification: any) {
+  if (notification.kind === "gaffer_provider_failure") {
+    if (!notification.accountId || !notification.eventKey.startsWith("gaffer-provider-failure:")) return false;
+    const firstId = ctx.db.normalizeId("messages", notification.eventKey.slice("gaffer-provider-failure:".length));
+    if (!firstId) return false;
+    const thread = await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", notification.accountId).eq("bookingId", notification.bookingId)).first();
+    return !!thread && !thread.escalated && thread.gafferProviderFailureFirstMessageId === firstId && thread.gafferProviderFailureAlerted === true;
+  }
+  if (notification.kind !== "gaffer_handled" || !notification.eventKey.startsWith("gaffer-handled:")) return true;
+  const botId = ctx.db.normalizeId("messages", notification.eventKey.slice("gaffer-handled:".length));
+  const bot = botId ? await ctx.db.get(botId) : null;
+  if (!bot || bot.sender !== "bot" || bot.accountId !== notification.accountId || bot.bookingId !== notification.bookingId) return false;
+  const job = await ctx.db.query("gaffer_alert_jobs").withIndex("by_bot_message", (q: any) => q.eq("botMessageId", botId)).first();
+  const thread = await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", bot.accountId).eq("bookingId", bot.bookingId)).first();
+  if (!job || job.state !== "notified" || job.accountId !== bot.accountId || job.bookingId !== bot.bookingId || !thread || thread.escalated || (thread.gafferGeneration ?? 0) !== job.generation) return false;
+  for (const sender of ["renter", "owner"]) {
+    const later = await ctx.db.query("messages").withIndex("by_booking_account_sender_at", (q: any) => q.eq("bookingId", bot.bookingId).eq("accountId", bot.accountId).eq("sender", sender).gt("at", bot.at)).first();
+    if (later) return false;
+    const sameTime = await ctx.db.query("messages").withIndex("by_booking_account_sender_at", (q: any) => q.eq("bookingId", bot.bookingId).eq("accountId", bot.accountId).eq("sender", sender).eq("at", bot.at).gte("_creationTime", bot._creationTime)).first();
+    if (sameTime) return false;
+  }
+  return true;
+}
+
 export async function queueOwnerNotification(ctx: any, args: {
   eventKey: string; kind: string; accountId?: any; bookingId?: any; emailThreadId?: any; title: string; body: string;
   income?: { gross: number; net: number; currency: string };
@@ -22,8 +50,10 @@ export async function queueOwnerNotification(ctx: any, args: {
   const existing = await ctx.db.query("admin_notifications").withIndex("by_event", (q: any) => q.eq("eventKey", args.eventKey)).first();
   if (existing) return existing._id;
   const managerEnabled = !!process.env.RMV2_WEBHOOK_URL && !!process.env.RMV2_WEBHOOK_SECRET;
-  const directTelegram = managerEnabled && !args.emailThreadId && ["renter_message", "human_request", "verification_archive", "verification_failure", "email_failure", "checkout_failure"].includes(args.kind);
-  const id = await ctx.db.insert("admin_notifications", { ...args, createdAt: Date.now(), read: false,
+  const telegramEnabled = !!process.env.TELEGRAM_BOT_TOKEN && !!process.env.TELEGRAM_ADMIN_CHAT_ID;
+  const handoff = args.kind === "human_request" && args.accountId ? await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", args.accountId).eq("bookingId", args.bookingId)).first() : null;
+  const directTelegram = (managerEnabled || telegramEnabled) && !args.emailThreadId && ["renter_message", "human_request", "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure", "verification_archive", "verification_failure", "email_failure", "checkout_failure"].includes(args.kind);
+  const id = await ctx.db.insert("admin_notifications", { ...args, createdAt: Date.now(), read: false, ...(handoff?.escalated ? { handoffGeneration: handoff.gafferGeneration ?? 0 } : {}),
     ...(managerEnabled ? { managerStatus: "queued", managerAttempts: 0, managerDueAt: Date.now() } : {}),
     ...(directTelegram ? { telegramStatus: "queued", telegramAttempts: 0, telegramDueAt: Date.now() } : {}) });
   if (managerEnabled) await ctx.scheduler.runAfter(0, internal.managerNotifications.deliver, { notificationId: id });
@@ -47,7 +77,7 @@ export async function acknowledgeOwnerNotificationPage(ctx: any, args: Conversat
     .paginate({ numItems: 100, cursor: args.cursor ?? null });
   for (const notification of result.page) {
     if (marker) {
-      const match = /^(?:renter-message|human-request|gaffer-resumed|gaffer-handled):([^:]+)$/.exec(notification.eventKey);
+      const match = /^(?:renter-message|human-request|human-handoff|gaffer-resumed|gaffer-handled):([^:]+)$/.exec(notification.eventKey);
       const messageId = match ? ctx.db.normalizeId("messages", match[1]) : null;
       const message = messageId ? await ctx.db.get(messageId) : null;
       if (message && message.accountId === accountId && message.bookingId === bookingId) {
@@ -62,6 +92,7 @@ export async function acknowledgeOwnerNotificationPage(ctx: any, args: Conversat
 }
 
 export async function acknowledgeOwnerNotifications(ctx: any, accountId: any, bookingId?: any, through = Date.now(), marker?: ConversationMarker) {
-  for (const kind of ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled"])
-    await acknowledgeOwnerNotificationPage(ctx, { accountId, bookingId, through, kind, marker });
+  const notificationThrough = marker ? Math.max(through, Date.now()) : through;
+  for (const kind of ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_provider_failure"])
+    await acknowledgeOwnerNotificationPage(ctx, { accountId, bookingId, through: notificationThrough, kind, marker });
 }

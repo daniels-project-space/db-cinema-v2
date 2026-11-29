@@ -340,12 +340,8 @@ export const browse = query({
       const narrowed = sel.filter((r) => {
         const hay = haystack(r);
         const sq = squash(hay);
-        return rest.some((t) => hay.includes(t) || sq.includes(squash(t)));
+        return rest.every((t) => hay.includes(t) || sq.includes(squash(t)));
       });
-      // Only narrow when it actually found something. An empty result here
-      // means "we don't carry that specifically" — worth knowing, but the
-      // caller still deserves the honest count of the broader category rather
-      // than a hard zero, so the fallback sentence can offer real alternatives.
       if (narrowed.length) {
         sel = narrowed;
         matchedSpecific = true;
@@ -424,11 +420,11 @@ export const recommend = query({
     // model tokens beyond the brand/category words narrow it further
     const rest = tokens.filter((t) => t !== brand && !CATEGORY_WORDS[t]);
     if (rest.length) {
-      const narrowed = rows.filter((r) => {
-        const t = r.title.toLowerCase();
-        return rest.some((tok) => t.includes(tok));
+      rows = rows.filter((r) => {
+        const hay = haystack(r);
+        const squashed = squash(hay);
+        return rest.every((token) => hay.includes(token) || squashed.includes(squash(token)));
       });
-      if (narrowed.length) rows = narrowed;
     }
 
     const byDemand = (a: Doc<"listings">, b: Doc<"listings">) =>

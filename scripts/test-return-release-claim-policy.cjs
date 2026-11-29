@@ -60,7 +60,7 @@ const securityState = load("convex/securityChargeState.ts");
 const emailInbox = load("convex/emailInbox.ts");
 const attachments = load("convex/chatAttachments.ts");
 const cards = load("convex/savedCardState.ts");
-const { lateFeeQuote } = load("convex/lib/lateFee.ts");
+const { hasAmbiguousLateRate, lateFeeQuote } = load("convex/lib/lateFee.ts");
 const { returnStatementEmail } = load("shared/returnStatement.ts");
 const scheduled = [];
 const now = Date.UTC(2026, 10, 4, 10, 0);
@@ -146,6 +146,91 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   return selected;
 }
 (async () => {
+  const frozenNoClaim = rental();
+  frozenNoClaim.returnDecision = { lateClaimPolicyVersion: 'owner-claim-v1', actualReturnedAt: now, chargeLate: false };
+  const fakeLate = lateFeeQuote(frozenNoClaim.lineItems, frozenNoClaim.returnTime, now);
+  assert(fakeLate.amount > 0);
+  await assert.rejects(bookings.recordLateFee.handler(ctx, { bookingId: frozenNoClaim._id, actualReturnedAt: now, ...fakeLate }), /does not match the saved return decision/, 'An internal caller cannot create an unapproved late fee on a clean return');
+  await assert.rejects(bookings.recordLateFee.handler(ctx, { bookingId: frozenNoClaim._id, actualReturnedAt: now + 1, amount: 0, breakdown: [] }), /does not match the saved return decision/, 'An internal caller cannot replace the frozen return time');
+  assert.equal(frozenNoClaim.actualReturnedAt, undefined);
+  const frozenClaim = rental();
+  frozenClaim.returnDecision = { lateClaimPolicyVersion: 'owner-claim-v1', actualReturnedAt: now, chargeLate: true, lateClaimReason: 'The agreed return was missed.', ownerClaimAuthorizedAt: now };
+  const expectedLate = lateFeeQuote(frozenClaim.lineItems, frozenClaim.returnTime, now);
+  delete frozenClaim.returnDecision.ownerClaimAuthorizedAt;
+  await assert.rejects(bookings.recordLateFee.handler(ctx, { bookingId: frozenClaim._id, actualReturnedAt: now, ...expectedLate }), /does not match the saved return decision/, 'The authoritative boundary requires the owner authorization receipt');
+  frozenClaim.returnDecision.ownerClaimAuthorizedAt = now;
+  await assert.rejects(bookings.recordLateFee.handler(ctx, { bookingId: frozenClaim._id, actualReturnedAt: now, amount: expectedLate.amount + 1, breakdown: expectedLate.breakdown }), /does not match the saved return decision/, 'The recorded amount must match the authorized calculation');
+  await assert.rejects(bookings.recordLateFee.handler(ctx, { bookingId: frozenClaim._id, actualReturnedAt: now, amount: expectedLate.amount, breakdown: [] }), /does not match the saved return decision/, 'The recorded items must match the authorized calculation');
+  assert.equal(frozenClaim.actualReturnedAt, undefined);
+  const multiple = rental(0);
+  multiple.lineItems[0].qty = 2;
+  assert.equal(hasAmbiguousLateRate(multiple.lineItems, multiple.returnTime, now), true);
+  assert.equal(hasAmbiguousLateRate([{ ...multiple.lineItems[0], end: today + 86400000 }], multiple.returnTime, now), false, "Multiple quantities not yet due do not prevent a claim on a different overdue line");
+  assert.equal(hasAmbiguousLateRate([{ ...multiple.lineItems[0], qty: 1 }], multiple.returnTime, now), false, "The known single-unit rate remains claimable");
+  const multipleClaim = withOwnerClaim(selection(multiple, true, "The late return caused additional agreed rental time."));
+  const beforeMultiple = { refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length };
+  await assert.rejects(checkout.previewReturned.handler(ctx, multipleClaim), /late rate needs reconciliation/, "Preview must not present a guessed multi-quantity amount as a claim");
+  await assert.rejects(checkout.markReturned.handler(ctx, multipleClaim), /late rate needs reconciliation/, "Direct settlement must not charge an ambiguous rate");
+  await assert.rejects(bookings.beginReturnDecision.handler(ctx, { ...multipleClaim, ownerClaimAuthorizedAt: now }), /late rate needs reconciliation/, "Internal callers cannot freeze an ambiguous new claim");
+  assert.equal(multiple.returnDecision, undefined);
+  assert.deepEqual({ refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length }, beforeMultiple);
+  const cleanMultiple = selection(multiple);
+  cleanMultiple.inspection.push({ key: "legacy:0:1", condition: "good", details: "", openCase: false });
+  assert.equal((await checkout.markReturned.handler(ctx, cleanMultiple)).lateAmount, 0, "An ambiguous late rate must not block a no-claim return");
+
+  const missingDeadline = rental(0);
+  missingDeadline.lineItems.push({ ...missingDeadline.lineItems[0], listingId: "lens", title: "Lens", returnTime: null });
+  missingDeadline.replacementValues.push({ listingId: "lens", unitPence: 50000 });
+  const deadlineClaim = withOwnerClaim(selection(missingDeadline, true, "The late return caused additional agreed rental time."));
+  deadlineClaim.inspection.push({ key: "legacy:1:0", condition: "good", details: "", openCase: false });
+  const deadlineEffects = { refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length };
+  await assert.rejects(checkout.previewReturned.handler(ctx, deadlineClaim), /late rate needs reconciliation/, "Preview cannot omit an item with an unknown deadline");
+  await assert.rejects(checkout.markReturned.handler(ctx, deadlineClaim), /late rate needs reconciliation/, "Settlement cannot charge a partial quote with an unknown deadline");
+  await assert.rejects(bookings.beginReturnDecision.handler(ctx, { ...deadlineClaim, ownerClaimAuthorizedAt: now }), /late rate needs reconciliation/, "Direct settlement cannot bypass deadline reconciliation");
+  assert.equal(missingDeadline.returnDecision, undefined);
+  assert.deepEqual({ refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length }, deadlineEffects);
+  const noDeadlineClaim = selection(missingDeadline);
+  noDeadlineClaim.inspection.push({ key: "legacy:1:0", condition: "good", details: "", openCase: false });
+  assert.equal((await checkout.markReturned.handler(ctx, noDeadlineClaim)).lateAmount, 0, "An unknown deadline does not obstruct a return without a claim");
+
+  const staleItem = rental(0);
+  staleItem.securityPolicyVersion = policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
+  staleItem.lineItems.push({ ...staleItem.lineItems[0], listingId: 'lens', title: 'Lens' });
+  staleItem.replacementValues.push({ listingId: 'lens', unitPence: 50000 });
+  const staleItemClaim = withOwnerClaim(selection(staleItem));
+  Object.assign(staleItemClaim, { damageKept: 25, damageNote: 'The lens has severe documented damage.', claimBasis: 'severe_cosmetic_damage', claimItemKey: 'legacy:0:0', claimEvidenceIds: ['attachment-fixture'], inspection: [{ key: 'legacy:0:0', condition: 'good', details: '', openCase: false }, { key: 'legacy:1:0', condition: 'issue', details: 'The lens has severe documented damage.', openCase: false }] });
+  await assert.rejects(checkout.previewReturned.handler(ctx, staleItemClaim), /inspected item/i, 'A preview cannot associate damage with an item marked good');
+  await assert.rejects(checkout.markReturned.handler(ctx, staleItemClaim), /inspected item/i, 'Settlement cannot freeze a stale good-condition item as the damage claim');
+  await assert.rejects(bookings.beginReturnDecision.handler(ctx, { ...staleItemClaim, ownerClaimAuthorizedAt: now }), /inspected item/i, 'The shared freeze boundary also rejects a stale claim item');
+  assert.equal(staleItem.returnDecision, undefined);assert.equal(staleItem.status, 'active');
+  for (const [damageKept, depositKept] of [[-1, 0], [NaN, 0], [0, 1], [1, 51], [100001, 0]]) {
+    const invalidAmounts = rental(50);
+    const args = { ...selection(invalidAmounts), damageKept, depositKept, ...((damageKept > 0 || depositKept > 0) ? { ownerClaimAuthorizedAt: now } : {}) };
+    await assert.rejects(bookings.beginReturnDecision.handler(ctx, args), /damage|deposit|amount/i, 'The shared return boundary rejects invalid financial amounts');
+    assert.equal(invalidAmounts.returnDecision, undefined);
+  }
+  for (const [damageKept, depositKept] of [[0.001, 0], [1, 0.001], [Number.MAX_SAFE_INTEGER, 0]]) {
+    const invalidAmounts = rental(50);
+    if (damageKept === Number.MAX_SAFE_INTEGER) invalidAmounts.depositAmount = damageKept;
+    await assert.rejects(bookings.beginReturnDecision.handler(ctx, { ...selection(invalidAmounts), damageKept, depositKept, ownerClaimAuthorizedAt: now }), /amount.*whole pence/i, 'New frozen amounts must be safe whole pence');
+    assert.equal(invalidAmounts.returnDecision, undefined);
+  }
+  for (const [field, value] of [['depositAmount', NaN], ['depositAmount', -1], ['depositHoldAmount', NaN], ['depositHoldAmount', -1]]) {
+    const invalidSecurity = rental(50);
+    invalidSecurity[field] = value;
+    await assert.rejects(bookings.beginReturnDecision.handler(ctx, selection(invalidSecurity)), /recorded.*security/i, 'Malformed recorded security must fail closed');
+    assert.equal(invalidSecurity.returnDecision, undefined);
+  }
+  const missingItemClaim = { ...staleItemClaim, claimItemKey: undefined };
+  await assert.rejects(checkout.previewReturned.handler(ctx, missingItemClaim), /select.*inspected item/i, 'A new saved-card damage preview requires an affected item');
+  await assert.rejects(checkout.markReturned.handler(ctx, missingItemClaim), /select.*inspected item/i, 'A new saved-card damage settlement cannot omit the affected item');
+  await assert.rejects(bookings.beginReturnDecision.handler(ctx, { ...missingItemClaim, ownerClaimAuthorizedAt: now }), /select.*inspected item/i, 'The shared freeze boundary cannot omit the affected item');
+  assert.equal(staleItem.returnDecision, undefined);assert.equal(staleItem.status, 'active');
+
+  const uninspectedReturn = rental();
+  await assert.rejects(bookings.beginReturnDecision.handler(ctx, { ...selection(uninspectedReturn), inspection: undefined }), /inspect every individual item/i, 'A direct caller cannot freeze a new return without inspecting the rental');
+  assert.equal(uninspectedReturn.returnDecision, undefined);
+
   const unauthorized = rental();
   const unauthorizedCalls = { refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length };
   await assert.rejects(
@@ -156,6 +241,31 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(unauthorized.status, "active", "An unauthorized return leaves booking state untouched.");
   assert.equal(unauthorized.returnDecision, undefined, "An unauthorized return cannot freeze a settlement decision.");
   assert.deepEqual({ refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length }, unauthorizedCalls, "An unauthorized return cannot call Stripe or prepare a claim.");
+
+  for (const field of ['activeAdditionId', 'activeDeliveryQuoteId', 'activePriceAdjustmentId', 'cancellationDecision']) {
+    const competing = manualHoldRental();
+    competing[field] = field === 'cancellationDecision' ? {kind:'full_refund'} : 'pending-fixture';
+    const calls = {refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length};
+    await assert.rejects(checkout.markReturned.handler(ctx, selection(competing)), /open rental change|Cancellation settlement/i, `${field} blocks the public return action`);
+    assert.equal(competing.returnDecision, undefined);
+    assert.deepEqual({refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length}, calls, `${field} blocks provider effects before return begins`);
+    delete competing[field];
+    await checkout.markReturned.handler(ctx, selection(competing));
+    assert.equal(competing.status, 'returned', `${field} permits return after resolution`);
+  }
+  const recoveringConflict = manualHoldRental();
+  await bookings.beginReturnDecision.handler(ctx, selection(recoveringConflict));
+  recoveringConflict.activeDeliveryQuoteId = 'pending-fixture';
+  const beforeConflictRecovery = {refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length};
+  await checkout.recoverDepositReturn.handler(ctx, {bookingId:recoveringConflict._id, attempt:0});
+  assert.equal(recoveringConflict.status, 'active', 'Recovery cannot bypass a competing operation');
+  assert.deepEqual({refund: refundCalls.length, claim: securityClaimCalls.length, cancel: cancelCalls.length, capture: captureCalls.length}, beforeConflictRecovery, 'Blocked recovery never touches the provider');
+  delete recoveringConflict.activeDeliveryQuoteId;
+  await checkout.recoverDepositReturn.handler(ctx, {bookingId:recoveringConflict._id, attempt:1});
+  assert.equal(recoveringConflict.status, 'returned', 'The original decision recovers after the conflict clears');
+  const afterConflictRecovery = cancelCalls.length;
+  await checkout.recoverDepositReturn.handler(ctx, {bookingId:recoveringConflict._id, attempt:2});
+  assert.equal(cancelCalls.length, afterConflictRecovery, 'Recovered return replay does not release the hold twice');
 
   const noClaim = rental();
   assert.ok(lateFeeQuote(noClaim.lineItems, noClaim.returnTime, now).amount > 0, "the no-claim fixture must be late by the objective quote");
@@ -170,6 +280,17 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(noClaim.returnStatement.lateAssessed, 0);
   assert.equal(noClaim.returnStatement.lateWaived, 0);
   assert(scheduled.some(([, ref, args]) => ref === "invoice.returnSettlementEmail" && args.bookingId === noClaim._id), "a completed handover queues the renter's return statement");
+  assert.equal(noClaim.returnDecision.sendReviewRequest, true, "review invitations default on");
+  const noReview = rental(0);
+  const noReviewSelection = { ...selection(noReview), sendReviewRequest: false };
+  await checkout.markReturned.handler(ctx, noReviewSelection);
+  assert.equal(noReview.returnDecision.sendReviewRequest, false);
+  assert.equal(noReview.reviewFollowUpReason, "admin_disabled");
+  const reviewEligibility = load("convex/lib/reviewEligibility.ts");
+  assert.equal(reviewEligibility.reviewGate(noReview), "admin_disabled");
+  assert.equal(reviewEligibility.customerReviewGate(noReview), reviewEligibility.customerReviewGate({ ...noReview, returnDecision: { ...noReview.returnDecision, sendReviewRequest: true } }), "disabling an invitation must not block a voluntary review");
+  await checkout.markReturned.handler(ctx, noReviewSelection);
+  await assert.rejects(checkout.markReturned.handler(ctx, { ...noReviewSelection, sendReviewRequest: true }), /saved review request preference/);
   const concurrentCashReturn = rental(50);
   const concurrentRefundStart = refundCalls.length;
   const realNow = Date.now;
@@ -363,6 +484,7 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   damageSelection.damageKept = 25;
   damageSelection.damageNote = "Severe permanent marks on the lens barrel; repair quote £25.";
   damageSelection.claimBasis = "severe_cosmetic_damage";
+  damageSelection.claimItemKey = "legacy:0:0";
   damageSelection.inspection = [{ key: "legacy:0:0", condition: "issue", details: damageSelection.damageNote, openCase: false }];
   damageSelection.ownerClaimToken = ownerClaimFixture;
   const beforeDamageClaim = securityClaimCalls.length;
@@ -373,6 +495,10 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(securityClaimCalls.at(-1).args.claimBasis, "severe_cosmetic_damage");
   assert.equal(damageClaim.returnDecision.claimBasis, "severe_cosmetic_damage");
   assert.equal(damageResult.claims[0].status, "paid");
+  damageClaim.returnDecision.claimItemKey = undefined;
+  const historicDamageSelection = { ...damageSelection, claimItemKey: undefined };
+  await checkout.markReturned.handler(ctx, historicDamageSelection);
+  assert.equal(damageClaim.returnDecision.claimItemKey, undefined, 'A previously frozen historic return is not rewritten to invent an item');
 
   const mixedReturn = rental(0);
   mixedReturn.securityPolicyVersion = policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
@@ -495,7 +621,7 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   const wrongItemEvidenceId = addRentalEvidence(wrongItemEvidence);
   const wrongItemSelection = holdDamageSelection(wrongItemEvidence, "legacy:0:1");
   wrongItemSelection.claimEvidenceIds = [wrongItemEvidenceId];
-  await assert.rejects(checkout.markReturned.handler(ctx, wrongItemSelection), /inspected item that supports this card-hold damage claim/);
+  await assert.rejects(checkout.markReturned.handler(ctx, wrongItemSelection), /inspected item that supports this damage or loss claim/);
   assert.equal(wrongItemEvidence.returnDecision, undefined, "Evidence cannot be assigned to an item absent from this return inspection.");
 
   const evidencedHoldClaim = manualHoldRental();
@@ -544,6 +670,13 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
     startedAt: now - 60_000,
     inspection: legacyPendingSelection.inspection,
   };
+  const retentionRevision = load("convex/lib/verificationRetentionRevision.ts").verificationRetentionRevision;
+  const legacyScope = `account:${legacyPendingHoldClaim.accountId}`;
+  const beforeLegacyCase = await retentionRevision(ctx, legacyScope);
+  await bookings.beginReturnDecision.handler(ctx, { ...legacyPendingSelection, ownerClaimAuthorizedAt: now - 60_000 });
+  assert.equal(await retentionRevision(ctx, legacyScope), beforeLegacyCase + 1, "Resuming a legacy hold claim invalidates retention scans when it creates its item case.");
+  await bookings.beginReturnDecision.handler(ctx, { ...legacyPendingSelection, ownerClaimAuthorizedAt: now - 60_000 });
+  assert.equal(await retentionRevision(ctx, legacyScope), beforeLegacyCase + 1, "A replay reusing the same claim case does not invalidate again.");
   await checkout.markReturned.handler(ctx, legacyPendingSelection);
   const resumedCase = await db.get(legacyPendingHoldClaim.returnDecision.claimCaseId);
   assert(resumedCase, "A legacy pending damage decision gets its permanent item case before resuming capture.");
@@ -627,6 +760,45 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(cancelCalls.length, savedClaimCancelCallsBeforeReleaseFailure + 4, "A replay observes canceled holds without canceling them again.");
   assert.equal(securityClaimCalls.at(-1).args.requestId, savedClaimRequestId, "A replay keeps the deterministic claim key for the frozen decision.");
 
+  const interruptedNoHold = rental(0);
+  interruptedNoHold.securityPolicyVersion = policy.SECURITY_POLICY_VERSION;
+  interruptedNoHold.stripePaymentIntentId = undefined;
+  interruptedNoHold.paymentSources = [];
+  const interruptedNoHoldSelection = selection(interruptedNoHold);
+  await bookings.beginReturnDecision.handler(ctx, { ...interruptedNoHoldSelection, damageKept: 0 });
+  assert(scheduled.some(([, ref, args]) => ref === "checkout.recoverDepositReturn" && args.bookingId === interruptedNoHold._id), "A frozen saved-card return must schedule recovery even when no hold exists");
+  await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedNoHold._id, attempt: 0 });
+  assert.equal(interruptedNoHold.status, "returned", "Recovery completes an interrupted saved-card return with no hold");
+  assert(interruptedNoHold.returnStatement, "Recovery produces the final return statement");
+  const priorRunAction = ctx.runAction;
+  let unnecessaryReplay = 0;
+  ctx.runAction = async (...args) => { unnecessaryReplay++; return priorRunAction(...args); };
+  try { await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedNoHold._id, attempt: 1 }); } finally { ctx.runAction = priorRunAction; }
+  assert.equal(unnecessaryReplay, 0, "A completed clean saved-card return is not replayed");
+  const interruptedNoHoldClaim = rental(0);
+  interruptedNoHoldClaim.securityPolicyVersion = policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
+  interruptedNoHoldClaim.savedCardLimit = 50;
+  interruptedNoHoldClaim.lineItems[0].dailyRate = 10;
+  interruptedNoHoldClaim.stripePaymentIntentId = undefined;
+  interruptedNoHoldClaim.paymentSources = [];
+  const noHoldClaim = selection(interruptedNoHoldClaim, true, "The kit came back after the agreed return time.");
+  await bookings.beginReturnDecision.handler(ctx, { ...noHoldClaim, damageKept: 0, ownerClaimAuthorizedAt: Date.now() });
+  const actionBeforeClaimAttention = ctx.runAction;
+  const mutationBeforeClaimAttention = ctx.runMutation;
+  const recoveryAlerts = [];
+  ctx.runMutation = async (ref, args) => ref === "bookings.alertDepositRecovery" ? (recoveryAlerts.push(args), undefined) : mutationBeforeClaimAttention(ref, args);
+  try {
+    for (const status of ["needs_attention", "notice_failed", "failed"]) {
+      ctx.runAction = async () => ({ ok: true, claims: [{ status }] });
+      await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedNoHoldClaim._id, attempt: 0 });
+    }
+  } finally { ctx.runAction = actionBeforeClaimAttention; ctx.runMutation = mutationBeforeClaimAttention; }
+  assert.equal(recoveryAlerts.length, 3, "A failed claim or notice must alert the team rather than look like a completed recovery");
+  assert(recoveryAlerts.every(alert => alert.reason === "claim" && alert.bookingId === interruptedNoHoldClaim._id));
+  const claimCallsBeforeNoHoldRecovery = securityClaimCalls.length;
+  await checkout.recoverDepositReturn.handler(ctx, { bookingId: interruptedNoHoldClaim._id, attempt: 0 });
+  assert.equal(interruptedNoHoldClaim.status, "returned", "An interrupted owner-authorized no-hold claim completes its return");
+  assert.equal(securityClaimCalls.length, claimCallsBeforeNoHoldRecovery + 1, "Recovery submits only the frozen, authorized claim");
   const savedPolicy = rental(0);
   savedPolicy.securityPolicyVersion = policy.SECURITY_POLICY_VERSION;
   savedPolicy.depositHoldAmount = 50;
@@ -663,6 +835,13 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   claimedHold.paymentSources = [];
   intents.set("pi_explicit_late_claim_hold", { id: "pi_explicit_late_claim_hold", status: "requires_capture", amount_capturable: 5000, amount_received: 0 });
   await checkout.markReturned.handler(ctx, withOwnerClaim(selection(claimedHold, true, "The late return caused additional agreed rental time.")));
+  const savedClaim = structuredClone(claimedHold.returnDecision);
+  claimedHold.lineItems[0].qty = 2;
+  await bookings.beginReturnDecision.handler(ctx, { bookingId: claimedHold._id, ...savedClaim });
+  assert.equal(claimedHold.returnDecision.lateClaimReason, savedClaim.lateClaimReason, "A previously frozen claim can resume without changing its terms");
+  const replayedClaim = await checkout.markReturned.handler(ctx, withOwnerClaim(selection(claimedHold, true, "The late return caused additional agreed rental time.")));
+  assert.equal(replayedClaim.lateAmount, 100, "Settlement retry preserves the existing frozen amount rather than applying a guessed rate");
+  claimedHold.lineItems[0].qty = 1;
   assert.equal(claimedHold.lateFeeAmount, 100);
   assert.equal(claimedHold.lateFeeClaimReason, "The late return caused additional agreed rental time.");
   assert.equal(intents.get("pi_explicit_late_claim_hold").status, "requires_capture", "only a documented, explicit claim may leave the hold available for review");
@@ -682,6 +861,21 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   const mismatchedBreakdown = put("bookings", mismatchedBreakdownFields);
   assert.equal(await bookings.claimLateCharge.handler(ctx, { bookingId: mismatchedBreakdown._id }), false, "the collector refuses a tampered itemized calculation");
   assert.equal(mismatchedBreakdown.lateFeeStatus, "admin_review", "a mismatched breakdown is held for review rather than silently retried");
+  const ambiguousFrozenFields = structuredClone(claimedHold);
+  delete ambiguousFrozenFields._id;
+  delete ambiguousFrozenFields._creationTime;
+  ambiguousFrozenFields.lineItems[0].qty = 2;
+  const ambiguousFrozen = put("bookings", ambiguousFrozenFields);
+  assert.equal(await bookings.claimLateCharge.handler(ctx, { bookingId: ambiguousFrozen._id }), false, "a frozen ambiguous claim cannot start legacy collection");
+  assert.equal(ambiguousFrozen.lateFeeStatus, "admin_review");
+  const inFlightFields = structuredClone(ambiguousFrozenFields);
+  inFlightFields.lateFeeStatus = "charging"; inFlightFields.lateFeeChargingAt = Date.now();
+  const inFlight = put("bookings", inFlightFields);
+  assert.equal(await bookings.claimLateCharge.handler(ctx, { bookingId: inFlight._id }), false);
+  assert.equal(inFlight.lateFeeStatus, "charging", "a live provider lease remains untouched");
+  inFlight.lateFeeChargingAt = Date.now() - 16 * 60000;
+  assert.equal(await bookings.claimLateCharge.handler(ctx, { bookingId: inFlight._id }), false);
+  assert.equal(inFlight.lateFeeStatus, "admin_review", "a stale ambiguous attempt requires reconciliation instead of another capture");
   assert.equal(await bookings.claimLateCharge.handler(ctx, { bookingId: claimedHold._id }), true, "the delayed collector accepts an explicitly owner-authorized, documented claim after notice");
   assert.equal(await bookings.claimLateCharge.handler(ctx, { bookingId: claimedHold._id }), false, "duplicate collection jobs cannot claim a fresh collection lease");
   claimedHold.lateFeeChargingAt = Date.now() - 16 * 60000;

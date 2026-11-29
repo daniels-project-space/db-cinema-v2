@@ -40,7 +40,7 @@ export function EmailedCart({ shareKey }: { shareKey: string }) {
     ? source.items.reduce((sum, item) => sum + (item.total ?? 0), 0)
     : null;
 
-  function continueToCart() {
+  async function continueToCart() {
     setError(null);
     if (!source || !ready) {
       setError("Choose both rental dates to continue.");
@@ -66,10 +66,8 @@ export function EmailedCart({ shareKey }: { shareKey: string }) {
         perDay: item.perDay,
         deposit: item.deposit,
       } as CartItem));
-    cart.replace(items);
-    cart.setMembership(null);
-    cart.setPromo(null);
-    router.push(source.available && checkout.enabled ? "/checkout" : "/cart");
+    try { await cart.replaceAsync(items, { clearMembership:true }); router.push(source.available && checkout.enabled ? "/checkout" : "/cart"); }
+    catch { setError("Couldn’t confirm this kit. Review your basket before trying again."); }
   }
 
   return <>
@@ -107,7 +105,7 @@ export function EmailedCart({ shareKey }: { shareKey: string }) {
               {source.availabilityCheckFailed && <p role="status" className="mt-4 rounded-xl border border-amber-200/15 bg-amber-100/[.04] p-3 text-xs text-amber-100/80">We couldn’t confirm availability just now. It will be checked again before payment.</p>}
               {!checkout.enabled && <CheckoutPauseNotice loading={checkout.loading} />}
               {error && <p role="alert" className="mt-4 text-xs text-rose-200">{error}</p>}
-              <button type="button" className="btn-primary mt-6 w-full py-3" disabled={!ready || !checkout.enabled} onClick={continueToCart}>{source.available === false ? "Review alternatives" : source.availabilityCheckFailed ? "Continue to basket" : "Continue to checkout"}<span className="ml-2" aria-hidden="true">→</span></button>
+              <button type="button" className="btn-primary mt-6 w-full py-3" disabled={!ready || !checkout.enabled} onClick={continueToCart}>{source.available === false ? "Review alternatives" : source.availabilityCheckFailed ? "Continue to basket" : source.available === null ? "Choose times in basket" : "Continue to checkout"}<span className="ml-2" aria-hidden="true">→</span></button>
               <p className="mt-3 text-center text-[11px] text-white/35">Private link · expires {shortDate(new Date(source.expiresAt).toISOString().slice(0, 10))}</p>
             </>}
       </div>

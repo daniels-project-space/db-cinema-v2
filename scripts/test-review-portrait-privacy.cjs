@@ -13,6 +13,12 @@ put("reviews", { source: "native", published: true, author: "Avatar fixture", au
 const removedGoogleAccount = put("accounts", { email: "removed-google-review@test.invalid", name: "Removed Google fixture", googleAvatarUrl: "https://profiles.test/revoked.jpg", googleAvatarRemoved: true });
 put("reviews", { source: "native", published: true, author: "Removed Google fixture", authorAccountId: removedGoogleAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review after the renter removed their Google photo.", date: Date.now() + 2 });
 
+const brokenAccount = put("accounts", { email: "broken-avatar@test.invalid", name: "Broken avatar fixture", avatarStorageId: "broken-avatar-fixture", avatarOwnedStorageId: "broken-avatar-fixture" });
+put("reviews", { source: "native", published: true, author: "Broken avatar fixture", authorAccountId: brokenAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review with an inaccessible avatar.", date: Date.now() + 3 });
+const fallbackAccount = put("accounts", { email: "fallback-avatar@test.invalid", name: "Fallback avatar fixture", avatarStorageId: "broken-avatar-fixture", avatarOwnedStorageId: "broken-avatar-fixture", googleAvatarUrl: "https://profiles.test/allowed.jpg" });
+put("reviews", { source: "native", published: true, author: "Fallback avatar fixture", authorAccountId: fallbackAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review with an allowed alternative photo.", date: Date.now() + 4 });
+put("reviews", { source: "native", published: true, author: "Private fallback fixture", authorAccountId: fallbackAccount._id, authorImagePublic: false, rating: 5, text: "Synthetic review without public photo consent.", date: Date.now() + 5 });
+
 const guardedDb = {
   ...db,
   query(table) {
@@ -20,7 +26,7 @@ const guardedDb = {
     return db.query(table);
   },
 };
-const ctx = { db: guardedDb, storage: { getUrl: async (id) => `https://storage.test/${id}` } };
+const ctx = { db: guardedDb, storage: { getUrl: async (id) => { if (id === "broken-avatar-fixture") throw Error("Synthetic storage failure"); return `https://storage.test/${id}`; } } };
 
 (async () => {
   for (const [name, result] of [
@@ -36,6 +42,11 @@ const ctx = { db: guardedDb, storage: { getUrl: async (id) => `https://storage.t
     assert.equal(optedInReview.authorImage, "https://storage.test/uploaded-avatar-fixture", `${name} still supports a deliberately opted-in owned avatar`);
     assert(removedGoogleReview, `${name} includes the synthetic opt-out fixture`);
     assert.equal(removedGoogleReview.authorImage, null, `${name} respects a Google-avatar removal even if stale profile data remains`);
+    const brokenReview = result.find((review) => review.author === "Broken avatar fixture");
+    assert(brokenReview, `${name} remains available when an avatar cannot be loaded`);
+    assert.equal(brokenReview.authorImage, null, `${name} omits the inaccessible avatar`);
+    assert.equal(result.find((review) => review.author === "Fallback avatar fixture")?.authorImage, "https://profiles.test/allowed.jpg", `${name} can fall back to the permitted Google photo`);
+    assert.equal(result.find((review) => review.author === "Private fallback fixture")?.authorImage, null, `${name} never uses a fallback without review photo consent`);
   }
   console.log("PASS review portrait privacy: verification archive images stay private; explicitly opted-in owned avatars remain supported");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

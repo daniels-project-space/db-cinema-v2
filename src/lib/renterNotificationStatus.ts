@@ -1,5 +1,11 @@
 export type RenterNotificationStatus = "unknown" | "active" | "inactive" | "unavailable";
 
+export function notificationDeniedHelp(ios: boolean, installed: boolean) {
+  return ios && installed
+    ? "Notifications are blocked. Open iPhone or iPad Settings → Notifications → DB Cinema and allow alerts, then reopen the app."
+    : "Notifications are blocked in your browser settings. Allow them there, then reopen your account.";
+}
+
 export function getRenterNotificationStatus(input: {
   stateLoaded: boolean;
   configured: boolean;

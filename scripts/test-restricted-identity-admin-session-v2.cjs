@@ -29,6 +29,12 @@ process.env.ADMIN_SESSION_SCOPES_V2 = JSON.stringify({ [identity]: ["verificatio
   await assert.rejects(alerts.retry.handler({ ...ctx, auth: { getUserIdentity: async () => ({ tokenIdentifier: "other" }) } }, { token: write, id: job._id }), /unauthorized/);
   await alerts.retry.handler(ctx, { token: write, id: job._id });
   assert.equal(job.state, "pending");
+  const recheck = harness.put("restricted_identity_recheck_jobs", { accountId: "account-fixture", state: "attention", generation: 4, attempts: 5, updatedAt: Date.now(), dueAt: Date.now() });
+  const notification = harness.put("admin_notifications", { eventKey: `restricted-account-recheck-failed:${recheck._id}:4`, kind: "identity_match", title: "Restricted identity check needs attention", read: false });
+  assert.equal((await alerts.recheckAttention.handler(ctx, { token: read }))[0].generation, 4);
+  await alerts.retryRecheck.handler(ctx, { token: write, id: recheck._id });
+  assert.equal(recheck.state, "pending"); assert.equal(recheck.generation, 5);
+  assert.equal(notification.read, true, "Retrying resolves the corresponding failure alert without leaving a stale duplicate");
   assert(harness.tables.get("admin_audit_log").some(entry => entry.fn === "restrictedIdentityAlerts.retry"));
   await sessions.revoke.handler(ctx, { tokenDigest: hash(write) });
   await assert.rejects(alerts.retry.handler(ctx, { token: write, id: job._id }), /unauthorized/);

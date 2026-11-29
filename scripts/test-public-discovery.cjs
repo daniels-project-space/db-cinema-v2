@@ -42,10 +42,42 @@ const discovery=h.load('convex/catalog.ts').discovery;
  assert.deepEqual(remusIntent,{categories:['Lenses'],search:'blazar remus',categoryOnly:false});
  assert.deepEqual(gearSearchIntent('Remus lenses',departments),{categories:['Lenses'],search:'remus',categoryOnly:false});
  assert.deepEqual(gearSearchIntent('Sony FX3',departments).categories,['Cameras']);
+ for(const [query,term] of [['Sony zoom lenses','zoom'],['Sony primes','prime']]){
+   assert.deepEqual(gearSearchIntent(query,departments),{categories:['Lenses'],search:`sony ${term}`,categoryOnly:false},`${query} retains the lens type instead of returning every Sony lens`);
+ }
  const remusTitles=['Blazar Remus 100mm T2.8 1.5× Anamorphic Lens','Blazar Remus 65mm T2 1.5× Anamorphic Lens','Blazar Remus 45mm T2 1.5× PL Anamorphic Lens','Blazar Remus 45mm, 65mm and 100mm Anamorphic Lens Set','BLAZAR Remus 33mm T1.8 · 1.5× Anamorphic Prime','Blazar Remus 1.5× Anamorphic Four-Lens Set · PL','Blackmagic Cinema Camera 6K Full Frame · BLAZAR Remus Anamorphic Kit'];
  const searchRows=remusTitles.map((title,index)=>({_id:`remus-${index}`,active:true,slug:`remus-${index}`,title,category:index===6?'Cameras':'Lenses',itemType:index===6?'camera-body':'lens',pricing:{daily:30},r2Images:['https://images.example/remus.jpg'],components:[],demandScore:100-index}));
  const searchDb={query(table){assert.equal(table,'listings');return{withIndex(name,build){assert.equal(name,'by_active_itemType');const filter={eq(){return this;}};build(filter);return{take:async limit=>{assert.equal(limit,65);return[];}};},withSearchIndex(name,build){assert.equal(name,'search_title');const filter={text:'',values:{},search(field,text){assert.equal(field,'title');this.text=text;return this;},eq(field,value){this.values[field]=value;return this;}};build(filter);return{async *[Symbol.asyncIterator](){const terms=filter.text.toLowerCase().split(/\s+/);yield* searchRows.filter(row=>(!filter.values.active||row.active===filter.values.active)&&(!filter.values.category||row.category===filter.values.category)&&terms.every(term=>row.title.toLowerCase().includes(term)));}};}};}};
  const searchHomeGear=h.load('convex/catalog.ts').searchHomeGear;
+ for(const [id,title] of [['lens-zoom','Sony 24-70mm Zoom Lens'],['lens-prime','Sony 35mm Prime Lens']]){
+   const row={_id:id,slug:id,title,category:'Lenses',itemType:'lens',active:true,pricing:{daily:30},components:[]};
+   searchRows.push(row);h.put('listings',row);
+ }
+ for(const [query,id] of [['Sony zoom lenses','lens-zoom'],['Sony primes','lens-prime']]){
+   const intent=gearSearchIntent(query,departments);
+   const homepage=await searchHomeGear.handler({db:searchDb},{search:intent.search,category:intent.categories[0]});
+   assert.deepEqual(homepage.listings.map(item=>item._id),[id],`${query} only shows matching subtype on the homepage`);
+   const catalogue=await h.load('convex/catalog.ts').listListings.handler({db:h.db},{search:intent.search,category:intent.categories[0]});
+   assert.deepEqual(catalogue.map(item=>item._id),[id],`${query} only shows matching subtype in the catalogue`);
+ }
+ const marketingTitles=[
+   {title:'Sony FX3 Camera | Search tags: nocturnealpha',slug:'marketing-title-fx3'},
+   {title:'Canon R5 C Camera | Keywords: nocturnebeta',slug:'marketing-title-r5c'},
+   {title:'Sony FX6 Camera — Tags: nocturnegamma',slug:'marketing-title-fx6'},
+ ];
+ for(const [index,row] of marketingTitles.entries()){
+   const saved={...row,_id:`marketing-title-${index}`,active:true,category:'Cameras',itemType:'camera-body',marketingOnly:true,marketingOnlySource:'admin',pricing:{daily:40},components:[],stockMappingStatus:'not_owned'};
+   searchRows.push(saved);h.put('listings',saved);
+   const keyword=['nocturnealpha','nocturnebeta','nocturnegamma'][index];
+   const found=await searchHomeGear.handler({db:searchDb},{search:keyword,category:'Cameras'});
+   assert.equal(found.listings.length,1,`canonical indexed tag ${keyword} finds the marketing item`);
+   assert.equal(found.listings[0].slug,row.slug);assert.equal(found.listings[0].marketingOnly,true);assert.equal(found.listings[0].bookable,false);
+   assert(!found.listings[0].title.toLowerCase().includes(keyword),'search-only tag is hidden in the public result');
+   const detail=await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:row.slug});
+   assert.equal(detail.title,found.listings[0].title,'search cards and listing details use the same display name');
+   assert.equal(detail.marketingOnly,true);assert.equal(detail.bookable,false);
+   assert.equal(saved.title,row.title,'search source and slug are not mutated');
+ }
  for(const query of ['Blazar Remus','Remus lenses']){
    const intent=gearSearchIntent(query,departments);
    const result=await searchHomeGear.handler({db:searchDb},{search:intent.search,category:intent.categories[0]});
@@ -67,9 +99,16 @@ const discovery=h.load('convex/catalog.ts').discovery;
  const redInactive=h.put('listings',{...red,_id:'red-inactive',slug:'red-inactive',active:false});
  searchRows.push(red,redHidden,redInactive);
  const redIntent=gearSearchIntent('RED cameras',departments);
+ assert.deepEqual(gearSearchIntent('RED camera sets',departments),{categories:['Cameras'],search:'red set',categoryOnly:false},'Plural set searches retain the equipment and kit intent');
  const redResults=await searchHomeGear.handler({db:searchDb},{search:redIntent.search,category:redIntent.categories[0]});
  assert.deepEqual(redResults.listings.map(item=>item._id),[red._id],'Active marketing cameras appear in homepage search, while inactive and suppressed items remain private');
  assert.equal(redResults.listings[0].bookable,false);
+ searchRows.push({...red,_id:'red-set',slug:'red-set',title:'RED Komodo Camera Set'});
+ searchRows.push({...red,_id:'red-sets',slug:'red-sets',title:'RED Cinema Camera Sets'});
+ const redSetIntent=gearSearchIntent('RED camera sets',departments);
+ const redSets=await searchHomeGear.handler({db:searchDb},{search:redSetIntent.search,category:redSetIntent.categories[0]});
+ assert.deepEqual(new Set(redSets.listings.map(item=>item._id)),new Set(['red-set','red-sets']),'Set enquiries discover singular and plural titles without exposing hidden stock');
+ assert(redSets.listings.every(item=>item.bookable===false));
  assert.equal(redResults.listings[0].heroImage,red.r2Images[0],'Homepage search preserves the actual listing photo on a marketing-only item');
  assert.deepEqual(redResults.listings[0].imageSources,red.r2Images,'Homepage search retains the listing photo fallback sequence');
  const redCatalogueResults=await h.load('convex/catalog.ts').listListings.handler({db:h.db},{category:redIntent.categories[0],search:redIntent.search});
@@ -78,7 +117,7 @@ const discovery=h.load('convex/catalog.ts').discovery;
  const homeSearchSource=fs.readFileSync('src/components/HomeGearSearch.tsx','utf8');
  const displayOnlyBranch=homeSearchSource.match(/l\.bookable === false \? (<Link[\s\S]*?) : <button/);
  assert(displayOnlyBranch,'Home search renders a separate display-only path for marketing listings');
- assert(displayOnlyBranch[1].includes('Display only'),'Marketing results clearly identify listings that cannot be booked online');
+ assert(displayOnlyBranch[1].includes('View details'),'Marketing results use neutral discovery wording');
  assert(!displayOnlyBranch[1].includes('QuickBook'),'Marketing results never open the booking dialog');
  const confusingConfirmationCopy=/\brequest\s+to\s+confirm\b|\bconfirmation\s+request\b|\brequest\s+confirmation\b/i;
  assert(!confusingConfirmationCopy.test(displayOnlyBranch[1]),'Homepage discovery cards do not label marketing listings as requiring confirmation');

@@ -2,8 +2,9 @@ const assert = require("node:assert/strict");
 const { createHash, webcrypto } = require("node:crypto");
 const harness = require("./lib/rentalTestHarness.cjs");
 const rawPut = harness.put.bind(harness);
+const fixtureVerifiedAt = Date.now();
 harness.put = (table, record) => rawPut(table, table === "bookings" && record.idVerifyStatus === "verified" && record.idVerifiedAt == null && record.verificationExpiresAt == null
-  ? { ...record, idVerifiedAt: Date.now() }
+  ? { ...record, idVerifiedAt: fixtureVerifiedAt }
   : record);
 global.crypto ??= webcrypto;
 const access = harness.load("convex/adminAccountSessionV2.ts");

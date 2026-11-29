@@ -47,15 +47,14 @@ async function matchingRecovery(
 ) {
   const booking=await ctx.db.get(bookingId);
   const a = booking ? await accountForRental(ctx,booking) : null;
-  if (!a) return;
-  const rows = await ctx.db
-    .query("checkout_recoveries")
-    .withIndex("by_account", (q: any) => q.eq("accountId", a._id))
-    .collect();
+  const rows:any[] = [];
+  if (a) rows.push(...await ctx.db.query("checkout_recoveries").withIndex("by_account", (q: any) => q.eq("accountId", a._id)).collect());
+  const guestEmail = String(_email || booking?.guestEmail || "").trim().toLowerCase();
+  if (guestEmail) rows.push(...await ctx.db.query("checkout_recoveries").withIndex("by_guest_email", (q: any) => q.eq("guestEmail", guestEmail)).collect());
   for (const r of rows)
     if (r.state !== "stopped" && basketKey(r.lines) === basketKey(lines))
       await ctx.db.patch(r._id, {
-        ...(stop ? { state: "stopped" } : {}),
+        ...(stop ? { state: "stopped", followupStage: "complete", emailFollowupConsentAt: undefined } : {}),
         bookingId,
         leaseUntil: undefined,
       });

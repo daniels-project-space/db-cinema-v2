@@ -1,6 +1,7 @@
 "use client";
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
 
 export function GafferIcon({ className = "h-5 w-5" }: { className?: string }) {
   return <svg role="img" aria-label="Gaffer" viewBox="0 0 32 32" className={className} fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
@@ -11,8 +12,6 @@ export function GafferIcon({ className = "h-5 w-5" }: { className?: string }) {
 }
 
 export function ChatAvatar({ sender, name, photo, className = "" }: { sender: string; name?: string | null; photo?: string | null; className?: string }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [photo]);
   const base = `flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl ${className}`;
   if (sender === "bot") return <span className={`${base} bg-emerald-300/15 text-emerald-200`}><GafferIcon /></span>;
   if (sender === "owner") return <span className={`${base} bg-white/10`}>
@@ -20,9 +19,17 @@ export function ChatAvatar({ sender, name, photo, className = "" }: { sender: st
   </span>;
   if (sender === "system") return <span className={`${base} border border-sky-200/20 bg-sky-300/10 text-sky-200`} aria-label="Automatic rental update"><svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="4" y="5" width="16" height="15" rx="3"/><path d="M8 3v4m8-4v4M4 10h16m-10 4 2 2 4-4"/></svg></span>;
   return <span className={`${base} rounded-full bg-violet-300/15 text-xs font-semibold text-violet-200`}>
-    {photo && !failed ? (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img src={photo} alt={name ?? "Renter"} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="h-full w-full object-cover" />
-    ) : (name?.trim()[0]?.toUpperCase() ?? "R")}
+    <RenterPhoto key={photo ?? ""} photo={photo} name={name} />
   </span>;
+}
+
+function RenterPhoto({ photo, name }: { photo?: string | null; name?: string | null }) {
+  const { failed, onError } = useRecoverablePhoto(photo);
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <span className="relative grid h-full w-full place-items-center">
+      {!loaded && <span aria-hidden={!!photo && !failed}>{name?.trim()[0]?.toUpperCase() ?? "R"}</span>}
+      {photo && !failed && <img src={photo} alt={name ?? "Renter"} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); onError(); }} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: loaded ? 1 : 0 }} />}
+    </span>
+  );
 }

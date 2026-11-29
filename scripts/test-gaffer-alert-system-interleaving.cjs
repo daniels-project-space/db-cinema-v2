@@ -61,6 +61,23 @@ function addSystemMessageAfter(job, text) {
     assert.deepEqual(await chat.delayedGafferInquiry.handler(ctx, { id: directJob._id }), { notified: false },
       "replaying a completed timer cannot duplicate the notification");
 
+    const oldAlert = tables.get("admin_notifications").find((row) => row.eventKey === `gaffer-handled:${directJob.botMessageId}`);
+    const otherAccount = put("accounts", { email: "another@example.invalid" });
+    const otherBot = put("messages", { accountId: otherAccount._id, sender: "bot", text: "Answer", at: now - 1 });
+    const otherAlert = put("admin_notifications", { accountId: otherAccount._id, kind: "gaffer_handled", eventKey: `gaffer-handled:${otherBot._id}`, createdAt: now, read: false });
+    await rentalChat.postRentalMessage(ctx, { accountId: account._id, bookingId: booking._id, sender: "system", text: "Another status update." });
+    assert.equal(oldAlert.read, false, "system messages do not dismiss a valid Gaffer summary");
+    await rentalChat.postRentalMessage(ctx, { accountId: account._id, bookingId: booking._id, sender: "renter", text: "Thanks, another question.", deferOwnerAlert: true });
+    assert.equal(oldAlert.read, true, "a renter reply dismisses the now-stale summary");
+    assert.equal(otherAlert.read, false, "a different conversation's summary remains unread");
+
+    const ownerJob = await answeredQuestion("One more resolved question");
+    now = ownerJob.dueAt;
+    await chat.delayedGafferInquiry.handler(ctx, { id: ownerJob._id });
+    const ownerAlert = tables.get("admin_notifications").find((row) => row.eventKey === `gaffer-handled:${ownerJob.botMessageId}`);
+    await rentalChat.postRentalMessage(ctx, { accountId: account._id, bookingId: booking._id, sender: "owner", text: "Following up personally." });
+    assert.equal(ownerAlert.read, true, "an owner reply dismisses the stale summary too");
+
     now += 1;
     const repliedJob = await answeredQuestion("A new question before the quiet period ends");
     await rentalChat.postRentalMessage(ctx, {

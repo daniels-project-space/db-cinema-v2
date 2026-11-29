@@ -6,7 +6,6 @@ import { api, internal } from './_generated/api';
 import { v } from 'convex/values';
 import { sendRentalContextEmail } from './lib/rentalContextEmail';
 import { SECURITY_COLLECTION_DAYS, SECURITY_COLLECTION_NOTICE_HOURS, isSavedCardRental } from '../shared/savedCardSecurity';
-import { belongsToRentalAccount } from './lib/rentalAccount';
 import { recoverApprovedRefund, RefundReviewRequired, type RefundReceipt } from './lib/approvedRefund';
 import { isImmediateClaimSecurityPolicy } from '../shared/rentalSecurity';
 import { assertOwnerReturnClaimToken } from './lib/ownerReturnClaim';
@@ -147,7 +146,8 @@ export const sendReceipt=internalAction({args:idArgs,handler:async(ctx,{id}):Pro
   const bytes=Buffer.from(await response.arrayBuffer());if(bytes.length<5||bytes.length>10_000_000||bytes.subarray(0,5).toString('ascii')!=='%PDF-')throw Error('Assessment statement invalid');
   attachment={filename:`DbCinema-assessment-${String(r._id).slice(-8)}.pdf`,content:bytes.toString('base64')};
  }catch(error){console.error('Assessment statement could not be attached',String(error));}
- const email={to:account.email,subject:`DB Cinema Rentals: ${money(r.paidPence??0)} assessment payment receipt`,html:`<h2>Payment confirmed</h2><p>Stripe confirmed ${money(r.paidPence??0)} for your ${r.kind==='late'?'late-return':'damage/loss'} assessment, reference ${esc(String(r._id).slice(-8))}.</p><p>${esc(r.reason)}</p><p>This is a separate saved-card payment. No deposit or card hold was captured. ${attachment?'Your assessment statement is attached.':'A PDF statement could not be attached; contact us if you need one.'}</p><p>Reply if any receipt detail is wrong.</p>`,...(attachment?{attachments:[attachment]}:{})};const sent=(await sendRentalContextEmail(ctx,r.bookingId,`rental-security:receipt-${String(r._id)}`,email)).sent;
+ const assessmentType=r.returnAssessment?'return':r.kind==='late'?'late-return':'damage/loss';
+ const email={to:account.email,subject:`DB Cinema Rentals: ${money(r.paidPence??0)} assessment payment receipt`,html:`<h2>Payment confirmed</h2><p>Stripe confirmed ${money(r.paidPence??0)} for your ${assessmentType} assessment, reference ${esc(String(r._id).slice(-8))}.</p><p>${esc(r.reason).replace(/\n/g,'<br>')}</p><p>This is a separate saved-card payment. ${attachment?'Your assessment statement is attached.':'A PDF statement could not be attached; contact us if you need one.'}</p><p>Reply if any receipt detail is wrong.</p>`,...(attachment?{attachments:[attachment]}:{})};const sent=(await sendRentalContextEmail(ctx,r.bookingId,`rental-security:receipt-${String(r._id)}`,email)).sent;
  await ctx.runMutation(internal.securityChargeState.noticeResult,{id,sent,receipt:true,recipient:email.to,subject:email.subject,html:email.html});
 }});
 export const sendRefundNotice=internalAction({args:{noticeId:v.id('rental_security_refund_notices')},handler:async(ctx,{noticeId}):Promise<void>=>{
@@ -201,7 +201,7 @@ export const reconcile=internalAction({args:idArgs,handler:async(ctx,{id}):Promi
 }});
 export const refresh=action({args:{token:v.string(),...idArgs,admin:v.optional(v.boolean())},handler:async(ctx,a):Promise<{status:string;clientSecret?:string}>=>{
  if(a.admin)await ctx.runMutation(internal.securityChargeState.authorizeAdminPayment,{token:a.token,operation:'securityCharges.refresh'});
- else{const account:any=await ctx.runQuery(internal.accounts._byToken,{token:a.token}),data=await matchingContext(ctx,a.id);if(!account||data.charge.accountId!==account._id||!belongsToRentalAccount(data.booking,account))throw Error('Rental charge access denied.');}
+ else{const account:any=await ctx.runQuery(internal.accounts._byToken,{token:a.token}),data=await matchingContext(ctx,a.id);if(!account||data.charge.accountId!==account._id||!await ctx.runQuery(internal.accounts._ownsRental,{token:a.token,bookingId:data.charge.bookingId}))throw Error('Rental charge access denied.');}
  const {charge:r}=await matchingContext(ctx,a.id);if(!r.intentId){if(r.attemptedAt)return ctx.runAction(internal.securityCharges.reconcile,{id:a.id});return {status:r.state};}const result=await observe(ctx,a.id,await client().paymentIntents.retrieve(r.intentId));return a.admin?{status:result.status}:result;
 }});
 export const reconcileReference=action({args:{token:v.string(),...idArgs,paymentIntentId:v.string()},handler:async(ctx,a):Promise<{status:string}>=>{

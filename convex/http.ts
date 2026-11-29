@@ -7,6 +7,7 @@ import { chatAttachmentName } from "./lib/chatAttachmentName";
 import { adminSessionMigrationReady } from "./adminAccountSessionV2";
 import { CHAT_TEXT_LIMIT, isChatAttachmentNameMatched, isChatAttachmentType, isChatImageType } from "../shared/chatAttachmentPolicy";
 import { RETURN_EVIDENCE_DOWNLOAD_TTL_MS, returnEvidenceRecipientHash, signReturnEvidenceLink, verifyReturnEvidenceLink } from "../shared/returnEvidenceLink";
+import { readDiditWebhookBody } from "./lib/diditWebhookBody";
 
 const http = httpRouter();
 
@@ -198,7 +199,7 @@ http.route({
 function documentCors(req: Request) {
   const origin = req.headers.get("origin") ?? "";
   const allowed = new Set([process.env.APP_URL?.replace(/\/$/, ""), "https://dbcinemarentals.com", "https://www.dbcinemarentals.com", "https://db-cinema-v2.vercel.app"]);
-  return allowed.has(origin) ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Checkout-Session, X-Chat-Filename, X-DBC-Admin-Session", "Access-Control-Allow-Methods": "POST, OPTIONS", "Vary": "Origin" } : null;
+  return allowed.has(origin) ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Headers": "Authorization, Content-Type, X-Checkout-Session, X-Checkout-Email, X-Checkout-Booking, X-Chat-Filename, X-DBC-Admin-Session", "Access-Control-Allow-Methods": "POST, OPTIONS", "Vary": "Origin" } : null;
 }
 function adminHttpToken(req: Request, scoped: boolean): string {
   const authorization = req.headers.get("authorization") ?? "";
@@ -279,6 +280,63 @@ http.route({ path: "/renter-avatar", method: "POST", handler: httpAction(async (
     return Response.json({ ok: true }, { headers });
   } catch {
     return new Response("Photo could not be uploaded. Choose a JPG, PNG or WebP up to 5 MB.", { status: 403, headers });
+  }
+}) });
+http.route({ path: "/checkout-profile-photo-preview", method: "OPTIONS", handler: httpAction(async (_ctx, req) => {
+  const cors = documentCors(req); return new Response(null, { status: cors ? 204 : 403, headers: cors ?? {} });
+}) });
+http.route({ path: "/checkout-profile-photo-preview", method: "POST", handler: httpAction(async (ctx, req) => {
+  const cors = documentCors(req);
+  if (!cors) return new Response("Forbidden", { status: 403 });
+  const headers = { ...cors, "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; sandbox" };
+  try {
+    const token = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    const bookingId = req.headers.get("x-checkout-booking") ?? "";
+    if (!token || !bookingId) throw Error("Unavailable.");
+    const args = { token, bookingId: bookingId as any };
+    const preview: any = await ctx.runQuery((internal as any).checkoutPhotoAdoption.preview, args);
+    if (!preview || !["image/jpeg", "image/png", "image/webp"].includes(preview.contentType) || !Number.isSafeInteger(preview.size) || preview.size < 1 || preview.size > 5 * 1024 * 1024) throw Error("Unavailable.");
+    const blob = await ctx.storage.get(preview.storageId);
+    const current: any = await ctx.runQuery((internal as any).checkoutPhotoAdoption.preview, args);
+    if (!blob || blob.size !== preview.size || blob.type !== preview.contentType || !current || current.storageId !== preview.storageId || current.contentType !== preview.contentType || current.size !== preview.size) throw Error("Unavailable.");
+    return new Response(blob, { headers: { ...headers, "Content-Type": preview.contentType } });
+  } catch { return new Response("Photo unavailable.", { status: 404, headers }); }
+}) });
+http.route({ path: "/checkout-profile-photo", method: "OPTIONS", handler: httpAction(async (_ctx, req) => {
+  const cors = documentCors(req); return new Response(null, { status: cors ? 204 : 403, headers: cors ?? {} });
+}) });
+http.route({ path: "/checkout-profile-photo", method: "POST", handler: httpAction(async (ctx, req) => {
+  const cors = documentCors(req);
+  if (!cors) return new Response("Forbidden", { status: 403 });
+  const headers = { ...cors, "Cache-Control": "private, no-store, max-age=0", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
+  try {
+    const email = (req.headers.get("x-checkout-email") ?? "").trim().toLowerCase();
+    if (!await ctx.runMutation((internal as any).checkoutPhotos.reserveUpload, { email })) return new Response("Please wait before uploading another photo.", { status: 429, headers });
+    const limit = 5 * 1024 * 1024;
+    if (Number(req.headers.get("content-length")) > limit) throw Error("Image too large.");
+    const reader = req.body?.getReader();
+    if (!reader) throw Error("Missing image.");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    while (true) {
+      const part = await reader.read();
+      if (part.done) break;
+      size += part.value.length;
+      if (size > limit) { await reader.cancel(); throw Error("Image too large."); }
+      chunks.push(part.value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    const contentType = droneDocumentType(bytes, req.headers.get("content-type") ?? "");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(contentType)) throw Error("Invalid image.");
+    const capability = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const parts: ArrayBuffer[] = [];
+    for (let start = 0; start < bytes.length; start += 512 * 1024) parts.push(bytes.slice(start, start + 512 * 1024).buffer);
+    await ctx.runMutation((internal as any).checkoutPhotos.stage, { capabilityHash: await returnEvidenceDigest(capability), email, contentType, chunks: parts });
+    return Response.json({ capability }, { headers });
+  } catch {
+    return new Response("Photo could not be prepared. Choose a JPG, PNG or WebP up to 5 MB.", { status: 400, headers });
   }
 }) });
 http.route({ path: "/signup-avatar", method: "OPTIONS", handler: httpAction(async (_ctx, req) => {
@@ -379,7 +437,7 @@ http.route({ path: "/chat-attachment", method: "POST", handler: httpAction(async
     if (contentType === "text/plain" && size > CHAT_TEXT_LIMIT) throw Error("Text file too large.");
     const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(part => part.toString(16).padStart(2, "0")).join("");
     if (reservation.status === "published") {
-      if (reservation.sha256 !== sha256 || reservation.size !== size || reservation.contentType !== contentType || reservation.name !== chatAttachmentName(name, contentType)) throw Error("Upload retry does not match the original file.");
+      if (reservation.sha256 !== sha256 || reservation.size !== size || reservation.contentType !== contentType || reservation.name !== chatAttachmentName(name, contentType)) return Response.json({ code: "published_upload_mismatch" }, { status: 409, headers });
       return Response.json({ ok: true }, { headers });
     }
     const verdict = await scanChatAttachment(bytes, sha256, nonce, { endpoint: process.env.CHAT_ATTACHMENT_SCANNER_URL ?? "", token: process.env.CHAT_ATTACHMENT_SCANNER_TOKEN ?? "" });
@@ -396,6 +454,7 @@ http.route({ path: "/chat-attachment", method: "POST", handler: httpAction(async
     if (id && marker) try { await ctx.runMutation(internal.chatAttachments.fail, { id, marker, storageId }); } catch {}
     if (error instanceof ChatAttachmentRejectedError) return new Response("This file could not pass the security check, so it was not shared.", { status: 422, headers });
     if (error instanceof ChatAttachmentScannerUnavailableError) return new Response("File security checks are temporarily unavailable. Please retry.", { status: 503, headers });
+    if (error instanceof Error && error.message.includes("This rental's attachment retention period has ended.")) return new Response("This rental's attachment retention period has ended. Please contact the team in account support instead.", { status: 410, headers });
     return new Response("Attachment unavailable.", { status: 403, headers });
   }
 }) });
@@ -472,6 +531,9 @@ http.route({ path: "/admin-verification-document", method: "POST", handler: http
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(byte => byte.toString(16).padStart(2, "0")).join("");
     if (bytes.byteLength !== document.size || digest !== document.sha256)
       return new Response("Document integrity check failed", { status: 409, headers });
+    const current = await ctx.runMutation(internal.verificationArchive.downloadAccess, { token, documentId });
+    if (current.storageId !== document.storageId || current.size !== document.size || current.sha256 !== document.sha256 || current.contentType !== document.contentType)
+      return new Response("Document changed. Please try again.", { status: 409, headers });
     const extension = document.contentType === "application/pdf" ? "pdf" : document.contentType === "image/png" ? "png" : document.contentType === "image/webp" ? "webp" : "jpg";
     return new Response(bytes, { headers: { ...headers, "Content-Type": document.contentType, "Content-Disposition": `inline; filename="verification-document.${extension}"` } });
   } catch (error) {
@@ -503,7 +565,8 @@ http.route({
   path: "/didit-webhook",
   method: "POST",
   handler: httpAction(async (ctx, req) => {
-    const body = await req.text();
+    const body = await readDiditWebhookBody(req);
+    if (body === null) return new Response("invalid", { status: 400 });
     const result: boolean | "processing_error" = await ctx.runAction(internal.didit.webhook, {
       body,
       signature: req.headers.get("x-signature-v2") ?? "",
@@ -532,7 +595,20 @@ http.route({
     } catch {
       return new Response("bad request", { status: 400 });
     }
+    if (!Number.isSafeInteger(update?.update_id) || update.update_id < 0) return new Response("bad request", { status: 400 });
+    const adminChat = process.env.TELEGRAM_ADMIN_CHAT_ID;
+    const botId = /^(\d+):/.exec(process.env.TELEGRAM_BOT_TOKEN ?? "")?.[1];
+    const chatIds = [...(update?.callback_query ? [update.callback_query.message?.chat?.id] : []), ...(update?.message ? [update.message.chat?.id] : [])];
+    if (!botId || !adminChat || !/^-?\d+$/.test(adminChat) || !chatIds.length || chatIds.some(id => !Number.isSafeInteger(id) || String(id) !== adminChat))
+      return new Response("forbidden", { status: 403 });
     const cb = update?.callback_query;
+    if (typeof cb?.data === "string" && typeof cb.id === "string" && typeof cb.message?.text === "string" && Number.isSafeInteger(cb.message?.message_id)) {
+      const match = /^ext:([ad]):([a-f0-9]{32})$/.exec(cb.data);
+      if (match) await ctx.runAction(internal.changes.resolveExtensionReview, {
+        token: match[2], action: match[1] === "a" ? "approve" : "decline", botId, chatId: adminChat,
+        messageId: cb.message.message_id, text: cb.message.text, callbackQueryId: cb.id,
+      });
+    }
     if (cb?.data && typeof cb.data === "string" && cb.data.startsWith("chg:")) {
       const [, action, requestId] = cb.data.split(":");
       if (requestId && (action === "approve" || action === "decline")) {
@@ -547,8 +623,8 @@ http.route({
     }
     // admin REPLY to an escalation message → route into the renter's chat thread
     const msg = update?.message;
-    if (msg?.reply_to_message?.message_id && typeof msg.text === "string" && msg.text.trim()) {
-      await ctx.runMutation(internal.chat._adminReply, { tgMessageId: msg.reply_to_message.message_id, text: msg.text });
+    if (Number.isSafeInteger(msg?.reply_to_message?.message_id) && typeof msg.text === "string" && msg.text.trim()) {
+      await ctx.runMutation(internal.chat._adminReply, { tgMessageId: msg.reply_to_message.message_id, tgChatId: String(msg.chat.id), text: msg.text, telegramUpdateId: update.update_id, telegramBotId: botId });
     }
     return new Response("ok");
   }),

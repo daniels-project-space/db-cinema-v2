@@ -60,6 +60,7 @@ const { ConvexHttpClient } = require("convex/browser"),
 const { resolveConvexTestTarget } = require("./lib/convexTestTarget.cjs");
 const { marketingRedirect } = require("./lib/rentalTestHarness.cjs").load("convex/lib/marketingInventory.ts");
 const {ASSESSMENT_SECURITY_POLICY_VERSION,CARD_HOLD_SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION,SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,assessmentDepositFor,cardHoldFor,setupIntentSecurityLimit,immediateClaimSecurityLimit,cardLimitForPolicy}=require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts");
+const {RENTAL_DRAFT_RELEASE_READY}=require("./lib/rentalTestHarness.cjs").load("shared/rentalAgreementRelease.ts");
 // Shared staging still reports the previous v2 cap. Checkout must refuse it
 // until the scaled v3 backend and its reviewed agreement ship together.
 const STAGED_UNRELEASED_POLICY="2026-11-immediate-claim-v2";
@@ -76,7 +77,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   }
   const root = process.env.DBC_BROWSER_ROOT || "http://127.0.0.1:41795",
     cv = new ConvexHttpClient(convexUrl);
-  const checkoutEnabled = (await cv.query(api.settings.get, {})).checkoutEnabled === true;
+  const checkoutEnabled = (await cv.query(api.settings.get, {})).rentalCheckoutEnabled === true;
   const r = await cv.query(api.catalog.listListings, {}),
     rows = (Array.isArray(r) ? r : (r.items ?? r.listings ?? [])).filter(l => !(l.marketingOnly ?? !!marketingRedirect(l)));
   const future = new Date(Date.now() + 60 * 86400000);
@@ -486,9 +487,15 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-paused-notice"]').textContent.includes('temporarily paused')`),true);
     await c.cmd("Page.navigate", { url: root + "/checkout" });
   }
-  await until(
-    `location.pathname==='/checkout'&&!!document.querySelector('#co-email')&&!!document.querySelector('[data-testid="membership-upsell"] input[type="checkbox"]')`,
-  );
+  try {
+    await until(
+      `location.pathname==='/checkout'&&!!document.querySelector('#co-email')&&!!document.querySelector('[data-testid="membership-upsell"] input[type="checkbox"]')`,
+    );
+  } catch (error) {
+    const state = await c.evaluate(`({path:location.pathname,ready:document.readyState,hasEmail:!!document.querySelector('#co-email'),hasMembership:!!document.querySelector('[data-testid="membership-upsell"]'),hasCheckbox:!!document.querySelector('[data-testid="membership-upsell"] input[type="checkbox"]'),emptyBasket:document.body.textContent.includes('Nothing to check out')})`);
+    console.error('Checkout navigation diagnostic', state);
+    throw error;
+  }
   if (!checkoutEnabled) {
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===true`);
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').textContent.includes('temporarily paused')`),true);
@@ -506,7 +513,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     true,
   );
   await until(
-    `(()=>{const text=document.querySelector('[data-testid="membership-upsell"]').innerText;return text.includes('First rental: verification & saved-card setup.')&&text.includes('Other perks start next booking.')})()`,
+    `document.querySelector('[data-testid="membership-upsell"]').innerText.includes('First rental: verify & save a card. Perks start next booking.')`,
   );
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent===${JSON.stringify(new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(paid.combinedTotalDue))}`);
   assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="checkout-rental-after-credits"]')`),false,'Checkout shows a single final total');
@@ -576,12 +583,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-chooser"], [data-testid^="membership-plan-"]').length`),0,'Checkout offers only its recommendation, never a plan chooser');
   await shot("checkout-offer-mobile");
   const rentalHook = `Subscribe to save £${potential.toFixed(2)}`;
-  await c.evaluate(`[...document.querySelectorAll('main button')].find(b=>b.innerText.startsWith('Delivery'))?.click()`);
+  await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
   await until(`!!document.querySelector('textarea[placeholder^="Full delivery address"]')||[...document.querySelectorAll('main button')].some(b=>b.innerText.includes('Get quote'))`);
   await wait(700);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText`),rentalHook,'Incomplete delivery details must not hide a genuine rental saving');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('Calculating')`),true,'A rental-only preview must never become the final delivery payment quote');
-  await c.evaluate(`[...document.querySelectorAll('main button')].find(b=>b.innerText.startsWith('Pickup'))?.click()`);
+  await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
   await until(`!document.querySelector('textarea[placeholder^="Full delivery address"]')`);
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('£')`);
   await c.cmd("Emulation.setEmulatedMedia", {features: [{name:"prefers-reduced-motion",value:"no-preference"}]});
@@ -625,7 +632,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     // Observe the pending render before clicking: polling after a fast real
     // quote can miss it entirely. Retain both transient-state assertions.
     await c.evaluate(`window.__dbcTierPending=[];window.__dbcTierObserver=new MutationObserver(()=>{const tile=document.querySelector('[data-testid="membership-upsell"]');if(tile?.getAttribute('aria-busy')==='true')window.__dbcTierPending.push({stale:!!document.querySelector('[data-testid="potential-membership-savings"],main [data-testid="add-membership"]'),height:tile.getBoundingClientRect().height});});window.__dbcTierObserver.observe(document.body,{subtree:true,childList:true,attributes:true});true`);
-    await nativeClick(`document.querySelector('main button[aria-label^="Remove "]')`);
+    await nativeClick(`[...document.querySelectorAll('main button')].find(button => button.getAttribute('aria-label') === ${JSON.stringify('Remove '+transitionItems[0].title)})`);
     await until(`window.__dbcTierPending.length>0`);
     assert.equal(await c.evaluate(`window.__dbcTierPending.some(s=>s.stale)`),false,'Pending repricing never shows an old amount or lets an old plan be selected');
     assert(await c.evaluate(`window.__dbcTierPending.every(s=>s.height>=${previousHeight})`),'The tile keeps its space while recalculating');
@@ -774,10 +781,15 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     else if(!currentSecurityPolicy)assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes('£100.00')`),true);
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').innerText.includes('No card hold required.')`),false);
     if (band === 'deposit-and-hold') assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false,'A changed kit/security amount requires fresh explicit consent');
-    await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`,'Current quote consent context');
     assert.equal(await c.evaluate(`document.getElementById('co-sig').value`),'','A changed kit requires a fresh signature');
-    await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!e.checked)e.click()})()`);
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true);
+    if (!RENTAL_DRAFT_RELEASE_READY || stagedUnreleased) {
+      assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').disabled`),true,'Unreleased agreement or security policy cannot be accepted');
+      assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Unreleased agreement or security policy cannot reach payment');
+    } else {
+      await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`,'Current quote consent context');
+      await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="rental-agreement-checkbox"]');if(!e.checked)e.click()})()`);
+      assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true);
+    }
     await c.evaluate(`document.querySelector('[data-testid="rental-consent"]').scrollIntoView({block:'center'})`);await wait(200);await shot('consent-'+band+'-mobile');
     await c.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center'})`);await wait(200);await shot('security-'+band+'-mobile');
   }

@@ -40,4 +40,6 @@ assert.throws(() => buildEffectiveComponentAllocation({ ...input, facts: input.f
 assert.throws(() => buildEffectiveComponentAllocation({ ...input, facts: [...input.facts, input.facts[0]] }));
 assert.throws(() => buildEffectiveComponentAllocation({ ...input, kitQuantity: Number.MAX_SAFE_INTEGER }));
 assert.throws(() => buildEffectiveComponentAllocation({ ...input, facts: input.facts.map(f => ({ ...f, weightGrams: -1 })) }));
+assert.throws(() => buildEffectiveComponentAllocation({ ...input, facts: input.facts.map(f => ({ ...f, weightGrams: 0 })) }), /component replacement/i, 'zero weight is missing physical evidence, not free delivery weight');
+assert.throws(() => buildEffectiveComponentAllocation({ ...input, facts: input.facts.map(f => ({ ...f, replacementValuePence: 0 })) }), /component replacement/i, 'zero value must not lower saved-card exposure');
 console.log("PASS reviewed component replacement: effective units, value, weight and price; stale, malformed and overflow cases rejected");

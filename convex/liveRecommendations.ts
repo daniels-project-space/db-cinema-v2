@@ -1,9 +1,11 @@
 import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { stockRequest } from "./lib/stockRequest";
+import { stockWindow } from "./lib/stockWindows";
 import { assertRentalInventory, type RentalInventoryCache } from "./lib/rentalInventory";
-import { hasFreshSharedStock } from "./lib/shared_stock_sync";
+import { hasFreshSharedStock, readSharedStockState } from "./lib/shared_stock_sync";
 import { rentalUnavailable } from "./lib/marketingInventory";
+import { isPubliclyBookable } from "./lib/bookability";
 import { listingImages } from "./lib/catalogImages";
 import { quote } from "./lib/pricing";
 import { verifiedKitEvidence } from "./lib/compatibilityEvidence";
@@ -16,7 +18,7 @@ import { rentalPricingDays } from "../shared/rentalDuration";
 import { createPublicListingCopy } from "./lib/publicListingCopy";
 import { parseMounts } from "./lib/mount";
 import { deriveItemType } from "./lib/taxonomy";
-import { CHECKOUT_ACCESSORY_OFFER, CHECKOUT_ACCESSORY_OFFER_LIMIT, checkoutAccessoryCompatible, checkoutAccessoryPercent, checkoutAccessoryTotals, isCheckoutAccessory } from "../shared/checkoutAccessoryOffer";
+import { CHECKOUT_ACCESSORY_OFFER, CHECKOUT_ACCESSORY_OFFER_LIMIT, checkoutAccessoryAlreadySupplied, checkoutAccessoryCompatible, checkoutAccessoryPercent, checkoutAccessoryTotals, isCheckoutAccessory } from "../shared/checkoutAccessoryOffer";
 
 const group = v.object({ key: v.string(), types: v.optional(v.array(v.string())), listingId: v.optional(v.id("listings")),
   start: v.optional(v.number()), end: v.optional(v.number()), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()),
@@ -28,7 +30,7 @@ const describe = (l: any) => ({ _id:l._id, listingId:l._id, slug:l.slug, title:l
   rentalContents:l.rentalContents?{...l.rentalContents}:null, verifiedComponentContents:l.verifiedComponentContents??[], pricing:l.pricing, depositAmount:l.depositAmount,
   heroImage:listingImages(l)[0]??null, image:listingImages(l)[0]??null, imageSources:listingImages(l),
   role:l.itemType==="camera-body"?"camera":l.itemType==="lens"?"lens":"other", demandScore:l.demandScore??0,
-  bookable:!rentalUnavailable(l)&&rentableCandidate(l), marketingOnly:!!l.marketingOnly, displayOnly:!!l.suppressed });
+  bookable:isPubliclyBookable(l)&&rentableCandidate(l), marketingOnly:!!l.marketingOnly, displayOnly:!!l.suppressed });
 
 /** One reactive read for the visible choices. Indexed type/physical-pool reads
  * subscribe to listings, quantities, bookings and shared stock imports. The
@@ -38,6 +40,10 @@ export const options = query({
   args: { groups:v.array(group), basket:v.array(stockRequest), selectedIds:v.optional(v.array(v.id("listings"))), refresh:v.optional(v.number()) },
   handler:async(ctx,{groups,basket,selectedIds=[]})=>{
     if(groups.length>16||basket.length+selectedIds.length>100||new Set(groups.map(g=>g.key)).size!==groups.length)throw Error("Too many recommendation choices");
+    for(const item of basket){
+      stockWindow({start:item.start,end:item.end},false);
+      if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid rental quantity");
+    }
     const stockFresh = await hasFreshSharedStock(ctx);
     const records=new Map<string,any>();
     for(const id of new Set([...basket.map(i=>String(i.listingId)),...selectedIds.map(String),...groups.flatMap(g=>g.listingId?[String(g.listingId)]:[])]))records.set(id,await ctx.db.get(id as any));
@@ -60,7 +66,7 @@ export const options = query({
       const candidates=new Map<string,any>();
       for(const type of types){
         if(!typeCache.has(type))typeCache.set(type,await ctx.db.query("listings").withIndex("by_active_itemType",q=>q.eq("active",true).eq("itemType",type as any)).collect());
-        for(const l of typeCache.get(type)!)if(!rentalUnavailable(l)&&rentableCandidate(l))candidates.set(String(l._id),l);
+        for(const l of typeCache.get(type)!)if(isPubliclyBookable(l)&&rentableCandidate(l))candidates.set(String(l._id),l);
       }
       if(preferred)candidates.set(String(preferred._id),preferred);
       for(const l of selection)if(types.includes(l.itemType??"accessory"))candidates.set(String(l._id),l);
@@ -81,7 +87,7 @@ export const options = query({
         cache.records.set(String(l._id),l);
         const chosen=selectedFor(l),context=[...contextBasket,...chosen];
         let available:boolean|null=null;
-        if(rentalUnavailable(l)||!rentableCandidate(l))available=false;
+        if(!isPubliclyBookable(l)||!rentableCandidate(l))available=false;
         else if(ready&&stockFresh){
           const units=new Set((l.components??[]).map((c:any)=>String(c.inventoryUnitId)));
           const retained=retainedBasket.filter(line=>records.get(String(line.listingId))?.components?.some((c:any)=>units.has(String(c.inventoryUnitId))));
@@ -90,7 +96,7 @@ export const options = query({
         }
         const price=quote(l.pricing,days),total=price.total;
         const requestCompatible=recommendationCompatible(l,context,evidence);
-        options.push({...describe(publicListing),available,availabilityStatus:stockFresh?"checked":"refresh_required",needsTimes:!ready,requestCompatible,automaticEligible:!rentalUnavailable(l)&&rentableCandidate(l)&&requestCompatible,
+        options.push({...describe(publicListing),bookable:isPubliclyBookable(l)&&rentableCandidate(l),available,availabilityStatus:stockFresh?"checked":"refresh_required",needsTimes:!ready,requestCompatible,automaticEligible:isPubliclyBookable(l)&&rentableCandidate(l)&&requestCompatible,
           start:g.start===undefined?null:new Date(g.start).toISOString().slice(0,10),end:g.end===undefined?null:new Date(g.end).toISOString().slice(0,10),
           pickupTime:g.pickupTime??null,returnTime:g.returnTime??null,days,perDay:Math.round(total/days*100)/100,total,deposit:l.depositAmount??0});
       }
@@ -104,7 +110,7 @@ export const options = query({
     // visible client exactly when an expiring hold needs a fresh evaluation.
     let nextRefreshAt=Date.now()+5*60000;
     for(const rows of cache.reservations.values())for(const row of rows)if(row.status==="hold"&&row.holdExpiresAt>Date.now())nextRefreshAt=Math.min(nextRefreshAt,row.holdExpiresAt+50);
-    const stockState=await ctx.db.query("rmv2_sync_state").withIndex("by_key",q=>q.eq("key","shared-stock-v1")).first();
+    const stockState=await readSharedStockState(ctx);
     try{const checkedAt=JSON.parse(stockState?.cursor??"null")?.checkedAt,precise=cache.precision?await cache.precision:false;if(Number.isSafeInteger(checkedAt)&&(checkedAt+5*60000>Date.now()||precise))nextRefreshAt=Math.min(nextRefreshAt,checkedAt+5*60000+50);}catch{}
     return {groups:result,basket:basketRecords.map(l=>describe(displayById.get(String(l._id))??l)),selected:selection.map(l=>describe(displayById.get(String(l._id))??l)),compatibilityKits:evidence,selectionOk,stockStatus:stockFresh?"fresh":"refresh_required",nextRefreshAt};
   },
@@ -152,21 +158,22 @@ export const checkoutAccessoryOffers = query({
 
     const evidence = await verifiedKitEvidence(ctx);
     const base = baseLines.map(line => line.listing);
-    const usedIds = new Set(items.map(item => String(item.listingId)));
+    const usedIds = new Set(items.filter(item => item.offerType === CHECKOUT_ACCESSORY_OFFER).map(item => String(item.listingId)));
     const candidateRows = await ctx.db.query("listings").withIndex("by_active", q => q.eq("active", true)).take(CHECKOUT_ACCESSORY_CATALOG_LIMIT + 1);
     if (candidateRows.length > CHECKOUT_ACCESSORY_CATALOG_LIMIT)
       return { offers: [], status: "refresh_required" as const, percent: null };
     const candidates = candidateRows.flatMap(row => {
       const listing = { ...row, itemType: row.itemType ?? deriveItemType(row.title), catalogItemType: row.itemType ?? null, _id: String(row._id), listingId: String(row._id) };
       if (!isCheckoutAccessory(listing) || usedIds.has(String(row._id)) || rentalUnavailable(row) || !rentableCandidate(listing) ||
-          !listingImages(row).length || !checkoutAccessoryCompatible(listing, base, evidence) || alreadySupplied(listing, base)) return [];
-      const matching = baseLines.find(line => checkoutAccessoryCompatible(listing, [line.listing], evidence));
-      if (!matching) return [];
-      const days = rentalPricingDays(matching.item.start, matching.item.end, matching.item.pickupTime, matching.item.returnTime);
-      if (days < (row.minimumRentalDays ?? 1)) return [];
-      const total = quote(row.pricing, days).total;
-      return [{ row, listing, matching, days, total }];
-    }).sort((left, right) => (right.row.demandScore ?? 0) - (left.row.demandScore ?? 0) || left.total - right.total || String(left.row._id).localeCompare(String(right.row._id)));
+          !listingImages(row).length || !checkoutAccessoryCompatible(listing, base, evidence)) return [];
+      const windows = baseLines.flatMap(matching => {
+        if (!checkoutAccessoryCompatible(listing, [matching.listing], evidence) || checkoutAccessoryAlreadySupplied(listing, matching.item, baseLines)) return [];
+        const days = rentalPricingDays(matching.item.start, matching.item.end, matching.item.pickupTime, matching.item.returnTime);
+        if (days < (row.minimumRentalDays ?? 1)) return [];
+        return [{ matching, days, total: quote(row.pricing, days).total }];
+      });
+      return windows.length ? [{ row, listing, windows }] : [];
+    }).sort((left, right) => (right.row.demandScore ?? 0) - (left.row.demandScore ?? 0) || left.windows[0].total - right.windows[0].total || String(left.row._id).localeCompare(String(right.row._id)));
 
     const cache: RentalInventoryCache = { records: new Map(records), reservations: new Map() };
     const selected = items.map(item => ({ listingId: item.listingId, start: item.start, end: item.end, pickupTime: item.pickupTime, returnTime: item.returnTime, qty: 1 }));
@@ -174,20 +181,27 @@ export const checkoutAccessoryOffers = query({
     for (const candidate of candidates) {
       if (offers.length >= CHECKOUT_ACCESSORY_OFFER_LIMIT - offerCount) break;
       cache.records.set(String(candidate.row._id), candidate.row);
-      try {
-        await assertRentalInventory(ctx, [...selected, { listingId: candidate.row._id, start: candidate.matching.item.start,
-          end: candidate.matching.item.end, pickupTime: candidate.matching.item.pickupTime,
-          returnTime: candidate.matching.item.returnTime, qty: 1 }], undefined, cache);
-      } catch { continue; }
+      let availableWindow: typeof candidate.windows[number] | undefined;
+      for (const window of candidate.windows) {
+        try {
+          await assertRentalInventory(ctx, [...selected, { listingId: candidate.row._id, start: window.matching.item.start,
+            end: window.matching.item.end, pickupTime: window.matching.item.pickupTime,
+            returnTime: window.matching.item.returnTime, qty: 1 }], undefined, cache);
+          availableWindow = window;
+          break;
+        } catch { continue; }
+      }
+      if (!availableWindow) continue;
+      const { matching, days, total } = availableWindow;
       const images = listingImages(candidate.row);
-      const discounted = checkoutAccessoryTotals(candidate.total, percent);
+      const discounted = checkoutAccessoryTotals(total, percent);
       offers.push({ listingId: candidate.row._id, slug: candidate.row.slug, title: candidate.row.title,
         itemType: candidate.listing.itemType, heroImage: images[0], imageSources: images,
-        start: new Date(candidate.matching.item.start).toISOString().slice(0, 10),
-        end: new Date(candidate.matching.item.end).toISOString().slice(0, 10),
-        pickupTime: candidate.matching.item.pickupTime, returnTime: candidate.matching.item.returnTime,
-        days: candidate.days, perDay: Math.round(discounted.total / candidate.days * 100) / 100,
-        originalTotal: candidate.total, total: discounted.total, saving: discounted.saving, percent,
+        start: new Date(matching.item.start).toISOString().slice(0, 10),
+        end: new Date(matching.item.end).toISOString().slice(0, 10),
+        pickupTime: matching.item.pickupTime, returnTime: matching.item.returnTime,
+        days, perDay: Math.round(discounted.total / days * 100) / 100,
+        originalTotal: total, total: discounted.total, saving: discounted.saving, percent,
         deposit: candidate.row.depositAmount ?? 0,
         availabilityStatus: "checked" as const });
       usedIds.add(String(candidate.row._id));

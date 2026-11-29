@@ -19,6 +19,7 @@ const notificationCopy = {
   verification_approved: {title:"Verification passed",body:"Check your booking status."},
   verification_review: {title:"Team review",body:"We’ll update your rental chat."},
   verification_action: {title:"Verification action needed",body:"Continue in your account."},
+  verification_declined: {title:"Verification update",body:"Open your rental chat for next steps."},
   rental_action: {title:"Rental action",body:"Review your rental chat."},
   rental_update: {title:"Rental update",body:"Check your account."},
   delivery_quote: {title:"Delivery quote ready",body:"Review it in your rental chat."},
@@ -28,9 +29,12 @@ const notificationCopy = {
   rental_price: {title:"Rental price proposal",body:"Review and accept in your rental chat."},
   credit_offer: {title:"Credit offer ready",body:"Review it in your rental chat."},
   payment_link: {title:"Rental link ready",body:"Open your rental chat to continue."},
-  gear_recommendation: {title:"Gear suggestions",body:"See Gaffer’s picks in your rental chat."},
-  checkout_kit: {title:"Kit ready to review",body:"Open the checkout link in your rental chat."},
+  gear_recommendation: {title:"Gear suggestions",body:"See Gaffer’s picks in your chat."},
+  checkout_kit: {title:"Kit ready to review",body:"Open the checkout link in your chat."},
   review_invitation: {title:"Review your rental",body:"Share feedback in your rental chat."},
+  pickup_reminder: {title:"Rental starting soon",body:"See your handover details in chat."},
+  return_reminder: {title:"Return reminder",body:"Check your return details in chat."},
+  rental_checkin: {title:"How is your rental going?",body:"Let us know in your rental chat."},
 };
 self.addEventListener("push", event => {
   let payload; try { payload = event.data?.json(); } catch { return; }
@@ -42,15 +46,34 @@ self.addEventListener("push", event => {
   }));
 });
 self.addEventListener("notificationclick", event => {
-  event.notification.close(); const target = accountTarget(event.notification.data?.url); if (!target) return;
+  const target = accountTarget(event.notification.data?.url); if (!target) { event.notification.close(); return; }
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({type:"window",includeUncontrolled:true});
-    for (const client of windows) {
+    const accounts = windows.flatMap(client => {
       try {
-        const url = new URL(client.url); if(url.origin!==target.origin||url.pathname!=="/account")continue;
-        const opened=await client.navigate(target.href); if(opened)return opened.focus();
+        const url = new URL(client.url);
+        return url.origin === target.origin && url.pathname === "/account" ? [{client, exact:url.href === target.href}] : [];
+      } catch { return []; }
+    }).sort((left,right) => Number(right.exact)-Number(left.exact) || Number(!!right.client.focused)-Number(!!left.client.focused));
+    for (const {client} of accounts) {
+      try {
+        if (typeof MessageChannel !== "function") continue;
+        const channel = new MessageChannel();
+        const accepted = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(false), 750);
+          channel.port1.onmessage = event => { clearTimeout(timer); resolve(event.data?.queued === true); };
+          client.postMessage({type:"dbc:queue-renter-conversation",url:target.href}, [channel.port2]);
+        });
+        channel.port1.close();
+        if (accepted) { try { await client.focus(); event.notification.close(); return; } catch {} }
       } catch {}
     }
-    return self.clients.openWindow(target.href);
+    try {
+      const opened = await self.clients.openWindow(target.href);
+      if (opened) { event.notification.close(); return opened; }
+    } catch {}
+    for (const {client} of accounts) {
+      try { return await client.focus(); } catch {}
+    }
   })());
 });

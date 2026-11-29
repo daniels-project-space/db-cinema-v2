@@ -1,5 +1,5 @@
 "use client";
-import {useState} from "react";
+import {useEffect,useState} from "react";
 import { SmartImage } from "@/components/SmartImage";
 import Link from "next/link";
 import {useMutation,useQuery} from "convex/react";
@@ -13,26 +13,34 @@ const date=(n:number)=>new Intl.DateTimeFormat("en-GB",{day:"numeric",month:"sho
 export function RecoveryBasket({recoveryId}:{recoveryId:string}){
  const account=useAccount(),cart=useCart(),router=useRouter();
  const disableFollowups=useMutation(api.checkoutRecovery.disableFollowups);
- const data=useQuery(api.checkoutRecovery.resume,account.token&&account.me?{token:account.token,id:recoveryId as any}:"skip");
+ const confirmGuest=useMutation((api as any).checkoutRecovery.confirmGuest);
+ const disableGuest=useMutation((api as any).checkoutRecovery.disableGuestFollowups);
+ const [guestToken,setGuestToken]=useState("");
+ useEffect(()=>{const value=new URLSearchParams(window.location.hash.slice(1)).get("guest");if(value)setGuestToken(value);},[]);
+ const isGuest=Boolean(guestToken);
+ const accountData:any=useQuery(api.checkoutRecovery.resume,account.token&&account.me&&!isGuest?{token:account.token,id:recoveryId as any}:"skip");
+ const guestData:any=useQuery((api as any).checkoutRecovery.resumeGuest,isGuest?{id:recoveryId,token:guestToken}:"skip");
+ const data:any=isGuest?guestData:accountData;
  const [followupsEnabled,setFollowupsEnabled]=useState<boolean|null>(null),[followupBusy,setFollowupBusy]=useState(false),[followupMessage,setFollowupMessage]=useState("");
  const remindersEnabled=followupsEnabled??Boolean(data?.emailFollowupsEnabled);
- const valid=data?.cartLines.filter(line=>line!==null)??[];
- function restore(){if(!valid.length)return;cart.replace(expandKitCart(valid) as CartItem[]);router.push("/cart");}
- async function stopReminders(){setFollowupBusy(true);setFollowupMessage("");try{const stopped=await disableFollowups({token:account.token!,id:recoveryId});if(!stopped)throw new Error("Please reopen this link and try again.");setFollowupsEnabled(false);setFollowupMessage("Reminders turned off.");}catch(error){setFollowupMessage((error as Error).message||"Could not update reminders.");}finally{setFollowupBusy(false);}}
+ const valid=data?.cartLines.filter((line:any)=>line!==null)??[];
+ async function restore(){if(!valid.length)return;try{await cart.replaceAsync(expandKitCart(valid) as CartItem[]);router.push("/cart");}catch{setFollowupMessage("Couldn’t restore this kit. Review your basket before trying again.");}}
+ async function stopReminders(){setFollowupBusy(true);setFollowupMessage("");try{const stopped=isGuest?await disableGuest({id:recoveryId,token:guestToken}):await disableFollowups({token:account.token!,id:recoveryId});if(!stopped)throw new Error("Please reopen this link and try again.");setFollowupsEnabled(false);setFollowupMessage("Reminders turned off.");}catch(error){setFollowupMessage((error as Error).message||"Could not update reminders.");}finally{setFollowupBusy(false);}}
+ async function confirmReminders(){setFollowupBusy(true);setFollowupMessage("");try{const result=await confirmGuest({id:recoveryId,token:guestToken});if(!result.confirmed)throw new Error("This confirmation link is no longer active.");setFollowupsEnabled(true);setFollowupMessage("Email confirmed. Your basket reminders are on.");}catch(error){setFollowupMessage((error as Error).message||"Could not confirm reminders.");}finally{setFollowupBusy(false);}}
  return <><SiteHeader/><main className="mx-auto max-w-5xl px-6 pb-24 pt-28" aria-label="Saved rental basket">
   <p className="font-mono text-xs uppercase tracking-[.2em] text-accent-300">Your saved kit</p>
   <h1 className="mt-3 font-display text-4xl text-white">Pick up where you left off</h1>
-  {!account.me?<p className="mt-6 text-white/60"><Link className="text-accent-300 underline" href="/account">Sign in</Link> with the account you used for this kit, then reopen this link.</p>:data===undefined?<p role="status" className="mt-6 text-white/60">Loading your basket…</p>:!data?<p role="status" className="mt-6 text-white/60">This saved basket is no longer available. <Link href="/cart" className="text-accent-300 underline">Open your current basket</Link>.</p>:<>
+  {!account.me&&!isGuest?<p className="mt-6 text-white/60"><Link className="text-accent-300 underline" href="/account">Sign in</Link> with the account you used for this kit, then reopen this link.</p>:data===undefined?<p role="status" className="mt-6 text-white/60">Loading your basket…</p>:!data?<p role="status" className="mt-6 text-white/60">This saved basket is no longer available. <Link href="/cart" className="text-accent-300 underline">Open your current basket</Link>.</p>:data.confirmationRequired?<section className="mt-8 max-w-xl rounded-2xl border border-white/10 bg-white/[.035] p-6"><h2 className="font-display text-2xl text-white">Confirm your email</h2><p className="mt-2 text-sm text-white/60">Confirm to receive up to two reminders about this saved basket. Your items are not reserved.</p><div className="mt-5 flex flex-wrap gap-3"><button type="button" onClick={confirmReminders} disabled={followupBusy} className="rounded-full bg-accent-500 px-5 py-2.5 font-medium text-black disabled:opacity-50">{followupBusy?"Updating…":"Confirm reminders"}</button><button type="button" onClick={stopReminders} disabled={followupBusy} className="rounded-full border border-white/15 px-5 py-2.5 text-sm text-white/70 disabled:opacity-50">Cancel request</button></div>{followupMessage&&<p role="status" className="mt-3 text-sm text-white/60">{followupMessage}</p>}</section>:<>
    <p className="mt-4 max-w-2xl text-sm text-white/55">Your dates, times and quantities are saved. Review current availability and replacement options in the basket before checkout.</p>
    {remindersEnabled&&<div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-white/10 bg-white/[.025] px-4 py-3"><span className="mr-auto text-xs text-white/55">Two optional basket reminders are on.</span><button type="button" onClick={stopReminders} disabled={followupBusy} className="rounded-full border border-white/15 px-3 py-1.5 text-xs text-white/70 transition hover:border-white/30 disabled:opacity-50">{followupBusy?"Updating…":"Turn reminders off"}</button></div>}
    {followupMessage&&<p role="status" className="mt-2 text-xs text-white/55">{followupMessage}</p>}
-   <div className="mt-8 grid gap-4 sm:grid-cols-2">{data.lines.map((line,index)=>{const item=data.items[index],priced=data.cartLines[index];return <article key={`${line.listingId}-${index}`} className="flex gap-4 rounded-2xl border border-white/10 bg-white/[.025] p-4">
+   <div className="mt-8 grid gap-4 sm:grid-cols-2">{data.lines.map((line:any,index:number)=>{const item=data.items[index],priced=data.cartLines[index];return <article key={`${line.listingId}-${index}`} className="flex gap-4 rounded-2xl border border-white/10 bg-white/[.025] p-4">
     <SmartImage fit="contain" src={item.heroImage} fallbackSources={item.imageSources} alt={item.title} className="h-24 w-24 shrink-0 rounded-xl"/>
     <div className="min-w-0"><h2 className="text-sm font-medium text-white">{item.title} <span className="text-white/40">× {line.qty}</span></h2>
      <p className="mt-2 text-xs text-white/55">Pickup {date(line.start)}{line.pickupTime?` at ${line.pickupTime}`:""}</p>
      <p className="mt-1 text-xs text-white/55">Return {date(line.end)}{line.returnTime?` at ${line.returnTime}`:""}</p>
      <p className="mt-2 text-xs text-white/40">London time</p>
-     <p className="mt-2 text-sm text-accent-300">{priced?`£${(priced.total*line.qty).toFixed(2)} rental`:"This item is no longer listed."}</p>
+     <p className="mt-2 text-sm text-accent-300">{priced?`£${(priced.total*line.qty).toFixed(2)} ${priced.offerType?"before accessory offer":"rental"}`:"This item is no longer listed."}</p>
     </div>
    </article>})}</div>
    {valid.length<data.lines.length?<p role="status" className="mt-5 text-sm text-white/60">Items no longer listed cannot be restored. You can review the remaining kit or contact our team for alternatives.</p>:null}

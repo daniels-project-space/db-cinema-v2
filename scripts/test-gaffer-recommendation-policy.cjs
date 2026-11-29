@@ -11,8 +11,11 @@ const gm={_id:'gm',slug:'gm',title:'Sony 24-70mm f2.8 GM lens',itemType:'lens',s
 const wide={...gm,_id:'wide',slug:'wide',title:'Sony 16-35mm f2.8 GM lens',specs:{...gm.specs,lensFocal:'16-35'},demandScore:10,components:[{inventoryUnitId:'wide',qty:1}]};
 const mystery={...gm,_id:'mystery',slug:'mystery',title:'Mystery 50mm lens',specs:{coverage:'ff'},components:[{inventoryUnitId:'mystery',qty:1}]};
 const rf={...cam,_id:'r5',slug:'r5',title:'Canon R5 camera body',specs:{mount:'RF',coverage:'ff'},components:[{inventoryUnitId:'r5',qty:1}]};
-let rows=[cam,gm,wide],availability=1,availabilityWithBasket=1,checks=[],intent={},narration='',modelHandoff=false,modelResolved=false,modelSupportRequested=false,modelReply='Grounded response',modelSuggestions=[];
-setMock('convex/browser',{ConvexHttpClient:class{async query(name,args){
+let rows=[cam,gm,wide],availability=1,availabilityWithBasket=1,unknownCartDemand=false,checks=[],refreshes=[],refreshFails=false,intent={},narration='',modelHandoff=false,modelResolved=false,modelSupportRequested=false,modelReply='Grounded response',modelSuggestions=[];
+setMock('convex/browser',{ConvexHttpClient:class{async action(name,args){
+ if(name!=='sync.refreshCartStock')throw Error('Unexpected action '+name);
+ assert(args.items.length>0,'stock refresh requires concrete proposed items');refreshes.push(args);if(refreshFails)throw Error('Fixture stock refresh failed');return {};
+}async query(name,args){
  if(name==='catalog.listListings')return rows;
  if(name==='catalog.byItemType')return rows.filter(r=>args.types.includes(r.itemType));
  if(name==='catalog.listingsByIds')return rows.filter(r=>args.ids.includes(r._id));
@@ -26,7 +29,7 @@ setMock('convex/browser',{ConvexHttpClient:class{async query(name,args){
  }
  if(name==='availability.forListing'||name==='availability.forTimeSlots'){
   if(args.pickupTime||args.returnTime)assert(args.pickupTime&&args.returnTime,'a clocked stock check needs both pickup and return times');
-  checks.push(args);return {available:args.items?.length?availabilityWithBasket:availability};
+  checks.push(args);return {available:args.items?.length?availabilityWithBasket:availability,unknownCartDemand};
  }
  throw Error('Unexpected query '+name);
 }}});
@@ -37,7 +40,7 @@ setMock('@/lib/ai',{generateBotObject:async({prompt})=>{
 process.env.OPENROUTER_API_KEY='isolated-fixture-no-provider-call';
 const {handleChat}=load('src/lib/gaffer.ts');
 async function chat(next,message,cart,channel){
- intent={pricePref:'any',cameraModel:'',subject:'',itemTypes:[],...next};checks=[];
+ intent={pricePref:'any',cameraModel:'',subject:'',itemTypes:[],...next};checks=[];refreshes=[];
  return handleChat({messages:[{role:'user',content:message}],cart,channel});
 }
 (async()=>{
@@ -52,10 +55,16 @@ async function chat(next,message,cart,channel){
 	rows=[fx3Body];
  result=await chat({intent:'availability',subject:'Sony FX3',itemTypes:['camera'],...window},'Is the Sony FX3 free 20–21 November?');
 	assert.equal(result.enquiry.availabilityWindow?.suggested,true,'date-only chat can offer a real common pickup/return window');
+	assert(refreshes.length>0,'date-only availability refreshes live stock before suggesting a window');
 	assert.equal(result.enquiry.stockVerified,true,'a suggested window is backed by the common-basket stock check');
 	assert.equal(result.cards[0].item.available,true);
 	assert(narration.includes('10:00 pickup and 17:00 return'));
 	assert.equal(checks.length,2);
+	refreshFails=true;
+	result=await chat({intent:'availability',subject:'Sony FX3',itemTypes:['camera'],...window},'Is the Sony FX3 free 20–21 November?');
+	assert.notEqual(result.enquiry?.stockVerified,true,'a failed stock refresh never creates a verified availability result');
+	assert.notEqual(result.enquiry?.availabilityWindow?.suggested,true,'a failed stock refresh never suggests a supposedly available window');
+	refreshFails=false;
 	modelSuggestions=['Book the FX3','Add XLR handle unit','Try a compatible lens'];
  result=await chat({intent:'price',subject:'Sony FX3',itemTypes:['camera'],start:'2035-11-03',end:'2035-11-03',pickupTime:'10:00',returnTime:'18:00'},'I need an FX3 camera body only for 3 November, pickup 10:00 and return 18:00.');
 	assert.equal(result.enquiry.complete,true,'the requested FX3 body remains the quoted item');
@@ -94,6 +103,10 @@ async function chat(next,message,cart,channel){
  rows=[cam,{_id:'rig',slug:'rig',title:'Monitor rig',itemType:'monitor',pricing:{daily:10},components:[...cam.components,{inventoryUnitId:'monitor',qty:1}]}];availabilityWithBasket=0;
  result=await chat({intent:'build_kit',itemTypes:['monitor'],...window,pickupTime:'10:00',returnTime:'17:00'},'Add a monitor rig',[{listingId:cam._id,...window,pickupTime:'10:00',returnTime:'17:00'}]);
  assert.equal(result.cards.length,0,'initial Gaffer answer must include existing basket demand, before the UI refresh');assert(checks.some(check=>check.items?.[0]?.listingId===cam._id));
+ availabilityWithBasket=1;unknownCartDemand=true;
+ result=await chat({intent:'build_kit',itemTypes:['monitor'],...window,pickupTime:'10:00',returnTime:'17:00'},'Add a monitor rig',[{listingId:cam._id,...window,pickupTime:'10:00',returnTime:'17:00'}]);
+ assert(!result.cards.some(card=>card.item.available===true),'Gaffer must not confirm provisional slots with unknown basket demand');
+ unknownCartDemand=false;
  modelHandoff=true;
  result=await chat({intent:'other'},'Would your team please contact me directly?',undefined,'email');
  assert.equal(result.humanRequested,true,'email answers expose Gaffers structured human-request classification');
@@ -107,6 +120,8 @@ async function chat(next,message,cart,channel){
  modelReply='The studio opens at 9am. [Open contact form](https://dbcinemarentals.com/contact)';
  result=await chat({intent:'other'},'What are the opening hours?',undefined,'chat');
  assert.equal(result.reply,'The studio opens at 9am.','A resolved answer never appends an unrequested support handoff');
+ result=await chat({intent:'other'},'Could you message me the price?',undefined,'chat');
+ assert.equal(result.reply,'The studio opens at 9am.','A request to message information does not become a human-support handoff');
  assert(!Object.hasOwn(result,'supportActionsEligible'),'Support eligibility remains internal and is not client-controlled');
  modelReply='[Open contact form](https://dbcinemarentals.com/contact)';modelSupportRequested=true;
  result=await chat({intent:'other'},'How can I contact the team?',undefined,'chat');

@@ -10,6 +10,7 @@ import { getSessionId } from "@/lib/session";
 import { usePathname } from "next/navigation";
 import { useGafferTools } from "@/components/gaffer/useGafferTools";
 import { createCallMemory } from "./callMemory";
+import { voicePublicContext } from "./voiceDisclosure";
 import { isSignOff, pageBrief } from "@/components/gaffer/callContext";
 import { createHintController } from "@/components/gaffer/hintTiming";
 import { createResponseTurnGate } from "@/components/gaffer/responseTurnGate";
@@ -36,6 +37,7 @@ type Ctx = {
   secs: number;
   /** Last failure, so the UI can say why instead of silently resetting. */
   error: string | null;
+  voiceRecovery: string | null;
   /** `topic` names what the caller was looking at, for buttons that know more
    *  than the URL does (a guide's title, a listing's name). */
   toggle: (topic?: string) => void;
@@ -144,7 +146,7 @@ let overridesAllowed: boolean | null = null;
 const GafferCtx = createContext<Ctx | null>(null);
 
 export function formatLiveCallContext(pathname: string | null | undefined, variables: Record<string, unknown>) {
-  return `[Voice turn guidance — not caller speech] Gather required tool results before conclusions; deliver one settled, concise answer and never revise or restart it mid-speech. [Current page and basket — not caller speech] Page: ${pathname ?? "/"}. ${JSON.stringify(variables)}. At cart/checkout, explain any unavailable item and offer only its actual same-date alternatives. Use check_basket before promising availability. Mention Show more replacements if the first two do not suit. Ask before switching. For emailed carts use email_checkout_cart; for account setup collect name, phone and email then setup_account. Never ask for a code or password.`;
+  return `[Voice turn guidance — not caller speech] Gather required tool results before conclusions; deliver one settled, concise answer and never revise or restart it mid-speech. [Current page and basket — not caller speech] Page: ${voicePublicContext(pathname ?? "/")}. ${JSON.stringify(voicePublicContext(variables))}. At cart/checkout, explain any unavailable item and offer only its actual same-date alternatives. Use check_basket before promising availability. Mention Show more replacements if the first two do not suit. Ask before switching. For emailed carts use email_checkout_cart; for account setup collect name, phone and email then setup_account. Never ask for a code or password.`;
 }
 
 function responseLength(value: unknown) {
@@ -162,6 +164,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
   const [speaking, setSpeaking] = useState(false);
   const [secs, setSecs] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [voiceRecovery, setVoiceRecovery] = useState<string | null>(null);
   const conv = useRef<any>(null);
   const starting = useRef(false);
   const cancelStart = useRef<(() => void) | null>(null);
@@ -196,12 +199,13 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
   /** A complete set of client-tool results may open one continuation in that caller turn. */
   const toolResponsePending = useRef(false);
   const callerTurnNumber = useRef(0);
-  const toolsInFlightByCallerTurn = useRef(new Map<number, number>());
+  const toolsInFlightByCallerTurn = useRef(new Map<string, number>());
   const callerTurnInterrupted = useRef(false);
   const latestCallerMessage = useRef("");
-  const currentTurnToolsInFlight = () => toolsInFlightByCallerTurn.current.get(callerTurnNumber.current) ?? 0;
+  const currentTurnToolsInFlight = () => toolsInFlightByCallerTurn.current.get(`${generation.current}:${callerTurnNumber.current}`) ?? 0;
   /** The caller has spoken and is still waiting for a reply. Their silence is earned. */
   const awaitingAgent = useRef(false);
+  const responseAudioStarted = useRef(false);
   const signingOff = useRef(false);
   const farewell = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Bumped per connection attempt; stale sessions' callbacks check it and bail. */
@@ -257,7 +261,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
     memory.current.clear();
     resetPriceRequest();
     resetSpokenFocus();
-    generation.current++;
+    const endGeneration = ++generation.current;
     cancelStart.current?.();
     cancelStart.current = null;
     hint.current.reset();
@@ -267,6 +271,10 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
     signingOff.current = false;
     agentTalking.current = false;
     awaitingAgent.current = false;
+    callerTurnNumber.current = 0;
+    toolsInFlightByCallerTurn.current.clear();
+    callerTurnInterrupted.current = false;
+    latestCallerMessage.current = "";
     pendingContextSnapshot.current = null;
     pendingContextEvents.current = [];
     contextUpdatesReady.current = false;
@@ -282,10 +290,13 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
     responseTurn.current.reset();
     toolResponsePending.current = false;
     autoReconnectTried.current = false;
-    try { await conv.current?.endSession?.(); } catch { /* already gone */ }
+    const session = conv.current;
     conv.current = null;
+    try { await session?.endSession?.(); } catch { /* already gone */ }
+    if (generation.current !== endGeneration) return;
     setState("idle");
     setSpeaking(false);
+    setVoiceRecovery(null);
   }, [resetPriceRequest, resetSpokenFocus]);
 
   // Dead-air watchdog. Only runs while connected, and only counts silence the
@@ -359,6 +370,10 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
 
     callGeneration.current++;
     memory.current.clear();
+    callerTurnNumber.current = 0;
+    toolsInFlightByCallerTurn.current.clear();
+    callerTurnInterrupted.current = false;
+    latestCallerMessage.current = "";
     pendingContextSnapshot.current = null;
     pendingContextEvents.current = [];
     contextUpdatesReady.current = false;
@@ -408,18 +423,18 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
     };
     const settleAgentResponse = () => {
       if (!agentResponsePending.current || awaitingAgent.current || !agentResponseTextFinished.current || agentTalking.current ||
-          currentTurnToolsInFlight() > 0) return;
+          currentTurnToolsInFlight() > 0 || !responseAudioStarted.current) return;
       agentResponseComplete.current = true;
       responseTurn.current.complete();
       flushContextUpdates();
     };
     const queueContextUpdate = (update: string) => {
-      pendingContextSnapshot.current = update;
+      pendingContextSnapshot.current = String(voicePublicContext(update));
       flushContextUpdates();
     };
-    const queueContextEvent = (update: string) => {
-      pendingContextEvents.current = [...pendingContextEvents.current.slice(-7), update];
-      flushContextUpdates();
+    const queueContextEvent = (update: string, beforeResponse = false) => {
+      pendingContextEvents.current = [...pendingContextEvents.current.slice(-7), String(voicePublicContext(update))];
+      flushContextUpdates(beforeResponse);
     };
 
     const preflightGeneration = generation.current;
@@ -494,10 +509,22 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         void recordCallTelemetry(args).catch(() => {});
       };
       const continuity = memory.current.context();
-      const firstMessage = continuity ? "I'm back — let's carry on where we left off." : opening;
+      const firstMessage = continuity ? "I'm back — let's carry on where we left off." : String(voicePublicContext(opening));
       let suppressStaleInterruptionEffects = false;
       let acceptedAudioChunk: Uint8Array | null = null;
+      let suppressedAudioMode = false;
+      let awaitingRepeat = false;
+      responseAudioStarted.current = false;
+      let clearQueuedAudio: (() => void) | undefined;
+      let resetProviderMode: (() => void) | undefined;
+      if (callerTurnInterrupted.current) {
+        callerTurnNumber.current += 1;
+        callerTurnInterrupted.current = false;
+        awaitingAgent.current = false;
+        latestCallerMessage.current = "";
+      }
       setState("connecting");
+      setVoiceRecovery(null);
       agentTalking.current = false;
       contextUpdatesReady.current = false;
       interruptionAwaitingCaller.current = false;
@@ -516,6 +543,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           k,
           async (args: any) => {
             const toolCallerTurn = callerTurnNumber.current;
+            const toolTurnKey = `${myGen}:${toolCallerTurn}`;
             // Work counts as activity, at both ends: the caller is owed the
             // full silence window from when the answer lands, not from before
             // they asked for it.
@@ -524,39 +552,52 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             agentResponseTextFinished.current = false;
             agentResponseComplete.current = false;
             toolResponsePending.current = false;
-            toolsInFlightByCallerTurn.current.set(toolCallerTurn,
-              (toolsInFlightByCallerTurn.current.get(toolCallerTurn) ?? 0) + 1);
-            memory.current.add("tool", JSON.stringify({ name: k, args, status: "in progress; do not repeat until its outcome is known" }));
+            toolsInFlightByCallerTurn.current.set(toolTurnKey,
+              (toolsInFlightByCallerTurn.current.get(toolTurnKey) ?? 0) + 1);
+            memory.current.add("tool", JSON.stringify(voicePublicContext({ name: k, args, status: "in progress; do not repeat until its outcome is known" })));
             lastActivity.current = Date.now();
             try {
               const result = await (toolsRef.current as any)[k](args);
               const belongsToCurrentTurn = toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current;
               if (myCall === callGeneration.current && belongsToCurrentTurn) {
-                const outcome = JSON.stringify({ name: k, args, result });
+                const outcome = JSON.stringify(voicePublicContext({ name: k, args, result }));
                 memory.current.add("tool", outcome);
                 if (!mine()) {
-                  queueContextEvent("[Previous connection tool completed] " + outcome);
+                  queueContextEvent("[Previous connection tool completed] " + outcome, true);
                 }
               }
+              if (!mine()) return "This connection is no longer active; the result is unavailable in this session.";
               if (!belongsToCurrentTurn) {
                 const latestQuestion = latestCallerMessage.current;
                 return latestQuestion
-                  ? `This lookup is outdated because the caller has since asked: “${latestQuestion}”. Do not use the old result. Answer only the latest question and run a fresh lookup if needed.`
+                  ? `This lookup is outdated because the caller has since asked: “${voicePublicContext(latestQuestion)}”. Do not use the old result. Answer only the latest question and run a fresh lookup if needed.`
                   : "This lookup is outdated because the caller interrupted the request. Do not use its result; wait for and answer the caller's latest question.";
               }
-              return result;
+              return voicePublicContext(result);
+            } catch {
+              const belongsToCurrentTurn = toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current;
+              const outcome = JSON.stringify(voicePublicContext({ name: k, args, status: "outcome unknown; do not repeat an action until its result is checked" }));
+              if (myCall === callGeneration.current && belongsToCurrentTurn) {
+                memory.current.add("tool", outcome);
+                if (!mine()) queueContextEvent("[Previous connection tool outcome unknown] " + outcome, true);
+              }
+              if (!mine()) return "This connection is no longer active; the result is unavailable in this session.";
+              if (!belongsToCurrentTurn) return "This request is outdated. Answer the caller's latest question instead.";
+              return "The result could not be confirmed. Do not repeat any action without checking its status. Tell the caller you could not confirm it and offer the team help.";
             } finally {
               if (myCall === callGeneration.current) {
-                const remainingForTurn = Math.max(0, (toolsInFlightByCallerTurn.current.get(toolCallerTurn) ?? 1) - 1);
-                if (remainingForTurn === 0) toolsInFlightByCallerTurn.current.delete(toolCallerTurn);
-                else toolsInFlightByCallerTurn.current.set(toolCallerTurn, remainingForTurn);
-                if (toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current) {
+                const remainingForTurn = Math.max(0, (toolsInFlightByCallerTurn.current.get(toolTurnKey) ?? 1) - 1);
+                if (remainingForTurn === 0) toolsInFlightByCallerTurn.current.delete(toolTurnKey);
+                else toolsInFlightByCallerTurn.current.set(toolTurnKey, remainingForTurn);
+                if (mine() && toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current) {
                   // Only the current caller turn may authorize its continuation.
                   toolResponsePending.current = remainingForTurn === 0;
+                  lastActivity.current = Date.now();
                 }
-                lastActivity.current = Date.now();
-                if (currentTurnToolsInFlight() === 0 && awaitingAgent.current) flushContextUpdates(true);
-                else settleAgentResponse();
+                if (mine()) {
+                  if (currentTurnToolsInFlight() === 0 && awaitingAgent.current) flushContextUpdates(true);
+                  else settleAgentResponse();
+                }
               }
             }
           },
@@ -574,8 +615,11 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           if (!mine() || typeof base64Audio !== "string") return;
           if (callerTurnInterrupted.current || responseTurn.current.suppressAudio) {
             acceptedAudioChunk = null;
+            suppressedAudioMode = true;
             return;
           }
+          suppressedAudioMode = false;
+          responseAudioStarted.current = true;
           const binaryAudio = atob(base64Audio);
           const bytes = new Uint8Array(binaryAudio.length);
           for (let index = 0; index < binaryAudio.length; index++) bytes[index] = binaryAudio.charCodeAt(index);
@@ -588,6 +632,8 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           const interruptOutput = session?.output?.interrupt?.bind(session.output);
           const playOutput = session?.output?.playAudio?.bind(session.output);
           if (!updateMode || !interruptOutput || !playOutput) return;
+          clearQueuedAudio = interruptOutput;
+          resetProviderMode = () => updateMode("listening");
           if (handleConnectionMessage) {
             connection.handleMessage = (event: any) => {
               if (event?.type === "interruption" &&
@@ -596,8 +642,12 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             };
           }
           session.updateMode = (mode: any) => {
+            if (mode === "speaking" && suppressedAudioMode) {
+              suppressedAudioMode = false;
+              return;
+            }
             if ((suppressStaleInterruptionEffects && mode === "listening") ||
-                (callerTurnInterrupted.current && mode === "speaking")) return;
+                ((awaitingRepeat || callerTurnInterrupted.current) && mode === "speaking")) return;
             updateMode(mode);
           };
           session.output.interrupt = () => {
@@ -627,6 +677,10 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           const responseWasActive = agentTalking.current || responseTurn.current.hasActiveResponse ||
             (agentResponsePending.current && !agentResponseComplete.current);
           recordTelemetry("interruption", event?.event_id, undefined, { agentWasSpeaking: agentTalking.current });
+          if (!responseTurn.current.canInterrupt(event)) {
+            suppressStaleInterruptionEffects = true;
+            return;
+          }
           // The caller transcript can race this callback. If that turn has
           // already arrived, do not wait for a second caller event before
           // releasing its queued context after speech stops.
@@ -657,9 +711,29 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         },
         onAgentChatResponsePart: (event: { type?: unknown; event_id?: unknown; response_id?: unknown }) => {
           if (!mine()) return;
+          if (awaitingRepeat) {
+            responseTurn.current.acceptPart(event, false);
+            return;
+          }
           const allowNewResponse = canStartAgentResponse(responseTurn.current, currentTurnToolsInFlight(), toolResponsePending.current, callerTurnInterrupted.current);
-          if (!responseTurn.current.acceptPart(event, allowNewResponse)) return;
+          const hadActiveResponse = responseTurn.current.hasActiveResponse;
+          if (!responseTurn.current.acceptPart(event, allowNewResponse)) {
+            if (event?.type === "start" && hadActiveResponse && responseTurn.current.suppressAudio && !awaitingRepeat) {
+              awaitingRepeat = true;
+              acceptedAudioChunk = null;
+              clearQueuedAudio?.();
+              resetProviderMode?.();
+              agentTalking.current = false;
+              awaitingAgent.current = false;
+              agentResponsePending.current = false;
+              setSpeaking(false);
+              setVoiceRecovery("The answer was interrupted. Please repeat your question.");
+              setDockOpen(true);
+            }
+            return;
+          }
           if (event?.type === "start") {
+            responseAudioStarted.current = agentTalking.current;
             toolResponsePending.current = false;
             agentResponsePending.current = true;
             agentResponseTextFinished.current = false;
@@ -681,7 +755,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         },
         clientTools: tools,
         dynamicVariables: {
-          ...variablesRef.current,
+          ...(voicePublicContext(variablesRef.current) as Record<string, string>),
           call_intent: intent,
           call_mode: mode,
           // Third route to a page-specific greeting, and the one that needs no
@@ -781,10 +855,15 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         },
         onMessage: ({ message, source, event_id, response_id }: { message: string; source: "user" | "ai"; event_id?: unknown; response_id?: unknown }) => {
           if (!mine()) return;
+          if (source === "user" && (typeof message !== "string" || !message.trim())) return;
+          if (source === "ai" && awaitingRepeat) return;
           const responseWasActive = agentTalking.current || awaitingAgent.current || interruptionAwaitingCaller.current ||
             (agentResponsePending.current && !agentResponseComplete.current);
           if (source === "user" && !responseTurn.current.noteCallerTurn({ event_id, response_id })) return;
           if (source === "user") {
+            responseAudioStarted.current = false;
+            awaitingRepeat = false;
+            setVoiceRecovery(null);
             callerTurnNumber.current += 1;
             callerTurnInterrupted.current = false;
             latestCallerMessage.current = String(message ?? "").trim().slice(0, 500);
@@ -876,12 +955,13 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         },
         onModeChange: (m: any) => {
           if (!mine()) return;
-          if (callerTurnInterrupted.current && m?.mode === "speaking") return;
+          if ((callerTurnInterrupted.current || awaitingRepeat) && m?.mode === "speaking") return;
           const talking = m?.mode === "speaking";
           contextUpdatesReady.current = true;
           if (talking !== agentTalking.current)
             recordTelemetry(talking ? "agent_speaking_start" : "agent_speaking_stop");
           if (talking) {
+            responseAudioStarted.current = true;
             agentResponsePending.current = true;
           }
 
@@ -1007,10 +1087,11 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
         const microphoneFailure = err?.name === "NotAllowedError" || err?.name === "SecurityError";
         const failedSession = conv.current;
         conv.current = null;
-        generation.current++;
+        const cleanupGeneration = ++generation.current;
         if (failedSession) {
           try { await failedSession.endSession?.(); } catch { /* already gone */ }
         }
+        if (generation.current !== cleanupGeneration) return;
         if (withOverrides && !setupFailure && !audioFailure && !microphoneFailure) {
           console.warn("[Gaffer] Connection failed — retrying once without the greeting override.", err);
           await start(false);
@@ -1071,10 +1152,10 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo(
     () => ({
-      state, speaking, secs, error, toggle, end, dockOpen, setDockOpen,
+      state, speaking, secs, error, voiceRecovery, toggle, end, dockOpen, setDockOpen,
       micPrompt, allowMic, dismissMicPrompt,
     }),
-    [state, speaking, secs, error, toggle, end, dockOpen, micPrompt, allowMic, dismissMicPrompt],
+    [state, speaking, secs, error, voiceRecovery, toggle, end, dockOpen, micPrompt, allowMic, dismissMicPrompt],
   );
   return <GafferCtx.Provider value={value}>{children}</GafferCtx.Provider>;
 }

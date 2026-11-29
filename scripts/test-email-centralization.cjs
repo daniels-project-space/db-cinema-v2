@@ -40,7 +40,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   const inbound = [...docs.values()].find(row => row.providerId === `contact-form:${contactId}`);
   assert.equal(inbound.threadId, thread._id);
   assert.equal(inbound.direction, "in");
-  assert.equal(inbound.recipient, "dbcinemarentals@gmail.com");
+  assert.equal(inbound.recipient, "info@dbcinemarentals.com");
   assert.equal(scheduled.length, 1, "the existing automatic Gaffer response is still scheduled");
   assert.equal(scheduled[0][2].contactId, contactId);
 
@@ -94,7 +94,8 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   assert.equal(ambiguousContactThread.verifiedRenterEmail, undefined);
   assert.ok(verifiedContact.id && ambiguousContact.id);
 
-  await voice.lead.handler(contactCtx, { kind: "callback", name: "Caller", message: "Please call me back." });
+  process.env.VOICE_WEBHOOK_SECRET = "fixture-voice-secret";
+  await voice.lead.handler(contactCtx, { secret: "fixture-voice-secret", sourceKey: `phone:${"a".repeat(64)}`, kind: "callback", name: "Caller", message: "Please call me back." });
   const voiceWithoutEmail = [...docs.values()].find(row => row.name === "Caller" && row.routedTo === "voice-callback");
   assert.equal(voiceWithoutEmail.email, "", "voice requests without an email do not get a fake reply address");
 
@@ -118,7 +119,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   assert.equal(docs.get(String(legacyEnquiries._id)).routedTo, "central-email");
   const legacyMessage = [...docs.values()].find(row => row.providerId === `legacy-contact:${legacyEnquiries._id}`);
   assert.equal(legacyMessage.threadId, migrated.threadId);
-  assert.equal(legacyMessage.recipient, "dbcinemarentals@gmail.com");
+  assert.equal(legacyMessage.recipient, "info@dbcinemarentals.com");
   const replayedMigration = await contact.openCentralThread.handler(legacyCtx, { token: "admin-fixture", id: legacyEnquiries._id });
   assert.equal(replayedMigration.threadId, migrated.threadId, "opening a legacy enquiry twice reuses its existing email thread");
   assert.equal([...docs.values()].filter(row => row.providerId === `legacy-contact:${legacyEnquiries._id}`).length, 1, "legacy migration is idempotent");
@@ -145,6 +146,26 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   const followUpArgs = { email: "renter@example.invalid", name: "Renter Name", subject: "Following up on your call", text: "Here are the items we discussed.", replyKey: "abcdef0123456789abcdef01" };
   const followUpOwner = put("accounts", { email: followUpArgs.email, emailVerifiedAt: 20, name: "Renter Name" });
   const followUpCtx = { db };
+  const privateFollowUp = await inbox.prepareGafferFollowUp.handler(followUpCtx, {
+    email: 'private-fixture@example.invalid', name: 'Renter', replyKey: 'aabbcc0123456789abcdef01',
+    subject: 'Meet at The Grand Building WC2N 5EJ',
+    text: 'Please meet us outside the Waterstones bookstore. Call +44 7933 019849. The Grand Building, Trafalgar Square, London, WC2N 5EJ.',
+  });
+  assert.equal(privateFollowUp.state,'claimed');
+  assert.doesNotMatch(`${privateFollowUp.subject} ${privateFollowUp.text}`,/grand building|waterstones|wc2n\s*5ej|7933\s*019849/i,'A general voice follow-up without a booking cannot disclose the private handover details');
+  assert.doesNotMatch(`${docs.get(String(privateFollowUp.threadId)).subject} ${docs.get(String(privateFollowUp.outboundId)).text}`,/grand building|waterstones|wc2n\s*5ej|7933\s*019849/i,'Thread and outbox persist only the redacted follow-up');
+  const privateSettings=put('settings',{businessAddress:'35 Old Street, London, EC1A 1AA'});
+  followUpOwner.name='Renter at 35 Old Street';
+  const customFollowUp=await inbox.prepareGafferFollowUp.handler(followUpCtx,{
+    email:followUpOwner.email,name:'',replyKey:'aabbcc0123456789abcdef02',subject:'Visit 35 Old Street',text:'Meet at 35 Old Street. Postcode EC1A 1AA.'
+  });
+  assert.doesNotMatch(`${customFollowUp.subject} ${customFollowUp.text} ${customFollowUp.name}`,/35 old street|EC1A\s*1AA/i,'Custom pickup fragments, postcodes and account-name fallback are redacted in an unbound follow-up');
+  privateSettings.businessAddress='35 Old Street London EC1A 1AA';
+  const unseparatedFollowUp=await inbox.prepareGafferFollowUp.handler(followUpCtx,{
+    email:'unseparated@example.invalid',name:'Renter',replyKey:'aabbcc0123456789abcdef03',subject:'Visit 35 Old Street',text:'Meet at 35 Old Street.'
+  });
+  assert.doesNotMatch(`${unseparatedFollowUp.subject} ${unseparatedFollowUp.text}`,/35 old street/i,'Street fragments are redacted even when the configured address has no comma');
+  await db.delete(privateSettings._id);followUpOwner.name='Renter Name';
   const prepared = await inbox.prepareGafferFollowUp.handler(followUpCtx, followUpArgs);
   assert.equal(prepared.state, "claimed");
   const replay = await inbox.prepareGafferFollowUp.handler(followUpCtx, followUpArgs);
@@ -155,8 +176,15 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   assert.equal(followOutboxRows.length, 1, "a retry reuses the original outgoing email row");
   assert.equal(followOutboxRows[0].threadId, prepared.threadId, "a retry remains attached to the original email thread");
   assert.equal(followThread.replyKey, followUpArgs.replyKey);
-  assert.equal(followThread.accountId, followUpOwner._id, "a unique verified email can still centralize a Gaffer follow-up in the renter account");
-  assert.equal(followThread.verifiedRenterEmail, followUpArgs.email);
+  assert.equal(followThread.accountId, undefined, "a spoken email address is not proof of account ownership");
+  assert.equal(followThread.verifiedRenterEmail, undefined);
+  followThread.accountId = followUpOwner._id;
+  followThread.verifiedRenterEmail = followUpArgs.email;
+  followThread.accountOwnershipProof = { accountId: 'accounts-other', email: followUpArgs.email, verifiedAt: Date.now() };
+  assert.equal((await inbox.prepareGafferFollowUp.handler(followUpCtx, followUpArgs)).state, 'busy');
+  assert.equal(followThread.accountId, undefined, 'an untrusted telephone retry removes a prior unsafe email-only account link');
+  assert.equal(followThread.verifiedRenterEmail, undefined);
+  assert.equal(followThread.accountOwnershipProof, undefined, 'a mismatched proof cannot preserve an unsafe link');
   assert.equal(followMessage.direction, "out");
   assert.equal(followMessage.state, "processing");
   assert.equal(followMessage.recipient, followUpArgs.email);
@@ -184,6 +212,14 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   assert.equal(ambiguousOutboxRows[0].threadId, ambiguousPrepared.threadId, "ambiguous retries keep the same standalone contact thread");
   assert.equal(ambiguousOutboxRows[0]._id, ambiguousPrepared.outboundId);
 
+  const unboundMapArgs = { ...followUpArgs, email: "map-safety@example.invalid", replyKey: "abcdef0123456789abcdef09",
+    subject: "Meet https://maps.app.goo.gl/opaque",
+    text: "https://maps.google.com/?q=The%20Grand%20Building\nhttps://www.google.com/maps/place/opaque\nhttps://maps.apple.com/?q=opaque\nhttps://goo.gl/maps/opaque\ngeo:51.5,-0.1\nhttps://dbcinemarentals.com/gear/fx3\nhttps://dbcinemarentals.com/cart/quote/abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG\nhttps://dbcinemarentals.com/gear/WC2N%25205EJ" };
+  const unboundMaps = await inbox.prepareGafferFollowUp.handler(followUpCtx, unboundMapArgs);
+  assert.doesNotMatch(`${unboundMaps.subject}\n${unboundMaps.text}`, /maps\.google|google\.com\/maps|maps\.apple|maps\.app\.goo|goo\.gl\/maps|geo:|WC2N/i, "unbound follow-up hides map links and encoded locations");
+  assert.match(unboundMaps.text, /https:\/\/dbcinemarentals\.com\/gear\/fx3/);
+  assert.match(unboundMaps.text, /https:\/\/dbcinemarentals\.com\/cart\/quote\//, "safe booking links remain useful");
+
   await assert.rejects(() => inbox.prepareGafferFollowUp.handler(followUpCtx, {
     ...ambiguousFollowUpArgs,
     email: "different-recipient@example.invalid",
@@ -192,11 +228,64 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   await inbox.finishGafferFollowUp.handler({ db, scheduler: { runAfter: async (...args) => copyJobs.push(args) } }, {
     threadId: prepared.threadId,
     outboundId: prepared.outboundId,
+    claimToken: prepared.claimToken,
     text: followUpArgs.text,
     messageId: "<follow-up@example.invalid>",
+    gmailThreadId: "gmail-thread-follow-up",
   });
   assert.equal(docs.get(String(prepared.outboundId)).state, "sent");
   assert.equal(docs.get(String(prepared.outboundId)).messageId, "<follow-up@example.invalid>");
+  assert.equal(docs.get(String(prepared.outboundId)).providerThreadId, "gmail-thread-follow-up", "a new Gmail thread is immediately available as the anchor for the next reply");
+  const nextReply = await inbox.reserveOwnerReply.handler({ db }, { threadId: prepared.threadId, replyId: "follow-up-next-reply-001", text: "Following up again" });
+  assert.equal(nextReply.state, "claimed");
+  assert.equal(nextReply.providerThreadId, "gmail-thread-follow-up", "the next reply stays in the new Gmail thread without waiting for SENT sync");
+  assert.equal(nextReply.inReplyTo, "<follow-up@example.invalid>");
+  assert.equal(copyJobs.length, 0, 'an unverified phone address never copies the message into an account chat');
+
+  const escalatedArgs = { ...followUpArgs, replyKey: 'abcdef0123456789abcdef13' };
+  const escalated = await inbox.prepareGafferFollowUp.handler(followUpCtx, escalatedArgs);
+  const escalatedThread = docs.get(String(escalated.threadId));
+  escalatedThread.status = 'human_requested';
+  assert.equal(await inbox.beginFollowUpDispatch.handler({ db }, {
+    email: escalatedArgs.email, threadId: escalated.threadId, outboundId: escalated.outboundId, claimToken: escalated.claimToken,
+  }), 'human_requested', 'a follow-up waiting to send cannot bypass a newer human handoff');
+  assert.equal(docs.get(String(escalated.outboundId)).state, 'failed');
+  let escalatedProviderCalls = 0;
+  const escalatedRetry = await inbox.sendGafferFollowUp.handler({
+    runMutation: async (ref, args) => {
+      const name = String(ref).split('.').pop();
+      if (name === 'prepareGafferFollowUp') return inbox.prepareGafferFollowUp.handler({ db }, args);
+      if (name === 'beginFollowUpDispatch') return inbox.beginFollowUpDispatch.handler({ db }, args);
+      throw new Error(`Unexpected escalated follow-up mutation: ${name}`);
+    },
+    runAction: async () => { escalatedProviderCalls++; return { sent: true }; },
+  }, escalatedArgs);
+  assert.equal(escalatedRetry.humanRequested, true, 'retry reports the human handoff instead of sending');
+  assert.equal(escalatedProviderCalls, 0, 'the provider is not called on retry while a human is handling the conversation');
+
+  const racingArgs = { ...followUpArgs, replyKey: 'abcdef0123456789abcdef14' };
+  const racing = await inbox.prepareGafferFollowUp.handler(followUpCtx, racingArgs);
+  assert.equal(await inbox.beginFollowUpDispatch.handler({ db }, {
+    email: racingArgs.email, threadId: racing.threadId, outboundId: racing.outboundId, claimToken: racing.claimToken,
+  }), 'ready');
+  const racingThread = docs.get(String(racing.threadId));
+  racingThread.status = 'human_requested';
+  await inbox.finishGafferFollowUp.handler({ db, scheduler: { runAfter: async () => {} } }, {
+    threadId: racing.threadId, outboundId: racing.outboundId, text: racingArgs.text, claimToken: racing.claimToken,
+  });
+  assert.equal(racingThread.status, 'human_requested', 'a provider response arriving after escalation must not reopen the thread');
+  assert.equal(docs.get(String(racing.outboundId)).state, 'sent', 'the accepted delivery still records its actual state');
+
+  const claimedPhoneArgs = { ...followUpArgs, replyKey: 'abcdef0123456789abcdef12' };
+  const claimedPhone = await inbox.prepareGafferFollowUp.handler(followUpCtx, claimedPhoneArgs);
+  const claimedThread = docs.get(String(claimedPhone.threadId));
+  assert.equal(claimedThread.accountId, undefined);
+  await inbox.linkVerifiedHistory.handler({ db, scheduler: { runAfter: async () => {} } }, { accountId: followUpOwner._id, cursor: null });
+  assert.equal(claimedThread.accountId, followUpOwner._id);
+  assert.equal(claimedThread.accountOwnershipProof.accountId, followUpOwner._id);
+  assert.equal((await inbox.prepareGafferFollowUp.handler(followUpCtx, claimedPhoneArgs)).state, 'busy');
+  assert.equal(claimedThread.accountId, followUpOwner._id, 'telephone retry preserves a proven account claim');
+  assert.equal(claimedThread.verifiedRenterEmail, followUpOwner.email);
 
   const sendOrder = [];
   let deliveredPayload;
@@ -204,6 +293,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     runMutation: async (ref, args) => {
       sendOrder.push(String(ref));
       if (String(ref).endsWith("prepareGafferFollowUp")) return { state: "claimed", threadId: "email_threads-thread", outboundId: "email_messages-out", deliveryKey: `gaffer-follow-up:${args.replyKey}`, to: args.email, name: args.name, subject: args.subject, text: args.text };
+      if (String(ref).endsWith("beginFollowUpDispatch")) return 'ready';
       return { ok: true };
     },
     runAction: async (ref, args) => {
@@ -213,8 +303,9 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     },
   }, followUpArgs);
   assert(sendOrder[0].endsWith("prepareGafferFollowUp"));
-  assert(sendOrder[1].endsWith("sendBusinessReply"));
-  assert(sendOrder[2].endsWith("finishGafferFollowUp"));
+  assert(sendOrder[1].endsWith("beginFollowUpDispatch"));
+  assert(sendOrder[2].endsWith("sendBusinessReply"));
+  assert(sendOrder[3].endsWith("finishGafferFollowUp"));
   assert.equal(deliveredPayload.to, followUpArgs.email);
   assert.equal(deliveredPayload.replyTo, `gaffer+${followUpArgs.replyKey}@resend-inbox.example.invalid`);
   assert.equal(deliveredPayload.deliveryKey, `gaffer-follow-up:${followUpArgs.replyKey}`);
@@ -226,6 +317,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     runMutation: async (ref, mutationArgs) => {
       const name = String(ref).split(".").at(-1);
       if (name === "prepareGafferFollowUp") return inbox.prepareGafferFollowUp.handler({ db }, mutationArgs);
+      if (name === "beginFollowUpDispatch") return inbox.beginFollowUpDispatch.handler({ db }, mutationArgs);
       if (name === "finishGafferFollowUp") {
         if (failReplayFinish) {
           failReplayFinish = false;
@@ -261,6 +353,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     runMutation: async (ref, mutationArgs) => {
       const name = String(ref).split(".").at(-1);
       if (name === "prepareGafferFollowUp") return inbox.prepareGafferFollowUp.handler({ db }, mutationArgs);
+      if (name === "beginFollowUpDispatch") return inbox.beginFollowUpDispatch.handler({ db }, mutationArgs);
       if (name === "finishGafferFollowUp") return inbox.finishGafferFollowUp.handler({ db, scheduler: { runAfter: async () => {} } }, mutationArgs);
       if (name === "failGafferFollowUp") return inbox.failGafferFollowUp.handler({ db }, mutationArgs);
       if (name === "markGafferFollowUpUncertain") return inbox.markGafferFollowUpUncertain.handler({ db }, mutationArgs);
@@ -328,9 +421,10 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
 
   const invoked = [];
   const publicSend = await followUp.send.handler({
+    runQuery: async () => "accounts:fixture",
     runMutation: async ref => { invoked.push(String(ref)); return { allowed: true }; },
     runAction: async (ref, args) => { invoked.push(String(ref)); return { ok: true }; },
-  }, { email: followUpArgs.email, name: followUpArgs.name, subject: followUpArgs.subject, summary: followUpArgs.text });
+  }, { token: "verified-session", requestKey: "abcdef0123456789abcdef10", email: followUpArgs.email, name: followUpArgs.name, subject: followUpArgs.subject, summary: followUpArgs.text });
   assert.match(publicSend, /^Sent it to renter@example\.invalid/);
   assert(invoked.some(ref => ref.endsWith("sendGafferFollowUp")), "voice follow-up sends through the durable email inbox outbox");
   assert(!invoked.some(ref => ref.endsWith("_record")), "new follow-ups no longer create the separate legacy-only record");
@@ -554,7 +648,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   await assert.rejects(() => sendOwnerEmailReply(conflictingReplyId), /does not match its thread/);
   assert.match(rentalInbox, /replyId: attempt\.replyId/, "the admin keeps the request ID when retrying the same draft");
 
-  function automaticReplyFixture(suffix, providerResult, failFinish = false) {
+  function automaticReplyFixture(suffix, providerResult, failFinish = false, rejectDispatch = false) {
     const automaticThread = put("email_threads", {
       email: `automatic-${suffix}@example.invalid`,
       subject: `Automatic ${suffix} reply`,
@@ -578,6 +672,10 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     const payloads = [];
     let failFinishOnce = failFinish;
     const send = (text, humanRequested = false) => inbox.sendAssistantReply.handler({
+      runQuery: async (ref, args) => {
+        assert.match(String(ref), /automaticReplyDispatchSafe$/);
+        return rejectDispatch ? false : inbox.automaticReplyDispatchSafe.handler({ db }, args);
+      },
       runMutation: async (ref, args) => {
         const name = String(ref).split(".").at(-1);
         if (name === "claimAutomaticReply") return inbox.claimAutomaticReply.handler({ db }, args);
@@ -612,6 +710,72 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     return { automaticThread, automaticInbound, payloads, send };
   }
 
+  const gatedDispatch = automaticReplyFixture("gate-changed", "sent", false, true);
+  await assert.rejects(gatedDispatch.send("A reply."), /handover access changed/);
+  assert.equal(gatedDispatch.payloads.length, 0, "a changed handover gate prevents provider dispatch");
+  assert.equal(gatedDispatch.automaticInbound.state, "processing", "the failed preflight leaves the inbound claim available for human escalation");
+  const handedOff = automaticReplyFixture("handoff-race", "sent");
+  handedOff.automaticThread.status = "human_requested";
+  handedOff.automaticThread.humanNotifiedMessageId = "newer-inbound";
+  await assert.rejects(handedOff.send("An old automatic answer."), /handed to the team/);
+  assert.equal(handedOff.payloads.length, 0, "a newer handoff prevents an old automatic reply from being claimed");
+  for (const state of ["processing", "sent", "uncertain"]) {
+    const humanReply = automaticReplyFixture(`human-replied-${state}`, "sent");
+    put("email_messages", { threadId: humanReply.automaticThread._id, direction: "out", chatSender: "owner", state,
+      at: Date.now() + 1, replyToProviderId: humanReply.automaticInbound.providerId });
+    await assert.rejects(humanReply.send("An outdated automatic answer."), /team has already replied or is replying/);
+    assert.equal(humanReply.payloads.length, 0, `a ${state} human reply prevents an automatic provider send`);
+  }
+  const humanDuringClaim = automaticReplyFixture("human-reply-dispatch-race", "sent");
+  const humanRaceClaim = await inbox.claimAutomaticReply.handler({ db }, {
+    threadId: humanDuringClaim.automaticThread._id, inboundId: humanDuringClaim.automaticInbound._id, text: "An old answer.", humanRequested: false,
+  });
+  put("email_messages", { threadId: humanDuringClaim.automaticThread._id, direction: "out", chatSender: "owner", state: "sent",
+    at: Date.now() + 1, inReplyTo: humanDuringClaim.automaticInbound.messageId });
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, {
+    threadId: humanDuringClaim.automaticThread._id, inboundId: humanDuringClaim.automaticInbound._id, outboundId: humanRaceClaim.outboundId, text: "An old answer.",
+  }), false, "a human email reply arriving after claim prevents automatic dispatch");
+  const handoffDuringClaim = automaticReplyFixture("handoff-dispatch-race", "sent");
+  const reservedAutomatic = await inbox.claimAutomaticReply.handler({ db }, {
+    threadId: handoffDuringClaim.automaticThread._id, inboundId: handoffDuringClaim.automaticInbound._id, text: "An old answer.", humanRequested: false,
+  });
+  handoffDuringClaim.automaticThread.status = "human_requested";
+  handoffDuringClaim.automaticThread.humanNotifiedMessageId = "newer-inbound";
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, {
+    threadId: handoffDuringClaim.automaticThread._id, inboundId: handoffDuringClaim.automaticInbound._id, outboundId: reservedAutomatic.outboundId, text: "An old answer.",
+  }), false, "a handoff after claim prevents provider dispatch");
+  const ownHandoff = automaticReplyFixture("own-handoff", "sent");
+  ownHandoff.automaticThread.status = "human_requested";
+  ownHandoff.automaticThread.humanNotifiedMessageId = ownHandoff.automaticInbound._id;
+  assert.equal((await ownHandoff.send("I have asked the team to help.", true)).ok, true, "the handoff acknowledgement itself may still be sent");
+  const escalationContext = { db, scheduler: { runAfter: async () => {} } };
+  const orderFixture = automaticReplyFixture("handoff-order", "sent");
+  const newestHandoff = put("email_messages", { threadId: orderFixture.automaticThread._id, direction: "in", text: "Please contact me", at: orderFixture.automaticInbound.at, state: "processing" });
+  orderFixture.automaticThread.latestInboundMessageId = newestHandoff._id;
+  orderFixture.automaticThread.status = "human_requested";
+  orderFixture.automaticThread.humanNotifiedMessageId = newestHandoff._id;
+  let orderAlerts = 0;
+  const orderContext = { db, scheduler: { runAfter: async () => { orderAlerts++; } } };
+  const olderEscalation = { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: orderFixture.automaticInbound._id };
+  await inbox.markHumanRequested.handler(orderContext, olderEscalation);
+  await inbox.markHumanRequested.handler(orderContext, olderEscalation);
+  assert.equal(orderFixture.automaticThread.humanNotifiedMessageId, newestHandoff._id, "an older worker cannot replace a newer handoff even at equal timestamps");
+  assert.equal(orderAlerts, 0, "replaying an older handoff does not notify again");
+  const newestNext = put("email_messages", { threadId: orderFixture.automaticThread._id, direction: "in", text: "Still need help", at: newestHandoff.at, state: "processing" });
+  orderFixture.automaticThread.latestInboundMessageId = newestNext._id;
+  await inbox.markHumanRequested.handler(orderContext, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: newestNext._id });
+  assert.equal(orderFixture.automaticThread.humanNotifiedMessageId, newestNext._id, "a new human request still notifies even at equal timestamps");
+  assert.ok(orderAlerts > 0, "the newest handoff schedules an alert");
+  const escalation = { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: gatedDispatch.automaticInbound._id };
+  assert.equal((await inbox.markHumanRequested.handler(escalationContext, escalation)).duplicate, false);
+  assert.equal((await inbox.markHumanRequested.handler(escalationContext, escalation)).duplicate, true, "repeated escalation does not notify twice");
+  await inbox.failInbound.handler(escalationContext, { ...escalation, error: "stale reply" });
+  assert.equal((await inbox.claimInbound.handler(escalationContext, { ...escalation, humanRequested: false })).state, "human_waiting", "provider retries cannot send the stale reply after escalation");
+  for (const state of ["replied", "handoff", "uncertain"]) {
+    const terminalInbound = put("email_messages", { threadId: gatedDispatch.automaticThread._id, direction: "in", state, text: "fixture" });
+    await inbox.failInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: terminalInbound._id, error: "late worker failure" });
+    assert.equal(docs.get(terminalInbound._id).state, state, `late worker failure preserves ${state} and cannot reopen an inbound email`);
+  }
   const automaticFinalize = automaticReplyFixture("finalize", "sent", true);
   assert.deepEqual(await automaticFinalize.send("Original Gaffer response."), { ok: false, uncertain: true });
   const savedAutomaticReply = [...docs.values()].find(row => row.providerId === `out:email-auto:${automaticFinalize.automaticInbound.providerId}`);
@@ -643,6 +807,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   const rejectedOutbox = [...docs.values()].find(row => row.providerId === `out:email-auto:${automaticDefinite.automaticInbound.providerId}`);
   assert.equal(rejectedOutbox.state, "failed");
   assert.match(rejectedOutbox.error, /^Definite provider rejection:/);
+  assert.equal((await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: automaticDefinite.automaticInbound._id, humanRequested: false })).state, "claimed");
   assert.deepEqual(await automaticDefinite.send("Regenerated response."), { ok: false, rejected: true }, "only an explicit provider rejection is re-entered for a safe retry");
   assert.equal(automaticDefinite.payloads.length, 2);
 

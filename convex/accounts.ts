@@ -1,18 +1,19 @@
 import { assertVerificationArchive } from "./verificationArchive";
-import { retainVerificationArchiveLink } from "./lib/verificationArchiveLink";
-import { renterVerificationNote, verificationValidUntil } from "../shared/verificationProgress";
+import { laterPickupProjection } from "./lib/laterPickupProjection";
+import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
+import { returnHandoverAddress } from "../shared/rentalHandover";
+import { revokeChangedProfileVerification } from "./lib/profileVerification";
+import { renterVerificationNote, verificationPickupIssue, verificationValidUntil } from "../shared/verificationProgress";
 import { enqueueVerifiedGuestClaims } from "./lib/guestRentalClaimQueue";
-import { renterHandoverDetailsReady } from "./lib/renterRentalActionGate";
+import { renterRentalActionReadyWithSource } from "./lib/renterRentalActionGate";
+import { paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { ensureReferralCode } from "./lib/referrals";
-import { belongsToRentalAccount, hasVerifiedRentalEmail, rentalsForAccount } from "./lib/rentalAccount";
+import { belongsToRentalAccount, hasUniqueVerifiedRentalEmail, rentalOwnedByAccount, rentalsForAccount } from "./lib/rentalAccount";
 import { checkoutBenefitAccount, membershipRentalBenefitAccount } from "./lib/rentalBenefitAccount";
-import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { requiresDroneLicence, droneLicenceStatusForRental } from "./lib/droneVerification";
-import { creditKind } from "./lib/checkoutCredit";
+import { availableCreditRows } from "./lib/checkoutCredit";
 import { loyaltyProgress, celebratedLoyaltyLevel, ENCORE_POLICY_VERSION } from "./lib/loyalty";
 import { membershipActiveNow, membershipTierFor } from "../shared/membership";
-import { usableCredit } from "./lib/creditLedger";
-import { verificationDetail, verificationUpdateMessage } from "./lib/verificationReuse";
 import { accountVerificationBadge, accountVerificationReady } from "./lib/accountVerificationReady";
 import { deletePrivateFile } from "./lib/privateStorage";
 import { droneDocumentType } from "./lib/droneDocument";
@@ -33,6 +34,7 @@ import schema from "./schema";
 import { accountAuthError, validAccountEmail } from "../shared/accountAuth";
 import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { CURRENT_PRIVACY_NOTICE_VERSION, legalVersionForPolicy } from "../shared/legalVersioning";
+import { gafferBookingLineItemIsValid, gafferBookingLineItemsHaveOrderedDates } from "../shared/gafferBookingContext";
 
 // ── crypto helpers (Web Crypto, available in Convex actions) ──────
 const toHex = (b: Uint8Array) =>
@@ -90,6 +92,19 @@ export const _byToken = internalQuery({
   },
 });
 
+export const _verificationBadgeByToken = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const account = await resolve(ctx, token);
+    return account ? accountVerificationBadge(ctx, account) : null;
+  },
+});
+
+export const _ownsRental = internalQuery({
+  args: { token: v.string(), bookingId: v.id("bookings") },
+  handler: async (ctx, { token, bookingId }) => rentalOwnedByAccount(ctx, await ctx.db.get(bookingId), await resolve(ctx, token)),
+});
+
 export const _create = internalMutation({
   args: {
     email: v.string(),
@@ -107,6 +122,7 @@ export const _create = internalMutation({
     if(await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",a.email)).first())throw new ConvexError(accountAuthError("ACCOUNT_EXISTS"));
     const accountId = await ctx.db.insert("accounts", {
       email: a.email,
+      normalizedEmail: a.email.trim().toLowerCase(),
       salt: a.salt,
       hash: a.hash,
       emailVerificationRequired: !!a.pendingEmailVerification,
@@ -149,7 +165,7 @@ export const _session = internalMutation({
   args: { accountId: v.id("accounts"), token: v.string(), expectedPasswordHash: v.optional(v.string()) },
   handler: async (ctx, { accountId, token, expectedPasswordHash }) => {
     const account = await ctx.db.get(accountId);
-    if (!account || account.blockedAt != null || account.emailVerificationRequired && !account.emailVerifiedAt ||
+    if (!account || account.blockedAt != null || account.emailVerificationRequired === true ||
         expectedPasswordHash !== undefined && account.hash !== expectedPasswordHash)
       throw new ConvexError(expectedPasswordHash !== undefined
         ? accountAuthError("INVALID_CREDENTIALS")
@@ -171,7 +187,7 @@ export const _reservePasswordSignInAttempt = internalMutation({
   handler: async (ctx, { email }) => {
     if (!validAccountEmail(email) || email !== email.trim().toLowerCase()) return null;
     const account = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", email)).first();
-    if (!account || account.blockedAt != null || account.emailVerificationRequired && !account.emailVerifiedAt ||
+    if (!account || account.blockedAt != null || account.emailVerificationRequired === true ||
         !account.hash || !account.salt) return null;
 
     const now = Date.now();
@@ -192,21 +208,20 @@ export const _reservePasswordSignInAttempt = internalMutation({
   },
 });
 
-/** Sweep expired sessions (Convex queries can't read the clock, so expiry is enforced by
- * deleting expired rows here — once gone, resolve() naturally returns null). Hourly cron.
- * Grandfathers legacy sessions that predate expiry tracking (expiresAt == null). */
+/** Sweep expired sessions in bounded batches, preserving legacy sessions without expiry. */
 export const sweepExpiredSessions = internalMutation({
   args: {},
   handler: async (ctx) => {
     const now = Date.now();
     const rows = await ctx.db
       .query("sessions")
-      .withIndex("by_expiry", (q) => q.lt("expiresAt", now))
-      .collect();
+      .withIndex("by_expiry", (q) => q.gte("expiresAt", 0).lt("expiresAt", now))
+      .take(100);
     let n = 0;
     for (const s of rows) {
       if (s.expiresAt != null && s.expiresAt < now) { await ctx.db.delete(s._id); n++; }
     }
+    if (rows.length === 100) await ctx.scheduler.runAfter(0, internal.accounts.sweepExpiredSessions, {});
     return { swept: n };
   },
 });
@@ -303,7 +318,7 @@ async function resolve(ctx: any, token: string) {
     .withIndex("by_token", (q: any) => q.eq("token", token))
     .first();
   if (!s || (s.expiresAt != null && s.expiresAt <= Date.now())) return null;
-  const account=await ctx.db.get(s.accountId);return account?.blockedAt!=null||account?.emailVerificationRequired&&!account.emailVerifiedAt?null:account;
+  const account=await ctx.db.get(s.accountId);return account?.blockedAt!=null||account?.emailVerificationRequired===true?null:account;
 }
 
 export const _billingPortalTarget = internalQuery({args:{token:v.string()},handler:async(ctx,{token})=>{
@@ -331,18 +346,14 @@ export const me = query({
       accountVerificationReady(ctx,a),
       accountVerificationBadge(ctx,a),
     ]);
-    const now = Date.now();
-    const credits = await ctx.db
-      .query("credits")
-      .withIndex("by_account", (q) => q.eq("accountId", a._id))
-      .collect();
-    const storeCredit = credits
-      .filter((c) => c.status === "active" && c.expiresAt > now)
-      .reduce((n, c) => n + usableCredit(c), 0);
+    const credits: Array<{availablePence:number;kind:"refund"|"earned"}> | null = await availableCreditRows(ctx, a._id).catch(() => null);
+    const storeCredit = credits ? credits.reduce((sum, credit) => sum + credit.availablePence, 0) / 100 : null;
+    const uploadedAvatarUrl = a.avatarStorageId && a.avatarStorageId === a.avatarOwnedStorageId ? await ctx.storage.getUrl(a.avatarStorageId) : null;
     return {
       referralCode:a.referralCode??null,
-      refundCredit:credits.filter(c=>c.status==="active"&&c.expiresAt>now&&creditKind(c)==="refund").reduce((n,c)=>n+usableCredit(c),0),
-      earnedCredit:credits.filter(c=>c.status==="active"&&c.expiresAt>now&&creditKind(c)==="earned").reduce((n,c)=>n+usableCredit(c),0),
+      creditBalanceStatus:credits ? "available" as const : "unavailable" as const,
+      refundCredit:credits ? credits.filter(c=>c.kind==="refund").reduce((sum,c)=>sum+c.availablePence,0)/100 : null,
+      earnedCredit:credits ? credits.filter(c=>c.kind==="earned").reduce((sum,c)=>sum+c.availablePence,0)/100 : null,
       loyaltyLevel:loyalty.level,loyaltyPercent:loyalty.percent,loyaltyCelebratedLevel:celebratedLoyaltyLevel(a),
       loyaltyEligible: loyalty.eligible,
       loyaltyCompleted: loyalty.completed,
@@ -358,7 +369,9 @@ export const me = query({
       address: a.address ?? null,
       marketingEmails: a.marketingEmails ?? false,
       favorites: (a.favorites ?? []) as string[],
-      avatarUrl: a.avatarStorageId && a.avatarStorageId === a.avatarOwnedStorageId ? await ctx.storage.getUrl(a.avatarStorageId) : (a.googleAvatarUrl ?? null),
+      avatarUrl: uploadedAvatarUrl ?? a.googleAvatarUrl ?? null,
+      hasUploadedAvatar: !!uploadedAvatarUrl,
+      canReuseCheckoutPhoto: !!uploadedAvatarUrl && Number.isSafeInteger(a.emailVerifiedAt) && a.emailVerifiedAt > 0 && a.emailVerifiedAt <= Date.now() && a.emailVerificationRequired !== true,
       idVerified: !!verificationBadge,
       verificationValidUntil: verificationBadge?.expiresAt ?? null,
       verificationReadyUntil: verification?.proofExpiresAt ?? null,
@@ -367,6 +380,7 @@ export const me = query({
       membershipAdminGranted: !!a.adminMembershipTier && a.adminMembershipTier !== "standard",
       membershipBillingTier: a.stripeSubscriptionId ? a.membershipTier ?? null : null,
       membershipHasBillingSubscription: !!a.stripeSubscriptionId,
+      membershipIsCollectiveComp: a.membershipSource === "collective-comp",
       membershipActive: membershipActiveNow(a),
       membershipStatus: a.membershipStatus ?? null,
       membershipPaidThrough: a.membershipPaidThrough ?? null,
@@ -477,11 +491,28 @@ export const toggleFavorite = mutation({
     const a: any = await resolve(ctx, token);
     if (!a) throw new Error("unauthorized");
     const cur: string[] = a.favorites ?? [];
+    if (!cur.includes(listingId)) {
+      const id = ctx.db.normalizeId("listings", listingId);
+      if (!id || !(await ctx.db.get(id))) throw new Error("Listing not found");
+    }
     const next = cur.includes(listingId)
       ? cur.filter((x) => x !== listingId)
       : [...cur, listingId];
     await ctx.db.patch(a._id, { favorites: next });
     return { favorites: next };
+  },
+});
+
+export const removeFavorites = mutation({
+  args: { token: v.string(), listingIds: v.array(v.string()) },
+  handler: async (ctx, { token, listingIds }) => {
+    const account: any = await resolve(ctx, token);
+    if (!account) throw new Error("unauthorized");
+    if (listingIds.length > 100) throw new Error("Too many items");
+    const removed = new Set(listingIds);
+    const favorites: string[] = (account.favorites ?? []).filter((id: string) => !removed.has(id));
+    await ctx.db.patch(account._id, { favorites });
+    return { favorites };
   },
 });
 
@@ -496,22 +527,8 @@ export const updateProfile = mutation({
   handler: async (ctx, { token, ...patch }) => {
     const a: any = await resolve(ctx, token);
     if (!a) throw new Error("unauthorized");
-    const identityNameChanged = patch.name != null && verificationDetail(patch.name) !== verificationDetail(a.name);
+    const identityNameChanged = patch.name != null && await revokeChangedProfileVerification(ctx, a, patch.name);
     await ctx.db.patch(a._id, { ...patch, ...(identityNameChanged ? { rentalVerification: undefined, idVerified: false } : {}) });
-    if (identityNameChanged) {
-      const [linked, linkedPending, legacy, legacyPending] = await Promise.all([
-        ctx.db.query("bookings").withIndex("by_account_status", q => q.eq("accountId", a._id).eq("status", "confirmed")).take(101),
-        ctx.db.query("bookings").withIndex("by_account_status", q => q.eq("accountId", a._id).eq("status", "pending_verification")).take(101),
-        ctx.db.query("bookings").withIndex("by_guestEmail_status", q => q.eq("guestEmail", a.email).eq("status", "confirmed")).take(101),
-        ctx.db.query("bookings").withIndex("by_guestEmail_status", q => q.eq("guestEmail", a.email).eq("status", "pending_verification")).take(101),
-      ]);
-      if ([linked, linkedPending, legacy, legacyPending].some(rows => rows.length > 100)) throw Error("Too many open rentals to update this profile automatically. Contact the team.");
-      const bookings = [...new Map([...linked, ...linkedPending, ...legacy, ...legacyPending].filter(b => belongsToRentalAccount(b, a)).map(b => [b._id, b])).values()];
-      for (const b of bookings) if (["confirmed", "pending_verification"].includes(b.status) && b.verificationReusedFrom) { await retainVerificationArchiveLink(ctx,b); await ctx.db.patch(b._id, {
-        idVerifyStatus: "requires_input", verificationReusedFrom: undefined, verificationExpiresAt: undefined,
-        verificationNote: "Your account details changed. Complete a new identity and address check before handover.",
-      }); await verificationUpdateMessage(ctx, b._id, b.idVerifyStatus, "requires_input"); await queueRmv2Sync(ctx, b._id); }
-    }
     return { ok: true };
   },
 });
@@ -686,21 +703,20 @@ async function enrichBookings(ctx:any,rows:any[]) {
       return imgs?.[0] ?? null;
     };
 
-    const archiveCache = new Map<string, boolean>();
     const out = [];
     for (const b of rows) {
+      const documentProjection = await verificationDocumentProjection(ctx, b);
+      const lineItemsComplete = gafferBookingLineItemsHaveOrderedDates(b.lineItems);
+      const sourceLines = Array.isArray(b.lineItems) ? b.lineItems.filter(gafferBookingLineItemIsValid) : [];
+      const displayedLines = lineItemsComplete ? sourceLines : [];
       let verificationArchiveReady = false;
       if (b.idVerifyStatus === "verified") {
-        const sourceId = String(b.verificationReusedFrom ?? b._id);
-        if (!archiveCache.has(sourceId)) {
-          try { await assertVerificationArchive(ctx, b); archiveCache.set(sourceId, true); }
-          catch { archiveCache.set(sourceId, false); }
-        }
-        verificationArchiveReady = archiveCache.get(sourceId) === true;
+        try { await assertVerificationArchive(ctx, b); verificationArchiveReady = true; }
+        catch { verificationArchiveReady = false; }
       }
       const lines = [];
-      for (const li of b.lineItems) {
-        const l = await getListing(li.listingId);
+      for (const li of displayedLines) {
+        const l = li.listingId == null ? null : await getListing(li.listingId);
         lines.push({
           listingId: li.listingId,
           title: li.title,
@@ -708,7 +724,8 @@ async function enrichBookings(ctx:any,rows:any[]) {
           end: li.end,
           qty: li.qty,
           lineTotal: li.lineTotal,
-          returnTime: li.returnTime ?? null,
+          pickupTime: li.pickupTime === undefined ? b.pickupTime ?? null : li.pickupTime,
+          returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime,
           slug: (l as any)?.slug ?? null,
           heroImage: heroOf(l),
           imageSources: listingRentalImages(l),
@@ -716,27 +733,31 @@ async function enrichBookings(ctx:any,rows:any[]) {
           tip: (l as any)?.knowledge?.summary ?? null,
         });
       }
-      const starts = b.lineItems.map((li: any) => li.start);
-      const ends = b.lineItems.map((li: any) => li.end);
+      const starts = displayedLines.map((li: any) => li.start);
+      const ends = displayedLines.map((li: any) => li.end);
       const verificationExpiresAt = verificationValidUntil(b);
       const cancellation = gafferCancellationFacts(b, cancellationAssessedAt);
       // Keep contact and location details private until payment, confirmed
       // status and a complete booking-level Didit approval are all recorded.
-      const handoverReady = renterHandoverDetailsReady(b);
+      const handoverReady = await renterRentalActionReadyWithSource(ctx,b);
       out.push({
         _id: b._id,
         status: b.status,
         idVerifyStatus: b.idVerifyStatus ?? "required",
+        laterPickupStatus: await laterPickupProjection(ctx, b),
+        idVerifiedAt: b.idVerifiedAt ?? null,
+        pickupVerificationIssue: ["pending_verification", "confirmed"].includes(b.status) && b.idVerifyStatus === "verified" ? verificationPickupIssue(b) : null,
+        diditConfirmedUndatedApproval: b.diditConfirmedUndatedApproval === true,
         paidConfirmedAt: b.paidConfirmedAt ?? null,
+        checkoutPaidAt: b.checkoutPaidAt ?? null,
+        stockReviewPending: paidCheckoutStockReviewPending(b),
         verificationExpiresAt,
         verificationLateApprovalBlocked: b.verificationLateBlockedProviderStatus === "Approved" && !!b.verificationLateBlockedAt,
         cancellation,
         handoverDetails: handoverReady ? {
           phone: LEO_SUPPORT_PHONE,
           pickupAddress: b.fulfilment === "delivery" ? (typeof b.address === "string" ? b.address : null) : TRAFALGAR_PICKUP_ADDRESS,
-          returnAddress: b.fulfilment === "delivery" && b.deliveryLegs !== "one_way"
-            ? (typeof b.address === "string" ? b.address : null)
-            : TRAFALGAR_PICKUP_ADDRESS,
+          returnAddress: returnHandoverAddress(b.fulfilment, b.deliveryLegs, typeof b.address === "string" ? b.address : null, TRAFALGAR_PICKUP_ADDRESS),
           pickupInstructions: b.fulfilment === "pickup" || b.deliveryLegs === "one_way" ? TRAFALGAR_PICKUP_INSTRUCTIONS : null,
           fulfilment: b.fulfilment,
         } : null,
@@ -770,7 +791,8 @@ async function enrichBookings(ctx:any,rows:any[]) {
         verificationNote: renterVerificationNote(b.verificationNote),
         verificationArchiveReady,
         documentExpiresAt: b.documentExpiresAt ?? null,
-        verificationChecks: b.verificationChecks ?? null,
+        verificationChecks: documentProjection.checks,
+        diditProviderPendingRevision: documentProjection.pendingRevision,
         idVerificationSource: b.idVerificationSource ?? null,
         verificationProvider: b.verificationProvider ?? null,
         cancellationPending: !!b.cancellationDecision && b.status !== "cancelled",
@@ -779,6 +801,7 @@ async function enrichBookings(ctx:any,rows:any[]) {
         droneLicenceStatus: await droneLicenceStatusForRental(ctx, b),
         reviewed: reviewed.has(String(b._id)),
         firstSlug: lines[0]?.slug ?? null,
+        lineItemsComplete,
         start: starts.length ? Math.min(...starts) : null,
         end: ends.length ? Math.max(...ends) : null,
         at: b._creationTime,
@@ -792,8 +815,8 @@ export const myBookingsPage=query({args:{token:v.string(),paginationOpts:paginat
  const a:any=await resolve(ctx,token);if(!a)return {page:[],isDone:true,continueCursor:""};
  const linked = stream(ctx.db, schema).query("bookings").withIndex("by_account", q => q.eq("accountId", a._id)).order("desc");
  const legacy = stream(ctx.db, schema).query("bookings").withIndex("by_account_guestEmail", q => q.eq("accountId", undefined).eq("guestEmail", a.email)).order("desc");
- const page = await mergedStream(hasVerifiedRentalEmail(a)?[linked, legacy]:[linked], ["_creationTime"]).paginate({...paginationOpts, numItems:Math.min(50,paginationOpts.numItems), maximumRowsRead:100});
- return {...page,page:await enrichBookings(ctx,page.page)};
+ const page = await mergedStream(await hasUniqueVerifiedRentalEmail(ctx,a)?[linked, legacy]:[linked], ["_creationTime"]).paginate({...paginationOpts, numItems:Math.min(50,paginationOpts.numItems), maximumRowsRead:100});
+ return {...page,page:await enrichBookings(ctx,page.page.filter(booking => belongsToRentalAccount(booking,a)))};
 }});
 
 // ── account management: change password / delete ─────────────────
@@ -806,7 +829,7 @@ export const _authFor = internalQuery({
       .first();
     if (!s||(s.expiresAt!=null&&s.expiresAt<=Date.now())) return null;
     const a: any = await ctx.db.get(s.accountId);
-    if (!a||a.blockedAt!=null||a.emailVerificationRequired&&!a.emailVerifiedAt) return null;
+    if (!a||a.blockedAt!=null||a.emailVerificationRequired===true) return null;
     return { accountId: a._id, salt: a.salt, hash: a.hash, emailVerified:!!a.emailVerifiedAt||!!a.googleId };
   },
 });
@@ -862,15 +885,17 @@ export const deleteAccount = mutation({
       ]);
       if ([...current, ...owned].some(account => account._id !== a._id)) throw new Error("Please contact the team to request deletion so we can safely review your profile photo.");
     }
-    const [sessions, links, devices] = await Promise.all([
+    const [sessions, links, devices, basketRevisions] = await Promise.all([
       ctx.db.query("sessions").withIndex("by_account", q => q.eq("accountId", a._id)).take(101),
       ctx.db.query("account_access_links").withIndex("by_account", q => q.eq("accountId", a._id)).take(101),
       ctx.db.query("renter_push_subscriptions").withIndex("by_account_enabled", q => q.eq("accountId", a._id)).take(101),
+      ctx.db.query("account_basket_revisions").withIndex("by_account", q => q.eq("accountId", a._id)).take(2),
     ]);
-    if (sessions.length > 100 || links.length > 100 || devices.length > 100) throw new Error("Please contact the team to request deletion so we can safely review your account.");
+    if (sessions.length > 100 || links.length > 100 || devices.length > 100 || basketRevisions.length > 1) throw new Error("Please contact the team to request deletion so we can safely review your account.");
     for (const device of devices) await ctx.db.delete(device._id);
     for (const session of sessions) await ctx.db.delete(session._id);
     for (const link of links) await ctx.db.delete(link._id);
+    for (const basketRevision of basketRevisions) await ctx.db.delete(basketRevision._id);
     if (a.avatarStorageId && a.avatarStorageId === a.avatarOwnedStorageId) await deletePrivateFile(ctx, a.avatarStorageId);
     await ctx.db.delete(a._id);
     return { ok: true };

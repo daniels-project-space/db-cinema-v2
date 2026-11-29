@@ -1,0 +1,21 @@
+const assert=require('node:assert/strict');
+const {load,db,put}=require('./lib/rentalTestHarness.cjs');
+process.env.ADMIN_TOKEN='history-owner-token';
+const state=load('convex/rentalPriceState.ts');
+const booking=put('bookings',{status:'active'}),other=put('bookings',{status:'active'});
+const old=put('rental_price_adjustments',{bookingId:booking._id,status:'refund_review',delta:15,refundReceipt:{status:'awaiting_approval',approvalRequestId:'apreq_history',approvalUrl:'https://dashboard.stripe.com/settings/approvals/requests/apreq_history?ignored=1'}});
+const unsafe=put('rental_price_adjustments',{bookingId:booking._id,status:'refund_review',delta:16,refundReceipt:{status:'awaiting_approval',approvalRequestId:'apreq_history',approvalUrl:'https://stripe.example/approval'}});
+for(let index=0;index<35;index++)put('rental_price_adjustments',{bookingId:booking._id,status:'applied',delta:index});
+put('rental_price_adjustments',{bookingId:other._id,status:'refund_review',delta:99});
+(async()=>{
+ const args={token:process.env.ADMIN_TOKEN,bookingId:booking._id,paginationOpts:{numItems:30,cursor:null}};
+ await assert.rejects(state.adminHistory.handler({db},{...args,token:'renter-token'}),/unauthorized/);
+ await assert.rejects(state.adminHistory.handler({db},{...args,paginationOpts:{numItems:31,cursor:null}}),/page size/);
+ const first=await state.adminHistory.handler({db},args);assert.equal(first.page.length,30);assert.equal(first.isDone,false);assert(!first.page.some(row=>row.id===old._id));
+ const second=await state.adminHistory.handler({db},{...args,paginationOpts:{numItems:30,cursor:first.continueCursor}});
+ assert(second.page.some(row=>row.id===old._id),'Older recovery is reachable after the first page');
+ assert(second.page.every(row=>row.delta!==99),'History is scoped to the selected booking');
+ assert.equal(second.page.find(row=>row.id===old._id).approvalUrl,'https://dashboard.stripe.com/settings/approvals/requests/apreq_history');
+ assert.equal(second.page.find(row=>row.id===unsafe._id).approvalUrl,undefined,'Historical recovery must not expose an untrusted approval destination');
+ console.log('PASS admin price history: owner-only, bounded pagination, booking scope and safe historical recovery links.');
+})().catch(error=>{console.error(error);process.exitCode=1});

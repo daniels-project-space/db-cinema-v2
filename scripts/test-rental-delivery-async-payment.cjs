@@ -1,15 +1,17 @@
 const assert = require("node:assert/strict");
 const { db, load, put, setMock, tables } = require("./lib/rentalTestHarness.cjs");
+setMock('../../shared/verificationSourceRollout', { SOURCE_LEVEL_FENCE_READY: true });
 
 process.env.ADMIN_TOKEN = "delivery-async-payment-test-owner";
 process.env.STRIPE_SECRET_KEY = "sk_test_fixture";
 
-let stripeSession, recoverySession, recoveryCreates = 0, listedSessions = [], listHasMore = false, listCalls = 0;
+let stripeSession, recoverySession, recoveryCreates = 0, listedSessions = [], listHasMore = false, listCalls = 0, retrievedIds = [], failedRetrievals = new Set(), expirationMode = 'legacy', expireCalls = 0;
 setMock("stripe", {
   __esModule: true,
   default: class StripeFixture {
     constructor() {
-      this.checkout = { sessions: { retrieve: async id => id === recoverySession?.id ? recoverySession : stripeSession, create: async (params, options) => { recoveryCreates++; assert.equal(options.idempotencyKey, `dbc-delivery-quote-${params.metadata.rentalDeliveryQuoteId}`); return recoverySession; }, list: async () => { listCalls++; return { data: listedSessions, has_more: listHasMore }; }, expire: async () => ({ ...stripeSession, status: "expired", payment_status: "unpaid" }) } };
+      this.checkout = { sessions: { retrieve: async id => { retrievedIds.push(id); if (failedRetrievals.has(id)) throw Error("synthetic provider outage"); return id === recoverySession?.id ? recoverySession : { ...stripeSession, id }; }, create: async (params, options) => { recoveryCreates++; assert.equal(options.idempotencyKey, `dbc-delivery-quote-${params.metadata.rentalDeliveryQuoteId}`); return recoverySession; }, list: async () => { listCalls++; return { data: listedSessions, has_more: listHasMore }; }, expire: async () => { expireCalls++; if(expirationMode==='unpaid') stripeSession={...stripeSession,status:'expired',payment_status:'unpaid'}; if(expirationMode==='paid-race') stripeSession={...stripeSession,status:'complete',payment_status:'paid'}; return { ...stripeSession, status: expirationMode==='legacy'?'expired':stripeSession.status, payment_status: expirationMode==='legacy'?'unpaid':stripeSession.payment_status }; } } };
+      this.paymentMethodConfigurations = { retrieve: async () => ({ id: 'pmc_fixture' }) };
       this.paymentIntents = { retrieve: async id => ({ id, status: "succeeded", currency: "gbp", amount_received: stripeSession.amount_total, metadata: stripeSession.metadata }) };
     }
   },
@@ -18,7 +20,7 @@ setMock("./lib/rentalAccount", {
   accountForRental: async (_ctx, booking) => tables.get("accounts").find(account => account.email === booking.guestEmail),
 });
 setMock("./lib/rentalChat", {
-  accountForToken: async (_ctx, token) => tables.get("accounts").find(account => account.sessionToken === token) ?? null,
+  accountForToken: async (_ctx, token) => tables.get("accounts").find(account => account.sessionToken === token && account.blockedAt == null) ?? null,
   ownedBooking: async (_ctx, account, bookingId) => {
     const booking = await db.get(bookingId);
     if (!booking || booking.guestEmail !== account.email) throw Error("not owned");
@@ -32,7 +34,7 @@ const state = load("convex/rentalDeliveryState.ts");
 const delivery = load("convex/rentalDelivery.ts");
 const { rentalDeliveryBookingFingerprint, deliveryQuoteTermsVersion, deliveryQuoteTerms } = load("shared/rentalDeliveryQuote.ts");
 const { DELIVERY_TERMS_VERSION, DELIVERY_ACCEPTANCE_TEXT } = load("shared/rentalAgreement.ts");
-const start = Date.UTC(2030, 10, 1);
+const start = Math.floor(Date.now() / 86400000) * 86400000 + 2 * 86400000;
 const account = put("accounts", { email: "delayed-payment@rental.invalid", sessionToken: "renter-token" });
 const listing = put("listings", { title: "Cinema lens" });
 
@@ -44,14 +46,14 @@ function makePendingQuote(requestId) {
     idVerifyStatus: "verified",
     verificationProvider: "didit",
     idVerificationSource: "didit",
-    idVerifiedAt: start - 1000,
+    idVerifiedAt: Date.now() - 1000,
     verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
-    paidConfirmedAt: start - 1000,
+    paidConfirmedAt: Date.now() - 1000,
     fulfilment: "pickup",
     deliveryFee: 0,
     total: 100,
     rentalPaidPence: 10000,
-    lineItems: [{ listingId: listing._id, title: "Cinema lens", start, end: start + 86400000, qty: 1, lineTotal: 100 }],
+    lineItems: [{ listingId: listing._id, title: "Cinema lens", start, end: start + 86400000, pickupTime: "10:00", qty: 1, lineTotal: 100 }],
   });
   const quote = put("rental_delivery_quotes", {
     accountId: account._id,
@@ -66,14 +68,15 @@ function makePendingQuote(requestId) {
     termsVersion: deliveryQuoteTermsVersion(DELIVERY_TERMS_VERSION),
     termsText: deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT, "one_way"),
     bookingFingerprint: rentalDeliveryBookingFingerprint(booking),
+    deliveryRequestSnapshot: null,
     status: "checkout_open",
     acceptedAt: Date.now() - 1000,
     creditOptIn: true,
     creditAppliedPence: 1400,
     cardDuePence: 3000,
     expiresAt: Date.now() + 30 * 60 * 1000,
-    checkoutSessionId: `cs_${requestId}`,
-    paymentUrl: "https://checkout.stripe.com/c/pay/test",
+    checkoutSessionId: `cs_test_${requestId}`,
+    paymentUrl: `https://checkout.stripe.com/c/pay/cs_test_${requestId}`,
     updatedAt: Date.now(),
   });
   booking.activeDeliveryQuoteId = quote._id;
@@ -108,12 +111,13 @@ function makePendingQuote(requestId) {
 const { booking, quote, credit, reservation } = makePendingQuote("delayed-settlement");
 stripeSession = {
   id: quote.checkoutSessionId,
+  mode: "payment",
   status: "complete",
   payment_status: "unpaid",
   amount_total: quote.cardDuePence,
   currency: "gbp",
   payment_intent: "pi_delayed_delivery",
-  metadata: { rentalDeliveryQuoteId: quote._id, bookingId: booking._id, cardDuePence: String(quote.cardDuePence), creditAppliedPence: String(quote.creditAppliedPence) },
+  metadata: { purpose: "rental_delivery", rentalDeliveryQuoteId: quote._id, bookingId: booking._id, cardDuePence: String(quote.cardDuePence), creditAppliedPence: String(quote.creditAppliedPence) },
 };
 
 const stateContext = { db, scheduler: { runAfter: async () => {} } };
@@ -121,10 +125,14 @@ const actionContext = {
   runMutation: async (reference, args) => {
     if (String(reference).endsWith("adminAuth.assertAdminInternal")) return load("convex/adminAuth.ts").assertAdminInternal.handler({ db }, args);
     if (String(reference).endsWith("rentalDeliveryState.accept")) return await state.accept.handler(stateContext, args);
+    if (String(reference).endsWith("rentalDeliveryState.authorizePaymentUrl")) return await state.authorizePaymentUrl.handler(stateContext, args);
     if (String(reference).endsWith("rentalDeliveryState.markPaid")) return await state.markPaid.handler(stateContext, args);
+    if (String(reference).endsWith("rentalDeliveryState.markPaymentReview")) return await state.markPaymentReview.handler(stateContext, args);
     if (String(reference).endsWith("rentalDeliveryState.bindSession")) return await state.bindSession.handler(stateContext, args);
+    if (String(reference).endsWith("rentalDeliveryState.prepareCheckout")) return await state.prepareCheckout.handler(stateContext, args);
     if (String(reference).endsWith("rentalDeliveryState.bindRecoveredSession")) return await state.bindRecoveredSession.handler(stateContext, args);
     if (String(reference).endsWith("rentalDeliveryState.markRecoveryNeedsReview")) return await state.markRecoveryNeedsReview.handler(stateContext, args);
+    if (String(reference).endsWith("rentalDeliveryState.rotateOpenReconcile")) return await state.rotateOpenReconcile.handler(stateContext, args);
     if (String(reference).endsWith("rentalDeliveryState.expire")) return await state.expire.handler(stateContext, args);
     throw Error(`Unexpected mutation ${reference}`);
   },
@@ -141,15 +149,80 @@ const actionContext = {
 };
 
 (async () => {
+  const otherAccount = put("accounts", { email: "other-renter@rental.invalid", sessionToken: "other-renter-token" });
+  const untouchedQuote = JSON.stringify(quote);
+  const untouchedBooking = JSON.stringify(booking);
+  const paymentArgs = { id: quote._id, sessionId: quote.checkoutSessionId, url: quote.paymentUrl, amountPence: quote.amountPence, cardDuePence: quote.cardDuePence, creditAppliedPence: quote.creditAppliedPence, creditOptIn: true };
+  for (const token of ["", "invalid-token", otherAccount.sessionToken]) {
+    await assert.rejects(state.authorizePaymentUrl.handler(stateContext, { ...paymentArgs, token }), /payment status needs checking/i, "only the quote owner may recover its payment link");
+    await assert.rejects(delivery.accept.handler(actionContext, { token, id: quote._id, accepted: true, useAccountCredit: true }), /delivery quote is unavailable|delivery.terms box/i, "another renter cannot accept the delivery quote");
+    await assert.rejects(delivery.recoverQuotePayment.handler(actionContext, { token, id: quote._id }), /unauthorized/i, "delivery recovery is restricted to the team");
+  }
+  assert.equal(JSON.stringify(quote), untouchedQuote, "unauthorized calls do not change the quote");
+  assert.equal(JSON.stringify(booking), untouchedBooking, "unauthorized calls do not change the booking");
+  const openQuote = await state.customerQuote.handler(stateContext, { token: account.sessionToken, id: quote._id });
+  assert.equal(openQuote.hasPaymentSession, true, "an open checkout can be resumed without exposing its stored URL");
+  assert.equal(openQuote.paymentUrl, undefined, "even an apparently open session is not exposed before a provider check");
+  assert.equal(openQuote.useAccountCredit, true, "the retry preserves the accepted credit choice");
+  const completedSession = stripeSession;
+  stripeSession = { ...stripeSession, status: "open", payment_status: "unpaid", url: quote.paymentUrl };
+  const resumed = await delivery.accept.handler(actionContext, { token: account.sessionToken, id: quote._id, accepted: true, useAccountCredit: openQuote.useAccountCredit });
+  assert.equal(resumed.url, quote.paymentUrl, "the same payment session is returned only after Stripe confirms it is open");
+  const created=makePendingQuote('new-session-revalidation');
+  created.quote.status='creating_checkout';created.quote.checkoutSessionId=undefined;created.quote.paymentUrl=undefined;
+  const createdMetadata={purpose:'rental_delivery',rentalDeliveryQuoteId:created.quote._id,bookingId:created.booking._id,cardDuePence:String(created.quote.cardDuePence),creditAppliedPence:String(created.quote.creditAppliedPence)};
+  recoverySession={id:'cs_test_created_fence',mode:'payment',status:'open',payment_status:'unpaid',currency:'gbp',amount_total:created.quote.cardDuePence,url:'https://checkout.stripe.com/c/pay/cs_test_created_fence',metadata:createdMetadata};
+  process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID='pmc_fixture';process.env.APP_URL='https://dbcinemarentals.com';
+  const blockedNew={...actionContext,runMutation:async(reference,args)=>{if(String(reference).endsWith('rentalDeliveryState.authorizePaymentUrl'))account.blockedAt=Date.now();return await actionContext.runMutation(reference,args)}};
+  await assert.rejects(delivery.accept.handler(blockedNew,{token:'renter-token',id:created.quote._id,accepted:true,useAccountCredit:true}),/payment status needs checking/i,'newly created link is not returned after account restriction');
+  account.blockedAt=undefined;
+  const retriedCreated=await delivery.accept.handler(actionContext,{token:'renter-token',id:created.quote._id,accepted:true,useAccountCredit:true});assert.equal(retriedCreated.url,recoverySession.url,'restored owner retries the bound original session');
+  assert.equal(created.reservation.state,'reserved');assert.equal(created.booking.fulfilment,'pickup');
+  created.quote.status='paid';recoveryCreates=0;
+  const changes = [
+    ['provider review',()=>{quote.paymentReviewRequired=true},()=>{quote.paymentReviewRequired=undefined}],
+    ['blocked account',()=>{account.blockedAt=Date.now()},()=>{account.blockedAt=undefined}],
+    ['session invalidated',()=>{account.sessionToken='revoked'},()=>{account.sessionToken='renter-token'}],
+    ['booking source review',()=>{booking.diditProviderPendingRevision=1},()=>{booking.diditProviderPendingRevision=undefined}],
+    ['booking cancellation',()=>{booking.cancellationDecision={}},()=>{booking.cancellationDecision=undefined}],
+    ['booking ownership',()=>{booking.guestEmail='another@example.invalid'},()=>{booking.guestEmail=account.email}],
+    ['checkout deadline',()=>{quote.checkoutExpiresAt=Date.now()-1},()=>{quote.checkoutExpiresAt=undefined}],
+    ['terms changed',()=>{quote.termsText='Changed terms'},()=>{quote.termsText=deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT,quote.deliveryLegs)}],
+    ['credit reservation released',()=>{reservation.state='released'},()=>{reservation.state='reserved'}],
+    ['changed card amount',()=>{quote.cardDuePence+=100},()=>{quote.cardDuePence-=100}],
+    ['changed credit choice',()=>{quote.creditOptIn=false},()=>{quote.creditOptIn=true}],
+    ['changed session',()=>{quote.checkoutSessionId='cs_test_other'},()=>{quote.checkoutSessionId=stripeSession.id}],
+  ];
+  for(const [label,change,restore] of changes){
+    const concurrent={...actionContext,runMutation:async(reference,args)=>{if(String(reference).endsWith('rentalDeliveryState.authorizePaymentUrl'))change();return await actionContext.runMutation(reference,args)}};
+    try{await assert.rejects(delivery.accept.handler(concurrent,{token:'renter-token',id:quote._id,accepted:true,useAccountCredit:true}),/payment status needs checking|rental changed|no longer eligible|not owned/i,`${label} during Stripe lookup cannot return the link`)}finally{restore()}
+  }
+  stripeSession = completedSession;
   const pending = await delivery.accept.handler(actionContext, { token: account.sessionToken, id: quote._id, accepted: true, useAccountCredit: true });
   assert.equal(pending.processing, true, "a completed but unpaid Stripe session is presented as processing");
   assert.equal(pending.paid, false);
+  assert.equal(pending.amountPence, 4400, "the quote total includes both payment sources");
+  assert.equal(pending.cardDuePence, 3000);
+  assert.equal(pending.creditAppliedPence, 1400, "processing responses retain the accepted credit allocation");
   assert.equal(quote.status, "checkout_open", "pending async payment remains recoverable");
+  assert.equal(quote.paymentReviewRequired, true, "a completed but unsettled provider session is durably flagged before returning");
+  const pendingRenterQuote = await state.customerQuote.handler(stateContext, { token: account.sessionToken, id: quote._id });
+  assert.equal(pendingRenterQuote.paymentReviewRequired, true);
+  assert.equal(pendingRenterQuote.hasPaymentSession, false, "pending provider settlement does not offer payment again");
+  assert.equal(pendingRenterQuote.paymentUrl, undefined, "reloading does not expose the prior payment link");
   assert.equal(credit.remaining, 14, "reserved account credit is not spent before Stripe confirms payment");
   assert.equal(reservation.state, "reserved");
   assert.equal(quote.cardDuePence, 3000, "the Stripe balance is the delivery amount after credit tender");
   assert.equal(booking.fulfilment, "pickup", "delivery is not applied before settlement");
   assert.equal(booking.activeDeliveryQuoteId, quote._id, "the rental stays locked while Stripe's delayed method settles");
+
+  stripeSession = { ...stripeSession, payment_status: "paid" };
+  const reviewContext = { ...actionContext, runAction: async () => ({ paid: true, review: true }) };
+  const review = await delivery.accept.handler(reviewContext, { token: account.sessionToken, id: quote._id, accepted: true, useAccountCredit: true });
+  assert.equal(review.paid, false, "provider payment alone cannot confirm delivery without the quote being applied");
+  assert.equal(review.review, true);
+  assert.equal(booking.fulfilment, "pickup");
+  stripeSession = { ...stripeSession, payment_status: "unpaid" };
 
   await delivery.reconcile.handler(actionContext, {});
   assert.equal(quote.status, "checkout_open", "reconciliation does not expire a complete-but-unpaid session");
@@ -158,6 +231,13 @@ const actionContext = {
   assert.equal(booking.fulfilment, "pickup");
 
   stripeSession = { ...stripeSession, payment_status: "paid" };
+  const savedReservationId=quote.creditReservationId;
+  quote.creditReservationId="another-reservation";
+  await assert.rejects(state.markPaid.handler(stateContext,{id:quote._id,sessionId:stripeSession.id,paymentIntentId:stripeSession.payment_intent,amountPence:stripeSession.amount_total}),/account-credit reservation/,"delivery cannot consume a different reservation");
+  assert.equal(booking.fulfilment,"pickup");assert.equal(credit.remaining,14);
+  quote.creditReservationId=undefined;
+  await assert.rejects(state.markPaid.handler(stateContext,{id:quote._id,sessionId:stripeSession.id,paymentIntentId:stripeSession.payment_intent,amountPence:stripeSession.amount_total}),/account-credit reservation/,"a missing reservation identity is not treated as legacy proof");
+  quote.creditReservationId=savedReservationId;
   await delivery.reconcile.handler(actionContext, {});
   assert.equal(quote.status, "paid", "a later verified settlement is finalized by reconciliation");
   assert.equal(quote.paymentIntentId, "pi_delayed_delivery");
@@ -167,14 +247,23 @@ const actionContext = {
   assert.equal(booking.deliveryFee, 44);
   assert.equal(credit.remaining, 0, "confirmed payment consumes the reserved account credit exactly once");
   assert.equal(reservation.state, "consumed");
+  const previousStripeKey = process.env.STRIPE_SECRET_KEY;
+  delete process.env.STRIPE_SECRET_KEY;
+  const paidRetry = await delivery.accept.handler(actionContext, { token: account.sessionToken, id: quote._id, accepted: true, useAccountCredit: true });
+  process.env.STRIPE_SECRET_KEY = previousStripeKey;
+  assert.equal(paidRetry.paid, true);
+  assert.equal(paidRetry.amountPence, 4400, "a settled retry reports the full delivery price, not just the card payment");
+  assert.equal(paidRetry.cardDuePence, 3000);
+  assert.equal(paidRetry.creditAppliedPence, 1400);
+  assert.equal(booking.deliveryFee, 44, "retrying a paid quote without Stripe does not apply delivery twice");
   await delivery.reconcile.handler(actionContext, {});
   assert.equal(credit.remaining, 0, "payment reconciliation replay does not consume credit again");
   const recovery = makePendingQuote("lost-provider-response");
   recovery.quote.status = "creating_checkout"; recovery.quote.checkoutSessionId = undefined; recovery.quote.paymentUrl = undefined;
   recovery.quote.updatedAt = Date.now() - 6 * 60 * 1000; recovery.quote.checkoutExpiresAt = Date.now() + 25 * 60 * 1000;
-  const metadata = { rentalDeliveryQuoteId: recovery.quote._id, bookingId: recovery.booking._id, cardDuePence: String(recovery.quote.cardDuePence), creditAppliedPence: String(recovery.quote.creditAppliedPence) };
+  const metadata = { purpose: 'rental_delivery', rentalDeliveryQuoteId: recovery.quote._id, bookingId: recovery.booking._id, cardDuePence: String(recovery.quote.cardDuePence), creditAppliedPence: String(recovery.quote.creditAppliedPence) };
   recovery.quote.checkoutParams = JSON.stringify({ line_items: [{ price_data: { unit_amount: recovery.quote.cardDuePence } }], metadata });
-  recoverySession = { id: "cs_recovered_delivery", url: "https://checkout.stripe.com/c/pay/recovered", status: "open", payment_status: "unpaid", metadata };
+  recoverySession = { id: "cs_test_recovered_delivery", mode: 'payment', currency: 'gbp', amount_total: recovery.quote.cardDuePence, url: "https://checkout.stripe.com/c/pay/cs_test_recovered_delivery", status: "open", payment_status: "unpaid", metadata };
   await delivery.reconcile.handler(actionContext, {});
   assert.equal(recoveryCreates, 1, "lost checkout creation is retried using the original idempotency key");
   assert.equal(recovery.quote.checkoutSessionId, recoverySession.id); assert.equal(recovery.quote.status, "checkout_open");
@@ -189,6 +278,17 @@ const actionContext = {
   assert.equal(oldRecovery.reservation.state, "reserved", "unknown provider outcome cannot release reserved credit");
   await assert.rejects(state.expire.handler(stateContext, { id: oldRecovery.quote._id }), /provider reconciliation/, "direct expiry cannot bypass the unknown-provider-outcome guard");
   assert.equal(oldRecovery.booking.activeDeliveryQuoteId, oldRecovery.quote._id);
+  const unsafeRelease=makePendingQuote("mismatched-credit-release");
+  const releaseSavedId=unsafeRelease.quote.creditReservationId,releaseBookingId=unsafeRelease.reservation.bookingId;
+  unsafeRelease.quote.creditReservationId="other-reservation";
+  await assert.rejects(state.markFailed.handler(stateContext,{id:unsafeRelease.quote._id,sessionId:unsafeRelease.quote.checkoutSessionId,evidence:{paymentIntentId:"pi_failed_release",amountPence:unsafeRelease.quote.cardDuePence,checkedAt:Date.now()}}),/account-credit reservation/);
+  assert.equal(unsafeRelease.reservation.state,"reserved");assert.equal(unsafeRelease.booking.activeDeliveryQuoteId,unsafeRelease.quote._id);
+  unsafeRelease.quote.creditReservationId=releaseSavedId;unsafeRelease.reservation.bookingId="other-booking";
+  await assert.rejects(state.expire.handler(stateContext,{id:unsafeRelease.quote._id,sessionId:unsafeRelease.quote.checkoutSessionId}),/account-credit reservation/);
+  assert.equal(unsafeRelease.reservation.state,"reserved");assert.equal(unsafeRelease.booking.activeDeliveryQuoteId,unsafeRelease.quote._id);
+  unsafeRelease.reservation.bookingId=releaseBookingId;
+  await state.expire.handler(stateContext,{id:unsafeRelease.quote._id,sessionId:unsafeRelease.quote.checkoutSessionId});
+  assert.equal(unsafeRelease.reservation.state,"released");
   const listsBeforeAuth = listCalls;
   await assert.rejects(delivery.recoverQuotePayment.handler(actionContext, { token: "renter-token", id: oldRecovery.quote._id }), /unauthorized/i);
   assert.equal(listCalls, listsBeforeAuth, "renters cannot search provider payments");
@@ -202,8 +302,37 @@ const actionContext = {
   assert.equal(oldRecovery.reservation.state, "reserved", "duplicate or incomplete provider results never release credit");
   function recoveryEvidence(fixture, suffix, paymentStatus, status = "complete") {
     const metadata = { rentalDeliveryQuoteId: fixture.quote._id, bookingId: fixture.booking._id, purpose: "rental_delivery", cardDuePence: String(fixture.quote.cardDuePence), creditAppliedPence: String(fixture.quote.creditAppliedPence) };
-    return { id: `cs_admin_${suffix}`, mode: "payment", currency: "gbp", amount_total: fixture.quote.cardDuePence, status, payment_status: paymentStatus, payment_intent: `pi_admin_${suffix}`, metadata };
+    return { id: `cs_test_admin_${suffix}`, mode: "payment", currency: "gbp", amount_total: fixture.quote.cardDuePence, status, payment_status: paymentStatus, payment_intent: `pi_admin_${suffix}`, metadata };
   }
+  const openRecovery = makePendingQuote("open-unbound-response");
+  openRecovery.quote.status = "creating_checkout"; openRecovery.quote.checkoutSessionId = undefined; openRecovery.quote.paymentUrl = undefined; openRecovery.quote.checkoutExpiresAt = Date.now() + 20 * 60 * 1000;
+  stripeSession = { ...recoveryEvidence(openRecovery, "open", "unpaid", "open"), url: "https://checkout.stripe.com/c/pay/cs_test_admin_open" };
+  openRecovery.quote.checkoutParams = JSON.stringify({ line_items: [{ price_data: { unit_amount: openRecovery.quote.cardDuePence } }], metadata: stripeSession.metadata });
+  listedSessions = [stripeSession];
+  const messagesBeforeRecovery = tables.get("messages")?.length ?? 0;
+  assert.equal((await delivery.recoverQuotePayment.handler(actionContext, { token: process.env.ADMIN_TOKEN, id: openRecovery.quote._id })).status, "open");
+  assert.equal(openRecovery.quote.checkoutSessionId, stripeSession.id);
+  assert.equal(openRecovery.quote.paymentUrl, stripeSession.url, "the renter receives the recovered open payment link");
+  assert.equal(tables.get("messages").length, messagesBeforeRecovery + 1, "the recovered payment link is posted to the rental conversation");
+  assert.equal((await delivery.recoverQuotePayment.handler(actionContext, { token: process.env.ADMIN_TOKEN, id: openRecovery.quote._id })).status, "open");
+  assert.equal(tables.get("messages").length, messagesBeforeRecovery + 1, "recovery retries cannot post duplicate payment links");
+  assert.equal(openRecovery.reservation.state, "reserved");
+  assert.equal(openRecovery.booking.fulfilment, "pickup", "restoring an open link does not mark delivery paid");
+  const unsafeOpen = makePendingQuote("unsafe-open-response");
+  unsafeOpen.quote.status = "creating_checkout"; unsafeOpen.quote.checkoutSessionId = undefined; unsafeOpen.quote.paymentUrl = undefined; unsafeOpen.quote.checkoutExpiresAt = Date.now() + 20 * 60 * 1000;
+  stripeSession = { ...recoveryEvidence(unsafeOpen, "unsafe", "unpaid", "open"), url: "https://attacker.example/pay" };
+  unsafeOpen.quote.checkoutParams = JSON.stringify({ line_items: [{ price_data: { unit_amount: unsafeOpen.quote.cardDuePence } }], metadata: stripeSession.metadata }); listedSessions = [stripeSession];
+  assert.equal((await delivery.recoverQuotePayment.handler(actionContext, { token: process.env.ADMIN_TOKEN, id: unsafeOpen.quote._id })).status, "needs_review");
+  assert.equal(unsafeOpen.quote.checkoutSessionId, undefined, "an untrusted URL is never attached or sent");
+  assert.equal(unsafeOpen.reservation.state, "reserved");
+  const scheduledOpen = makePendingQuote("open-bound-without-link");
+  scheduledOpen.quote.paymentUrl = undefined; scheduledOpen.quote.checkoutExpiresAt = Date.now() + 20 * 60 * 1000;
+  stripeSession = { ...recoveryEvidence(scheduledOpen, "scheduled-open", "unpaid", "open"), id: scheduledOpen.quote.checkoutSessionId, url: `https://checkout.stripe.com/c/pay/${scheduledOpen.quote.checkoutSessionId}` };
+  scheduledOpen.quote.checkoutParams = JSON.stringify({ line_items: [{ price_data: { unit_amount: scheduledOpen.quote.cardDuePence } }], metadata: stripeSession.metadata });
+  await delivery.reconcile.handler(actionContext, {});
+  assert.equal(scheduledOpen.quote.paymentUrl, stripeSession.url, "scheduled reconciliation repairs a bound session with no chat link");
+  assert.equal(scheduledOpen.booking.fulfilment, "pickup");
+  openRecovery.quote.status = "paid"; unsafeOpen.quote.status = "paid"; scheduledOpen.quote.status = "paid";
   stripeSession = recoveryEvidence(oldRecovery, "unpaid", "unpaid", "expired"); listedSessions = [stripeSession];
   assert.equal((await delivery.recoverQuotePayment.handler(actionContext, { token: process.env.ADMIN_TOKEN, id: oldRecovery.quote._id })).status, "expired");
   assert.equal(oldRecovery.reservation.state, "released", "only a matching expired unpaid Stripe session releases credit");
@@ -242,5 +371,59 @@ const actionContext = {
   await delivery.reconcile.handler(actionContext, {}); assert.equal(listCalls - listCallsBeforeBatch, 3, "remaining cases progress next run without retrying reviewed ambiguities");
   await delivery.reconcile.handler(actionContext, {}); assert.equal(listCalls - listCallsBeforeBatch, 3, "ambiguous cases wait for admin rather than repeated provider reads");
   assert(ambiguousBatch.every(fixture => fixture.reservation.state === "reserved"));
+  for (const mode of ['unpaid','paid-race']) {
+    const suspended=makePendingQuote(`source-${mode}`);
+    const source=put('bookings',{accountId:account._id,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:suspended.booking.idVerifiedAt,diditSessionId:`source-${mode}`,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditProviderPendingRevision:1});
+    Object.assign(suspended.booking,{idVerificationSource:'reused_didit',verificationReusedFrom:source._id});
+    stripeSession={id:suspended.quote.checkoutSessionId,mode:'payment',status:'open',payment_status:'unpaid',amount_total:suspended.quote.cardDuePence,currency:'gbp',payment_intent:`pi_${mode}`,metadata:{purpose:'rental_delivery',rentalDeliveryQuoteId:suspended.quote._id,bookingId:suspended.booking._id,cardDuePence:String(suspended.quote.cardDuePence),creditAppliedPence:String(suspended.quote.creditAppliedPence)}};
+    recoverySession=undefined; expirationMode=mode; expireCalls=0;
+    const isolated={...actionContext,runQuery:async(ref,args)=>String(ref).endsWith('rentalDeliveryState.pendingReconcile')?[suspended.quote]:actionContext.runQuery(ref,args)};
+    const oldError=console.error; console.error=()=>{};
+    try { await delivery.reconcile.handler(isolated,{}); } finally { console.error=oldError; }
+    assert.equal(expireCalls,1,'a suspended source triggers a provider expiration attempt');
+    assert.equal(suspended.booking.fulfilment,'pickup');
+    if(mode==='unpaid'){
+      assert.equal(suspended.quote.status,'expired','only an attested unpaid expiration closes the quote');
+      assert.equal(suspended.reservation.state,'released');
+    }else{
+      assert.equal(suspended.quote.status,'checkout_open','a payment race stays available for reconciliation, not blindly closed');
+      assert.equal(suspended.reservation.state,'reserved','a payment race does not release its funding');
+      assert.equal(suspended.booking.activeDeliveryQuoteId,suspended.quote._id);
+    }
+  }
+  expirationMode='legacy';
+  tables.get("rental_delivery_quotes").length = 0;
+  const batch = Array.from({length:101}, (_, index) => makePendingQuote(`fairness-${index}`));
+  for (const [index, fixture] of batch.entries()) fixture.quote.updatedAt = Date.now() - 100000 + index;
+  const originalQuery = db.query;
+  db.query = table => {
+    const query = originalQuery(table);
+    if (table === "rental_delivery_quotes") {
+      query.take = async count => (await query.collect()).sort((left, right) => left.updatedAt - right.updatedAt || left._creationTime - right._creationTime).slice(0, count);
+    }
+    return query;
+  };
+  stripeSession = { status: "complete", payment_status: "unpaid" }; retrievedIds = [];
+  await delivery.reconcile.handler(actionContext, {});
+  assert.equal(new Set(retrievedIds).size, 100, "provider rechecks stay within the 100-session batch");
+  assert(!retrievedIds.includes(batch[100].quote.checkoutSessionId), "the first bounded run cannot reach the newest session");
+  retrievedIds = []; await delivery.reconcile.handler(actionContext, {});
+  assert(retrievedIds.includes(batch[100].quote.checkoutSessionId), "still-processing sessions rotate so newer paid sessions cannot starve");
+  assert(batch.every(fixture => fixture.reservation.state === "reserved" && fixture.booking.activeDeliveryQuoteId === fixture.quote._id), "rotation never releases account credit or unlocks rentals");
+  const raced = batch[0].quote, previousUpdatedAt = raced.updatedAt;
+  raced.status = "paid";
+  assert.equal(await state.rotateOpenReconcile.handler(stateContext, { id: raced._id, sessionId: raced.checkoutSessionId }), false);
+  assert.equal(raced.updatedAt, previousUpdatedAt, "a concurrent settlement is not overwritten by a stale reconciliation result");
+  raced.status = "checkout_open";
+  assert.equal(await state.rotateOpenReconcile.handler(stateContext, { id: raced._id, sessionId: "cs_other" }), false, "a stale session cannot rotate a different payment");
+  for (const [index, fixture] of batch.entries()) fixture.quote.updatedAt = Date.now() - 100000 + index;
+  failedRetrievals = new Set(batch.slice(0, 100).map(fixture => fixture.quote.checkoutSessionId));
+  const originalError = console.error; console.error = () => {};
+  try {
+    await delivery.reconcile.handler(actionContext, {}); retrievedIds = [];
+    await delivery.reconcile.handler(actionContext, {});
+    assert(retrievedIds.includes(batch[100].quote.checkoutSessionId), "provider errors do not permanently starve newer sessions");
+  } finally { console.error = originalError; failedRetrievals.clear(); }
+  db.query = originalQuery;
   console.log("PASS delivery async payment: completed/unpaid stays pending and locked; verified later settlement applies delivery exactly once.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

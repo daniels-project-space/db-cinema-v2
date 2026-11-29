@@ -22,12 +22,14 @@ import { api } from "@cvx/_generated/api";
 const AGENT_ID = process.env.NEXT_PUBLIC_GAFFER_AGENT_ID || "agent_4601kvk2pfznfrws6ah700jnxvfv";
 const SUPPORT_AGENT_ID = process.env.NEXT_PUBLIC_GAFFER_SUPPORT_AGENT_ID || AGENT_ID;
 const EL = "https://api.elevenlabs.io/v1/convai";
-const MAX_PAGES = 10; // 10 x 100 conversations — bounds a cold admin load
+const MAX_PAGES = 10; // Per agent; bounds a cold admin load.
+const PRIVATE_RESPONSE = { headers: { "Cache-Control": "private, no-store" } };
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type ElConversation = {
+  agent_id: string;
   conversation_id: string;
   start_time_unix_secs: number;
   call_duration_secs: number;
@@ -64,6 +66,10 @@ function el(path: string, key: string) {
     headers: { "xi-api-key": key },
     cache: "no-store",
   });
+}
+
+function providerText(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value : null;
 }
 
 export async function POST(req: NextRequest) {
@@ -124,11 +130,14 @@ export async function POST(req: NextRequest) {
         return { role, agentId, name: null, available: false, providerStatus: null };
       }
     }));
-    return NextResponse.json({ agents });
+    return NextResponse.json({ agents }, PRIVATE_RESPONSE);
   }
 
   // ── one conversation → full transcript ──
   if (typeof body.conversationId === "string" && body.conversationId) {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(body.conversationId)) {
+      return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
+    }
     const r = await el(`/conversations/${encodeURIComponent(body.conversationId)}`, key);
     if (!r.ok) {
       return NextResponse.json(
@@ -137,6 +146,9 @@ export async function POST(req: NextRequest) {
       );
     }
     const d: any = await r.json();
+    if (d?.conversation_id !== body.conversationId || ![AGENT_ID, SUPPORT_AGENT_ID].includes(d?.agent_id)) {
+      return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
+    }
     const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
     const telemetry = convexUrl
       ? await new ConvexHttpClient(convexUrl)
@@ -148,46 +160,51 @@ export async function POST(req: NextRequest) {
       status: d.status ?? "unknown",
       startedAt: (d.metadata?.start_time_unix_secs ?? 0) * 1000,
       durationSecs: d.metadata?.call_duration_secs ?? 0,
-      summary: d.analysis?.transcript_summary ?? null,
+      summary: providerText(d.analysis?.transcript_summary),
       callSuccessful: d.analysis?.call_successful ?? "unknown",
       telemetry,
       // tool calls and empty system turns are noise for a human reading a transcript
       turns: (Array.isArray(d.transcript) ? d.transcript : [])
-        .filter((t: any) => typeof t?.message === "string" && t.message.trim())
+        .filter((t: any) => (t?.role === "agent" || t?.role === "user") && typeof t.message === "string" && t.message.trim())
         .map((t: any) => ({
           role: t.role === "agent" ? "gaffer" : "caller",
           at: t.time_in_call_secs ?? 0,
           message: String(t.message),
         })),
-    });
+    }, PRIVATE_RESPONSE);
   }
 
   // ── list + metrics ──
-  const all: ElConversation[] = [];
-  let cursor: string | null = null;
-
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const q = new URLSearchParams({
-      agent_id: AGENT_ID,
-      page_size: "100",
-      summary_mode: "include", // defaults to exclude — without this there are no summaries
-    });
-    if (cursor) q.set("cursor", cursor);
-
-    const r = await el(`/conversations?${q}`, key);
-    if (!r.ok) {
-      return NextResponse.json(
-        { error: `ElevenLabs returned ${r.status} listing conversations.` },
-        { status: 502 },
-      );
+  const all = new Map<string, ElConversation>();
+  let truncated = false;
+  for (const agentId of new Set([AGENT_ID, SUPPORT_AGENT_ID])) {
+    let cursor: string | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const q = new URLSearchParams({ agent_id: agentId, page_size: "100", summary_mode: "include" });
+      if (cursor) q.set("cursor", cursor);
+      const r = await el(`/conversations?${q}`, key);
+      if (!r.ok) return NextResponse.json({ error: `ElevenLabs returned ${r.status} listing conversations.` }, { status: 502 });
+      const d: any = await r.json();
+      if (!Array.isArray(d?.conversations) || typeof d?.has_more !== "boolean") {
+        return NextResponse.json({ error: "Voice provider returned an invalid call list." }, { status: 502 });
+      }
+      for (const conversation of d.conversations as ElConversation[]) {
+        if (!conversation || conversation.agent_id !== agentId || typeof conversation.conversation_id !== "string" || !conversation.conversation_id) {
+          truncated = true;
+          continue;
+        }
+        all.set(conversation.conversation_id, conversation);
+      }
+      if (!d.has_more) break;
+      if (typeof d.next_cursor !== "string" || !d.next_cursor || d.next_cursor === cursor || page === MAX_PAGES - 1) {
+        truncated = true;
+        break;
+      }
+      cursor = d.next_cursor;
     }
-    const d: any = await r.json();
-    all.push(...((d.conversations ?? []) as ElConversation[]));
-    cursor = d.has_more ? (d.next_cursor ?? null) : null;
-    if (!cursor) break;
   }
 
-  const calls = all
+  const calls = [...all.values()]
     .map((c) => {
       const src = c.conversation_initiation_source ?? "unknown";
       return {
@@ -197,8 +214,8 @@ export async function POST(req: NextRequest) {
         messageCount: c.message_count ?? 0,
         status: c.status,
         callSuccessful: c.call_successful ?? "unknown",
-        title: c.call_summary_title ?? null,
-        summary: c.transcript_summary ?? null,
+        title: providerText(c.call_summary_title),
+        summary: providerText(c.transcript_summary),
         channel: WEB_SOURCES.has(src) ? "web" : src === "unknown" ? "unknown" : "phone",
         source: src,
         terminationReason: c.termination_reason || null,
@@ -226,7 +243,7 @@ export async function POST(req: NextRequest) {
       avgSecs: real.length ? Math.round(totalSecs / real.length) : 0,
       successful: calls.filter((c) => c.callSuccessful === "success").length,
       failed: calls.filter((c) => c.callSuccessful === "failure").length,
-      truncated: all.length >= MAX_PAGES * 100,
+      truncated,
     },
-  });
+  }, PRIVATE_RESPONSE);
 }

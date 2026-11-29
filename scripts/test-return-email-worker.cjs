@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const { load, db, docs, put, setMock, tables } = require('./lib/rentalTestHarness.cjs');
 const deliveries = [];
-let deliver = false, ambiguous = true, rejectPdf = false, fetches = 0;
+let deliver = false, ambiguous = true, rejectPdf = false, fetches = 0, failFinish = false;
 process.env.INBOUND_REPLY_ADDRESS = 'support@resend-inbox.example.invalid';
 setMock('./lib/mailer', {
   sendMail: async mail => { deliveries.push(mail); return deliver; },
@@ -31,13 +31,34 @@ global.fetch = async (url, options) => {
 };
 const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=>{
     if (ref === 'emailInbox.prepareReturnStatementEmail') return inbox.prepareReturnStatementEmail.handler(ctx,args);
-    if (ref === 'emailInbox.finishReturnStatementEmail') return inbox.finishReturnStatementEmail.handler(ctx,args);
+    if (ref === 'emailInbox.finishReturnStatementEmail') {
+      if (failFinish) { failFinish = false; throw Error('synthetic outbox failure'); }
+      return inbox.finishReturnStatementEmail.handler(ctx,args);
+    }
     return bookings[ref.split('.')[1]].handler(ctx,args);
   }, runQuery:async(ref,args)=>bookings[ref.split('.')[1]].handler(ctx,args) };
 (async()=>{
   const React=require('react'), {Document,Page,Text,renderToBuffer}=await import('@react-pdf/renderer');
   pdf=await renderToBuffer(React.createElement(Document,null,React.createElement(Page,null,
     React.createElement(Text,null,'Fixture completion: £100 paid; £25 retained; £75 refunded. '+statement.damageNote))));
+  const tasks=[];
+  const localCtx={...ctx,scheduler:{runAfter:async(...args)=>tasks.push(args)}};
+  const noShow=put('bookings',{status:'returned',verificationProvider:'didit',idVerifyStatus:'required',checkoutPaidAt:Date.now()-5*86400000,guestEmail:'no-show@example.invalid',pickupTime:'10:00',returnTime:'20:00',depositAmount:0,subtotal:100,total:100,lineItems:[{title:'Camera',qty:1,start:Date.now()-4*86400000,end:Date.now()-3*86400000,lineTotal:100}]});
+  await bookings.recordLateFee.handler(localCtx,{bookingId:noShow._id,actualReturnedAt:Date.now()-86400000,amount:0,breakdown:[]});
+  assert.equal(noShow.returnStatementEmailStatus,'suppressed','No-show return statement stays available without scheduling an unnecessary email');
+  assert(!tasks.some(([,ref])=>ref==='invoice.returnSettlementEmail'),'No routine no-show statement is queued');
+  noShow.returnStatementEmailStatus='pending';
+  const deliveriesBeforeNoShow=deliveries.length,fetchesBeforeNoShow=fetches;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:noShow._id});
+  assert.equal(noShow.returnStatementEmailStatus,'suppressed','A previously queued statement is rechecked at claim time');
+  assert.equal(deliveries.length,deliveriesBeforeNoShow);assert.equal(fetches,fetchesBeforeNoShow,'Suppressed retry never fetches or emails a statement');
+  noShow.returnStatement.securityRefunded=10;
+  assert.equal(await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:noShow._id}),1,'A later real financial settlement is not suppressed');
+  const collected={...noShow,_id:undefined,pickedUpAt:Date.now()-2*86400000,returnStatementEmailStatus:'pending',returnStatementEmailGeneration:0,returnStatement:{...noShow.returnStatement,securityRefunded:0}};
+  const collectedBooking=put('bookings',collected);
+  assert.equal(await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:collectedBooking._id}),1,'Actual pickup remains eligible for a transactional statement');
+  const verifiedBooking=put('bookings',{...collected,_id:undefined,pickedUpAt:undefined,idVerifyStatus:'verified'});
+  assert.equal(await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:verifiedBooking._id}),1,'A verified booking is not classified as never verified');
   await invoice.returnSettlementEmail.handler(ctx,{bookingId:row._id});
   assert.equal(row.returnStatementEmailStatus,'failed');
   assert.equal(row.returnStatementEmailAmbiguous,true,'A lost/uncertain provider response remains retryable while the idempotency window is valid');
@@ -76,6 +97,38 @@ const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=
   assert.equal(deliveries.length,beforeConcurrent+1,'Concurrent claims send a return statement once');
   assert.equal(tables.get('email_messages').filter(message=>message.providerId===`return-statement:${concurrent._id}`).length,1,'Concurrent retries retain one central outbox row');
 
+  const fenced=put('bookings',{status:'returned',guestEmail:'fenced@example.invalid',returnStatement:{...statement,customerEmail:'fenced@example.invalid'}});
+  const firstGeneration=await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:fenced._id});assert.equal(firstGeneration,1);
+  const fenceArgs={bookingId:fenced._id,generation:firstGeneration,recipientEmail:fenced.guestEmail,subject:'Return statement',text:'Return statement'};
+  assert.equal((await inbox.prepareReturnStatementEmail.handler(ctx,fenceArgs)).state,'claimed');
+  fenced.returnStatementEmailAttemptAt=Date.now()-16*60_000;
+  const nextGeneration=await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:fenced._id});assert.equal(nextGeneration,2);
+  await bookings.markReturnStatementEmail.handler(ctx,{bookingId:fenced._id,generation:firstGeneration,sent:false});assert.equal(fenced.returnStatementEmailStatus,'sending','An expired worker cannot overwrite a later claim');
+  assert.equal((await inbox.prepareReturnStatementEmail.handler(ctx,fenceArgs)).ok,false,'An expired worker cannot prepare a new delivery');
+  assert.equal(await inbox.finishReturnStatementEmail.handler(ctx,{bookingId:fenced._id,generation:firstGeneration,result:'failed'}),false,'An expired worker cannot finalize the central outbox');
+
+  const staleGmail=put('bookings',{status:'returned',guestEmail:'stale-gmail@example.invalid',returnStatement:{...statement,customerEmail:'stale-gmail@example.invalid'},returnStatementEmailStatus:'sending',returnStatementEmailGeneration:1});
+  const staleArgs={bookingId:staleGmail._id,generation:1,recipientEmail:staleGmail.guestEmail,subject:'Return statement',text:'Return statement'};
+  const firstGmail=await inbox.prepareReturnStatementEmail.handler(ctx,staleArgs);assert.equal(firstGmail.state,'claimed');
+  const staleOutbox=tables.get('email_messages').find(message=>message.providerId===`return-statement:${staleGmail._id}`);staleOutbox.transport='gmail';staleOutbox.leaseUntil=Date.now()-1;
+  assert.equal((await inbox.prepareReturnStatementEmail.handler(ctx,staleArgs)).state,'uncertain','An expired Gmail send may have succeeded and must not be sent again automatically');
+  assert.equal(staleOutbox.state,'uncertain');
+
+  const recoveryEmail='outbox-recovery@example.invalid';
+  const recovery=put('bookings',{status:'returned',guestEmail:recoveryEmail,returnStatement:{...statement,number:'DBC-R-RECOVERY',customerEmail:recoveryEmail}});
+  failFinish=true;
+  const originalLog=console.error; console.error=()=>{};
+  try { await invoice.returnSettlementEmail.handler(ctx,{bookingId:recovery._id}); } finally { console.error=originalLog; }
+  assert.equal(recovery.returnStatementEmailStatus,'failed','A failed outbox commit must not mark the booking email sent');
+  assert.equal(recovery.returnStatementEmailAmbiguous,true,'Provider acceptance is uncertain until the outbox commit succeeds');
+  const originalKey=deliveries.at(-1).deliveryKey;
+  const outbox=tables.get('email_messages').find(message=>message.providerId===originalKey);
+  outbox.leaseUntil=Date.now()-1;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:recovery._id});
+  assert.equal(recovery.returnStatementEmailStatus,'sent');
+  assert.equal(outbox.state,'sent','A retry reconciles the central outbox');
+  assert.equal(deliveries.at(-1).deliveryKey,originalKey,'Recovery reuses the provider idempotency key');
+
   const changedEmail='old-return-contact@example.invalid';
   const changed=put('bookings',{status:'returned',guestEmail:'new-return-contact@example.invalid',returnStatement:{...statement,number:'DBC-R-CHANGED',customerEmail:changedEmail}});
   const beforeChanged=deliveries.length;
@@ -98,12 +151,23 @@ const ctx = { db, scheduler:{runAfter:async()=>{}}, runMutation:async(ref,args)=
   assert.equal(deliveries.length,beforeUnknown,'Unknown delivery is never retried automatically');
 
   const rejected=put('bookings',{status:'returned',returnStatement:{...statement,number:'DBC-R-REJECTED'},returnStatementEmailStatus:'failed',returnStatementEmailAttemptAt:now-30*60*60_000,returnStatementEmailIdempotencyStartedAt:now-30*60*60_000,returnStatementEmailAmbiguous:false});
-  assert.equal(await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:rejected._id}),true,'A definite provider rejection remains retryable after 24h');
+  assert.equal(await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:rejected._id}),1,'A definite provider rejection remains retryable after 24h');
   assert.equal(rejected.returnStatementEmailStatus,'sending');
   assert.equal(rejected.returnStatementEmailIdempotencyStartedAt,rejected.returnStatementEmailAttemptAt,'A definite rejection gets a fresh idempotency window before retry');
 
   const crashed=put('bookings',{status:'returned',returnStatement:{...statement,number:'DBC-R-CRASHED',issuedAt:now-26*60*60_000},returnStatementEmailStatus:'sending',returnStatementEmailAttemptAt:now-30*60_000});
   assert.equal(await bookings.claimReturnStatementEmail.handler(ctx,{bookingId:crashed._id}),false,'A crashed send beyond the provider window is never repeated');
   assert.equal(crashed.returnStatementEmailStatus,'delivery_unknown');
+  rejectPdf=false;process.env.GMAIL_TRANSACTIONAL_ENABLED='true';const gmailMessages=[];let gmailOutcome='accepted';
+  ctx.runAction=async(ref,args)=>{assert.equal(ref,'gmailTransport.send');gmailMessages.push(args.mail);return gmailOutcome==='accepted'?{status:'accepted',providerMessageId:'gmail-return',providerThreadId:'gmail-thread',messageId:'<return@example.invalid>'}:{status:gmailOutcome}};
+  const gmailEmail='gmail-return@example.invalid',gmailBooking=put('bookings',{status:'returned',guestEmail:gmailEmail,returnStatement:{...statement,number:'DBC-R-GMAIL',customerEmail:gmailEmail}});
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailBooking._id});assert.equal(gmailBooking.returnStatementEmailStatus,'sent');assert.equal(gmailMessages.length,1);assert.deepEqual(Buffer.from(gmailMessages[0].attachments[0].content,'base64'),pdf);
+  const gmailOutbox=tables.get('email_messages').find(message=>message.providerId===`return-statement:${gmailBooking._id}`);assert.equal(gmailOutbox.transport,'gmail');assert.equal(gmailOutbox.gmailMessageId,'gmail-return');assert.equal(gmailOutbox.messageId,'<return@example.invalid>');assert.equal(gmailOutbox.providerThreadId,'gmail-thread');
+  const uncertainEmail='gmail-uncertain@example.invalid',gmailUncertain=put('bookings',{status:'returned',guestEmail:uncertainEmail,returnStatement:{...statement,number:'DBC-R-GMAIL-UNCERTAIN',customerEmail:uncertainEmail}});gmailOutcome='uncertain';
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailUncertain._id});assert.equal(gmailUncertain.returnStatementEmailAmbiguous,true);const gmailCount=gmailMessages.length;delete process.env.GMAIL_TRANSACTIONAL_ENABLED;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailUncertain._id});assert.equal(gmailMessages.length,gmailCount,'an uncertain Gmail return statement is never resent or switched to Resend');
+  process.env.GMAIL_TRANSACTIONAL_ENABLED='true';gmailOutcome='failed_before_dispatch';const retryEmail='gmail-retry@example.invalid',gmailRetry=put('bookings',{status:'returned',guestEmail:retryEmail,returnStatement:{...statement,number:'DBC-R-GMAIL-RETRY',customerEmail:retryEmail}});
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailRetry._id});assert.equal(gmailRetry.returnStatementEmailAmbiguous,false);delete process.env.GMAIL_TRANSACTIONAL_ENABLED;gmailOutcome='accepted';const beforeRetry=gmailMessages.length;
+  await invoice.returnSettlementEmail.handler(ctx,{bookingId:gmailRetry._id});assert.equal(gmailRetry.returnStatementEmailStatus,'sent');assert.equal(gmailMessages.length,beforeRetry+1,'a definite failure retries on its pinned Gmail provider after a config change');
   console.log('PASS completion email worker: captured delivery with genuine rendered PDF, retention reason, failed delivery retry, exclusive claim, stale-claim recovery, sent dedupe and invalid PDF rejection. No real recipient contacted.');
 })().catch(error=>{console.error(error);process.exitCode=1});

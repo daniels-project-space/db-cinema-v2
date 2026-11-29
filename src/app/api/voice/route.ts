@@ -1,18 +1,18 @@
 import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
+import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
 import { contentsText } from "../../../../shared/rentalContents";
-import { explicitlyNoOptionalAddOns, gafferQuotePriceBreakdown, minimumRentalCombinedTotal, minimumRentalNextStep, minimumRentalOfferText } from "../../../../shared/gafferEmailQuote";
+import { explicitlyNoOptionalAddOns, gafferQuotePriceBreakdown, minimumRentalBasketLines, minimumRentalCombinedTotal, minimumRentalNextStep, minimumRentalOfferText } from "../../../../shared/gafferEmailQuote";
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
+import type { Id } from "@cvx/_generated/dataModel";
 import { handleChat, quoteRentalEnquiry } from "@/lib/gaffer";
-import { formatGafferEmailReply } from "@/lib/inboundEmail";
-import { rentalEmail } from "../../../../shared/rentalEmail";
-import { sendMail } from "../../../../convex/lib/mailer";
-import { createHash } from "node:crypto";
+import { formatGafferEmailReply, hasSpecificModelQuoteMismatch } from "@/lib/inboundEmail";
+import { createHash, createHmac } from "node:crypto";
 import { deriveItemType } from "../../../../convex/lib/taxonomy";
 import { equipmentOfferLabel, equipmentRequest, normalizeEquipmentName } from "../../../../shared/equipmentIdentity";
 import { spokenPackingReview, spokenRentalItem } from "@/lib/voiceQuoteFormatting";
-import { PICKUP_SLOTS, CONTACT_EMAIL } from "@/lib/site";
+import { PICKUP_SLOTS } from "@/lib/site";
 import { dayMs } from "@/lib/dates";
 import { rateLimit } from "@/lib/ratelimit";
 import { formatRate } from "@/lib/pricing";
@@ -35,27 +35,6 @@ import { londonToday, resolveDate, speak } from "@/lib/voiceDates";
  */
 export const maxDuration = 30;
 export const runtime = "nodejs";
-
-function escapeVoiceEmail(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
-}
-
-function voiceFollowUpEmailBody(text: string, heading: string): string {
-  const content = escapeVoiceEmail(text)
-    .replace(/\[([^\]]+)\]\((https:\/\/dbcinemarentals\.com\/[^)\s]+)\)/g, '<a href="$2" style="color:#805b3d">$1</a>')
-    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-    .split(/\n{2,}/)
-    .map((paragraph) => `<p style="margin:0 0 16px;line-height:1.65">${paragraph.replace(/\n/g, "<br>")}</p>`)
-    .join("");
-  const title = escapeVoiceEmail(heading);
-  return rentalEmail({
-    title,
-    preview: "A useful summary of your call, with the next step for your rental.",
-    body: `<h2 style="margin:0 0 20px;color:#191817;font-size:23px">${title}</h2>${content}`,
-    url: "https://dbcinemarentals.com/gear",
-    button: "Continue with your rental",
-  });
-}
 
 /**
  * Every field that goes into this response is context the model has to read
@@ -81,48 +60,21 @@ const say = (result: string, extra: Record<string, unknown> = {}) =>
     ...("items" in extra ? { items: trimItems(extra.items) } : {}),
   });
 
-const money = (n: number | null | undefined) => (n == null ? "" : `£${Math.round(n)}`);
+const money = (n: number | null | undefined) => (n == null ? "" : `£${new Intl.NumberFormat("en-GB", { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 }).format(n)}`);
 const rateMoney = (n: number | null | undefined) => (n == null ? "" : `£${formatRate(n)}`);
 
 /** Read prices as a range the way a person would, not as a list. */
 function priceRange(from: number | null, to: number | null) {
-  if (from == null) return "";
-  if (to == null || to === from) return `${rateMoney(from)} a day`;
+  if (typeof from !== "number" || !Number.isFinite(from) || from <= 0) return "ask us for current prices";
+  if (typeof to !== "number" || !Number.isFinite(to) || to <= from) return `${rateMoney(from)} a day`;
   return `from ${rateMoney(from)} to ${rateMoney(to)} a day`;
 }
 
 /** Join item names for speech: "the A, the B and the C". */
-function readList(titles: string[]) {
-  const t = titles.map((s) => shorten(s));
+function readList(titles: string[], shortenTitles = true) {
+  const t = shortenTitles ? titles.map((title) => equipmentOfferLabel(title)) : titles;
   if (t.length <= 1) return t[0] ?? "";
   return `${t.slice(0, -1).join(", ")} and ${t[t.length - 1]}`;
-}
-
-/**
- * Product titles are SEO-stuffed ("Sony fx 3 fx3 full frame 4k cinema camera +
- * 24-70 mm f2.8 zoom lens gmaster..."). Read aloud in full they're unusable, so
- * trim to the part a person would say.
- */
-function shorten(title: string): string {
-  let t = String(title).split("|")[0].split("(")[0].trim();
-  // Drop the "+ extras" tail first — "FX3 + 24-70 + 70-200 + cards" is a
-  // keyword list, and the caller only needs the thing it actually is.
-  const plus = t.indexOf(" + ");
-  if (plus > 12) t = t.slice(0, plus).trim();
-  // Titles repeat the model for search ("Sony fx 3 fx3 full frame 4k camera").
-  // Collapse consecutive near-duplicate words so it reads like speech.
-  const seen = new Set<string>();
-  t = t
-    .split(/\s+/)
-    .filter((w) => {
-      const k = w.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (!k || k.length < 2) return true;
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .join(" ");
-  return t.length > 52 ? `${t.slice(0, 49).trim()}…` : t;
 }
 
 type Match = {
@@ -195,6 +147,8 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
   const startDate = start?.ok ? start.date : undefined, endDate = end?.ok ? end.date : undefined;
   const pickupTime = String(args.pickupTime ?? args.pickup_time ?? "") || undefined;
   const returnTime = String(args.returnTime ?? args.return_time ?? "") || undefined;
+  if ((pickupTime && !PICKUP_SLOTS.includes(pickupTime)) || (returnTime && !PICKUP_SLOTS.includes(returnTime)))
+    return say("Please choose a pickup and return time on the hour between 09:00 and 22:00 London time.", { needs: "times" });
   if (startDate && !args.end && (availabilityOnly || pickupTime || returnTime || Number(args.days) > 1))
     return say("What is your return date and time? I need that to quote the full rental period.", { needs: "dates" });
   if (availabilityOnly && !startDate) return say("What are your pickup and return dates and times?", { needs: "dates" });
@@ -208,13 +162,29 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
     start: startDate, end: endDate, pickupTime, returnTime, days: args.days === undefined ? undefined : Number(args.days) });
   const enquiry = result.enquiry;
   if (!enquiry) throw Error("Rental quote is unavailable");
+  if (!startDate) {
+    const options = (result.cards ?? []).filter(card => Number.isFinite(card.item?.catalogueDaily));
+    const offers = options.map(card => {
+      const minimum = card.item.minimumRentalDays > 1 ? `, with a ${card.item.minimumRentalDays}-day minimum` : "";
+      return `${equipmentOfferLabel(card.item.title)} is ${rateMoney(card.item.catalogueDaily)} per day${minimum}`;
+    });
+    for (const request of enquiry.requests) {
+      const minimum = request.minimumRentalOffer;
+      if (minimum && !options.some(card => String(card.item.listingId) === minimum.listingId)) {
+        offers.push(`${equipmentOfferLabel(minimum.title)} has a ${minimum.minimumDays}-day minimum, with an estimated gear hire of ${rateMoney(minimum.total)}`);
+      }
+    }
+    const introduction = offers.length ? `In our catalogue, ${readList(offers, false)}.` : "I couldn't confirm a matching catalogue price.";
+    return say(`${introduction} What pickup and return dates and times do you need? I'll check availability and the full rental price then.`,
+      { needs: "dates", items: options.map(card => ({ title: card.item.title, daily: card.item.catalogueDaily })) });
+  }
   const lines = enquiry.requests.flatMap(request => request.lines);
   const requestName = (request: typeof enquiry.requests[number]) => equipmentOfferLabel(request.displaySubject || request.subject);
   const date = (value: string) => new Date(value + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "Europe/London" });
   const period = enquiry.start === enquiry.end ? date(enquiry.start) : date(enquiry.start) + " to " + date(enquiry.end);
   const duration = enquiry.days === 1 ? "the day" : `${enquiry.days} days`;
   const itemSummary = readList(enquiry.requests.flatMap(request => request.lines.map(line =>
-    spokenRentalItem(requestName(request), line.displayTitle ?? line.title, line.quantity ?? 1, line.providedUnits ?? line.quantity ?? 1))));
+    spokenRentalItem(requestName(request), line.displayTitle ?? line.title, line.quantity ?? 1, line.providedUnits ?? line.quantity ?? 1))), false);
   const hasAlternatives = lines.some(line => line.alternative);
   const requestIssues = enquiry.requests.filter(request => request.availabilityIssue);
   const minimumPeriodRequests = enquiry.requests.filter(request => request.minimumRentalOffer);
@@ -302,7 +272,9 @@ async function rentalQuoteTool(c: ConvexHttpClient, args: any, today: string, av
     ? `${!enquiry.timed ? "The hire estimate" : enquiry.complete ? "Gear hire" : "Confirmed gear hire"} is ${enquiry.sameDayFee ? gafferQuotePriceBreakdown(enquiry) : money(enquiry.memberBenefit?.total ?? enquiry.total)} for ${duration}.`
     : "I can't give a gear hire total until I can confirm the quantities.";
   const combined = minimumRentalCombinedTotal(enquiry);
-  const combinedPrice = combined !== null && enquiry.total !== null ? `Together, gear hire would be ${enquiry.timeWindowPricingConservative ? "up to " : ""}${money(combined)}.` : "";
+  const combinedPrice = combined !== null && enquiry.total !== null ? enquiry.memberBenefit
+    ? `Together, gear hire before membership savings would be ${enquiry.timeWindowPricingConservative ? "up to " : ""}${money(combined)}. Checkout confirms any eligible saving.`
+    : `Together, gear hire would be ${enquiry.timeWindowPricingConservative ? "up to " : ""}${money(combined)}.` : "";
   const packing = enquiry.requests.flatMap(request => request.lines
     .filter(line => line.inventoryReviewRequired === true)
     .map(line => spokenPackingReview(line.displayTitle ?? line.title, line.verifiedContents ?? []))).join(" ");
@@ -382,7 +354,7 @@ export async function POST(req: NextRequest) {
         // broad "yes" sentence for a question it never actually answered.
         if (b.askedFor && !b.matchedSpecific) {
           return say(
-            `We don't specifically carry dedicated ${b.askedFor}, but we do have ${b.count} ${what}, ` +
+            `I couldn't find an exact match for ${b.askedFor}, but we do have ${b.count} ${what}, ` +
             `${priceRange(b.from, b.to)} — like ${readList(b.items.slice(0, 2).map((i: Match) => i.title))}. ` +
             `Would one of those work, or is there something else you had in mind?`,
             { items: b.items },
@@ -431,15 +403,16 @@ export async function POST(req: NextRequest) {
         // it couldn't see the bare body, so it guessed. State the shape of the
         // options instead, and it never has to.
         const pkgs: Match[] = (s?.packages ?? []).filter((p: Match) => p.id !== top.id);
+        const packageRates = pkgs.map((p) => p.daily).filter((rate): rate is number => typeof rate === "number" && Number.isFinite(rate) && rate > 0);
         const alt = pkgs.length
           ? ` We also do it in ${pkgs.length} package${pkgs.length > 1 ? "s" : ""} — ` +
-            `${readList(pkgs.slice(0, 2).map((p) => p.title))}, from ${rateMoney(Math.min(...pkgs.map((p) => p.daily ?? 0).filter(Boolean)))} a day.`
+            `${readList(pkgs.slice(0, 2).map((p) => p.title))}${packageRates.length ? `, from ${rateMoney(Math.min(...packageRates))} a day` : "; ask us for package prices"}.`
           : hits.length > 1
             ? ` We've also got ${readList(hits.slice(1, 3).map((h) => h.title))}.`
             : "";
 
         return say(
-          `Yes — we've got the ${shorten(top.title)}, ${rateMoney(top.daily)} a day.${alt} ` +
+          `Our catalogue includes the ${equipmentOfferLabel(top.title)}${typeof top.daily === "number" && Number.isFinite(top.daily) && top.daily > 0 ? `, from ${rateMoney(top.daily)} a day` : "; ask us for its price"}${top.minDays > 1 ? `, with a ${top.minDays}-day minimum` : ""}.${alt} ` +
           `${packed} Want me to check your dates?`,
           { items: hits },
         );
@@ -479,8 +452,11 @@ export async function POST(req: NextRequest) {
         // Do NOT swallow this. Previously a failed insert still produced
         // "I've noted that and passed it to the team", so the caller hung up
         // happy and the lead vanished with no trace anywhere.
+        let savedLead: { leadId?: any };
         try {
-          await c.mutation(api.voice.lead, {
+          savedLead = await c.mutation(api.voice.lead, {
+            secret,
+            sourceKey: `phone:${createHmac("sha256", secret).update(String(body.call_id || body.call?.call_id || phone || email || req.headers.get("x-real-ip") || "unknown")).digest("hex")}`,
             kind, name: nm,
             phone: phone || undefined,
             email: email || undefined,
@@ -516,26 +492,42 @@ export async function POST(req: NextRequest) {
             if (!answer.reply?.trim() || /assistant isn't configured yet/i.test(answer.reply)) {
               throw new Error("Gaffer could not produce a customer-ready reply.");
             }
+            let preparedBasketUrl: string | undefined;
+            const quote = answer.enquiry;
+            const proposedLines = quote ? minimumRentalBasketLines(quote) : null;
+            const dateOnlyChecked = !!quote && !quote.timed && !quote.estimated && quote.availabilityWindow?.suggested === true;
+            if (savedLead.leadId && !answer.humanRequested && quote && !hasSpecificModelQuoteMismatch(callNotes, quote) && (quote.timed || dateOnlyChecked) && quote.start && quote.end && ((quote.complete && quote.stockVerified) || proposedLines)) {
+              const lines = combineQuotedCartLines(proposedLines ?? quote.requests.flatMap(request => request.lines.flatMap(line =>
+                Array.from({ length: Math.min(100, line.quantity) }, () => ({ listingId: line.listingId as any, start: Date.parse(quote.start + "T00:00:00Z"), end: Date.parse(quote.end + "T00:00:00Z"), ...(quote.timed ? { pickupTime: quote.pickupTime, returnTime: quote.returnTime } : {}) })))));
+              if (lines.length && lines.length <= 100) {
+                try {
+                  const shareKey = createHmac("sha256", secret).update(`voice-cart:${savedLead.leadId}`).digest("base64url");
+                  await c.action(api.voice.prepareQuotedCart, { secret, leadId: savedLead.leadId, email, shareKey, lines: lines.map(line => ({ ...line, listingId: line.listingId as Id<"listings"> })) });
+                  preparedBasketUrl = `https://dbcinemarentals.com/cart/quote/${shareKey}`;
+                } catch (error) {
+                  console.error("[voice] could not prepare quoted basket", error);
+                }
+              }
+            }
             const reply = formatGafferEmailReply(
               answer.reply,
               answer.cards,
               answer.enquiry,
-              undefined,
+              preparedBasketUrl,
               answer.additionalAnswer,
               nm,
               callNotes,
+              undefined,
+              undefined,
+              false,
             );
             const heading = kind === "booking" ? "Your rental booking enquiry" : "Following up on your enquiry";
             const dayKey = londonToday();
-            const deliveryKey = `voice-followup:${createHash("sha256").update(`${email.toLowerCase()}|${kind}|${parts}|${dayKey}`).digest("hex")}`;
-            const sent = await sendMail({
-              deliveryKey,
-              to: email,
-              replyTo: CONTACT_EMAIL,
-              subject: heading,
-              html: voiceFollowUpEmailBody(reply, heading),
+            const requestKey = createHash("sha256").update(`${email.toLowerCase()}|${kind}|${parts}|${dayKey}`).digest("hex").slice(0,24);
+            const sent = await c.action(api.followUp.sendVoice, {
+              secret: secret!, email, name:nm, subject:heading, summary:reply, requestKey,
             });
-            if (sent) {
+            if (sent?.ok) {
               return say(`Thanks ${nm}, I've saved your details and sent you a tailored email with the answer and any useful booking options. You can reply to that email if you'd like me to help further.`, { lead_saved: true, customer_email_sent: true });
             }
           } catch (err) {

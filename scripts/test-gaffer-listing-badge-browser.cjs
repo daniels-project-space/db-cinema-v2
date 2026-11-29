@@ -17,7 +17,7 @@ const mocks = {
   "next/navigation": `export function useRouter(){return {push(){}}}`,
   "convex/react": `export function useMutation(){return async()=>{}}`,
   "@cvx/_generated/api": `export const api={analytics:{track:"analytics.track"}}`,
-  "@/components/account/AccountProvider": `export function useAccount(){return {me:null,toggleFavorite(){}}}`,
+  "@/components/account/AccountProvider": `export function useAccount(){return {me:{favorites:[]},toggleFavorite(){window.favouriteCalls=(window.favouriteCalls||0)+1;return new Promise((resolve,reject)=>{window.resolveFavourite=resolve;window.rejectFavourite=reject})}}}`,
   "@/components/SmartImage": `import React from "react";export function SmartImage({src,alt,className}){return <img src={src} alt={alt} className={className}/>} `,
   "@/components/icons": `import React from "react";export function IconHeart(){return <span aria-hidden="true">♡</span>}export function IconCheck(){return <span aria-hidden="true">✓</span>}`,
   "@/lib/pricing": `export function formatRate(value){return Number(value).toFixed(2)}export function quote(pricing){return {perDay:pricing.daily}}`,
@@ -84,6 +84,17 @@ createRoot(document.getElementById("root")).render(<GafferFocusProvider><Control
     assert.equal(marketingTile.href, "/gear/red-komodo", "marketing-only tiles link to details, not a booking action");
     assert(!marketingTile.text.includes("Request to confirm"), "the ambiguous customer-facing confirmation badge is removed for marketing-only listings");
     assert(marketingTile.text.includes("View details"), "a non-bookable marketing tile clearly offers details rather than choosing dates");
+    await client.evaluate(`(()=>{const button=document.querySelector('.gear-card button[aria-label="Add favourite"]');button.click();button.click()})()`);
+    assert.equal(await client.evaluate(`window.favouriteCalls`), 1, "repeated clicks cannot submit concurrent favourite toggles");
+    assert.equal(await client.evaluate(`document.querySelector('.gear-card button[aria-label="Add favourite"]').disabled`), true);
+    await client.evaluate(`window.rejectFavourite(new Error('offline'))`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('.gear-card [role="alert"]')`); attempt++) await wait(25);
+    assert.match(await client.evaluate(`document.querySelector('.gear-card [role="alert"]').textContent`), /try again/i, "failed saves are visible and actionable");
+    await client.evaluate(`document.querySelector('.gear-card button[aria-label="Add favourite"]').click()`);
+    assert.equal(await client.evaluate(`window.favouriteCalls`), 2, "failed saves can be retried");
+    await client.evaluate(`window.resolveFavourite()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`document.querySelector('.gear-card button[aria-label="Add favourite"]').disabled`); attempt++) await wait(25);
+    assert.equal(await client.evaluate(`!!document.querySelector('.gear-card [role="alert"]')`), false, "retry clears the failure notice");
     await client.evaluate(`document.querySelector('#suggest').click()`);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelectorAll('.gaffer-pick-badge').length===2`); attempt++) await wait(25);
     assert.deepEqual(await client.evaluate(`Array.from(document.querySelectorAll('.gaffer-pick-badge')).map(node=>node.textContent.trim())`), ["Suggested", "Suggested"], "a multi-item Gaffer shortlist labels only its selected tiles as suggestions");

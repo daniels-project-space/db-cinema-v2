@@ -1,6 +1,12 @@
 const assert=require('node:assert/strict');
 const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
 const security=load('shared/rentalSecurity.ts');
+const emailSecurity=load('shared/rentalSecurityEmail.ts');
+for(const policy of [security.PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION]) {
+ const note=emailSecurity.rentalSecurityEmailNote({securityPolicyVersion:policy});
+ assert.match(note,/damage or loss permitted by your signed terms/,'Email follows the individual rental agreement without narrowing or expanding its terms');
+ assert.match(note,/no funds were reserved/i);
+}
 for(const [value,limit] of [[0,50],[999.99,50],[1000,100],[3999.99,100],[4000,200],[4500,250],[5000,300]]) assert.equal(security.immediateClaimSecurityLimit(value),limit,`immediate-claim cap scales at ${value}`);
 assert.equal(security.cardLimitForPolicy(security.PREVIOUS_IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,4500),200,'previous immediate-claim consent keeps the flat £200 ceiling');
 assert.equal(security.cardLimitForPolicy(security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION,4500),250,'new immediate-claim consent scales above £4,000');

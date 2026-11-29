@@ -15,6 +15,9 @@ import { RentalVerificationSummary } from "@/components/rentals/RentalVerificati
 import { rentalStageLabel } from "../../../shared/rentalReadiness";
 import { AccountDocuments } from "./AccountDocuments";
 import { rentalWorkspaceTabs } from "../../../shared/diditReviewTab";
+import { MANUAL_BOOKING_VERIFICATION_READY } from "../../../shared/renterRentalActionGate";
+import { ManualBookingVerification } from "./ManualBookingVerification";
+import { RentalFulfilmentDetails } from "./RentalFulfilmentDetails";
 export function RentalWorkspace({
   token,
   bookingId,
@@ -32,8 +35,7 @@ export function RentalWorkspace({
     token,
     bookingId: bookingId as any,
   });
-  const setStatus = useMutation(api.bookings.adminSetStatus),
-    setIdentity = useMutation(api.bookings.adminSetIdStatus),
+  const setIdentity = useMutation(api.bookings.adminSetIdStatus),
     reverify = useMutation(api.bookings.adminRequireReverification),
     suspendReuse = useMutation(api.bookings.adminSuspendVerificationReuse);
   const [section, setSection] = useState("order"),
@@ -74,14 +76,15 @@ export function RentalWorkspace({
     end = Math.max(...b.lineItems.map((x) => x.end));
   const verificationTools = (
     <div className="mt-6">
-      {b.documentAccountId ? <div className="mb-8"><h3 className="mb-4 text-sm font-semibold text-white">Saved verification documents</h3><AccountDocuments token={token} accountId={b.documentAccountId} verified={b.idVerifyStatus === "verified"} verificationExpiresAt={b.verificationExpiresAt ?? null} embedded /></div> : <p className="mb-4 text-sm text-amber-200">No customer account is linked to these documents. Check the account before importing.</p>}
+      {b.documentAccountId ? <div className="mb-8"><h3 className="mb-4 text-sm font-semibold text-white">Saved verification documents</h3><AccountDocuments token={token} accountId={b.documentAccountId} verified={b.idVerifyStatus === "verified" && b.diditProviderPendingRevision == null} verificationExpiresAt={b.verificationExpiresAt ?? null} embedded /></div> : <p className="mb-4 text-sm text-amber-200">No customer account is linked to these documents. Check the account before importing.</p>}
       <AdminDroneLicence token={token} bookingId={bookingId} />
       <h3 className="text-sm font-medium text-white">Identity & address · {b.idVerifyStatus ?? "required"}</h3>
       <p className="mt-2 text-sm text-white/50">{b.verificationNote ?? "The renter completes the verification steps in their account."}</p>
       {b.diditSessionId && <a href="https://business.didit.me" target="_blank" rel="noreferrer" aria-label="Open Didit Business Console" className="mt-4 inline-flex max-w-full flex-col gap-1 rounded-xl border border-white/10 bg-white/[.025] px-3 py-2 text-xs text-accent-300 transition hover:border-white/20 hover:bg-white/[.045]"><span>Open Didit console ↗</span><span className="text-[11px] text-white/45">Identity verification → User verifications · search this ID</span><span className="break-all font-mono text-white/70">Session ID · {b.diditSessionId}</span></a>}
       {b.diditSessionId && <details className="mt-4 rounded-xl border border-white/10 p-3"><summary className="cursor-pointer text-xs font-medium text-white/70">Verification controls</summary><label className="mt-3 block text-xs text-white/50">Reason to stop using this verification<textarea value={reuseReason} onChange={event=>setReuseReason(event.target.value)} rows={2} className="input mt-2 w-full" /></label><button disabled={busy || reuseReason.trim().length<10} onClick={()=>void execute(()=>suspendReuse({token,bookingId:b._id,reason:reuseReason}))} className="mt-3 rounded-full border border-amber-300/20 px-4 py-2 text-xs text-amber-200 disabled:opacity-30">Suspend verification reuse</button><p className="mt-2 text-xs text-white/40">Stops reuse for future rentals; it does not delete saved documents.</p></details>}
-      {b.status === "confirmed" && b.idVerifyStatus === "verified" && <div className="mt-4 rounded-xl border border-white/10 p-3"><p className="text-xs text-white/45">{b.verificationExpiresAt ? `Valid until ${new Date(b.verificationExpiresAt).toLocaleDateString("en-GB")}` : "Booking-specific approval"}{b.verificationReusedFrom ? " · reused automatic check" : ""}</p><label className="mt-3 block text-xs text-white/50">Reason for a new check<textarea value={note} onChange={e=>setNote(e.target.value)} rows={2} className="input mt-2 w-full" /></label><button disabled={busy || note.trim().length < 10} onClick={()=>void execute(()=>reverify({token,bookingId:b._id,note}))} className="mt-3 rounded-full border border-amber-300/20 px-4 py-2 text-xs text-amber-200 disabled:opacity-30">Require fresh verification</button></div>}
-      {b.idVerifyStatus !== "verified" && b.verificationProvider !== "didit" && <><label className="mt-5 block text-xs text-white/50">Evidence and decision reason<textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="input mt-2 w-full" /></label><button disabled={busy || note.trim().length < 10} onClick={() => void execute(() => setIdentity({token, bookingId:b._id, status:"verified", note}))} className="mt-3 rounded-full border border-white/10 px-4 py-2 text-xs text-white/70 disabled:opacity-30">Approve with evidence</button></>}
+      {MANUAL_BOOKING_VERIFICATION_READY && b.verificationProvider === "didit" && <ManualBookingVerification key={bookingId} token={token} booking={b} />}
+      {b.status === "confirmed" && b.idVerifyStatus === "verified" && <div className="mt-4 rounded-xl border border-white/10 p-3"><p className="text-xs text-white/45">{b.verificationExpiresAt ? `Valid until ${new Date(b.verificationExpiresAt).toLocaleDateString("en-GB")}` : "Booking-specific approval"}{b.verificationReusedFrom ? " · reused automatic check" : ""}</p><p className="mt-2 text-xs text-amber-100/70">Clears this approval and saved reuse. The renter must verify again before handover; a chat message and email are queued.</p><label className="mt-3 block text-xs text-white/50">Reason for a new check · visible to the renter<textarea value={note} onChange={e=>setNote(e.target.value)} rows={2} className="input mt-2 w-full" /></label><button disabled={busy || note.trim().length < 10} onClick={()=>void execute(()=>reverify({token,bookingId:b._id,note}))} className="mt-3 rounded-full border border-amber-300/20 px-4 py-2 text-xs text-amber-200 disabled:opacity-30">Ask renter to verify again</button></div>}
+      {b.idVerifyStatus !== "verified" && b.verificationProvider !== "didit" && <><label className="mt-5 block text-xs text-white/50">Evidence and decision reason · visible to the renter<textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className="input mt-2 w-full" /></label><button disabled={busy || note.trim().length < 10} onClick={() => void execute(() => setIdentity({token, bookingId:b._id, status:"verified", note}))} className="mt-3 rounded-full border border-white/10 px-4 py-2 text-xs text-white/70 disabled:opacity-30">Approve verification on website</button></>}
     </div>
   );
   return (
@@ -107,7 +110,7 @@ export function RentalWorkspace({
             onClick={onChat}
             className="rounded-full bg-white px-4 py-2 text-xs font-medium text-black"
           >
-            Conversation →
+            Open rental conversation →
           </button>
           <button
             onClick={onClose}
@@ -119,7 +122,7 @@ export function RentalWorkspace({
         </div>
       </header>
       {!showDiditReviewTab && <RentalVerificationSummary key={bookingId} bookingId={bookingId} token={token} admin/>}
-      {b.identityRiskNotice && <p role="alert" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/5 p-3 text-sm text-amber-100">Didit approved this identity. Team notice: {b.identityRiskNotice}</p>}
+      {b.identityRiskNotice && <p role="alert" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/5 p-3 text-sm text-amber-100">Team notice: {b.identityRiskNotice}</p>}
       <nav aria-label="Rental workspace sections" className="mt-6 flex gap-2 overflow-x-auto border-b border-white/[0.06] pb-4">
         {tabs.map(([key, label]) => (
           <button
@@ -151,6 +154,7 @@ export function RentalWorkspace({
         <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_1fr]">
           <div>
             <RentalKit items={b.lineItems} prices allPhotos />
+            <RentalFulfilmentDetails booking={b} />
             <dl className="mt-5 grid grid-cols-2 gap-4 rounded-2xl bg-white/[0.025] p-4 text-xs">
               <div>
                 <dt className="text-white/35">Refundable security</dt>
@@ -169,31 +173,12 @@ export function RentalWorkspace({
                 </dd>
               </div>
               <div>
-                <dt className="text-white/35">Fulfilment</dt>
-                <dd className="mt-1 text-white/75">{b.fulfilment}</dd>
-              </div>
-              <div>
                 <dt className="text-white/35">Agreement</dt>
                 <dd className="mt-1 text-white/75">
                   {b.agreementName ? "Signed" : "Awaiting signature"}
                 </dd>
               </div>
             </dl>
-            {b.status === "confirmed" && (
-              <button
-                disabled={
-                  busy || !!b.activeAdditionId || !!b.cancellationDecision || rentalStageLabel(b) !== "Verification approved"
-                }
-                onClick={() =>
-                  void execute(() =>
-                    setStatus({ token, bookingId: b._id, status: "active" }),
-                  )
-                }
-                className="mt-5 rounded-full border border-emerald-400/20 px-4 py-2 text-xs text-emerald-200 disabled:opacity-40"
-              >
-                Record handover
-              </button>
-            )}
           </div>
           <div>
             <RentalOrderTools token={token} bookingId={bookingId} showReturn={false} showPriceTools initialMode={initialAction==="change"?"add":initialAction==="dates"?"reschedule":initialAction?"refund":undefined} />

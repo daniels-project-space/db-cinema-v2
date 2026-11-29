@@ -1,0 +1,10 @@
+const assert = require("node:assert/strict");
+const { load } = require("./lib/rentalTestHarness.cjs");
+const { cancellationActionMessage } = load("src/lib/cancellationActionMessage.ts");
+const format = amount => `£${amount.toFixed(2)}`;
+assert.match(cancellationActionMessage({ mode: "waiting", refundAmount: 0, creditAmount: 0 }, format), /Check cancellation status/);
+const settled = cancellationActionMessage({ mode: "settled", refundAmount: 0, creditAmount: 0 }, format);
+assert.match(settled, /See the cancellation details/);
+assert.doesNotMatch(settled, /£0|Card refund/);
+assert.equal(cancellationActionMessage({ mode: "credit", refundAmount: 10, creditAmount: 40 }, format), "Cancelled. Card refund £10.00 · account credit £40.00.");
+console.log("PASS cancellation action messages distinguish waiting, settled and itemised settlement.");

@@ -1,1 +1,1 @@
-export { verificationRecovery } from "../../shared/gafferVerificationGuidance";
+export { verificationRecovery, verificationFollowUpMessage } from "../../shared/gafferVerificationGuidance";

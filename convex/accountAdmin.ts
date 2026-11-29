@@ -1,9 +1,10 @@
 import { query, mutation, internalMutation, internalQuery } from "./_generated/server";
 import { membershipSnapshot } from "./lib/membershipSnapshot";
+import { emailSafeMessage, emailSafeThreadPreview } from "./lib/emailHistoryDisclosure";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { membershipActiveNow, membershipTierFor } from "../shared/membership";
-import { rentalsForAccount, belongsToRentalAccount } from "./lib/rentalAccount";
+import { rentalsForAccount, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { availableCreditRows } from "./lib/checkoutCredit";
 import { listingRentalImages } from "./lib/catalogImages";
 import { paginationOptsValidator } from "convex/server";
@@ -12,6 +13,7 @@ import { verificationValidUntil } from "../shared/verificationProgress";
 import { customerAdminVisual, customerSubscriptionTier } from "../shared/customerAdminVisual";
 import { earnedEncoreProgress } from "./lib/loyalty";
 import { approvedRestrictedIdentitySource, restrictedIdentityMatches } from "./lib/restrictedIdentityMatch";
+import { revokeChangedProfileVerification } from "./lib/profileVerification";
 import { internal } from "./_generated/api";
 import { cancelRestrictedAccountRecheck, queueRestrictedAccountRecheck } from "./restrictedIdentityAlerts";
 import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
@@ -131,6 +133,14 @@ export const possibleRestrictedIdentityMatchesForAccount = query({
 
 const directoryView = v.optional(v.union(v.literal("all"), v.literal("unread"), v.literal("starred")));
 const ENCORE_FILTER_SCAN_PAGE = 20;
+const encoreFilterValue = v.optional(v.union(v.literal("all"), v.literal("automatic"), v.literal("1"), v.literal("2"), v.literal("3"), v.literal("assigned1"), v.literal("assigned2"), v.literal("assigned3")));
+
+function encoreFilterMatches(filter: string | undefined, account: any, earnedLevel: number | null) {
+  if (!filter || filter === "all") return true;
+  if (filter === "automatic") return account.adminEncoreLevel == null;
+  if (filter.startsWith("assigned")) return String(account.adminEncoreLevel) === filter.slice("assigned".length);
+  return earnedLevel !== null && String(earnedLevel) === filter;
+}
 
 function effectiveAccessTier(account: any) {
   return membershipActiveNow(account) ? membershipTierFor(account) ?? "standard" : "standard";
@@ -141,7 +151,7 @@ function tierFilterMatches(filter: string, subscriptionTier: string | null) {
 }
 
 async function belongsToCustomerConversation(ctx: QueryCtx, account: any, conversation: { bookingId?: any }) {
-  return !conversation.bookingId || belongsToRentalAccount(await ctx.db.get(conversation.bookingId), account);
+  return !conversation.bookingId || await rentalOwnedByAccount(ctx,await ctx.db.get(conversation.bookingId), account);
 }
 
 async function matchesDirectoryView(ctx: any, account: any, view: "all" | "unread" | "starred" | undefined) {
@@ -167,7 +177,28 @@ export const setStarred = mutation({
     const account = await ctx.db.get(args.accountId);
     if (!account) throw Error("Account no longer exists.");
     if ((account.adminStarred === true) !== args.starred)
-      await ctx.db.patch(account._id, { adminStarred: args.starred ? true : undefined });
+      await ctx.db.patch(account._id, { adminStarred: args.starred ? true : undefined, adminStarRevision: (account.adminStarRevision ?? 0) + 1, adminStarRequestId: undefined });
+  },
+});
+
+export const setStarredFromRental = mutation({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), starred: v.boolean(), expectedRevision: v.number(), requestId: v.string() },
+  handler: async (ctx, args) => {
+    if (process.env.ADMIN_SESSION_STARRED_V2 === "enabled") {
+      if (!adminSessionMigrationReady()) throw new Error("Admin session migration is not ready.");
+      await assertCustomerWriteSession(ctx, args.token);
+      await ctx.db.insert("admin_audit_log", { at: Date.now(), success: true, limited: false, fn: "accountAdmin.setStarredFromRental" });
+    } else {
+      await assertAdmin(ctx, args.token, "accountAdmin.setStarredFromRental");
+    }
+    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    if (!Number.isSafeInteger(args.expectedRevision) || args.expectedRevision < 0 || !/^[a-f0-9-]{36}$/i.test(args.requestId)) throw Error("Invalid star request.");
+    const revision = account!.adminStarRevision ?? 0;
+    if (revision === args.expectedRevision + 1 && account!.adminStarRequestId === args.requestId && (account!.adminStarred === true) === args.starred) return;
+    if (revision !== args.expectedRevision) throw Error("Customer star changed in another session. Ask Gaffer again.");
+    if ((account!.adminStarred === true) !== args.starred)
+      await ctx.db.patch(account!._id, { adminStarred: args.starred ? true : undefined, adminStarRevision: revision + 1, adminStarRequestId: args.requestId });
   },
 });
 
@@ -222,7 +253,7 @@ export const directory = query({
     token: v.string(), search: v.string(), paginationOpts: paginationOptsValidator,
     filter: v.union(v.literal("all"), v.literal("members"), v.literal("verified"), v.literal("pending")),
     tier: v.union(v.literal("all"), v.literal("standard"), v.literal("plus"), v.literal("pro"), v.literal("studio")),
-    encore: v.optional(v.union(v.literal("all"), v.literal("automatic"), v.literal("1"), v.literal("2"), v.literal("3"))),
+    encore: encoreFilterValue,
     verification: v.optional(v.union(v.literal("all"), v.literal("verified"), v.literal("pending"))),
     view: directoryView,
   },
@@ -231,7 +262,7 @@ export const directory = query({
     if (args.search.length > 254) throw Error("Customer search is too long.");
     if (!Number.isInteger(args.paginationOpts.numItems) || args.paginationOpts.numItems < 1 || args.paginationOpts.numItems > 100)
       throw Error("Invalid customer page size.");
-    const encoreFilter = args.encore && ["1", "2", "3"].includes(args.encore);
+    const encoreFilter = args.encore && !["all", "automatic"].includes(args.encore);
     const pageOpts = encoreFilter
       ? { ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, ENCORE_FILTER_SCAN_PAGE) }
       : args.paginationOpts;
@@ -257,8 +288,7 @@ export const directory = query({
     }));
     const filtered = matches.filter(({account,badge,earnedEncoreLevel,accessTier}) => {
       const verified = !!badge;
-      const encoreMatch = !args.encore || args.encore === "all" ||
-        (args.encore === "automatic" ? account.adminEncoreLevel == null : earnedEncoreLevel !== null && String(earnedEncoreLevel) === args.encore);
+      const encoreMatch = encoreFilterMatches(args.encore, account, earnedEncoreLevel);
       return encoreMatch &&
         (!args.verification || args.verification === "all" || (args.verification === "verified" ? verified : !verified)) &&
         (args.filter === "all" || args.filter === "members" && accessTier !== "standard" || args.filter === "verified" && verified || args.filter === "pending" && !verified);
@@ -266,7 +296,7 @@ export const directory = query({
     return { ...result, page: await Promise.all(filtered.map(async ({account,badge,accessTier,earnedEncoreLevel,effectiveEncore}) => ({
       id: account._id, email: account.email, name: account.name ?? "", createdAt: account.createdAt,
       tier: accessTier,
-      override: account.adminMembershipTier ?? "automatic", encoreOverride: account.adminEncoreLevel == null ? "automatic" : String(account.adminEncoreLevel), blocked: account.blockedAt != null, restrictionClass: account.restrictionClass ?? null,
+      override: account.adminMembershipTier ?? "automatic", encoreOverride: account.adminEncoreLevel == null ? "automatic" : String(account.adminEncoreLevel), accessRevision: account.adminEncoreRevision ?? 0, blocked: account.blockedAt != null, restrictionClass: account.restrictionClass ?? null,
       blockedReason: account.blockedReason ?? "", blockedAt: account.blockedAt ?? null, restrictionRevision: account.restrictionRevision ?? 0, restrictionNoticeId: account.restrictionNoticeId ?? null, hasSubscription: !!account.stripeSubscriptionId,
       earnedEncoreLevel, encoreLevel: effectiveEncore, visualTier: customerAdminVisual(account, earnedEncoreLevel ?? undefined), starred: account.adminStarred === true,
       subscriptionTier: customerSubscriptionTier(account),
@@ -282,7 +312,7 @@ export const searchMessages = query({
     paginationOpts: paginationOptsValidator,
     filter: v.union(v.literal("all"), v.literal("members"), v.literal("verified"), v.literal("pending")),
     tier: v.union(v.literal("all"), v.literal("standard"), v.literal("plus"), v.literal("pro"), v.literal("studio")),
-    encore: v.optional(v.union(v.literal("all"), v.literal("automatic"), v.literal("1"), v.literal("2"), v.literal("3"))),
+    encore: encoreFilterValue,
     verification: v.optional(v.union(v.literal("all"), v.literal("verified"), v.literal("pending"))),
     view: directoryView,
   },
@@ -293,7 +323,7 @@ export const searchMessages = query({
     if (!Number.isInteger(args.paginationOpts.numItems) || args.paginationOpts.numItems < 1 || args.paginationOpts.numItems > 100)
       throw Error("Invalid customer message page size.");
     if (search.length < 2) return { page: [], isDone: true, continueCursor: "" };
-    const encoreFilter = args.encore && ["1", "2", "3"].includes(args.encore);
+    const encoreFilter = args.encore && !["all", "automatic"].includes(args.encore);
     const pageOpts = encoreFilter
       ? { ...args.paginationOpts, numItems: Math.min(args.paginationOpts.numItems, ENCORE_FILTER_SCAN_PAGE) }
       : args.paginationOpts;
@@ -317,20 +347,19 @@ export const searchMessages = query({
       const progress = await earnedEncoreProgress(ctx, account);
       const earnedEncoreLevel = progress.completed;
       const effectiveEncore = account.adminEncoreLevel ?? earnedEncoreLevel;
-      const encoreMatch = !args.encore || args.encore === "all" ||
-        (args.encore === "automatic" ? account.adminEncoreLevel == null : earnedEncoreLevel !== null && String(earnedEncoreLevel) === args.encore);
+      const encoreMatch = encoreFilterMatches(args.encore, account, earnedEncoreLevel);
       if (!tierFilterMatches(args.tier, subscriptionTier)) continue;
       if (!encoreMatch) continue;
       if (args.verification && args.verification !== "all" && (args.verification === "verified" ? !verified : verified)) continue;
       if (!(args.filter === "all" || args.filter === "members" && tier !== "standard" || args.filter === "verified" && verified || args.filter === "pending" && !verified)) continue;
       page.push({
         id: account._id, email: account.email, name: account.name ?? "", createdAt: account.createdAt,
-        tier, override: account.adminMembershipTier ?? "automatic", encoreOverride: account.adminEncoreLevel == null ? "automatic" : String(account.adminEncoreLevel),
+        tier, override: account.adminMembershipTier ?? "automatic", encoreOverride: account.adminEncoreLevel == null ? "automatic" : String(account.adminEncoreLevel), accessRevision: account.adminEncoreRevision ?? 0,
         blocked: account.blockedAt != null, blockedReason: account.blockedReason ?? "", blockedAt: account.blockedAt ?? null, restrictionClass: account.restrictionClass ?? null, restrictionRevision: account.restrictionRevision ?? 0, restrictionNoticeId: account.restrictionNoticeId ?? null, hasSubscription: !!account.stripeSubscriptionId,
         earnedEncoreLevel, encoreLevel: effectiveEncore, visualTier: customerAdminVisual(account, earnedEncoreLevel ?? undefined),
         subscriptionTier, verified, verifiedUntil: badge?.expiresAt ?? null, starred: account.adminStarred === true,
         avatarUrl: account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : account.googleAvatarUrl ?? null,
-        matchedMessage: message.text.slice(0, 150),
+        matchedMessage: emailSafeMessage(message).text.slice(0, 150),
       });
     }
     return { ...result, page };
@@ -365,7 +394,7 @@ export const directoryMetrics = query({
       return { id, activeRentals: Math.min(count, 100), activeRentalsMore: count > 100,
         credit: credits.reduce((n: number, c: any) => n + c.availablePence, 0) / 100,
         unreadMessages: Math.min(100, unreadThreads.reduce((n, thread, index) => n + (validUnread[index] ? thread.unreadOwner ?? 0 : 0), 0)),
-        lastMessage: typeof latestThread?.lastMessage === "string" ? latestThread.lastMessage.slice(0, 150) : null,
+        lastMessage: latestThread ? (await emailSafeThreadPreview(ctx, latestThread))?.slice(0, 150) ?? null : null,
       };
     }));
   },
@@ -407,6 +436,7 @@ export const search = query({
             : "standard",
           override: a.adminMembershipTier ?? "automatic",
           encoreOverride: a.adminEncoreLevel == null ? "automatic" : String(a.adminEncoreLevel),
+          accessRevision: a.adminEncoreRevision ?? 0,
           blocked: a.blockedAt != null,
           restrictionClass: a.restrictionClass ?? null,
           blockedReason: a.blockedReason ?? "",
@@ -427,6 +457,7 @@ export const setLevel = mutation({
     accountId: v.id("accounts"),
     level,
     expectedLevel: level,
+    expectedRevision: v.optional(v.number()),
     reason: v.string(),
   },
   handler: async (ctx, a) => {
@@ -436,6 +467,9 @@ export const setLevel = mutation({
     const reason = a.reason.trim();
     if (!reason || reason.length > 500)
       throw Error("Add a reason of up to 500 characters.");
+    if (!Number.isSafeInteger(a.expectedRevision) || a.expectedRevision! < 0) throw Error("Refresh the page and review rental access before saving.");
+    if (a.expectedRevision !== (account.adminEncoreRevision ?? 0))
+      throw Error("Membership access changed in another session. Review the current level and try again.");
     if (
       account.adminMembershipTier === a.level ||
       (!account.adminMembershipTier && a.level === "automatic")
@@ -445,6 +479,9 @@ export const setLevel = mutation({
       throw Error("Membership access changed in another session. Review the current level and try again.");
     await ctx.db.patch(account._id, {
       adminMembershipTier: a.level === "automatic" ? undefined : a.level,
+      adminEncoreRevision: (account.adminEncoreRevision ?? 0) + 1,
+      adminEncoreRequestId: undefined,
+      adminEncoreRequestFingerprint: undefined,
     });
     await ctx.db.insert("account_admin_changes", {
       accountId: account._id,
@@ -463,14 +500,28 @@ export const setEncoreLevel = mutation({
     level: v.union(v.literal("automatic"), v.literal(1), v.literal(2), v.literal(3)),
     expectedLevel: v.union(v.literal("automatic"), v.literal(1), v.literal(2), v.literal(3)),
     reason: v.string(),
+    bookingId: v.optional(v.id("bookings")),
+    expectedRevision: v.optional(v.number()),
+    requestId: v.optional(v.string()),
   },
   handler: async (ctx, a) => {
     await authorizeCustomerWrite(ctx, a.token, "accountAdmin.setEncoreLevel");
     const account = await ctx.db.get(a.accountId);
     if (!account) throw Error("Account no longer exists.");
+    if (a.bookingId && !await rentalOwnedByAccount(ctx, await ctx.db.get(a.bookingId), account)) throw Error("Conversation unavailable.");
     const reason = a.reason.trim();
     if (!reason || reason.length > 500)
       throw Error("Add a reason of up to 500 characters.");
+    const revision = account.adminEncoreRevision ?? 0;
+    const fingerprint = JSON.stringify([a.accountId, a.bookingId ?? null, a.level, a.expectedLevel, reason]);
+    if (!Number.isSafeInteger(a.expectedRevision) || a.expectedRevision! < 0 || a.bookingId && (!a.requestId || !/^[a-f0-9-]{36}$/i.test(a.requestId))) throw Error("Refresh the Encore proposal before confirming.");
+    if (a.bookingId) {
+      if (account.adminEncoreRequestId === a.requestId) {
+        if (revision === a.expectedRevision! + 1 && account.adminEncoreRequestFingerprint === fingerprint && (account.adminEncoreLevel ?? "automatic") === a.level) return;
+        throw Error("This Encore request no longer matches the saved change.");
+      }
+    }
+    if (revision !== a.expectedRevision) throw Error("Encore access changed in another session. Review the current level and try again.");
     if (
       account.adminEncoreLevel === a.level ||
       (account.adminEncoreLevel == null && a.level === "automatic")
@@ -480,6 +531,9 @@ export const setEncoreLevel = mutation({
       throw Error("Encore access changed in another session. Review the current level and try again.");
     await ctx.db.patch(account._id, {
       adminEncoreLevel: a.level === "automatic" ? undefined : a.level,
+      adminEncoreRevision: revision + 1,
+      adminEncoreRequestId: a.bookingId ? a.requestId : undefined,
+      adminEncoreRequestFingerprint: a.bookingId ? fingerprint : undefined,
     });
     await ctx.db.insert("account_admin_changes", {
       accountId: account._id,
@@ -502,6 +556,7 @@ export const setRentalAccess = mutation({
     expectedLevel: level,
     encoreLevel: v.union(v.literal("automatic"), v.literal(1), v.literal(2), v.literal(3)),
     expectedEncoreLevel: v.union(v.literal("automatic"), v.literal(1), v.literal(2), v.literal(3)),
+    expectedRevision: v.optional(v.number()),
     reason: v.string(),
   },
   handler: async (ctx, args) => {
@@ -513,7 +568,8 @@ export const setRentalAccess = mutation({
 
     const currentLevel = account.adminMembershipTier ?? "automatic";
     const currentEncore = account.adminEncoreLevel == null ? "automatic" : account.adminEncoreLevel;
-    if (currentLevel !== args.expectedLevel || currentEncore !== args.expectedEncoreLevel)
+    if (!Number.isSafeInteger(args.expectedRevision) || args.expectedRevision! < 0) throw Error("Refresh the page and review rental access before saving.");
+    if (args.expectedRevision !== (account.adminEncoreRevision ?? 0) || currentLevel !== args.expectedLevel || currentEncore !== args.expectedEncoreLevel)
       throw Error("Membership access changed in another session. Review both current levels and try again.");
 
     const nextEncore = args.encoreLevel === "automatic" ? undefined : args.encoreLevel;
@@ -524,6 +580,9 @@ export const setRentalAccess = mutation({
     await ctx.db.patch(account._id, {
       ...(levelChanged ? { adminMembershipTier: args.level === "automatic" ? undefined : args.level } : {}),
       ...(encoreChanged ? { adminEncoreLevel: nextEncore } : {}),
+      adminEncoreRevision: (account.adminEncoreRevision ?? 0) + 1,
+      adminEncoreRequestId: undefined,
+      adminEncoreRequestFingerprint: undefined,
     });
     const at = Date.now();
     if (levelChanged) await ctx.db.insert("account_admin_changes", {
@@ -587,10 +646,12 @@ export const updateProfile = mutation({
     };
     const changed = (Object.keys(next) as Array<keyof typeof next>).filter((field) => current[field] !== next[field]);
     if (!changed.length) return { updated: false };
+    const identityNameChanged = await revokeChangedProfileVerification(ctx, account, next.name);
     await ctx.db.patch(account._id, {
       name: next.name ?? undefined,
       phone: next.phone ?? undefined,
       address: next.address ?? undefined,
+      ...(identityNameChanged ? { rentalVerification: undefined, idVerified: false } : {}),
     });
     // Keep the audit entry free of contact values; the current account row is
     // authoritative and the audit records which fields were changed.
@@ -685,28 +746,30 @@ export const setBlocked = mutation({
 });
 export const history = query({
   args: { token: v.string(), accountId: v.id("accounts") },
-  handler: async (ctx, a) =>
-    await customerReadAuthorized(ctx, a.token)
-      ? ctx.db
+  handler: async (ctx, a) => ({
+    accountId: a.accountId,
+    items: await customerReadAuthorized(ctx, a.token)
+      ? await ctx.db
           .query("account_admin_changes")
           .withIndex("by_account", (q) => q.eq("accountId", a.accountId))
           .order("desc")
           .take(10)
       : [],
+  }),
 });
 
 export const verificationReviews = query({
   args:{token:v.string(),accountId:v.id("accounts")},
   handler:async(ctx,args)=>{
     if(!await customerReadAuthorized(ctx,args.token))throw Error("unauthorized");
-    const account=await ctx.db.get(args.accountId);if(!account)return {items:[],more:false};
+    const account=await ctx.db.get(args.accountId);if(!account)return {accountId:args.accountId,items:[],more:false};
     const statuses=["pending_verification","confirmed","active"] as const;
     const groups=await Promise.all(statuses.flatMap(status=>[
       ctx.db.query("bookings").withIndex("by_account_verification_review",q=>q.eq("accountId",account._id).eq("idVerifyStatus","manual_review").eq("verificationProvider","didit").eq("status",status)).order("desc").take(21),
       ctx.db.query("bookings").withIndex("by_guest_verification_review",q=>q.eq("guestEmail",account.email.trim().toLowerCase()).eq("accountId",undefined).eq("idVerifyStatus","manual_review").eq("verificationProvider","didit").eq("status",status)).order("desc").take(21),
     ]));
     const rows=groups.flat().sort((left,right)=>right._creationTime-left._creationTime);
-    return {items:rows.slice(0,20).map(booking=>({id:booking._id,title:booking.lineItems?.[0]?.title??"Rental request",start:booking.lineItems?.length?Math.min(...booking.lineItems.map(line=>line.start)):null})),more:rows.length>20};
+    return {accountId:args.accountId,items:rows.slice(0,20).map(booking=>({id:booking._id,title:booking.lineItems?.[0]?.title??"Rental request",start:booking.lineItems?.length?Math.min(...booking.lineItems.map(line=>line.start)):null})),more:rows.length>20};
   },
 });
 
@@ -776,7 +839,7 @@ export const detail = query({
       await Promise.all(
         threads.map(async (thread) =>
           !thread.bookingId ||
-          belongsToRentalAccount(await ctx.db.get(thread.bookingId), account)
+          await rentalOwnedByAccount(ctx,await ctx.db.get(thread.bookingId), account)
             ? thread
             : null,
         ),
@@ -805,34 +868,45 @@ export const detail = query({
           .reduce((n: number, c: any) => n + c.availablePence, 0) / 100,
       rentals: rentalRows,
       rentalsMore: bookings.length > 100,
-      conversations: conversations
+      conversations: await Promise.all(conversations
         .sort((a, b) => b.updatedAt - a.updatedAt)
-        .map((t) => ({
+        .map(async (t) => ({
           id: t._id,
           bookingId: t.bookingId ?? null,
-          lastMessage: t.lastMessage ?? "No messages yet",
+          lastMessage: await emailSafeThreadPreview(ctx, t) ?? "No messages yet",
           lastSender: t.lastSender ?? null,
           updatedAt: t.updatedAt,
           unread: t.unreadOwner ?? 0,
-        })),
+        }))),
       notes: notes.map((n) => ({ id: n._id, text: n.text, at: n.at })),
     };
   },
 });
 
 export const addNote = mutation({
-  args: { token: v.string(), accountId: v.id("accounts"), text: v.string() },
+  args: { token: v.string(), accountId: v.id("accounts"), text: v.string(), requestId: v.optional(v.string()), bookingId: v.optional(v.id("bookings")) },
   handler: async (ctx, args) => {
     await authorizeCustomerWrite(ctx, args.token, "accountAdmin.addNote");
-    if (!(await ctx.db.get(args.accountId)))
+    const account = await ctx.db.get(args.accountId);
+    if (!account)
       throw Error("Account no longer exists.");
+    if (args.bookingId && !(await rentalOwnedByAccount(ctx, await ctx.db.get(args.bookingId), account))) throw Error("Conversation unavailable.");
     const text = args.text.trim();
     if (!text || text.length > 2000)
       throw Error("Add a note of up to 2,000 characters.");
+    if (args.requestId) {
+      if (!/^[a-f0-9-]{36}$/i.test(args.requestId)) throw Error("Invalid note request.");
+      const existing = await ctx.db.query("account_admin_notes").withIndex("by_request", q => q.eq("requestId", args.requestId)).unique();
+      if (existing) {
+        if (existing.accountId !== args.accountId || existing.bookingId !== args.bookingId || existing.text !== text) throw Error("Note request does not match.");
+        return existing._id;
+      }
+    }
     return ctx.db.insert("account_admin_notes", {
       accountId: args.accountId,
       text,
       at: Date.now(),
+      ...(args.requestId ? { requestId: args.requestId, ...(args.bookingId ? { bookingId: args.bookingId } : {}) } : {}),
     });
   },
 });

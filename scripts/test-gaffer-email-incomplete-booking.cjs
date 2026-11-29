@@ -1,0 +1,339 @@
+const assert = require("node:assert/strict");
+const { load, put, db, setMock } = require("./lib/rentalTestHarness.cjs");
+
+let answerFacts = "";
+let chatAccount = null;
+let accounts;
+setMock("convex/browser", {
+  ConvexHttpClient: class {
+    async query(name, args) {
+      if (name === "settings.get") return { openingHours: "09:00–22:00", deliveryMaxKm: 30 };
+      if (name === "accounts.me") return { email: chatAccount?.email, name: "Renter", favorites: [] };
+      if (name === "accounts.myBookings") {
+        return accounts.myBookings.handler({ db }, args);
+      }
+      throw new Error("No external Convex calls in this fixture");
+    }
+    async action() { throw new Error("No external Convex calls in this fixture"); }
+  },
+});
+setMock("@/lib/ai", {
+  generateBotObject: async ({ prompt }) => {
+    if (prompt.startsWith("You parse")) return {
+      intent: "other", subject: "", itemTypes: [], cameraModel: "", pricePref: "any", requests: [], requirementsComplete: true,
+    };
+    answerFacts = prompt;
+    return { reply: "I can help with your rental.", suggestions: [], humanRequested: false, additionalAnswer: "" };
+  },
+});
+
+process.env.INBOUND_EMAIL_SECRET = "email-context-fixture-secret";
+process.env.OPENROUTER_API_KEY = "synthetic-no-provider-calls";
+process.env.NEXT_PUBLIC_CONVEX_URL = "https://example.invalid";
+
+const inbox = load("convex/emailInbox.ts");
+accounts = load("convex/accounts.ts");
+const chat = load("convex/chat.ts");
+const { handleChat } = load("src/lib/gaffer.ts");
+const renterEmail = "renter@example.invalid";
+const renter = put("accounts", { email: renterEmail, emailVerifiedAt: Date.now() - 1000, name: "Renter" });
+const start = Date.UTC(2030, 0, 10);
+const end = Date.UTC(2030, 0, 12);
+const booking = put("bookings", {
+  accountId: renter._id,
+  guestEmail: renterEmail,
+  status: "confirmed",
+  paidConfirmedAt: Date.now(),
+  idVerifyStatus: "verified",
+  idVerifiedAt: Date.now(),
+  verificationProvider: "didit",
+  idVerificationSource: "didit",
+  fulfilment: "delivery",
+  deliveryLegs: "round_trip",
+  deliveryFee: 18.5,
+  lineItems: [
+    { title: "Sony FX3 camera", start, end, qty: 1, pickupTime: "09:00", returnTime: "17:00" },
+    { title: "Unverified second item", start: null, end: null, qty: 1 },
+  ],
+});
+const emailThread = put("email_threads", {
+  email: renterEmail,
+  subject: "Add an item to my rental",
+  replyKey: "d".repeat(24),
+  accountId: renter._id,
+  verifiedRenterEmail: renterEmail,
+  bookingId: booking._id,
+});
+const inbound = put("email_messages", {
+  threadId: emailThread._id,
+  bookingId: booking._id,
+  direction: "in",
+  state: "received",
+  replyCapabilityVerified: true,
+  sender: renterEmail,
+  text: "Can I add a lens to my Sony FX3 rental?",
+  at: Date.now(),
+});
+
+(async () => {
+  const claimed = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET,
+    inboundId: inbound._id,
+    humanRequested: false,
+  });
+  assert.equal(claimed.state, "claimed");
+  assert.equal(claimed.rentalContext.booking.lineItems.length, 1, "the unrepresentable source line is omitted from the safe item projection");
+  assert.equal(claimed.rentalContext.booking.lineItemsComplete, false,
+    "email projection must mark a partially omitted or truncated item list incomplete");
+
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: [{ role: "user", content: "How much did I pay for delivery?" }] }, claimed.rentalContext);
+  assert.match(answerFacts, /recorded delivery fee £18\.50/i,
+    "a question about a previously paid delivery uses the authenticated booking's recorded fee");
+
+  const answer = await handleChat({ channel: "email", messages: claimed.history }, claimed.rentalContext);
+  assert.equal(answer.booking, null,
+    "the real email handler must not attach an add-on to the only surviving line when the source booking has an omitted line");
+  assert.match(answerFacts, /item list is incomplete|item lines could not be included/i,
+    "the answer model receives an explicit warning that the projected item list is incomplete");
+
+  const paymentFollowUp = [
+    { role: "user", content: "Can you check my Sony FX3 rental?" },
+    { role: "assistant", content: "Your rental is confirmed." },
+    { role: "user", content: "How much have I paid?" },
+  ];
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: [
+    { role: "user", content: "Can you check my Sony FX3 rental?" },
+    { role: "assistant", content: "Your rental is confirmed." },
+    { role: "user", content: "Can I swap a lens?" },
+  ] }, claimed.rentalContext);
+  assert.match(answerFacts, /Sony FX3 camera/, "equipment-change follow-ups retain the verified email rental context");
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: paymentFollowUp }, claimed.rentalContext);
+  assert.match(answerFacts, /Sony FX3 camera/, "email follow-ups retain the trusted rental context");
+  assert.match(answerFacts, /recorded rental figure excluding refundable security is unavailable; do not estimate/i, "missing payment information cannot be invented");
+
+  for (const question of ["Show me my rentals", "How many bookings have I made?", "Can you show my booking history?"]) {
+    answerFacts = "";
+    await handleChat({ channel: "email", messages: [{ role: "user", content: question }] }, claimed.rentalContext);
+    assert.match(answerFacts, /Sony FX3 camera/, `email history questions need the authenticated rental facts: ${question}`);
+    assert.match(answerFacts, /RENTAL HISTORY LIMIT/, "partial history must not be presented as a complete count");
+  }
+  const spoofedMessage = put("email_messages", {
+    threadId: emailThread._id, bookingId: booking._id, direction: "in", state: "received",
+    sender: renterEmail, text: "Show me my rentals", at: Date.now(),
+  });
+  const spoofedClaim = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET, inboundId: spoofedMessage._id, humanRequested: false,
+  });
+  assert.equal(spoofedClaim.rentalContext, null, "a matching sender address without reply-capability proof grants no booking context");
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: spoofedClaim.history }, spoofedClaim.rentalContext);
+  assert.doesNotMatch(answerFacts, /Signed-in renter's rental record/, "spoofed email cannot expose rental history to the model");
+
+  const otherRenter = put("accounts", { email: "other@example.invalid", emailVerifiedAt: Date.now() - 1000 });
+  const otherBooking = put("bookings", { accountId: otherRenter._id, guestEmail: otherRenter.email, status: "confirmed", lineItems: [{ title: "Private RED camera", start, end, qty: 1 }] });
+  const wrongThread = put("email_threads", { email: renterEmail, accountId: renter._id, verifiedRenterEmail: renterEmail, bookingId: otherBooking._id, replyKey: "e".repeat(24) });
+  const wrongMessage = put("email_messages", { threadId: wrongThread._id, bookingId: otherBooking._id, direction: "in", state: "received", replyCapabilityVerified: true, sender: renterEmail, text: "Show me my rentals", at: Date.now() });
+  const wrongClaim = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: wrongMessage._id, humanRequested: false });
+  assert.equal(wrongClaim.rentalContext, null, "a valid reply capability cannot grant another account's rental");
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: wrongClaim.history }, wrongClaim.rentalContext);
+  assert.doesNotMatch(answerFacts, /Private RED camera/, "cross-account email cannot expose another renter's items");
+
+  answerFacts = "";
+  await handleChat({ channel: "email", messages: [
+    { role: "user", content: "Can you deliver my rental?" },
+    { role: "assistant", content: "Delivery may be available for your address." },
+    { role: "user", content: "Can I return it myself instead of paying for collection?" },
+  ] }, claimed.rentalContext);
+  assert.match(answerFacts, /one-way delivery with return in Trafalgar Square/i,
+    "email follow-ups receive the real one-way delivery option in the model facts");
+  assert.match(answerFacts, /delivery and collection/i,
+    "email follow-ups also receive the separately quoted round-trip option");
+
+  async function claimBookingWithLineCount(count, suffix) {
+    const repeatedLines = Array.from({ length: count }, () => ({
+      title: "Sony FX3 camera", start, end, qty: 1, pickupTime: "09:00", returnTime: "17:00",
+    }));
+    const sourceBooking = put("bookings", {
+      accountId: renter._id,
+      guestEmail: renterEmail,
+      status: "confirmed",
+      paidConfirmedAt: Date.now(),
+      idVerifyStatus: "verified",
+      idVerifiedAt: Date.now(),
+      verificationProvider: "didit",
+      idVerificationSource: "didit",
+      lineItems: repeatedLines,
+    });
+    const sourceThread = put("email_threads", {
+      email: renterEmail, subject: "Add an item", replyKey: suffix.repeat(24),
+      accountId: renter._id, verifiedRenterEmail: renterEmail, bookingId: sourceBooking._id,
+    });
+    const sourceInbound = put("email_messages", {
+      threadId: sourceThread._id, bookingId: sourceBooking._id, direction: "in", state: "received",
+      replyCapabilityVerified: true, sender: renterEmail,
+      text: "Can I add a lens to my Sony FX3 rental?", at: Date.now(),
+    });
+    const sourceClaim = await inbox.claimInbound.handler({ db }, {
+      secret: process.env.INBOUND_EMAIL_SECRET, inboundId: sourceInbound._id, humanRequested: false,
+    });
+    return { sourceBooking, sourceClaim };
+  }
+
+  const hundredLines = await claimBookingWithLineCount(100, "e");
+  assert.equal(hundredLines.sourceClaim.rentalContext.booking.lineItems.length, 100);
+  assert.equal(hundredLines.sourceClaim.rentalContext.booking.lineItemsComplete, true,
+    "the maximum supported complete email projection remains marked complete");
+  const hundredLineAnswer = await handleChat({ channel: "email", messages: hundredLines.sourceClaim.history }, hundredLines.sourceClaim.rentalContext);
+  assert.equal(hundredLineAnswer.booking.id, hundredLines.sourceBooking._id,
+    "a complete 100-line rental with one verified window keeps the established add-on link behavior");
+
+  const oneHundredOneLines = await claimBookingWithLineCount(101, "f");
+  assert.equal(oneHundredOneLines.sourceClaim.rentalContext.booking.lineItems.length, 100);
+  assert.equal(oneHundredOneLines.sourceClaim.rentalContext.booking.lineItemsComplete, false,
+    "a projection truncated at the limit is explicitly incomplete");
+  const truncatedAnswer = await handleChat({ channel: "email", messages: oneHundredOneLines.sourceClaim.history }, oneHundredOneLines.sourceClaim.rentalContext);
+  assert.equal(truncatedAnswer.booking, null,
+    "truncation cannot turn the first 100 lines into a falsely complete single-period rental");
+
+  chatAccount = put("accounts", { email: "chat-renter@example.invalid", name: "Chat renter" });
+  put("sessions", { token: "chat-context-token", accountId: chatAccount._id, expiresAt: Date.now() + 60_000 });
+  const chatBooking = put("bookings", {
+    accountId: chatAccount._id,
+    guestEmail: chatAccount.email,
+    status: "confirmed",
+    fulfilment: "delivery",
+    deliveryLegs: "round_trip",
+    deliveryFee: 18.5,
+    lineItems: [
+      null,
+      { listingId: "missing-listing", title: "Sony FX3 camera | tags: internal camera", start, end, qty: 1, pickupTime: "09:00", returnTime: "17:00" },
+    ],
+  });
+  const chatMessages = [{ role: "user", content: "Can I add a lens to my Sony FX3 rental?" }];
+  answerFacts = "";
+  await handleChat({ channel: "chat", token: "chat-context-token", messages: [{ role: "user", content: "Was I charged for delivery?" }] });
+  assert.match(answerFacts, /recorded delivery fee £18\.50/i, "a personal delivery-charge question uses the renter's booking");
+  assert.match(answerFacts, /fee record does not prove a payment or refund/i, "a recorded fee is not proof that a charge settled");
+  for (const question of ["Show me my rentals", "How many bookings have I made?", "Can you show my booking history?"]) {
+    answerFacts = "";
+    await handleChat({ channel: "chat", token: "chat-context-token", messages: [{ role: "user", content: question }] });
+    assert.match(answerFacts, /Signed-in renter's rental record/, `signed-in history questions need the account-scoped records: ${question}`);
+    assert.match(answerFacts, /RENTAL HISTORY LIMIT/, "partial history must not be presented as a complete count");
+    assert.doesNotMatch(answerFacts, /Private RED camera/, "signed-in history cannot include another account's rental");
+  }
+  const chatAnswer = await handleChat({ channel: "chat", token: "chat-context-token", messages: chatMessages });
+  assert.equal(chatAnswer.booking, null,
+    "the signed-in handler does not link an add-on when the account projection contains an omitted source line");
+  assert.match(answerFacts, /item list is incomplete|partial item list|incomplete item list/i,
+    "the signed-in handler retains the booking but tells the model its projected item list is incomplete");
+  answerFacts = "";
+  await handleChat({ channel: "chat", token: "chat-context-token", messages: paymentFollowUp });
+  assert.match(answerFacts, /does not identify a saved rental uniquely/i, "an incomplete item list cannot identify the rental for a later payment question");
+  assert.doesNotMatch(answerFacts, /recorded rental figure excluding refundable security is unavailable/i, "an unidentified rental must not be presented as the selected rental");
+
+  const accountProjection = await accounts.myBookings.handler({ db }, { token: "chat-context-token" });
+  const projectedChatBooking = accountProjection.find(row => row._id === chatBooking._id);
+  assert.equal(projectedChatBooking.lineItemsComplete, false,
+    "the renter account projection marks malformed item rows rather than crashing or declaring a complete subset");
+  assert.deepEqual(projectedChatBooking.lineItems, [],
+    "account consumers receive no misleading partial equipment list when any source row is malformed");
+  assert.equal(projectedChatBooking.requiresDroneLicence, true,
+    "an unreadable item row cannot be treated as proof that no drone licence is needed");
+  assert.equal(projectedChatBooking.start, null);
+  assert.equal(projectedChatBooking.end, null);
+  const internalProjection = await chat._gafferContext.handler({ db, scheduler: { runAfter: async () => {} } }, {
+    accountId: chatAccount._id,
+    focusBookingId: chatBooking._id,
+  });
+  assert.equal(internalProjection.catalogueWindow, null,
+    "the rental-chat projection must not construct a stock window from only the valid rows");
+  assert.equal(internalProjection.booking.lineItemsComplete, false,
+    "the rental-chat projection surfaces that one or more source lines were omitted");
+  assert.equal(internalProjection.booking.items[0].index, 1,
+    "an item after an unreadable source row keeps its original booking line index");
+  assert.equal(internalProjection.booking.items[0].title, "Sony FX3 camera", "Gaffer sees the readable listing title, not internal search tags");
+  assert.doesNotMatch(internalProjection.booking.rentalContents[0], /tags:/i, "Included-kit context does not leak search tags");
+  assert.doesNotMatch(internalProjection.booking.summary, /tags:/i, "Booking summary does not leak search tags");
+  assert.match(chatBooking.lineItems[1].title, /tags:/, "Stored booking data stays unchanged");
+  assert.equal(internalProjection.booking.dates, "item dates not fully recorded",
+    "an unknown line cannot become a misleading overall date range");
+  const replyEvidence = JSON.parse(JSON.parse(internalProjection.replyEvidence).rental);
+  assert.equal(replyEvidence.lineItemsComplete, false,
+    "the rental reply evidence snapshot preserves the incomplete-line state");
+  assert.deepEqual(replyEvidence.items[0], { invalidLine: true },
+    "the evidence snapshot retains malformed-row position without dereferencing it");
+
+  const zeroTimestampBooking = put("bookings", {
+    accountId: chatAccount._id,
+    guestEmail: chatAccount.email,
+    status: "confirmed",
+    lineItems: [{ title: "Zero timestamp fixture", start: 0, end: 0, qty: 1, pickupTime: null, returnTime: null }],
+  });
+  const zeroTimestampProjection = (await accounts.myBookings.handler({ db }, { token: "chat-context-token" }))
+    .find(row => row._id === zeroTimestampBooking._id);
+  assert.equal(zeroTimestampProjection.lineItemsComplete, true,
+    "zero-valued timestamps and explicit null clocks are not mistaken for malformed lines");
+  assert.equal(zeroTimestampProjection.start, 0);
+  assert.equal(zeroTimestampProjection.end, 0);
+  assert.equal(zeroTimestampProjection.lineItems[0].pickupTime, null,
+    "an explicit null pickup time stays null rather than inheriting a booking default");
+  assert.equal(zeroTimestampProjection.lineItems[0].returnTime, null,
+    "an explicit null return time stays null rather than inheriting a booking default");
+
+  const reversedWindowAccount = put("accounts", {
+    email: "reversed-window@example.invalid",
+    emailVerifiedAt: Date.now() - 1000,
+    name: "Reversed window renter",
+  });
+  put("sessions", { token: "reversed-window-token", accountId: reversedWindowAccount._id, expiresAt: Date.now() + 60_000 });
+  const reversedWindowBooking = put("bookings", {
+    accountId: reversedWindowAccount._id,
+    guestEmail: reversedWindowAccount.email,
+    status: "confirmed",
+    lineItems: [{ title: "Reversed camera rental", start: end, end: start, qty: 1, pickupTime: "09:00", returnTime: "17:00" }],
+  });
+  const reversedWindowProjection = (await accounts.myBookings.handler({ db }, { token: "reversed-window-token" }))
+    .find(row => row._id === reversedWindowBooking._id);
+  assert.equal(reversedWindowProjection.lineItemsComplete, false,
+    "a reversed source period is malformed rather than a complete item window");
+  assert.deepEqual(reversedWindowProjection.lineItems, [],
+    "account projection must not expose an impossible booking item period");
+  assert.equal(reversedWindowProjection.start, null);
+  assert.equal(reversedWindowProjection.end, null);
+
+  const reversedContext = await chat._gafferContext.handler({ db, scheduler: { runAfter: async () => {} } }, {
+    accountId: reversedWindowAccount._id,
+    focusBookingId: reversedWindowBooking._id,
+  });
+  assert.equal(reversedContext.booking.lineItemsComplete, false,
+    "Gaffer must receive an incomplete-data marker for a reversed source period");
+  assert.equal(reversedContext.booking.items.length, 0,
+    "Gaffer must not receive the invalid period as a rental fact");
+  assert.equal(reversedContext.catalogueWindow, null,
+    "an impossible source period cannot be reused as an add-on availability window");
+  assert.equal(reversedContext.booking.dates, "item dates not fully recorded");
+  const reversedEvidence = JSON.parse(JSON.parse(reversedContext.replyEvidence).rental);
+  assert.equal(reversedEvidence.lineItemsComplete, false,
+    "the reply evidence snapshot must not restore completeness for an impossible source period");
+  assert.deepEqual(reversedEvidence.items[0], { invalidLine: true },
+    "an impossible source period is retained only as an invalid source-line marker");
+
+  chatAccount = reversedWindowAccount;
+  const reversedWindowAnswer = await handleChat({
+    channel: "chat",
+    token: "reversed-window-token",
+    messages: [{ role: "user", content: "Can I add a lens to my camera rental?" }],
+  });
+  assert.equal(reversedWindowAnswer.booking, null,
+    "the real signed-in Gaffer handler must not attach an add-on to an impossible source period");
+  assert.match(answerFacts, /item list is incomplete|partial item list|incomplete item list/i,
+    "the answer model is told the date data is incomplete instead of seeing reversed dates");
+  console.log("PASS Gaffer email incomplete booking context: omitted source lines cannot become an add-on window");
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

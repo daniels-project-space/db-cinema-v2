@@ -1,12 +1,13 @@
 export type CurrentFaq = { q: string; a: string };
 
 export const FAQS: CurrentFaq[] = [
-  { q: "How does renting work?", a: "Browse the catalogue, choose your dates and times, add gear to your kit and complete checkout. We confirm the rental by email only after payment succeeds and required verification is approved. Until then, your account shows the status and next steps." },
-  { q: "Do you deliver across London?", a: "Yes. Delivery is quoted both ways based on distance and load — larger setups travel by van. You choose pickup or delivery at checkout and pick your time window." },
+  { q: "How does renting work?", a: "Browse the catalogue, choose your rental dates and add gear to your basket. Choose exact pickup and return times at checkout. We confirm the rental by email only after payment succeeds and required verification is approved. Until then, your account shows the status and next steps." },
+  { q: "Do you deliver across London?", a: "Delivery is available to eligible London addresses. Choose one-way delivery with return in Trafalgar Square, or delivery and collection. Checkout quotes each option using your address, dates and equipment." },
+  { q: "Do you set up equipment on delivery?", a: "No. We do not set up equipment at your location. Delivery and any collection cover transport only." },
   { q: "What about deposits and insurance?", a: "Your quote and signed agreement show the security terms for that rental. Any saved-card permission is limited to the reasons and amount recorded in those terms; it is not a bank hold, liability cap or insurance purchase. Own insurance is optional for currently declared company-owned or declared leased kit; DB’s contingent cover does not waive renter responsibility. Identity and address checks are required before handover. Existing bookings keep their accepted terms." },
   { q: "How are the rates structured?", a: "Daily, 3-day and weekly rates — the longer you rent, the lower the per-day price, applied automatically. Your quote and checkout show the total and any account benefits eligible for that rental." },
   { q: "What are your opening hours?", a: "Pickups and returns run 09:00-22:00, every day. Delivery times are arranged when you book." },
-  { q: "Can I extend or add to my booking?", a: "Yes — message us in your account and you can add compatible gear up to an hour before your rental starts, or ask about extending your dates." },
+  { q: "Can I extend or add to my booking?", a: "Message us in your account to request an extension or compatible extra gear. The team checks the dates, stock and price and must approve the request. The change is not complete until your account shows the updated rental." },
   { q: "How do cancellations work?", a: "Cancellation rules depend on the terms accepted with your rental. Open the cancellation section in your rental account or ask me to find the terms for your booking." },
 ];
 
@@ -35,16 +36,16 @@ export function faqsForSecurityPolicy(flags: GafferPolicyFlags): CurrentFaq[] {
 
   return FAQS.map((faq) => {
     if (faq.q === "How does renting work?") {
-      return { ...faq, a: "Browse the catalogue, choose rental dates and times, add equipment to your basket and complete checkout. A basket or Gaffer quote does not reserve stock. We confirm the rental by email only after payment succeeds and required verification is approved. Until then, your account shows the status and next steps." };
+      return { ...faq, a: "Browse the catalogue, choose rental dates and add equipment to your basket. Choose exact pickup and return times at checkout. A basket or Gaffer quote does not reserve stock. We confirm the rental by email only after payment succeeds and required verification is approved. Until then, your account shows the status and next steps." };
     }
     if (faq.q === "Do you deliver across London?") {
-      return { ...faq, a: "Local delivery is available for eligible addresses. The fee and available time slot depend on the address, dates and equipment, so check the quote at checkout." };
+      return { ...faq, a: "Local delivery is available for eligible addresses. Choose one-way delivery with return in Trafalgar Square, or delivery and collection. The fee and available time slot depend on your address, dates and equipment; check the quote at checkout." };
     }
     if (faq.q === "How are the rates structured?") {
       return { ...faq, a: "Rates vary by item and rental length. The listing and checkout show the applicable total and any account benefits eligible for that rental." };
     }
     if (faq.q === "Can I extend or add to my booking?") {
-      return { ...faq, a: "Message us in your account to request an extension or compatible extra gear. We need to check the dates, stock and price, and the change is not complete until your account shows the updated rental." };
+      return { ...faq, a: "Message us in your account to request an extension or compatible extra gear. The team checks the dates, stock and price and must approve the request. The change is not complete until your account shows the updated rental." };
     }
     if (faq.q === "How do cancellations work?") {
       if (flags.cancellationPolicyEnabled === true && flags.inclusiveSevenDayCancellationBoundary === true) {
@@ -62,7 +63,7 @@ export function faqsForSecurityPolicy(flags: GafferPolicyFlags): CurrentFaq[] {
     }
     if (faq.q !== "What about deposits and insurance?") return faq;
     if (setupIntent) {
-      if (flags.immediateClaimCapScaled === true) return { ...faq, a: "New rentals take no deposit or card hold. The agreed late-fee and permanent damage/loss ceiling is £50 below £1,000 replacement value, £100 from £1,000 to below £4,000, and £200 at £4,000, then rises by £100 per extra £1,000 proportionally to the penny. DB chooses whether and how much to claim, only for a supported amount actually due. Before one saved-card attempt, we send a final itemised invoice with the damage or repair/replacement description, calculation and evidence. Nothing is charged automatically after a clean, on-time return; insurance and excess are separate. Older rentals keep their signed terms." };
+      if (flags.immediateClaimCapScaled === true) return { ...faq, a: "New rentals take no deposit or card hold. The agreed ceiling for late fees and material, permanent cosmetic damage or loss beyond fair wear is £50 below £1,000 replacement value, £100 from £1,000 to below £4,000, and £200 at £4,000, then rises by £100 per extra £1,000 proportionally to the penny. DB chooses whether and how much to claim, only for a supported amount actually due. Before one saved-card attempt, we send a final itemised invoice with the damage or repair/replacement description, calculation and evidence. Nothing is charged automatically after a clean, on-time return; insurance and excess are separate. Older rentals keep their signed terms." };
       return { ...faq, a: "New rentals under the saved-card policy have no upfront deposit and reserve no card funds. The saved-card ceiling is £50 below £1,000 replacement value, £100 from £1,000 to below £4,000, and £200 at £4,000 or more. It applies only to evidenced, itemised late-return charges or severe permanent cosmetic damage or loss. An authorised team member sends an itemised notice before one immediate attempt within 30 days after return; the bank may decline it or require authentication. No claim is automatically charged for an on-time return without a reported issue. Insurance claims and excess are separate. Membership or a free trial does not itself grant a waiver or claim permission; the exact terms are accepted separately with each rental. Existing bookings keep their signed terms." };
     }
     if (cardHold) {

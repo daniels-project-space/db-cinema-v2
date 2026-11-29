@@ -1,11 +1,25 @@
 import { CREDIT_FUNDING_VERSION, SINGLE_BENEFIT_VERSION } from "../../shared/rentalBenefits";
-import { checkoutCreditSources, checkoutLineAllocation } from "../../shared/checkoutLineAllocation";
+import { checkoutCreditSources, checkoutLineAllocation, rentalDiscountPickupDates } from "../../shared/checkoutLineAllocation";
 import { weekendDays } from "../../shared/membership";
 import { rentalPricingDays } from "../../shared/rentalDuration";
+import { bookingStockLines } from "../../shared/rentalWindow";
 import { quote as pricingQuote } from "./pricing";
 
 type Source = { creditId: any; amountPence: number; kind: "refund" | "earned"; membershipGrantId?: any; membershipInvoiceId?: string };
 type Restore = Source | { amountPence: number; kind: "membership"; membershipGrantId: any; membershipInvoiceId: string };
+
+function assertFundingIdentities(booking: any) {
+  if (booking.fundingIdentityVersion === undefined) return;
+  if (booking.fundingIdentityVersion !== "line-id-v1" || !Array.isArray(booking.lineItems) || !Array.isArray(booking.checkoutLineFunding) || booking.lineItems.length !== booking.checkoutLineFunding.length)
+    throw Error("The original item funding identity cannot be verified; manual settlement review is required.");
+  const identities = new Set<string>();
+  for (let index = 0; index < booking.lineItems.length; index++) {
+    const identity = booking.lineItems[index]?.lineInstanceId;
+    if (typeof identity !== "string" || !identity || identities.has(identity) || booking.checkoutLineFunding[index]?.lineInstanceId !== identity)
+      throw Error("The original item funding identity cannot be verified; manual settlement review is required.");
+    identities.add(identity);
+  }
+}
 
 /** A referral reward is a durable, account-bound offer record. Reprice it only
  * while that exact reward is still linked to this booking and its stored
@@ -50,6 +64,7 @@ async function weekendDiscountForLines(ctx: any, lines: any[]) {
 
 /** Derive a one-item quote only from checkout's exact funding snapshot. */
 export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number, replacement: any) {
+  assertFundingIdentities(booking);
   const line = booking.lineItems?.[lineIndex], funding = booking.checkoutLineFunding?.[lineIndex];
   if (!Number.isSafeInteger(lineIndex) || lineIndex < 0 || !line || !funding || booking.checkoutLineFunding.length !== booking.lineItems.length)
     throw Error("The original item funding is unavailable; manual settlement review is required.");
@@ -59,6 +74,9 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
     throw Error("The original item no longer matches its funding snapshot; manual settlement review is required.");
   if (!replacement || !replacement.listingId || replacement.start !== line.start || replacement.end !== line.end || replacement.qty !== line.qty)
     throw Error("A replacement must retain the original item's dates and quantity.");
+  const effectiveLine = bookingStockLines<any>(booking)[lineIndex];
+  if (["pickupTime", "returnTime"].some(field => (replacement[field] ?? null) !== (effectiveLine[field] ?? null)))
+    throw Error("A replacement must retain the original item's pickup and return times.");
   const gross = pence(funding.gross), discount = pence(funding.discount), membership = pence(funding.membershipCredit), accountCredit = pence(funding.accountCredit), card = pence(funding.card), nextGross = pence(replacement.lineTotal);
   let nextDiscount = 0;
   if (booking.benefitKind === "weekend" || booking.benefitKind === "loyalty" || booking.benefitKind === "earned_credit" && booking.lineItems.length > 1 || booking.benefitKind === "referral_reward") {
@@ -74,7 +92,8 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
     if ((!weekendBenefit && rule?.version !== "encore-percent-v1") || !validPercent || pence(booking.membershipSignupOfferSaving ?? 0) !== 0)
       throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
     if (booking.lineItems.length > 1) {
-      const memberCredit=pence(booking.membershipCreditApplied ?? 0),refundCredit=pence(booking.refundCreditApplied ?? 0),earnedCredit=pence(booking.earnedCreditApplied ?? 0),creditTotal=refundCredit+earnedCredit,delivery=pence(booking.deliveryFee ?? 0);
+      const memberCredit=pence(booking.membershipCreditApplied ?? 0),refundCredit=pence(booking.refundCreditApplied ?? 0),earnedCredit=pence(booking.earnedCreditApplied ?? 0),creditTotal=refundCredit+earnedCredit,delivery=pence(booking.deliveryFee ?? 0)+pence(booking.sameDayFee ?? 0);
+      if(!Number.isSafeInteger(delivery))throw Error("The original non-item fees are invalid.");
       if (!Number.isSafeInteger(creditTotal+memberCredit) || pence(booking.creditApplied ?? 0)!==creditTotal+memberCredit || booking.pricingVersion!==CREDIT_FUNDING_VERSION&&!earnedBenefit&&(memberCredit!==0||earnedCredit!==0) || !Array.isArray(booking.creditAllocations) || !Array.isArray(booking.checkoutLineCreditSources))
         throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
       const rows = booking.checkoutLineFunding.map((row:any,index:number)=>{
@@ -87,8 +106,6 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
       const expectedOriginalDiscount=weekendBenefit?await weekendDiscountForLines(ctx,booking.lineItems):Math.round(originalGross*rule.percent/100);
       if(!Number.isSafeInteger(originalGross) || !Number.isSafeInteger(originalDiscount) || !Number.isSafeInteger(originalGross*rule.percent) || pence(booking.subtotal)!==originalGross || pence(booking.discount)!==originalDiscount || originalDiscount!==expectedOriginalDiscount || weekendBenefit&&pence(booking.weekendSaving??0)!==expectedOriginalDiscount)
         throw Error("The original basket discount does not balance; manual settlement review is required.");
-      let originalRemaining=originalDiscount;
-      for(const row of rows){const expected=Math.min(row.gross,originalRemaining);originalRemaining-=expected;if(row.discount!==expected)throw Error("The original basket discount allocation cannot be verified.");}
       const sourceRows:Source[]=[],sourceAmounts=new Map<string,{allocated:number;original:number}>();
       for(const allocation of booking.creditAllocations){
         const amount=pence(allocation.amount),credit=await ctx.db.get(allocation.creditId);
@@ -103,8 +120,8 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
       if(sourceRows.filter(row=>row.kind==="refund").reduce((sum,row)=>sum+row.amountPence,0)!==refundCredit || sourceRows.filter(row=>row.kind==="earned").reduce((sum,row)=>sum+row.amountPence,0)!==earnedCredit)throw Error("The original credit sources do not balance.");
       let memberGrant:any;
       if(memberCredit){memberGrant=booking.membershipCreditGrantId&&await ctx.db.get(booking.membershipCreditGrantId);if(!memberGrant || !booking.accountId || String(memberGrant.accountId)!==String(booking.accountId) || !memberGrant.invoiceId || (memberGrant.initialCreditAppliedPence??0)<memberCredit)throw Error("The original membership credit grant cannot be verified.");}
-      const originalAllocation=checkoutLineAllocation(rows.map((entry:any)=>entry.gross/100),[delivery/100],originalDiscount/100,memberCredit/100,creditTotal/100);
-      if(rows.some((entry:any,index:number)=>pence(originalAllocation[index].membershipCredit)!==entry.member || pence(originalAllocation[index].accountCredit)!==entry.credit || pence(originalAllocation[index].card)!==entry.card))throw Error("The original basket credit allocation cannot be verified.");
+      const originalAllocation=checkoutLineAllocation(rows.map((entry:any)=>entry.gross/100),[delivery/100],originalDiscount/100,memberCredit/100,creditTotal/100,[],rentalDiscountPickupDates(booking.discountAllocationVersion,booking.lineItems));
+      if(rows.some((entry:any,index:number)=>pence(originalAllocation[index].discount)!==entry.discount || pence(originalAllocation[index].membershipCredit)!==entry.member || pence(originalAllocation[index].accountCredit)!==entry.credit || pence(originalAllocation[index].card)!==entry.card))throw Error("The original basket credit allocation cannot be verified.");
       const originalSources=checkoutCreditSources(originalAllocation,sourceRows.map(row=>({creditId:row.creditId,amount:row.amountPence/100,kind:row.kind}))).map(row=>({...row,lineIndex:row.lineIndex===rows.length?-1:row.lineIndex}));
       const totals=(parts:any[])=>{const result=new Map<string,number>();for(const part of parts){if(!Number.isSafeInteger(part.lineIndex) || part.lineIndex < -1 || part.lineIndex >= rows.length || !["refund","earned"].includes(part.kind))throw Error("Invalid original credit source.");const key=JSON.stringify([part.lineIndex,String(part.creditId),part.kind]);result.set(key,(result.get(key)??0)+pence(part.amount));}return JSON.stringify([...result.entries()].sort(([left],[right])=>left.localeCompare(right)));};
       if(totals(originalSources)!==totals(booking.checkoutLineCreditSources))throw Error("The original basket credit sources cannot be verified.");
@@ -114,7 +131,7 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
       const nextTotalDiscount=weekendBenefit?await weekendDiscountForLines(ctx,nextLines):Math.round(nextSubtotal*rule.percent/100);
       const nextMember=Math.min(memberCredit,nextSubtotal-nextTotalDiscount),creditCapacity=nextSubtotal-nextTotalDiscount-nextMember+delivery;
       if(!Number.isSafeInteger(creditCapacity) || !Number.isSafeInteger(originalGross-originalDiscount+delivery))throw Error("The basket funding total is invalid.");
-      const nextCredit=Math.min(creditTotal,creditCapacity),nextAllocation=checkoutLineAllocation(rows.map((entry:any,index:number)=>(index===lineIndex?nextGross:entry.gross)/100),[delivery/100],nextTotalDiscount/100,nextMember/100,nextCredit/100);
+      const nextCredit=Math.min(creditTotal,creditCapacity),nextAllocation=checkoutLineAllocation(rows.map((entry:any,index:number)=>(index===lineIndex?nextGross:entry.gross)/100),[delivery/100],nextTotalDiscount/100,nextMember/100,nextCredit/100,[],rentalDiscountPickupDates(booking.discountAllocationVersion,nextLines));
       let creditRemaining=nextCredit;
       const retained:Source[]=[],restore:Restore[]=[];
       for(const source of sourceRows){const kept=Math.min(source.amountPence,creditRemaining);creditRemaining-=kept;if(kept)retained.push({...source,amountPence:kept});if(source.amountPence>kept)restore.push({...source,amountPence:source.amountPence-kept});}
@@ -149,10 +166,11 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
   }
   const recordedTotals = new Map<string, number>();
   for (const part of booking.checkoutLineCreditSources ?? []) {
+    if (!Number.isSafeInteger(part.lineIndex) || part.lineIndex < -1 || part.lineIndex >= booking.lineItems.length) throw Error("The original credit source allocation cannot be verified.");
     const key = `${part.creditId}:${part.kind}`;
     recordedTotals.set(key, (recordedTotals.get(key) ?? 0) + pence(part.amount));
   }
-  for (const [key, amount] of recordedTotals) if (amount > (allocationTotals.get(key) ?? 0)) throw Error("The original credit source allocation cannot be verified.");
+  if (allocationTotals.size !== recordedTotals.size || [...allocationTotals].some(([key, amount]) => !Number.isSafeInteger(amount) || recordedTotals.get(key) !== amount)) throw Error("The original credit source allocation cannot be verified.");
   const sources: Source[] = [];
   for (const part of (booking.checkoutLineCreditSources ?? []).filter((entry: any) => entry.lineIndex === lineIndex)) {
     if (!booking.accountId || !["refund", "earned"].includes(part.kind)) throw Error("Invalid original credit source.");
@@ -195,12 +213,14 @@ export async function quoteSwapFunding(ctx: any, booking: any, lineIndex: number
 
 /** Quote all selected row replacements once against the original basket funding. */
 export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { lineIndex: number; action?: "replace" | "remove"; oldLine: any; newLine?: any | null }[]) {
+  assertFundingIdentities(booking);
   const rows = booking.lineItems, funding = booking.checkoutLineFunding;
   if (!Array.isArray(rows) || !rows.length || rows.length > 100 || !Array.isArray(funding) || funding.length !== rows.length || !Array.isArray(changes) || changes.length < 1 || changes.length > 16)
     throw Error("The equipment change basket needs manual settlement review.");
   if (![SINGLE_BENEFIT_VERSION,CREDIT_FUNDING_VERSION].includes(booking.pricingVersion) || pence(booking.membershipSignupOfferSaving ?? 0) !== 0)
     throw Error("This booking's selected benefit cannot be safely repriced automatically; manual settlement review is required.");
 
+  const effectiveRows = bookingStockLines<any>(booking);
   const indices = new Set<number>();
   for (const change of changes) {
     if (!Number.isSafeInteger(change.lineIndex) || change.lineIndex < 0 || change.lineIndex >= rows.length || indices.has(change.lineIndex))
@@ -215,7 +235,7 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
     } else if (action === "replace") {
       if (!change.newLine || String(change.newLine.listingId) === String(original.listingId)) throw Error("Choose a different replacement for each selected item.");
       for (const field of ["start", "end", "pickupTime", "returnTime", "qty"] as const)
-        if ((change.newLine[field] ?? null) !== (original[field] ?? null)) throw Error("Each replacement must keep its original quantity and rental times.");
+        if ((change.newLine[field] ?? null) !== (effectiveRows[change.lineIndex][field] ?? null)) throw Error("Each replacement must keep its original quantity and rental times.");
     } else {
       throw Error("Choose a supported equipment change.");
     }
@@ -231,7 +251,8 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
   const originalSubtotal = originalRows.reduce((sum: number, row: any) => sum + row.gross, 0);
   const originalDiscount = originalRows.reduce((sum: number, row: any) => sum + row.discount, 0);
   const membership = pence(booking.membershipCreditApplied ?? 0), refundCredit = pence(booking.refundCreditApplied ?? 0), earnedCredit = pence(booking.earnedCreditApplied ?? 0);
-  const accountCredit = refundCredit + earnedCredit, delivery = pence(booking.deliveryFee ?? 0);
+  const accountCredit = refundCredit + earnedCredit, delivery = pence(booking.deliveryFee ?? 0) + pence(booking.sameDayFee ?? 0);
+  if (!Number.isSafeInteger(delivery)) throw Error("The original non-item fees are invalid.");
   if (!Number.isSafeInteger(originalSubtotal) || !Number.isSafeInteger(originalDiscount) || pence(booking.subtotal) !== originalSubtotal || pence(booking.discount) !== originalDiscount || pence(booking.creditApplied ?? 0) !== membership + accountCredit)
     throw Error("The original basket total does not reconcile; manual settlement review is required.");
 
@@ -279,8 +300,8 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
       throw Error("The original membership credit grant cannot be verified.");
   }
 
-  const originalAllocation = checkoutLineAllocation(originalRows.map((row: any) => row.gross / 100), [delivery / 100], originalDiscount / 100, membership / 100, accountCredit / 100);
-  if (originalRows.some((row: any, index: number) => pence(originalAllocation[index].membershipCredit) !== row.member || pence(originalAllocation[index].accountCredit) !== row.credit || pence(originalAllocation[index].card) !== row.card))
+  const originalAllocation = checkoutLineAllocation(originalRows.map((row: any) => row.gross / 100), [delivery / 100], originalDiscount / 100, membership / 100, accountCredit / 100, [], rentalDiscountPickupDates(booking.discountAllocationVersion, rows));
+  if (originalRows.some((row: any, index: number) => pence(originalAllocation[index].discount) !== row.discount || pence(originalAllocation[index].membershipCredit) !== row.member || pence(originalAllocation[index].accountCredit) !== row.credit || pence(originalAllocation[index].card) !== row.card))
     throw Error("The original basket credit allocation cannot be verified.");
   const normalizeSources = (parts: any[]) => {
     const totals = new Map<string, number>();
@@ -310,7 +331,7 @@ export async function quoteSwapBasketFunding(ctx: any, booking: any, changes: { 
     : Math.round(nextSubtotal * percent / 100);
   const nextMembership = Math.min(membership, nextSubtotal - nextDiscount);
   const nextAccountCredit = Math.min(accountCredit, nextSubtotal - nextDiscount - nextMembership + delivery);
-  const allocation = checkoutLineAllocation(nextGross.map((amount: number) => amount / 100), [delivery / 100], nextDiscount / 100, nextMembership / 100, nextAccountCredit / 100);
+  const allocation = checkoutLineAllocation(nextGross.map((amount: number) => amount / 100), [delivery / 100], nextDiscount / 100, nextMembership / 100, nextAccountCredit / 100, [], rentalDiscountPickupDates(booking.discountAllocationVersion, nextLines));
   const sourceByKey = new Map<string, Source>();
   for (const source of sourceRows) sourceByKey.set(`${String(source.creditId)}:${source.kind}`, source);
   let remainingCredit = nextAccountCredit;
@@ -409,9 +430,10 @@ export async function restoreSwapCredit(ctx: any, booking: any, swapId: string, 
       const source = await ctx.db.get(part.creditId);
       if (!source || String(source.accountId) !== String(account._id) || (source.kind ?? "earned") !== part.kind || String(source.membershipGrantId ?? "") !== String(part.membershipGrantId ?? "")) throw Error("The original credit source changed.");
     }
-    const offset = grant?.revokedPence ? Math.min(part.amountPence, account.membershipCreditDebtPence ?? 0) : 0;
+    const debt = membershipCreditDebt(account);
+    const offset = grant?.revokedPence ? Math.min(part.amountPence, debt) : 0;
     if (offset) {
-      await ctx.db.patch(account._id, { membershipCreditDebtPence: (account.membershipCreditDebtPence ?? 0) - offset });
+      await ctx.db.patch(account._id, { membershipCreditDebtPence: membershipCreditDebt(account, -offset) });
       account = await ctx.db.get(account._id);
     }
     const issued = part.amountPence - offset;
@@ -421,3 +443,4 @@ export async function restoreSwapCredit(ctx: any, booking: any, swapId: string, 
     await ctx.db.insert("credit_issues", { requestId: `rental-swap-${swapId}`, bookingId: booking._id, accountId: account._id, creditId, amountPence: issued, reason: "Item swap · previously used credit restored", createdAt: now, expiresAt });
   }
 }
+import { membershipCreditDebt } from "./creditLedger";

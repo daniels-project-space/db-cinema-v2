@@ -113,7 +113,7 @@ const response = (status, body) => ({ ok: status >= 200 && status < 300, status,
     });
     assert.deepEqual(expired, { ok: false, escalated: true });
     assert.equal(sentMail.length, 1, "exhaustion creates one owner alert");
-    assert.equal(sentMail[0].to, "dbcinemarentals@gmail.com");
+    assert.equal(sentMail[0].to, "info@dbcinemarentals.com");
     assert.match(sentMail[0].html, new RegExp(submitted.id));
     assert.doesNotMatch(sentMail[0].html, /SECRET-RENTER-DETAILS-DO-NOT-LEAK|kevin@example\.invalid|Kevin Johnson/);
 

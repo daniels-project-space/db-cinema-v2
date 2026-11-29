@@ -11,6 +11,12 @@ const replacement = amount => ({ listingId: "listings-new", start: 100, end: 200
 
 (async () => {
  const upgrade = await quoteSwapFunding(ctx, booking, 0, replacement(120));
+ const timedBooking = { ...booking, pickupTime: '10:00', returnTime: '18:00' };
+ const timedReplacement = { ...replacement(120), pickupTime: '10:00', returnTime: '18:00' };
+ assert.equal((await quoteSwapFunding(ctx, timedBooking, 0, timedReplacement)).deltaPence, 2000, 'Inherited booking clocks are accepted');
+ await assert.rejects(quoteSwapFunding(ctx, timedBooking, 0, { ...timedReplacement, pickupTime: '11:00' }), /pickup and return times/, 'A changed pickup clock cannot reuse original funding');
+ await assert.rejects(quoteSwapFunding(ctx, timedBooking, 0, { ...timedReplacement, returnTime: '17:00' }), /pickup and return times/, 'A changed return clock cannot reuse original funding');
+ await assert.rejects(quoteSwapFunding(ctx, timedBooking, 0, replacement(120)), /pickup and return times/, 'Missing effective clocks cannot silently pass');
  assert.equal(upgrade.deltaPence, 2000); assert.equal(upgrade.restore.length, 0);
  assert.deepEqual([upgrade.nextFunding.membershipCredit, upgrade.nextFunding.accountCredit, upgrade.nextFunding.card], [10, 20, 90]);
  const downgrade = await quoteSwapFunding(ctx, booking, 0, replacement(15));
@@ -33,6 +39,10 @@ const replacement = amount => ({ listingId: "listings-new", start: 100, end: 200
  const afterSecond = adjustedSwapCreditBalances(afterFirst, nextSwap.restore);
  assert.deepEqual(afterSecond, { creditApplied: 5, membershipCreditApplied: 5, refundCreditApplied: 0, earnedCreditApplied: 0, creditAllocations: [] }, "A second swap leaves only unreturned credit for later cancellation");
  assert.throws(() => adjustedSwapCreditBalances(booking, [{ ...downgrade.restore[0], amountPence: 2001 }]), /exceeds its original source/);
+ account.membershipCreditDebtPence=-1;
+ await assert.rejects(restoreSwapCredit(ctx,booking,"swap-invalid-debt",[veryLow.restore[1]],100000),/debt needs reconciliation/i);
+ assert.equal((tables.get("credits")??[]).filter(row=>row.reason==="swap_restored_credit:swap-invalid-debt").length,0,"invalid debt cannot create swap credit");
+ delete account.membershipCreditDebtPence;
  await restoreSwapCredit(ctx, booking, "swap-1", veryLow.restore, 100000);
  const issued = tables.get("credits").filter(row => row.reason === "swap_restored_credit:swap-1");
  assert.equal(issued.length, 2); assert.deepEqual(issued.map(row => [row.kind, row.amount]), [["refund", 20], ["earned", 5]]);
@@ -42,10 +52,16 @@ const replacement = amount => ({ listingId: "listings-new", start: 100, end: 200
  await restoreSwapCredit(ctx, booking, "swap-2", [veryLow.restore[1]], 100000);
  assert.equal(account.membershipCreditDebtPence, 0);
  assert.equal(tables.get("credits").find(row => row.reason === "swap_restored_credit:swap-2").amount, 2);
+ account.membershipCreditDebtPence = 500;
+ await restoreSwapCredit(ctx, booking, "swap-3", [veryLow.restore[1]], 100000);
+ assert.equal(account.membershipCreditDebtPence, 0, "A credit adjustment can entirely settle membership debt");
+ assert.equal(tables.get("credits").filter(row => row.reason === "swap_restored_credit:swap-3").length, 0, "A fully offset adjustment creates no spendable credit");
  await assert.rejects(quoteSwapFunding(ctx, { ...booking, checkoutLineFunding: undefined }, 0, replacement(50)), /funding is unavailable/);
  await assert.rejects(quoteSwapFunding(ctx, { ...booking, benefitKind: "loyalty" }, 0, replacement(50)), /cannot be safely repriced/);
- await assert.rejects(quoteSwapFunding(ctx, { ...booking, checkoutLineCreditSources: [] }, 0, replacement(50)), /do not balance/);
+ await assert.rejects(quoteSwapFunding(ctx, { ...booking, checkoutLineCreditSources: [] }, 0, replacement(50)), /allocation cannot be verified/);
  await assert.rejects(quoteSwapFunding(ctx, { ...booking, creditAllocations: [{ creditId: source._id, amount: 19, kind: "refund" }] }, 0, replacement(50)), /allocation cannot be verified/);
+ await assert.rejects(quoteSwapFunding(ctx, { ...booking, creditAllocations: [{ creditId: source._id, amount: 21, kind: "refund" }] }, 0, replacement(50)), /allocation cannot be verified/, "An allocated credit penny without a recorded funding source cannot be settled");
+ await assert.rejects(quoteSwapFunding(ctx, { ...booking, checkoutLineCreditSources: [{ lineIndex: -2, creditId: source._id, amount: 20, kind: "refund" }] }, 0, replacement(50)), /allocation cannot be verified/, "Sources cannot be attributed to a nonexistent line");
  await assert.rejects(quoteSwapFunding(ctx, booking, 0, { ...replacement(50), end: 300 }), /dates and quantity/);
  await assert.rejects(quoteSwapFunding(ctx, booking, 0, replacement(1.001)), /valid money/);
  await assert.rejects(quoteSwapFunding(ctx, { ...booking, checkoutLineFunding: [{ ...booking.checkoutLineFunding[0], card: 69 }] }, 0, replacement(50)), /does not balance/);
@@ -83,6 +99,16 @@ const replacement = amount => ({ listingId: "listings-new", start: 100, end: 200
  assert.equal(coveredRemoval.restore.length,1,"unused original credit is restored to the renter account");
  assert.equal(coveredRemoval.restore[0].amountPence,500);
  assert.equal(coveredRemoval.nextAllCreditSources[0].lineIndex,0,"the retained credit is rebound to the remaining line");
+ const sameDayCredit=put("credits",{accountId:basketAccount._id,kind:"refund",currency:"GBP",amount:20,remaining:0});
+ const sameDayBooking={...coveredBooking,benefitKind:"earned_credit",sameDayFee:10,creditApplied:20,refundCreditApplied:20,creditAllocations:[{creditId:sameDayCredit._id,amount:20,kind:"refund"}],checkoutLineCreditSources:[{lineIndex:0,creditId:sameDayCredit._id,amount:5,kind:"refund"},{lineIndex:1,creditId:sameDayCredit._id,amount:5,kind:"refund"},{lineIndex:-1,creditId:sameDayCredit._id,amount:10,kind:"refund"}]};
+ const sameDayRemoval=await quoteSwapBasketFunding(ctx,sameDayBooking,[{lineIndex:0,action:"remove",oldLine:coveredLines[0],newLine:null}]);
+ assert.equal(sameDayRemoval.deltaPence,0,"removal does not refund the retained same-day fee to the card");
+ assert.equal(sameDayRemoval.restore[0].amountPence,500,"only credit no longer needed for the item is restored");
+ assert.equal(sameDayRemoval.nextAllCreditSources.filter(row=>row.lineIndex===-1).reduce((sum,row)=>sum+row.amount,0),10,"the same-day fee remains credit-funded");
+ const sameDaySwap=await quoteSwapFunding(ctx,sameDayBooking,0,{...coveredLines[0],listingId:"cheaper",lineTotal:2});
+ assert.equal(sameDaySwap.deltaPence,0,"the single-swap path also retains the paid same-day fee");
+ assert.equal(sameDaySwap.restore[0].amountPence,300);
+ assert.equal(sameDaySwap.nextAllCreditSources.filter(row=>row.lineIndex===-1).reduce((sum,row)=>sum+row.amount,0),10);
  const singleItemBooking={...coveredBooking,lineItems:[coveredLines[0]],subtotal:5,creditApplied:5,refundCreditApplied:5,creditAllocations:[{creditId:coveredItem._id,amount:5,kind:"refund"}],checkoutLineFunding:[{...coveredBooking.checkoutLineFunding[0]}],checkoutLineCreditSources:[{lineIndex:0,creditId:coveredItem._id,amount:5,kind:"refund"}]};
  await assert.rejects(quoteSwapBasketFunding(ctx,singleItemBooking,[{lineIndex:0,action:"remove",oldLine:coveredLines[0],newLine:null}]),/last item/);
  await assert.rejects(quoteSwapBasketFunding(ctx,basket,[{lineIndex:0,action:"remove",oldLine:oldLines[0],newLine:oldLines[0]}]),/cannot include a replacement line/);

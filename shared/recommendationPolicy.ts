@@ -57,8 +57,21 @@ const AUDIO_SUPPLY_TYPES = new Set(["wireless-mic", "boom-mic", "recorder"]);
 export function alreadySupplied(candidate: RecommendationItem, selected: RecommendationItem[]): boolean {
   if (selected.some(item => id(candidate) && id(candidate) === id(item))) return true;
   const components = candidate.components ?? [];
-  if (components.length && components.every(c => selected.reduce((quantity,item)=>quantity+
-    (item.components??[]).filter(i=>i.inventoryUnitId===c.inventoryUnitId).reduce((sum,i)=>sum+i.qty,0),0)>=c.qty)) return true;
+  if (components.length) {
+    const supplied = new Map<string, number>();
+    for (const item of selected) for (const component of item.components ?? []) {
+      if (!component.inventoryUnitId || !Number.isSafeInteger(component.qty) || component.qty < 1) continue;
+      supplied.set(component.inventoryUnitId, Math.min(Number.MAX_SAFE_INTEGER, (supplied.get(component.inventoryUnitId) ?? 0) + component.qty));
+    }
+    const covered = components.every(component => {
+      if (!component.inventoryUnitId || !Number.isSafeInteger(component.qty) || component.qty < 1) return false;
+      const remaining = (supplied.get(component.inventoryUnitId) ?? 0) - component.qty;
+      if (remaining < 0) return false;
+      supplied.set(component.inventoryUnitId, remaining);
+      return true;
+    });
+    if (covered) return true;
+  }
   if (candidate.itemType !== "lens") return false;
   const focals = lensFocals(candidate);
   if (!focals.length) return false;

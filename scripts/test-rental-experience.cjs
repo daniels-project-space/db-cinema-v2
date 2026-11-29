@@ -6,6 +6,8 @@ const { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIO
 const settings = { businessAddress: "Private confirmed pickup depot" };
 const booking = { status: "pending_payment", fulfilment: "pickup", pickupTime: "10:30", returnTime: "16:00", idVerifyStatus: "requires_input", lineItems: [{ start: Date.UTC(2027,3,1), end: Date.UTC(2027,3,2) }] };
 let replies = rentalReplyTemplates(booking, settings);
+assert.match(rentalReplyTemplates({...booking,status:'pending_verification',idVerifyStatus:'verified',diditProviderPendingRevision:1},settings)[0].text,/checking the latest verification result/i);
+assert.doesNotMatch(rentalReplyTemplates({...booking,status:'pending_verification',idVerifyStatus:'verified',diditProviderPendingRevision:1},settings)[0].text,/approved/i);
 assert.equal(replies.length, 1);
 assert.ok(!JSON.stringify(replies).includes(settings.businessAddress));
 assert.ok(!replies.some(r => ["Rental details", "Verification needed"].includes(r.label)));
@@ -15,10 +17,11 @@ assert.doesNotMatch(replies[0].text, /your rental is confirmed/i);
 assert.match(replies[0].text, /1 Apr 2027 at 10:30/);
 assert.match(replies[0].text, /2 Apr 2027 at 16:00/);
 assert.ok(!replies[0].text.includes(settings.businessAddress));
-assert.ok(replies.some(r => r.label === "Resubmit documents"));
-assert.ok(!rentalReplyTemplates({ ...booking, status: "confirmed", idVerifyStatus: "verified" }, settings).some(r => r.label === "Resubmit documents"));
+assert.ok(replies.some(r => r.label === "Continue verification" && !/replacement document|resubmit.*documents/i.test(r.text)));
+assert.ok(!rentalReplyTemplates({ ...booking, status: "confirmed", idVerifyStatus: "verified" }, settings).some(r => r.label === "Continue verification"));
 const completeDiditRental = {
   ...booking,
+  lineItems: [{ start: Math.floor(Date.now() / 86400000) * 86400000 + 30 * 86400000, end: Math.floor(Date.now() / 86400000) * 86400000 + 31 * 86400000 }],
   status: "confirmed",
   paidConfirmedAt: Date.now(),
   idVerifyStatus: "verified",
@@ -30,7 +33,8 @@ const completeDiditRental = {
 assert.ok(rentalReplyTemplates(completeDiditRental, settings)[0].text.includes(TRAFALGAR_PICKUP_ADDRESS));
 assert.ok(rentalReplyTemplates(completeDiditRental, settings)[0].text.includes(TRAFALGAR_PICKUP_INSTRUCTIONS));
 assert.ok(rentalReplyTemplates(completeDiditRental, settings)[0].text.includes(LEO_SUPPORT_PHONE));
-assert.ok(rentalReplyTemplates({ ...completeDiditRental, idVerifiedAt: Date.now() - 91 * 86400000 }, settings)[0].text.includes(TRAFALGAR_PICKUP_ADDRESS), "the booking's own approval remains valid for its rental after the account reuse window expires");
+assert.ok(rentalReplyTemplates({ ...completeDiditRental, status: "active", idVerifiedAt: Date.now() - 91 * 86400000 }, settings)[0].text.includes(TRAFALGAR_PICKUP_ADDRESS), "an already-active rental retains handover details after the account reuse window expires");
+assert.ok(!rentalReplyTemplates({ ...completeDiditRental, idVerifiedAt: Date.now() - 91 * 86400000 }, settings)[0].text.includes(TRAFALGAR_PICKUP_ADDRESS), "an uncollected rental must have verification valid at pickup");
 const diditManualFallback = rentalReplyTemplates({ ...completeDiditRental, idVerificationSource: "manual", verificationChecks: { identity: "approved", selfie: "approved", address: "waiting" } }, settings)[0].text;
 assert.ok(!diditManualFallback.includes(TRAFALGAR_PICKUP_ADDRESS), "Didit quick replies do not disclose pickup details through a legacy manual-source fallback");
 assert.doesNotMatch(diditManualFallback, /Your rental is confirmed/i, "Didit quick replies do not claim confirmation without complete provider evidence");
@@ -44,6 +48,8 @@ assert.deepEqual(listingImages({ r2Images: [], sourceImages: [], gallery: ["/gea
 console.log("PASS stage-aware reply templates: no unpaid/cancelled/returned pickup disclosure; no invented times; verification state; real image alternatives preserved.");
 
 (async () => {
+  const realNow = Date.now;
+  Date.now = () => Date.UTC(2027, 2, 1);
   const { db, put, tables } = require("./lib/rentalTestHarness.cjs");
   const { postBookingMessages } = load("convex/chat.ts");
   const account = put("accounts", { email: "stage@rental-test.invalid" });
@@ -97,7 +103,8 @@ console.log("PASS stage-aware reply templates: no unpaid/cancelled/returned pick
   await postBookingMessages.handler(ctx, { bookingId: diditWithManualSource._id });
   assert.equal(tables.get("messages").length, 1, "Didit bookings cannot use the legacy manual-source fallback to disclose pickup details");
   const reviewedGuestEmail = "guest-confirmed@rental-test.invalid";
-  const reviewedGuest = put("accounts", { email: reviewedGuestEmail });
+  const reviewedGuest = put("accounts", { email: reviewedGuestEmail, normalizedEmail: reviewedGuestEmail, emailVerifiedAt: Date.now()-1000 });
+  put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
   const reviewedGuestRental = put("bookings", {
     guestEmail: reviewedGuestEmail.toUpperCase(), status: "active", fulfilment: "delivery", deliveryLegs: "one_way",
     pickupTime: "09:00", returnTime: "17:00", paidConfirmedAt: Date.now(), idVerifyStatus: "verified",
@@ -110,6 +117,7 @@ console.log("PASS stage-aware reply templates: no unpaid/cancelled/returned pick
   });
   await postBookingMessages.handler(ctx, { bookingId: reviewedGuestRental._id });
   const guestConfirmation = tables.get("messages")[1];
+  assert.equal(guestConfirmation.meta.items[0].qty, null, "a confirmation must not invent a quantity when the booking did not record one");
   assert.equal(guestConfirmation.accountId, reviewedGuest._id, "a guest booking is routed to the account matched by its normalized email");
   assert.ok(guestConfirmation.text.includes(TRAFALGAR_PICKUP_ADDRESS), "a final Didit-approved one-way delivery confirms the agreed Trafalgar return point");
   assert.ok(guestConfirmation.text.includes(TRAFALGAR_PICKUP_INSTRUCTIONS));
@@ -123,6 +131,7 @@ console.log("PASS stage-aware reply templates: no unpaid/cancelled/returned pick
   });
   await postBookingMessages.handler(ctx, { bookingId: malformedRental._id });
   assert.equal(tables.get("messages").length, 2, "a malformed booking without dated line items cannot issue a misleading confirmation");
+  Date.now = realNow;
   console.log("PASS confirmation transaction: payment and final Didit gate, account/guest routing, single/multi-item dates, Trafalgar details, and retry idempotency.");
 })().catch(error => { console.error(error); process.exitCode = 1; });
 

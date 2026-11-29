@@ -23,4 +23,7 @@ assert.deepEqual(featured.slice(6).map(listing => listing.slug), ["popular-sony"
 assert.deepEqual(selectHomeFeaturedListings(ranked, 0), []);
 assert.deepEqual(selectHomeFeaturedListings(ranked, 3).map(listing => listing.slug), ["venice-one", "orion-one", "red-one"]);
 assert.deepEqual(selectHomeFeaturedListings(ranked.slice(0, 1), 8).map(listing => listing.slug), ["popular-sony"]);
+const packagedLens = { slug: "orion-kit", title: "Atlas Orion Anamorphic Lens Set", category: "Packages" };
+const cameraWithLens = { slug: "camera-with-orion", title: "Camera with Orion Lens", category: "Packages", itemType: "camera-body" };
+assert.deepEqual(selectHomeFeaturedListings([cameraWithLens, packagedLens], 1).map(listing => listing.slug), ["orion-kit"], "A lens set in Packages is featured without misclassifying camera bundles");
 console.log("PASS homepage showcase prioritizes existing Venice, Orion and RED listings while preserving ranked fillers");

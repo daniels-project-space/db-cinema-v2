@@ -1,6 +1,6 @@
 /** State guard for retrying a previously accepted Stripe Checkout Session. */
 export function checkoutSessionState(session:any):"paid"|"open_unpaid"|"expired_unpaid"|"indeterminate"{
-  if(session?.payment_status==="paid"||session?.status==="complete"&&session?.payment_status==="no_payment_required")return "paid";
+  if(session?.status==="complete"&&(session?.payment_status==="paid"||session?.payment_status==="no_payment_required"))return "paid";
   if(session?.status==="open"&&session?.payment_status==="unpaid")return "open_unpaid";
   if(session?.status==="expired"&&session?.payment_status==="unpaid")return "expired_unpaid";
   return "indeterminate";

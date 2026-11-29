@@ -5,7 +5,7 @@ export type SwapAdjustmentDocumentData = {
   documentType: "supplementary_invoice" | "credit_note" | "account_adjustment";
   documentNumber: string;
   issuedAt: number;
-  originalInvoiceNumber: string;
+  originalInvoiceNumber?: string;
   rentalReference: string;
   customerName: string | null;
   customerEmail: string | null;
@@ -25,7 +25,6 @@ export type SwapAdjustmentDocumentData = {
 };
 
 const COMPANY_NAME = "DB CINEMA RENTALS LTD";
-const COMPANY_ADDRESS = ["The Grand Building", "Trafalgar Square", "London", "WC2N 5EJ"];
 const colors = { ink: "#1a1a1a", muted: "#686868", line: "#e6e6e6", accent: "#c58a45", soft: "#faf6ef" };
 const styles = StyleSheet.create({
   page: { paddingTop: 48, paddingBottom: 58, paddingHorizontal: 48, fontSize: 10, color: colors.ink, fontFamily: "Helvetica" },
@@ -99,7 +98,6 @@ export function SwapAdjustmentDocument({ data }: { data: SwapAdjustmentDocumentD
           <View style={styles.party}>
             <Text style={styles.label}>Supplier</Text>
             <Text style={styles.strong}>{COMPANY_NAME}</Text>
-            {COMPANY_ADDRESS.map((line) => <Text key={line}>{line}</Text>)}
             <Text>{CONTACT_EMAIL}</Text>
           </View>
         </View>
@@ -152,12 +150,12 @@ export function SwapAdjustmentDocument({ data }: { data: SwapAdjustmentDocumentD
           ) : null}
         </View>
 
-        <Text style={styles.note}>This document records the accepted equipment change for original invoice {data.originalInvoiceNumber}. The original rental invoice remains unchanged. Equipment line values show the previous and updated rental lines; account credit and card payments are shown separately.</Text>
+        <Text style={styles.note}>This document records the accepted equipment change{data.originalInvoiceNumber ? ` for original invoice ${data.originalInvoiceNumber}. The original rental invoice remains unchanged.` : ` for rental ${data.rentalReference}.`} Equipment line values show the previous and updated rental lines; account credit and card payments are shown separately.</Text>
         {isCreditNote ? <Text style={styles.note}>The credit note records a refund to the original payment method. Your bank controls when that refund appears.</Text> : null}
         {data.accountCreditRestoredPence > 0 ? <Text style={styles.note}>Restored account credit is held on your DB Cinema account and is separate from any card payment or refund shown here.</Text> : null}
         {creditAppliedPence > 0 ? <Text style={styles.note}>The account credit shown above was applied to this equipment change. It is separate from any card payment shown.</Text> : null}
         <Text style={styles.note}>DB Cinema Rentals Ltd is not VAT registered. No VAT is charged.</Text>
-        <Text style={styles.footer}>Keep this adjustment with rental invoice {data.originalInvoiceNumber}.</Text>
+        <Text style={styles.footer}>{data.originalInvoiceNumber ? `Keep this adjustment with rental invoice ${data.originalInvoiceNumber}.` : `Rental reference: ${data.rentalReference}.`}</Text>
       </Page>
     </Document>
   );

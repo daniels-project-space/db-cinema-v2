@@ -34,6 +34,21 @@ Date.now = () => now;
     assert.equal(goodPlan.state, 'done', 'completed plan replay is harmless');
     await reminders.recover.handler(ctx, {});
     assert.equal(jobs.filter(job => job.ref === 'rentalChatReminders.reportFailure').length, 1, 'recovery replay does not schedule another terminal report');
+    const delayed = put('bookings', { status: 'confirmed' });
+    const delayedPlan = put('rental_chat_reminder_plans', { bookingId: delayed._id, state: 'pending', recoverAt: now, attempts: 0 });
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await reminders.recover.handler(ctx, {});
+      now += 30000;
+    }
+    assert.equal(delayedPlan.state, 'failed', 'a plan with no worker response is quarantined after bounded retries');
+    const delayedReport = jobs.find(job => job.ref === 'rentalChatReminders.reportFailure' && job.args.planId === delayedPlan._id);
+    assert(delayedReport, 'quarantine schedules an admin alert');
+    await reminders.executePlan.handler(ctx, { planId: delayedPlan._id });
+    assert.equal(delayedPlan.state, 'done', 'a delayed already-queued worker can complete a quarantined plan');
+    await reminders.reportFailure.handler(ctx, delayedReport.args);
+    assert.equal((tables.get('admin_notifications') ?? []).filter(row => row.bookingId === delayed._id).length, 0, 'a resolved plan does not send a stale failure alert');
+    await reminders.executePlan.handler(ctx, { planId: delayedPlan._id });
+    assert.equal(delayedPlan.state, 'done', 'late worker replay remains harmless');
     assert.equal((tables.get('messages') ?? []).length, 0);
     console.log('PASS independent failure injection: isolated plan, healthy peer, three retries, terminal alert and replay.');
   } finally { Date.now = originalNow; }

@@ -8,14 +8,14 @@ import { useAccount } from "@/components/account/AccountProvider";
 import { IconCheck } from "@/components/icons";
 import styles from "./IdVerify.module.css";
 import { getDiditEmbeddedUrl, getDiditLayoutHeight, getDiditStandaloneUrl } from "@/lib/diditEmbed";
-import { diditRenterOpenFailure } from "@/lib/diditRenterError";
+import { diditRenterOpenFailure, DIDIT_RECOVERY_PENDING_MESSAGE } from "@/lib/diditRenterError";
 import { customerDiditFailureNote, customerDiditRetryAvailable, DIDIT_DOCUMENT_EXPIRED } from "../../shared/diditFailureReason";
 
 const LABEL: Record<string, string> = {
   required: "Verify your identity, selfie and address",
   processing: "Verification in progress",
   manual_review: "Your verification needs review",
-  requires_input: "A document needs replacing — follow the instructions below",
+  requires_input: "Verification needs your attention — follow the instructions below",
   rejected: "Verification could not be completed",
   verified: "Identity and address verified",
 };
@@ -27,17 +27,22 @@ type IdVerifyProps = {
   compact?: boolean;
   autoStart?: boolean;
   checkoutSessionId?: string | null;
+  shadowProposal?: boolean;
+  laterHandover?: boolean;
+  uploadAttemptKey?: string;
 };
 
 export function IdVerify(props: IdVerifyProps) {
   const account = useAccount();
   // A provider URL belongs to one renter, rental and upload attempt. Remount
   // before showing a different context, including replacement documents.
-  return <IdVerifySession key={JSON.stringify([props.bookingId, account.token, props.checkoutSessionId])} {...props} accountToken={account.token} />;
+  return <IdVerifySession key={JSON.stringify([props.bookingId, account.token, props.checkoutSessionId, !!props.shadowProposal, !!props.laterHandover, props.uploadAttemptKey])} {...props} accountToken={account.token} />;
 }
 
-function IdVerifySession({ bookingId, status, note, compact, autoStart = false, checkoutSessionId, accountToken }: IdVerifyProps & {accountToken: string | null}) {
+function IdVerifySession({ bookingId, status, note, compact, autoStart = false, checkoutSessionId, accountToken, shadowProposal = false, laterHandover = false }: IdVerifyProps & {accountToken: string | null}) {
   const getSession = useAction(api.didit.bookingSession);
+  const getShadowSession = useAction((api.didit as any).shadowBookingSession);
+  const getLaterSession = useAction((api.didit as any).laterHandoverSession);
   const retryRejected = useAction(api.didit.retryRejected);
   const [sessionUrl, setSessionUrl] = useState<string | null>(null);
   const [frameHeight, setFrameHeight] = useState(700);
@@ -49,7 +54,9 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   const [updated, setUpdated] = useState(false);
   const [showFrameOptions, setShowFrameOptions] = useState(false);
   const mounted = useRef(false);
-  const flight = useRef(false);
+  const flight = useRef<number | null>(null);
+  const flightSequence = useRef(0);
+  const statusEpoch = useRef(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
@@ -59,8 +66,14 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   useEffect(() => {
     const previous = previousStatus.current;
     previousStatus.current = status;
-    if (status === "manual_review" || status === "rejected" || (status === "requires_input" && previous !== "rejected")) {
-      setSessionUrl(null); setRetryAllowed(true); setFrameHeight(700); attempted.current = null;
+    if (previous !== status) {
+      statusEpoch.current += 1;
+      flight.current = null;
+      setBusy(false);
+      setReused(false); setWaitingForBookingId(null); setUpdated(false); setErr(null); setRetryAllowed(true);
+    }
+    if (status === "verified" || status === "manual_review" || status === "rejected" || (status === "requires_input" && previous !== "rejected")) {
+      setSessionUrl(null); setRetryAllowed(true); setFrameHeight(700); setShowFrameOptions(false); attempted.current = null;
     }
   }, [status]);
   useEffect(() => {
@@ -74,8 +87,10 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   }, [sessionUrl]);
 
   const open = useCallback(async () => {
-    if (flight.current || sessionUrl || reused) return;
-    flight.current = true;
+    if (flight.current !== null || sessionUrl || reused) return;
+    const requestId = ++flightSequence.current;
+    flight.current = requestId;
+    const openingEpoch = statusEpoch.current;
     setBusy(true);
     setErr(null);
     setRetryAllowed(true);
@@ -83,12 +98,13 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
     setWaitingForBookingId(null);
     try {
       const shouldResubmit = status === "rejected" || (status === "requires_input" && note === DIDIT_DOCUMENT_EXPIRED);
-      const result = await (shouldResubmit ? retryRejected : getSession)({
+      if ((shadowProposal || laterHandover) && !accountToken) throw Error("Please sign in to verify this booking.");
+      const result = laterHandover ? await getLaterSession({bookingId:bookingId as any,accountToken}) : shadowProposal ? await getShadowSession({bookingId:bookingId as any,accountToken}) : await (shouldResubmit ? retryRejected : getSession)({
         bookingId: bookingId as any,
         accountToken: accountToken ?? undefined,
         checkoutSessionId: checkoutSessionId ?? undefined,
       });
-      if (!mounted.current) return;
+      if (!mounted.current || openingEpoch !== statusEpoch.current) return;
       if ("reused" in result && result.reused) setReused(true);
       else if ("waitingForBookingId" in result && result.waitingForBookingId) setWaitingForBookingId(result.waitingForBookingId);
       else if ("updated" in result && result.updated) setUpdated(true);
@@ -99,9 +115,9 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
       }
       else { const failure = diditRenterOpenFailure(null); setErr(failure.message); setRetryAllowed(failure.retryable); }
     }
-    catch (error) { if (mounted.current) { const failure = diditRenterOpenFailure(error); setErr(failure.message); setRetryAllowed(failure.retryable); } }
-    finally { flight.current = false; if (mounted.current) setBusy(false); }
-  }, [sessionUrl, reused, getSession, retryRejected, status, note, bookingId, accountToken, checkoutSessionId]);
+    catch (error) { if (mounted.current && openingEpoch === statusEpoch.current) { const failure = diditRenterOpenFailure(error); setErr(failure.message); setRetryAllowed(failure.retryable); } }
+    finally { if (flight.current === requestId) { flight.current = null; if (mounted.current) setBusy(false); } }
+  }, [sessionUrl, reused, getSession, getShadowSession, getLaterSession, retryRejected, shadowProposal, laterHandover, status, note, bookingId, accountToken, checkoutSessionId]);
 
   useEffect(() => {
     const key = bookingId;
@@ -111,7 +127,7 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   if (status === "verified")
     return <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300"><IconCheck className="h-3 w-3" /> Identity and address verified</span>;
 
-  const restart = status === "requires_input" && /expired|not completed/i.test(note ?? "");
+  const restart = status === "requires_input" && /expired|not completed|renewing/i.test(note ?? "");
   const canRetry = customerDiditRetryAvailable(status, note);
 
   return (
@@ -130,7 +146,7 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
       </div>}
       {status !== "manual_review" && canRetry && !sessionUrl && !reused && retryAllowed && (
         <button onClick={() => void open()} disabled={busy} className="btn-primary mt-2 px-5 py-2 text-sm">
-          {busy ? "Opening…" : waitingForBookingId ? "Check status" : status === "rejected" ? "Try verification again" : err ? "Try again" : updated ? "Check again" : restart ? "Restart verification" : status === "requires_input" ? "Replace requested document" : "Continue verification"}
+          {busy ? "Opening…" : waitingForBookingId ? "Check status" : err === DIDIT_RECOVERY_PENDING_MESSAGE ? "Check again" : status === "rejected" ? "Try verification again" : err ? "Try again" : updated ? "Check again" : restart ? "Restart verification" : "Continue verification"}
         </button>
       )}
       {sessionUrl && status !== "manual_review" && (

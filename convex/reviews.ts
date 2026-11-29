@@ -6,6 +6,21 @@ import { customerReviewGate, reviewSettlementFingerprint } from "./lib/reviewEli
 import { reviewContext } from "./lib/reviewContext";
 import { loyaltyProgress, unlockLoyalty } from "./lib/loyalty";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
+import type { QueryCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
+
+async function publicReviewAvatar(ctx: QueryCtx, account: Doc<"accounts"> | null, permitted: boolean) {
+  if (!permitted || !account) return null;
+  let uploaded: string | null = null;
+  if (account.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId) {
+    try {
+      uploaded = await ctx.storage.getUrl(account.avatarStorageId);
+    } catch {
+      uploaded = null;
+    }
+  }
+  return uploaded ?? (account.googleAvatarRemoved === true ? null : account.googleAvatarUrl ?? null);
+}
 
 export const listPublished = query({
   args: { limit: v.optional(v.number()) },
@@ -41,9 +56,7 @@ export const listPublished = query({
     }
     return Promise.all(selected.map(async (r) => {
       const account = r.authorAccountId ? await ctx.db.get(r.authorAccountId) : null;
-      const photo = r.source === "native" && r.authorImagePublic === true
-        ? (account?.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : null) ?? (account?.googleAvatarRemoved === true ? null : account?.googleAvatarUrl ?? null)
-        : null;
+      const photo = await publicReviewAvatar(ctx, account, r.source === "native" && r.authorImagePublic === true);
       return ({
       _id: r._id,
       source: r.source,
@@ -115,9 +128,7 @@ export const listNativePublished = query({
     );
     return Promise.all(withText.map(async (review) => {
       const account = review.authorAccountId ? await ctx.db.get(review.authorAccountId) : null;
-      const photo = review.authorImagePublic === true
-        ? (account?.avatarStorageId && account.avatarStorageId === account.avatarOwnedStorageId ? await ctx.storage.getUrl(account.avatarStorageId) : null) ?? (account?.googleAvatarRemoved === true ? null : account?.googleAvatarUrl ?? null)
-        : null;
+      const photo = await publicReviewAvatar(ctx, account, review.authorImagePublic === true);
       return {
         _id: review._id,
         source: review.source,

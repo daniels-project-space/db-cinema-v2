@@ -3,6 +3,7 @@ const {createHash}=require('node:crypto');
 const {load,db,put,tables,putFreshSharedStock}=require('./lib/rentalTestHarness.cjs');
 process.env.ADMIN_TOKEN='late-preview-admin';
 const extensions=load('convex/rentalExtensions.ts');
+require('./lib/extensionDecisionFixture.cjs')(load,db,[extensions.prepare]);
 putFreshSharedStock();
 const unit=put('inventory_units',{name:'Lens',quantityOwned:2});
 const listing=put('listings',{title:'Lens',active:true,depositAmount:100,pricing:{daily:10},components:[{inventoryUnitId:unit._id,qty:1}]});
@@ -32,6 +33,15 @@ for(const line of lines)put('reservations',{bookingId:booking._id,listingId:list
   assert.throws(()=>ledger.adminLateBillingLines(booking,{...request,priceDelta:1}),/needs review/i,'tampered totals cannot enter the invoice ledger');
   assert.throws(()=>ledger.adminLateBillingLines(null,request),/needs review/i,'missing booking fails closed');
   assert.throws(()=>ledger.adminLateBillingLines(booking,{...request,adminLateTerms:{...request.adminLateTerms,entries:[{...entry,extensionDays:entry.extensionDays+1}]}}),/needs review/i,'tampered extension duration cannot enter the ledger');
+  await db.patch(booking._id,{lineItems:[{...lines[0],returnTime:'15:00'},lines[1]]});
+  const mixed=await extensions.adminLateQuote.handler({db},{...quoteArgs,lineItemIndexes:[0,1]});
+  assert.equal(mixed.available,true,mixed.reason);
+  assert.equal(mixed.latePence,1750,'each selected item contributes its own saved daily rate');
+  for(const item of mixed.entries){
+    assert.equal(item.coveredEnd,day+86400000,'the paid late day finishes before additional rental time starts');
+    assert.equal(item.coveredTime,item.lineIndex===0?'15:00':'17:00','each item retains its own agreed return slot');
+  }
+  await db.patch(booking._id,{lineItems:lines});
   const conflict=put('reservations',{bookingId:'other-booking',listingId:listing._id,inventoryUnitId:unit._id,qty:2,start:tomorrow,end:tomorrow,status:'confirmed',source:'site'});
   assert.equal((await extensions.adminLateQuote.handler({db},quoteArgs)).available,false,'live stock conflict blocks the late extension quote');
   await db.delete(conflict._id);
@@ -41,9 +51,30 @@ for(const line of lines)put('reservations',{bookingId:booking._id,listingId:list
   assert.equal((await extensions.adminLateQuote.handler({db},quoteArgs)).available,false,'ambiguous rate cannot be quoted without confirmation');
   const manual=await extensions.adminLateQuote.handler({db},{...quoteArgs,manualRates:[{lineIndex:1,dailyPence:1500,confirmed:true}]});assert.equal(manual.available,true,manual.reason);assert.equal(manual.entries[0].lateRateSource,'manual');assert.equal(manual.entries[0].lateDailyPence,1500);
   assert.equal(manual.latePence,1500);assert.equal(manual.totalPence,manual.latePence+manual.extensionPence-manual.discountPence+250);
+  await db.patch(booking._id,{lineItems:[lines[0],{...lines[1],qty:2,lateRateBasis:'unit-v1'}]});
+  const perUnit=await extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id,lineItemIndexes:[1]});
+  assert.equal(perUnit.oneDayRates[0].amountPence,1500);assert.equal(perUnit.oneDayRates[0].requiresManualRate,false);
+  const perUnitQuote=await extensions.adminLateQuote.handler({db},quoteArgs);assert.equal(perUnitQuote.available,true,perUnitQuote.reason);assert.equal(perUnitQuote.entries[0].lateDailyPence,1500);
+  const unitRequest={...request,priceDelta:perUnitQuote.totalPence/100,quoteItems:[{...request.quoteItems[0],qty:2,lineTotal:(perUnitQuote.extensionPence-perUnitQuote.discountPence)/100}],adminLateTerms:{...request.adminLateTerms,entries:perUnitQuote.entries,latePence:perUnitQuote.latePence,extensionPence:perUnitQuote.extensionPence,discountPence:perUnitQuote.discountPence,totalPence:perUnitQuote.totalPence}};
+  assert.equal(Math.round(ledger.adminLateBillingLines(booking,unitRequest).reduce((sum,charge)=>sum+charge.lineTotal,0)*100),perUnitQuote.totalPence);
+  assert.throws(()=>ledger.adminLateBillingLines(booking,{...unitRequest,adminLateTerms:{...unitRequest.adminLateTerms,entries:[{...unitRequest.adminLateTerms.entries[0],lateDailyPence:750}]}}),/needs review/i);
+  await db.patch(booking._id,{lineItems:[lines[0],{...lines[1],qty:2,dailyRate:15,lateRateBasis:'line-v1'}]});
+  const perLineQuote=await extensions.adminLateQuote.handler({db},quoteArgs);assert.equal(perLineQuote.available,true,perLineQuote.reason);assert.equal(perLineQuote.entries[0].lateDailyPence,1500);
+  await db.patch(booking._id,{lineItems:[lines[0],{...lines[1],qty:2,dailyRate:0,lateRateBasis:'line-v1'}]});
+  const freeQuote=await extensions.adminLateQuote.handler({db},quoteArgs);assert.equal(freeQuote.available,true,freeQuote.reason);assert.equal(freeQuote.entries[0].lateDailyPence,0);
+  const freeRequest={...unitRequest,priceDelta:freeQuote.totalPence/100,quoteItems:[{...unitRequest.quoteItems[0],lineTotal:(freeQuote.extensionPence-freeQuote.discountPence)/100}],adminLateTerms:{...unitRequest.adminLateTerms,entries:freeQuote.entries,latePence:freeQuote.latePence,extensionPence:freeQuote.extensionPence,discountPence:freeQuote.discountPence,totalPence:freeQuote.totalPence}};
+  assert.equal(Math.round(ledger.adminLateBillingLines(booking,freeRequest).reduce((sum,charge)=>sum+charge.lineTotal,0)*100),freeQuote.totalPence);
+  await db.patch(booking._id,{lineItems:[lines[0],{...lines[1],qty:2}]});
   assert.equal((await extensions.adminLateQuote.handler({db},{...quoteArgs,manualRates:[{lineIndex:1,dailyPence:1500,confirmed:false}]})).available,false);
   assert.equal((await extensions.adminLateQuote.handler({db},{...quoteArgs,manualRates:[{lineIndex:1,dailyPence:1500,confirmed:true},{lineIndex:1,dailyPence:1500,confirmed:true}]})).available,false);
   await db.patch(secondReservation._id,{qty:1});await db.patch(booking._id,{lineItems:lines});await db.patch(unit._id,{quantityOwned:2});
+  await db.patch(booking._id,{discount:5});
+  const discountedPreview=await extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id,lineItemIndexes:[1]});
+  assert.equal(discountedPreview.oneDayRates[0].requiresManualRate,true);
+  assert.equal((await extensions.adminLateQuote.handler({db},quoteArgs)).available,false);
+  const discountedManual=await extensions.adminLateQuote.handler({db},{...quoteArgs,manualRates:[{lineIndex:1,dailyPence:600,confirmed:true}]});
+  assert.equal(discountedManual.available,true,discountedManual.reason);assert.equal(discountedManual.entries[0].lateDailyPence,600);
+  await db.patch(booking._id,{discount:undefined});
   assert.equal((await extensions.adminLateQuote.handler({db},{...quoteArgs,lateDays:30})).available,false,'future time cannot be labelled late');
   await assert.rejects(extensions.adminLateQuote.handler({db},{...quoteArgs,token:'renter'}),/unauthorized/i);
   await assert.rejects(extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id,lineItemIndexes:[1,1]}),/valid rental items/i);
@@ -51,6 +82,12 @@ for(const line of lines)put('reservations',{bookingId:booking._id,listingId:list
   assert.equal((await extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id})).needsReconciliation,true);
   assert.equal((await extensions.adminLateQuote.handler({db},quoteArgs)).available,false,'an uncertain existing late charge blocks a quote');
   await db.patch(booking._id,{lateFeeStatus:undefined});
+  for(const field of ['lateFeeAmount','lateFeePaidFromHold','lateFeePaidFromCard']){
+    await db.patch(booking._id,{[field]:1});
+    assert.equal((await extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id})).needsReconciliation,true,`${field} is visible as an existing late assessment`);
+    assert.equal((await extensions.adminLateQuote.handler({db},quoteArgs)).available,false,`${field} prevents another quote until reconciled`);
+    await db.patch(booking._id,{[field]:undefined});
+  }
   assert.equal(JSON.stringify(booking),before);assert.equal((tables.get('booking_change_requests')??[]).length,requests);
   const account=put('accounts',{email:'late-preview@example.invalid'});await db.patch(booking._id,{accountId:account._id});
   const initial=await extensions.adminLateQuote.handler({db},quoteArgs);assert.equal(initial.available,true,initial.reason);

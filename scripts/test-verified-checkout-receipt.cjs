@@ -10,8 +10,11 @@ const bookings=load('convex/bookings.ts');
     invoicePayments:{list:async()=>({data:[]})}};
   const receipt=await checkout.verifiedCheckoutReceipt(sb,session);
   assert.deepEqual(receipt,{paymentIntentId:'pi-receipt',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'});
+  for(const status of ['open','expired',null]) await assert.rejects(()=>checkout.verifiedCheckoutReceipt(sb,{...session,status}),/complete checkout/);
   await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>({status:'succeeded',amount_received:9999,currency:'gbp'})}},session),/amount or currency/);
   await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>({status:'requires_capture',amount_received:10000,currency:'gbp'})}},session),/amount or currency/);
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>({id:'pi-other',status:'succeeded',amount_received:10000,currency:'gbp'})}},session),/amount or currency/, 'a different payment cannot attest this checkout');
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>null}},session),/amount or currency/, 'a missing provider receipt fails closed');
 
   const booking=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:session.id,total:100,currency:'GBP',checkoutExpectedAmountPence:10000,
     verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
@@ -35,6 +38,19 @@ const bookings=load('convex/bookings.ts');
     verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
   await bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:zero._id,sessionId:'cs-credit',amountTotalPence:0,currency:'gbp',paymentStatus:'no_payment_required'});
   assert.equal(zero.checkoutPaymentStatus,'no_payment_required');
+  const incompleteFee=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:'cs-fee-underfunded',total:0,currency:'GBP',subtotal:100,discount:0,creditApplied:100,sameDayFee:10,
+    verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
+  await assert.rejects(()=>bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:incompleteFee._id,sessionId:'cs-fee-underfunded',amountTotalPence:0,currency:'gbp',paymentStatus:'no_payment_required'}),/zero-payment checkout/,'credit must cover the same-day fee too');
+  assert.equal(incompleteFee.checkoutPaidAt,undefined,'an underfunded zero-payment receipt is never recorded');
+  const coveredFee=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:'cs-fee-covered',total:0,currency:'GBP',subtotal:100,discount:0,creditApplied:110,sameDayFee:10,verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
+  await bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:coveredFee._id,sessionId:'cs-fee-covered',amountTotalPence:0,currency:'gbp',paymentStatus:'no_payment_required'});
+  assert.equal(coveredFee.checkoutPaymentStatus,'no_payment_required','credit may cover the same-day fee in full');
+  const coverage=load('convex/lib/cleanCompletedRental.ts').checkoutCreditFullyCoversDue;
+  const discounted={subtotal:100,discount:10,deliveryFee:5,sameDayFee:9,creditApplied:104};
+  assert.equal(coverage(discounted),true,'credit covers the post-discount equipment, delivery and same-day amounts');
+  assert.equal(coverage({...discounted,creditApplied:103.99}),false,'one penny of the fee may not be omitted');
+  for(const sameDayFee of [-1,NaN,Infinity]) assert.equal(coverage({...discounted,sameDayFee}),false,'invalid same-day fee evidence fails closed');
+  assert.equal(coverage({subtotal:100,discount:10,creditApplied:90}),true,'historical bookings without a same-day fee keep their recorded calculation');
 
   const setupSession={id:'cs-setup',status:'complete',mode:'setup',payment_status:'no_payment_required',amount_total:0,currency:'gbp',
     customer:'cus-rental',setup_intent:'seti-rental',metadata:{bookingId:'booking-setup'}};
@@ -46,12 +62,20 @@ const bookings=load('convex/bookings.ts');
   await assert.rejects(()=>checkout.checkoutSavedCard(setupSession,{...setupClient,setupIntents:{retrieve:async id=>({id,status:'succeeded',customer:'cus-other',payment_method:'pm-rental'})}}),/SetupIntent has not successfully saved/);
   await assert.rejects(()=>checkout.checkoutSavedCard(setupSession,{...setupClient,setupIntents:{retrieve:async id=>({id,status:'succeeded',customer:'cus-rental',payment_method:'pm-rental',usage:'on_session'})}}),/SetupIntent has not successfully saved/);
   await assert.rejects(()=>checkout.checkoutSavedCard(setupSession,{...setupClient,paymentMethods:{retrieve:async id=>({id,type:'card',customer:'cus-other'})}}),/not attached to this rental customer/);
+  await assert.rejects(()=>checkout.checkoutSavedCard(setupSession,{...setupClient,setupIntents:{retrieve:async()=>({id:'seti-other',status:'succeeded',customer:'cus-rental',payment_method:'pm-rental',usage:'off_session'})}}),/SetupIntent has not successfully saved/);
+  await assert.rejects(()=>checkout.checkoutSavedCard(setupSession,{...setupClient,paymentMethods:{retrieve:async()=>({id:'pm-other',type:'card',customer:'cus-rental'})}}),/not attached to this rental customer/);
+  const subscriptionSession={...setupSession,setup_intent:null,subscription:'sub-rental'};
+  const subscriptionClient={...setupClient,subscriptions:{retrieve:async id=>({id,customer:'cus-rental',pending_setup_intent:'seti-rental'})}};
+  assert.deepEqual(await checkout.checkoutSavedCard(subscriptionSession,subscriptionClient),{customerId:'cus-rental',paymentMethodId:'pm-rental'});
+  await assert.rejects(()=>checkout.checkoutSavedCard(subscriptionSession,{...subscriptionClient,subscriptions:{retrieve:async()=>({id:'sub-other',customer:'cus-rental',default_payment_method:'pm-rental'})}}),/subscription does not belong/);
+  await assert.rejects(()=>checkout.checkoutSavedCard(subscriptionSession,{...subscriptionClient,setupIntents:{retrieve:async()=>({id:'seti-other',status:'succeeded',customer:'cus-rental',payment_method:'pm-rental',usage:'off_session'})}}),/reusable card could not be saved/);
 
   const paidCardSession={id:'cs-paid-card',status:'complete',mode:'payment',payment_status:'paid',amount_total:10000,currency:'gbp',
     customer:'cus-rental',payment_intent:'pi-saved-card',metadata:{bookingId:'booking-paid-card'}};
   const paidCardClient={paymentIntents:{retrieve:async id=>({id,status:'succeeded',customer:'cus-rental',setup_future_usage:'off_session',payment_method:'pm-rental'})},
     paymentMethods:{retrieve:async id=>({id,type:'card',customer:'cus-rental'})},invoicePayments:{list:async()=>({data:[]})}};
   assert.deepEqual(await checkout.checkoutSavedCard(paidCardSession,paidCardClient),{customerId:'cus-rental',paymentMethodId:'pm-rental'});
+  await assert.rejects(()=>checkout.checkoutSavedCard(paidCardSession,{...paidCardClient,paymentIntents:{retrieve:async()=>({id:'pi-other',status:'succeeded',customer:'cus-rental',setup_future_usage:'off_session',payment_method:'pm-rental'})}}),/reusable card could not be saved/);
   await assert.rejects(()=>checkout.checkoutSavedCard(paidCardSession,{...paidCardClient,paymentIntents:{retrieve:async id=>({id,status:'succeeded',customer:'cus-rental',setup_future_usage:null,payment_method:'pm-rental'})}}),/reusable card could not be saved/);
 
   const security=load('shared/rentalSecurity.ts');

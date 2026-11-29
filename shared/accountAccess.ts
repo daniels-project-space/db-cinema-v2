@@ -5,6 +5,20 @@ export function accountAccessDestination(bookingId?:string,next?:string|null){
  if(!bookingId)return "/account";
  return next==="verification"?`/account/verification/${encodeURIComponent(bookingId)}`:`/account?rental=${encodeURIComponent(bookingId)}#chat`;
 }
+export function accountAccessTarget(search:string,hash:string): {next?:"chat"|"review"|"verification";bookingId?:string} {
+ const params=new URLSearchParams(search),bookingId=params.get("rental")||undefined;
+ if(params.get("review")==="1"&&bookingId)return {next:"review",bookingId};
+ if(params.get("next")==="verification"&&bookingId)return {next:"verification",bookingId};
+ if(params.get("next")==="review"&&bookingId)return {next:"review",bookingId};
+ if(params.get("next")==="chat"||hash.toLowerCase()==="#chat")return {next:"chat",...(bookingId?{bookingId}:{})};
+ return {};
+}
+export function accountResetDestination(search:string,hash:string){
+ const target=accountAccessTarget(search,hash),params=new URLSearchParams({purpose:"reset"});
+ if(target.next)params.set("next",target.next);
+ if(target.bookingId)params.set("rental",target.bookingId);
+ return `/account/setup?${params}`;
+}
 export function accountAccessError(error:unknown){
  const code=(error as {data?:{code?:string}})?.data?.code;
  if(code==="ACCESS_LINK_EXPIRED")return "This link has expired or has already been used. Request a new sign-in link.";

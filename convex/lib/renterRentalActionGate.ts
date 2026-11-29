@@ -1,29 +1,17 @@
-/**
- * A paid rental keeps its own recorded Didit approval for that booking. The
- * account's 90-day reuse badge is checked when creating later bookings; its
- * expiry must not force re-verification in the middle of this rental.
- */
-export function hasBookingDiditApproval(booking: any): boolean {
-  return !!booking &&
-    booking.verificationProvider === "didit" &&
-    booking.idVerifyStatus === "verified" &&
-    ["didit", "reused_didit"].includes(booking.idVerificationSource) &&
-    Number.isSafeInteger(booking.idVerifiedAt) && booking.idVerifiedAt > 0 &&
-    ["identity", "selfie", "address"].every(key => booking.verificationChecks?.[key] === "approved");
-}
+export { assertRenterRentalActionReady, bookingVerificationProvenance, hasBookingDiditApproval, renterHandoverDetailsReady, renterRentalActionReady } from "../../shared/renterRentalActionGate";
+import { renterRentalActionReady } from "../../shared/renterRentalActionGate";
+import { SOURCE_LEVEL_FENCE_READY } from "../../shared/verificationSourceRollout";
+import { verificationSourceReady } from "./verificationSourceFence";
 
-export function renterHandoverDetailsReady(booking: any): boolean {
-  return renterRentalActionReady(booking);
+export async function renterRentalActionReadyWithSource(ctx:any,booking:any):Promise<boolean>{
+  return renterRentalActionReady(booking)&&await rentalVerificationSourceAllowed(ctx,booking);
 }
-
-export function renterRentalActionReady(booking: any): boolean {
-  return !!booking &&
-    ["confirmed", "active"].includes(booking.status) &&
-    Number.isSafeInteger(booking.paidConfirmedAt) && booking.paidConfirmedAt > 0 &&
-    hasBookingDiditApproval(booking);
+export function activeReturnTimeRequestReady(booking:any):boolean{
+  return booking?.status === "active" && renterRentalActionReady(booking);
 }
-
-export function assertRenterRentalActionReady(booking: any): void {
-  if (!renterRentalActionReady(booking))
-    throw Error("Rental changes are available after payment and Didit verification are complete.");
+export async function rentalVerificationSourceAllowed(ctx:any,booking:any):Promise<boolean>{
+  return !SOURCE_LEVEL_FENCE_READY||await verificationSourceReady(ctx,booking);
+}
+export async function assertRenterRentalActionReadyWithSource(ctx:any,booking:any):Promise<void>{
+  if(!await renterRentalActionReadyWithSource(ctx,booking))throw Error("Rental changes are available after payment and Didit verification are complete.");
 }

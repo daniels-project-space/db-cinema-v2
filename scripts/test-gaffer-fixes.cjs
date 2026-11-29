@@ -69,6 +69,7 @@ const { asksForBetterPrice } = load('src/components/gaffer/priceRequest.ts');
 const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 
 (async () => {
+  const rentalDay=Math.floor(Date.now()/86400000)*86400000+14*86400000;
   for (const [subtotal, eligible, expected] of [[400.00000000001,400,0],[399,399,0],[400,400,0],[400.01,400.01,40],[550,500,50],[450,390,39],[500,0,0],[NaN,500,0],[500,NaN,0],[412.55,412.55,41.26]]) {
     assert.equal(gafferDiscount(subtotal, eligible), expected);
   }
@@ -79,7 +80,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 
   // Exercise the real checkout action up to createPending. Repricing is supplied by
   // the authoritative query boundary; reject before any booking/Stripe side effect.
-  async function checkout(prices, {code, submittedTotal=99999, deliveryFee=0, quotedFee=0, fulfilment='pickup', address, deliveryPostcode, qty=1, submittedTitle, token, customerEmail='test@example.invalid', availableCredit=0, expectedTotalOverride, expectedError} = {}) {
+  async function checkout(prices, {code, submittedTotal=99999, deliveryFee=0, quotedFee=0, fulfilment='pickup', address, deliveryPostcode, deliveryLegs, qty=1, submittedTitle, token, customerEmail='test@example.invalid', availableCredit=0, expectedTotalOverride, expectedError} = {}) {
     let pending;
     const stop = new Error('captured booking boundary');
     const ctx = {
@@ -98,10 +99,13 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       runAction: async (ref,args) => { if(ref==='sync:syncHyggloReservations')return {mirrored:0,rows:0,checkedAt:123}; assert.equal(ref,'delivery:quote'); assert.equal(args.postcode,deliveryPostcode.replace(/\s/g,'').toUpperCase()); assert.equal(args.groups.flatMap(group=>group.listingIds).length,prices.length); return {ok:true,fee:quotedFee,oneWay:quotedFee/2,vehicle:'car',vehicleLabel:'Small car courier',km:1,load:1,isLondon:true,groups:args.groups.map(group=>({...group,fee:quotedFee,oneWay:quotedFee/2,vehicle:'car',vehicleLabel:'Small car courier',km:1,load:1}))}; },
       runMutation: async (ref,args) => { assert.equal(ref,'bookings:createPending'); pending=args; throw stop; },
     };
-    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:0,end:0,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',billingAddress:'123 Test Street, London'},fulfilment,address,deliveryPostcode,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
+    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
+    if (fulfilment === 'delivery' && expectedError?.test('Your delivery quote has changed. Please refresh it before paying.')) {
+      await assert.rejects(priceQuote.handler(ctx,{items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,deliveryLegs,deliveryFee,pickupTime:args.pickupTime,returnTime:args.returnTime}), /delivery quote has changed/);
+    }
     if (!expectedError || expectedTotalOverride !== undefined) {
-      const quote = await priceQuote.handler(ctx,{items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,promoCode:code});
-      args.expectedTotalDue = expectedTotalOverride ?? quote.totalDue;args.expectedSavedCardLimit=quote.savedCardLimit;
+      const quote = await priceQuote.handler(ctx,{items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,promoCode:code,pickupTime:args.pickupTime,returnTime:args.returnTime});
+      args.expectedTotalDue = expectedTotalOverride ?? quote.totalDue;args.expectedSavedCardLimit=quote.savedCardLimit;args.expectedQuoteProof=quote.quoteProof;
     }
     if (expectedError) {
       await assert.rejects(start.handler(ctx,args),expectedError);
@@ -119,6 +123,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   order=await checkout([350],{code:'gaffer10'});assert.equal(order.discount,0,'discount is removed after basket shrinks');
   order=await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:75,quotedFee:75});assert.equal(order.deliveryFee,75,'delivery fee comes from server quote');
   await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:0,quotedFee:75,expectedError:/delivery quote has changed/});
+  for (const deliveryLegs of ['one_way','round_trip']) await checkout([400],{fulfilment:'delivery',deliveryLegs,address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:10,quotedFee:20,expectedError:/delivery quote has changed/});
   await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 1AA',deliveryFee:75,quotedFee:75,expectedError:/same postcode/});
   await checkout([400],{qty:2,expectedError:/one item with valid dates/});
   await checkout([400],{token:'signed-in-session',customerEmail:'other@example.invalid',expectedError:/signed-in account email/});
@@ -137,11 +142,14 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       collect: async () => table === 'credits'
         ? [{status:'active',expiresAt:Date.now()+60000,remaining:20}]
         : [],
+      take: async () => table === 'credits'
+        ? [{status:'active',expiresAt:Date.now()+60000,remaining:20}]
+        : [],
     })}),
     insert: async () => { inserted=true; throw Error('should not insert'); },
   };
   await assert.rejects(createPending.handler({db:raceDb},{
-    customerEmail:'owner@example.invalid',fulfilment:'pickup',deliveryFee:0,
+    customerEmail:'owner@example.invalid',phone:'07123456789',fulfilment:'pickup',deliveryFee:0,
     lineItems:[],subtotal:200,depositAmount:25,total:225,expectedTotalDue:200,expectedSavedCardLimit:100,
     creditAccountId:'acct-1',currency:'GBP',
   }),/available credit changed/);
@@ -166,9 +174,11 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       throw Error(`Unexpected mutation ${ref}`);
     },
   };
+  const checkoutItems=[{listingId:'camera-1',title:'Forged camera',start:rentalDay,end:rentalDay,qty:1,total:1,deposit:0}];
+  const checkoutQuote=await priceQuote.handler(checkoutCtx,{items:checkoutItems,customerEmail:'test@example.invalid',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'});
   const checkoutResult=await start.handler(checkoutCtx,{
-    items:[{listingId:'camera-1',title:'Forged camera',start:0,end:0,qty:1,total:1,deposit:0}],
-    customer:{email:'test@example.invalid',name:'Test Renter',billingAddress:'123 Test Street, London'},
+    items:checkoutItems,expectedQuoteProof:checkoutQuote.quoteProof,
+    customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},
     fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',
     agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS},
     origin:'https://attacker.invalid',
@@ -183,7 +193,10 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   assert.equal(StripeStub.lastCheckout.cancel_url,'https://example.invalid/cart');
   const ordinaryQuery=checkoutCtx.runQuery;
   checkoutCtx.runQuery=async(ref,args)=>ref==='promo:validate'?{valid:true,discount:10,code:'TEN'}:ordinaryQuery(ref,args);
-  await start.handler(checkoutCtx,{items:[{listingId:'camera-1',title:'Camera',start:0,end:0,qty:1,total:1,deposit:0}],customer:{email:'test@example.invalid',name:'Test Renter',billingAddress:'123 Test Street, London'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:190,expectedSavedCardLimit:100,promoCode:'TEN',pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}});
+  const promoItems=[{listingId:'camera-1',title:'Camera',start:rentalDay,end:rentalDay,qty:1,total:1,deposit:0}];
+  const promoQuoteArgs={items:promoItems,customerEmail:'test@example.invalid',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00'};
+  const promoQuote=await priceQuote.handler(checkoutCtx,{...promoQuoteArgs,promoCode:'TEN'});
+  await start.handler(checkoutCtx,{items:promoItems,expectedQuoteProof:promoQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:190,expectedSavedCardLimit:100,promoCode:'TEN',pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}});
   assert.equal(StripeStub.lastCheckout.line_items[0].price_data.unit_amount,19000,'nonmember discount reduces rental only');
   assert.equal(StripeStub.lastCheckout.line_items.length,1,'Nonmembers and referrals also pay no upfront security');
   assert.equal(StripeStub.lastCheckout.discounts,undefined,'no global coupon may discount security');
@@ -192,6 +205,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   // pending-order cleanup instead of leaving reserved credits until cron.
   const stockHarness=require('./lib/rentalTestHarness.cjs');
   const stockBookings=stockHarness.load('convex/bookings.ts');
+  const stockQuote=await priceQuote.handler(checkoutCtx,promoQuoteArgs);
   const failedStockBooking=stockHarness.put('bookings',{status:'pending_payment',guestEmail:'test@example.invalid',lineItems:[],creditApplied:10});
   const priorCheckout=StripeStub.lastCheckout,stockCalls=[];
   await assert.rejects(()=>start.handler({...checkoutCtx,runMutation:async(ref,args)=>{
@@ -200,7 +214,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     if(ref==='bookings:placeHolds')throw Error('Physical equipment is already reserved');
     if(ref==='bookings:expireUnpaidPending')return stockBookings.expireUnpaidPending.handler({db:stockHarness.db},args);
     throw Error('Unexpected stock-rejection mutation '+ref);
-  }},{items:[{listingId:'camera-1',title:'Camera',start:0,end:0,qty:1,total:1,deposit:0}],customer:{email:'test@example.invalid',name:'Test Renter',billingAddress:'123 Test Street, London'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-stock-rejection-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}}),error=>{assert.equal(error.data.code,'CHECKOUT_STOCK_REJECTED');assert.equal(error.data.freshAcceptanceRequired,true);assert.match(error.data.message,/already reserved/);return true;});
+  }},{items:promoItems,expectedQuoteProof:stockQuote.quoteProof,customer:{email:'test@example.invalid',name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:200,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-stock-rejection-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}}),error=>{assert.equal(error.data.code,'CHECKOUT_STOCK_REJECTED');assert.equal(error.data.freshAcceptanceRequired,true);assert.match(error.data.message,/already reserved/);return true;});
   assert.equal(StripeStub.lastCheckout,priorCheckout,'Stock rejection cannot create a payment session');
   assert.equal(failedStockBooking.status,'cancelled','Actual cleanup releases the unbound pending order/credit reservation');
   assert.deepEqual(stockCalls.map(c=>c.ref),['bookings:createPending','bookings:placeHolds','bookings:expireUnpaidPending']);
@@ -214,11 +228,17 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   memory.clear();assert.equal(memory.context(),'');
   const toolActions=[],toolRoutes=[],toolAvailabilityRequests=[];
   let quotedSameDayFee=0;
+  let failFollowUp=false;
   let toolAvailabilityResponse={unavailable:{ok:false,available:0}};
-  const cart={items:[],switchItem(key,item){this.items=this.items.map(i=>i.key===key?{...item,key}:i);},has(id){return this.items.some(item=>item.listingId===id);},add(item){this.items.push({...item,key:`line-${this.items.length+1}`});this.count=this.items.length;},remove(key){this.items=this.items.filter(item=>item.key!==key);this.count=this.items.length;},count:0,subtotal:550,eligibleSubtotal:500,depositTotal:50,promo:null,close(){},open(){},setPromo(code){this.promo=code;}};
+  const cart={items:[],switchItem(key,item){this.items=this.items.map(i=>i.key===key?{...item,key}:i);},has(id){return this.items.some(item=>item.listingId===id);},add(item){this.items.push({...item,key:`line-${this.items.length+1}`});this.count=this.items.length;return true;},remove(key){this.items=this.items.filter(item=>item.key!==key);this.count=this.items.length;},count:0,subtotal:550,eligibleSubtotal:500,depositTotal:50,promo:null,close(){},open(){},setPromo(code){this.promo=code;}};
+  cart.addAsync=async item=>cart.add(item);
+  cart.removeAsync=async key=>cart.remove(key);
+  cart.removeManyAsync=async keys=>{for(const key of keys)cart.remove(key);};
+  cart.setPromoAsync=async code=>cart.setPromo(code);
+  cart.switchItemAsync=async (...args)=>cart.switchItem(...args);
   const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts',{
     react:{useRef:current=>({current}),useState:initial=>[initial,()=>{}],useCallback:f=>f,useMemo:f=>f(),useEffect:()=>{}},
-    'next/navigation':{useRouter:()=>({push(route){toolRoutes.push(route);}})},'convex/react':{useQuery:()=>[],useConvex:()=>({action:async(ref,args)=>{toolActions.push({ref,args});if(ref==='checkout:priceQuote'){const items=args.items.map(item=>({...item,total:item.listingId==='fx3'?47:100}));return{items,subtotal:items.reduce((sum,item)=>sum+item.total,0),totalReduction:0,sameDayFee:quotedSameDayFee};}return ref==='checkoutCarts:email'?{url:'https://example.invalid/cart/quote/opaque',shareKey:args.shareKey??'opaque'}:{challenge:'challenge'};},query:async(ref,args)=>{
+    'next/navigation':{useRouter:()=>({push(route){toolRoutes.push(route);}})},'convex/react':{useQuery:()=>[],useConvex:()=>({action:async(ref,args)=>{toolActions.push({ref,args});if(ref==='followUp:send' && failFollowUp)throw Error('unknown email outcome');if(ref==='checkout:priceQuote'){const items=args.items.map(item=>({...item,total:item.listingId==='fx3'?47:100}));return{items,subtotal:items.reduce((sum,item)=>sum+item.total,0),totalReduction:0,sameDayFee:quotedSameDayFee};}return ref==='checkoutCarts:email'?{url:'https://example.invalid/cart/quote/opaque',shareKey:args.shareKey??'opaque'}:{challenge:'challenge'};},query:async(ref,args)=>{
       if(ref==='voiceCatalog:search')return {matches:[{id:'fx3',title:'Sony FX3',slug:'sony-fx3',daily:47,pricing:{daily:47},category:'Cameras',heroImage:'https://example.invalid/fx3.jpg',deposit:50}]};
       if(ref==='availability:forListing')return {available:1};
       if(ref==='availability:forCart'){toolAvailabilityRequests.push(args);return toolAvailabilityResponse;}
@@ -228,11 +248,22 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     '@cvx/_generated/api':{api:refs},'@cvx/lib/gafferDiscount':{GAFFER_PRICE_CODE:'gaffer10'},
     '@/components/account/useCreditBalance':{useCreditBalance:()=>undefined},
     '@/components/gaffer/cartSnapshot':load('src/components/gaffer/cartSnapshot.ts'),
-    '@/components/cart/CartProvider':{useCart:()=>cart},'@/components/account/AccountProvider':{useAccount:()=>({})},
-    '@/lib/pricing':{quote:(pricing,days)=>({total:pricing.daily*days})},'@/lib/voiceDates':{londonToday:()=> '2026-09-13',resolveDate:value=>({ok:true,date:/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'2026-09-14'}),inclusiveDays:()=>1},'@/lib/dates':{dayMs:()=>0},
+    '@/components/cart/CartProvider':{useCart:()=>cart},'@/components/account/AccountProvider':{useAccount:()=>({token:'verified-session',me:{email:'person@example.invalid'}})},
+    '@/lib/pricing':{quote:(pricing,days)=>({total:pricing.daily*days})},'@/lib/voiceDates':{londonToday:()=> '2026-09-13',resolveDate:value=>({ok:true,date:/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'2026-09-14'}),inclusiveDays:()=>1},'@/lib/dates':{dayMs:value=>Date.parse(`${value}T00:00:00Z`)},
     '@/components/gaffer/GafferFocus':{useGafferFocus:()=>({focusedId:null,suggestedIds:[],focus:()=>{},suggest:async()=>false}),scrollToId:async()=>false},
   });
   const priceTool=useGafferTools();
+  failFollowUp=true;
+  const failedFollowUp=await priceTool.clientTools.send_follow_up({email:'person@example.invalid',summary:'Requested details'});
+  assert.match(failedFollowUp,/couldn't confirm.*contact form/i);
+  assert.doesNotMatch(failedFollowUp,/flag.*team|have sent/i,'a failed call cannot claim that the team was notified or delivery succeeded');
+  await priceTool.clientTools.send_follow_up({email:'person@example.invalid',summary:'Requested details'});
+  const attemptedFollowUps = toolActions.filter(action=>action.ref==='followUp:send');
+  assert.equal(attemptedFollowUps.length, 4);
+  assert.match(attemptedFollowUps[0].args.requestKey, /^[a-f0-9]{24}$/);
+  assert.equal(attemptedFollowUps[0].args.requestKey, attemptedFollowUps[1].args.requestKey, 'same invocation retry preserves outbox identity');
+  assert.notEqual(attemptedFollowUps[0].args.requestKey, attemptedFollowUps[2].args.requestKey, 'distinct invocations do not silently suppress each other');
+  failFollowUp=false;
   priceTool.noteCustomerMessage('My budget is £550');
   assert.match(await priceTool.clientTools.request_better_price(),/has not asked/);assert.equal(cart.promo,null);
   priceTool.noteCustomerMessage('Can you do a better price?');
@@ -258,7 +289,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   cart.items=[];cart.count=0;quotedSameDayFee=10.25;
   const sameDayGafferQuote=await priceTool.clientTools.add_to_basket({item:'Sony FX3',start:'2026-09-13',end:'2026-09-13'});
   assert.match(sameDayGafferQuote,/complete basket rental subtotal .*£57\.25, including a £10\.25 same-day booking fee/,'Gaffer includes the authoritative same-day fee once in its spoken rental subtotal and discloses it separately');
-  assert.equal(toolActions.filter(action=>action.ref==='checkout:priceQuote').at(-1).args.items.at(-1).start,0,'The same-day Gaffer quote uses the normal authoritative checkout quote path');
+  assert.equal(toolActions.filter(action=>action.ref==='checkout:priceQuote').at(-1).args.items.at(-1).start,Date.parse('2026-09-13T00:00:00Z'),'The same-day Gaffer quote uses the normal authoritative checkout quote path');
   assert.equal(cart.items.at(-1).total,47,'The fee stays a separate quote charge and is not duplicated into the cart line');
   quotedSameDayFee=0;
 
@@ -283,6 +314,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   const checkoutHandoff=await priceTool.clientTools.go_to_checkout();
   assert.match(checkoutHandoff,/Choose exact pickup and return times there/);
   assert.equal(toolRoutes.at(-1),'/checkout','The confirmed second step opens checkout without requiring times in the basket');
+  cart.depositTotal=null;const missingSecurity=await priceTool.clientTools.review_basket();assert.match(missingSecurity,/replacement value is unavailable/i);assert.doesNotMatch(missingSecurity,/claim ceiling of £|card hold is £/,'Gaffer does not invent a security amount from a legacy basket');cart.depositTotal=50;
 
   cart.items=[
     {key:'ready-camera',listingId:'fx3',title:'Sony FX3',slug:'sony-fx3',start:'2026-12-07',end:'2026-12-09',days:3,total:141},
@@ -309,13 +341,13 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     useRef:(initial)=>{const i=cursor++;if(!(i in slots))slots[i]={current:initial};return slots[i];},
     useCallback:f=>f,useMemo:f=>f(),useEffect:()=>{},
   };
-  let priceAllowed=false,alignments=0;const usageEvents=[];
+  let priceAllowed=false,alignments=0;const usageEvents=[];const agentMessages=[];let pendingBasketTool=false,failBasketTool=false,resolveBasketTool,rejectBasketTool;
   let getMicrophone=async()=>({getTracks:()=>[{stop(){}}]});let getMicState=async()=> 'granted';
   const {GafferSessionProvider,formatLiveCallContext}=load('src/components/gaffer/GafferSession.tsx',{
     react:React,'react/jsx-runtime':{jsx:(_type,props)=>props},
     'convex/react':{useMutation:reference=>async args=>{if(reference==='analytics:track')usageEvents.push(args)}},'@cvx/_generated/api':{api:refs},'@/lib/session':{getSessionId:()=> 'fixture-browser'},
     'next/navigation':{usePathname:()=>'/gear'},
-    '@/components/gaffer/useGafferTools':{useGafferTools:()=>({clientTools:{add_to_basket:async()=> 'Added FX3'},dynamicVariables:variables,noteCustomerMessage:message=>{priceAllowed=asksForBetterPrice(message);},noteAgentAlignment:()=>{alignments++;},noteAgentMessage:()=>{},resetSpokenFocus:()=>{},resetPriceRequest:()=>{priceAllowed=false;}})},
+    '@/components/gaffer/useGafferTools':{useGafferTools:()=>({clientTools:{add_to_basket:async()=>{if(failBasketTool)throw Error('private provider failure');return pendingBasketTool?new Promise((resolve,reject)=>{resolveBasketTool=resolve;rejectBasketTool=reject;}):'Added FX3';}},dynamicVariables:variables,noteCustomerMessage:message=>{priceAllowed=asksForBetterPrice(message);},noteAgentAlignment:()=>{alignments++;},noteAgentMessage:message=>{agentMessages.push(message);},resetSpokenFocus:()=>{},resetPriceRequest:()=>{priceAllowed=false;}})},
     '@/components/gaffer/callContext':{pageBrief:()=>({intent:'gear',mode:'sales',brief:'Gear page',opening:'Hello there'}),isSignOff:text=>text==='goodbye'},
     '@/components/gaffer/hintTiming':{createHintController:()=>({reset(){},noteTalking(){}})},
     '@/components/gaffer/micPermission':{micState:()=>getMicState(),requestMic:async()=>({ok:true})},
@@ -358,5 +390,11 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   getMicrophone=async()=>({getTracks:()=>[{stop(){}}]});let resolvePermission;let permissionChecks=0;getMicState=()=>{permissionChecks++;return new Promise(resolve=>{resolvePermission=resolve})};
   const beforeRace=sessions.length;const firstClick=render().toggle();const secondClick=render().toggle();assert.equal(permissionChecks,1,'Repeated clicks share one preflight instead of starting parallel calls');resolvePermission('granted');await Promise.all([firstClick,secondClick]);assert.equal(sessions.length,beforeRace+1,'Only one provider session starts');await render().end();
   const cancelled=render().toggle();await render().end();resolvePermission('granted');await cancelled;assert.equal(sessions.length,beforeRace+1,'Ending while permission is checked cannot start a later call');
+  getMicState=async()=> 'granted';pendingBasketTool=true;const beforePendingToolCall=sessions.length;await render().toggle();const toolCall=sessions.at(-1);toolCall.cfg.onMessage({source:'user',message:'Please add this item.'});const unresolvedTool=toolCall.cfg.clientTools.add_to_basket({});assert.equal(typeof resolveBasketTool,'function');now+=600_000;toolCall.cfg.onDisconnect();await new Promise(resolve=>setImmediate(resolve));assert.equal(sessions.length,beforePendingToolCall+2,'A dropped active call attempts one reconnect');now+=600_000;sessions.at(-1).cfg.onDisconnect();await new Promise(resolve=>setImmediate(resolve));assert.equal(render().state,'idle','A second unexpected drop ends the call visibly');
+  pendingBasketTool=false;await render().toggle();const freshCall=sessions.at(-1);agentMessages.length=0;freshCall.cfg.onMessage({source:'ai',message:'Hello again.'});assert.deepEqual(agentMessages,['Hello again.'],'A pending tool from the failed call cannot block the next call greeting');resolveBasketTool('Added FX3');await unresolvedTool;await render().end();
+  failBasketTool=true;await render().toggle();const failedCall=sessions.at(-1);failedCall.cfg.onMessage({source:'user',message:'Please add the camera.'});const failedResult=await failedCall.cfg.clientTools.add_to_basket({item:'camera'});assert.match(failedResult,/could not be confirmed/i);assert.doesNotMatch(failedResult,/private provider failure/);await render().end();
+  failBasketTool=false;pendingBasketTool=true;await render().toggle();const interruptedCall=sessions.at(-1);interruptedCall.cfg.onMessage({source:'user',message:'Please add the lens.'});const interruptedTool=interruptedCall.cfg.clientTools.add_to_basket({item:'lens'});now+=600_000;interruptedCall.cfg.onDisconnect();await new Promise(resolve=>setImmediate(resolve));const replacement=sessions.at(-1);rejectBasketTool(Error('private provider failure'));await interruptedTool;replacement.cfg.onModeChange({mode:'listening'});assert.match(replacement.updates.join(' '),/outcome unknown/i,'The replacement connection learns that the pending action has an uncertain outcome');assert.doesNotMatch(replacement.updates.join(' '),/private provider failure/);await render().end();
+  pendingBasketTool=true;await render().toggle();const clockCall=sessions.at(-1);clockCall.cfg.onMessage({source:'user',message:'Check the first item.'});const staleClockTool=clockCall.cfg.clientTools.add_to_basket({item:'first'});clockCall.cfg.onMessage({source:'user',message:'Actually, check the second item.'});clockCall.cfg.onMessage({source:'ai',message:'I will check the second item.'});now=700_000_001;resolveBasketTool('First item checked');await staleClockTool;assert(!slots.some(slot=>slot && typeof slot==='object' && slot.current===now),'An obsolete tool result must not reset the active caller inactivity clock');
+  const activeClockTool=clockCall.cfg.clientTools.add_to_basket({item:'second'});now=700_000_002;resolveBasketTool('Second item checked');await activeClockTool;assert(slots.some(slot=>slot && typeof slot==='object' && slot.current===now),'A current tool result still starts a full inactivity window');await render().end();
   console.log('PASS: discount boundaries, retired offer compatibility, explicit requests, authoritative checkout repricing, deposit/delivery exclusion, changed baskets, reconnect history, fresh basket, stale callbacks, deliberate reset and sign-off.');
 })().catch(e=>{console.error(e);process.exitCode=1});

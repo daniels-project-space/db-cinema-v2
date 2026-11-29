@@ -16,7 +16,7 @@ let server, chrome, browser;
 async function main() {
   const entry = `import React from 'react';import{createRoot}from'react-dom/client';import{OwnerNotificationBell}from'./src/components/admin/OwnerNotificationBell';createRoot(document.getElementById('root')).render(<main><h1>Admin workspace</h1><OwnerNotificationBell token="synthetic-admin"/></main>);`;
   const apiMock = `export const api={adminNotifications:{device:'device',subscribe:'subscribe',disable:'disable'}};`;
-  const convexMock = `export const useQuery=(key,args)=>args==='skip'?undefined:{configured:true,enabled:!!window.__deviceEnabled,publicKey:'AQ'};export const useMutation=key=>async args=>{window.__calls.push({key,args});if(key==='subscribe')window.__deviceEnabled=true;if(key==='disable')window.__deviceEnabled=false;};`;
+  const convexMock = `export const useQuery=(key,args)=>args==='skip'?undefined:{configured:true,enabled:!!window.__deviceEnabled,publicKey:'AQ',matchesSubscription:!!window.__deviceEnabled&&!!args.browserSubscription&&JSON.stringify(args.browserSubscription)===JSON.stringify(window.__serverSubscription)};export const useMutation=key=>async args=>{window.__calls.push({key,args});if(key==='subscribe'){if(location.search.includes('fail=1'))throw Error('Unable to save alert settings');window.__deviceEnabled=true;window.__serverSubscription={endpoint:args.endpoint,p256dh:args.p256dh,auth:args.auth}}if(key==='disable')window.__deviceEnabled=false;};`;
   const bundle = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, write: false,
     outdir: path.join(directory, 'out'), platform: 'browser', format: 'iife', jsx: 'automatic',
@@ -51,7 +51,8 @@ async function main() {
   await browser.cmd('Page.enable');
   await browser.cmd('Runtime.enable');
   await browser.cmd('Page.addScriptToEvaluateOnNewDocument', { source: `
-    window.__deviceEnabled=false;window.__calls=[];window.__events=[];window.__browserSubscription=null;
+    window.__deviceEnabled=location.search.includes('mismatch=1');window.__serverSubscription=window.__deviceEnabled?{endpoint:'https://fcm.googleapis.com/old',p256dh:'old',auth:'old'}:null;window.__calls=[];window.__events=[];window.__browserSubscription=null;
+    if(window.__deviceEnabled)window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/current',keys:{p256dh:'new-key',auth:'new-auth'}}),unsubscribe:async()=>{window.__browserSubscription=null;return true}};
     Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>({active:{state:'activated'},pushManager:{
       getSubscription:async()=>window.__browserSubscription,
       subscribe:async()=>{window.__events.push('subscribe');window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/fcm/send/synthetic',keys:{p256dh:'synthetic-key',auth:'synthetic-auth'}}),unsubscribe:async()=>{window.__browserSubscription=null;return true}};return window.__browserSubscription}
@@ -97,6 +98,17 @@ async function main() {
   await browser.evaluate('document.querySelector("button[aria-label*=alerts]").click()');
   for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.__calls.some(call=>call.key==='subscribe')"); attempt++) await sleep(50);
   assert.deepEqual(await browser.evaluate('window.__events'), ['subscribe'], 'An already-granted browser permission is reused without another prompt');
+  await open(390, '?granted=1&mismatch=1&fail=1');
+  assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.getAttribute("aria-pressed")'), 'false', 'An enabled server device does not match a different browser subscription');
+  await browser.evaluate('document.querySelector("button[aria-label*=alerts]").click()');
+  for (let attempt = 0; attempt < 100 && !await browser.evaluate('!!document.querySelector("[role=alert]")'); attempt++) await sleep(50);
+  assert.match(await browser.evaluate('document.querySelector("[role=alert]")?.innerText'), /Unable to save/);
+  assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.getAttribute("aria-pressed")'), 'false', 'Failed server save cannot leave a stale enabled device displayed as connected');
+  await open(390, '?granted=1&mismatch=1');
+  await browser.evaluate('document.querySelector("button[aria-label*=alerts]").click()');
+  for (let attempt = 0; attempt < 100 && !await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.getAttribute("aria-pressed")==="true"'); attempt++) await sleep(50);
+  assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.getAttribute("aria-pressed")'), 'true', 'Saving the current browser subscription reconnects alerts');
+  assert.equal(await browser.evaluate("window.__calls.at(-1).args.endpoint"), 'https://fcm.googleapis.com/current');
   console.log('PASS admin phone-alert browser flow: 320/390px layout, permission prompt precedes subscription, denial is safe, and granted permission is reused. Synthetic browser only.');
 }
 

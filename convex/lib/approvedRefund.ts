@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import {stripeApprovalLink} from "../../shared/stripeApprovalLink";
 
 export type RefundReceipt = {
   paymentIntentId: string; amountPence: number; attemptedAt: number;
@@ -7,11 +8,6 @@ export type RefundReceipt = {
   status: "unknown" | "awaiting_approval" | "pending" | "succeeded" | "failed";
 };
 export class RefundReviewRequired extends Error {}
-
-function approvalUrl(candidate: unknown, id: string): string | undefined {
-  if (typeof candidate !== "string" || !new RegExp(`^https://dashboard\\.stripe\\.com/(?:acct_[A-Za-z0-9]+/)?settings/approvals/requests/${id}(?:[?#].*)?$`).test(candidate)) return undefined;
-  return candidate.split(/[?#]/)[0];
-}
 
 function approvalId(error: any): string | undefined {
   const candidate = error?.raw?.approval_request ?? error?.approval_request;
@@ -23,7 +19,8 @@ function approvalId(error: any): string | undefined {
 function checkedRefund(refund: Stripe.Refund, receipt: RefundReceipt, currency: string): RefundReceipt {
   const payment = typeof refund.payment_intent === "string" ? refund.payment_intent : refund.payment_intent?.id;
   if (payment !== receipt.paymentIntentId || refund.amount !== receipt.amountPence ||
-      refund.currency !== currency.toLowerCase() || !refund.id.startsWith("re_"))
+      refund.currency !== currency.toLowerCase() || !refund.id.startsWith("re_") ||
+      (receipt.stripeRefundId && refund.id !== receipt.stripeRefundId))
     throw new RefundReviewRequired("The Stripe refund does not match the frozen rental settlement. The team must review it.");
   return { ...receipt, stripeRefundId: refund.id, status: refund.status === "succeeded" ? "succeeded" :
     refund.status === "failed" || refund.status === "canceled" ? "failed" : "pending" };
@@ -31,16 +28,17 @@ function checkedRefund(refund: Stripe.Refund, receipt: RefundReceipt, currency: 
 
 /** Read the exact approved action's result; never approve it or issue a second refund. */
 async function approvedResult(stripe: Stripe, receipt: RefundReceipt, currency: string): Promise<RefundReceipt> {
+  if (!receipt.approvalRequestId || !/^apreq_[A-Za-z0-9]+$/.test(receipt.approvalRequestId)) throw new RefundReviewRequired("Stripe approval does not match this refund request.");
   const approval = await stripe.rawRequest("GET", `/v2/core/approval_requests/${receipt.approvalRequestId}`,
     undefined, { apiVersion: "2026-08-26.preview" });
   if (approval.id !== receipt.approvalRequestId || approval.object !== "v2.core.approval_request" || approval.action !== "refund.create")
     throw new RefundReviewRequired("Stripe approval does not match this refund request.");
-  receipt = { ...receipt, approvalUrl: approvalUrl(approval.dashboard_url, approval.id) ?? receipt.approvalUrl };
+  receipt = { ...receipt, approvalUrl: stripeApprovalLink(approval.dashboard_url, approval.id) ?? stripeApprovalLink(receipt.approvalUrl, approval.id) };
   if (approval.status === "succeeded") {
     const result = approval.status_details?.succeeded?.result;
     if (result?.object !== "refund" || typeof result.id !== "string" || !/^re_[A-Za-z0-9]+$/.test(result.id))
       throw new RefundReviewRequired("Stripe has not supplied a valid refund receipt for this approval.");
-    return checkedRefund(await stripe.refunds.retrieve(result.id), receipt, currency);
+    return checkedRefund(await stripe.refunds.retrieve(result.id), { ...receipt, stripeRefundId: result.id }, currency);
   }
   return { ...receipt, status: ["rejected", "expired", "failed", "canceled"].includes(approval.status) ? "failed" : "awaiting_approval" };
 }
@@ -77,7 +75,7 @@ export async function recoverApprovedRefund(stripe: Stripe, receipt: RefundRecei
     const id = approvalId(error);
     if (!id) throw error;
     const url = String((error as any)?.raw?.message ?? (error as any)?.message ?? "").match(/https:\/\/dashboard\.stripe\.com\/[^\s"']+/)?.[0];
-    const pending: RefundReceipt = { ...receipt, approvalRequestId: id, approvalUrl: approvalUrl(url, id), status: "awaiting_approval" };
+    const pending: RefundReceipt = { ...receipt, approvalRequestId: id, approvalUrl: stripeApprovalLink(url, id), status: "awaiting_approval" };
     // Save the approval ID before the GET: provider/API failures must not lose it.
     await options.persist(pending);
     return approvedResult(stripe, pending, options.currency);

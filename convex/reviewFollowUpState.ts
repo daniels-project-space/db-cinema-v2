@@ -4,7 +4,7 @@ import { encoreGate } from "./lib/loyalty";
 import { reviewContext } from "./lib/reviewContext";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
-import { reviewFingerprint, reviewFollowUpClaimed, reviewFollowUpDueAt, reviewGate, reviewSuppressed } from "./lib/reviewEligibility";
+import { reviewFingerprint, reviewFollowUpClaimed, reviewFollowUpDueAt, reviewGate, reviewSettlementFingerprint, reviewSuppressed } from "./lib/reviewEligibility";
 import { reconcileReviewInvitationMessage } from "./lib/reviewInvitationState";
 
 export const candidates = internalQuery({
@@ -14,7 +14,7 @@ export const candidates = internalQuery({
     .order("asc")
     .filter(q => q.and(q.neq(q.field("remindedReview"), true),
       q.eq(q.field("reviewInvitationMessageId"), undefined),
-      q.neq(q.field("reviewFollowUpStatus"), "sent"),
+      q.neq(q.field("reviewFollowUpStatus"), "sent"),q.neq(q.field("reviewFollowUpReason"), "admin_disabled"),
       q.neq(q.field("reviewFollowUpStatus"), "sending"),q.neq(q.field("reviewFollowUpStatus"), "failed")))
     .take(50);return Promise.all(rows.map(async b => { const account=await accountForRental(ctx,b);return {...await reviewContext(ctx,b),hasAccount:!!account,customerEmail:account?.email??(b.accountId?undefined:b.guestEmail),prizeOffersAllowed:!!account?.marketingEmails&&!encoreGate(b),encoreOffersAllowed:!!account?.marketingEmails&&!encoreGate(b)}; }));},
 });
@@ -24,13 +24,15 @@ export const context = internalQuery({
 });
 /** Recheck inside the transaction so a stale provider read cannot authorize mail. */
 export const recordCheck = internalMutation({
-  args: { bookingId: v.id("bookings"), fingerprint: v.string(), reason: v.optional(v.string()), claim: v.boolean() },
-  handler: async (ctx, { bookingId, fingerprint, reason, claim }) => {
+  args: { bookingId: v.id("bookings"), fingerprint: v.string(), settlementFingerprint: v.string(), reason: v.optional(v.string()), claim: v.boolean() },
+  handler: async (ctx, { bookingId, fingerprint, settlementFingerprint, reason, claim }) => {
     const b = await ctx.db.get(bookingId);
     if (!b || reviewFingerprint(b) !== fingerprint) return false;
+    const context = await reviewContext(ctx, b);
+    if (reviewSettlementFingerprint(context) !== settlementFingerprint) return false;
     if (reviewFollowUpClaimed(b)) return false;
     if (await reconcileReviewInvitationMessage(ctx, b)) return false;
-    const blocked = reviewGate(await reviewContext(ctx, b)) ?? reason;
+    const blocked = reviewGate(context) ?? reason;
     if (blocked) {
       if (blocked !== "already_sent") await ctx.db.patch(bookingId, {
         reviewFollowUpStatus: reviewSuppressed(blocked) ? "suppressed" : "waiting",

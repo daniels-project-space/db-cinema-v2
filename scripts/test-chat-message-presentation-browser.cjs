@@ -22,20 +22,25 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
   const entry = `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
-    import { ChatBubble } from './src/components/chat/ChatKit';
+    import { ChatBubble, Stream, trimPartialLink } from './src/components/chat/ChatKit';
     import { FormattedChatMessage } from './src/components/chat/FormattedChatMessage';
     import { resolveRentalChatLink } from './src/lib/chatLinks';
     const oversizedLabel = "Open this very detailed payment button " .repeat(4).trim();
     const message = "**Kit total: £1,240.00**\\nDelivery is £18.50.\\n\\nKit:\\n- Sony FX3 body — £950.00\\n- Sony 24–70mm f/2.8 — £290.00\\n\\nMy email is renter@example.net.\\nContact email: dbcinemarentals@gmail.com.\\n\\n[Open contact form](https://dbcinemarentals.com/contact) or [contact the team](https://www.dbcinemarentals.com/contact/?source=chat)\\n[Continue verification](https://verify.didit.me/session/abc)\\n[Email the team](mailto:dbcinemarentals@gmail.com)\\n[" + oversizedLabel + "](https://checkout.stripe.com/c/pay/cs_test_presentation)\\nCustomer-provided path: /admin\\nCustomer-provided endpoint: /api/chat\\n[Admin route](https://dbcinemarentals.com/admin)\\n[API route](/api/chat)\\n[Other site](https://malicious.example/a-long-path-that-must-wrap-without-widening-the-chat)\\nhttps://malicious.example/a-very-long-raw-path-that-must-wrap-without-widening-the-conversation";
     const customerMessage = "Can you check this kit?\\n\\n- Sony FX3 — £54\\n- Lens f/2.8\\n\\nhttps://malicious.example/my-rental";
     const staffMessage = "[Open staff workspace](/admin/customers)\\n[Open API endpoint](/api/chat)";
+    const numberedMessage = "3. Check the camera\\n5. Return the lens";
+    const destinationMessage = "https://dbcinemarentals.com/gear/sony-fx3\\nhttps://dbcinemarentals.com/cart/quote/example\\nhttps://dbcinemarentals.com/checkout\\nhttps://dbcinemarentals.com/legal/delivery-disclaimer";
     function RentalMessage({ sender }) {
       return <article className='sample-card' data-testid={sender + '-message'}><header>{sender === 'admin' ? 'DB Cinema team' : 'Renter'}</header><div className='message-copy'><FormattedChatMessage text={message} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article>;
     }
     function App() {
-      return <main className='presentation-fixture'><h1>Chat message presentation</h1><section className='sample-card' data-testid='gaffer-message'><header>Gaffer</header><ChatBubble role='assistant' text={message}/></section><section className='sample-card' data-testid='gaffer-user-message'><header>Customer</header><ChatBubble role='user' text={customerMessage}/></section><RentalMessage sender='renter'/><RentalMessage sender='admin'/><article className='sample-card' data-testid='admin-staff-route' style={{display:'none'}}><header>DB Cinema team · staff-authored</header><div className='message-copy'><FormattedChatMessage text={staffMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label, {allowAdminNavigation: true})} tone='rental'/></div></article></main>;
+      return <main className='presentation-fixture'><h1>Chat message presentation</h1><section className='sample-card' data-testid='stream-bracket'><header>Streamed answer</header><Stream text={'Your kit includes [2 cameras] and a lens.'} speed={100}/></section><section className='sample-card' data-testid='gaffer-message'><header>Gaffer</header><ChatBubble role='assistant' text={message}/></section><section className='sample-card' data-testid='gaffer-user-message'><header>Customer</header><ChatBubble role='user' text={customerMessage}/></section><RentalMessage sender='renter'/><RentalMessage sender='admin'/><article className='sample-card' data-testid='destinations'><div className='message-copy'><FormattedChatMessage text={destinationMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='numbered-list'><header>Numbered steps</header><div className='message-copy'><FormattedChatMessage text={numberedMessage} tone='rental'/></div></article><article className='sample-card' data-testid='duplicate-email'><div className='message-copy'><FormattedChatMessage text={'Email dbcinemarentals@gmail.com.\\nFor help, contact dbcinemarentals@gmail.com.'} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='parenthesized-links'><div className='message-copy'><FormattedChatMessage text={'Verify (https://verify.didit.me/session/abc). More details: https://dbcinemarentals.com/gear/lens(test).'} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article><article className='sample-card' data-testid='admin-staff-route' style={{display:'none'}}><header>DB Cinema team · staff-authored</header><div className='message-copy'><FormattedChatMessage text={staffMessage} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label, {allowAdminNavigation: true})} tone='rental'/></div></article></main>;
     }
+    window.testTrimPartialLink = trimPartialLink;
     createRoot(document.getElementById('root')).render(<App/>);
+    createRoot(document.getElementById('link-probe')).render(<><div data-testid='gaffer-double-slash'><ChatBubble role='assistant' text={'[Open page](https://dbcinemarentals.com//evil.example/path)'}/></div><div data-testid='rental-double-slash'><FormattedChatMessage text={'[Open page](https://dbcinemarentals.com//evil.example/path)'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></>);
+    createRoot(document.getElementById('terms-probe')).render(<article className='sample-card' data-testid='delivery-terms-prose'><header>Delivery terms</header><div className='message-copy'><FormattedChatMessage text={'Please read the [delivery terms](/legal/delivery-disclaimer) before accepting.'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></article>);
   `;
   await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: "tsx" },
@@ -62,7 +67,7 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       .message-copy{min-width:0;max-width:100%;overflow-wrap:anywhere;border:1px solid #ffffff17;border-radius:15px;background:#242626;padding:12px}
       .msg-left{min-width:0}.msg-left>div:last-child{min-width:0}
       @media(max-width:600px){.presentation-fixture{padding:10px;gap:10px}.sample-card{padding:10px;border-radius:14px}.message-copy{padding:10px}}
-    </style><div id="root"></div><script src="/fixture.js"></script>`);
+    </style><div id="root"></div><div id="terms-probe" style="max-width:500px;margin:16px auto"></div><div id="link-probe" hidden></div><script src="/fixture.js"></script>`);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let client;
@@ -84,6 +89,29 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       await client.cmd("Page.navigate", { url: origin });
       for (let attempt = 0; attempt < 100 && !await client.evaluate("!!document.querySelector('[data-testid=gaffer-message] .msg-left')"); attempt++) await wait(50);
       await wait(150);
+      const terms = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid="delivery-terms-prose"]');const link=box.querySelector('a');return {text:box.innerText,label:link?.innerText,href:link?.getAttribute('href'),display:link&&getComputedStyle(link).display,decoration:link&&getComputedStyle(link).textDecorationLine,overflow:box.scrollWidth>box.clientWidth}})()`);
+      assert.equal(terms.label, 'delivery terms', `Delivery terms retain their natural inline label at ${device.name}`);
+      assert.equal(new URL(terms.href, origin).pathname, '/legal/delivery-disclaimer', `Delivery terms open the full policy at ${device.name}`);
+      assert.equal(terms.display, 'inline', `Embedded terms do not interrupt the sentence with a button at ${device.name}`);
+      assert(terms.decoration.includes('underline') && !terms.overflow, `Terms are visibly linked without overflow at ${device.name}`);
+      await client.evaluate(`document.querySelector('[data-testid="delivery-terms-prose"]').scrollIntoView({block:'center',behavior:'instant'})`);
+      const termsScreenshot = await client.cmd('Page.captureScreenshot', {format:'png'});
+      fs.writeFileSync(`/tmp/dbc-chat-delivery-terms-${device.name}.png`, Buffer.from(termsScreenshot.data, 'base64'));
+      for (const surface of ['gaffer-double-slash', 'rental-double-slash']) {
+        const target = await client.evaluate(`(()=>{const link=document.querySelector('[data-testid="${surface}"] a');return link&&{href:link.getAttribute('href'),host:new URL(link.href).hostname}})()`);
+        assert(target && target.host === 'dbcinemarentals.com' && !target.href.startsWith('//'), `${surface} never turns a same-origin double-slash path into external navigation: ${JSON.stringify(target)}`);
+      }
+      const streamedAnswer = await client.evaluate(`document.querySelector('[data-testid="stream-bracket"]').innerText`);
+      assert(streamedAnswer.includes('Your kit includes [2 cameras] and a lens.'), `A completed streamed answer retains bracketed text at ${device.name}: ${streamedAnswer}`);
+      const partialAnswers = await client.evaluate(`['Your kit includes [2 cameras] and a', 'Open [verification](https://verify.didit.me/sess', 'Open [verification](https://verify.didit.me/session)', 'Your kit includes [2 cam'].map(window.testTrimPartialLink)`);
+      assert.deepEqual(partialAnswers, ['Your kit includes [2 cameras] and a', 'Open ', 'Open [verification](https://verify.didit.me/session)', 'Your kit includes '], `Plain bracketed text keeps streaming while incomplete links stay hidden at ${device.name}`);
+      const destinationActions = await client.evaluate(`Array.from(document.querySelectorAll('[data-testid="destinations"] a'), link => ({ label: link.innerText.trim(), href: new URL(link.href).pathname }))`);
+      assert.deepEqual(destinationActions, [
+        {label: 'View equipment', href: '/gear/sony-fx3'},
+        {label: 'View your quoted basket', href: '/cart/quote/example'},
+        {label: 'Continue checkout', href: '/checkout'},
+        {label: 'Read delivery terms', href: '/legal/delivery-disclaimer'},
+      ], `Bare chat links explain their destinations at ${device.name}`);
       const layout = await client.evaluate(`(()=>{
         const boxes=[...document.querySelectorAll('[data-testid$="-message"]')];
         const results=boxes.map(box=>{const copy=box.querySelector('.message-copy,.msg-left>div:last-child>div:last-child,.msg-right>div');const rect=copy?.getBoundingClientRect();const links=[...(copy?.querySelectorAll('a')??[])].map(a=>{const raw=a.getAttribute('href');const url=new URL(raw,location.origin);return{href:raw,host:url.hostname,path:url.pathname,text:a.textContent.trim(),ariaLabel:a.getAttribute('aria-label'),target:a.target,rel:a.rel,rect:a.getBoundingClientRect().toJSON(),display:getComputedStyle(a).display}});return{surface:box.dataset.testid,copyWidth:rect?.width,copyRight:rect?.right,copyScroll:copy?.scrollWidth,copyClient:copy?.clientWidth,anchors:links,lists:copy?.querySelectorAll('ul').length,listItems:[...(copy?.querySelectorAll('li')??[])].map(item=>item.innerText.trim()),paragraphs:copy?.querySelectorAll('p')?.length,text:copy?.innerText??''}});
@@ -105,12 +133,16 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
         }
         assert.equal(surface.anchors.filter((anchor) => anchor.path === "/contact" && (anchor.href.startsWith("/") || anchor.host.replace(/^www\./, "") === "dbcinemarentals.com")).length, 1, `${surface.surface} collapses URL aliases into one contact action at ${device.name}: ${JSON.stringify(surface.anchors)}`);
         assert(surface.anchors.some((anchor) => anchor.path === "/contact" && anchor.ariaLabel === "Open contact form" && !anchor.target), `${surface.surface} labels the first-party contact CTA accurately and keeps it in the current tab at ${device.name}`);
+        assert(surface.anchors.some((anchor) => anchor.path === "/contact" && anchor.display === "inline-flex" && anchor.rect.height >= 44), `${surface.surface} presents duplicate contact alternatives as one accessible action at ${device.name}`);
         assert(surface.anchors.some((anchor) => anchor.href === "https://verify.didit.me/session/abc" && anchor.target === "_blank" && /noopener/.test(anchor.rel)), `${surface.surface} keeps the approved Didit action secure at ${device.name}`);
-        assert(surface.anchors.some((anchor) => anchor.href === "mailto:dbcinemarentals@gmail.com"), `${surface.surface} keeps the approved email action usable at ${device.name}`);
-        assert.equal(surface.anchors.filter((anchor) => anchor.href === "mailto:dbcinemarentals@gmail.com").length, 1, `${surface.surface} converts the bare business email into one de-duplicated email action at ${device.name}`);
-        assert(surface.anchors.some((anchor) => anchor.href === "mailto:dbcinemarentals@gmail.com" && anchor.text === "Email the team" && anchor.ariaLabel === "Email the team"), `${surface.surface} gives the bare business email a readable, accessible action label at ${device.name}`);
-        assert(surface.anchors.some((anchor) => anchor.href === "mailto:dbcinemarentals@gmail.com" && anchor.display === "inline"), `${surface.surface} keeps email links compact inside prose instead of inserting a tall inline button at ${device.name}`);
+        assert(surface.anchors.some((anchor) => anchor.href === "mailto:info@dbcinemarentals.com"), `${surface.surface} keeps the approved email action usable at ${device.name}`);
+        assert.equal(surface.anchors.filter((anchor) => anchor.href === "mailto:info@dbcinemarentals.com").length, 1, `${surface.surface} converts the bare business email into one de-duplicated email action at ${device.name}`);
+        assert(surface.anchors.some((anchor) => anchor.href === "mailto:info@dbcinemarentals.com" && anchor.text === "Email the team" && anchor.ariaLabel === "Email the team"), `${surface.surface} gives the bare business email a readable, accessible action label at ${device.name}`);
+        assert(surface.anchors.some((anchor) => anchor.href === "mailto:info@dbcinemarentals.com" && anchor.display === "inline"), `${surface.surface} keeps email links compact inside prose instead of inserting a tall inline button at ${device.name}`);
         assert(surface.anchors.every((anchor) => anchor.ariaLabel), `${surface.surface} gives every active CTA an accessible name at ${device.name}`);
+        for (const anchor of surface.anchors.filter((item) => item.target === "_blank")) {
+          assert.equal(anchor.ariaLabel, `${anchor.text} (opens in a new tab)`, `${surface.surface} announces the visible action and its new-tab behavior at ${device.name}`);
+        }
         const paymentAction = surface.anchors.find((anchor) => anchor.host === "checkout.stripe.com");
         assert(paymentAction && paymentAction.text.replace(/↗$/, "").trim() === "Open secure payment", `${surface.surface} gives payment links one concise canonical action label at ${device.name}`);
         assert(surface.anchors.filter((anchor) => anchor.display === "inline-flex").every((anchor) => anchor.text.replace(/↗$/, "").trim().length <= 48), `${surface.surface} keeps action-button labels compact at ${device.name}`);
@@ -127,10 +159,35 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
         if (device.mobile) assert(surface.anchors.filter((anchor) => anchor.display === "inline-flex").every((anchor) => anchor.rect.height >= 44), `${surface.surface} link actions retain a 44px touch target at ${device.name}`);
       }
       const staffLinks = await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid=admin-staff-route] a')].map(a=>({href:a.getAttribute('href'),path:new URL(a.href,location.origin).pathname,text:a.textContent.trim(),ariaLabel:a.getAttribute('aria-label')})))()`);
+      const unavailableLabels = await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid="gaffer-message"] span[aria-label]')].filter(span=>span.innerText.includes('unavailable')).map(span=>({visible:span.innerText,label:span.getAttribute('aria-label')})))()`);
+      assert(unavailableLabels.some(item => item.visible === 'Other site · unavailable' && item.label === item.visible), `Unavailable named links retain their context for screen readers at ${device.name}: ${JSON.stringify(unavailableLabels)}`);
+      const numberedSteps = await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid=numbered-list] ol li')].map(item=>({value:item.value,text:item.innerText})))()`);
+      assert.deepEqual(numberedSteps, [{value:3,text:'Check the camera'},{value:5,text:'Return the lens'}], `Ordered instructions retain their original numbering at ${device.name}`);
+      const duplicateEmail = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid=duplicate-email]');const anchor=box.querySelector('a');return {text:box.innerText,links:box.querySelectorAll('a').length,href:anchor?.getAttribute('href'),accessibleName:anchor?.getAttribute('aria-label')||anchor?.innerText}})()`);
+      assert.equal(duplicateEmail.links, 1, `Repeated email addresses do not create duplicate actions at ${device.name}`);
+      assert.equal(duplicateEmail.href,'mailto:info@dbcinemarentals.com',`The first mention remains a real mailto link to the current mailbox at ${device.name}`);
+      assert(duplicateEmail.accessibleName?.trim(),`The mail action has an accessible name at ${device.name}`);
+      assert(/^Email the team\s*\./.test(duplicateEmail.text), `The email action does not repeat its leading verb at ${device.name}: ${duplicateEmail.text}`);
+      assert(duplicateEmail.text.includes('For help, contact info@dbcinemarentals.com.'), `Repeated email addresses remain readable without an awkward repeated action label at ${device.name}: ${duplicateEmail.text}`);
+      await client.evaluate(`document.querySelector('[data-testid="duplicate-email"]').scrollIntoView({block:'start',behavior:'instant'})`);
+      const duplicateEmailScreenshot = await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-chat-duplicate-email-${device.name}.png`, Buffer.from(duplicateEmailScreenshot.data, "base64"));
+      const parenthesized = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid=parenthesized-links]');return {text:box.innerText,hrefs:[...box.querySelectorAll('a')].map(a=>a.getAttribute('href')),display:[...box.querySelectorAll('a')].map(a=>getComputedStyle(a).display),overflow:box.scrollWidth>box.clientWidth}})()`);
+      assert(parenthesized.hrefs.includes('https://verify.didit.me/session/abc'), `Parentheses around a verification link do not become part of the session URL at ${device.name}: ${JSON.stringify(parenthesized)}`);
+      assert(parenthesized.hrefs.includes('https://dbcinemarentals.com/gear/lens(test)'), `Balanced parentheses within an actual link remain part of the URL at ${device.name}: ${JSON.stringify(parenthesized)}`);
+      assert(parenthesized.text.includes(').'), `Closing punctuation remains visible at ${device.name}: ${JSON.stringify(parenthesized)}`);
+      assert(parenthesized.text.includes('Verify (Continue verification).'), `Verification link and surrounding punctuation form a readable sentence at ${device.name}: ${JSON.stringify(parenthesized)}`);
+      assert(parenthesized.display.every(value => value === 'inline') && !parenthesized.overflow, `Prose links stay inline without overflow at ${device.name}`);
+      await client.evaluate(`document.querySelector('[data-testid="parenthesized-links"]').scrollIntoView({block:'center',behavior:'instant'})`);
+      const proseScreenshot = await client.cmd('Page.captureScreenshot', {format:'png'});
+      fs.writeFileSync(`/tmp/dbc-chat-prose-links-${device.name}.png`, Buffer.from(proseScreenshot.data, 'base64'));
       assert(staffLinks.some((link) => link.path === "/admin/customers" && link.text.startsWith("Open staff workspace") && link.ariaLabel === "Open staff workspace"), `A staff-authored admin message may retain role-gated internal navigation at ${device.name}: ${JSON.stringify(staffLinks)}`);
       assert(!staffLinks.some((link) => link.path.startsWith("/api")), `Even role-gated staff messages never expose API endpoints as CTAs at ${device.name}`);
       const screenshot = await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       fs.writeFileSync(`/tmp/dbc-chat-message-presentation-${device.name}.png`, Buffer.from(screenshot.data, "base64"));
+      await client.evaluate(`document.querySelector('[data-testid="numbered-list"]').scrollIntoView({block:'start',behavior:'instant'})`);
+      const numberedScreenshot = await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-chat-numbered-list-${device.name}.png`, Buffer.from(numberedScreenshot.data, "base64"));
       for (const surfaceId of ["gaffer-message", "gaffer-user-message", "renter-message", "admin-message"]) {
         await client.evaluate(`(()=>{for(const box of document.querySelectorAll('[data-testid$="-message"]'))box.style.display=box.dataset.testid==="${surfaceId}"?"block":"none";document.querySelector('[data-testid="${surfaceId}"]')?.scrollIntoView({block:'start',behavior:'instant'})})()`);
         await wait(100);
@@ -145,6 +202,20 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
       assert(await client.evaluate(`parseFloat(getComputedStyle(document.querySelector('[data-testid="gaffer-message"] a[href="https://verify.didit.me/session/abc"]')).transitionDuration) <= 0.001`),'actions respect reduced motion');
       await client.cmd('Emulation.setEmulatedMedia',{features:[]});
+      await client.evaluate(`(()=>{const link=document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]');link.addEventListener('click',event=>event.preventDefault());Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('Clipboard denied')}}});document.execCommand=()=>false;link.click()})()`);
+      await wait(850);
+      const failedCopy = await client.evaluate(`document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]').parentElement.querySelector('[role=status]').textContent`);
+      assert.equal(failedCopy, 'Couldn’t copy', `A refused email copy is not reported as successful at ${device.name}`);
+      await client.evaluate(`document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]').scrollIntoView({block:'center',behavior:'instant'})`);
+      const failedCopyScreenshot = await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-chat-email-copy-failed-${device.name}.png`, Buffer.from(failedCopyScreenshot.data, "base64"));
+      await client.evaluate(`(()=>{document.execCommand=()=>true;document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]').click();document.dispatchEvent(new Event('visibilitychange'))})()`);
+      await wait(850);
+      const successfulCopy = await client.evaluate(`document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]').parentElement.querySelector('[role=status]').textContent`);
+      assert.equal(successfulCopy, 'Copied', `A visible-state event does not suppress the actual email fallback at ${device.name}`);
+      await client.evaluate(`(()=>{const link=document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]');link.click();document.dispatchEvent(new Event('visibilitychange'));Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));delete document.visibilityState})()`);
+      await wait(850);
+      assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-message"] a[href^="mailto:"]').parentElement.querySelector('[role=status]').textContent`),'',`A later hidden state still suppresses the fallback at ${device.name}`);
       const previousNavigations = contactNavigations;
       await client.evaluate(`document.querySelector('[data-testid="gaffer-message"] a[aria-label="Open contact form"]')?.click()`);
       for (let attempt = 0; attempt < 100 && contactNavigations === previousNavigations; attempt++) await wait(20);

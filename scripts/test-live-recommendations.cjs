@@ -42,6 +42,15 @@ const line=l=>({listingId:l._id,...window});
  snapshot=await options.handler(ctx,{groups:[{key:'light',types:['light'],listingId:light._id,start,end}],basket:[]});assert.equal(snapshot.groups.light.preferred.available,null);assert.equal(snapshot.groups.light.preferred.total,146,'pricing dates do not require a false stock verdict');
  assert.equal(snapshot.groups.light.ready,false);
  const noClockCard={kind:'add',item:{listingId:light._id,title:light.title,start:'2030-06-03',end:'2030-06-04'}};
+ const unmapped=listing('light','Unmapped light',{components:[]});
+ const malformed=listing('light','Malformed light',{components:[{inventoryUnitId:'',qty:1}]});
+ for(const item of [unmapped,malformed]){
+  const result=await options.handler(ctx,{groups:[{key:'light',types:['light'],listingId:item._id,start,end}],basket:[]});
+  const choice=result.groups.light.preferred;
+  assert.equal(choice.available,false,'missing physical mappings cannot claim availability before exact times');
+  assert.equal(choice.bookable,false);assert.equal(choice.automaticEligible,false);
+  assert(!result.groups.light.options.some(option=>option._id===item._id&&option.automaticEligible));
+ }
  const deferredCard=ui.liveChatChoices(noClockCard,snapshot.groups.light,snapshot)[0];
  assert.equal(deferredCard.item.checkoutTimeCheckPending,true,'A compatible dated Gaffer card can be added without asking for exact clocks');
  assert.equal(deferredCard.item.needsTimes,false,'Missing exact clocks no longer force a detour to the listing page');

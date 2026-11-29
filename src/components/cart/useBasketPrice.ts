@@ -5,8 +5,10 @@ import { api } from "@cvx/_generated/api";
 import { dayMs } from "@/lib/dates";
 import { useCart } from "./CartProvider";
 import { useAccount } from "../account/AccountProvider";
+import { useLondonRentalDay } from "./useLondonRentalDay";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
 export function useBasketPrice(enabled = true, resetPreference = true, pickupTime = "", returnTime = "") {
+  const rentalDay = useLondonRentalDay();
   const cart = useCart(),
     account = useAccount(),
     priceQuote = useAction(api.checkout.priceQuote);
@@ -38,7 +40,7 @@ export function useBasketPrice(enabled = true, resetPreference = true, pickupTim
     promoCode: cart.promo ?? undefined,
     protection: "verify" as const,
   };
-  const key = JSON.stringify({ args, account: accountPricingContext(account.me) });
+  const key = JSON.stringify({ args, account: accountPricingContext(account.me), rentalDay });
   const offerContext = membershipOfferContext({ ...args, account: accountPricingContext(account.me) });
   useEffect(() => {
     if (!enabled || !args.items.length) return;

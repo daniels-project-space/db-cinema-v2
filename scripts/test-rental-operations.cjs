@@ -31,6 +31,11 @@ const b = put("bookings", {
   lineItems: [line],
 });
 (async () => {
+  const corruptRefundBooking = put("bookings", { ...b, _id: "duplicate-refund-booking" });
+  for (const requestId of ["duplicate-refund-one", "duplicate-refund-two"]) {
+    put("rental_refunds", { bookingId: corruptRefundBooking._id, requestId, amountPence: 1000, reason: "Duplicate provider receipt fixture", status: "succeeded", parts: [{ paymentIntentId: "pi_fixture", stripeRefundId: "re_duplicate_fixture", status: "succeeded", amountPence: 1000 }] });
+  }
+  await assert.rejects(operations.prepareRefund.handler(ctx, { token, bookingId: corruptRefundBooking._id, requestId: "duplicate-refund-next", amountPence: 1000, reason: "Another requested refund" }), /duplicate or invalid provider receipts/, "new refunds cannot use a duplicated provider receipt as distinct evidence");
   await assert.rejects(
     operations.prepareRefund.handler(ctx, {
       token: "foreign",
@@ -94,6 +99,9 @@ const b = put("bookings", {
   });
   const lateRefund=await operations.prepareRefund.handler(ctx,{token,bookingId:late._id,requestId:"late-request-012345",reason:"Admin rental refund"});
   assert.equal(lateRefund.amountPence,10000,"owner refunds do not inherit the customer cancellation window");
+  const corruptBooking = put("bookings", { ...b, _id: "corrupt-refund-booking" });
+  put("rental_refunds", { bookingId: corruptBooking._id, requestId: "corrupt-previous-refund", amountPence: 1000, status: "succeeded", parts: [{ status: "succeeded", amountPence: -100 }], reason: "Invalid legacy data" });
+  await assert.rejects(operations.prepareRefund.handler(ctx, { token, bookingId: corruptBooking._id, requestId: "corrupt-next-refund", reason: "Customer refund" }), /Refund history has invalid amounts/, "a corrupt negative refund cannot increase the amount refundable");
   await inventory.assertRentalInventory(ctx, [line, line]);
   await assert.rejects(
     inventory.assertRentalInventory(ctx, [line, line, line]),
@@ -136,7 +144,12 @@ const b = put("bookings", {
     activePriceAdjustmentId: "open-price-change",
   });
   await assert.rejects(
-    bookings.prepareCancellation.handler(ctx, { bookingId: priceLocked._id }),
+    bookings.prepareCancellation.handler(ctx, { bookingId: priceLocked._id, expectedAccountId: "wrong-account" }),
+    /ownership changed/,
+    "cancellation must reject an incorrect owner before examining rental operations",
+  );
+  await assert.rejects(
+    bookings.prepareCancellation.handler(ctx, { bookingId: priceLocked._id, expectedAccountId: null }),
     /open rental change/,
   );
   await assert.rejects(
@@ -163,7 +176,7 @@ const b = put("bookings", {
     /Finish/,
   );
   await assert.rejects(
-    bookings.prepareCancellation.handler(ctx, { bookingId: returning._id }),
+    bookings.prepareCancellation.handler(ctx, { bookingId: returning._id, expectedAccountId: null }),
     /Return settlement/,
   );
   await assert.rejects(
@@ -175,6 +188,10 @@ const b = put("bookings", {
     }),
     /refund to settle/,
   );
+  rest.status = "failed";
+  await assert.rejects(bookings.beginReturnDecision.handler(ctx, { bookingId: b._id, actualReturnedAt: Date.now(), damageKept: 0, chargeLate: false }), /refund to settle/, "a failed refund also fences return settlement");
+  await assert.rejects(bookings.getForCancel.handler(ctx, { bookingId: b._id }), /refund is still processing/, "a failed refund fences cancellation preparation");
+  rest.status = "prepared";
   assert.equal(
     load("convex/lib/rentalPaymentPlan.ts").confirmedRentalRefundPence([
       {
@@ -235,6 +252,9 @@ const b = put("bookings", {
   put("rental_item_swaps",{bookingId:changedBooking._id,status:"applied",paymentIntentId:"pi_swap_payment",quote:{deltaPence:2000}});
   await assert.rejects(operations.prepareRefund.handler(ctx,{token,bookingId:changedBooking._id,requestId:"prepared-before-swap-01",lineIndex:0,amountPence:1000,reason:"Refund this item"}),/payment source changed/ ,"an unexecuted earlier request cannot bypass the source check");
   oldPrepared.status="failed";
+  await assert.rejects(operations.prepareRefund.handler(ctx,{token,bookingId:changedBooking._id,requestId:"refund-after-swap-0001",lineIndex:0,reason:"Refund this item"}),/still processing/,"a failed refund still fences a new operation until reconciled");
+  assert.equal((await operations.prepareRefund.handler(ctx,{token,bookingId:changedBooking._id,requestId:"prepared-before-swap-01",lineIndex:0,amountPence:1000,reason:"Refund this item"}))._id,oldPrepared._id,"same refund request remains resumable");
+  oldPrepared.status="succeeded";
   await assert.rejects(operations.prepareRefund.handler(ctx,{token,bookingId:changedBooking._id,requestId:"refund-after-swap-0001",lineIndex:0,reason:"Refund this item"}),/payment source changed/,"a swapped item cannot be incorrectly attributed to the original card payment");
   const overallAfterSwap=await operations.prepareRefund.handler(ctx,{token,bookingId:changedBooking._id,requestId:"overall-after-swap-01",amountPence:1000,reason:"Rental adjustment"});
   assert.equal(overallAfterSwap.amountPence,1000,"a rental-total refund can still use the payment-source allocation path");
@@ -245,9 +265,18 @@ const b = put("bookings", {
   const presentation=load("shared/rentalRefundSummary.ts");
   assert.deepEqual(presentation.rentalRefundSummary(120,20,[{amountPence:3000,status:"failed",parts:[{status:"succeeded",amountPence:1000},{status:"pending",amountPence:500},{status:"failed",amountPence:1500}]}]),{rentalAmountPence:10000,confirmedRefundedPence:1000,pendingRefundPence:500,remainingRefundCapPence:8500},"pending provider refunds temporarily reserve the displayed remaining cap");
   const rentalToolsSource=require("node:fs").readFileSync(require("node:path").join(__dirname,"../src/components/admin/RentalOrderTools.tsx"),"utf8");
+  assert.match(rentalToolsSource,/Rental cap remaining/,"The rental-value cap must not be presented as cash available to refund");
+  assert.match(rentalToolsSource,/card refund may be lower after credit or previous refunds/i,"Explain that the provider-confirmed card balance can be lower than the rental cap");
+  const { adminSecurityDisplay } = load("src/lib/adminSecurityDisplay.ts");
+  assert.deepEqual(adminSecurityDisplay({securityPolicyVersion:"2026-11-immediate-claim-v3",savedCardLimit:350,depositHoldAmount:0}),{label:"Saved-card claim limit · not held",amount:350},"saved-card ceilings must not be presented as bank holds");
+  assert.deepEqual(adminSecurityDisplay({securityPolicyVersion:"2026-11-card-hold-v1",depositHoldAmount:100}),{label:"Original card hold amount",amount:100},"historical card holds remain distinguishable");
+  assert.deepEqual(adminSecurityDisplay({securityPolicyVersion:"2026-10-refundable-deposit-v1",depositHoldAmount:0,savedCardLimit:50}),{label:"Saved-card claim limit · not held",amount:50},"a saved-card limit remains distinct from a cash deposit");
+  assert.deepEqual(adminSecurityDisplay({securityPolicyVersion:"2026-10-saved-card-v1",savedCardLimit:80}),{label:"Saved-card claim limit · not held",amount:80},"older saved-card policies also identify their limits correctly");
+  assert.equal(adminSecurityDisplay({securityPolicyVersion:"unknown",depositHoldAmount:200}),null,"unknown policies must not be asserted to be holds");
+  assert.match(rentalToolsSource,/securityDisplay\.amount[^\n]*"Unavailable"/,"missing security amounts must not be reported as zero");
   assert.match(rentalToolsSource,/data-testid="refund-item-choice"/,"admin can target one booked item rather than only the whole rental");
   assert.match(rentalToolsSource,/data-testid="rental-financial-summary"/,"admin sees the readable rental refund totals");
-  assert.match(rentalToolsSource,/data-testid="rental-price-adjustment-tools"[\s\S]*?The renter must accept and pay before the rental total changes/,"extra charges use the existing renter-approved price proposal, not an immediate arbitrary card charge");
+  assert.match(rentalToolsSource,/data-testid="rental-price-adjustment-tools"[\s\S]*?An increase needs the renter’s acceptance and payment\.[\s\S]*?<RentalPricePanel token=\{token\} bookingId=\{bookingId\} admin\s*\/>/,"extra charges use the existing renter-approved price proposal, not an immediate arbitrary card charge");
   console.log(
     "PASS owner operations: item-bound refund cap and original-payment targeting; unitemized history guard; readable confirmed/pending refund totals; renter-approved extra charges; existing refund safety, concurrency, provider ordering, security, and inventory invariants.",
   );
