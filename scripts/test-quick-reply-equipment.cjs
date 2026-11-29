@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables, putFreshSharedStock } = require("./lib/rentalTestHarness.cjs");
 process.env.ADMIN_TOKEN = "fixture-equipment-owner";
 const token = process.env.ADMIN_TOKEN,
   state = load("convex/rentalAdditionState.ts"),
@@ -7,6 +7,7 @@ const token = process.env.ADMIN_TOKEN,
 const ctx = { db, scheduler: { runAfter: async () => {} } },
   start = Date.UTC(2031, 1, 4),
   end = start + 86400000;
+putFreshSharedStock();
 const unit = put("inventory_units", {
   name: "Fixture lens",
   quantityOwned: 20,
