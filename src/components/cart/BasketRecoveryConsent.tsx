@@ -8,6 +8,7 @@ import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { getCheckoutRecoverySessionId } from "@/lib/session";
 import { dayMs } from "@/lib/dates";
+import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 
 export function BasketRecoveryConsent({ showError = true }: { showError?: boolean }) {
   const account = useAccount();
@@ -19,7 +20,7 @@ export function BasketRecoveryConsent({ showError = true }: { showError?: boolea
   const [guestError, setGuestError] = useState("");
   const [guestStatus, setGuestStatus] = useState("");
   const lastGuestSync = useRef("");
-  const savedGuestRecovery: any = useQuery((api as any).checkoutRecovery.mineGuest, !account.me && guestSessionId ? { sessionId: guestSessionId } : "skip");
+  const savedGuestRecovery: any = useQuery((api as any).checkoutRecovery.mineGuest, RENTAL_DRAFT_RELEASE_READY && !account.me && guestSessionId ? { sessionId: guestSessionId } : "skip");
   const guestLinesPayload = JSON.stringify(cart.items.map((item) => ({
     listingId: item.listingId,
     qty: 1,

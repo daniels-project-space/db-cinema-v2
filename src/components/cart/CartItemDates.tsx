@@ -9,6 +9,7 @@ import { rentalPricingDays } from "../../../shared/rentalDuration";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { type CartItem, useCart } from "./CartProvider";
 import { stockDisplayState } from "@/lib/stockDisplayState";
+import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 import { useAccount } from "@/components/account/AccountProvider";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 
@@ -27,7 +28,7 @@ export function CartItemDates({ item }: { item: CartItem }) {
   const itemIndex = cart.items.findIndex(line => line.key === item.key);
   const keepChosenTimes = start === item.start && end === item.end;
   const prospective = cart.items.map(i => ({ listingId: i.listingId as any, start: dayMs(i.key === item.key ? start : i.start), end: dayMs(i.key === item.key ? end : i.end), pickupTime: i.key === item.key && !keepChosenTimes ? undefined : i.pickupTime, returnTime: i.key === item.key && !keepChosenTimes ? undefined : i.returnTime }));
-  const fit = useQuery(api.availability.forCartLines, open && valid && itemIndex >= 0 ? { items: prospective } : "skip");
+  const fit = useQuery(api.availability.forCartLines, RENTAL_DRAFT_RELEASE_READY && open && valid && itemIndex >= 0 ? { items: prospective } : "skip");
   const stockState = stockDisplayState(itemIndex < 0 ? undefined : fit?.lines[itemIndex]);
 
   async function retryAvailability() {

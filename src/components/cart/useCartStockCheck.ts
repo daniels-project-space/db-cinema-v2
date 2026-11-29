@@ -5,6 +5,7 @@ import {api} from "@cvx/_generated/api";
 import {dayMs} from "@/lib/dates";
 import { recordUnavailableDemand } from "@/lib/demandTracking";
 import type {CartItem} from "./CartProvider";
+import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 
 type Availability=Record<string,{available:number;demanded:number;ok:boolean|null;stockStatus?:string}>;
 type StockLine={available:number;demanded:number;ok:boolean|null;stockStatus?:string};
@@ -18,13 +19,13 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
   const blockedForTimes=needsTimes||invalidTimeOrder;
   const track=useMutation(api.analytics.track);
   const refresh=useAction(api.sync.refreshCartStock);
-  const live=useQuery(api.availability.forCartLines,items.length&&!blockedForTimes?{items:JSON.parse(key)}:"skip");
+  const live=useQuery(api.availability.forCartLines,RENTAL_DRAFT_RELEASE_READY&&items.length&&!blockedForTimes?{items:JSON.parse(key)}:"skip");
   const [state,setState]=useState<State|null>(null);
   const scope=useRef({key,request:0});
   const flight=useRef<{key:string;request:number;promise:Promise<Receipt|null>}|null>(null);
   if(scope.current.key!==key){scope.current={key,request:scope.current.request+1};flight.current=null;}
   const recheck=useCallback(async():Promise<Receipt|null>=>{
-    if(key==="[]"||blockedForTimes)return null;
+    if(!RENTAL_DRAFT_RELEASE_READY||key==="[]"||blockedForTimes)return null;
     if(flight.current?.key===key&&flight.current.request===scope.current.request)return flight.current.promise;
     const request=++scope.current.request;
     const current=()=>scope.current.key===key&&scope.current.request===request;
@@ -42,7 +43,7 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
     flight.current={key,request,promise};return promise;
   },[key,refresh,blockedForTimes,items.length]);
   useEffect(()=>{
-    if(key==="[]"||blockedForTimes)return;
+    if(!RENTAL_DRAFT_RELEASE_READY||key==="[]"||blockedForTimes)return;
     const check=()=>{if(!document.hidden)void recheck();};
     // Keep cart availability reasonably fresh without pulling the shared
     // Rental Manager stock snapshot every minute. Checkout still forces a
@@ -88,5 +89,5 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
   const refreshRequired=!!live&&live.lines.some(item=>item.stockStatus==="refresh_required"||item.ok===null);
   const liveMissing=current?.phase==="ready"&&!live;
   const invalidLive=current?.phase==="ready"&&!!live&&!completeAvailability;
-  return {availability,lineAvailability,recheck,needsTimes,missingTimeItems,invalidTimeOrder,ready:!items.length||!blockedForTimes&&(current?.phase==="ready"&&completeAvailability),checking:!!items.length&&!blockedForTimes&&(!current||current.phase==="checking"||liveMissing),error:!blockedForTimes&&(current?.phase==="error"||invalidLive),refreshRequired};
+  return {availability,lineAvailability,recheck,needsTimes,missingTimeItems,invalidTimeOrder,ready:!items.length||RENTAL_DRAFT_RELEASE_READY&&!blockedForTimes&&(current?.phase==="ready"&&completeAvailability),checking:RENTAL_DRAFT_RELEASE_READY&&!!items.length&&!blockedForTimes&&(!current||current.phase==="checking"||liveMissing),error:RENTAL_DRAFT_RELEASE_READY&&!blockedForTimes&&(current?.phase==="error"||invalidLive),refreshRequired};
 }

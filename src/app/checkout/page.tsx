@@ -196,7 +196,7 @@ export default function CheckoutPage() {
   const effectivePickupTime=allItemTimes?[...items].sort((a,b)=>(a.start+" "+a.pickupTime).localeCompare(b.start+" "+b.pickupTime))[0].pickupTime!:"";
   const effectiveReturnTime=allItemTimes?[...items].sort((a,b)=>(b.end+" "+b.returnTime).localeCompare(a.end+" "+a.returnTime))[0].returnTime!:"";
   const stock=useCartStockCheck(items);
-  const commonTimeSlots=useQuery(api.availability.forCheckoutTimeSlots,items.length?{items:items.map(item=>({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1}))}:"skip");
+  const commonTimeSlots=useQuery(api.availability.forCheckoutTimeSlots,RENTAL_DRAFT_RELEASE_READY&&items.length?{items:items.map(item=>({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1}))}:"skip");
   const invalidTimeOrder = items.some(i => i.start===i.end && !!i.pickupTime && !!i.returnTime && i.returnTime<=i.pickupTime);
   const availabilityBlocked = !!items.length && (!stock.ready || !stock.lineAvailability || items.some((_, index) => !stock.lineAvailability?.[index]?.ok));
   const unavailableItems = items.filter((_, index) => stock.lineAvailability?.[index]?.ok === false);

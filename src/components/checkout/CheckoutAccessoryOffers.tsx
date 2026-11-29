@@ -8,6 +8,7 @@ import { SmartImage } from "@/components/SmartImage";
 import { formatGbp } from "@/lib/pricing";
 import { dayMs } from "@/lib/dates";
 import { CHECKOUT_ACCESSORY_OFFER, CHECKOUT_ACCESSORY_OFFER_LIMIT } from "../../../shared/checkoutAccessoryOffer";
+import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 
 class AccessoryOfferBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -44,7 +45,7 @@ function AccessoryOffers({ items }: { items: CartItem[] }) {
       setAdding(null);
     }
   }
-  const ready = items.length > 0 && items.every(item => item.pickupTime && item.returnTime &&
+  const ready = RENTAL_DRAFT_RELEASE_READY && items.length > 0 && items.every(item => item.pickupTime && item.returnTime &&
     !(item.start === item.end && item.returnTime! <= item.pickupTime!));
   const args = useMemo(() => ({ items: items.map(item => ({
     listingId: item.listingId as any,
