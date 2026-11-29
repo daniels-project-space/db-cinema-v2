@@ -1,4 +1,4 @@
-const assert=require('node:assert/strict');const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
+const assert=require('node:assert/strict');const {load,db,put,putFreshSharedStock,setMock}=require('./lib/rentalTestHarness.cjs');
 process.env.ADMIN_TOKEN='fixture-amendment-owner';const token=process.env.ADMIN_TOKEN;
 setMock('./lib/rentalChat',{...load('convex/lib/rentalChat.ts'),postRentalMessage:async()=>{}});
 const state=load('convex/rentalAdditionState.ts'),security=load('shared/savedCardSecurity.ts'),policy=load('shared/rentalSecurity.ts');
@@ -8,6 +8,7 @@ const line={listingId:orig._id,title:'Camera',qty:1,start:Date.UTC(2030,10,1),en
 const signedAt=Date.now()-1000,consent=security.savedCardConsentText(90,0),agreement=JSON.stringify({format:1,version:'2026-10-v14',acceptedAt:signedAt,signer:'Fixture Renter',documents:[{kind:'rental-agreement',version:'2026-10-v14',text:{sections:[{h:'Fixture',p:'Local retained terms'}]}}],particulars:{timeZone:'Europe/London',lineItems:[line],securityPolicyVersion:policy.REFUNDABLE_DEPOSIT_POLICY_VERSION,securityPayment:0,savedCardLimit:90,savedCardConsent:consent}});
 const b=put('bookings',{accountId:account._id,guestEmail:account.email,status:'confirmed',subtotal:20,total:20,depositAmount:0,depositHoldAmount:0,securityPolicyVersion:policy.REFUNDABLE_DEPOSIT_POLICY_VERSION,savedCardLimit:90,savedCardConsentText:consent,laterChargeConsentAt:signedAt,agreementSignedAt:signedAt,agreementName:'Fixture Renter',agreementSnapshot:agreement,replacementValues:[{listingId:orig._id,unitPence:90000}],lineItems:[line]});
 const ctx={db,scheduler:{runAfter:async()=>{}}};
+putFreshSharedStock();
 const paidAmountPence=addition=>addition.cardDuePence??Math.round(((addition.draftReplacement?addition.baseTotal??0:0)+addition.lineTotal+addition.securityCharge+(addition.membershipFee??0))*100);
 (async()=>{
  assert.equal(policy.refundableDepositFor(999.994),0);assert.equal(policy.refundableDepositFor(999.995),50);assert.equal(policy.refundableDepositFor(3999.995),100);
