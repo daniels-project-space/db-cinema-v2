@@ -129,8 +129,8 @@ export function assertRentalBasketTrialAllowed(intro: string | undefined, existi
 /** Preview the same authoritative calculation used when creating the Stripe session. */
 const priceQuoteArgs = {
     items: v.array(v.object({
-      listingId: v.id("listings"), title: v.string(), start: v.number(), end: v.number(),
-      qty: v.number(), total: v.number(), deposit: v.number(), offerType: v.optional(v.string()),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),
+      listingId: v.id("listings"), title: v.optional(v.string()), start: v.number(), end: v.number(),
+      qty: v.number(), total: v.optional(v.number()), deposit: v.optional(v.number()), offerType: v.optional(v.string()),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),
     })),
     useAccountCredit:v.optional(v.boolean()),
     token: v.optional(v.string()),
@@ -149,16 +149,20 @@ const priceQuoteArgs = {
 export const priceQuote = action({
   args: priceQuoteArgs,
   handler: async (ctx, a): Promise<PriceQuoteResult> => {
+    const priceInput = {
+      ...a,
+      items: a.items.map(item => ({ ...item, title: item.title ?? "Rental item", total: item.total ?? 0, deposit: item.deposit ?? 0 })),
+    };
     const price = await calculateRentalPrice(ctx, {
-      ...a, customer: { email: a.customerEmail },
+      ...priceInput, customer: { email: a.customerEmail },
     });
     assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
-    const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...a, customer:{email:a.customerEmail}, selectedMembership:undefined}) : price;
+    const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:undefined}) : price;
     const netSaving = (preview: typeof price) => Math.round(((base.totalDue-base.depositAmount) - (preview.totalDue-preview.depositAmount+preview.membershipFee))*100)/100;
     const recommendations = (membershipActiveNow(price.acct) ? [] : await Promise.all(TIERS.filter(tier => Math.round((base.subtotal-base.totalReduction+base.deliveryFee)*100) >= MEMBERSHIP_BASKET_MINIMUM[tier.key]*100).map(async tier => {
       const intros: ("trial"|"none")[] = ["none"];
       const offers = await Promise.all(intros.map(async intro => {
-        const preview = await calculateRentalPrice(ctx, {...a, customer:{email:a.customerEmail}, selectedMembership:{tier:tier.key,intro}});
+        const preview = await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:{tier:tier.key,intro}});
         if (stripeCheckoutLineLimitExceeded(preview, true)) return null;
         const rentalSaving = Math.round((base.subtotal-base.totalReduction-preview.subtotal+preview.totalReduction)*100)/100;
         const deliverySaving = base.deliveryFee-preview.deliveryFee;
@@ -227,7 +231,7 @@ export const deliveryBenefitPreview = action({
     const groups=groupDeliveryItems(args.items.map(item=>({listingId:String(item.listingId),start:item.start,end:item.end})));
     const proof=await verifyDeliveryPreviewProof(process.env.DELIVERY_PREVIEW_SECRET,args.previewProof,{postcode,groups},Date.now());
     if (!proof) throw Error("Delivery preview expired. Refresh it before continuing.");
-    const input={...args,fulfilment:"delivery" as const,deliveryPostcode:postcode,deliveryFee:undefined,customer:{email:args.customerEmail}};
+    const input={...args,items:args.items.map(item=>({...item,title:item.title??"Rental item",total:item.total??0,deposit:item.deposit??0})),fulfilment:"delivery" as const,deliveryPostcode:postcode,deliveryFee:undefined,customer:{email:args.customerEmail}};
     const oneWay=await calculateRentalPrice(ctx,{...input,deliveryLegs:"one_way"},proof);
     const roundTrip=await calculateRentalPrice(ctx,{...input,deliveryLegs:"round_trip"},proof);
     const currentAccount=await ctx.runQuery(internal.accounts._byToken,{token:args.token});

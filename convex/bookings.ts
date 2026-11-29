@@ -994,6 +994,27 @@ export const confirm = fencedInternalMutation({
     const verifiedUntil = verificationValidUntil(booking) ?? 0;
     const verificationProvenance = bookingVerificationProvenance(booking);
     const pickupInstants = verificationPickupInstants(booking);
+    if (booking.verificationProvider === "didit" && booking.idVerifyStatus === "verified") {
+      const approvalAt = verificationProvenance === "manual" ? booking.manualVerificationDecision?.decidedAt : booking.idVerificationSource === "reused_didit" ? booking.idVerifiedAt : booking.diditDecisionAt;
+      if (!pickupInstants || !diditApprovalWithinVerificationWindow(booking, approvalAt)) {
+        await ctx.db.patch(bookingId, {
+          status: "pending_verification",
+          stripePaymentIntentId: paymentIntentId ?? booking.stripePaymentIntentId,
+          verificationConfirmationIssue: "provider_confirmation_failed",
+        });
+        const account = await accountForRental(ctx, booking);
+        await queueOwnerNotification(ctx, {
+          eventKey: `paid-verification-timing-review:${bookingId}`,
+          kind: "verification_failure",
+          ...(account ? { accountId: account._id } : {}),
+          bookingId,
+          title: "Paid booking needs verification timing review",
+          body: "Didit shows an approval, but the rental start time or provider decision time could not be verified against the two-hour cutoff. The booking remains unconfirmed; check the schedule and approval before proceeding.",
+        });
+        await queueRmv2Sync(ctx, bookingId);
+        return { awaitingVerification: true, awaitingVerificationReview: true };
+      }
+    }
     const verificationApproved = (verificationProvenance === "manual" || verificationProvenance === "didit" && verifiedUntil > Date.now() &&
       (!pickupInstants && hasValidPaidCheckoutTimestamp(booking) || verificationCoversPickups(booking))) &&
       (booking.verificationReusedFrom || booking.idVerificationSource === "reused_didit"
@@ -1076,27 +1097,6 @@ export const confirm = fencedInternalMutation({
           : booking.checkoutPaymentStatus === "no_payment_required" && amount === 0 && !booking.stripePaymentIntentId && !paymentIntentId);
       if (!receiptRecorded)
         throw new Error("A verified Stripe checkout receipt is required before confirming a Didit rental.");
-    }
-    if (booking.verificationProvider === "didit") {
-      const approvalAt = verificationProvenance === "manual" ? booking.manualVerificationDecision?.decidedAt : booking.idVerificationSource === "reused_didit" ? booking.idVerifiedAt : booking.diditDecisionAt;
-      if (!pickupInstants || !diditApprovalWithinVerificationWindow(booking, approvalAt)) {
-        await ctx.db.patch(bookingId, {
-          status: "pending_verification",
-          stripePaymentIntentId: paymentIntentId ?? booking.stripePaymentIntentId,
-          verificationConfirmationIssue: "provider_confirmation_failed",
-        });
-        const account = await accountForRental(ctx, booking);
-        await queueOwnerNotification(ctx, {
-          eventKey: `paid-verification-timing-review:${bookingId}`,
-          kind: "verification_failure",
-          ...(account ? { accountId: account._id } : {}),
-          bookingId,
-          title: "Paid booking needs verification timing review",
-          body: "Didit shows an approval, but the rental start time or provider decision time could not be verified against the two-hour cutoff. The booking remains unconfirmed; check the schedule and approval before proceeding.",
-        });
-        await queueRmv2Sync(ctx, bookingId);
-        return { awaitingVerification: true, awaitingVerificationReview: true };
-      }
     }
     const holds = await ctx.db
       .query("reservations")
