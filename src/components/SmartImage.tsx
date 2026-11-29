@@ -16,9 +16,22 @@ function ImageSources({ sources, alt, className, imgClassName, fit, loading }: {
   useEffect(() => {
     setHydrated(true);
     const image = ref.current;
-    if (!image?.complete) return;
-    if (image.naturalWidth > 0) setLoadedIndex(index);
-    else setIndex(current => current === index ? current + 1 : current);
+    if (!image) return;
+    let active = true;
+    const markLoaded = () => {
+      if (active && image.complete && image.naturalWidth > 0) setLoadedIndex(index);
+    };
+    image.addEventListener("load", markLoaded);
+    if (image.complete) {
+      if (image.naturalWidth > 0) markLoaded();
+      else setIndex(current => current === index ? current + 1 : current);
+    } else if (typeof image.decode === "function") {
+      void image.decode().then(markLoaded).catch(() => {});
+    }
+    return () => {
+      active = false;
+      image.removeEventListener("load", markLoaded);
+    };
   }, [index]);
   useEffect(() => {
     if (!sources.length || index < sources.length) return;

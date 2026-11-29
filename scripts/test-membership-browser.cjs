@@ -88,7 +88,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const candidates=rows.filter(row=>row.pricing&&!row.displayOnly).sort((a,b)=>b.pricing.daily-a.pricing.daily);
   let l, base;
   for(const [index,candidate]of candidates.entries()){
-    const items=[{listingId:candidate._id,title:candidate.title,start,end,pickupTime:"10:00",returnTime:"17:00",qty:1,total:1,deposit:1}];
+    const items=[{listingId:candidate._id,start,end,pickupTime:"10:00",returnTime:"17:00",qty:1}];
     const availability=index===0?(await cv.action(api.sync.refreshCartStock,{items})).availability:await cv.query(api.availability.forCart,{items});
     if(!availability[candidate._id]?.ok) continue;
     const quote = await cv.action(api.checkout.priceQuote,{items,customerEmail:"",fulfilment:"pickup",protection:"verify"});
@@ -104,14 +104,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       items: [
         {
           listingId: l._id,
-          title: l.title,
           start,
           end,
           pickupTime: "10:00",
           returnTime: "17:00",
           qty: 1,
-          total: 1,
-          deposit: 1,
         },
       ],
       customerEmail: "",

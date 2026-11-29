@@ -171,7 +171,7 @@ function inlineNodes(
       }
     } else {
       seenLinks.add(linkDedupeKey(link.href));
-      const inlineAction = link.kind === "action" && !standaloneAction;
+      const inlineAction = link.kind === "action" && !standaloneAction && link.href !== "/contact";
       const className = link.kind === "inline" || link.kind === "email" || inlineAction ? inlineClassName : standaloneAction
         ? "my-1 inline-flex min-h-12 w-full min-w-0 max-w-full items-center justify-between gap-2 rounded-xl border border-[#f4d699] bg-gradient-to-r from-[#f5d68f] to-[#c99b5e] px-3 py-2 text-left text-xs font-semibold text-[#20160b] shadow-[inset_0_1px_rgba(255,255,255,.4),0_8px_24px_-14px_rgba(215,163,91,.8)] transition-colors motion-reduce:transition-none hover:from-[#ffe2a4] hover:to-[#ddb679] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f3d499]"
         : actionClassName;

@@ -8,7 +8,6 @@ import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { dispatchGmailOnce } from "./lib/gmailDispatch";
 import { BUSINESS_GMAIL_ADDRESS, decryptGmailRefreshToken } from "../shared/gmailOAuth";
-import { brandedEmailHtml } from "../shared/emailBrand";
 
 type GmailMail = {
   deliveryKey: string;
@@ -79,7 +78,7 @@ export async function sendGmail(ctx: ActionCtx, mail: GmailMail, options?: { sig
   if (!mail.deliveryKey.trim() || mail.deliveryKey.length > 512) throw new Error("A stable delivery key is required");
   const owner = randomBytes(32).toString("hex");
   const refs = internal as any;
-  const payload = { ...mail, html: brandedEmailHtml(mail.html) };
+  const payload = mail;
   return await dispatchGmailOnce({
     keyDigest: digest("event", mail.deliveryKey),
     payloadDigest: digest("payload", JSON.stringify(payload)),
