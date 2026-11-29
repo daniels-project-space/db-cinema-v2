@@ -49,9 +49,10 @@ async function chat(next,message,cart,channel){
  assert.match(narration,/Offer the \[Open contact form\].*Only if the customer explicitly asks to email us/s,'catalogue answers retain conditional, approved contact actions when a handoff becomes useful');
  assert.match(narration,/Never send someone to the contact page just to avoid answering or checking/,'resolve-first guidance applies to non-support intents too');
  assert.deepEqual(result.cards.map(c=>c.item.listingId),['fx3','wide'],'actual planner reasons progressively about included glass, despite lens-first model output');
- assert(result.cards.every(c=>c.item.needsTimes&&c.item.available===null));
- assert.equal(checks.length,0);
- assert(narration.includes('Availability is not confirmed')||narration.includes('ask for complete dates and times'));
+ assert(result.cards.every(c=>c.item.needsTimes&&c.item.available===true),'date-only recommendation can report stock only for a possible common time window');
+ assert.equal(result.enquiry.availabilityWindow?.suggested,true,'the planner offers an available common window without choosing it for the renter');
+ assert(checks.length>0,'a suggested common window is backed by real availability reads');
+ assert(narration.includes('The customer has not chosen these times')&&narration.includes('do not say the gear is confirmed')&&narration.includes('or reserved'),'a possible window is never presented as a confirmed or reserved rental');
 	rows=[fx3Body];
  result=await chat({intent:'availability',subject:'Sony FX3',itemTypes:['camera'],...window},'Is the Sony FX3 free 20–21 November?');
 	assert.equal(result.enquiry.availabilityWindow?.suggested,true,'date-only chat can offer a real common pickup/return window');

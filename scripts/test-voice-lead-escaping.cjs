@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const harness = require('./lib/rentalTestHarness.cjs');
 const emails = [];
 const messages = [];
-harness.setMock('./lib/mailer', { sendMail: async message => { emails.push(message); return true; } });
+harness.setMock('./lib/mailer', { sendMail: async (...args) => { emails.push(args.at(-1)); return true; } });
 process.env.TELEGRAM_BOT_TOKEN = 'fixture-token';
 process.env.TELEGRAM_ADMIN_CHAT_ID = 'fixture-chat';
 global.fetch = async (_url, options) => { messages.push(JSON.parse(options.body)); return { ok: true }; };

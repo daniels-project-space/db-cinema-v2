@@ -1824,9 +1824,15 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
     const matches = (listing: any) => enquiryListingMatches(request.subject, listing);
     const configurationText = [request.subject, ctx.requestText ?? ""].filter(Boolean).join(" ");
     const noExtraConfiguration = explicitlyNoOptionalAddOns(configurationText);
+    const requestIdentity = queryIdentity(request.subject);
+    const namedRequest = requestIdentity.models.length > 0 || requestIdentity.ranges.length > 0 || requestIdentity.nums.length > 0 ||
+      djiMicGeneration(request.subject) !== null || /\b(?:sony|canon|arri|red|dji|rode|røde|sennheiser|shure|hollyland|saramonic)\b/i.test(request.subject);
+    const hasSelectedCamera = planning.cartEvidence?.some(item => item.itemType === "camera-body") ?? false;
+    const preferComplementaryLens = request.itemType === "lens" && hasSelectedCamera &&
+      (!namedRequest || /\bcompatible\b/i.test(request.subject));
     const exact = [...new Map([original, ...candidates]
       .filter(x => x && rentableCandidate(x) && itemTypeMatchesListing(request.itemType, x) && matches(x))
-      .filter(x => !(x.itemType === "lens" && /\bcompatible\b/i.test(request.subject) && planning.cartEvidence?.some(item => item.itemType === "camera-body")) || automaticLens(x, planning.cartEvidence))
+      .filter(x => !(x.itemType === "lens" && preferComplementaryLens) || automaticLens(x, planning.cartEvidence ?? []))
       .map(x => [String(x._id), x])).values()]
       .sort((a, b) => {
         const aUnits = unitsPerEnquiryOffer(a, request.subject), bUnits = unitsPerEnquiryOffer(b, request.subject);
@@ -1834,9 +1840,6 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
           Math.max(0, aUnits - request.quantity) - Math.max(0, bUnits - request.quantity) ||
           (a.pricing.daily / aUnits) - (b.pricing.daily / bUnits) || aUnits - bUnits;
       }).slice(0, 8);
-    const requestIdentity = queryIdentity(request.subject);
-    const namedRequest = requestIdentity.models.length > 0 || requestIdentity.ranges.length > 0 || requestIdentity.nums.length > 0 ||
-      djiMicGeneration(request.subject) !== null || /\b(?:sony|canon|arri|red|dji|rode|røde|sennheiser|shure|hollyland|saramonic)\b/i.test(request.subject);
     // Keep the renter's named model in the reply even when its only catalogue
     // match has excluded accessories or is out of stock. This label describes
     // the request; only the later stock-checked `lines` describe an offer.
@@ -1882,7 +1885,7 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
     };
     const consider = async (listing: any, alternative: boolean) => {
       if (!remaining || cards.length >= 32 || planning.cartStock!.length >= 100) return;
-      if (listing.itemType === "lens" && /\bcompatible\b/i.test(request.subject) && planning.cartEvidence?.some(item => item.itemType === "camera-body") && !automaticLens(listing, planning.cartEvidence)) return;
+      if (listing.itemType === "lens" && preferComplementaryLens && !automaticLens(listing, planning.cartEvidence ?? [])) return;
       const subjectIdentity = queryIdentity(request.subject);
       const subjectSpecific = subjectIdentity.models.length > 0 || subjectIdentity.ranges.length > 0 || subjectIdentity.nums.length > 0 ||
         /\b(?:sony|canon|arri|red|dji|rode|røde|sennheiser|shure|hollyland|saramonic)\b|\bwireless\s+pro\b/i.test(request.subject);

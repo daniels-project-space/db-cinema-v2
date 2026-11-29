@@ -7,7 +7,7 @@ const routes = [];
 const sentMail = [];
 setMock('convex/server', { ...require('convex/server'), httpRouter: () => ({ route: route => routes.push(route) }) });
 setMock('./lib/mailer', {
-  sendMail: async mail => { sentMail.push(mail); return true; },
+  sendMail: async (...args) => { sentMail.push(args.at(-1)); return true; },
   sendBusinessMailTracked: async mail => { sentMail.push(mail); return { sent: true, ambiguous: false, resendEmailId: 'synthetic-return-email' }; },
 });
 process.env.INVOICE_SECRET = 'synthetic-private-invoice-signing-secret';

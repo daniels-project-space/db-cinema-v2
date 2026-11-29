@@ -1676,8 +1676,8 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   const checks = rawStatus === "Resubmitted" ? undefined : verificationChecks(decision);
   const requiredChecks = ["identity", "selfie", "address"] as const;
   const checksApproved = !!checks && requiredChecks.every(key => checks[key] === "approved");
-  const manualApprovalOverride = rawStatus === "Approved" && decision?.decision_trace?.decided_by === "manual";
-  if (rawStatus === "Approved" && !checksApproved && !manualApprovalOverride) {
+  const manualApprovalOverride = rawStatus === "Approved" && checksApproved && decision?.decision_trace?.decided_by === "manual";
+  if (rawStatus === "Approved" && !checksApproved) {
     status = "manual_review";
     note = "Your verification needs a team review because one or more required checks could not be confirmed.";
   }

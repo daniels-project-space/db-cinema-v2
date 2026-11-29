@@ -26,7 +26,7 @@ global.fetch=async(url,options={})=>{
 };
 process.env.INBOUND_REPLY_ADDRESS="support@resend-inbox.example.invalid";
 const trackedMailer={
-  sendMail:async payload=>{sent.push(payload);return true;},
+  sendMail:async(...args)=>{sent.push(args.at(-1));return true;},
   sendBusinessMailTracked:async payload=>{sent.push(payload);return {sent:true,ambiguous:false,resendEmailId:`resend-${payload.deliveryKey}`};},
 };
 setMock("./lib/mailer",trackedMailer);

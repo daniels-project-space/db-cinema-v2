@@ -81,27 +81,25 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const r = await cv.query(api.catalog.listListings, {}),
     rows = (Array.isArray(r) ? r : (r.items ?? r.listings ?? [])).filter(l => !(l.marketingOnly ?? !!marketingRedirect(l)));
   const future = new Date(Date.now() + 60 * 86400000);
-  const probeStart=Date.UTC(future.getUTCFullYear(),future.getUTCMonth(),future.getUTCDate())+((5-future.getUTCDay()+7)%7)*86400000;
+  const start = Date.UTC(future.getUTCFullYear(),future.getUTCMonth(),future.getUTCDate())+((5-future.getUTCDay()+7)%7)*86400000,
+    end = start + 2 * 86400000,
+    startDate = new Date(start).toISOString().slice(0, 10),
+    endDate = new Date(end).toISOString().slice(0, 10);
   const candidates=rows.filter(row=>row.pricing&&!row.displayOnly).sort((a,b)=>b.pricing.daily-a.pricing.daily);
-  let l;
+  let l, base;
   for(const [index,candidate]of candidates.entries()){
-    const items=[{listingId:candidate._id,start:probeStart,end:probeStart+2*86400000}];
+    const items=[{listingId:candidate._id,title:candidate.title,start,end,pickupTime:"10:00",returnTime:"17:00",qty:1,total:1,deposit:1}];
     const availability=index===0?(await cv.action(api.sync.refreshCartStock,{items})).availability:await cv.query(api.availability.forCart,{items});
-    if(availability[candidate._id]?.ok){l=candidate;break}
+    if(!availability[candidate._id]?.ok) continue;
+    const quote = await cv.action(api.checkout.priceQuote,{items,customerEmail:"",fulfilment:"pickup",protection:"verify"});
+    if(!(quote.recommendations?.[0]?.netSaving>0)) continue;
+    l=candidate;
+    base=quote;
+    break;
   }
-  assert(l,"Pricing/navigation fixture requires actual available equipment; stock checks must not be bypassed");
+  assert(l&&base,"Membership browser fixture requires available equipment with positive membership savings; pricing and stock checks must not be bypassed");
   console.log({fixture:"available public rental kit",title:l.title});
 
-  const start =
-      Date.UTC(
-        future.getUTCFullYear(),
-        future.getUTCMonth(),
-        future.getUTCDate(),
-      ) +
-      ((5 - future.getUTCDay() + 7) % 7) * 86400000,
-    end = start + 2 * 86400000;
-  const startDate = new Date(start).toISOString().slice(0, 10),
-    endDate = new Date(end).toISOString().slice(0, 10);
   const args = {
       items: [
         {
@@ -120,7 +118,6 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       fulfilment: "pickup",
       protection: "verify",
     },
-    base = await cv.action(api.checkout.priceQuote, args),
     item = {
       key: l._id + ":" + startDate + ":" + endDate,
       listingId: l._id,

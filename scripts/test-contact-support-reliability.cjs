@@ -7,7 +7,7 @@ const sentMail = [];
 let convexClientCreations = 0;
 let gafferCalls = 0;
 setMock("./lib/mailer", {
-  sendMail: async payload => { sentMail.push(payload); return { sent: true }; },
+  sendMail: async (_ctx, payload) => { sentMail.push(payload); return true; },
 });
 setMock("convex/browser", { ConvexHttpClient: class { constructor() { convexClientCreations += 1; } } });
 setMock("@/lib/gaffer", { handleChat: async () => { gafferCalls += 1; return { reply: "private reply" }; } });

@@ -1,6 +1,6 @@
 const assert=require('node:assert/strict');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
-const outbox=[];setMock('./lib/mailer',{sendMail:async m=>{outbox.push(m);return true;}});
+const outbox=[];setMock('./lib/mailer',{sendMail:async (_ctx,m)=>{outbox.push(m);return true;}});
 process.env.RESEND_API_KEY='fixture-resend-key';process.env.RESEND_FROM='DB Cinema Rentals <bookings@dbcinemarentals.com>';process.env.INBOUND_REPLY_ADDRESS='reply@dbcinemarentals.com';process.env.APP_URL='https://dbcinemarentals.com';
 const claims=load('convex/accountCodeClaims.ts'),cartData=load('convex/checkoutCartData.ts'),codes=load('convex/accountCodes.ts'),carts=load('convex/checkoutCarts.ts'),accounts=load('convex/accounts.ts'),inbox=load('convex/emailInbox.ts');
 const {legalVersionForPolicy,CURRENT_PRIVACY_NOTICE_VERSION}=load('shared/legalVersioning.ts'),policy={setupIntentSecurityEnabled:true},termsVersion=legalVersionForPolicy(policy);

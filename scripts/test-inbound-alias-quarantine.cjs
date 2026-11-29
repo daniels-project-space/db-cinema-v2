@@ -34,14 +34,18 @@ setMock("@/lib/site", { CONTACT_EMAIL: "info@example.invalid" });
 setMock("@/lib/inboundEmail", parser);
 const route = load("src/app/api/email/inbound/route.ts");
 const gmailConnection = put("gmail_connections", { email: "info@dbcinemarentals.com", syncGeneration: 1, syncLeaseUntil: Date.now() + 600_000 });
-async function deliver(id, recipients, from = thread.email, noAutoReply = false) {
+async function deliver(id, recipients, from = thread.email, noAutoReply = false, subject = "Re: Original") {
   await db.patch(gmailConnection._id, { syncPendingMessageIds: [id] });
-  const body = JSON.stringify({ source: "gmail", gmailLease: { generation: 1, historical: false }, message: { providerId: `gmail:${id}`, from, to: "info@example.invalid", recipients, noAutoReply, text: "Please help", subject: "Re: Original", inReplyTo: "<original@example.invalid>", references: ["<original@example.invalid>"] } });
+  const body = JSON.stringify({ source: "gmail", gmailLease: { generation: 1, historical: false }, message: { providerId: `gmail:${id}`, from, to: "info@example.invalid", recipients, noAutoReply, text: "Please help", subject, inReplyTo: "<original@example.invalid>", references: ["<original@example.invalid>"] } });
   return route.POST({ headers: new Headers({ authorization: "Bearer fixture-secret" }), text: async () => body });
 }
 (async () => {
   assert.equal((await deliver("forwarded", ["info@example.invalid", alias], thread.email, true)).status, 200);
   assert.equal([...docs.values()].find(row => row.providerId === "gmail:forwarded").threadId, thread._id, "the original forwarded alias routes to its owned thread");
+  const gmailForwardingSetup = await deliver("gmail-forwarding-setup", ["info@example.invalid"], "forwarding-noreply@google.com", false, "Gmail Forwarding Confirmation - Receive Mail from info@example.invalid");
+  assert.equal(gmailForwardingSetup.status, 200);
+  assert.equal((await gmailForwardingSetup.json()).requiresAdminAction, true, "Gmail setup confirmations stay in the admin inbox without an automatic reply");
+  assert.equal(gafferCalls, 0, "Gaffer must not answer Gmail forwarding setup challenges");
   const legacyKey = "c".repeat(24), legacyAlias = `gaffer+${legacyKey}@resend.example.invalid`;
   put("gaffer_follow_ups", { replyKey: legacyKey, direction: "out", email: thread.email, name: "Renter", subject: "Call", body: "Options", at: 1 });
   assert.equal((await deliver("voice-followup", [legacyAlias], thread.email, true)).status, 200);

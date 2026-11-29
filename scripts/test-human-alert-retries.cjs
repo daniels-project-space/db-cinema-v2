@@ -4,7 +4,7 @@ const { db, docs, load, put, setMock } = require("./lib/rentalTestHarness.cjs");
 const sent = [];
 const results = [];
 setMock("./lib/mailer", {
-  OWNER_EMAIL: "info@dbcinemarentals.com",
+  OWNER_EMAIL: () => "info@dbcinemarentals.com",
   sendMail: async (_ctx, message) => {
     sent.push(message);
     return results.shift() ?? false;

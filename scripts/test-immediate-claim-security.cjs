@@ -39,7 +39,7 @@ async function makeEvidence(booking,suffix){
 }
 let emailCalls=[];
 setMock('./mailer',{sendBusinessMailTracked:async message=>{emailCalls.push(message);return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`};}});
-setMock('./lib/mailer',{sendMail:async message=>{emailCalls.push(message);return true;}});
+setMock('./lib/mailer',{sendMail:async(...args)=>{emailCalls.push(args.at(-1));return true;}});
 const noticeQueue=[];
 const ctx={db,storage:{getUrl:async storageId=>`https://fixture.invalid/evidence/${storageId}`},scheduler:{runAfter:async(...args)=>noticeQueue.push(args)}};
 const state=load('convex/securityChargeState.ts');

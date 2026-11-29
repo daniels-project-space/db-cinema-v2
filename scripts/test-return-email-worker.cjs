@@ -5,7 +5,7 @@ const deliveries = [];
 let deliver = false, ambiguous = true, rejectPdf = false, fetches = 0, failFinish = false;
 process.env.INBOUND_REPLY_ADDRESS = 'support@resend-inbox.example.invalid';
 setMock('./lib/mailer', {
-  sendMail: async mail => { deliveries.push(mail); return deliver; },
+  sendMail: async (...args) => { deliveries.push(args.at(-1)); return deliver; },
   sendBusinessMailTracked: async mail => {
     deliveries.push(mail);
     return { sent: deliver, ambiguous: deliver ? false : ambiguous, ...(deliver ? { resendEmailId: `resend-${deliveries.length}` } : {}) };

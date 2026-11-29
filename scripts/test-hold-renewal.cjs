@@ -9,7 +9,7 @@ class StripeFixture {
   cancel:async id=>{events.push(['cancel',id]);if(failRelease&&id.startsWith('old'))throw Error('Isolated old-hold release failure');return {id,status:'canceled'};}
  };
 }
-setMock('stripe',{default:StripeFixture});setMock('./mailer',{sendBusinessMailTracked:async mail=>{mails.push(mail);return {sent:true,ambiguous:false,resendEmailId:`resend-${mail.deliveryKey}`};}});setMock('./lib/mailer',{sendMail:async mail=>{mails.push(mail);return true;}});process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.APP_URL='https://example.invalid';process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';
+setMock('stripe',{default:StripeFixture});setMock('./mailer',{sendBusinessMailTracked:async mail=>{mails.push(mail);return {sent:true,ambiguous:false,resendEmailId:`resend-${mail.deliveryKey}`};}});setMock('./lib/mailer',{sendMail:async(...args)=>{mails.push(args.at(-1));return true;}});process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.APP_URL='https://example.invalid';process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';
 const renew=load('convex/holdRenewal.ts'),bookings=load('convex/bookings.ts');
 const emailInbox=load('convex/emailInbox.ts');
 const mutationCtx={db,scheduler:{runAfter:async(delay,ref,args)=>events.push(['scheduled',ref,args])}};

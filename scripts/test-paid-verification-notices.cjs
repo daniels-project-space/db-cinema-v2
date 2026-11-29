@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
 let now=Date.UTC(2030,0,1);Date.now=()=>now;
 const sent=[],scheduled=[];let acceptMail=true;
-h.setMock('./lib/mailer',{sendMail:async m=>(sent.push(m),acceptMail),sendBusinessMailTracked:async m=>(sent.push(m),{sent:acceptMail,ambiguous:false,...(acceptMail?{resendEmailId:`test-resend-${sent.length}`}:{})}),OWNER_EMAIL:()=> 'owner@example.invalid'});
+h.setMock('./lib/mailer',{sendMail:async(...args)=>(sent.push(args.at(-1)),acceptMail),sendBusinessMailTracked:async m=>(sent.push(m),{sent:acceptMail,ambiguous:false,...(acceptMail?{resendEmailId:`test-resend-${sent.length}`}:{})}),OWNER_EMAIL:()=> 'owner@example.invalid'});
 process.env.INBOUND_REPLY_ADDRESS='support@reply.example.invalid';
 const queue=h.load('convex/lib/rentalEmailQueue.ts'),delivery=h.load('convex/rentalEmailDelivery.ts'),worker=h.load('convex/rentalEmailMail.ts'),notify=h.load('convex/notify.ts'),bookings=h.load('convex/bookings.ts'),emailInbox=h.load('convex/emailInbox.ts'),claims=h.load('convex/accountClaims.ts');
 const blobs=new Map();let serial=0;

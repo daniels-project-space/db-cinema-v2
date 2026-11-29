@@ -3790,7 +3790,7 @@ export const setDiditResult = fencedInternalMutation({
     if (manualApprovalOverride === true && !manualOverrideIsValid) return false;
     // Enforce provider-check completeness at the shared persistence boundary,
     // so an internal caller cannot mark a booking verified by skipping the mapper.
-    if (status === "verified" && requiredChecks.some(key => verificationChecks?.[key] !== "approved") && !manualOverrideIsValid) return false;
+    if (status === "verified" && requiredChecks.some(key => verificationChecks?.[key] !== "approved")) return false;
     const changesConfirmedStockState = b.status === "confirmed" && !hasValidPaidConfirmationTimestamp(b) && status !== "verified" &&
       !preservingVerifiedManualDecision && !(b.idVerifyStatus === "verified" && status === "processing" && !incomingDiditConcern);
     if (changesConfirmedStockState) {

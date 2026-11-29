@@ -4,7 +4,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
 import { handleChat } from "@/lib/gaffer";
 import { CONTACT_EMAIL } from "@/lib/site";
-import { emailAlternativeConsent, emailQuoteCustomerContext, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
+import { emailAlternativeConsent, emailQuoteCustomerContext, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isGmailForwardingConfirmation, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
 import { minimumRentalBasketLines } from "../../../../../shared/gafferEmailQuote";
 import type { ResendDeliveryStatus } from "../../../../../shared/emailDeliveryStatus";
 import { redactAccountBearerLinks } from "../../../../../shared/redactAccountBearerLinks";
@@ -105,6 +105,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
   }
   const safeSubject = redactAccountBearerLinks(message.subject);
   const safeText = redactAccountBearerLinks(message.text);
+  const forwardingConfirmation = isGmailForwardingConfirmation(message.from, safeSubject);
 
   const client = new ConvexHttpClient(url);
   let stored: any = null;
@@ -136,7 +137,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       secret,
       ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
       providerId: message.providerId,
-      ...(message.noAutoReply ? { noAutoReply: true } : {}),
+      ...(message.noAutoReply || forwardingConfirmation ? { noAutoReply: true } : {}),
       ...(message.providerThreadId ? { providerThreadId: message.providerThreadId } : {}),
       references: message.references,
       from: message.from,
@@ -149,7 +150,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       ...(quarantineReason ? { quarantineReason } : {}),
       ...(legacyPriorMessage ? { priorMessage: { ...legacyPriorMessage, subject: redactAccountBearerLinks(legacyPriorMessage.subject), text: redactAccountBearerLinks(legacyPriorMessage.text) }, disableHeaderThreading: true } : {}),
     });
-    if (message.noAutoReply || stored.quarantined) {
+    if (message.noAutoReply || forwardingConfirmation || stored.quarantined) {
       return NextResponse.json({ ok: true, stored: true, requiresAdminAction: true });
     }
     explicitlyRequestedHuman = isHumanHandoffRequested(safeSubject, safeText);
