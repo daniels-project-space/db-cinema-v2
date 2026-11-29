@@ -1108,8 +1108,8 @@ function storedThread(email, subject, extra = {}) {
   assert.equal(duplicateClaim.rentalContext, null, "duplicate verified email identities fail closed at the trusted claim boundary");
 
   const inboundRouteSource = fs.readFileSync(path.join(__dirname, "../src/app/api/email/inbound/route.ts"), "utf8");
-  assert.match(inboundRouteSource, /inboundReplyRoute\(process\.env\.INBOUND_REPLY_ADDRESS, received\?\.received_for, \.\.\.recipientCandidates\(received\), event\?\.data\?\.to\)/,
-    "Resend reply capabilities are read only from the actual recipient envelope");
+  assert.match(inboundRouteSource, /const recipients = Array\.isArray\(message\.recipients\) \? message\.recipients : \[\];[\s\S]{0,300}inboundReplyRoute\(process\.env\.INBOUND_REPLY_ADDRESS, to, recipients\)/,
+    "Gmail reply capabilities use only the validated recipient envelope");
   assert.match(inboundRouteSource, /api\.emailInbox\.resolveReplyKey[\s\S]{0,180}replyKey: candidateReplyKey[\s\S]{0,100}email: message\.from/,
     "the private alias must resolve against the exact sender before account linkage");
   assert.match(inboundRouteSource, /claim\.rentalContext \?\? null/,

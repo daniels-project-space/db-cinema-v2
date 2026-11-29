@@ -16,7 +16,7 @@ global.fetch = async (url, options = {}) => {
   if (target.includes("/messages/")) {
     const id = target.includes("/one?") ? "one" : "two";
     if (deletedDuringBackfill && id === "two") return new Response("", { status: 404 });
-    return Response.json({ id, threadId: `thread-${id}`, labelIds: [], payload: { mimeType: "text/plain", headers: [{ name: "From", value: "renter@example.invalid" }, { name: "To", value: "info@dbcinemarentals.com" }], body: { data: Buffer.from("A past enquiry").toString("base64url") } } });
+    return Response.json({ id, threadId: `thread-${id}`, labelIds: ["INBOX"], payload: { mimeType: "text/plain", headers: [{ name: "From", value: "renter@example.invalid" }, { name: "To", value: "info@dbcinemarentals.com" }], body: { data: Buffer.from("A past enquiry").toString("base64url") } } });
   }
   assert.equal(target, "https://example.invalid/api/email/inbound");
   const message = JSON.parse(options.body).message;

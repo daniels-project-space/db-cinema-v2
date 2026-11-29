@@ -88,9 +88,10 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const candidates=rows.filter(row=>row.pricing&&!row.displayOnly).sort((a,b)=>b.pricing.daily-a.pricing.daily);
   let l, base;
   for(const [index,candidate]of candidates.entries()){
-    const items=[{listingId:candidate._id,start,end,pickupTime:"10:00",returnTime:"17:00",qty:1}];
-    const availability=index===0?(await cv.action(api.sync.refreshCartStock,{items})).availability:await cv.query(api.availability.forCart,{items});
+    const stockItems=[{listingId:candidate._id,start,end,pickupTime:"10:00",returnTime:"17:00",qty:1}];
+    const availability=index===0?(await cv.action(api.sync.refreshCartStock,{items:stockItems})).availability:await cv.query(api.availability.forCart,{items:stockItems});
     if(!availability[candidate._id]?.ok) continue;
+    const items=stockItems.map(item=>({...item,title:candidate.title,total:candidate.pricing.daily*3,deposit:candidate.depositAmount??0}));
     const quote = await cv.action(api.checkout.priceQuote,{items,customerEmail:"",fulfilment:"pickup",protection:"verify"});
     if(!(quote.recommendations?.[0]?.netSaving>0)) continue;
     l=candidate;
@@ -104,11 +105,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       items: [
         {
           listingId: l._id,
+          title: l.title,
           start,
           end,
           pickupTime: "10:00",
           returnTime: "17:00",
           qty: 1,
+          total: base.items[0].total,
+          deposit: base.items[0].deposit,
         },
       ],
       customerEmail: "",
