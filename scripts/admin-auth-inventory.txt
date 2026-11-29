@@ -134,10 +134,12 @@ call src/app/api/email/inbound/route.ts:emailInbox.recordResendDeliveryEvent
 call src/app/api/email/inbound/route.ts:emailInbox.resolveReplyKey
 call src/app/api/email/inbound/route.ts:emailInbox.sendAssistantReply
 call src/app/api/email/inbound/route.ts:followUp.resolveInbound
+call src/app/api/voice/lead/route.ts:voice.lead
 call src/app/api/voice/route.ts:catalog.getListingBySlug
 call src/app/api/voice/route.ts:followUp.sendVoice
 call src/app/api/voice/route.ts:settings.get
 call src/app/api/voice/route.ts:voice.lead
+call src/app/api/voice/route.ts:voice.prepareQuotedCart
 call src/app/api/voice/route.ts:voiceCatalog.browse
 call src/app/api/voice/route.ts:voiceCatalog.overview
 call src/app/api/voice/route.ts:voiceCatalog.search
@@ -470,7 +472,6 @@ call src/components/gaffer/useGafferTools.ts:followUp.send
 call src/components/gaffer/useGafferTools.ts:offers.forCart
 call src/components/gaffer/useGafferTools.ts:promo.validate
 call src/components/gaffer/useGafferTools.ts:settings.get
-call src/components/gaffer/useGafferTools.ts:voice.lead
 call src/components/gaffer/useGafferTools.ts:voiceCatalog.byCategory
 call src/components/gaffer/useGafferTools.ts:voiceCatalog.recommend
 call src/components/gaffer/useGafferTools.ts:voiceCatalog.search
@@ -1668,8 +1669,11 @@ export convex/lib/gafferBookingGuidance.ts:gafferBookingStatus
 export convex/lib/gafferBookingGuidance.ts:paymentFollowUpRecovery
 export convex/lib/gafferBookingGuidance.ts:paymentRecovery
 export convex/lib/gafferBookingGuidance.ts:recordedCourierCollection
+export convex/lib/gafferBookingGuidance.ts:recordedDeliveryTiming
 export convex/lib/gafferBookingGuidance.ts:recordedPickupForStatusQuestion
 export convex/lib/gafferBookingGuidance.ts:recordedReturnForStatusQuestion
+export convex/lib/gafferSuggestedAction.ts:GAFFER_SUGGESTED_ACTIONS
+export convex/lib/gafferSuggestedAction.ts:eligibleGafferSuggestion
 export convex/lib/gafferCancellationFacts.ts:GafferCancellationFacts
 export convex/lib/gafferCancellationFacts.ts:gafferCancellationFacts
 export convex/lib/gafferCatalogIntent.ts:catalogueRequestNeedsSelection
@@ -2727,6 +2731,8 @@ export convex/verificationReuseClaimState.ts:redeem
 export convex/verificationReuseClaims.ts:redeem
 export convex/verificationReuseClaims.ts:request
 export convex/voice.ts:lead
+export convex/voice.ts:prepareQuotedCart
+export convex/voice.ts:quoteLead
 export convex/voiceCatalog.ts:browse
 export convex/voiceCatalog.ts:byCategory
 export convex/voiceCatalog.ts:overview
@@ -2781,6 +2787,8 @@ export src/app/api/invoice/[id]/route.ts:runtime
 export src/app/api/swml/inbound/route.ts:GET
 export src/app/api/swml/inbound/route.ts:POST
 export src/app/api/swml/inbound/route.ts:dynamic
+export src/app/api/voice/lead/route.ts:POST
+export src/app/api/voice/lead/route.ts:runtime
 export src/app/api/voice/route.ts:GET
 export src/app/api/voice/route.ts:POST
 export src/app/api/voice/route.ts:maxDuration
@@ -2800,6 +2808,7 @@ route src/app/api/email/inbound/route.ts
 route src/app/api/internal/gaffer-rental-planner/route.ts
 route src/app/api/invoice/[id]/route.ts
 route src/app/api/swml/inbound/route.ts
+route src/app/api/voice/lead/route.ts
 route src/app/api/voice/route.ts
 call src/components/admin/ActiveExchangeQuote.tsx:rentalSwapState.recordActiveExchangeEvidence
 export convex/lib/bookability.ts:hasUnknownBasketInventory
