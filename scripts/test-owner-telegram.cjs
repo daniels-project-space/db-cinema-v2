@@ -7,6 +7,7 @@ const previousAdmin=process.env.ADMIN_TOKEN;process.env.ADMIN_TOKEN='owner-test-
 Object.assign(process.env,{RMV2_WEBHOOK_URL:'https://manager.test/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'test-secret',TELEGRAM_BOT_TOKEN:'test-token',TELEGRAM_ADMIN_CHAT_ID:'-100123'});
 const scheduled=[],ctx={db,scheduler:{runAfter:async(...args)=>scheduled.push(args)}};
 ctx.runMutation=async(ref,args)=>ref==='ownerTelegram.claim'?telegram.claim.handler(ctx,args):telegram.finish.handler(ctx,args);
+ctx.runQuery=async(ref,args)=>ref==='ownerTelegram.beforeDelivery'?telegram.beforeDelivery.handler(ctx,args):telegram.due.handler(ctx,args);
 const account=put('accounts',{email:'owner-test@example.invalid'}),booking=put('bookings',{accountId:account._id});
 const message=put('messages',{accountId:account._id,bookingId:booking._id,sender:'renter',text:'Verification did not open'});
 (async()=>{

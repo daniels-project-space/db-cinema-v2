@@ -41,11 +41,12 @@ export const deliver = internalAction({
       const group = renterMessageAlertGroupKey(notification);
       const syncTag = rmv2SyncPushTag(notification);
       const tag = group ? `conversation-${createHash("sha256").update(group).digest("hex").slice(0,32)}` : syncTag ?? `alert-${createHash("sha256").update(notification.eventKey).digest("hex").slice(0,32)}`;
+      const payload = JSON.stringify({ ...adminPushPresentation(notification), url, tag });
+      const options = { vapidDetails: { subject: "https://dbcinemarentals.com", publicKey, privateKey }, TTL: 300, timeout: 10000,
+        urgency: "high" as const, topic: createHash("sha256").update(tag).digest("hex").slice(0,32) };
+      webpush.generateRequestDetails({ endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } }, payload, options);
       dispatchStarted = true;
-      await webpush.sendNotification({ endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } },
-        JSON.stringify({ ...adminPushPresentation(notification), url, tag }),
-        { vapidDetails: { subject: "https://dbcinemarentals.com", publicKey, privateKey }, TTL: 300, timeout: 10000,
-          urgency: "high", topic: createHash("sha256").update(tag).digest("hex").slice(0,32) });
+      await webpush.sendNotification({ endpoint: subscription.endpoint, keys: { p256dh: subscription.p256dh, auth: subscription.auth } }, payload, options);
       sent = true;
     } catch (failure: any) {
       expired = [404,410].includes(failure.statusCode);
