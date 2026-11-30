@@ -50,6 +50,17 @@ const backend=resolveConvexTestTarget(process.env),base=process.env.DBC_CHECKOUT
   await c.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(savedBasket))})`);await reload();
   await c.cmd('Page.navigate',{url:base+'/checkout'});await until(`document.querySelector('main')&&location.pathname==='/checkout'`,'Checkout loads after the untimed basket review');
   await until(`!!document.querySelector('[data-testid="checkout-progress-01"]')&&!document.querySelector('[data-testid="checkout-progress-01"]').disabled`,'Checkout Details navigation is available');
+  const checkoutPolicy=await client.query(api.settings.get,{});
+  if(checkoutPolicy?.checkoutProfilePhotoRequired===undefined){
+   await until(`document.querySelector('[data-testid="checkout-step-pending-01"]')?.innerText.includes('Checking checkout settings')`,'Checkout confirms the preview is missing the required photo-policy contract');
+   const blocked=await c.evaluate(`(()=>({current:document.querySelector('[data-testid="checkout-progress-01"]')?.closest('li')?.getAttribute('aria-current'),continueDisabled:document.querySelector('[data-testid="checkout-progress-02"]')?.disabled,photoVisible:!!document.querySelector('#co-checkout-photo'),pending:document.querySelector('[data-testid="checkout-step-pending-01"]')?.innerText??'',details:!!document.querySelector('#co-email')}))()`);
+   assert.equal(blocked.current,'step','Checkout stays on Details while its required photo policy is unavailable');
+   assert.equal(blocked.continueDisabled,true,'Checkout cannot advance while its required photo policy is unavailable');
+   assert.equal(blocked.photoVisible,false,'Checkout does not invent a profile-photo policy when the backend omits it');
+   assert.match(blocked.pending,/Checking checkout settings/i,'Checkout explains that policy is unavailable');
+   console.log('PASS checkout fails closed while the shared PR preview lacks the required photo-policy contract; full booking-path browser proof is deferred until the matching Convex contract is deployed.');
+   return;
+  }
   await c.evaluate(`document.querySelector('[data-testid="checkout-progress-01"]').click()`);
   await until(`document.querySelector('[data-testid="checkout-progress-01"]')?.closest('li')?.getAttribute('aria-current')==='step'&&!!document.querySelector('#co-email')&&!!document.querySelector('#co-checkout-photo')`,'Guest contact and required photo fields load in the active Details step');
   await c.evaluate(`(()=>{const values={'#co-email':'boundary-proof@example.com','#co-name':'Boundary Test Renter','#co-phone':'+447700900123','#co-billing-address':'10 Downing Street, London, SW1A 2AA','#co-billing-postcode':'SW1A 2AA'};for(const[selector,value]of Object.entries(values)){const element=document.querySelector(selector);if(!element)throw Error('Missing checkout details field '+selector);const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element),'value')?.set;if(!setter)throw Error('Missing input value setter '+selector);setter.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));element.dispatchEvent(new Event('change',{bubbles:true}))}})()`);
