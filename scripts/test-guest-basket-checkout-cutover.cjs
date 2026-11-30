@@ -1,0 +1,26 @@
+const assert=require('node:assert/strict');
+const {load}=require('./lib/rentalTestHarness.cjs');
+const checkout=load('convex/checkout.ts');
+const bookings=load('convex/bookings.ts');
+(async()=>{
+  const prior=process.env.GUEST_BASKET_CHECKOUT_ENABLED;
+  delete process.env.GUEST_BASKET_CHECKOUT_ENABLED;
+  await assert.rejects(()=>checkout.start.handler({}, {basketLease:{capability:'fake',leaseId:'fake',revision:0,fingerprint:'a'.repeat(64)}}),/Basket checkout is unavailable/);
+  await assert.rejects(()=>bookings.createPending.handler({}, {basketLease:{capability:'fake',leaseId:'fake',generation:1}}),/Basket checkout is unavailable/,'the internal booking boundary must also reject gated leases while cutover is disabled');
+  await assert.rejects(()=>bookings.checkoutAttempt.handler({}, {basketLease:{capability:'fake',leaseId:'fake'}}),/Basket checkout is unavailable/,'the replay lookup rejects gated leases while cutover is disabled');
+  process.env.GUEST_BASKET_CHECKOUT_ENABLED='true';
+  await assert.rejects(()=>checkout.start.handler({}, {}),/Basket checkout is unavailable/,'cutover never silently accepts an old client');
+  await assert.rejects(()=>bookings.createPending.handler({}, {}),/Basket checkout is unavailable/,'the shared booking transaction also rejects callers without a lease');
+  await assert.rejects(()=>bookings.checkoutAttempt.handler({}, {}),/Basket checkout is unavailable/,'replay lookup rejects old clients without a lease when cutover is enabled');
+  await assert.rejects(()=>checkout.start.handler({}, {selectedMembership:{tier:'pro',intro:'trial'},basketLease:{capability:'fake',leaseId:'fake',revision:0,fingerprint:'a'.repeat(64)}}),/Sign in and accept membership/, 'guest membership cannot bypass account-scoped consent');
+  await assert.rejects(()=>checkout.start.handler({}, {token:'account-token',basketLease:{capability:'fake',leaseId:'fake',revision:0,fingerprint:'a'.repeat(64)}}),/cannot use a guest basket/,'guest capabilities cannot replace account-scoped basket ownership');
+  const queries=[];
+  await assert.rejects(()=>checkout.start.handler({runQuery:async(reference,args)=>{queries.push({reference,args});return 'a'.repeat(64);}}, {token:'account-token',items:[],basketLease:{capability:'',leaseId:'account-lease-0001',revision:0,fingerprint:'a'.repeat(64)}}),/empty cart/);
+  assert.equal(queries.length,1,'account checkout resolves ownership server-side before pricing');
+  assert.equal(queries[0].args.token,'account-token');
+  await assert.rejects(()=>checkout.start.handler({runQuery:async()=>{throw Error('Account basket unavailable.');}}, {token:'expired-token',items:[],basketLease:{capability:'',leaseId:'account-lease-0001',revision:0,fingerprint:'a'.repeat(64)}}),/Account basket unavailable/,'expired account sessions cannot start checkout');
+  process.env.GUEST_BASKET_SIGNING_SECRET='s'.repeat(48);
+  await assert.rejects(()=>checkout.start.handler({}, {basketLease:{capability:'fake',leaseId:'fake',revision:0,fingerprint:'a'.repeat(64)}}),/capability unavailable/);
+  if(prior===undefined)delete process.env.GUEST_BASKET_CHECKOUT_ENABLED;else process.env.GUEST_BASKET_CHECKOUT_ENABLED=prior;
+  console.log('PASS checkout cutover is disabled by default and rejects legacy or unsigned baskets when enabled; no live cutover.');
+})().catch(error=>{console.error(error);process.exitCode=1});

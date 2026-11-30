@@ -1,16 +1,32 @@
 const assert=require('node:assert/strict');
 const {load,db,put}=require('./lib/rentalTestHarness.cjs');
 const {rentalWindow,londonRentalInstant}=load('shared/rentalWindow.ts');
-const {stockWindow,stockTimePrecision}=load('convex/lib/stockWindows.ts');
+const {stockWindow,stockTimePrecision,capacityBands}=load('convex/lib/stockWindows.ts');
 const availability=load('convex/availability.ts'),bookings=load('convex/bookings.ts');
 const day=86400000,date=Date.UTC(2030,5,8),ctx={db,scheduler:{runAfter:async()=>{}}};
 const unit=put('inventory_units',{name:'Physical lens',quantityOwned:1,active:true});
 const listing=put('listings',{title:'Lens',active:true,components:[{inventoryUnitId:unit._id,qty:1}],unavailableDates:[]});
-const state=put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()})});
+const initialStockSyncAt=Date.now();
+const state=put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',lastSyncedAt:initialStockSyncAt,cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:initialStockSyncAt})});
 const occupied=put('reservations',{source:'hygglo',stockWindowVersion:2,turnaroundBufferMinutes:60,inventoryUnitId:unit._id,start:londonRentalInstant(date,'09:00'),end:londonRentalInstant(date,'19:00'),qty:1,status:'confirmed',endExclusive:true});
 const line=(pickupTime,returnTime,extra={})=>({listingId:listing._id,start:date,end:date,pickupTime,returnTime,...extra});
 const fit=items=>availability.forCart.handler(ctx,{items});
 (async()=>{
+ for(const row of [{start:NaN,end:10,qty:1},{start:0,end:Infinity,qty:1},{start:10,end:5,qty:1},{start:10,end:10,endExclusive:true,qty:1},{start:0,end:Number.MAX_SAFE_INTEGER,qty:1}])assert.throws(()=>capacityBands([row],1,1,0,100),/Invalid physical stock allocation/,'Malformed occupancy cannot advertise spare capacity');
+ assert.throws(()=>capacityBands([{start:0,end:50,endExclusive:true,qty:Number.MAX_SAFE_INTEGER},{start:0,end:50,endExclusive:true,qty:1}],1,1,0,100),/Invalid physical stock allocation/,'Overflowing occupancy cannot advertise spare capacity');
+ assert.deepEqual(capacityBands([],1,1,NaN,100),[],'Invalid search boundaries never yield available bands');
+ const fx3=put('inventory_units',{name:'Sony FX3',quantityOwned:2,active:true});
+ const fx3Kit=put('listings',{title:'2x Sony FX3 full-frame cinema camera set',active:true,components:[{inventoryUnitId:fx3._id,qty:2}],unavailableDates:[]});
+ const kitLine={listingId:fx3Kit._id,start:date,end:date,pickupTime:'09:00',returnTime:'18:00'};
+ const beforeBasket=(await db.query('reservations').withIndex('by_unit',q=>q.eq('inventoryUnitId',fx3._id)).collect()).length;
+ assert.equal((await fit([kitLine]))[fx3Kit._id].ok,true,'the complete two-camera kit is available with two free bodies');
+ assert.equal((await fit([kitLine]))[fx3Kit._id].ok,true,'another basket does not reserve either camera');
+ assert.equal((await db.query('reservations').withIndex('by_unit',q=>q.eq('inventoryUnitId',fx3._id)).collect()).length,beforeBasket,'website basket reads create no reservations');
+ const kitBooking=put('bookings',{status:'pending_payment',lineItems:[kitLine]});
+ put('reservations',{inventoryUnitId:fx3._id,bookingId:kitBooking._id,listingId:fx3Kit._id,source:'site',status:'hold',start:date,end:date,qty:2});
+ assert.equal((await fit([kitLine]))[fx3Kit._id].ok,true,'an unpaid checkout hold remains advisory');
+ kitBooking.status='pending_verification';kitBooking.checkoutPaidAt=Date.now();
+ assert.equal((await fit([kitLine]))[fx3Kit._id].ok,false,'a paid booking pending verification reserves both cameras');
  const refresh=JSON.parse(load('convex/crons.ts').default.export())['sync-hygglo-reservations'];
  assert.equal(refresh.name,'sync.syncHyggloReservations','Freshness schedule calls the real shared-stock importer');
  const refreshMs=(refresh.schedule.minutes??0)*60000+(refresh.schedule.seconds??0)*1000;
@@ -19,11 +35,12 @@ const fit=items=>availability.forCart.handler(ctx,{items});
  try {
   Date.now=()=>now;
   for(let cycle=0;cycle<3;cycle++){
+   state.lastSyncedAt=now;
    state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:now});
    now+=2*refreshMs-1; // One missed refresh must not invalidate the last successful feed.
    assert.equal(await stockTimePrecision(ctx),true,'Scheduled source refresh must occur before precise stock expires, even after one missed cycle');
   }
- }finally{Date.now=originalNow;state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()});}
+ }finally{Date.now=originalNow;state.lastSyncedAt=Date.now();state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()});}
  assert.equal((await fit([line('19:00','22:00')]))[listing._id].ok,true,'Confirmed return frees pool at exact instant, after the one-hour turnaround');
  assert.equal((await fit([line('17:00','22:00')]))[listing._id].ok,false,'Overlap cannot be crossed');
  let slots=await availability.forTimeSlots.handler(ctx,{...line(undefined,undefined),items:[]});assert.deepEqual(slots.pickupSlots,['19:00','20:00','21:00']);
@@ -33,14 +50,43 @@ const fit=items=>availability.forCart.handler(ctx,{items});
  occupied.status='cancelled';
  assert.equal((await fit([line('09:00','12:00'),line('13:00','18:00')]))[listing._id].ok,true,'Disjoint cart windows reuse one physical copy');
  assert.equal((await fit([line('09:00','13:00'),line('12:00','18:00')]))[listing._id].ok,false,'Overlapping cart windows compete');
+ const lineView = items => availability.forCartLines.handler(ctx,{items});
+ const otherListing=put('listings',{title:'Shared kit',active:true,components:[{inventoryUnitId:unit._id,qty:1}],unavailableDates:[]});
+ const otherLine={listingId:otherListing._id,start:date,end:date,pickupTime:'09:00',returnTime:'12:00'};
+ let perLine=await lineView([line('09:00','12:00'),line('13:00','18:00'),otherLine]);
+ assert.deepEqual(perLine.lines.map(item=>item.ok),[false,true,false],'Shared-component conflicts affect overlapping periods, not a later line for the same listing');
+ assert.equal(perLine.grouped[listing._id].ok,false,'Legacy grouped callers remain conservative');
+ listing.unavailableDates=[new Date(date).toISOString().slice(0,10)];
+ const later={...line('09:00','12:00'),start:date+day,end:date+day};
+ perLine=await lineView([line('09:00','12:00'),later]);
+ assert.deepEqual(perLine.lines.map(item=>item.ok),[false,true],'An explicitly blocked date does not mark another period of the same listing unavailable');
+ listing.unavailableDates=[];
+ const blocks=availability.blockedSet;
+ assert(blocks([JSON.stringify({from:'2030-06-07',to:'2030-06-09'})]).has('2030-06-08'),'Object ranges cover every included date');
+ assert(!blocks([JSON.stringify({date:'2030-06-07'})]).has('2030-06-08'),'A valid unrelated date does not block this rental');
+ assert(blocks(['2030-06-08T12:00:00.000Z']).has('2030-06-08'),'Valid ISO timestamps retain their calendar date');
+ for(const malformed of ['not-a-date','2030-06-07Tgarbage',JSON.stringify({from:'2030-06-09',to:'2030-06-07'}),JSON.stringify({from:'2030-02-31'}),JSON.stringify({unexpected:'2030-06-08'}),JSON.stringify({from:'2030-06-07',to:null}),JSON.stringify({date:'2030-06-07',from:'bad'}),JSON.stringify({start:'2030-06-07',end:''}),JSON.stringify({from:'2030-06-07',start:'2030-06-08'})]){
+  listing.unavailableDates=[malformed];
+  assert.equal((await fit([line('09:00','12:00')]))[listing._id].ok,false,'Unknown source blocks fail closed for cart availability');
+  assert.equal((await availability.forListing.handler(ctx,line('09:00','12:00'))).available,0,'Unknown source blocks fail closed for listing availability');
+  const mixed=await lineView([line('09:00','12:00'),otherLine]);
+  assert.deepEqual(mixed.lines.map(item=>item.ok),[false,true],'Malformed date data does not mark an unaffected listing unavailable');
+  await assert.rejects(load('convex/lib/rentalInventory.ts').rentalInventoryDemands(ctx,[line('09:00','12:00',{qty:1})]),/unavailable/i,'Unknown source blocks cannot pass booking inventory');
+ }
+ listing.unavailableDates=[];
  unit.quantityOwned=4;occupied.status='confirmed';occupied.qty=1;
  assert.equal((await fit([line('09:00','18:00',{qty:3})]))[listing._id].ok,true,'Four owned and one rented leaves three');
  assert.equal((await fit([line('09:00','18:00',{qty:4})]))[listing._id].ok,false,'Quantity cannot exceed remaining pool');
+ assert.equal((await fit([line('09:00','18:00',{qty:4})]))[listing._id].demanded,4,'Demand reports actual quantity, not the number of basket lines');
+ assert.equal((await fit([line('09:00','18:00',{qty:2}),line('09:00','18:00',{qty:3})]))[listing._id].demanded,5,'Demand includes quantities across repeated lines');
  listing.components.push({inventoryUnitId:unit._id,qty:3});assert.equal((await fit([line('09:00','18:00')]))[listing._id].ok,false,'Duplicate BOM components aggregate');listing.components.pop();
  unit.quantityOwned=1;occupied.end=londonRentalInstant(date,'19:00');occupied.start=londonRentalInstant(date,'09:00');occupied.stockWindowVersion=1;
  assert.equal((await fit([line('19:00','22:00')]))[listing._id].ok,false,'V1 wall labels never support exact release');
  occupied.stockWindowVersion=2;state.cursor=JSON.stringify({version:1,checkedAt:Date.now()});assert.equal((await fit([line('19:00','22:00')]))[listing._id].ok,false,'Unqualified reader precision is conservative');
- state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()-360000});assert.equal((await fit([line('19:00','22:00')]))[listing._id].ok,false,'Stale precision is conservative');
+ state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()-360000});const staleResult=(await fit([line('19:00','22:00')]))[listing._id];assert.equal(staleResult.ok,null,'Stale stock is unknown rather than a definite shortage');assert.equal(staleResult.stockStatus,'refresh_required','A stale stock response tells callers to refresh before using availability');
+ perLine=await lineView([line('09:00','12:00'),line('13:00','18:00')]);assert.deepEqual(perLine.lines.map(item=>item.ok),[null,null],'Every line remains unknown when stock is stale');
+ assert.equal((await fit([line('19:00','22:00',{qty:3})]))[listing._id].demanded,3,'Unknown stock still reports the requested quantity accurately');
+ await assert.rejects(fit([line('19:00','22:00',{qty:0})]),/Invalid rental quantity/,'Invalid quantities cannot bypass validation when stock is stale');
  state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()});occupied.status='cancelled';
  const booking=put('bookings',{status:'pending_payment',lineItems:[line('09:00','12:00',{qty:1})]});
  assert.equal((await bookings.placeHolds.handler(ctx,{bookingId:booking._id,ttlMs:60000})).created,1);
@@ -68,6 +114,77 @@ const fit=items=>availability.forCart.handler(ctx,{items});
  const shifted=[{...nextItems[0],start:nextResults[0].suggestion.start,end:nextResults[0].suggestion.end,pickupTime:nextResults[0].suggestion.pickupTime,returnTime:nextResults[0].suggestion.returnTime},nextItems[1],nextItems[2]];
  assert.equal((await fit(shifted))[nextTarget._id].ok,true,'Suggested shift passes the full-cart stock check');
  assert.equal((await fit(shifted))[nextOther._id].ok,true,'Suggested shift leaves the rest of the basket valid');
+ const longSearchUnit=put('inventory_units',{name:'Long-duration camera',quantityOwned:1,active:true});
+ const longSearchListing=put('listings',{title:'Long-duration camera',active:true,components:[{inventoryUnitId:longSearchUnit._id,qty:1}],unavailableDates:[new Date(nextDate).toISOString().slice(0,10)]});
+ for(const duration of [277,365]){
+  const request={listingId:longSearchListing._id,start:nextDate,end:nextDate+duration*day,pickupTime:'09:00',returnTime:'18:00'};
+  const result=(await availability.nextAvailableForCart.handler(ctx,{items:[request],lineIndices:[0]}))[0];
+  assert.equal(result.currentlyAvailable,false);
+  assert(result.suggestion,'A valid long rental receives a next-date suggestion instead of rejecting the search envelope');
+  assert.equal(result.suggestion.end-result.suggestion.start,duration*day,'Suggested dates preserve the full rental length');
+  assert.equal((await fit([{...request,...result.suggestion}]))[longSearchListing._id].ok,true,'Suggested long rental passes the full basket check');
+ }
+ await assert.rejects(availability.nextAvailableForCart.handler(ctx,{items:[{listingId:longSearchListing._id,start:nextDate,end:nextDate+366*day}],lineIndices:[0]}),/invalid.*(?:range|request)/i,'The search still rejects rentals exceeding the 365-day limit');
+ for(const boundary of [Date.UTC(2030,2,30),Date.UTC(2030,9,26)]){
+  const sharedUnit=put('inventory_units',{name:'DST long-search shared pool',quantityOwned:1,active:true});
+  const target=put('listings',{title:'DST long rental',active:true,components:[{inventoryUnitId:sharedUnit._id,qty:1}],unavailableDates:[new Date(boundary).toISOString().slice(0,10)]});
+  const other=put('listings',{title:'DST retained item',active:true,components:[{inventoryUnitId:sharedUnit._id,qty:1}],unavailableDates:[]});
+  const request={listingId:target._id,start:boundary,end:boundary+365*day,pickupTime:'09:00',returnTime:'18:00'};
+  const retained={listingId:other._id,start:boundary+day,end:boundary+day,pickupTime:'09:00',returnTime:'18:00'};
+  const result=(await availability.nextAvailableForCart.handler(ctx,{items:[request,retained],lineIndices:[0]}))[0];
+  assert.equal(result.currentlyAvailable,false);
+  assert(result.suggestion,'A year-long rental crossing a clock change has a viable suggestion');
+  assert.equal(result.suggestion.end-result.suggestion.start,365*day,'DST does not change the rental length in civil days');
+  assert(londonRentalInstant(result.suggestion.start,result.suggestion.pickupTime)>=londonRentalInstant(retained.end,retained.returnTime)+3600000,'The suggestion respects the retained shared item and turnaround across DST');
+  const checked=await fit([{...request,...result.suggestion},retained]);
+  assert.equal(checked[target._id].ok,true,'The DST suggestion passes the full-basket handler');
+  assert.equal(checked[other._id].ok,true,'The retained shared item remains available');
+ }
+ const longUnit=put('inventory_units',{name:'Long-running shared booking',quantityOwned:1,active:true});
+ const longListing=put('listings',{title:'Long-running shared kit',active:true,components:[{inventoryUnitId:longUnit._id,qty:1}],unavailableDates:[]});
+ const longLine={listingId:longListing._id,start:nextDate,end:nextDate,pickupTime:'09:00',returnTime:'18:00'};
+ put('reservations',{source:'hygglo',stockWindowVersion:2,turnaroundBufferMinutes:60,inventoryUnitId:longUnit._id,start:londonRentalInstant(nextDate-800*day,'09:00'),end:londonRentalInstant(nextDate+100*day,'19:00'),qty:1,status:'confirmed',endExclusive:true});
+ const longSearch=(await availability.nextAvailableForCart.handler(ctx,{items:[longLine],lineIndices:[0]}))[0];
+ assert.equal((await fit([longLine]))[longListing._id].ok,false,'Long shared reservation blocks the normal cart check');
+ assert.equal(longSearch.currentlyAvailable,false,'Next-available search includes reservations that started over a year earlier');
+ assert.equal(longSearch.suggestion,null,'No date is offered while the long reservation occupies the full search window');
+ for(let index=0;index<999;index++)put('reservations',{source:'hygglo',inventoryUnitId:longUnit._id,start:nextDate+200*day,end:nextDate+201*day,qty:1,status:'confirmed'});
+ const fullPage=(await availability.nextAvailableForCart.handler(ctx,{items:[longLine],lineIndices:[0]}))[0];
+ assert.equal(fullPage.stockStatus,undefined,'Exactly the bounded maximum is a complete read');
+ assert.equal(fullPage.suggestion,null,'The complete bounded read retains the long reservation');
+ put('reservations',{source:'hygglo',inventoryUnitId:longUnit._id,start:nextDate+200*day,end:nextDate+201*day,qty:1,status:'confirmed'});
+ const overflow=(await availability.nextAvailableForCart.handler(ctx,{items:[longLine],lineIndices:[0]}))[0];
+ assert.equal(overflow.stockStatus,'refresh_required','An incomplete bounded reservation read fails closed');
+ assert.equal(overflow.suggestion,null,'An incomplete read cannot offer a date');
+ const badEndUnit=put('inventory_units',{name:'Uncertain historical reservation',quantityOwned:1,active:true});
+ const badEndListing=put('listings',{title:'Uncertain lens',active:true,components:[{inventoryUnitId:badEndUnit._id,qty:1}],unavailableDates:[]});
+ const badEndRow=put('reservations',{source:'hygglo',inventoryUnitId:badEndUnit._id,start:nextDate,qty:1,status:'confirmed'});
+ const badEndLine={listingId:badEndListing._id,start:nextDate,end:nextDate};
+ for(const invalidEnd of [undefined,null,NaN,Infinity]){
+  badEndRow.end=invalidEnd;
+  const uncertain=(await availability.nextAvailableForCart.handler(ctx,{items:[badEndLine],lineIndices:[0]}))[0];
+  assert.equal(uncertain.stockStatus,'refresh_required','Malformed legacy reservation ends cannot disappear from next-date suggestions');
+  assert.equal(uncertain.suggestion,null);
+  const monthStart=Date.UTC(new Date(nextDate).getUTCFullYear(),new Date(nextDate).getUTCMonth(),1);
+  const month=await availability.forCalendar.handler(ctx,{listingId:badEndListing._id,monthStart,items:[]});
+  assert(Object.values(month).every(day=>day.ok===false&&day.stockStatus==='refresh_required'),'Malformed legacy reservation ends cannot appear free in calendar');
+  await assert.rejects(fit([badEndLine]),/reconciliation/,'Full cart also rejects the malformed blocking row');
+ }
+ badEndRow.status='cancelled';
+ const released=(await availability.nextAvailableForCart.handler(ctx,{items:[badEndLine],lineIndices:[0]}))[0];
+ assert.notEqual(released.stockStatus,'refresh_required','A malformed but cancelled row does not require a stock review');
+ for(let index=0;index<1001;index++)put('reservations',{source:'hygglo',inventoryUnitId:badEndUnit._id,start:nextDate,qty:1,status:'cancelled'});
+ assert.notEqual((await availability.nextAvailableForCart.handler(ctx,{items:[badEndLine],lineIndices:[0]}))[0].stockStatus,'refresh_required','Released malformed rows do not exhaust the relevant-row limit');
+ badEndRow.status='confirmed';
+ for(const invalid of [{start:undefined,end:nextDate-10*day,qty:1},{start:nextDate-5*day,end:nextDate-10*day,qty:1},{start:nextDate-11*day,end:nextDate-10*day,qty:0}]){
+  Object.assign(badEndRow,invalid);
+  const uncertain=(await availability.nextAvailableForCart.handler(ctx,{items:[badEndLine],lineIndices:[0]}))[0];
+  assert.equal(uncertain.stockStatus,'refresh_required','Invalid start, ordering or quantity cannot be skipped merely because end is old');
+  const monthStart=Date.UTC(new Date(nextDate).getUTCFullYear(),new Date(nextDate).getUTCMonth(),1);
+  const month=await availability.forCalendar.handler(ctx,{listingId:badEndListing._id,monthStart,items:[]});
+  assert(Object.values(month).every(day=>day.ok===false&&day.stockStatus==='refresh_required'));
+  await assert.rejects(fit([badEndLine]),/reconciliation/);
+ }
  const spring=Date.UTC(2030,2,31),fall=Date.UTC(2030,9,27);assert.equal(rentalWindow({start:spring,end:spring}).end-rentalWindow({start:spring,end:spring}).start,23*3600000);assert.equal(rentalWindow({start:fall,end:fall}).end-rentalWindow({start:fall,end:fall}).start,25*3600000);
  assert.equal(stockWindow({start:spring,end:spring},true).end-stockWindow({start:spring,end:spring},true).start,24*3600000,'23-hour unknown civil day plus one elapsed hour');
  assert.equal(stockWindow({start:fall,end:fall},true).end-stockWindow({start:fall,end:fall},true).start,26*3600000,'25-hour unknown civil day plus one elapsed hour');

@@ -22,6 +22,12 @@
  */
 import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
+import { rentalWindow, STOCK_DAY } from "../shared/rentalWindow";
+import { isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid } from "../shared/renterRentalActionGate";
+
+type PaidCheckoutEvidence =
+  | { status: "succeeded"; paymentIntentId: string; paidAt: number }
+  | { status: "no_payment_required"; checkoutSessionId: string; paidAt: number };
 import { v } from "convex/values";
 
 export const push = internalAction({
@@ -37,8 +43,10 @@ export const push = internalAction({
     const claim = await ctx.runMutation(internal.rmv2Delivery.claim, { bookingId, revision });
     if (!claim) return { ok: false, reason: "not_due_or_claimed" };
     const generation = claim.generation;
-    async function result(ok: boolean, reason?: string, stockAcknowledgement?:any) {
-      await ctx.runMutation(internal.rmv2Delivery.record, { bookingId, revision, generation, ok, ...(reason ? { reason } : {}), ...(stockAcknowledgement?{stockAcknowledgement}:{}) });
+    let paidPendingStockAcknowledgement:any;
+    async function result(ok: boolean, reason?: string, stockAcknowledgement?:any, deferred = false) {
+      const reviewFingerprint = (booking as typeof booking & {stockReviewFingerprint?:string}).stockReviewFingerprint;
+      await ctx.runMutation(internal.rmv2Delivery.record, { bookingId, revision, generation, ok, ...(reason ? { reason } : {}), ...(reason === "stock_reconciliation_needs_review" && reviewFingerprint ? {stockReviewFingerprint:reviewFingerprint} : {}), ...(stockAcknowledgement?{stockAcknowledgement}:{}), ...(deferred ? {deferred:true} : {}), ...(paidPendingStockAcknowledgement ? {paidPendingStockAcknowledgement} : {}) });
       return { ok, ...(reason ? { reason } : {}) };
     }
     const url = process.env.RMV2_WEBHOOK_URL;
@@ -50,7 +58,54 @@ export const push = internalAction({
       return result(false, "missing_config");
     }
 
+    // Every paid, unconfirmed Didit result remains a stock claim until an
+    // explicit cancellation or return closes the booking. Acquire it before
+    // mirroring the pending_review row: RM availability intentionally ignores
+    // pending-review reservations, so reversing this order creates a gap if
+    // the mirror succeeds but the following claim request is delayed or lost.
+    const paidPendingVerification = isPaidPendingVerificationBooking(booking);
+    const stockNeedsReview = (booking as typeof booking & {stockReconciliation?:string}).stockReconciliation === "needs_review";
+    if (!stockNeedsReview && ((booking as typeof booking & {paidPendingTimestampInvalid?:boolean}).paidPendingTimestampInvalid || paidPendingVerificationTimestampInvalid(booking))) return result(false, "paid_pending_timestamp_invalid");
+
     try {
+      if (paidPendingVerification && !stockNeedsReview) {
+        // The generated API declaration predates this projection field; keep
+        // the runtime payload tied to the explicit sync contract until Convex
+        // codegen is available in the deployment workspace.
+        const evidence = (booking as typeof booking & { paymentEvidence?: PaidCheckoutEvidence }).paymentEvidence;
+        const physical = Array.isArray(booking.physicalReservations) ? booking.physicalReservations : [];
+        if (!evidence || !physical.length) return result(false, "paid_pending_stock_evidence_missing");
+        const items = physical.map((row: any) => {
+          if (row.endExclusive) return { itemId: row.rmv2ItemId, start: row.start, returnAt: row.end - 3600000, quantity: row.qty };
+          if (!Number.isSafeInteger(row.start) || !Number.isSafeInteger(row.end) || row.start % STOCK_DAY || row.end % STOCK_DAY) throw Error("Invalid legacy stock dates");
+          const window = rentalWindow({ start: row.start, end: row.end, pickupTime: row.pickupTime, returnTime: row.returnTime });
+          return { itemId: row.rmv2ItemId, start: window.start, returnAt: window.end, quantity: row.qty };
+        });
+        if (items.some((line: any) => typeof line.itemId !== "string" || !line.itemId ||
+          !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.returnAt) || line.returnAt <= line.start ||
+          !Number.isSafeInteger(line.quantity) || line.quantity < 1))
+          return result(false, "paid_pending_stock_window_invalid");
+        const acquired = await ctx.runAction(internal.sharedStockBridge.send, { request: { operation: "acquirePaidBooking", args: {
+          requestId: `booking_${booking.id}`, bookingId: String(booking.id), bookingRevision: revision,
+          verificationState: "pending", paymentEvidence: evidence, items,
+        } } });
+        if (acquired.status === "capacity_conflict") return result(false, "paid_pending_stock_capacity_conflict");
+        const paidClaim = acquired.status === "confirmed" ? acquired.result as {
+          operation?: string; bookingId?: string; outcome?: string; holdsStock?: boolean;
+        } : null;
+        const claimHoldsStock = paidClaim?.outcome === "execution_started" && paidClaim.holdsStock === true;
+        const reservationTookOver = paidClaim?.outcome === "converted" && paidClaim.holdsStock === false;
+        if (acquired.status !== "confirmed" || paidClaim?.operation !== "acquirePaidBooking" ||
+            paidClaim.bookingId !== String(booking.id) || !(claimHoldsStock || reservationTookOver))
+          return result(false, "paid_pending_stock_claim_unconfirmed");
+        paidPendingStockAcknowledgement = {
+          bookingId: booking.id,
+          bookingRevision: revision,
+          outcome: paidClaim.outcome,
+          holdsStock: paidClaim.holdsStock === true,
+        };
+      }
+
       const resp = await fetch(url, {
         method: "POST",
         headers: {
@@ -64,29 +119,53 @@ export const push = internalAction({
         console.error(
           `[rmv2_webhook] push rejected (${resp.status}) for booking ${bookingId}; fallback poll will reconcile`,
         );
-        return result(false, `http_${resp.status}`);
+        return result(false, stockNeedsReview ? "stock_reconciliation_needs_review" : `http_${resp.status}`);
       }
       const receipt = await resp.json();
       const applied = receipt?.appliedRevision === revision && ["applied", "unchanged"].includes(receipt?.outcome);
       const unpaid = booking.status === "pending_payment" && receipt?.outcome === "ignored" && receipt?.reason === "unpaid" && receipt?.appliedRevision === null;
-      if (receipt?.ok !== true || receipt.version !== 1 || receipt.bookingId !== bookingId || receipt.receivedRevision !== revision || !applied && !unpaid) return result(false, "invalid_receipt");
       const stock=(booking as typeof booking & {stockApplicationReceipt?:{kind?:string;swapId?:string;managerRequestId:string;fingerprint:string;executionKey:string;bookingRevision:number}}).stockApplicationReceipt,ack=receipt.stockAcknowledgement;
+      const validRevision = Number.isSafeInteger(revision) && revision >= 0;
+      const receiptMatchesPush = validRevision && receipt?.ok === true && receipt.version === 1 && receipt.bookingId === bookingId && receipt.receivedRevision === revision;
+      if (receiptMatchesPush && receipt.outcome === "ignored" && receipt.reason === "stock_reconciliation_needs_review" &&
+          (receipt.appliedRevision === null || Number.isSafeInteger(receipt.appliedRevision) && receipt.appliedRevision >= 0 && receipt.appliedRevision <= revision))
+        return result(false, "stock_reconciliation_needs_review");
+      if (stockNeedsReview) return result(false, "stock_reconciliation_needs_review");
+      const deferredStock = receiptMatchesPush && !stock && receipt.outcome === "deferred_stock_claim" &&
+        Number.isSafeInteger(receipt.appliedRevision) && receipt.appliedRevision >= 0 && receipt.appliedRevision === revision;
+      const releaseReason = booking.status === "returned" ? "booking_returned" as const
+        : booking.status === "cancelled" ? "booking_cancelled" as const : null;
+      // A deferred manager mirror is acceptable only when this same delivery
+      // already proved that the paid booking claim is held. Never acknowledge
+      // it and wait for a later retry without that proof.
+      if (!receiptMatchesPush || !applied && !unpaid && !(deferredStock && (paidPendingVerification || releaseReason))) return result(false, "invalid_receipt");
       if(stock&&(!applied||!ack||ack.managerRequestId!==stock.managerRequestId||ack.fingerprint!==stock.fingerprint||ack.executionKey!==stock.executionKey||ack.bookingRevision!==stock.bookingRevision))return result(false,"invalid_stock_acknowledgement");
+
+      if (releaseReason) {
+        const released = await ctx.runAction(internal.sharedStockBridge.send, { request: { operation: "releaseBooking", args: {
+          bookingId: String(booking.id), bookingRevision: revision,
+          eventId: `booking_${booking.id}_${revision}_${releaseReason}`, reason: releaseReason,
+        } } });
+        if (released.status !== "confirmed" || released.result.operation !== "releaseBooking" || released.result.bookingId !== String(booking.id))
+          return result(false, "shared_stock_release_unconfirmed");
+      }
       return result(true,undefined,stock?{...ack,...(stock.kind==="booking_confirmation"?{kind:"booking_confirmation"}:{swapId:stock.swapId})}:undefined);
     } catch (err) {
       console.error(
         "[rmv2_webhook] push failed:",
         err instanceof Error ? err.message : err,
       );
-      return result(false, "fetch_error");
+      return result(false, stockNeedsReview ? "stock_reconciliation_needs_review" : "fetch_error");
     }
   },
 });
 
 export const retryDue = internalAction({ args: {}, handler: async ctx => {
   if(process.env.RMV2_OUTBOUND_ENABLED==="false")return;
-  await ctx.runAction((internal as any).bookingStockClaims.reconcile, {});
-  await ctx.runAction(internal.managerNotifications.retryDue, {});
+  try { await ctx.runAction((internal as any).bookingStockClaims.reconcile, {}); }
+  catch { console.error("[rmv2_webhook] booking stock reconciliation requires attention"); }
+  try { await ctx.runAction(internal.managerNotifications.retryDue, {}); }
+  catch { console.error("[rmv2_webhook] notification delivery requires attention"); }
   try{await ctx.runAction(internal.managerCheckoutStockPush.push, {});}catch{console.error("[rmv2_webhook] website checkout stock sync requires attention");}
   const bookings = await ctx.runQuery(internal.rmv2Delivery.due, {});
   for (const booking of bookings) {

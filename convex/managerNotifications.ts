@@ -1,6 +1,8 @@
 import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
+import { rentalOwnedByAccount } from "./lib/rentalAccount";
+import { gafferHandledStillCurrent, isOwnerChatNotification } from "./lib/adminPush";
 
 const LEASE_MS = 60_000;
 const MAX_ATTEMPTS = 3;
@@ -9,17 +11,33 @@ export const claim = internalMutation({
   handler: async (ctx, { notificationId }) => {
     const n = await ctx.db.get(notificationId), now = Date.now();
     if (!n || !["queued", "sending"].includes(n.managerStatus ?? "") || (n.managerDueAt ?? 0) > now) return null;
+    if (n.read && ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_provider_failure"].includes(n.kind)) {
+      await ctx.db.patch(n._id, { managerStatus: "skipped" }); return null;
+    }
     if ((n.managerAttempts ?? 0) >= MAX_ATTEMPTS) { await ctx.db.patch(n._id, { managerStatus: "review" }); return null; }
+    const accountId = n.kind === "gaffer_resume_failure" ? undefined : n.accountId;
+    const bookingId = n.kind === "gaffer_resume_failure" ? undefined : n.bookingId;
+    const account = accountId ? await ctx.db.get(accountId) : null;
+    if (accountId && !account) { await ctx.db.patch(n._id, { managerStatus: "review", managerLastError: "Account no longer exists" }); return null; }
+    if (n.accountId && n.bookingId && isOwnerChatNotification(n.kind)) {
+      const booking = await ctx.db.get(n.bookingId);
+      if (!await rentalOwnedByAccount(ctx, booking, account)) {
+        await ctx.db.patch(n._id, { managerStatus: "review", managerLastError: "Conversation ownership changed; review this alert in the admin inbox." });
+        return null;
+      }
+    }
+    if (!await gafferHandledStillCurrent(ctx, n)) {
+      await ctx.db.patch(n._id, { managerStatus: "skipped" }); return null;
+    }
     const generation = (n.managerGeneration ?? 0) + 1;
-    let payload = n.managerPayload;
+    let payload = n.kind === "gaffer_resume_failure" ? undefined : n.managerPayload;
     if (!payload) {
-      const account = n.accountId ? await ctx.db.get(n.accountId) : null;
-      if (n.accountId && !account) { await ctx.db.patch(n._id, { managerStatus: "review", managerLastError: "Account no longer exists" }); return null; }
-      const booking = n.bookingId ? await ctx.db.get(n.bookingId) : null;
+      const booking = bookingId ? await ctx.db.get(bookingId) : null;
       const itemName = booking?.lineItems?.map(line=>line.title).filter(Boolean).join(" + ").slice(0, 1900) || undefined;
+      const renterName = (account?.name?.trim() || booking?.guestName?.trim() || "Renter").replace(/\s+/g, " ").slice(0, 120);
       payload = JSON.stringify({ version: 1, eventKey: n.eventKey, kind: n.kind,
-        conversationId: n.bookingId ?? (n.accountId ? `support:${n.accountId}` : "system:verification"), createdAt: n.createdAt,
-        title: n.title, body: n.body, renterName: account?.name ?? "Renter", itemName, income: n.income });
+        conversationId: bookingId ?? (accountId ? `support:${accountId}` : n.kind === "gaffer_resume_failure" ? "system:messages" : "system:verification"), createdAt: n.createdAt,
+        title: n.title, body: n.body, renterName, itemName, income: n.income });
     }
     await ctx.db.patch(n._id, { managerStatus: "sending", managerAttempts: (n.managerAttempts ?? 0) + 1,
       managerGeneration: generation, managerDueAt: now + LEASE_MS, managerPayload: payload });

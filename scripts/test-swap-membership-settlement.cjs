@@ -7,22 +7,35 @@ const state=load("convex/rentalSwapState.ts"),ctx={db,scheduler:{runAfter:async(
 async function markRefundSucceeded(id,refund){const paymentIntentId=`pi_refund_${id}`;await db.patch(refund._id,{allocations:[{paymentIntentId,amountPence:refund.amountPence}],parts:[{paymentIntentId,stripeRefundId:`re_${id}`,amountPence:refund.amountPence,status:"succeeded"}],status:"succeeded"});}
 const account=put("accounts",{email:"member-swap@example.invalid"});
 put("sessions",{accountId:account._id,token:"member-renter",expiresAt:Date.now()+86400000});
-put("rmv2_sync_state",{key:"shared-stock-v1",status:"ok",lastSyncedAt:Date.now(),cursor:JSON.stringify({checkedAt:Date.now()})});
+const stockSync=put("rmv2_sync_state",{key:"shared-stock-v1",status:"ok",lastSyncedAt:Date.now(),cursor:JSON.stringify({checkedAt:Date.now()})});
 const grant=put("membership_credit_grants",{accountId:account._id,invoiceId:"member-invoice",initialCreditAppliedPence:2000,revokedPence:0});
 const refund=put("credits",{accountId:account._id,kind:"refund",currency:"GBP",amount:10,remaining:0});
 const earned=put("credits",{accountId:account._id,kind:"earned",currency:"GBP",amount:15,remaining:0,membershipGrantId:grant._id,membershipInvoiceId:grant.invoiceId});
-const start=Date.UTC(2030,1,1);
+const fixtureBase=Math.floor(Date.now()/86400000)*86400000+14*86400000;
+const fixtureStart=fixtureBase+((5-new Date(fixtureBase).getUTCDay()+7)%7)*86400000;
+const verified={paidConfirmedAt:Date.now()-1000,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now()-1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},pickupTime:'09:00',returnTime:'18:00'};
+const start=fixtureStart;
 function listing(title,daily){const unit=put("inventory_units",{name:title,quantityOwned:1});return {unit,item:put("listings",{title,active:true,depositAmount:100,pricing:{daily},components:[{inventoryUnitId:unit._id,qty:1}]})};}
 const first=listing("First",10),old=listing("Old",90),next=listing("Next",5);
 const line=(item,total)=>({listingId:item._id,title:item.title,start,end:start,qty:1,lineTotal:total});
-const booking=put("bookings",{accountId:account._id,guestEmail:account.email,status:"confirmed",subtotal:100,discount:0,total:55,depositAmount:0,pricingVersion:"single-benefit-v1",benefitKind:"earned_credit",creditApplied:45,membershipCreditApplied:20,refundCreditApplied:10,earnedCreditApplied:15,membershipCreditGrantId:grant._id,
+const booking=put("bookings",{...verified,accountId:account._id,guestEmail:account.email,status:"confirmed",subtotal:100,discount:0,total:55,depositAmount:0,pricingVersion:"single-benefit-v1",benefitKind:"earned_credit",creditApplied:45,membershipCreditApplied:20,refundCreditApplied:10,earnedCreditApplied:15,membershipCreditGrantId:grant._id,
  lineItems:[line(first.item,10),line(old.item,90)],checkoutLineFunding:[{listingId:first.item._id,start,end:start,qty:1,gross:10,discount:0,membershipCredit:10,accountCredit:0,card:0},{listingId:old.item._id,start,end:start,qty:1,gross:90,discount:0,membershipCredit:10,accountCredit:25,card:55}],creditAllocations:[{creditId:refund._id,kind:"refund",amount:10},{creditId:earned._id,kind:"earned",amount:15}],checkoutLineCreditSources:[{lineIndex:1,creditId:refund._id,kind:"refund",amount:10},{lineIndex:1,creditId:earned._id,kind:"earned",amount:15}],replacementValues:[{listingId:first.item._id,unitPence:10000},{listingId:old.item._id,unitPence:10000}]});
 for(const entry of [first,old])put("reservations",{bookingId:booking._id,listingId:entry.item._id,inventoryUnitId:entry.unit._id,start,end:start,qty:1,source:"site",status:"confirmed"});
 (async()=>{
  const args={token:process.env.ADMIN_TOKEN,bookingId:booking._id,lineIndex:1,newListingId:next.item._id},preview=await state.preview.handler(ctx,args);
  assert.equal(preview.quote.deltaPence,-5500);
+ booking.status="active";
+ const realNow=Date.now;
+ Date.now=()=>start+10*3600000;
+ await db.patch(stockSync._id,{lastSyncedAt:Date.now(),cursor:JSON.stringify({checkedAt:Date.now()})});
+ const activePreview=await state.previewActiveForAdmin.handler(ctx,{...args,exchangeTime:{day:start,time:"12:00"}});
+ Date.now=realNow;
+ await db.patch(stockSync._id,{lastSyncedAt:Date.now(),cursor:JSON.stringify({checkedAt:Date.now()})});
+ assert.equal(activePreview.ok,true,activePreview.error);
+ assert.deepEqual(activePreview.quote,preview.quote,"active exchange quote preserves membership and account-credit funding");
+ booking.status="confirmed";
  const id=await state.propose.handler(ctx,{...args,requestId:"member-multiline-swap-fixture",quoteSnapshot:preview.quoteSnapshot,confirmed:true});
- await state.accept.handler(ctx,{token:"member-renter",id,expectedDeltaPence:-5500});
+ await state.accept.handler(ctx,{token:"member-renter",id,confirmed:true,expectedDeltaPence:-5500});
  require('./lib/rentalTestHarness.cjs').confirmSyntheticSwapStock(id);
  const refundJob=await state.prepareRefund.handler(ctx,{id});assert.equal(refundJob.amountPence,5500);
  await assert.rejects(state.apply.handler(ctx,{id,stageRefund:true}),/cannot be applied before its refund succeeds/);

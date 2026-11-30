@@ -2,6 +2,19 @@ import { action, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { checkAdminToken } from "./adminAuth";
+import { adminSessionMigrationReady, assertCustomerReadSession } from "./adminAccountSessionV2";
+
+async function authorizeSearch(ctx: any, token: string) {
+  if (process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled") {
+    if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+    await assertCustomerReadSession(ctx, token);
+  } else if (!checkAdminToken(token)) throw Error("Unauthorized");
+}
+
+export const authorize = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => { await authorizeSearch(ctx, token); },
+});
 
 function remainingTerms(terms: string[], texts: string[]) {
   if (terms.length > 32 || terms.some((term) => term.length > 256))
@@ -30,7 +43,7 @@ export const page = action({
     ),
   },
   handler: async (ctx, { token, requests }): Promise<any> => {
-    if (!checkAdminToken(token)) throw Error("Unauthorized");
+    await ctx.runQuery(internal.rentalChatSearch.authorize, { token });
     if (requests.length > 16)
       throw Error("Search up to 16 conversations per page.");
     requests.forEach((request) => remainingTerms(request.terms, []));
@@ -38,7 +51,7 @@ export const page = action({
       requests.map((request) =>
         ctx.runQuery(
           internal.rentalChatSearch.__bookingPage,
-          request,
+          { ...request, token },
         ),
       ),
     );
@@ -49,11 +62,13 @@ export const page = action({
 // therefore runs in its own internal query, with one owner-authenticated batch.
 export const __bookingPage = internalQuery({
   args: {
+    token: v.string(),
     bookingId: v.id("bookings"),
     terms: v.array(v.string()),
     cursor: v.union(v.string(), v.null()),
   },
   handler: async (ctx, request) => {
+    await authorizeSearch(ctx, request.token);
     const terms = remainingTerms(request.terms, []);
     const booking = await ctx.db.get(request.bookingId);
     if (!terms.length || !booking?.accountId)

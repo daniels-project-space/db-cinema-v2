@@ -8,6 +8,11 @@ const ctx={runQuery:async()=>booking,runMutation:async(name,args)=>{if(name==='r
 process.env.RMV2_WEBHOOK_URL='https://example.invalid/booking';process.env.RMV2_WEBHOOK_SECRET='fixture';
 const base={ok:true,version:1,bookingId:'booking-one',receivedRevision:4,appliedRevision:4,outcome:'applied'};
 (async()=>{
+ global.fetch=async()=>({ok:true,json:async()=>({...base,outcome:'ignored',reason:'stock_reconciliation_needs_review'})});
+ const review=await push.handler(ctx,{bookingId:'booking-one'});
+ assert.equal(review.ok,false);
+ assert.equal(review.reason,'stock_reconciliation_needs_review');
+ assert.equal(results.at(-1).stockAcknowledgement,undefined);
  global.fetch=async()=>({ok:true,json:async()=>base});
  assert.equal((await push.handler(ctx,{bookingId:'booking-one'})).reason,'invalid_stock_acknowledgement');
  global.fetch=async()=>({ok:true,json:async()=>({...base,stockAcknowledgement:{...stock,fingerprint:'wrong'}})});

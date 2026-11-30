@@ -1,0 +1,377 @@
+const assert = require('node:assert/strict');
+const { load, setMock } = require('./lib/rentalTestHarness.cjs');
+
+for (const [alias, file] of Object.entries({
+  '@/lib/pricing': 'src/lib/pricing.ts', '@/lib/membership': 'src/lib/membership.ts',
+  '@/lib/dates': 'src/lib/dates.ts', '@/lib/mount': 'src/lib/mount.ts',
+  '@/lib/compat': 'src/lib/compat.ts', '@/lib/kitRank': 'src/lib/kitRank.ts', '@/lib/site': 'src/lib/site.ts',
+})) setMock(alias, load(file));
+
+const rentals = [
+  { _id: 'booking-sony', status: 'confirmed', lineItems: [{ title: 'Sony FX3 camera', start: '2035-11-07', end: '2035-11-08' }] },
+  { _id: 'booking-canon', status: 'confirmed', lineItems: [{ title: 'Canon R5 camera', start: '2035-11-12', end: '2035-11-13' }] },
+];
+setMock('convex/browser', { ConvexHttpClient: class {
+  async query(name) {
+    if (name === 'accounts.me') return { name: 'Renter', membershipActive: false, favorites: [] };
+    if (name === 'accounts.myBookings') return rentals;
+    if (name === 'catalog.listListings' || name === 'catalog.byItemType') return [];
+    throw Error(`No fixture for ${name}`);
+  }
+} });
+let narration = '';
+setMock('@/lib/ai', { generateBotObject: async ({ prompt }) => {
+  if (prompt.startsWith('You parse')) return { intent: 'other', pricePref: 'any', cameraModel: '', subject: '', itemTypes: [] };
+  narration = prompt;
+  return { reply: 'I can check that rental.', suggestions: [], humanRequested: false, resolvedInquiry: false };
+} });
+process.env.OPENROUTER_API_KEY = 'isolated-fixture-no-provider-call';
+const { handleChat } = load('src/lib/gaffer.ts');
+
+(async () => {
+  const offered = { ...rentals[0], pendingLateOffer: { awaitingRenterAcceptance: true, accepted: false } };
+  const verificationHistory = [
+    { role: 'user', content: 'My Didit upload is stuck' },
+    { role: 'assistant', content: 'Please open verification and uploads.' },
+    { role: 'user', content: 'It still isn’t working' },
+    { role: 'assistant', content: 'Please open verification in your browser.' },
+    { role: 'user', content: 'The button is still missing.' },
+  ];
+  const verificationEmail = await handleChat({ channel: 'email', messages: verificationHistory }, { booking: { ...offered, idVerifyStatus: 'manual_review' }, customerName: 'Renter' });
+  assert.match(verificationEmail.reply, /recorded as needing review/i, 'A repeated verification follow-up uses the selected email rental status');
+  const otherVerificationEmail = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'My Canon R5 rental Didit upload is stuck' },
+    { role: 'assistant', content: 'Please open verification and uploads.' },
+    { role: 'user', content: 'It still isn’t working' },
+  ] }, { booking: { ...offered, idVerifyStatus: 'manual_review' }, customerName: 'Renter' });
+  assert.doesNotMatch(otherVerificationEmail.reply, /recorded as needing review/i, 'A different rental must not inherit the scoped email verification status');
+  const otherNamedVerificationEmail = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'My Canon R5 Didit upload is stuck' },
+    { role: 'assistant', content: 'Please open verification and uploads.' },
+    { role: 'user', content: 'It still isn’t working' },
+  ] }, { booking: { ...offered, idVerifyStatus: 'manual_review' }, customerName: 'Renter' });
+  assert.doesNotMatch(otherNamedVerificationEmail.reply, /recorded as needing review/i, 'A differently named item must not inherit the scoped email verification status');
+  const otherStockReviewEmail = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Why is my Canon R5 verification pending?' },
+  ] }, { booking: { ...offered, stockReviewPending: true }, customerName: 'Renter' });
+  assert.doesNotMatch(otherStockReviewEmail.reply, /check the equipment/i, 'A different named rental must not inherit this email booking’s stock review');
+  const otherStockReviewFollowUp = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Is my Sony FX3 rental confirmed?' },
+    { role: 'assistant', content: 'The Sony rental is being checked.' },
+    { role: 'user', content: 'What about my Canon R5 verification?' },
+  ] }, { booking: { ...offered, stockReviewPending: true }, customerName: 'Renter' });
+  assert.doesNotMatch(otherStockReviewFollowUp.reply, /check the equipment/i, 'An explicit new item in a follow-up cannot inherit the earlier rental’s stock review');
+  const scopedStockReviewFollowUp = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Is my Sony FX3 rental confirmed?' },
+    { role: 'assistant', content: 'The Sony rental is being checked.' },
+    { role: 'user', content: 'What about my Sony FX3 verification?' },
+  ] }, { booking: { ...offered, stockReviewPending: true }, customerName: 'Renter' });
+  assert.match(scopedStockReviewFollowUp.reply, /check the equipment/i, 'The scoped rental still receives its actual stock-review explanation');
+  const otherStockReviewContext = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Can you check my Canon R5 rental?' },
+    { role: 'assistant', content: 'What would you like to know about your Canon rental?' },
+    { role: 'user', content: 'And what about verification?' },
+  ] }, { booking: { ...offered, stockReviewPending: true }, customerName: 'Renter' });
+  assert.doesNotMatch(otherStockReviewContext.reply, /check the equipment/i, 'A follow-up to another rental cannot inherit this booking’s stock-review state');
+  const otherPendingContext = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Can you check my Canon R5 rental?' },
+    { role: 'assistant', content: 'What would you like to know about your Canon rental?' },
+    { role: 'user', content: 'Why is verification pending?' },
+  ] }, { booking: { ...offered, stockReviewPending: true, idVerifyStatus: 'manual_review' }, customerName: 'Renter' });
+  assert.doesNotMatch(otherPendingContext.reply, /check the equipment/i, 'A pending verification follow-up cannot inherit another rental’s stock state');
+  assert.doesNotMatch(otherPendingContext.reply, /recorded as needing review/i, 'A pending verification follow-up cannot inherit another rental’s provider status');
+  const switchedBack = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Can you check my Canon R5 rental?' },
+    { role: 'assistant', content: 'Which rental would you like checked?' },
+    { role: 'user', content: 'What about my Sony FX3 verification?' },
+  ] }, { booking: { ...offered, stockReviewPending: true }, customerName: 'Renter' });
+  assert.match(switchedBack.reply, /check the equipment/i, 'An explicit current rental takes precedence over an older conflicting rental');
+  const afterOwnerBoundary = await handleChat({ channel: 'email', messages: [
+    { role: 'user', content: 'Can you check my Canon R5 rental?' },
+    { role: 'assistant', author: 'owner', content: 'I have checked the other issue.' },
+    { role: 'user', content: 'Why is verification pending?' },
+  ] }, { booking: { ...offered, stockReviewPending: true }, customerName: 'Renter' });
+  assert.match(afterOwnerBoundary.reply, /check the equipment/i, 'A human reply ends the previous customer context');
+  await assert.doesNotReject(() => handleChat({ messages: [{ role: 'user', content: 42 }] }), 'Malformed public message content must not crash verification processing');
+  const afterHumanReply = await handleChat({ channel: 'email', messages: [
+    ...verificationHistory.slice(0, 2),
+    { role: 'assistant', author: 'owner', content: 'I will look into this for you.' },
+    { role: 'user', content: 'It still isn’t working' },
+  ] }, { booking: { ...offered, idVerifyStatus: 'manual_review' }, customerName: 'Renter' });
+  assert.doesNotMatch(afterHumanReply.reply, /recorded as needing review/i, 'A human email reply fences off stale verification context');
+  const urgentEmail = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'I broke the camera. Can I extend my Sony FX3 rental?' }] }, { booking: offered, customerName: 'Renter' });
+  assert.equal(urgentEmail.humanRequested, true, 'An urgent mixed email is marked for the team');
+  assert.doesNotMatch(urgentEmail.reply, /late-return offer/i, 'An offer cannot replace an urgent issue');
+  const urgentWeb = await handleChat({ messages: [{ role: 'user', content: 'I am in danger. Can I extend my Sony FX3 rental?' }] });
+  assert.match(urgentWeb.reply, /call 999/i);
+  assert.match(urgentWeb.reply, /contact the team/i, 'Public chat does not claim to have initiated a human handoff');
+  const previousKey = process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+  const noKeyInjury = await handleChat({ channel: 'email', messages: [{ role: 'user', content: "I'm injured and need help." }] });
+  assert.equal(noKeyInjury.humanRequested, true, 'An urgent email escalates even when the model is unavailable');
+  assert.match(noKeyInjury.reply, /call 999/i);
+  const smartApostropheInjury = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'I’m injured and need help.' }] });
+  assert.equal(smartApostropheInjury.humanRequested, true);
+  assert.match(smartApostropheInjury.reply, /call 999/i);
+  const mixedPolicyInjury = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'What happens if the camera is damaged but I’m injured right now?' }] });
+  assert.equal(mixedPolicyInjury.humanRequested, true);
+  assert.match(mixedPolicyInjury.reply, /call 999/i);
+  const hypotheticalInjury = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'What if I’m injured? I broke the camera.' }] });
+  assert.equal(hypotheticalInjury.humanRequested, true);
+  assert.doesNotMatch(hypotheticalInjury.reply, /call 999/i);
+  const collapseEmail = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'Someone has collapsed.' }] });
+  assert.equal(collapseEmail.humanRequested, true);
+  assert.match(collapseEmail.reply, /call 999/i);
+  const noKeyCancel = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'Please cancel my booking.' }] }, { booking: offered });
+  assert.equal(noKeyCancel.humanRequested, true, 'A cancellation is not lost when the model is unavailable');
+  const noKeyPublic = await handleChat({ messages: [{ role: 'user', content: 'I am hurt.' }] });
+  assert.match(noKeyPublic.reply, /call 999/i);
+  const smartApostrophePublic = await handleChat({ messages: [{ role: 'user', content: 'I’m hurt.' }] });
+  assert.match(smartApostrophePublic.reply, /call 999/i);
+  process.env.OPENROUTER_API_KEY = previousKey;
+  const emailOffer = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'Can I extend my Sony FX3 rental?' }] }, { booking: offered, customerName: 'Renter' });
+  assert.match(emailOffer.reply, /sent a late-return offer.*review it there/i);
+  assert.match(emailOffer.reply, /dates have not changed/i);
+  const expiredOffer = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'Can I extend my Sony FX3 rental?' }] }, { booking: { ...offered, pendingLateOffer: { awaitingRenterAcceptance: false, accepted: false } }, customerName: 'Renter' });
+  assert.match(expiredOffer.reply, /earlier late-return offer/i);
+  const unrelated = await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'Can I extend my Canon R5 rental?' }] }, { booking: offered, customerName: 'Renter' });
+  assert.doesNotMatch(unrelated.reply, /late-return offer/i, 'a different rental cannot inherit the scoped offer');
+  const readiness = [{ role: 'user', content: 'When will my kit be ready?' }];
+  const selectedRentalThread = [{ role: 'user', content: 'Can you check my Sony FX3 rental?' }, { role: 'assistant', content: 'I found that rental.' }];
+  for (const question of ['Could I collect at 10am instead?', 'Can we return at 18:30 instead?']) {
+    await handleChat({ token: 'fixture', messages: [...selectedRentalThread, { role: 'user', content: question }] });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `${question}: a proposed time retains the selected rental`);
+    assert.doesNotMatch(narration, /Items:.*Canon R5/, 'the proposed time must not select another rental');
+    assert.match(narration, /Never promise a reschedule/, 'the change still requires approval');
+    await handleChat({ channel: 'email', messages: [...selectedRentalThread, { role: 'user', content: question }] }, { booking: rentals[0], customerName: 'Renter' });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'trusted email retains the same rental');
+    await handleChat({ token: 'fixture', messages: [{ role: 'user', content: question }] });
+    assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a generic proposed time alone must not expose a rental');
+    await handleChat({ token: 'fixture', messages: [selectedRentalThread[0], { role: 'assistant', content: 'I recommend the RED Komodo instead.' }, { role: 'user', content: question }] });
+    assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a recommendation does not inherit the earlier rental');
+  }
+  for (const question of ['Can I collect an hour earlier?', 'Could we pick up a little later?', 'Can I drop off a bit earlier?']) {
+    const thread = [...selectedRentalThread, { role: 'user', content: question }];
+    await handleChat({ token: 'fixture', messages: thread });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `${question}: use the selected rental`);
+    assert.doesNotMatch(narration, /Items:.*Canon R5/, 'do not expose a different rental');
+    assert.match(narration, /Never promise a reschedule/, 'a request cannot be represented as an approved change');
+    await handleChat({ channel: 'email', messages: thread }, { booking: rentals[0], customerName: 'Renter' });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'the trusted email handler retains the same rental');
+  }
+  const cancellation = await handleChat({ token: 'fixture', messages: [...selectedRentalThread, { role: 'user', content: 'What happens if I cancel?' }] });
+  assert.match(cancellation.reply, /can.t verify the signed cancellation terms/i, 'a follow-up checks the selected rental, rather than losing its booking context');
+  await handleChat({ token: 'fixture', messages: [...selectedRentalThread, { role: 'user', content: 'How much would I get back?' }] });
+  assert.match(narration, /Signed-in renter.s rental record 1:.*Sony FX3/s, 'a money-back follow-up keeps the uniquely selected rental');
+  assert.doesNotMatch(narration, /Items:.*Canon R5/, 'a money-back follow-up never pulls another rental');
+  const ambiguousRefund = await handleChat({ token: 'fixture', messages: [{ role: 'user', content: 'If I cancel a rental, how much would I get back?' }] });
+  assert.match(ambiguousRefund.reply, /which rental/i, 'an unspecified cancellation refund must identify the rental before giving an outcome');
+  await handleChat({ token: 'fixture', messages: readiness });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'multiple owned rentals must be clarified before answering a readiness question');
+  for (const question of ['When does the booking end?', 'What items are in the rental?', 'How much did the booking cost?']) {
+    await handleChat({ token: 'fixture', messages: [{ role: 'user', content: question }] });
+    assert.match(narration, /question does not identify a saved rental uniquely/, `${question} must clarify which rental`);
+  }
+  const secondRental = rentals.pop();
+  for (const question of ['When does the booking end?', 'What items are in the rental?', 'How much did the booking cost?']) {
+    await handleChat({ token: 'fixture', messages: [{ role: 'user', content: question }] });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `${question} must use the only saved rental`);
+    await handleChat({ channel: 'email', messages: [{ role: 'user', content: question }] }, { booking: rentals[0], customerName: 'Renter' });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `${question} must use the trusted email rental`);
+  }
+  await handleChat({ token: 'fixture', messages: [{ role: 'user', content: 'How does the booking process work?' }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a general booking-process question does not infer a private rental');
+  await handleChat({ token: 'fixture', messages: readiness });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'the actual chat handler sends the unique owned rental as readiness context');
+  assert.doesNotMatch(narration, /question does not identify a saved rental uniquely/, 'a unique owned rental needs no identity clarification');
+  await handleChat({ token: 'fixture', messages: [{ role: 'user', content: 'When is the camera ready?' }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a generic product question does not receive private rental facts');
+  await handleChat({ channel: 'email', messages: readiness }, { booking: rentals[0], customerName: 'Renter' });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'the actual email handler uses its trusted rental for a readiness question');
+  await handleChat({ channel: 'email', messages: [{ role: 'user', content: 'When is the camera ready?' }] }, { booking: rentals[0], customerName: 'Renter' });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a generic email product question does not use the trusted rental as an inferred answer');
+  rentals.push(secondRental);
+  for (const question of ['When do I need to bring my FX3 back?', 'When should I bring my Sony FX3 back?']) {
+    await handleChat({ token: 'fixture', messages: [{ role: 'user', content: question }] });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `${question}: the named rented item selects its booking`);
+    assert.doesNotMatch(narration, /Items:.*Canon R5/, 'a different booking is never used for the return question');
+    await handleChat({ channel: 'email', messages: [{ role: 'user', content: question }] }, { booking: rentals[0], customerName: 'Renter' });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'the trusted email booking also answers the return question');
+  }
+  await handleChat({ token: 'fixture', messages: [{ role: 'user', content: 'When should I bring my Sony FX6 back?' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown item cannot select an unrelated booking');
+  const redRental = { _id: 'booking-red', status: 'confirmed', lineItems: [{ title: 'RED Komodo cinema camera', start: '2035-11-15', end: '2035-11-16' }] };
+  rentals.push(redRental);
+  const redQuestion = [{ role: 'user', content: 'When should I bring my RED Komodo back?' }];
+  await handleChat({ token: 'fixture', messages: redQuestion });
+  assert.match(narration, /Signed-in renter's rental record 1:.*RED Komodo/s, 'an unnumbered item name selects the matching rental');
+  assert.doesNotMatch(narration, /Items:.*Sony FX3/, 'the selected unnumbered item excludes other rentals');
+  await handleChat({ channel: 'email', messages: redQuestion }, { booking: redRental, customerName: 'Renter' });
+  assert.match(narration, /Signed-in renter's rental record 1:.*RED Komodo/s, 'trusted email recognizes the same named item');
+  rentals.push({ ...redRental, _id: 'booking-red-other' });
+  await handleChat({ token: 'fixture', messages: redQuestion });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'duplicate named rentals require clarification');
+  rentals.pop();
+  rentals.pop();
+  await handleChat({ token: 'fixture', messages: redQuestion });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown unnumbered item cannot select a different rental');
+  const savedSecond = rentals.pop();
+  await handleChat({ token: 'fixture', messages: redQuestion });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown unnumbered item cannot select the sole unrelated rental');
+  rentals.push(savedSecond);
+  for (const question of ['Can I return it on 12 November 2035?', 'What about returning it on 12 November 2035?', 'Can I bring it back on 12 November 2035?', 'Can I return on 12 November 2035 instead?', 'Could I collect on 12 November 2035 instead?']) {
+    const thread = [{role:'user',content:'Can you check my Sony FX3 rental?'},{role:'assistant',content:'I found that rental.'},{role:'user',content:question}];
+    await handleChat({token:'fixture',channel:'email',messages:thread});
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `${question}: a proposed return date stays with the previously selected rental`);
+    assert.doesNotMatch(narration, /Items:.*Canon R5/, 'another booking on the proposed date must not be selected');
+    await handleChat({channel:'email',messages:thread},{booking:rentals[0],customerName:'Renter'});
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'the trusted email thread retains its actual booked item');
+    assert.doesNotMatch(narration, /question does not identify a saved rental uniquely/, 'a proposed return date is not mistaken for a different booked period');
+  }
+  const proposedPickup = 'Could I collect on 12 November 2035 instead?';
+  await handleChat({ token: 'fixture', messages: [{ role: 'user', content: proposedPickup }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a proposed date without a previous rental does not select an existing booking');
+  await handleChat({ token: 'fixture', messages: [selectedRentalThread[0], { role: 'assistant', content: 'I recommend the RED Komodo instead.' }, { role: 'user', content: proposedPickup }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a proposed pickup for a recommendation does not inherit a stale rental');
+  const messages = [
+    { role: 'user', content: 'Can I get a refund for my rental?' },
+    { role: 'assistant', content: 'Which of your rentals do you mean?' },
+    { role: 'user', content: 'Sony FX3' },
+  ];
+  await handleChat({ token: 'fixture', messages });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'the real chat handler supplies the selected rental to narration');
+  assert.doesNotMatch(narration, /Items:.*Canon R5/, 'the unrelated rental is not presented as the selected rental');
+  assert.doesNotMatch(narration, /question does not identify a saved rental uniquely/, 'a unique clarification is not treated as ambiguous');
+  await handleChat({ token: 'fixture', messages: [{ role: 'user', content: 'When is my Canon rental due back?' }] });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Canon R5/s, 'a direct brand-only question selects the correct rental');
+  assert.doesNotMatch(narration, /Items:.*Sony FX3/, 'a direct brand-only question does not include another rental');
+  const originalLines=rentals[0].lineItems;
+  rentals[0].pickupTime='09:00';rentals[0].returnTime='19:00';
+  rentals[0].lineItems=[{...originalLines[0],pickupTime:undefined,returnTime:undefined},{title:'Sony FX3 monitor',qty:1,start:'2035-11-07',end:'2035-11-08',pickupTime:null,returnTime:null}];
+  await handleChat({token:'fixture',messages:[{role:'user',content:'When is my Sony FX3 rental due back?'}]});
+  assert.match(narration,/Sony FX3 camera.*pickup 09:00; due back 19:00/,'the actual Gaffer handler receives effective defaults for the selected item');
+  assert.match(narration,/Sony FX3 monitor.*pickup time not recorded; return time not recorded/,'the actual Gaffer handler cannot infer explicitly absent item clocks');
+  assert.doesNotMatch(narration,/Items:.*Canon R5/,'another rental cannot supply a missing time');
+  rentals[0].lineItems=originalLines;delete rentals[0].pickupTime;delete rentals[0].returnTime;
+  const canon = rentals.pop();
+  await handleChat({ token: 'fixture', messages: [{ role: 'user', content: 'When is my Canon rental due back?' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unmatched brand does not use the only saved rental');
+  rentals.push(canon);
+  for (const answer of ['Sony', 'the Sony one please', 'Canon booking']) {
+    await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: answer }] });
+    assert.match(narration, new RegExp(`Signed-in renter's rental record 1:.*${answer.toLowerCase().includes('canon') ? 'Canon R5' : 'Sony FX3'}`, 's'), 'a unique brand-only answer identifies the rental');
+    assert.doesNotMatch(narration, /question does not identify a saved rental uniquely|Signed-in renter's rental record 2:/, 'only the identified rental is selected');
+  }
+  for (const answer of ['Sony or Canon', 'the RED one', 'Sony R6']) {
+    await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: answer }] });
+    assert.match(narration, /question does not identify a saved rental uniquely/, 'conflicting or unmatched clarification never guesses a rental');
+  }
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'Sony' }, { role: 'assistant', content: 'Your Sony rental is confirmed.' }, { role: 'user', content: 'What about its price?' }] });
+  assert.doesNotMatch(narration, /question does not identify a saved rental uniquely|Signed-in renter's rental record 2:/, 'the brand-selected rental remains selected on a follow-up');
+  const otherThread = [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'What about the other one?' }];
+  await handleChat({ token: 'fixture', messages: otherThread });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Canon R5/s, 'the actual handler switches to the other rental');
+  assert.doesNotMatch(narration, /Items:.*Sony FX3/, 'the old rental does not leak into the other rental response');
+  await handleChat({ token: 'fixture', messages: [...otherThread, { role: 'assistant', content: 'I can check that rental.' }, { role: 'user', content: 'And its return time?' }] });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Canon R5/s, 'the real handler keeps the other rental selected on the next turn');
+  await handleChat({ token: 'fixture', messages: [...otherThread.slice(0, -1), { role: 'user', content: 'What about the other one, the Sony FX3?' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'a conflicting named rental requires clarification');
+  rentals.push({ _id: 'booking-another-sony', status: 'confirmed', lineItems: [{ title: 'Sony FX6 camera', start: '2035-11-20', end: '2035-11-21' }] });
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'Sony' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'a brand shared by two rentals requires further clarification');
+  rentals.pop();
+  for (const question of ['Which one do you mean?', 'Which of them should I check?']) {
+    await handleChat({ token: 'fixture', messages: [messages[0], { role: 'assistant', content: question }, messages[2]] });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'a natural pronoun clarification selects the named rental');
+    assert.doesNotMatch(narration, /Items:.*Canon R5/, 'pronoun clarification does not select the other rental');
+  }
+  await handleChat({ token: 'fixture', messages: [messages[0], { role: 'assistant', content: 'I recommend the Sony FX3 or Canon R5. Which one do you prefer?' }, messages[2]] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a recommendation question does not expose a similarly named rental');
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'November 12' }] });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Canon R5/s, 'month-first clarification selects the matching rental in the real chat handler');
+  assert.doesNotMatch(narration, /Items:.*Sony FX3/, 'month-first clarification does not expose the wrong rental');
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'R5' }] });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Canon R5/s, 'a short camera model identifies its rental in the chat handler');
+  assert.doesNotMatch(narration, /Items:.*Sony FX3/, 'a short camera model never selects an unrelated rental');
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'R6' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown short camera model requires clarification');
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'November 12, 2036' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'a different year requires clarification');
+  await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'What about its price?' }] });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'a possessive follow-up retains the selected rental');
+  assert.doesNotMatch(narration, /Items:.*Canon R5/, 'a possessive follow-up does not select another rental');
+  const paymentStatusFollowUp = [{ role: 'user', content: 'Can you check my Sony FX3 rental?' }, { role: 'assistant', content: 'Your rental is confirmed. Your payment was successful.' }, { role: 'user', content: 'And the return time?' }];
+  await handleChat({ token: 'fixture', messages: paymentStatusFollowUp });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'chat preserves the selected rental after its payment status');
+  assert.doesNotMatch(narration, /Items:.*Canon R5/, 'the other rental is not used for the return time');
+  await handleChat({ token: 'fixture', messages: [
+    { role: 'user', content: 'Can you check my Sony FX3 rental?' },
+    { role: 'assistant', content: 'Your Sony FX3 rental is confirmed. Your Canon R5 rental is also confirmed.' },
+    { role: 'user', content: 'And the return time?' },
+  ] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'the real handler asks which rental after a reply discussing both');
+  assert.doesNotMatch(narration, /Signed-in renter's rental record 1:/, 'no rental facts are supplied for an ambiguous follow-up');
+  await handleChat({ token: 'fixture', messages: [
+    { role: 'user', content: 'Can you check my Sony FX3 rental?' },
+    { role: 'assistant', content: 'Your Sony FX3 rental is confirmed and your Canon R5 rental is confirmed.' },
+    { role: 'user', content: 'And the return time?' },
+  ] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'two rentals in one sentence also require clarification');
+  await handleChat({ token: 'fixture', messages: [
+    { role: 'user', content: 'Can you check my Sony FX3 rental?' },
+    { role: 'assistant', content: 'Your Canon R5 rental is confirmed.' },
+    { role: 'user', content: 'And the return time?' },
+  ] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'a conflicting assistant rental requires clarification');
+  assert.doesNotMatch(narration, /Signed-in renter's rental record 1:/, 'a conflicting assistant reply cannot select the earlier rental');
+  await handleChat({ token: 'fixture', messages: [
+    { role: 'user', content: 'Can you check my Sony FX3 rental?' },
+    { role: 'assistant', content: 'Your Canon R6 rental is confirmed.' },
+    { role: 'user', content: 'And the return time?' },
+  ] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown rental in the assistant reply also requires clarification');
+  assert.doesNotMatch(narration, /Signed-in renter's rental record 1:/, 'an unknown assistant rental cannot revive earlier booking facts');
+  await handleChat({ channel: 'email', messages: paymentStatusFollowUp }, { booking: rentals[0], customerName: 'Renter' });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, 'trusted email preserves the rental after its payment status');
+  for (const question of ['What about the dates?', 'How about the items?', 'And what about the status?']) {
+    await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: question }] });
+    assert.match(narration, /Signed-in renter's rental record 1:.*Sony FX3/s, `the actual handler supplies the selected rental for ${question}`);
+    assert.doesNotMatch(narration, /Items:.*Canon R5/, 'the unrelated rental is not used for a follow-up');
+    await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'I recommend the RED Komodo instead.' }, { role: 'user', content: question }] });
+    assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'an assistant recommendation prevents reusing old rental facts');
+  }
+  for (const question of ['What about my other rental?', 'Can I cancel another booking?']) {
+    await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: question }] });
+    assert.match(narration, /question does not identify a saved rental uniquely/, 'a request about a different rental requires clarification instead of reusing the previous rental');
+    await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: question }, { role: 'assistant', content: 'Which rental do you mean?' }, { role: 'user', content: 'And the price?' }] });
+    assert.match(narration, /question does not identify a saved rental uniquely/, 'an unresolved switch remains ambiguous on the next follow-up');
+  }
+  await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'What about my other rental, the Canon R5?' }] });
+  assert.match(narration, /Signed-in renter's rental record 1:.*Canon R5/s, 'an explicitly identified different rental is selected');
+  assert.doesNotMatch(narration, /Items:.*Sony FX3/, 'the old rental is not selected when the renter names another');
+  await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'For your next shoot, I recommend the RED Komodo instead.' }, { role: 'user', content: 'What about its price?' }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'an assistant-led recommendation does not bind its price to an earlier rental');
+  await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'For your next shoot, I recommend the RED Komodo instead.' }, { role: 'user', content: 'What about its delivery?' }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a delivery question about an assistant recommendation does not inherit the earlier rental');
+  await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your booking is confirmed. Another option is the Sony FX6.' }, { role: 'user', content: 'What about its price?' }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a new item after a booking update does not inherit the selected rental');
+  for (const content of ['Your booking is confirmed. The RED Komodo costs £100.', 'I recommend the RED Komodo instead. Let me know.', 'Your rental is confirmed, and the RED Komodo costs £100.']) {
+    await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content }, { role: 'user', content: 'What about its price?' }] });
+    assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'a mixed-topic answer cannot bind an ambiguous price to the rental');
+  }
+  await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'For your next shoot, I recommend the RED Komodo instead.' }, { role: 'user', content: 'Can I extend it?' }] });
+  assert.doesNotMatch(narration, /Signed-in renter's rental record/, 'an ambiguous extension after a recommendation does not inherit the selected rental');
+  await handleChat({ token: 'fixture', messages: [...messages.slice(0, -1), { role: 'user', content: 'RED Komodo' }] });
+  assert.match(narration, /question does not identify a saved rental uniquely/, 'an unknown answer still asks for clarification');
+  const futureCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel tomorrow?' }] });
+  assert.match(futureCancellation.reply, /can't confirm a future cancellation outcome/i, 'multi-turn site and email handler cannot present today’s cancellation window as tomorrow’s');
+  const fewDaysCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel in a few days?' }] });
+  assert.match(fewDaysCancellation.reply, /can't confirm a future cancellation outcome/i, 'the general handler must not use today’s cancellation window for an imprecise future date');
+  const hoursFromNowCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel 48 hours from now?' }] });
+  assert.match(hoursFromNowCancellation.reply, /can't confirm a future cancellation outcome/i, 'the general handler must not apply the present window to a future hour');
+  const yesterdayCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancelled yesterday?' }] });
+  assert.match(yesterdayCancellation.reply, /can't confirm.*past cancellation/i, 'the general handler must not apply the current window to yesterday');
+  const weekdayCancellation = await handleChat({ token: 'fixture', messages: [...messages, { role: 'assistant', content: 'Your Sony FX3 rental is confirmed.' }, { role: 'user', content: 'Would I get a refund if I cancel on Friday?' }] });
+  assert.match(weekdayCancellation.reply, /can't confirm a future cancellation outcome/i, 'site and email handlers must not reuse today’s window for a named weekday');
+  console.log('PASS plural rental clarification reaches the chat handler without guessing');
+})().catch((error) => { console.error(error); process.exitCode = 1; });

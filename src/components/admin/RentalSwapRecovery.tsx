@@ -3,6 +3,12 @@
 import { useState } from "react";
 import { useAction, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
+
+function recoveryError(error: unknown, fallback: string) {
+  const detail = error instanceof Error ? error.message : "";
+  return !detail || /failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(detail)
+    ? fallback : detail;
+}
 import { formatGbp } from "@/lib/pricing";
 
 function Icon({ name, className = "" }: { name: "alert" | "arrow" | "check"; className?: string }) {
@@ -15,8 +21,14 @@ const primaryAction = "inline-flex min-h-11 items-center justify-center gap-2 ro
 const quietAction = "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-white/[.12] bg-white/[.035] px-3.5 text-xs font-medium text-[#e8e0d5] transition hover:border-white/25 hover:bg-white/[.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e5bd8d] disabled:opacity-45";
 
 export function RentalSwapRecovery({ token, bookingId }: { token: string; bookingId: string }) {
+  return <ScopedRentalSwapRecovery key={JSON.stringify([token, bookingId])} token={token} bookingId={bookingId} />;
+}
+
+function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; bookingId: string }) {
   const rows = useQuery(api.rentalSwapState.list, { token, bookingId: bookingId as any, admin: true });
   const resume = useAction(api.rentalSwapPayments.resumeReview);
+  const closeUnpaid = useAction(api.rentalSwapPayments.closeAcceptedWithoutPayment);
+  const checkRefundApproval = useAction(api.rentalSwapPayments.checkRefundApproval);
   const refund = useAction(api.rentalSwapPayments.refundPaidReview);
   const syncFailedRefund = useAction(api.rentalSwapPayments.syncFailedRefundReview);
   const resolveRefundAmbiguity = useAction(api.rentalSwapPayments.resolveRefundAmbiguity);
@@ -30,7 +42,7 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [refundDashboardUrl, setRefundDashboardUrl] = useState<string | null>(null);
-  const reviews = rows?.filter(row => row.status === "review" || row.status === "refund_compensating") ?? [];
+  const reviews = rows?.filter(row => row.status === "review" || row.status === "refund_compensating" || Boolean(row.approvalUrl)) ?? [];
   type SwapId = (typeof reviews)[number]["id"];
 
   if (!reviews.length) {
@@ -43,17 +55,55 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
     try {
       const result = await resume({ token, id, confirmed: true });
       setMessage(result.status === "awaiting_acceptance"
-        ? "Request expired · no payment started."
+        ? "Returned to awaiting renter acceptance · no payment started. Expired requests may close automatically."
+        : result.status === "awaiting_review"
+          ? "Stripe still needs approval · complete it there, then check again."
         : result.applied
-          ? "Settlement recorded · confirm the stock update in Rental Manager."
+          ? "Equipment and price updated · Rental Manager sync queued."
           : result.refunded
-            ? "Original payment refunded."
+            ? "Extra payment for this equipment change refunded · the original rental remains unchanged."
             : result.url
               ? "Payment link restored · renter still needs to pay."
               : "Still processing or awaiting Stripe · check status before retrying.");
       setSelected(null);
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not resume the existing change.");
+      setMessage(recoveryError(error, "Could not confirm the equipment change outcome. Check the rental and Stripe before retrying."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function closeUnpaidChange(id: SwapId) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await closeUnpaid({ token, id, confirmed: true });
+      setMessage(result.stockReleasePending
+        ? "Closed before payment · the existing kit is unchanged. Shared stock release is still reconciling."
+        : "Closed before payment · the existing kit and rental dates are unchanged.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "The unpaid change could not be closed safely.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkApproval(id: SwapId) {
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await checkRefundApproval({ token, id });
+      setMessage(result.status === "awaiting_review"
+        ? "Stripe still needs approval · complete it there, then check again."
+        : result.applied
+          ? "Refund approved · equipment change recorded."
+          : result.refunded
+            ? "Refund approved · original equipment stays in place while stock release is reconciled."
+            : result.status === "pending"
+              ? "Refund processing · check again shortly."
+              : "Approval checked · settlement is still processing.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not check the Stripe approval.");
     } finally {
       setBusy(false);
     }
@@ -70,7 +120,7 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
       setRefundSelected(null);
       setReason("");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Refund could not be requested.");
+      setMessage(recoveryError(error, "Could not confirm the refund outcome. Check the rental and Stripe before retrying."));
     } finally {
       setBusy(false);
     }
@@ -138,7 +188,7 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
       setRetrySelected(null);
       setReason("");
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Refund retry could not be started.");
+      setMessage(recoveryError(error, "Could not confirm the refund retry outcome. Check the rental and Stripe before retrying."));
     } finally {
       setBusy(false);
     }
@@ -167,7 +217,7 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
           <div className="flex min-w-0 items-center justify-between gap-3">
             <span className="text-[10px] font-medium uppercase tracking-[.13em] text-white/40">Requested change</span>
             <span className={`shrink-0 rounded-full border px-2.5 py-1 text-[10px] font-medium ${row.status === "refund_compensating" ? "border-sky-200/15 bg-sky-200/[.06] text-sky-100/80" : "border-amber-100/15 bg-amber-100/[.06] text-amber-100/80"}`}>
-              {row.status === "refund_compensating" ? "Refund processing" : row.autoStockRetry ? "Checking stock" : "Needs review"}
+              {row.approvalUrl ? "Stripe approval" : row.status === "refund_compensating" ? "Refund processing" : row.autoStockRetry ? "Checking stock" : "Needs review"}
             </span>
           </div>
 
@@ -175,7 +225,7 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
             {row.changes?.length ? row.changes.map((change, index) => <div key={`${change.oldLine?.title}:${index}`} className="flex min-w-0 items-center gap-2.5 text-[13px] font-medium leading-5">
               <span className="min-w-0 flex-1 break-words text-white/85">{change.oldLine?.qty ? `${change.oldLine.qty} × ` : ""}{change.oldLine?.title ?? "Original item"}</span>
               <Icon name="arrow" className="h-4 w-4 shrink-0 text-[#d7ae7b]" />
-              <span className="min-w-0 flex-1 break-words text-[#f4d2a9]">{change.newLine?.title ?? "Replacement item"}</span>
+              <span className="min-w-0 flex-1 break-words text-[#f4d2a9]">{change.action === "remove" ? "Proposed removal" : change.newLine?.title ?? "Replacement item"}</span>
             </div>) : <div className="flex min-w-0 items-center gap-2.5 text-[13px] font-medium leading-5">
               <span className="min-w-0 flex-1 break-words text-white/85">{row.oldLine?.qty ? `${row.oldLine.qty} × ` : ""}{row.oldLine?.title ?? "Original item"}</span>
               <Icon name="arrow" className="h-4 w-4 shrink-0 text-[#d7ae7b]" />
@@ -184,9 +234,13 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
           </div>
 
           <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[.07] bg-black/20 px-3 py-2.5">
-            <span className="text-xs text-white/55">{row.deltaPence < 0 ? "Refund to original card" : row.deltaPence > 0 ? "Extra payment" : "No price difference"}</span>
+            <span className="text-xs text-white/55">{row.deltaPence < 0 ? "Proposed refund to original payment method" : row.deltaPence > 0 ? "Extra payment for change" : "No card payment difference"}</span>
             <strong className="shrink-0 text-sm font-semibold tabular-nums text-[#f7ece0]">{formatGbp(Math.abs(row.deltaPence) / 100)}</strong>
           </div>
+          {row.restoreCreditPence > 0 && <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[.07] bg-black/20 px-3 py-2.5">
+            <span className="text-xs text-white/55">{row.creditsRestored ? "Account credit restored" : "Account credit to restore"}</span>
+            <strong className="shrink-0 text-sm font-semibold tabular-nums text-[#f7ece0]">{formatGbp(row.restoreCreditPence / 100)}</strong>
+          </div>}
 
           {row.autoStockRetry && <p role="status" className="rounded-xl border border-sky-200/[.12] bg-sky-200/[.04] px-3 py-2 text-xs text-sky-100/75">Retrying automatically · no second charge</p>}
           {row.reconcileError && !row.autoStockRetry && <details className="group rounded-xl border border-amber-100/[.1] bg-amber-100/[.035] px-3 py-2 text-xs text-amber-50/80">
@@ -196,32 +250,38 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
           {row.failedRefund && <p className="inline-flex rounded-full border border-rose-200/10 bg-rose-200/[.045] px-2.5 py-1 text-[10px] text-rose-100/75">Refund failed · review required</p>}
           {row.refundAmbiguity && <p className="inline-flex rounded-full border border-amber-200/15 bg-amber-200/[.055] px-2.5 py-1 text-[10px] text-amber-100/85">Stripe receipts conflict</p>}
           {row.status === "refund_compensating" && <p className="text-xs text-sky-100/70">Not confirmed yet</p>}
-          {row.approvalUrl && <a href={row.approvalUrl} target="_blank" rel="noopener noreferrer" className="inline-flex text-xs font-medium text-[#e7bd88] underline underline-offset-4">Review Stripe approval ↗</a>}
+          {row.approvalUrl && <a href={row.approvalUrl} target="_blank" rel="noopener noreferrer" className="inline-flex text-xs font-medium text-[#e7bd88] underline underline-offset-4">Open Stripe approval ↗</a>}
         </div>
+
+        {row.approvalUrl && row.status !== "review" && <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[.07] bg-black/[.08] p-3.5 sm:px-4">
+          <p className="max-w-md text-xs leading-relaxed text-white/60">The refund and equipment change stay locked until Stripe approves it.</p>
+          <button type="button" disabled={busy} onClick={() => void checkApproval(row.id)} className={quietAction}>{busy ? "Checking…" : "Check approval status"}</button>
+        </div>}
 
         {row.status === "review" && <div className="border-t border-white/[.07] bg-black/[.08] p-3.5 sm:px-4">
           {row.autoStockRetry ? null : <>
           {selected !== row.id && refundSelected !== row.id && retrySelected !== row.id && ambiguitySelected !== row.id && <div className="flex flex-wrap gap-2">
-            {row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => void syncRefund(row.id)} className={quietAction}>{busy ? "Checking…" : "Sync receipts"}</button>}
-            {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => void syncRefund(row.id)} className={quietAction}>{busy ? "Checking…" : "Sync Stripe"}</button>}
-            {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setRetrySelected(row.id); setSelected(null); setRefundSelected(null); setReason(""); setMessage(""); }} className={quietAction}>Retry failed refund</button>}
-            {!row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setSelected(row.id); setRefundSelected(null); setMessage(""); setRefundDashboardUrl(null); }} className={primaryAction}>Resolve change <Icon name="arrow" className="h-4 w-4" /></button>}
-            {row.refundAmbiguity && ambiguityReady === row.id && <button type="button" disabled={busy} onClick={() => { setAmbiguitySelected(row.id);setReason("");setMessage(""); }} className={primaryAction}>Confirm one refund <Icon name="arrow" className="h-4 w-4" /></button>}
-            {row.paidStockReview && <button type="button" disabled={busy} onClick={() => { setRefundSelected(row.id); setSelected(null); setReason(""); setMessage(""); setRefundDashboardUrl(null); }} className={quietAction}>Refund extra payment</button>}
+            {row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => void syncRefund(row.id)} className={quietAction}>{busy ? "Checking…" : "Check refund attempts in Stripe"}</button>}
+            {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => void syncRefund(row.id)} className={quietAction}>{busy ? "Checking…" : "Check refund in Stripe"}</button>}
+            {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setRetrySelected(row.id); setSelected(null); setRefundSelected(null); setReason(""); setMessage(""); }} className={quietAction}>Review retrying the failed refund</button>}
+            {!row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setSelected(row.id); setRefundSelected(null); setMessage(""); setRefundDashboardUrl(null); }} className={primaryAction}>Review payment and equipment change <Icon name="arrow" className="h-4 w-4" /></button>}
+            {row.refundAmbiguity && ambiguityReady === row.id && <button type="button" disabled={busy} onClick={() => { setAmbiguitySelected(row.id);setReason("");setMessage(""); }} className={primaryAction}>Review conflicting refunds <Icon name="arrow" className="h-4 w-4" /></button>}
+            {row.paidStockReview && <button type="button" disabled={busy} onClick={() => { setRefundSelected(row.id); setSelected(null); setReason(""); setMessage(""); setRefundDashboardUrl(null); }} className={quietAction}>Review extra payment refund</button>}
+            {row.safeToCloseWithoutPayment && <button type="button" disabled={busy} title="Stripe session creation was never started. The renter's original equipment stays unchanged." onClick={() => void closeUnpaidChange(row.id)} className={quietAction}>{busy ? "Cancelling…" : "Cancel equipment change · no payment"}</button>}
           </div>}
 
           {ambiguitySelected === row.id && row.refundAmbiguity && <div className="space-y-3">
-            <p className="text-xs leading-relaxed text-white/60">Confirm only after Stripe shows one succeeded attempt and all others failed.</p>
+            <p className="text-xs leading-relaxed text-white/60">Checks Stripe for one successful refund and no other successful attempts. If confirmed, the equipment change may continue.</p>
             <label className="block text-[11px] font-medium text-white/65">Resolution note<textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={400} rows={2} placeholder="What did you verify?" className="mt-1.5 block w-full resize-y rounded-xl border border-white/[.12] bg-black/20 px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/30 transition focus:border-[#d2a671] focus:ring-4 focus:ring-[#d2a671]/[.08]" /></label>
-            <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void resolveAmbiguity(row.id)} className={primaryAction}>{busy ? "Verifying…" : "Confirm receipts"}</button><button type="button" disabled={busy} onClick={() => {setAmbiguitySelected(null);setReason("");}} className={quietAction}>Cancel</button></div>
+            <div className="flex flex-wrap gap-2"><button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void resolveAmbiguity(row.id)} className={primaryAction}>{busy ? "Checking Stripe…" : "Check refund and continue change"}</button><button type="button" disabled={busy} onClick={() => {setAmbiguitySelected(null);setReason("");}} className={quietAction}>Back to options</button></div>
           </div>}
 
           {refundSelected === row.id && row.paidStockReview && <div className="space-y-3">
-            <p className="text-xs leading-relaxed text-white/60">Refunds the extra payment; stock still needs review.</p>
+            <p className="text-xs leading-relaxed text-white/60">Requests a refund of the extra payment. Stripe may require approval; stock still needs review.</p>
             <label className="block text-[11px] font-medium text-white/65">Reason<textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={400} rows={2} placeholder="Why refund it?" className="mt-1.5 block w-full resize-y rounded-xl border border-white/[.12] bg-black/20 px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/30 transition focus:border-[#d2a671] focus:ring-4 focus:ring-[#d2a671]/[.08]" /></label>
             <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void reviewRefund(row.id)} className={primaryAction}>{busy ? "Requesting…" : "Confirm refund"}</button>
-              <button type="button" disabled={busy} onClick={() => { setRefundSelected(null); setReason(""); }} className={quietAction}>Cancel</button>
+              <button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void reviewRefund(row.id)} className={primaryAction}>{busy ? "Requesting…" : "Request extra payment refund"}</button>
+              <button type="button" disabled={busy} onClick={() => { setRefundSelected(null); setReason(""); }} className={quietAction}>Back to options</button>
             </div>
           </div>}
 
@@ -229,16 +289,16 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
             <p className="text-xs leading-relaxed text-white/60">A new refund is sent only after Stripe confirms the previous attempt failed.</p>
             <label className="block text-[11px] font-medium text-white/65">Reason<textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={400} rows={2} placeholder="Why retry this refund?" className="mt-1.5 block w-full resize-y rounded-xl border border-white/[.12] bg-black/20 px-3 py-2.5 text-sm text-white outline-none placeholder:text-white/30 transition focus:border-[#d2a671] focus:ring-4 focus:ring-[#d2a671]/[.08]" /></label>
             <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void retryRefund(row.id)} className={primaryAction}>{busy ? "Checking Stripe…" : "Confirm retry"}</button>
-              <button type="button" disabled={busy} onClick={() => { setRetrySelected(null); setReason(""); }} className={quietAction}>Cancel</button>
+              <button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void retryRefund(row.id)} className={primaryAction}>{busy ? "Checking Stripe…" : "Check and retry refund"}</button>
+              <button type="button" disabled={busy} onClick={() => { setRetrySelected(null); setReason(""); }} className={quietAction}>Back to options</button>
             </div>
           </div>}
 
           {selected === row.id && <div className="space-y-3">
-            <p className="text-xs leading-relaxed text-white/60">Resumes the existing payment or refund. Unaccepted changes cannot charge.</p>
+            <p className="text-xs leading-relaxed text-white/60">Checks the existing payment or refund before continuing the equipment change. A change the renter has not accepted cannot charge them.</p>
             <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={busy} onClick={() => void resumeChange(row.id)} className={primaryAction}>{busy ? "Resuming…" : "Resume change"}</button>
-              <button type="button" disabled={busy} onClick={() => setSelected(null)} className={quietAction}>Cancel</button>
+              <button type="button" disabled={busy} onClick={() => void resumeChange(row.id)} className={primaryAction}>{busy ? "Checking…" : "Check payment and continue change"}</button>
+              <button type="button" disabled={busy} onClick={() => setSelected(null)} className={quietAction}>Back to options</button>
             </div>
           </div>}
           </>}

@@ -54,7 +54,7 @@ export function LateFeeApproval({ bookingId, token, status, amount }: {
     <div className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.06] p-2.5 text-[11px] text-amber-100">
       <p className="font-semibold">{status === "requires_action" ? "Bank approval needed for your late rental charge" : "Your late rental payment is processing"}</p>
       <p className="mt-1 text-white/65">{amount != null ? `${formatGbp(amount)} was assessed separately for late rental time. ` : ""}{status === "requires_action" ? "Review the itemised notice we emailed you, then approve the remaining card payment with your bank. Any amount already paid from an unused security hold is deducted." : "We will update the balance and email a receipt when your bank confirms it."}</p>
-      {status === "requires_action" && <button type="button" disabled={working} onClick={approve} className="mt-2 rounded-md bg-amber-300 px-2.5 py-1.5 font-semibold text-black disabled:opacity-50">{working ? "Waiting for your bank…" : "Approve remaining late charge"}</button>}
+      {status === "requires_action" && <button type="button" disabled={working} onClick={approve} className="mt-2 rounded-md bg-amber-300 px-2.5 py-1.5 font-semibold text-black disabled:opacity-50">{working ? "Waiting for your bank…" : "Approve late charge with your bank"}</button>}
       {message && <p role="status" className="mt-1.5">{message}</p>}
     </div>
   );

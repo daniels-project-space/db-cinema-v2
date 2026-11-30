@@ -22,13 +22,16 @@ import { CONTACT_EMAIL } from "@/lib/site";
  */
 const FALLBACK_MS = 700;
 
-export function EmailLink({ className = "", label }: { className?: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+export function EmailLink({ className = "", label, ariaLabel, subject }: { className?: string; label?: string; ariaLabel?: string; subject?: string }) {
+  const [copyStatus, setCopyStatus] = useState<"copied" | "failed" | null>(null);
   const timers = useRef<number[]>([]);
+  const removeListeners = useRef<(() => void) | null>(null);
 
   const clearTimers = useCallback(() => {
     for (const t of timers.current) window.clearTimeout(t);
     timers.current = [];
+    removeListeners.current?.();
+    removeListeners.current = null;
   }, []);
   useEffect(() => clearTimers, [clearTimers]);
 
@@ -46,7 +49,7 @@ export function EmailLink({ className = "", label }: { className?: string; label
       document.body.appendChild(el);
       el.select();
       try {
-        document.execCommand("copy");
+        return document.execCommand("copy");
       } catch {
         return false;
       } finally {
@@ -56,39 +59,45 @@ export function EmailLink({ className = "", label }: { className?: string; label
     return true;
   }
 
+  const safeSubject = typeof subject === "string" && subject.length <= 120 && !/[\r\n]/.test(subject)
+    ? `?subject=${encodeURIComponent(subject)}`
+    : "";
+
   function onClick() {
     clearTimers();
+    setCopyStatus(null);
     let left = false;
     const mark = () => { left = true; };
+    const markHidden = () => { if (document.visibilityState === "hidden") mark(); };
     window.addEventListener("blur", mark, { once: true });
-    document.addEventListener("visibilitychange", mark, { once: true });
+    document.addEventListener("visibilitychange", markHidden);
+    removeListeners.current = () => {
+      window.removeEventListener("blur", mark);
+      document.removeEventListener("visibilitychange", markHidden);
+    };
 
     timers.current.push(
       window.setTimeout(async () => {
-        window.removeEventListener("blur", mark);
-        document.removeEventListener("visibilitychange", mark);
+        removeListeners.current?.();
+        removeListeners.current = null;
         if (left) return; // a mail client took over — nothing to do
-        if (await copy()) {
-          setCopied(true);
-          timers.current.push(window.setTimeout(() => setCopied(false), 2000));
-        }
+        setCopyStatus(await copy() ? "copied" : "failed");
+        timers.current.push(window.setTimeout(() => setCopyStatus(null), 2000));
       }, FALLBACK_MS),
     );
   }
 
   return (
-    <span className="relative inline-block">
-      <a href={`mailto:${CONTACT_EMAIL}`} onClick={onClick} className={className}>
+    <span className="inline">
+      <a href={`mailto:${CONTACT_EMAIL}${safeSubject}`} aria-label={ariaLabel} onClick={onClick} className={className}>
         {label ?? CONTACT_EMAIL}
       </a>
       <span
         role="status"
         aria-live="polite"
-        className={`pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/10 bg-[#0d0d11] px-2.5 py-1 text-[11px] font-medium text-white/85 shadow-lg transition-all duration-200 ${
-          copied ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-1 opacity-0"
-        }`}
+        className={copyStatus ? "ml-2 inline-block rounded-md border border-white/10 bg-[#0d0d11] px-2 py-0.5 text-[11px] font-medium text-white/85" : "sr-only"}
       >
-        {copied ? "Copied" : ""}
+        {copyStatus === "copied" ? "Copied" : copyStatus === "failed" ? "Couldn’t copy" : ""}
       </span>
     </span>
   );

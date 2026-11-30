@@ -21,6 +21,14 @@ export function londonRentalInstant(day:number,time:string):number {
  if(matches.length!==1)throw Error("This London time is ambiguous or does not exist. Choose another time.");
  return matches[0];
 }
+export function verificationPickupInstants(booking: {lineItems?: {start:number;pickupTime?:string|null}[];pickupTime?:string|null}): number[] | null {
+ if(!Array.isArray(booking.lineItems)||!booking.lineItems.length)return null;
+ try{return booking.lineItems.map(line=>{
+  const time=line.pickupTime===undefined?booking.pickupTime:line.pickupTime;
+  if(typeof time!=="string")throw Error("Pickup time required");
+  return londonRentalInstant(line.start,time);
+ });}catch{return null;}
+}
 export type RentalWindowInput={start:number;end:number;pickupTime?:string|null;returnTime?:string|null};
 export function rentalWindow(input:RentalWindowInput, precise=true):{start:number;end:number;endExclusive:true} {
  const first=dateLabel(input.start),last=dateLabel(input.end);

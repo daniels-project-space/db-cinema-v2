@@ -1,6 +1,11 @@
 import { query, mutation, internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
+import { isCancellationProtectionEnabled } from "../shared/gafferPublicKnowledge";
+import { deliveryPricingSettings } from "./lib/deliverySettings";
+import { rentalCheckoutReady } from "./lib/rentalCheckoutReadiness";
+import { isProtectedPickupPhone, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { checkoutProfilePhotoRequired } from "./lib/checkoutPhotoPolicy";
 
 const DEFAULTS = {
   deliveryMarginPct: 10,
@@ -13,17 +18,20 @@ const DEFAULTS = {
 };
 
 function configFrom(d: any) {
+  const delivery = deliveryPricingSettings(d);
   return {
-    deliveryMarginPct: d?.deliveryMarginPct ?? DEFAULTS.deliveryMarginPct,
-    deliveryMaxKm: d?.deliveryMaxKm ?? DEFAULTS.deliveryMaxKm,
+    deliveryMarginPct: delivery.marginPct,
+    deliveryMaxKm: delivery.maxKm,
     openingHours: d?.openingHours ?? DEFAULTS.openingHours,
     acceptingOrders: d?.acceptingOrders ?? DEFAULTS.acceptingOrders,
     refundableDepositEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true"||process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED==="true",
     cardHoldSecurityEnabled:process.env.CARD_HOLD_SECURITY_POLICY_ENABLED==="true",
     setupIntentSecurityEnabled:process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED==="true",
-    cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true"&&process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true",
+    cancellationProtectionEnabled:isCancellationProtectionEnabled({cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true",assessmentSecurityEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true"}),
     assessmentSecurityEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true",
+    checkoutProfilePhotoRequired: checkoutProfilePhotoRequired(),
     checkoutEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" && (d?.acceptingOrders ?? DEFAULTS.acceptingOrders),
+    rentalCheckoutEnabled: rentalCheckoutReady(d?.acceptingOrders ?? DEFAULTS.acceptingOrders),
     googleReviewUrl: d?.googleReviewUrl ?? DEFAULTS.googleReviewUrl,
     businessAddress: typeof d?.businessAddress === "string" && d.businessAddress.trim() ? d.businessAddress : DEFAULTS.businessAddress,
     businessPhone: d?.businessPhone ?? DEFAULTS.businessPhone,
@@ -35,8 +43,9 @@ export const get = query({
   args: {},
   handler: async (ctx) => {
     const d = await ctx.db.query("settings").first();
-    const { businessAddress: _businessAddress, ...publicConfig } = configFrom(d);
-    return publicConfig;
+    const { businessAddress: _businessAddress, businessPhone, ...publicConfig } = configFrom(d);
+    const phone = typeof businessPhone === "string" ? businessPhone.trim() : "";
+    return { ...publicConfig, businessPhone: isProtectedPickupPhone(phone) ? "" : phone };
   },
 });
 
@@ -51,7 +60,7 @@ export const adminGet = query({
     if (!checkAdminToken(token))
       return { authorized: false as const };
     const d = await ctx.db.query("settings").first();
-    return { authorized: true as const, config: configFrom(d) };
+    return { authorized: true as const, config: configFrom(d), pickupInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS };
   },
 });
 

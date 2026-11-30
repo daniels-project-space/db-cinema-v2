@@ -4,7 +4,7 @@ import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { COMPLEMENTS, type ItemType } from "./lib/taxonomy";
 import { bestCompat, parseMounts } from "./lib/mount";
-import { rentalUnavailable } from "./lib/marketingInventory";
+import { isPubliclyBookable } from "./lib/bookability";
 import { alreadySupplied, automaticRecommendation, type RecommendationItem } from "../shared/recommendationPolicy";
 
 
@@ -91,7 +91,7 @@ export const forContext = query({
     // bucket candidates by type
     const byType = new Map<string, any[]>();
     for (const l of candidatesByType.flat()) {
-      if (rentalUnavailable(l)) continue;
+      if (!isPubliclyBookable(l)) continue;
       if (exclude.has(l._id) || alreadySupplied(l, selected)) continue;
       if (!automaticRecommendation(l, selected, evidence)) continue;
       if (images(l).length === 0) continue;

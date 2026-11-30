@@ -1,0 +1,43 @@
+export async function recordGuestDiditFence(ctx:any,accountId:any,bookingId:any) {
+  const existing=await ctx.db.query("didit_guest_claim_fences").withIndex("by_account_booking",(q:any)=>q.eq("accountId",accountId).eq("bookingId",bookingId)).unique();
+  if(!existing)await ctx.db.insert("didit_guest_claim_fences",{accountId,bookingId,createdAt:Date.now()});
+}
+
+export async function guestDiditConflict(ctx:any,account:any,exceptBookingId:any,prune=false,ignoreCompletedApproval=false) {
+  const unresolved=async (booking:any)=>{
+    let archivedApproval=false;
+    if (booking.idVerifyStatus==="verified" && booking.accountId===account._id &&
+        Number.isSafeInteger(booking.idVerifiedAt) && booking.idVerifiedAt>0 && booking.idVerifiedAt<=Date.now() &&
+        booking.verificationProvider==="didit" && booking.idVerificationSource==="didit" &&
+        booking.diditSessionId && booking.verificationReuseBlockedSessionId!==booking.diditSessionId &&
+        ["identity","selfie","address"].every(key=>booking.verificationChecks?.[key]==="approved") &&
+        await verificationReuseOwnerMatches(ctx,booking)) {
+      try { await assertVerificationArchive(ctx,booking); archivedApproval=true; } catch {}
+    }
+    return booking.diditCreationUnknown===true||!!booking.diditRecoveredUnusedSessionId||
+      booking.diditReviewClaim?.decision==="renter-resubmit"&&booking.diditReviewClaim.outcomeUnknown===true||
+      !!booking.diditSessionClaim&&(booking.diditSessionClaim.protocolVersion!==1||booking.diditSessionClaim.leaseUntil>Date.now())||
+      !!booking.diditSessionId&&(!["verified","rejected","canceled"].includes(booking.idVerifyStatus??"required")||
+        booking.idVerifyStatus==="verified"&&!archivedApproval&&!ignoreCompletedApproval);
+  };
+  const fences=await ctx.db.query("didit_guest_claim_fences").withIndex("by_account",(q:any)=>q.eq("accountId",account._id)).take(51);
+  for(const fence of fences.slice(0,50)){
+    const booking=await ctx.db.get(fence.bookingId);
+    if(!booking||booking.accountId!==account._id){if(prune)await ctx.db.delete(fence._id);continue;}
+    if(!await unresolved(booking)){if(prune)await ctx.db.delete(fence._id);continue;}
+    if(booking._id!==exceptBookingId)return booking._id;
+  }
+  if(fences.length>50)return "overflow";
+  for(const status of ["pending_verification","confirmed","active"]){
+    const bookings=await ctx.db.query("bookings").withIndex("by_account_guest_didit_status",(q:any)=>q.eq("accountId",account._id).eq("accountAccessRequired",true).eq("verificationProvider","didit").eq("status",status)).take(51);
+    for(const booking of bookings.slice(0,50)){
+      if(booking.accountAccessRequired!==true||booking.verificationProvider!=="didit"||!await unresolved(booking))continue;
+      if(prune)await recordGuestDiditFence(ctx,account._id,booking._id);
+      if(booking._id!==exceptBookingId)return booking._id;
+    }
+    if(bookings.length>50)return "overflow";
+  }
+  return null;
+}
+import { assertVerificationArchive } from "../verificationArchive";
+import { verificationReuseOwnerMatches } from "./verificationReuse";

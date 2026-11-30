@@ -26,6 +26,8 @@ function account(extra = {}) {
   await assert.rejects(guestRenter.remove(), /contact the team/i);
   const formerlyRestricted = account({lastRestrictedAt: Date.now() - 1000});
   await assert.rejects(formerlyRestricted.remove(), /contact the team/i);
+  const retentionMarkedOnly = account({identitySafetyRetentionAt: Date.now() - 1000});
+  await assert.rejects(retentionMarkedOnly.remove(), /contact the team/i, 'A permanent identity-safety retention marker alone prevents deletion');
 
   const uploading = account();
   const upload = put('avatar_upload_ledger', {accountId: uploading.value._id});
@@ -44,9 +46,17 @@ function account(extra = {}) {
   const link = put('account_access_links', {accountId: clean.value._id});
   const device = put('renter_push_subscriptions', {accountId: clean.value._id, sessionId: clean.session._id});
   const orphanDevice = put('renter_push_subscriptions', {accountId: clean.value._id, sessionId: 'expired-session'});
+  const basketRevision = put('account_basket_revisions', {accountId: clean.value._id, revision: 1, fingerprint: 'a'.repeat(64)});
+  const otherRevision = put('account_basket_revisions', {accountId: other.value._id, revision: 1, fingerprint: 'b'.repeat(64)});
   await clean.remove();
-  for (const entry of [clean.value, clean.session, link, device, orphanDevice]) assert.equal(docs.has(entry._id), false);
+  for (const entry of [clean.value, clean.session, link, device, orphanDevice, basketRevision]) assert.equal(docs.has(entry._id), false);
   assert.ok(docs.has(other.value._id));
   assert.ok(docs.has(other.session._id));
+  assert.ok(docs.has(otherRevision._id), 'deleting one account leaves another account’s basket revision intact');
+  const duplicateRevision = account();
+  put('account_basket_revisions', {accountId: duplicateRevision.value._id});
+  put('account_basket_revisions', {accountId: duplicateRevision.value._id});
+  await assert.rejects(duplicateRevision.remove(), /safely review/i, 'unexpected duplicate basket revision rows fail closed');
+  assert.ok(docs.has(duplicateRevision.value._id));
   console.log('Account deletion safeguards passed');
 })().catch(error => {console.error(error); process.exitCode = 1;});

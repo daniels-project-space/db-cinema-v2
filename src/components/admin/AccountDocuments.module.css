@@ -22,3 +22,67 @@
 .embedded .library>header{flex-wrap:wrap}.embedded .library>header h3{flex:1 1 100%;white-space:normal}.embedded .search{flex:1;width:auto}.embedded .library li{flex-wrap:wrap;gap:9px}.embedded .fileIdentity{flex:1 1 100%;gap:10px}.embedded .fileIdentity strong,.embedded .fileIdentity small{overflow-wrap:anywhere}.embedded .rental{display:none}.embedded .library ul{max-height:none;overflow:visible}
 .reviewDetails dd{overflow-wrap:anywhere;text-align:right}.reviewDetails dl>div{gap:12px}
 .reviewDetails button{min-height:44px;margin-top:8px;padding:0 14px;border:1px solid #bd906a80;border-radius:8px;color:#f1d3b2;background:#b4804d20;font-weight:600}
+.retentionReview>div{display:grid;gap:10px;margin-top:14px;padding:14px;border:1px solid #b5845b52;border-radius:10px;background:#17171580;min-width:0}.retentionReview label{display:grid;gap:6px;min-width:0;font-size:11px;line-height:1.4;color:#ead6c2}.retentionReview input,.retentionReview select{display:block;width:100%;min-width:0;min-height:42px;box-sizing:border-box;padding:9px 10px;border:1px solid #74604e;border-radius:7px;background:#171715;color:#f2e7dc;color-scheme:dark}.retentionReview>div button{justify-self:start;min-height:42px;padding:9px 14px;border:1px solid #bd906a80;border-radius:8px;background:#b4804d20;font-weight:600}.retentionReview>small{display:block;margin-top:12px;line-height:1.6}.retentionReview [role=alert]{color:#ffb7a7}
+.notice{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:11px 14px;border:1px solid #86b99155;border-radius:10px;background:linear-gradient(110deg,#203128c9,#1a201dba);backdrop-filter:blur(14px);color:#c4e0ca;font-size:12px;line-height:1.5}
+.original button{min-height:38px;border-color:#ffffff24;border-radius:9px;background:#ffffff08;transition:background .18s ease,border-color .18s ease,transform .18s ease}
+.original button:hover:not(:disabled){border-color:#d6a77388;background:#d6a77319;transform:translateY(-1px)}
+.original button:focus-visible{outline:2px solid #e6c094;outline-offset:2px}
+.fileActions{display:none}
+.retentionReview.retentionReview{padding:18px;border:1px solid #b990663d;border-radius:16px;background:radial-gradient(ellipse at 100% 0%,#b8865030,transparent 48%),linear-gradient(145deg,#252421,#161716);box-shadow:0 14px 36px #0003;color:#f1ece5}
+.retentionReviewHeader{display:flex;align-items:center;gap:11px;min-width:0}
+.retentionReviewIcon{display:grid;place-items:center;flex:0 0 42px;height:42px;border:1px solid #d8b37c4d;border-radius:13px;background:linear-gradient(145deg,#c2935426,#ffffff08);color:#e5bc84}
+.retentionReviewIcon svg{width:21px;height:21px}
+.retentionReviewHeader>span:nth-child(2){display:grid;gap:4px;min-width:0;flex:1}
+.retentionReviewHeader small{color:#c6a982;font-size:9px;letter-spacing:.12em;font-weight:700}
+.retentionReviewHeader strong{font-size:15px;color:#f6f2ed}
+.retentionReviewStatus{flex:none;padding:5px 8px;border:1px solid #b5d7b32b;border-radius:999px;background:#719b7021;color:#bde0bc;font-size:10px}
+.retentionReviewStatus[data-state=attention]{border-color:#dcb36a66;background:#49351f;color:#ffe0a6}
+.retentionReviewStatus[data-state=scanning]{border-color:#8eb9d166;background:#243947;color:#d0e9f8}
+.retentionReview.retentionReview>p{margin:10px 0 0;color:#bcbcb5;font-size:11px;line-height:1.55}
+.retentionReview.retentionReview>.retentionTask{gap:10px;margin-top:12px;padding:15px;border:1px solid #ffffff18;border-radius:13px;background:linear-gradient(155deg,#ffffff09,#ffffff02);box-shadow:inset 0 1px #ffffff08}
+.retentionTask>strong{font-size:13px;color:#f2e8da}
+.retentionTask>strong{display:flex;align-items:center;gap:10px;letter-spacing:.01em}
+.retentionTask>strong::before{display:grid;place-items:center;flex:0 0 32px;height:32px;border:1px solid #d6ae784d;border-radius:10px;background:radial-gradient(circle at 30% 20%,#f1c88f38,transparent 70%),#c9985c12;color:#e9bf86;font-size:17px}
+.rentalClosureTask>strong::before{content:"◷"}.caseClosureTask>strong::before{content:"◇"}
+.retentionReview.retentionReview .retentionTask>p:not([role=alert]){margin:12px 0 2px}
+.retentionReview .retentionTask>p:not([role=alert]){margin:-4px 0 2px;color:#aaa9a1;font-size:11px;line-height:1.5}
+.retentionReview.retentionReview label{gap:6px;color:#e2ded8;font-size:13px;font-weight:600}
+.retentionReview.retentionReview input,.retentionReview.retentionReview select{min-height:44px;padding:10px 12px;border-color:#ffffff24;border-radius:9px;background:#101211b8;color:#f3f0eb;font-weight:400}
+.retentionReview.retentionReview input::placeholder{color:#969890}
+.retentionReview.retentionReview>div button{min-height:44px;padding:10px 15px;border:1px solid #d8b07a66;border-radius:9px;background:linear-gradient(125deg,#c79b68,#9a704e);color:#171410;font-size:13px;font-weight:700;transition:filter .18s ease,transform .18s ease}
+.retentionReview.retentionReview>div button:hover:not(:disabled){filter:brightness(1.12);transform:translateY(-1px)}
+.retentionReview.retentionReview>div button:disabled{background:#ffffff0b;border-color:#ffffff16;color:#b5aaa0;opacity:.65;cursor:not-allowed}
+.retentionSafety{margin-top:14px;border-top:1px solid #ffffff17;padding-top:12px;color:#b6aea3;font-size:11px;line-height:1.6}
+.retentionSafety summary{cursor:pointer;color:#e5c596;font-weight:600;min-height:36px;display:flex;align-items:center;gap:8px;list-style:none}
+.retentionSafety summary::-webkit-details-marker{display:none}
+.retentionSafety summary::before{content:"+";display:grid;place-items:center;width:22px;height:22px;border:1px solid #d6ae7840;border-radius:7px;color:#e3bd8b;font-size:15px}
+.retentionSafety[open] summary::before{content:"−"}
+.retentionSafety small{display:block;margin-top:8px;font-size:11px;line-height:1.6}
+@media(max-width:600px){.retentionReview.retentionReview{padding:14px}.retentionReview.retentionReview>.retentionTask{padding:13px}.retentionReviewHeader strong{font-size:14px}}
+.retentionReview.retentionReview>p,.retentionReview.retentionReview .retentionTask>p:not([role=alert]),.retentionSafety,.retentionSafety small{font-size:13px}
+.retentionReview.retentionReview input,.retentionReview.retentionReview select{font-size:14px}
+@media(prefers-reduced-motion:reduce){.retentionReview.retentionReview>div button{transition:none}}
+.retentionReviewDisclosure>summary{cursor:pointer;list-style:none;min-height:44px}
+.retentionReviewDisclosure>summary::-webkit-details-marker{display:none}
+.retentionReviewDisclosure>summary:after{content:"+";display:grid;place-items:center;width:24px;height:24px;flex:none;border:1px solid #d6ae7840;border-radius:8px;color:#e3bd8b;font-size:16px}
+.retentionReviewDisclosure[open]>summary:after{content:"−"}
+.retentionReviewDisclosure>summary:focus-visible{outline:2px solid #e6c094;outline-offset:4px;border-radius:9px}
+.retentionReviewBody>p{margin:10px 0 0;color:#c6c6bf;font-size:13px;line-height:1.55}
+.retentionReviewBody>div{display:grid;gap:10px;margin-top:12px;padding:15px;border:1px solid #ffffff18;border-radius:13px;background:linear-gradient(155deg,#ffffff09,#ffffff02);box-shadow:inset 0 1px #ffffff08;min-width:0}
+.retentionReviewBody>div button{justify-self:start;min-height:44px;padding:10px 15px;border:1px solid #d8b07a66;border-radius:9px;background:linear-gradient(125deg,#c79b68,#9a704e);color:#171410;font-size:13px;font-weight:700;transition:filter .18s ease,transform .18s ease}
+.retentionReviewBody>div button:hover:not(:disabled){filter:brightness(1.12);transform:translateY(-1px)}
+.retentionReviewBody>div button:disabled{background:#ffffff0b;border-color:#ffffff16;color:#b5aaa0;opacity:.65;cursor:not-allowed}
+@media(max-width:600px){.retentionReviewBody>div{padding:13px}.retentionReviewHeader{gap:6px}.retentionReviewIcon{flex-basis:34px;height:34px;border-radius:10px}.retentionReviewHeader strong{font-size:13px}.retentionReviewStatus{white-space:nowrap;padding:5px 6px}}
+@media(prefers-reduced-motion:reduce){.retentionReviewBody>div button{transition:none}}
+.retentionReviewBody>details.retentionTask{margin-top:10px;padding:12px;border:1px solid #ffffff18;border-radius:12px;background:#ffffff08;min-width:0}
+.retentionTask>summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;min-height:32px}
+.retentionTask>summary::-webkit-details-marker{display:none}
+.retentionTask>summary:focus-visible{outline:2px solid #e6c094;outline-offset:4px;border-radius:6px}
+.retentionTask>summary strong{flex:1;font-size:13px;color:#f2e8da}
+.retentionTask>summary span{font-size:10px;color:#e7c796}
+.retentionTask>summary::after{content:"+";color:#e3bd8b;font-size:18px}
+.retentionTask[open]>summary::after{content:"−"}
+.retentionTask[open]>:not(summary){margin-top:10px}
+.retentionTask>p{color:#c6c6bf;font-size:12px;line-height:1.5}
+.retentionReviewBody>details.retentionTask button{min-height:42px;padding:9px 14px;border:1px solid #d8b07a66;border-radius:9px;background:linear-gradient(125deg,#c79b68,#9a704e);color:#171410;font-weight:700}
+.retentionReviewBody>details.retentionTask button:disabled{background:#ffffff0b;border-color:#ffffff16;color:#b5aaa0;opacity:.65;cursor:not-allowed}

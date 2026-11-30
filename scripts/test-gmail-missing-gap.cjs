@@ -1,0 +1,33 @@
+const assert = require("node:assert/strict");
+const { load, db, put } = require("./lib/rentalTestHarness.cjs");
+const connection = load("convex/gmailConnection.ts");
+const { sync } = load("convex/gmailSync.ts");
+const { encryptGmailRefreshToken } = load("shared/gmailOAuth.ts");
+const key = Buffer.alloc(32, 7).toString("base64");
+Object.assign(process.env, { GMAIL_INBOUND_ENABLED: "true", GMAIL_HISTORY_RECOVERY_ENABLED: "true", GOOGLE_OAUTH_CLIENT_ID: "client", GOOGLE_OAUTH_CLIENT_SECRET: "secret", GMAIL_TOKEN_ENCRYPTION_KEY: key });
+delete process.env.GMAIL_SENT_RECONCILIATION_ENABLED;
+const ctx = { runMutation: async (ref, args) => connection[ref.split(".")[1]].handler({ db }, args), runQuery: async (ref, args) => connection[ref.split(".")[1]].handler({ db }, args) };
+global.fetch = async url => {
+  const target = String(url);
+  if (target === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "token", token_type: "Bearer" });
+  if (target.includes("/history?")) return Response.json({ history: [{ messagesAdded: [{ message: { id: "missing-history" } }] }], historyId: "200" });
+  if (target.endsWith("/profile")) return Response.json({ historyId: "300" });
+  if (target.includes("/messages?")) return Response.json({ messages: [{ id: "missing-backfill" }] });
+  if (target.includes("/messages/missing-")) return new Response(null, { status: 404 });
+  throw new Error(`Unexpected URL ${target}`);
+};
+(async () => {
+  const row = put("gmail_connections", { email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("refresh-token-fixture", key), historyId: "100", syncGeneration: 0 });
+  await sync.handler(ctx);
+  assert.equal(row.inboundHistoryGap, true, "missing history message records an admin-visible gap");
+  assert.equal(row.historyId, "200");
+  await db.patch(row._id, { inboundHistoryGap: undefined, backfillRequired: true });
+  await sync.handler(ctx);
+  assert.equal(row.inboundHistoryGap, true, "missing backfill message records the gap before completing the page");
+  assert.equal(row.historyId, "300");
+  await db.patch(row._id, { inboundHistoryGap: undefined, syncGeneration: 10, syncLeaseUntil: Date.now() + 60_000, syncPendingMessageIds: ["missing-history"] });
+  assert.equal(await connection.recordMissingGmailMessage.handler({ db }, { generation: 9, messageId: "missing-history", historical: false }), false);
+  assert.equal(row.inboundHistoryGap, undefined, "stale leases cannot record or acknowledge a gap");
+  assert.deepEqual(row.syncPendingMessageIds, ["missing-history"]);
+  console.log("Gmail missing message history, backfill and stale lease gaps passed");
+})().catch(error => { console.error(error); process.exitCode = 1; });

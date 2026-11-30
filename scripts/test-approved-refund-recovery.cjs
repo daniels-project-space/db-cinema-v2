@@ -4,7 +4,7 @@ const refunds = new Map();
 let creates = 0, approvalGets = 0, approvalState = 'pending_approval', transientGet = false;
 class Stripe {
   constructor() {
-    this.paymentIntents = { retrieve: async id => id === 'pi_hold' ? { id, status: 'canceled', amount_received: 0 } : { id, status: 'succeeded', amount_received: 4500 } };
+    this.paymentIntents = { retrieve: async id => id === 'pi_hold' ? { id, status: 'canceled', amount_received: 0 } : { id, status: 'succeeded', currency: 'gbp', amount_received: 4500 } };
     this.refunds = {
       list: ({ payment_intent }) => ({ async *[Symbol.asyncIterator]() { for (const r of refunds.values()) if (r.payment_intent === payment_intent) yield r; } }),
       retrieve: async id => { if (!refunds.has(id)) throw Error('Missing receipt'); return refunds.get(id); },
@@ -27,14 +27,17 @@ const helper = load('convex/lib/approvedRefund.ts'), requests = load('convex/ren
 const account = put('accounts', { email: 'changed@rental-test.invalid' });
 const b = put('bookings', { accountId: account._id, status: 'confirmed', guestEmail: 'old@rental-test.invalid',
   stripePaymentIntentId: 'pi_main', stripeDepositIntentId: 'pi_hold', depositHoldStatus: 'held', depositHoldAmount: 100,
-  total: 45, depositAmount: 25, currency: 'GBP', lineItems: [{ listingId: 'camera', title: 'Camera', qty: 1,
-    lineTotal: 20, start: Date.UTC(2030, 10, 1), end: Date.UTC(2030, 10, 2) }] });
+  paidConfirmedAt: Date.now(), verificationProvider: 'didit', idVerifyStatus: 'verified', idVerificationSource: 'didit', idVerifiedAt: Date.now(),
+  verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' },
+  total: 45, depositAmount: 25, currency: 'GBP', pickupTime: '10:00', returnTime: '18:00', lineItems: [{ listingId: 'camera', title: 'Camera', qty: 1,
+    lineTotal: 20, start: Math.floor(Date.now()/86400000)*86400000+30*86400000, end: Math.floor(Date.now()/86400000)*86400000+31*86400000 }] });
 const stock = put('reservations', { bookingId: b._id, source: 'site', status: 'confirmed' });
 put('sessions', { token: 'renter', accountId: account._id, expiresAt: Date.now() + 60000 });
 const other = put('accounts', { email: 'old@rental-test.invalid' });
 put('sessions', { token: 'other', accountId: other._id, expiresAt: Date.now() + 60000 });
 const ctx = { db, scheduler: { runAfter: async () => {} },
   runQuery: async (ref, args) => {
+    if (ref === 'rentalRequests.blockingActionsInternal') return requests.blockingActionsInternal.handler(ctx, args);
     if (ref.startsWith('bookings.')) return bookings[ref.split('.')[1]].handler(ctx, args);
     if (ref.startsWith('cancellationRecovery.')) return recovery[ref.split('.')[1]].handler(ctx, args);
     if (ref.startsWith('operatorCancellationState.')) return load('convex/operatorCancellationState.ts')[ref.split('.')[1]].handler(ctx,args);
@@ -49,7 +52,7 @@ const ctx = { db, scheduler: { runAfter: async () => {} },
 };
 ctx.runAction=async(ref,args)=>{assert.equal(ref,'operatorCancellation.reconcile');return load('convex/operatorCancellation.ts').reconcile.handler(ctx,args)};
 (async () => {
-  await requests.submit.handler(ctx,{token:'renter',bookingId:b._id,requestId:'approved-cancellation-request-01',kind:'cancel',detail:'Please cancel this booking and settle under the agreed terms.'});
+  await requests.submit.handler(ctx,{token:'renter',bookingId:b._id,requestId:'approved-cancellation-request-01',kind:'cancel',detail:'Please cancel this booking and settle under the agreed terms.',displayedCancellationKind:'full_refund',displayedCancellationVersion:'2026-10-v10'});
   const linked=await db.query('rental_change_requests').withIndex('by_booking',q=>q.eq('bookingId',b._id)).first();
   await requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id,id:linked._id,decision:'approved',note:'We agree to arrange cancellation under your accepted terms.'});
   const args = { changeRequestId: linked._id, token: process.env.ADMIN_TOKEN, bookingId: b._id, reason: 'Explicit owner cancellation' };
@@ -90,6 +93,13 @@ ctx.runAction=async(ref,args)=>{assert.equal(ref,'operatorCancellation.reconcile
 
   const receipt = { paymentIntentId: 'pi_main', amountPence: 4500, attemptedAt: Date.now(), status: 'unknown' };
   const sb = new Stripe(), base = { currency: 'GBP', idempotencyKey: 'fixture', now: Date.now(), persist: async () => {} };
+  await assert.rejects(helper.recoverApprovedRefund(sb,{...receipt,approvalRequestId:'apreq_bad/../else'},base),/does not match/);
+  const previousState=approvalState;approvalState='pending_approval';const originalRaw=sb.rawRequest.bind(sb);sb.rawRequest=async(...args)=>({...await originalRaw(...args),dashboard_url:'https://evil.invalid/approval'});
+  assert.equal((await helper.recoverApprovedRefund(sb,{...receipt,approvalRequestId:'apreq_fixture',approvalUrl:'https://evil.invalid/approval'},base)).approvalUrl,undefined,'untrusted saved approval link cannot survive recovery');sb.rawRequest=originalRaw;approvalState=previousState;
+  const originalReceipt=refunds.get('re_approved');refunds.set('re_approved',{...originalReceipt,id:'re_another'});
+  await assert.rejects(helper.recoverApprovedRefund(sb,{...receipt,stripeRefundId:'re_approved'},base),/does not match/,'stored refund ID must match retrieved refund');
+  await assert.rejects(helper.recoverApprovedRefund(sb,{...receipt,approvalRequestId:'apreq_fixture'},base),/does not match/,'approval result ID must match retrieved refund');
+  refunds.set('re_approved',originalReceipt);
   for (const patch of [{ payment_intent: 'pi_else' }, { amount: 4501 }, { currency: 'usd' }, { id: 'not_a_refund' }]) {
     const original = refunds.get('re_approved'); refunds.set('re_approved', { ...original, ...patch });
     await assert.rejects(helper.recoverApprovedRefund(sb, { ...receipt, approvalRequestId: 'apreq_fixture' }, base), /does not match/);

@@ -25,7 +25,7 @@ function clock(total: number) {
 const EXIT_MS = 420;
 
 export function GafferDock() {
-  const { state, speaking, secs, end, dockOpen, setDockOpen } = useGafferSession();
+  const { state, speaking, secs, end, dockOpen, setDockOpen, voiceRecovery } = useGafferSession();
   const ref = useRef<HTMLDivElement>(null);
 
   const live = state === "live";
@@ -86,8 +86,8 @@ export function GafferDock() {
         </span>
         <span className="ml-auto tabular-nums text-xs text-white/60">{clock(secs)}</span>
       </div>
-      <p className="px-4 py-2 text-xs leading-relaxed text-white/60">
-        Gaffer can show gear and fill your basket while you talk.
+      <p className="px-4 py-2 text-xs leading-relaxed text-white/60" role={voiceRecovery ? "status" : undefined}>
+        {voiceRecovery || "Gaffer can show gear and fill your basket while you talk."}
       </p>
       <button
         onClick={() => { void end(); }}

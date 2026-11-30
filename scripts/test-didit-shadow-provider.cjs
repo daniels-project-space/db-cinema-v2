@@ -1,0 +1,38 @@
+const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
+const validity=h.load('shared/verificationPickupValidity.ts');
+h.setMock('../shared/verificationPickupValidity',{...validity,PROPOSED_DATE_REVERIFICATION_READY:true,verificationProposalStillValid:(booking,now)=>!!booking.verificationRenewalProposal&&booking.verificationRenewalProposal.snapshot===validity.verificationProposalSnapshot(booking)&&validity.proposedVerificationRenewalAllowed(booking,booking.verificationRenewalProposal.start,now)});
+Object.assign(process.env,{DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture-workflow',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture-app',DIDIT_ENVIRONMENT:'sandbox'});
+const shadow=h.load('convex/diditShadow.ts'),bookings=h.load('convex/bookings.ts'),didit=h.load('convex/didit.ts');
+const now=Date.now(),day=86400000,today=Math.floor(now/day)*day,jobs=[];
+function fixture(email){const account=h.put('accounts',{email}),booking=h.put('bookings',{accountId:account._id,guestEmail:email,status:'confirmed',paidConfirmedAt:now-1000,checkoutPaidAt:now-1000,accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:now-30*day,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditSessionId:'old-session',lineItems:[{listingId:'camera',start:today+30*day,end:today+31*day,pickupTime:'10:00',qty:1}]});booking.verificationRenewalProposal={start:today+70*day,snapshot:validity.verificationProposalSnapshot(booking),createdAt:now};return {account,booking};}
+const ctx={db:h.db,scheduler:{runAfter:async(...args)=>jobs.push(args)},runQuery:async(ref,args)=>{if(ref==='accounts._ownsRental')return args.token==='owner';if(ref==='bookings.verificationAccess')return bookings.verificationAccess.handler(ctx,args);if(ref==='diditShadow.creationState')return shadow.creationState.handler(ctx,args);if(ref==='diditShadow.providerSource')return shadow.providerSource.handler(ctx,args);if(ref==='diditShadow.renterState')return shadow.renterState.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{const name=ref.split('.')[1];if(!shadow[name])throw Error('Unexpected mutation '+ref);return shadow[name].handler(ctx,args)}};
+let postBody,postCount=0,failPost=false,providerSession='shadow-session-123';
+global.fetch=async(url,options={})=>{if(options.method==='POST'){postCount++;postBody=JSON.parse(options.body);if(failPost)throw Error('timeout');providerSession=postCount===1?'shadow-session-123':'shadow-session-456';return {ok:true,json:async()=>({session_id:providerSession,workflow_id:'fixture-workflow',url:`https://verify.didit.me/session/${providerSession}`})}}if(String(url).includes('/sessions/'))return {ok:true,json:async()=>({results:[{session_id:'recovered-session-1',session_kind:'user',vendor_data:postBody.vendor_data}],next:null})};return {ok:true,json:async()=>({session_id:failPost?'recovered-session-1':providerSession,session_kind:'user',workflow_id:'fixture-workflow',vendor_data:postBody.vendor_data,metadata:postBody.metadata,contact_details:postBody.contact_details,status:'In Progress',session_url:`https://verify.didit.me/session/${failPost?'recovered-session-1':providerSession}`})}};
+(async()=>{
+ const first=fixture('first@example.invalid'),before=JSON.stringify(first.booking);
+ await assert.rejects(didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'other'}),/sign in/i);assert.equal(postCount,0);
+ const result=await didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'owner'});assert.match(result.url,/shadow-session-123/);assert.equal(postCount,1);assert.equal(JSON.stringify(first.booking),before,'provider creation never changes the original booking');
+ const resumed=await didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'owner'});assert.equal(resumed.url,result.url);assert.equal(postCount,1,'reopening reuses the exact provider session');
+ let ownershipReads=0;const revokedResumeCtx={...ctx,runQuery:async(ref,args)=>ref==='accounts._ownsRental'?++ownershipReads===1:ctx.runQuery(ref,args)};
+ await assert.rejects(didit.shadowBookingSession.handler(revokedResumeCtx,{bookingId:first.booking._id,accountToken:'owner'}),/changed/i,'a revoked account token cannot receive the resumed session');assert.equal(postCount,1);
+ const firstPostBody=postBody,revoked=fixture('revoked@example.invalid');ownershipReads=0;const revokedCreateCtx={...ctx,runQuery:async(ref,args)=>ref==='accounts._ownsRental'?++ownershipReads===1:ctx.runQuery(ref,args)};
+ await assert.rejects(didit.shadowBookingSession.handler(revokedCreateCtx,{bookingId:revoked.booking._id,accountToken:'owner'}),/sign in/i,'a token revoked during provider creation cannot receive the session');
+ const bound=await shadow.renterState.handler(ctx,{bookingId:revoked.booking._id,accountId:revoked.account._id});assert(bound?.sessionId,'the created session remains recoverable');const postCountAfterRevocation=postCount;assert.equal((await didit.shadowBookingSession.handler(ctx,{bookingId:revoked.booking._id,accountToken:'owner'})).url,'https://verify.didit.me/session/shadow-session-456');assert.equal(postCount,postCountAfterRevocation,'a renewed login resumes without another provider POST');postBody=firstPostBody;providerSession='shadow-session-123';
+ const firstShadow=(h.tables.get('didit_shadow_verifications')??[]).find(row=>row.bookingId===first.booking._id);
+ assert(await shadow.renterState.handler(ctx,{bookingId:first.booking._id,accountId:first.account._id}));
+ first.booking.lineItems[0].returnTime='17:00';
+ assert.equal(await shadow.renterState.handler(ctx,{bookingId:first.booking._id,accountId:first.account._id}),null,'changing an item return time makes the open proposal stale');
+ delete first.booking.lineItems[0].returnTime;
+ first.booking.returnTime='18:00';
+ assert.equal(await shadow.renterState.handler(ctx,{bookingId:first.booking._id,accountId:first.account._id}),null,'changing the rental return time makes the open proposal stale');
+ delete first.booking.returnTime;
+ first.booking.lineItems[0].returnTime=null;
+ assert.equal(await shadow.renterState.handler(ctx,{bookingId:first.booking._id,accountId:first.account._id}),null,'an explicit null must not masquerade as an inherited return time');
+ delete first.booking.lineItems[0].returnTime;
+ await didit.reconcileShadowDecision.handler(ctx,{shadowId:firstShadow._id,attempt:0});assert.equal(firstShadow.mappedStatus,'processing');assert.equal(firstShadow.needsReconciliation,false);assert.equal(JSON.stringify(first.booking),before,'provider reconciliation cannot approve or change the existing booking');
+ const second=fixture('second@example.invalid');failPost=true;
+ await assert.rejects(didit.shadowBookingSession.handler(ctx,{bookingId:second.booking._id,accountToken:'owner'}),/timeout/);
+ const saved=(h.tables.get('didit_shadow_verifications')??[]).find(row=>row.bookingId===second.booking._id);assert.equal(saved.state,'unknown');assert(second.account.activeDiditShadow);
+ const previousPosts=postCount;await didit.recoverShadowCreation.handler(ctx,{shadowId:saved._id,attemptId:saved.attemptId,attempt:0});assert.equal(saved.state,'open');assert.equal(saved.sessionId,'recovered-session-1');assert.equal(postCount,previousPosts,'recovery reads the original attempt and never posts another session');
+ console.log('PASS shadow provider action: owner authorization, resume, ambiguous POST recovery and no duplicate creation. Simulated provider only.');
+})().catch(error=>{console.error(error);process.exitCode=1});

@@ -2,6 +2,9 @@ export type MembershipSelection = {
   tier: string;
   intro: "trial" | "none";
   termsAccepted: boolean;
+  /** Current account Terms and Privacy versions accepted with the rental consent. */
+  accountTermsAcceptedVersion?: string;
+  privacyNoticeAcceptedVersion?: string;
 };
 /** An offer preview can survive only a membership toggle. Changes to the kit,
  * dates, identity, benefits, delivery or promotion invalidate it immediately.
@@ -26,8 +29,8 @@ export function accountPricingContext(account?: {
   membershipIntroUsed?: boolean;
   membershipPaidThrough?: number | null;
   membershipTrialEnd?: number | null;
-  earnedCredit?: number;
-  refundCredit?: number;
+  earnedCredit?: number | null;
+  refundCredit?: number | null;
   loyaltyPercent?: number;
 } | null) {
   return JSON.stringify([

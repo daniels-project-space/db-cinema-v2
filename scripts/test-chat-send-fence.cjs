@@ -1,0 +1,23 @@
+const assert=require('node:assert/strict');
+const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
+const chat=load('convex/chat.ts'),rentalChat=load('convex/rentalChat.ts');
+const ctx={db,scheduler:{runAfter:async()=>{}}};
+process.env.ADMIN_TOKEN='fence-admin';
+(async()=>{
+ const account=put('accounts',{email:'fence@example.invalid'});
+ put('sessions',{token:'fence-renter',accountId:account._id,expiresAt:Date.now()+60000});
+ const owner={token:'fence-admin',accountId:account._id,admin:true,requestId:'owner-fence-test-00001'};
+ assert.deepEqual(await rentalChat.reconcileSendAttempt.handler(ctx,owner),{state:'abandoned'});
+ await assert.rejects(rentalChat.sendOwner.handler(ctx,{token:owner.token,accountId:account._id,requestId:owner.requestId,text:'Must not be sent'}),/attempt was closed/);
+ const sent={...owner,requestId:'owner-fence-test-00002'};
+ await rentalChat.sendOwner.handler(ctx,{token:sent.token,accountId:account._id,requestId:sent.requestId,text:'Already sent'});
+ assert.deepEqual(await rentalChat.reconcileSendAttempt.handler(ctx,sent),{state:'sent'});
+ await rentalChat.sendOwner.handler(ctx,{token:sent.token,accountId:account._id,requestId:sent.requestId,text:'Already sent'});
+ assert.equal(tables.get('messages').filter(row=>row.clientRequestId===sent.requestId).length,1);
+ await assert.rejects(rentalChat.reconcileSendAttempt.handler(ctx,{...owner,token:'invalid'}),/unauthorized/i);
+ await assert.rejects(rentalChat.reconcileSendAttempt.handler(ctx,{...owner,admin:false,token:'fence-renter',accountId:'another-account'}),/unavailable/i);
+ const renter={token:'fence-renter',accountId:account._id,admin:false,requestId:'renter-fence-test-00001'};
+ assert.deepEqual(await rentalChat.reconcileSendAttempt.handler(ctx,renter),{state:'abandoned'});
+ await assert.rejects(chat.send.handler(ctx,{token:renter.token,requestId:renter.requestId,text:'Must not be sent'}),/attempt was closed/);
+ console.log('PASS direct chat fence: both send paths, sent-before-abandon and abandon-before-send, ownership and admin checks; synthetic handlers only.');
+})().catch(error=>{console.error(error);process.exitCode=1});

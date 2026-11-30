@@ -1,0 +1,40 @@
+const assert = require('node:assert/strict');
+const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
+const { continueDiditReviewAlertCleanup } = load('convex/bookings.ts');
+const scheduled = [];
+const ctx = { db, scheduler: { runAfter: async (delay, ref, args) => scheduled.push({ delay, ref, args }) } };
+
+async function main() {
+  const through = Date.now();
+  const booking = put('bookings', { idVerifyStatus: 'verified', verificationEvidenceRevision: 1 });
+  const other = put('bookings', { idVerifyStatus: 'verified' });
+  const alert = (bookingId, title, createdAt = through - 1) => put('admin_notifications', { bookingId, kind: 'verification_failure', title, createdAt, read: false });
+  const review = [];
+  for (const title of ['Didit review needed', 'Verification needs review']) for (let index = 0; index < 205; index++) review.push(alert(booking._id, title));
+  const unrelated = Array.from({ length: 250 }, () => alert(booking._id, 'Verification configuration needs attention'));
+  const otherBooking = alert(other._id, 'Didit review needed');
+  const later = alert(booking._id, 'Didit review needed', through + 1);
+  await continueDiditReviewAlertCleanup.handler(ctx, { bookingId: booking._id, through, expectedRevision: 1 });
+  assert.equal(review.filter(row => row.read).length, 200, 'Each indexed title is processed in a bounded batch');
+  assert.equal(scheduled.length, 1, 'Remaining alerts schedule continuation');
+  const staleContinuation = scheduled.shift().args;
+  await db.patch(booking._id, { idVerifyStatus: 'manual_review', verificationEvidenceRevision: 2 });
+  await continueDiditReviewAlertCleanup.handler(ctx, staleContinuation);
+  assert.equal(review.filter(row => row.read).length, 200, 'A new open review fences stale cleanup');
+  await db.patch(booking._id, { idVerifyStatus: 'verified', verificationEvidenceRevision: 3 });
+  await continueDiditReviewAlertCleanup.handler(ctx, staleContinuation);
+  assert.equal(review.filter(row => row.read).length, 200, 'A reopened and resolved review in the same millisecond fences the previous revision');
+  await continueDiditReviewAlertCleanup.handler(ctx, { bookingId: booking._id, through, expectedRevision: 3 });
+  const concurrent = scheduled[0];
+  if (concurrent) await Promise.all([continueDiditReviewAlertCleanup.handler(ctx, concurrent.args), continueDiditReviewAlertCleanup.handler(ctx, concurrent.args)]);
+  while (scheduled.length) await continueDiditReviewAlertCleanup.handler(ctx, scheduled.shift().args);
+  assert(review.every(row => row.read), 'All older review alerts eventually resolve despite unrelated alerts');
+  assert(unrelated.every(row => !row.read));
+  assert.equal(otherBooking.read, false);
+  assert.equal(later.read, false, 'Alerts created after the transition remain unread');
+  await continueDiditReviewAlertCleanup.handler(ctx, { bookingId: booking._id, through, expectedRevision: 3 });
+  assert.equal(scheduled.length, 0, 'Replay is idempotent');
+  assert.equal(tables.get('admin_notifications').length, 662);
+  console.log('PASS bounded Didit alert cleanup: unrelated alerts, continuation, reopened review and replay');
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

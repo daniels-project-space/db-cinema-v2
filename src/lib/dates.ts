@@ -4,8 +4,23 @@ const pad = (n: number) => String(n).padStart(2, "0");
 
 export const iso = (y: number, m: number, d: number) => `${y}-${pad(m + 1)}-${pad(d)}`;
 
+export function londonDateIso(at: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(at);
+  const value = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? "";
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
+
+export function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = Date.parse(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value;
+}
+
 /** Parse a YYYY-MM-DD (or full ISO datetime) to ms; 0 if invalid. */
 export const dayMs = (d: string) => {
+  if (typeof d !== "string" || !isCalendarDate(d.slice(0, 10)) || (d.length > 10 && d[10] !== "T")) return 0;
   const t = Date.parse(/T/.test(d) ? d : d + "T00:00:00Z");
   return Number.isNaN(t) ? 0 : t;
 };

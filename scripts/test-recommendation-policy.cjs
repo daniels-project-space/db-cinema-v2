@@ -187,6 +187,8 @@ const window={start:'2026-11-20',end:'2026-11-21',pickupTime:'10:00',returnTime:
  listing({...containedZoom,demandScore:9999});
  const firstWide=listing({...wide,demandScore:500});
  const duplicateWide=listing({...wide,demandScore:499});
+ const unmapped=listing({...wide,title:'Sony 14mm f/1.8 GM lens',components:[],demandScore:10000});
+ const malformed=listing({...wide,title:'Sony 20mm f/1.8 G lens',components:[{inventoryUnitId:'',qty:1}],demandScore:10000});
  listing({...wide,specs:{...wide.specs,mount:'RF'},demandScore:1000});
  listing({...wide,title:'Unidentified 16-35mm lens',specs:{...wide.specs,coverage:null},demandScore:1000});
  listing({itemType:'battery',title:'Gimbal battery',specs:{batteryType:'gimbal'},demandScore:1000});
@@ -202,6 +204,7 @@ const window={start:'2026-11-20',end:'2026-11-21',pickupTime:'10:00',returnTime:
  assert(!ownerEvidence.some(item=>item.slug==='unreviewed-pair'),'owner-review-needed kits cannot certify an automatic pairing');
  assert(p.verifiedGimbalPair(gimbal,[body,lens],ownerEvidence));
  const recs=await load('convex/recommendations.ts').forContext.handler({db},{slug:selected.slug,limit:8});
+ assert(!recs.some(i=>i._id===unmapped._id||i._id===malformed._id),'unmapped or malformed items cannot be presented as bookable complements');
  assert(!recs.some(i=>i.title===lens.title),'included GM must not be recommended again');
  assert(!recs.some(i=>i.title===containedZoom.title),'live complementary handler rejects a wholly covered zoom despite high demand');
  assert.equal(recs.filter(i=>i._id===firstWide._id||i._id===duplicateWide._id).length,1,'physical aliases deduplicate within returned list');

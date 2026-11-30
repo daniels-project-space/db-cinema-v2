@@ -17,6 +17,8 @@ async function cleanup() {
 for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => cleanup().finally(() => process.exit(code)));
 async function main() {
   for (const name of ['convex', 'shared', 'src/lib']) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  fs.mkdirSync(path.join(workspace, 'src/components/admin'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'src/components/admin/accountControlSearch.ts'), path.join(workspace, 'src/components/admin/accountControlSearch.ts'));
   for (const name of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'dir');
   fs.rmSync(path.join(workspace, 'convex/crons.ts'), { force: true });

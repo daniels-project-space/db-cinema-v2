@@ -1,0 +1,21 @@
+const assert = require("node:assert/strict");
+const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
+const bookings = load("convex/bookings.ts");
+process.env.ADMIN_TOKEN = "fixture-admin";
+const booking = put("bookings", { status: "pending_verification", verificationProvider: "didit", diditSessionId: "fixture-session", noHandoverClosureFence: { decisionId: "decision-1", decidedAt: Date.now() - 1 }, lineItems: [] });
+const ctx = { db, scheduler: { runAfter: async () => { throw Error("must not schedule"); } } };
+(async () => {
+  const original = structuredClone(booking);
+  const decision = await bookings.setDiditResult.handler(ctx, { bookingId: booking._id, sessionId: "fixture-session", eventId: "late-event", eventAt: Date.now(), status: "verified", providerStatus: "Approved", poaPostcodes: [] });
+  assert.equal(decision, false);
+  assert.equal(await bookings.setDiditSession.handler(ctx, { bookingId: booking._id, sessionId: "new-session" }), false);
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx, { bookingId: booking._id, claimId: "fixture-claim" }), { kind: "unavailable" });
+  assert.equal(await bookings.reuseVerificationCandidate.handler(ctx, { bookingId: booking._id }), null);
+  const source = put("bookings", { diditSessionId: "source-session", idVerifiedAt: 1 });
+  assert.equal(await bookings.applyVerificationReuse.handler(ctx, { bookingId: booking._id, sourceBookingId: source._id, sourceSessionId: "source-session", sourceEventId: null, sourceEventAt: null, sourceManualDecisionAt: null, sourceVerifiedAt: 1 }), false);
+  await assert.rejects(bookings.adminSetStatus.handler(ctx, { token: "fixture-admin", bookingId: booking._id, status: "active" }), /closed without handover/);
+  await assert.rejects(bookings.adminAllowLateVerification.handler(ctx, { token: "fixture-admin", bookingId: booking._id, reason: "Checked with the renter" }), /closed without handover/);
+  assert.deepEqual(booking, original);
+  assert.equal((tables.get("rental_handover_receipts") ?? []).length, 0);
+  console.log("PASS no-handover decision fence: provider result, handover and late override");
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,3 +1,5 @@
+import { displayListingTitle } from "../../shared/verifiedRentalCopy";
+
 export const RENTAL_STAGES = [
   "pending_payment",
   "pending_verification",
@@ -15,9 +17,11 @@ export const RENTAL_STAGE_LABELS: Record<string, string> = {
   cancelled: "Cancelled",
 };
 export function rentalTitle(title: string): string {
-  const first = title.split(/\s+\+\s+|\s*\|\s*|\s*\(/)[0].trim();
-  const words = first.split(/\s+/);
-  return words.length > 8 ? words.slice(0, 8).join(" ") + "…" : first;
+  return displayListingTitle(title);
+}
+export function requestDate(value: unknown): Date | null {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < Date.UTC(2000, 0, 1) || !Number.isFinite(new Date(value).getTime())) return null;
+  return new Date(value);
 }
 export function rentalDate(start: number, end: number): string {
   const f = (d: number) =>

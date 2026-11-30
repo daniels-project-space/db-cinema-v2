@@ -1,4 +1,5 @@
-import { creditDebit,usableCredit } from "./lib/creditLedger";
+import { creditDebit } from "./lib/creditLedger";
+import { availableCreditRows } from "./lib/checkoutCredit";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import {internal} from "./_generated/api";
@@ -54,6 +55,8 @@ export const expire = internalMutation({
         ctx.db.query("bookings").withIndex("by_guestEmail_status",q=>q.eq("guestEmail",account.email).eq("status","pending_verification")).take(101),
       ]):[[],[],[],[]];
       if([linked,legacy,verifiedLinked,verifiedLegacy].some(rows=>rows.length>100))continue;
+      const operations=await ctx.db.query("rental_credit_reservations").withIndex("by_account_state",q=>q.eq("accountId",c.accountId).eq("state","reserved")).take(501);
+      if(operations.length>500||operations.some(operation=>operation.allocations.some(allocation=>allocation.creditId===c._id)))continue;
       const pending=[...linked,...legacy.filter(b=>b.accountId==null),...[...verifiedLinked,...verifiedLegacy.filter(b=>b.accountId==null)].filter(b=>b.checkoutCreditState!=="spent"&&!b.paidConfirmedAt)];
       const reserved=pending.some(b=>b._creationTime<c.expiresAt&&(b.creditAllocations?b.creditAllocations.some(a=>a.creditId===c._id&&a.amount>0):((b.creditApplied??0)-(b.membershipCreditApplied??0))>0));
       if(reserved)continue;
@@ -71,14 +74,8 @@ export const expire = internalMutation({
 export const _balance = internalQuery({
   args: { accountId: v.id("accounts") },
   handler: async (ctx, { accountId }) => {
-    const now = Date.now();
-    const rows = await ctx.db
-      .query("credits")
-      .withIndex("by_account", (q) => q.eq("accountId", accountId))
-      .collect();
-    return rows
-      .filter((c) => c.status === "active" && c.expiresAt > now)
-      .reduce((n, c) => n + usableCredit(c), 0);
+    const rows = await availableCreditRows(ctx, accountId);
+    return rows.reduce((sum: number, row: any) => sum + row.availablePence, 0) / 100;
   },
 });
 
@@ -87,23 +84,21 @@ export const _balance = internalQuery({
 export const redeem = internalMutation({
   args: { accountId: v.id("accounts"), amount: v.number() },
   handler: async (ctx, { accountId, amount }) => {
-    if (amount <= 0) return { redeemed: 0 };
-    const now = Date.now();
-    const rows = (
-      await ctx.db.query("credits").withIndex("by_account", (q) => q.eq("accountId", accountId)).collect()
-    )
-      .filter((c) => c.status === "active" && c.expiresAt > now && c.remaining > 0)
-      .sort((a, b) => a.expiresAt - b.expiresAt);
-    let need = amount;
+    const amountPence = Math.round(amount * 100);
+    if (!Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(amountPence) || Math.abs(amount * 100 - amountPence) > 1e-7) throw Error("Invalid account-credit amount.");
+    if (amount === 0) return { redeemed: 0 };
+    const rows = await availableCreditRows(ctx, accountId);
+    let need = amountPence;
     let used = 0;
     for (const c of rows) {
       if (need <= 0) break;
-      const take = Math.min(usableCredit(c), need);
-      const debit = creditDebit(c,take);
+      const take = Math.min(c.availablePence, need);
+      if (take <= 0) continue;
+      const debit = creditDebit(c,take / 100);
       await ctx.db.patch(c._id, debit.patch);
       need -= take;
       used += take;
     }
-    return { redeemed: used };
+    return { redeemed: used / 100 };
   },
 });

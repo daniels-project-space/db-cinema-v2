@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const {load, db, put, tables} = require('./lib/rentalTestHarness.cjs');
+const {load, db, put, tables, putFreshSharedStock} = require('./lib/rentalTestHarness.cjs');
 const bookings = load('convex/bookings.ts'), availability = load('convex/availability.ts');
 const {assertRentalInventory} = load('convex/lib/rentalInventory.ts');
 const {reservationOccupancy} = load('convex/lib/reservationOccupancy.ts');
@@ -14,12 +14,29 @@ const line = (listing,qty=1) => ({listingId:listing._id,title:listing.title,qty,
 const holds = booking => (tables.get('reservations')??[]).filter(r=>r.bookingId===booking._id&&r.status==='hold');
 const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookingId:booking._id,ttlMs});
 (async()=>{try{
+ putFreshSharedStock();
+ const idA='00000000-0000-4000-8000-000000000001',idB='00000000-0000-4000-8000-000000000002';
+ const identified=put('bookings',{status:'pending_payment',lineItems:[{...line(body),lineInstanceId:idA},{...line(body),lineInstanceId:idB}]});
+ assert.deepEqual(await reserve(identified),{created:2,alreadyReserved:false});
+ assert.deepEqual(holds(identified).map(row=>row.lineInstanceId).sort(),[idA,idB],'Identical physical lines retain separate identities');
+ identified.lineItems.reverse();
+ assert.deepEqual(await reserve(identified),{created:0,alreadyReserved:true},'Reordering identified lines is replay-safe');
+ holds(identified)[0].lineInstanceId='other-line';
+ await assert.rejects(()=>reserve(identified),/reservation has changed/,'Conflicting identified allocations require reconciliation');
+ holds(identified).forEach(row=>delete row.lineInstanceId);
+ assert.deepEqual(await reserve(identified),{created:0,alreadyReserved:true},'Historical unidentified holds remain unknown and replayable');
+ const mixed=put('bookings',{status:'pending_payment',lineItems:[{...line(body),lineInstanceId:idA},line(body)]});
+ assert.deepEqual(await reserve(mixed),{created:2,alreadyReserved:false});
+ assert.deepEqual(await reserve(mixed),{created:0,alreadyReserved:true},'A partially identified legacy booking replays without inventing an identity');
+ const mixedRow=holds(mixed).find(row=>!row.lineInstanceId); mixedRow.lineInstanceId=idB;
+ await assert.rejects(()=>reserve(mixed),/reservation has changed/,'A mixed allocation cannot gain an invented identity on replay');
  const capacity=await availability.forListing.handler(ctx,{listingId:kit._id,start,end});
  assert.equal(capacity.owned,1);assert.equal(capacity.available,1,'The kit count is bounded by its two-battery component, not the last raw stock count');
  const first = put('bookings',{status:'pending_payment',lineItems:[line(kit),line(body)]});
  assert.deepEqual(await reserve(first),{created:3,alreadyReserved:false});
  const original = JSON.stringify(holds(first));
  clock += 3600000;
+ putFreshSharedStock();
  assert.deepEqual(await reserve(first,120000),{created:0,alreadyReserved:true});
  assert.equal(JSON.stringify(holds(first)),original,'Expired markers on unresolved payment remain identical; retries neither duplicate nor extend them');
  first.lineItems.reverse();
@@ -63,6 +80,10 @@ const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookin
  await guard(marketing,/no longer available/);
  assert.equal((await availability.forListing.handler(ctx,{listingId:marketing._id,start,end})).available,0,'Gaffer and other single-listing availability callers must not promise marketing stock');
  assert.equal((await availability.forCart.handler(ctx,{items:[{listingId:marketing._id,start,end}]}))[marketing._id].ok,false);
+ const suppressed=put('listings',{title:'Suppressed camera',active:true,suppressed:true,components:[{inventoryUnitId:available._id,qty:1}]});
+ await guard(suppressed,/no longer available/);
+ assert.equal((await availability.forListing.handler(ctx,{listingId:suppressed._id,start,end})).available,0,'Suppressed catalogue records cannot be reserved even when their physical stock mapping is valid');
+ assert.equal((await availability.forCart.handler(ctx,{items:[{listingId:suppressed._id,start,end}]}))[suppressed._id].ok,false,'Suppressed catalogue records remain unavailable through cart availability');
  const invalidDates=put('bookings',{status:'pending_payment',lineItems:[{...line(availableListing),start:end,end:start}]});await assert.rejects(()=>reserve(invalidDates),/Invalid rental/);assert.equal(holds(invalidDates).length,0);
  const invalidQuantity=put('bookings',{status:'pending_payment',lineItems:[line(availableListing,0)]});await assert.rejects(()=>reserve(invalidQuantity),/Invalid rental/);
  await assertRentalInventory(ctx,[line(availableListing)]);
@@ -82,18 +103,58 @@ const reserve = (booking,ttlMs=60000) => bookings.placeHolds.handler(ctx,{bookin
  }
  const pendingUnit=put('inventory_units',{name:'Paid pending fixture',active:true,quantityOwned:1});
  const pendingListing=put('listings',{title:'Paid pending fixture',active:true,components:[{inventoryUnitId:pendingUnit._id,qty:1}]});
- const pendingLine=line(pendingListing),pendingBooking=put('bookings',{status:'pending_payment',verificationProvider:'didit',idVerifyStatus:'required',stripeCheckoutSessionId:'cs_paid_pending_fixture',lineItems:[pendingLine]});
+ const pendingLine=line(pendingListing),pendingBooking=put('bookings',{status:'pending_payment',verificationProvider:'didit',idVerifyStatus:'required',stripeCheckoutSessionId:'cs_paid_pending_fixture',lineItems:[pendingLine],total:100,currency:'GBP'});
+ pendingBooking.itemPaymentLedgerVersion=1;pendingBooking.checkoutLineFunding=[{listingId:pendingLine.listingId,start:pendingLine.start,end:pendingLine.end,qty:pendingLine.qty,gross:100,discount:0,membershipCredit:0,accountCredit:0,card:100}];
  const pendingHold=put('reservations',{bookingId:pendingBooking._id,inventoryUnitId:pendingUnit._id,listingId:pendingListing._id,start:pendingLine.start,end:pendingLine.end,qty:1,source:'site',status:'hold',holdExpiresAt:clock-1});
  assert.equal(await reservationOccupancy(ctx,pendingHold),null,'Even an expired checkout marker remains advisory until the verified Stripe receipt arrives');
  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,1,'An unpaid basket stays available to other renters');
- await bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:pendingBooking._id,sessionId:'cs_paid_pending_fixture',paymentIntentId:'pi_paid_pending_fixture'});
+ await bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:pendingBooking._id,sessionId:'cs_paid_pending_fixture',paymentIntentId:'pi_paid_pending_fixture',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'});
+ assert.deepEqual(pendingBooking.itemPaymentLedger,[{listingId:pendingLine.listingId,qty:pendingLine.qty,sources:[{paymentIntentId:'pi_paid_pending_fixture',amountPence:10000}]}],'a verified receipt binds each new checkout line to its real card payment');
+ const expiredSwap=put('rental_item_swaps',{bookingId:pendingBooking._id,status:'expired'});
+ const expiredAmendment=put('reservations',{bookingId:pendingBooking._id,inventoryUnitId:pendingUnit._id,listingId:pendingListing._id,start,end,qty:1,source:'site',status:'hold',externalRef:`swap:${expiredSwap._id}`,holdExpiresAt:clock-1});
+ await bookings.recordPaidCheckoutReceipt.handler(ctx,{bookingId:pendingBooking._id,sessionId:'cs_paid_pending_fixture',paymentIntentId:'pi_paid_pending_fixture',amountTotalPence:10000,currency:'gbp',paymentStatus:'paid'});
+ assert.equal(expiredAmendment.holdExpiresAt,clock-1,'a checkout receipt replay cannot remove an amendment hold expiry');
+ const pendingSwap=put('rental_item_swaps',{bookingId:pendingBooking._id,status:'awaiting_payment'});
+ const unresolvedAmendment=put('reservations',{bookingId:pendingBooking._id,inventoryUnitId:pendingUnit._id,listingId:pendingListing._id,start,end,qty:1,source:'site',status:'hold',externalRef:`swap:${pendingSwap._id}`,holdExpiresAt:clock-1});
+ assert.equal(unresolvedAmendment.holdExpiresAt,clock-1,'unresolved amendment holds retain their own expiry and reconciliation state');
+ assert.equal(await reservationOccupancy(ctx,expiredAmendment),null,'a terminal amendment no longer consumes stock before the cleanup job runs');
+ assert(await reservationOccupancy(ctx,unresolvedAmendment),'an unresolved amendment still consumes stock after its timer');
+ await bookings.releaseExpiredHolds.handler(ctx,{});
+ assert.equal(await db.get(expiredAmendment._id),null,'a terminal amendment hold is released even while the paid booking awaits verification');
+ assert(await db.get(unresolvedAmendment._id),'an unsettled amendment remains reserved despite its elapsed timer');
+ assert(await db.get(pendingHold._id),'the paid base rental remains reserved');
+ assert.equal(pendingBooking.itemPaymentLedger[0].sources.length,1,'replaying the same receipt does not duplicate the recorded card source');
  assert.equal(Number.isSafeInteger(pendingBooking.checkoutPaidAt),true,'Only the receipt mutation records the payment attestation');assert.equal(pendingBooking.paidConfirmedAt,undefined,'Payment alone does not mark a rental confirmed');
  assert.equal(pendingBooking.status,'pending_verification');assert.equal(pendingHold.holdExpiresAt,undefined,'A paid Didit hold no longer expires with the pre-payment cart TTL');
  assert((await reservationOccupancy(ctx,pendingHold)),'Paid pending Didit equipment is occupied across the verification wait');
  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'Other renters cannot book stock held by a paid pending verification');
  await bookings.releaseExpiredHolds.handler(ctx,{});assert(await db.get(pendingHold._id),'The expiry worker preserves a paid pending Didit allocation');
- pendingBooking.idVerifyStatus='rejected';
- assert(await reservationOccupancy(ctx,pendingHold),'A declined verification cannot release paid stock');await bookings.releaseExpiredHolds.handler(ctx,{});assert(await db.get(pendingHold._id));
- assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'A failed check preserves stock until the paid rental is explicitly resolved');
- console.log('PASS unpaid markers remain advisory; paid Didit holds survive expiry and rejection. Synthetic database; no provider writes.');
+ const paidAt=pendingBooking.checkoutPaidAt;
+ for(const invalidPaidAt of [0,-1]){
+  pendingBooking.checkoutPaidAt=invalidPaidAt;pendingHold.holdExpiresAt=clock-1;
+  assert(await reservationOccupancy(ctx,pendingHold),'An invalid recorded payment timestamp keeps inventory fenced for reconciliation');
+  await bookings.releaseExpiredHolds.handler(ctx,{});
+  assert(await db.get(pendingHold._id),'Expiry must not delete a paid-pending allocation while its recorded payment timestamp is invalid');
+ }
+ pendingBooking.checkoutPaidAt=paidAt;pendingHold.holdExpiresAt=undefined;
+ for(const verificationProvider of [undefined,'legacy']){
+  for(const timestamp of [paidAt,0]){
+   pendingBooking.verificationProvider=verificationProvider;pendingBooking.checkoutPaidAt=timestamp;pendingHold.holdExpiresAt=clock-1;
+   assert(await reservationOccupancy(ctx,pendingHold),'A pending paid booking must keep its stock even when provider metadata or the payment timestamp needs reconciliation');
+   await bookings.releaseExpiredHolds.handler(ctx,{});
+   assert(await db.get(pendingHold._id),'Expiry cannot delete a paid pending allocation merely because provider metadata is missing or legacy');
+  }
+ }
+ pendingBooking.verificationProvider='didit';pendingBooking.checkoutPaidAt=paidAt;pendingHold.holdExpiresAt=undefined;
+ for(const status of ['rejected','requires_input','manual_review']){
+  pendingBooking.idVerifyStatus=status;
+  assert(await reservationOccupancy(ctx,pendingHold),`A paid booking stays held while Didit is ${status}`);
+  assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,`Didit ${status} does not release the paid booking's inventory`);
+ }
+ pendingBooking.status='cancelled';
+ assert.equal(await reservationOccupancy(ctx,pendingHold),null,'An explicit booking cancellation releases the paid verification hold');
+ assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,0,'An unresolved swap remains occupied even if the base rental was cancelled');
+ pendingSwap.status='expired';
+ assert.equal((await availability.forListing.handler(ctx,{listingId:pendingListing._id,start,end})).available,1,'Availability returns after the separate swap is reconciled');
+ console.log('PASS unpaid checkout markers never reserve stock; paid Didit bookings remain held during rejection, resubmission, or manual review; explicit cancellation releases stock. Synthetic database; no provider writes.');
 }finally{Date.now=realNow}})().catch(e=>{console.error(e);process.exitCode=1});

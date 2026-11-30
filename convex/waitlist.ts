@@ -11,6 +11,9 @@ import { internal } from "./_generated/api";
 import { bump } from "./rateLimit";
 import { dates, londonDay, requireAccount } from "./lib/kitPlanning";
 import { assertRentalInventory } from "./lib/rentalInventory";
+import { hasFreshSharedStock } from "./lib/shared_stock_sync";
+import { queueOwnerNotification } from "./lib/adminPush";
+const SAFE_SEND_RETRY_MS = 23 * 3600000;
 export const add = mutation({
   args: {
     email: v.string(),
@@ -41,7 +44,7 @@ export const add = mutation({
     if (
       pending.some(
         (w) =>
-          !w.notified &&
+          (!w.notified || !!w.deliveryReviewAt) &&
           !w.cancelled &&
           w.listingId === a.listingId &&
           w.start === a.start &&
@@ -103,15 +106,23 @@ export const _claim = internalMutation({
       await ctx.db.patch(id, { notified: true });
       return null;
     }
+    const now = Date.now();
+    if ((!w.firstSendRiskAt && (w.attempts ?? 0) > 0) || (w.firstSendRiskAt != null && now - w.firstSendRiskAt >= SAFE_SEND_RETRY_MS)) {
+      await ctx.db.patch(id, { notified: true, deliveryReviewAt: now, leaseUntil: undefined });
+      await queueOwnerNotification(ctx, { eventKey: `waitlist-send-review:${id}`, kind: "email_failure", accountId: w.accountId, title: "Availability alert needs checking", body: `Check the mail provider before contacting ${w.email} about ${w.listingTitle}. The alert may already have been sent.` });
+      return null;
+    }
     try {
+      if (!await hasFreshSharedStock(ctx)) return null;
       await assertRentalInventory(ctx, [
         { listingId: w.listingId, qty: 1, start: w.start, end: w.end },
       ]);
     } catch {
       return null;
     }
-    const leaseUntil = Date.now() + 10 * 60000;
-    await ctx.db.patch(id, { leaseUntil, attempts: (w.attempts ?? 0) + 1 });
+    const leaseUntil = now + 10 * 60000;
+    const firstRiskLease = w.firstSendRiskAt == null;
+    await ctx.db.patch(id, { leaseUntil, attempts: (w.attempts ?? 0) + 1, firstSendRiskAt: w.firstSendRiskAt ?? now, firstRiskLease });
     return { ...w, leaseUntil };
   },
 });
@@ -120,6 +131,7 @@ export const _finish = internalMutation({
     id: v.id("availability_waitlist"),
     leaseUntil: v.number(),
     sent: v.boolean(),
+    ambiguous: v.optional(v.boolean()),
   },
   handler: async (ctx, a) => {
     const w = await ctx.db.get(a.id);
@@ -128,7 +140,7 @@ export const _finish = internalMutation({
       a.id,
       a.sent
         ? { notified: true, deliveredAt: Date.now(), leaseUntil: undefined }
-        : { leaseUntil: undefined },
+        : { leaseUntil: undefined, firstRiskLease: undefined, ...(a.ambiguous === false && w.firstRiskLease ? { firstSendRiskAt: undefined, attempts: 0 } : {}) },
     );
   },
 });
@@ -145,21 +157,24 @@ export const checkAndNotify = internalAction({
         id: item._id,
       });
       if (!w) continue;
-      let ok = false;
+      let ok = false, ambiguous = true;
       try {
-        ok =
-          (await ctx.runAction(internal.notify.waitlistEmail, {
+        const result = await ctx.runAction(internal.notify.waitlistEmail, {
             email: w.email,
             title: w.listingTitle,
             slug: w.slug,
             start: w.start,
             end: w.end,
-          })) === true;
+            deliveryKey: `waitlist-availability:${w._id}`,
+          });
+        ok = result?.sent === true;
+        ambiguous = result?.ambiguous !== false;
       } catch {}
       await ctx.runMutation(internal.waitlist._finish, {
         id: w._id,
         leaseUntil: w.leaseUntil,
         sent: ok,
+        ambiguous,
       });
       if (ok) sent++;
     }

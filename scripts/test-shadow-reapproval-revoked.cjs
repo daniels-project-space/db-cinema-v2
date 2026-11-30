@@ -1,0 +1,45 @@
+const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
+const bookings=h.load('convex/bookings.ts'),shadowApi=h.load('convex/diditShadow.ts'),archiveApi=h.load('convex/verificationArchive.ts');
+const jobs=[],ctx={db:h.db,scheduler:{runAfter:async(...args)=>jobs.push(args)}};
+const now=Date.now(),start=Math.floor(now/86400000)*86400000+86400000,checks={identity:'approved',selfie:'approved',address:'approved'};
+h.put('listings',{_id:'camera',depositAmount:200});
+const account=h.put('accounts',{email:'restored@example.invalid',name:'Alex Example',address:'1 Test Road London',emailVerifiedAt:now-5000});
+const source=h.put('bookings',{accountId:account._id,accountAccessRequired:false,guestEmail:account.email,status:'confirmed',verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'rejected',idVerifiedAt:now-3600000,diditSessionId:'provider-session',verificationChecks:checks,agreementName:account.name,billingAddress:account.address,renterPersonKey:'verified-person',lineItems:[{listingId:'camera',qty:1,start,end:start+86400000,pickupTime:'12:00'}]});
+const shadow=h.put('didit_shadow_verifications',{bookingId:source._id,state:'promoted',sessionId:source.diditSessionId,providerEventRevision:1});source.diditShadowSourceId=shadow._id;
+const archive=h.put('verification_archives',{accountId:account._id,bookingId:source._id,sessionId:source.diditSessionId,status:'complete'});require('./lib/verificationFiles.cjs').seedVerificationFiles(h.put,archive);
+const make=overrides=>h.put('bookings',{accountId:account._id,accountAccessRequired:false,guestEmail:account.email,status:'pending_verification',checkoutPaidAt:now-1000,stripeCheckoutSessionId:'cs_fixture',verificationProvider:'didit',idVerificationSource:'reused_didit',idVerifyStatus:'verified',idVerifiedAt:source.idVerifiedAt,verificationReusedFrom:source._id,verificationChecks:checks,agreementName:account.name,billingAddress:account.address,lineItems:[{listingId:'camera',qty:1,start,end:start+86400000,pickupTime:'12:00'}],...overrides});
+const eligible=make({}),independent=make({diditSessionId:'own-session'}),fresh=make({verificationFreshRequired:true});
+const findJobs=ref=>jobs.filter(job=>job[1]===ref);
+(async()=>{
+ await bookings.revokeVerificationReuse.handler(ctx,{sourceBookingId:source._id});
+ assert.equal(eligible.idVerifyStatus,'requires_input');assert.equal(eligible.verificationReusedFrom,undefined);
+ source.idVerifyStatus='verified';source.diditProviderPendingRevision=1;
+ assert.equal(await shadowApi.markPromotedReconciled.handler(ctx,{shadowId:shadow._id,sessionId:shadow.sessionId,eventRevision:1}),true);
+ assert.equal(findJobs('verificationArchive.resumeReuses').length,1,'reapproval schedules the existing archived-reuse recovery');
+ assert.equal(account.rentalVerification.sourceBookingId,source._id);
+ await archiveApi.resumeReuses.handler(ctx,findJobs('verificationArchive.resumeReuses')[0][2]);
+ let next=findJobs('verificationArchive.resumeReuses').at(-1)[2];
+ await archiveApi.resumeReuses.handler(ctx,next);
+ assert(findJobs('didit.reuseVerification').some(job=>job[2].bookingId===eligible._id));
+ const candidate=await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:eligible._id});assert.equal(candidate.source._id,source._id);
+ assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:independent._id}),null,'an independent session is never bypassed');
+ assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:fresh._id}),null,'a required fresh check is never bypassed');
+ const apply={bookingId:eligible._id,sourceBookingId:source._id,sourceSessionId:source.diditSessionId,sourceEventId:null,sourceEventAt:null,sourceManualDecisionAt:null,sourceVerifiedAt:source.idVerifiedAt,personKey:source.renterPersonKey};
+ account.blockedAt=now;assert.equal(await bookings.applyVerificationReuse.handler(ctx,apply),false,'a blocked account cannot recover');delete account.blockedAt;
+ source.verificationReuseBlockedSessionId=source.diditSessionId;assert.equal(await bookings.applyVerificationReuse.handler(ctx,apply),false,'recorded erasure or revocation blocks reuse');delete source.verificationReuseBlockedSessionId;
+ archive.status='attention';assert.equal(await bookings.applyVerificationReuse.handler(ctx,apply),false,'unreadable archived documents block reuse');archive.status='complete';
+ assert.equal(await bookings.applyVerificationReuse.handler(ctx,apply),true);
+ assert.equal(eligible.idVerifiedAt,source.idVerifiedAt);assert.equal(eligible.verificationExpiresAt,source.idVerifiedAt+90*86400000,'recovery preserves the provider approval clock');
+ assert(findJobs('checkout.confirmAfterVerification').some(job=>job[2].bookingId===eligible._id),'the existing confirmation path resumes the paid rental');
+ for(const scenario of ['rejected','restricted','erased','expired','unreadable']){
+  const other=h.put('accounts',{email:`${scenario}@example.invalid`,name:account.name,address:account.address,emailVerifiedAt:now-5000,...(scenario==='restricted'?{blockedAt:now}: {})});
+  const {_id,_creationTime,...sourceFields}=source;
+  const otherSource=h.put('bookings',{...sourceFields,accountId:other._id,guestEmail:other.email,diditProviderPendingRevision:2,idVerifyStatus:scenario==='rejected'?'rejected':'verified',idVerifiedAt:scenario==='expired'?now-91*86400000:now-3600000,verificationReuseBlockedSessionId:scenario==='erased'?source.diditSessionId:undefined});
+  const otherShadow=h.put('didit_shadow_verifications',{bookingId:otherSource._id,state:'promoted',sessionId:otherSource.diditSessionId,providerEventRevision:2});otherSource.diditShadowSourceId=otherShadow._id;
+  const otherArchive=h.put('verification_archives',{accountId:other._id,bookingId:otherSource._id,sessionId:otherSource.diditSessionId,status:scenario==='unreadable'?'attention':'complete'});require('./lib/verificationFiles.cjs').seedVerificationFiles(h.put,otherArchive);
+  const before=findJobs('verificationArchive.resumeReuses').length;
+  assert.equal(await shadowApi.markPromotedReconciled.handler(ctx,{shadowId:otherShadow._id,sessionId:otherShadow.sessionId,eventRevision:2}),true);
+  assert.equal(findJobs('verificationArchive.resumeReuses').length,before,`${scenario} must not schedule reuse`);
+ }
+ console.log('PASS revoked reuse recovers through the provider and archive reapproval pipeline');
+})().catch(error=>{console.error(error);process.exitCode=1});

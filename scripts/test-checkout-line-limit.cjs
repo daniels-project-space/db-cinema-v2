@@ -1,0 +1,27 @@
+const assert = require('node:assert/strict');
+const { load } = require('./lib/rentalTestHarness.cjs');
+const checkout = load('convex/checkout.ts');
+const { calculateRentalPrice } = load('convex/lib/rentalPrice.ts');
+const { stripeCheckoutOneTimeLineCount, assertStripeCheckoutLineLimit } = load('shared/stripeCheckoutLineLimit.ts');
+const item = { listingId:'fixture', title:'Camera', start:Date.UTC(2030,0,1), end:Date.UTC(2030,0,1), qty:1, total:50, deposit:0 };
+const makeItems = count => Array.from({length:count},()=>({...item}));
+let queries = 0;
+const ctx = { runQuery: async () => { queries++; throw Error('sentinel query'); } };
+const input = count => ({items:makeItems(count),customer:{email:'renter@example.invalid',phone:'+447700900123',billingAddress:'London'},fulfilment:'pickup'});
+(async()=>{
+  const price = count => ({items:Array.from({length:count},()=>({total:1})),deliveryGroups:[],totalReduction:0,membershipCreditApplied:0,creditApplied:0,sameDayFee:0,depositAmount:0,totalDue:count});
+  assert.equal(stripeCheckoutOneTimeLineCount(price(100),false),100);
+  assert.doesNotThrow(()=>assertStripeCheckoutLineLimit(price(100),false));
+  assert.throws(()=>assertStripeCheckoutLineLimit({...price(100),deliveryGroups:[{fee:1}]},false),/too many separate charges/,'Delivery also counts toward Stripe’s payment limit');
+  assert.doesNotThrow(()=>assertStripeCheckoutLineLimit({...price(19),sameDayFee:1},true));
+  assert.throws(()=>assertStripeCheckoutLineLimit({...price(20),sameDayFee:1},true),/too many separate charges/,'A same-day fee also counts toward the subscription one-time limit');
+  assert.throws(()=>assertStripeCheckoutLineLimit({...price(20),depositAmount:1},true),/too many separate charges/,'A refundable deposit also counts');
+  assert.doesNotThrow(()=>assertStripeCheckoutLineLimit({...price(21),creditApplied:20.99},true),'Zero-card lines after credit do not consume Stripe line items');
+  assert.equal(stripeCheckoutOneTimeLineCount({...price(100),totalDue:0},false),0,'A zero-payment setup session sends no line items');
+  await assert.rejects(calculateRentalPrice(ctx,input(101)),/up to 100/i);
+  await assert.rejects(checkout.priceQuote.handler(ctx,{items:makeItems(101),customerEmail:'renter@example.invalid',fulfilment:'pickup'}),/up to 100/i);
+  await assert.rejects(checkout.start.handler(ctx,input(101)),/up to 100/i);
+  assert.equal(queries,0,'Oversized requests fail before catalogue, stock or payment work');
+  await assert.rejects(calculateRentalPrice(ctx,input(100)),/sentinel query/,'Exactly 100 lines pass the shared boundary');
+  console.log('PASS checkout line limit: pricing, quote and payment share a 100-line bound before external work.');
+})().catch(error=>{console.error(error);process.exitCode=1});

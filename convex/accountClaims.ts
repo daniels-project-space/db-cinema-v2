@@ -1,22 +1,66 @@
 import { ensureReferralCode } from "./lib/referrals";
-import { internalMutation, internalQuery } from "./_generated/server";
+import { internalMutation, internalQuery, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v,ConvexError } from "convex/values";
 import { bump } from "./rateLimit";
-import { belongsToRentalAccount } from "./lib/rentalAccount";
 import { linkVerificationCopies } from "./lib/verificationOwnership";
+import { enqueueVerifiedGuestClaims } from "./lib/guestRentalClaimQueue";
+import { attestedCheckoutRecipient, belongsToRentalAccount, hasUniqueVerifiedRentalEmail, hasVerifiedRentalEmail, paidCheckoutRecipient, paidVerificationRecipient } from "./lib/rentalAccount";
+import { accountForToken } from "./lib/rentalChat";
+import { recordGuestDiditFence } from "./lib/diditGuestClaimFence";
+import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
+import { queueOwnerNotification } from "./lib/adminPush";
+/** Account bootstrap is allowed only when a paid booking has a complete,
+ * self-consistent signed Terms + Privacy snapshot. This records the renter's
+ * actual checkout acceptance; it never upgrades a historic agreement. */
+function acceptedAccountTerms(booking: any) {
+ const acceptedAt=booking.agreementSignedAt,docs=booking.agreementDocs;
+ if(!Number.isSafeInteger(acceptedAt)||acceptedAt<=0||!Array.isArray(docs)||!booking.agreementName?.trim())return null;
+ let snapshot:any;
+ try{snapshot=JSON.parse(booking.agreementSnapshot??"")}catch{return null}
+ if(snapshot?.format!==1||snapshot.acceptedAt!==acceptedAt||snapshot.signer!==booking.agreementName.trim()||
+   snapshot.particulars?.timeZone!=="Europe/London"||!Array.isArray(snapshot.particulars?.lineItems)||!Array.isArray(snapshot.documents))return null;
+ const unique=(kind:string)=>{const matches=docs.filter((doc:any)=>doc?.kind===kind);return matches.length===1&&typeof matches[0].version==="string"&&matches[0].version.length>0?matches[0]:null};
+ const terms=unique("terms"),rental=unique("rental-agreement"),privacy=unique("privacy");
+ if(!terms||!rental||!privacy||terms.version!==rental.version||snapshot.version!==rental.version)return null;
+ if(snapshot.documents.length!==docs.length||docs.some((doc:any)=>snapshot.documents.filter((saved:any)=>saved?.kind===doc?.kind&&saved?.version===doc?.version).length!==1))return null;
+ return {accountTermsVersion:terms.version,accountTermsAcceptedAt:acceptedAt,privacyNoticeVersion:privacy.version,privacyNoticeAcknowledgedAt:acceptedAt};
+}
+async function previouslyVerifiedLegacyGuest(ctx: any, booking: any) {
+ if(!booking?.accountId||booking.accountAccessRequired!==true||!["confirmed","active","returned"].includes(booking.status)||
+   !Number.isSafeInteger(booking.accountAccessEmailVerifiedAt)||booking.accountAccessEmailVerifiedAt<=0||booking.accountAccessEmailVerifiedAt>Date.now()||
+   booking.checkoutPaymentStatus!=null||booking.checkoutPaymentAmountPence!=null||booking.checkoutExpectedAmountPence!=null||booking.paidCheckoutRecipientEmail!=null)return false;
+ const account=await ctx.db.get(booking.accountId);
+ return !!account&&account.blockedAt==null&&hasVerifiedRentalEmail(account)&&booking.guestEmail?.trim().toLowerCase()===account.email.trim().toLowerCase();
+}
+async function wakeCheckoutPhotoRecovery(ctx:any, bookingId:any, account:any) {
+ const booking=await ctx.db.get(bookingId);
+ if(!booking?.checkoutPhotoAutoAdopt||!hasVerifiedRentalEmail(account)||account.blockedAt!=null||!belongsToRentalAccount(booking,account))return;
+ const photo=await ctx.db.query("checkout_profile_photos").withIndex("by_booking",(q:any)=>q.eq("bookingId",bookingId)).unique();
+ if(photo){const retryAt=Date.now()+24*60*60_000;if(photo.cleanupDueAt==null||photo.cleanupDueAt>retryAt)await ctx.db.patch(photo._id,{cleanupDueAt:retryAt});}
+}
+function checkoutPhotoRevisionPatch(booking:any, account:any) {
+ if(booking.checkoutPhotoAutoAdopt!==true||booking.checkoutPhotoExpectedAvatarRevision!==undefined)return {};
+ const revision=account.avatarUploadRevision??0;
+ return Number.isSafeInteger(revision)&&revision>=0?{checkoutPhotoExpectedAvatarRevision:revision}:{};
+}
 /** Runs inside the attested paid-booking transaction, independently of email delivery. */
 export async function ensurePaidBookingAccount(ctx: any, booking: any, allowPendingVerification=false) {
- const paidPending=allowPendingVerification&&booking.status==="pending_verification"&&booking.verificationProvider==="didit"&&Number.isSafeInteger(booking.checkoutPaidAt)&&booking.checkoutPaidAt>0&&!booking.cancellationDecision&&!booking.returnDecision;
+ const paidPending=allowPendingVerification&&booking.status==="pending_verification"&&booking.verificationProvider==="didit"&&hasValidPaidCheckoutTimestamp(booking)&&!booking.cancellationDecision&&!booking.returnDecision;
  if(!["confirmed","active"].includes(booking.status)&&!paidPending)return null;
+ if(booking.accountAccessRequired===true&&!attestedCheckoutRecipient(booking)&&!await previouslyVerifiedLegacyGuest(ctx,booking))return null;
  const email=booking.guestEmail?.trim().toLowerCase();if(!email)return null;
  let account=booking.accountId?await ctx.db.get(booking.accountId):await ctx.db.query("accounts").withIndex("by_email",(q:any)=>q.eq("email",email)).unique();
  if(booking.accountId&&!account)throw Error("The rental account no longer exists.");
+ if(booking.accountAccessRequired===true&&account&&account.email?.trim().toLowerCase()!==email)return null;
  if(account?.blockedAt!=null)return null;
+ if(account&&!booking.accountId&&booking.accountAccessRequired===true)return account;
  const customer=booking.customerId?await ctx.db.get(booking.customerId):null;
  const details={name:booking.guestName??customer?.name??booking.agreementName,phone:booking.guestPhone??customer?.phone,address:booking.billingAddress??booking.address};
  if(!account){
-  const id=await ctx.db.insert("accounts",{email,...details,emailVerificationRequired:true,firstRentalPaidAt:Date.now(),createdAt:Date.now()});
+  const acceptance=acceptedAccountTerms(booking);
+  if(!acceptance)return null;
+  const id=await ctx.db.insert("accounts",{email,normalizedEmail:email,...details,...acceptance,emailVerificationRequired:true,firstRentalPaidAt:Date.now(),createdAt:Date.now()});
   await ensureReferralCode(ctx,id);account=await ctx.db.get(id);
   await ctx.db.patch(booking._id,{accountCreatedAtCheckout:true});
  }else{
@@ -27,17 +71,47 @@ export async function ensurePaidBookingAccount(ctx: any, booking: any, allowPend
   if(seeded)await ctx.db.patch(booking._id,{accountCreatedAtCheckout:true});
   account=await ctx.db.get(account._id);
  }
- await ctx.db.patch(booking._id,{accountId:account._id});
- await linkVerificationCopies(ctx,booking._id,account._id);
+ const accountLinkChanged=booking.accountId!==account._id;
+ await ctx.db.patch(booking._id,{accountId:account._id,...checkoutPhotoRevisionPatch(booking,account)});
+ await wakeCheckoutPhotoRecovery(ctx,booking._id,account);
+ if(booking.checkoutPhotoAutoAdopt===true)try{await ctx.scheduler.runAfter(0,(internal as any).checkoutPhotoAdoption.autoAdopt,{accountId:account._id,bookingId:booking._id});}catch{}
+ if(accountLinkChanged&&hasVerifiedRentalEmail(account))
+  await ctx.scheduler.runAfter(0,internal.emailInbox.linkVerifiedHistory,{accountId:account._id,cursor:null});
+ if(belongsToRentalAccount({...booking,accountId:account._id},account))
+  await linkVerificationCopies(ctx,booking._id,account._id);
  return account;
 }
+export const bootstrapPaid = internalMutation({args:{bookingId:v.id("bookings")},handler:async(ctx,{bookingId})=>{
+ const booking=await ctx.db.get(bookingId);
+ if(!booking)return false;
+ const needsBootstrap=booking.status==="pending_verification"&&booking.verificationProvider==="didit"&&booking.accountAccessRequired===true&&hasValidPaidCheckoutTimestamp(booking)&&!booking.cancellationDecision&&!booking.returnDecision;
+ const eligible=!!paidCheckoutRecipient(booking)&&(!booking.accountId||!!await paidVerificationRecipient(ctx,booking));
+ const account=eligible?await ensurePaidBookingAccount(ctx,booking,true):null;
+ await ctx.db.patch(bookingId,{accountBootstrapDueAt:undefined});
+ if(needsBootstrap&&!account)await queueOwnerNotification(ctx,{eventKey:`account-bootstrap:${bookingId}`,kind:"checkout_failure",bookingId,title:"Rental account needs attention",body:"The paid rental account could not be prepared. Check the rental before assisting the customer."});
+ return !!account;
+}});
+export const recoverPaidBootstraps = internalMutation({args:{},handler:async ctx=>{
+ const now=Date.now();
+ const bookings=await ctx.db.query("bookings").withIndex("by_account_bootstrap_due",q=>q.gte("accountBootstrapDueAt",0).lte("accountBootstrapDueAt",now)).take(50);
+ for(const booking of bookings){
+  const attempts=booking.accountBootstrapAttempts??0;
+  if(attempts>=5){
+   await ctx.db.patch(booking._id,{accountBootstrapDueAt:undefined});
+   await queueOwnerNotification(ctx,{eventKey:`account-bootstrap:${booking._id}`,kind:"checkout_failure",bookingId:booking._id,title:"Rental account needs attention",body:"The paid rental account could not be prepared. Check the rental before assisting the customer."});
+   continue;
+  }
+  await ctx.db.patch(booking._id,{accountBootstrapAttempts:attempts+1,accountBootstrapDueAt:now+Math.min(30,2**attempts)*60000});
+  await ctx.scheduler.runAfter(0,internal.accountClaims.bootstrapPaid,{bookingId:booking._id});
+ }
+}});
 export const prepareSignup=internalMutation({args:{email:v.string(),credentialHash:v.string(),secretHash:v.string()},handler:async(ctx,a)=>{
  const account=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",a.email)).unique();
  if(!account||account.blockedAt!=null||!account.emailVerificationRequired||account.emailVerifiedAt||account.hash!==a.credentialHash)return null;
  if(!(await bump(ctx,`account-signup:${a.email}`,3,3600000)).allowed||!(await bump(ctx,"account-signup:global",120,3600000)).allowed)return null;
  await ctx.db.insert("account_access_links",{accountId:account._id,purpose:"signup",credentialHash:a.credentialHash,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000});return {email:account.email};
 }});
-export const prepareSignIn=internalMutation({args:{email:v.string(),secretHash:v.string()},handler:async(ctx,a)=>{
+export const prepareSignIn=internalMutation({args:{email:v.string(),secretHash:v.string(),outbox:v.optional(v.object({nonce:v.string(),keyVersion:v.literal(1),transport:v.literal("gmail"),origin:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),destinationBookingId:v.optional(v.id("bookings"))}))},handler:async(ctx,a)=>{
  const email=a.email.trim().toLowerCase();
  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254)return null;
  const perEmail=await bump(ctx,`account-signin:${email}`,3,3600000);
@@ -46,13 +120,43 @@ export const prepareSignIn=internalMutation({args:{email:v.string(),secretHash:v
  const account=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",email)).unique();if(!account||account.blockedAt!=null)return null;
  const links=await ctx.db.query("account_access_links").withIndex("by_account",q=>q.eq("accountId",account._id)).collect();
  for(const link of links)if(!link.bookingId&&!link.usedAt&&link.expiresAt>Date.now())await ctx.db.patch(link._id,{expiresAt:Date.now()});
- await ctx.db.insert("account_access_links",{accountId:account._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+15*60000});
+ const linkId=await ctx.db.insert("account_access_links",{accountId:account._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+15*60000,...(a.outbox?{signInOutbox:{...a.outbox,recipientEmail:email}}:{})});
+ if(a.outbox)for(const delay of [0,6*60000,12*60000])await ctx.scheduler.runAfter(delay,internal.accountAccess.sendSignInOutbox,{linkId});
  return {email};
+}});
+export const signInDeliveryEligible=internalQuery({args:{email:v.string(),secretHash:v.string()},handler:async(ctx,{email,secretHash})=>{
+ const link=await ctx.db.query("account_access_links").withIndex("by_hash",q=>q.eq("secretHash",secretHash)).unique();
+ if(!link||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now())return false;
+ const account=await ctx.db.get(link.accountId);
+ return !!account&&account.blockedAt==null&&account.email.trim().toLowerCase()===email.trim().toLowerCase();
+}});
+export const signInOutbox=internalQuery({args:{linkId:v.id("account_access_links")},handler:async(ctx,{linkId})=>{
+ const link=await ctx.db.get(linkId);if(!link?.signInOutbox||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now())return null;
+ const account=await ctx.db.get(link.accountId);if(!account||account.blockedAt!=null||account.email.trim().toLowerCase()!==link.signInOutbox.recipientEmail)return null;
+ return {email:account.email,secretHash:link.secretHash,...link.signInOutbox};
+}});
+export const fenceSignInDispatch=internalMutation({args:{linkId:v.id("account_access_links"),gmailAttemptKey:v.string()},handler:async(ctx,{linkId,gmailAttemptKey})=>{
+ const link=await ctx.db.get(linkId);if(!/^[a-f0-9]{64}$/.test(gmailAttemptKey)||!link?.signInOutbox||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now()||(link.gmailAttemptKey&&link.gmailAttemptKey!==gmailAttemptKey))return false;
+ const account=await ctx.db.get(link.accountId);if(!account||account.blockedAt!=null||account.email.trim().toLowerCase()!==link.signInOutbox.recipientEmail)return false;
+ if(!link.gmailAttemptKey)await ctx.db.patch(linkId,{gmailAttemptKey});return true;
+}});
+export const pendingGuestRecoveries=query({args:{token:v.string()},handler:async(ctx,{token})=>{
+ const account=await accountForToken(ctx,token);if(!account||!hasVerifiedRentalEmail(account))return [];
+ const rows=await ctx.db.query("bookings").withIndex("by_account",q=>q.eq("accountId",account._id)).order("desc").take(50);
+ return rows.filter(booking=>booking.accountAccessRequired===true&&!booking.accountAccessEmailVerifiedAt&&booking.guestEmail?.trim().toLowerCase()===account.email.trim().toLowerCase()&&!!attestedCheckoutRecipient(booking)).map(booking=>({_id:booking._id}));
+}});
+export const prepareGuestRecovery=internalMutation({args:{token:v.string(),bookingId:v.id("bookings"),secretHash:v.string()},handler:async(ctx,args)=>{
+ const account=await accountForToken(ctx,args.token),booking=await ctx.db.get(args.bookingId);
+ if(!account||!hasVerifiedRentalEmail(account)||!booking||booking.accountId!==account._id||booking.accountAccessRequired!==true||booking.accountAccessEmailVerifiedAt||booking.guestEmail?.trim().toLowerCase()!==account.email.trim().toLowerCase()||!attestedCheckoutRecipient(booking)||!/^[a-f0-9]{64}$/.test(args.secretHash))return null;
+ if(!(await bump(ctx,`guest-recovery:${account._id}`,3,3600000)).allowed||!(await bump(ctx,"guest-recovery:global",120,3600000)).allowed)return null;
+ await ctx.db.insert("account_access_links",{accountId:account._id,bookingId:booking._id,secretHash:args.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000});
+ return {email:account.email};
 }});
 /** A paid guest receives a fresh one-use link with each verification notice. */
 export const preparePendingVerification=internalMutation({args:{bookingId:v.id("bookings"),secretHash:v.string()},handler:async(ctx,a)=>{
  const booking=await ctx.db.get(a.bookingId);
- if(!booking||booking.status!=="pending_verification"||booking.verificationProvider!=="didit"||!Number.isSafeInteger(booking.checkoutPaidAt)||booking.checkoutPaidAt!<=0||["verified","rejected"].includes(booking.idVerifyStatus??"")||booking.cancellationDecision||booking.returnDecision||!/^[a-f0-9]{64}$/.test(a.secretHash))return null;
+ if(!booking||booking.status!=="pending_verification"||booking.verificationProvider!=="didit"||!hasValidPaidCheckoutTimestamp(booking)||["verified","rejected"].includes(booking.idVerifyStatus??"")||booking.cancellationDecision||booking.returnDecision||!/^[a-f0-9]{64}$/.test(a.secretHash))return null;
+ if(booking.accountAccessRequired===true&&booking.accountId&&!booking.accountAccessEmailVerifiedAt&&!await paidVerificationRecipient(ctx,booking))return null;
  const account=await ensurePaidBookingAccount(ctx,booking,true);if(!account||account.blockedAt!=null)return null;
  await ctx.db.insert("account_access_links",{accountId:account._id,bookingId:booking._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+24*60*60_000});
  return {email:account.email};
@@ -83,16 +187,48 @@ export const exchange=internalMutation({args:{secretHash:v.string(),sessionToken
  const link=await ctx.db.query("account_access_links").withIndex("by_hash",q=>q.eq("secretHash",a.secretHash)).unique();if(!link||link.usedAt||link.expiresAt<=Date.now())throw new ConvexError({code:"ACCESS_LINK_EXPIRED",message:"This sign-in link has expired or has already been used."});
  const account=await ctx.db.get(link.accountId);if(!account)throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid."});
  if(account.blockedAt!=null)throw new ConvexError({code:"ACCOUNT_BLOCKED",message:"Please contact DB Cinema Rentals for help with your account."});
- if(link.bookingId&&!belongsToRentalAccount(await ctx.db.get(link.bookingId),account))throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid."});
+ if(link.signInOutbox&&account.email.trim().toLowerCase()!==link.signInOutbox.recipientEmail)throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid."});
+ if(link.bookingId){const booking=await ctx.db.get(link.bookingId);if(!booking || (booking.accountId && booking.accountId!==account._id) || (booking.accountAccessRequired===true&&!attestedCheckoutRecipient(booking)&&!await previouslyVerifiedLegacyGuest(ctx,booking)) || ((!booking.accountId || booking.accountAccessRequired===true) && (!booking.guestEmail || booking.guestEmail.trim().toLowerCase()!==account.email.trim().toLowerCase())))throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link is no longer valid."});}
  if(link.purpose==="signup"&&(account.emailVerifiedAt||account.hash!==link.credentialHash))throw new ConvexError({code:"ACCESS_LINK_EXPIRED",message:"This signup link is no longer valid. Request a new sign-in link."});
- if(account.emailVerificationRequired&&!account.emailVerifiedAt){
+ if(account.emailVerificationRequired===true){
   // A rental/sign-in email proves ownership but must not activate a password
   // registered by somebody else before the real email owner arrived.
   if(link.purpose!=="signup")await ctx.db.patch(account._id,{hash:undefined,salt:undefined});
   const sessions=await ctx.db.query("sessions").withIndex("by_account",q=>q.eq("accountId",account._id)).collect();for(const session of sessions)await ctx.db.delete(session._id);
  }
  const needsVerificationRecovery=!account.emailVerifiedAt||account.emailVerificationRequired;
+ let needsRentalVerificationRecovery=false;
  await ctx.db.patch(account._id,{emailVerifiedAt:Date.now(),emailVerificationRequired:false});
- if(needsVerificationRecovery)await ctx.scheduler.runAfter(0,internal.verificationArchive.linkVerifiedAccount,{accountId:account._id,cursor:null});
+ if(link.bookingId){
+  const booking=await ctx.db.get(link.bookingId);
+  if(booking&&!booking.accountId&&booking.accountAccessRequired===true){
+   const verifiedAccount=await ctx.db.get(account._id);
+   if(!await hasUniqueVerifiedRentalEmail(ctx,verifiedAccount))throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This sign-in link cannot be used until the account email is resolved."});
+   const threads=await ctx.db.query("chat_threads").withIndex("by_booking_updated",q=>q.eq("bookingId",booking._id)).take(21);
+   if(threads.length>20||threads.some(thread=>thread.accountId!==account._id))throw new ConvexError({code:"ACCESS_LINK_INVALID",message:"This rental needs team assistance before it can be linked."});
+   await ctx.db.patch(booking._id,{accountId:account._id,accountAccessEmailVerifiedAt:Date.now(),...checkoutPhotoRevisionPatch(booking,verifiedAccount)});
+   needsRentalVerificationRecovery=true;
+   await linkVerificationCopies(ctx,booking._id,account._id);
+  }
+  else if(booking?.accountAccessRequired===true&&booking.accountId===account._id&&booking.guestEmail?.trim().toLowerCase()===account.email.trim().toLowerCase()){
+   needsRentalVerificationRecovery=!booking.accountAccessEmailVerifiedAt;
+   await ctx.db.patch(booking._id,{accountAccessEmailVerifiedAt:booking.accountAccessEmailVerifiedAt??Date.now(),...checkoutPhotoRevisionPatch(booking,account)});
+   await linkVerificationCopies(ctx,booking._id,account._id);
+  }
+  if(process.env.GUEST_VERIFICATION_REUSE_ENABLED==="true" && booking?.accountAccessRequired===true&&(booking.diditCreationUnknown||booking.diditRecoveredUnusedSessionId||booking.diditSessionId||booking.diditSessionClaim))
+   await recordGuestDiditFence(ctx,account._id,booking._id);
+  if(process.env.GUEST_VERIFICATION_REUSE_ENABLED==="true" && booking?.accountAccessRequired===true && !booking.diditCreationUnknown && !booking.diditSessionClaim && !booking.diditSessionId && !booking.diditRecoveredUnusedSessionId)
+   await ctx.scheduler.runAfter(0,internal.didit.reuseVerification,{bookingId:booking._id});
+  if(booking?.accountAccessRequired===true&&["confirmed","active","returned"].includes(booking.status)&&hasValidPaidCheckoutTimestamp(booking)){
+   if(!account.firstRentalPaidAt)await ctx.db.patch(account._id,{firstRentalPaidAt:booking.checkoutPaidAt});
+   if(account.membershipPerksPendingBookingId===booking._id)await ctx.db.patch(account._id,{membershipPerksPendingBookingId:undefined});
+  }
+ }
+ if(link.bookingId){await wakeCheckoutPhotoRecovery(ctx,link.bookingId,await ctx.db.get(account._id));try{const booking=await ctx.db.get(link.bookingId);if(booking?.checkoutPhotoAutoAdopt===true)await ctx.scheduler.runAfter(0,(internal as any).checkoutPhotoAdoption.autoAdopt,{accountId:account._id,bookingId:link.bookingId});}catch{}}
+ await enqueueVerifiedGuestClaims(ctx,account._id);
+ if(needsVerificationRecovery||needsRentalVerificationRecovery){
+  await ctx.scheduler.runAfter(0,internal.verificationArchive.linkVerifiedAccount,{accountId:account._id,cursor:null});
+  await ctx.scheduler.runAfter(0,internal.emailInbox.linkVerifiedHistory,{accountId:account._id,cursor:null});
+ }
  await ctx.db.patch(link._id,{usedAt:Date.now()});await ctx.db.insert("sessions",{accountId:account._id,token:a.sessionToken,createdAt:Date.now(),expiresAt:Date.now()+90*86400000});return{token:a.sessionToken,bookingId:link.bookingId};
 }});

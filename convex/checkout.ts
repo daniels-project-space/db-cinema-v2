@@ -1,19 +1,31 @@
 "use node";
 import {depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
 import {isAllowedReturnTime} from "../src/lib/site";
+import { isBusinessSender } from "../shared/businessEmail";
+import { normalizeRentalLineTimes } from "../shared/rentalLineTimes";
+import { bookingVerificationProvenance } from "../shared/renterRentalActionGate";
+import { validAccountEmail } from "../shared/accountAuth";
+import { isCheckoutPhone } from "../shared/checkoutPhone";
+import { billingAddressContainsPostcode, isCheckoutBillingPostcode } from "../shared/checkoutBillingPostcode";
+import { deliveryAddressHasConflictingPostcode, normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
+import { assertNewRentalPickups } from "../shared/newRentalDates";
+import { assertCheckoutLineLimit, assertCheckoutLineShape } from "../shared/checkoutLineLimit";
+import { assertStripeCheckoutLineLimit, stripeCheckoutLineLimitExceeded } from "../shared/stripeCheckoutLineLimit";
 
 import Stripe from "stripe";
-import {operatorCancellationOptions} from "../shared/operatorCancellationCredit";
+import { isRejectedPendingDiditBooking } from "./lib/paidCheckoutReceipt";
+import {operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
 import { isPickupHoldPolicyVersion, pickupHoldEligible } from "../shared/pickupSecurity";
-import { ASSESSMENT_SECURITY_POLICY_VERSION, CARD_HOLD_SECURITY_POLICY_VERSION, hasCashDepositPolicy, isCardHoldSecurityPolicy, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, isSetupIntentSecurityPolicy } from "../shared/rentalSecurity";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, CARD_HOLD_SECURITY_POLICY_VERSION, hasCashDepositPolicy, isCardHoldSecurityPolicy, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, isSetupIntentSecurityPolicy, isImmediateClaimSecurityPolicy, currentRentalSecurityPolicy } from "../shared/rentalSecurity";
 import { isSavedCardRental, savedCardRentalValue } from "../shared/savedCardSecurity";
-import { returnSecurityPlan, refundableDepositPlan } from "../shared/returnSettlement";
+import { assertValidActualReturnTime, returnSecurityPlan, refundableDepositPlan } from "../shared/returnSettlement";
 import { returnStatementEmail, type ReturnStatementData } from "../shared/returnStatement";
-import type { InspectionInput } from "../shared/returnInspection";
-import { rentalRefundBalance } from "./lib/rentalRefundBalance";
+import { assertDamageClaimItem, type InspectionInput } from "../shared/returnInspection";
+import { addMembershipRefund, rentalRefundBalance } from "./lib/rentalRefundBalance";
+import { checkoutCreditSpentPence } from "./lib/checkoutCredit";
 import { recoverApprovedRefund, RefundReviewRequired, type RefundReceipt } from "./lib/approvedRefund";
-import { belongsToRentalAccount } from "./lib/rentalAccount";
 import { createHash } from "node:crypto";
+import { verifyGuestBasketCapability } from "../shared/guestBasketCapability";
 import { action, internalAction } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
@@ -21,20 +33,29 @@ import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { inspectionInput } from "./lib/returnInspectionFields";
 import { assertCreditOffer, creditOfferFingerprint } from "./lib/rentalCreditPolicy";
 import { cancellationPaymentPlan,rentalRefundPlan,securityReturnPlan } from "./lib/rentalPaymentPlan";
-import { lateFeeQuote } from "./lib/lateFee";
+import { hasAmbiguousBookingLateRate, lateFeeQuote } from "./lib/lateFee";
 import { assertCurrentAgreement, agreementRequestFingerprint } from "../shared/rentalAgreement";
-import { sendMail } from "./lib/mailer";
+import { RENTAL_DRAFT_RELEASE_READY } from "../shared/rentalAgreementRelease";
+import { sendRentalContextEmail } from "./lib/rentalContextEmail";
 import { assertDiditCheckoutCapacity } from "./lib/diditCapacity";
 import { ensureCheckoutCustomer } from "./lib/stripeCustomer";
 import { tierByKey, TIERS } from "./lib/membership";
 import { checkoutLineAllocation } from "../shared/checkoutLineAllocation";
+import { checkoutAccessoryLineAllocation } from "../shared/checkoutAccessoryAllocation";
+import { CHECKOUT_ACCESSORY_OFFER } from "../shared/checkoutAccessoryOffer";
 import { cancellationSettlement } from "../src/lib/cancellationPolicy";
 import { MEMBERSHIP_BASKET_MINIMUM } from "../shared/checkoutMembershipCredit";
 import { calculateRentalPrice } from "./lib/rentalPrice";
-import { toPence as pence } from "./lib/pricing";
+import { verifyDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
+import { groupDeliveryItems } from "../shared/deliveryGroups";
+import { checkoutSessionState, expireUnpaidCheckoutSession } from "./lib/checkoutSessionRecovery";
+import { issueCheckoutQuoteProof, checkoutQuoteProofMatches, checkoutQuoteSemantic } from "./lib/checkoutQuoteProof";
 import { paidRecurringMembership } from "./lib/membershipBilling";
 import { resolveMembershipInvoiceSnapshot, type MembershipPriceSnapshot } from "./lib/membershipInvoiceSnapshot";
 import { MEMBERSHIP_TERMS_VERSION,membershipActiveNow,membershipTierFor } from "../shared/membership";
+import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION, guestMembershipAccountConsentMatchesRentalAgreement } from "../shared/legalVersioning";
+import { assertOwnerReturnClaimToken } from "./lib/ownerReturnClaim";
+import { toPence as pence } from "./lib/pricing";
 
 const subActive = (status: string) => status === "active" || status === "trialing";
 const deliveryDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
@@ -43,20 +64,24 @@ const deliveryPeriod = (start: number, end: number) => start === end
   : `${deliveryDate.format(new Date(start))}–${deliveryDate.format(new Date(end))}`;
 
 type PriceQuoteResult = {
+  quoteProof?: string;
+  quoteSemantic: string;
   replacementValue: number;
   savedCardLimit: number;
   securityPolicyVersion: string;
   cancellationProtectionEnabled:boolean;
   benefitKind:string;refundCreditApplied:number;earnedCreditApplied:number;
-  items: { title: string; total: number }[];
+  items: { listingId: string; start: number; end: number; pickupTime?: string; returnTime?: string; offerType?: string; title: string; total: number; dailyRate: number; accessoryOffer?: { percent: number; originalTotal: number; saving: number } }[];
   subtotal: number;
   depositHoldAmount: number;
   depositAmount: number;
   quotedDeliveryFee: number;
   deliveryFee: number;
+  sameDayFee: number;
   deliveryGroups: {start:number;end:number;quotedFee:number;fee:number;oneWay:number;vehicle:string;vehicleLabel:string;km:number;load:number}[];
   reductionLabel?: string;
   totalReduction: number;
+  accessoryOfferDiscount: number;
   creditApplied: number;
   availableAccountCredit:number;
   creditUseSelected:boolean;
@@ -94,41 +119,59 @@ function stripe() {
   return new Stripe(key);
 }
 
+/** The seven-day free trial is a standalone membership offer, never a rental-basket discount.
+ * A previously reserved membership checkout is allowed to finish its original accepted terms. */
+export function assertRentalBasketTrialAllowed(intro: string | undefined, existingReservation: boolean) {
+  if (intro === "trial" && !existingReservation)
+    throw new Error("The free membership trial can only be started from the Memberships page, not added to a rental basket.");
+}
+
 /** Preview the same authoritative calculation used when creating the Stripe session. */
-export const priceQuote = action({
-  args: {
+const priceQuoteArgs = {
     items: v.array(v.object({
-      listingId: v.id("listings"), title: v.string(), start: v.number(), end: v.number(),
-      qty: v.number(), total: v.number(), deposit: v.number(), offerType: v.optional(v.string()),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),
+      listingId: v.id("listings"), title: v.optional(v.string()), start: v.number(), end: v.number(),
+      qty: v.number(), total: v.optional(v.number()), deposit: v.optional(v.number()), offerType: v.optional(v.string()),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),
     })),
     useAccountCredit:v.optional(v.boolean()),
     token: v.optional(v.string()),
     customerEmail: v.string(),
     selectedMembership: v.optional(v.object({tier:v.string(),intro:v.union(v.literal("trial"),v.literal("credit"),v.literal("none"))})),
     fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
+    pickupTime: v.optional(v.string()),
+    returnTime: v.optional(v.string()),
+    deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
     address: v.optional(v.string()),
     deliveryPostcode: v.optional(v.string()),
+    deliveryFee: v.optional(v.number()),
     promoCode: v.optional(v.string()),
     protection: v.optional(v.union(v.literal("verify"), v.literal("deposit"))),
-  },
+  };
+export const priceQuote = action({
+  args: priceQuoteArgs,
   handler: async (ctx, a): Promise<PriceQuoteResult> => {
+    const priceInput = {
+      ...a,
+      items: a.items.map(item => ({ ...item, title: item.title ?? "Rental item", total: item.total ?? 0, deposit: item.deposit ?? 0 })),
+    };
     const price = await calculateRentalPrice(ctx, {
-      ...a, customer: { email: a.customerEmail },
+      ...priceInput, customer: { email: a.customerEmail },
     });
-    const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...a, customer:{email:a.customerEmail}, selectedMembership:undefined}) : price;
+    assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
+    const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:undefined}) : price;
     const netSaving = (preview: typeof price) => Math.round(((base.totalDue-base.depositAmount) - (preview.totalDue-preview.depositAmount+preview.membershipFee))*100)/100;
-    const recommendations = membershipActiveNow(price.acct) ? [] : await Promise.all(TIERS.filter(tier => Math.round((base.subtotal-base.totalReduction+base.deliveryFee)*100) >= MEMBERSHIP_BASKET_MINIMUM[tier.key]*100).map(async tier => {
+    const recommendations = (membershipActiveNow(price.acct) ? [] : await Promise.all(TIERS.filter(tier => Math.round((base.subtotal-base.totalReduction+base.deliveryFee)*100) >= MEMBERSHIP_BASKET_MINIMUM[tier.key]*100).map(async tier => {
       const intros: ("trial"|"none")[] = ["none"];
       const offers = await Promise.all(intros.map(async intro => {
-        const preview = await calculateRentalPrice(ctx, {...a, customer:{email:a.customerEmail}, selectedMembership:{tier:tier.key,intro}});
+        const preview = await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:{tier:tier.key,intro}});
+        if (stripeCheckoutLineLimitExceeded(preview, true)) return null;
         const rentalSaving = Math.round((base.subtotal-base.totalReduction-preview.subtotal+preview.totalReduction)*100)/100;
         const deliverySaving = base.deliveryFee-preview.deliveryFee;
         return {tier:tier.key,intro,membershipSignupOfferSaving:preview.membershipSignupOfferSaving,name:tier.name,monthlyFee:tier.monthlyGbp,monthlyCredit:tier.monthlyCredit,rentalSaving,deliverySaving,initialFee:preview.membershipFee,membershipCreditApplied:preview.membershipCreditApplied,netSaving:netSaving(preview),depositWaived:base.depositAmount>0&&preview.depositAmount===0};
       }));
-      return offers.sort((x,y)=>y.netSaving-x.netSaving)[0];
-    }));
+      return offers.filter((offer): offer is NonNullable<typeof offer> => offer !== null).sort((x,y)=>y.netSaving-x.netSaving)[0] ?? null;
+    }))).filter((offer): offer is NonNullable<typeof offer> => offer !== null);
     recommendations.sort((x,y)=>Number(y.netSaving>0)-Number(x.netSaving>0)||MEMBERSHIP_BASKET_MINIMUM[y.tier]-MEMBERSHIP_BASKET_MINIMUM[x.tier]);
-    const membershipNetSaving = a.selectedMembership ? netSaving(price) : Math.round((price.rentalSaving + price.deliveryReduction + (membershipActiveNow(price.acct) ? price.earnedCreditApplied : 0))*100)/100;
+    const membershipNetSaving = a.selectedMembership ? netSaving(price) : Math.round((price.rentalSaving + price.deliveryReduction)*100)/100;
     const recommended = recommendations.find(offer => offer.netSaving > 0);
     const activeTier = membershipActiveNow(price.acct) ? TIERS.find(tier => tier.key === membershipTierFor(price.acct)) : undefined;
     // Keep the exact displayed offer attached to the quote that calculated it.
@@ -139,26 +182,28 @@ export const priceQuote = action({
         ? {tier:activeTier.key,netSaving:membershipNetSaving,state:"current"}
         : recommended ? {tier:recommended.tier,netSaving:recommended.netSaving,state:"join"} : null;
     return {
+      quoteProof: issueCheckoutQuoteProof(price, a, process.env.INVOICE_SECRET),
+      quoteSemantic: checkoutQuoteSemantic(price, a),
       recommendations,
       membershipOffer,
       replacementValue: price.replacementSum,
       savedCardLimit: price.savedCardLimit,
       securityPolicyVersion: price.securityPolicyVersion,
       cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true"&&price.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION,
-      // Renewed membership credit is stored as earned credit. Count what is
-      // actually applied to this rental, never the monthly allowance or refunds.
       membershipNetSaving,
       membershipCreditApplied: price.membershipCreditApplied,
       membershipSignupOfferSaving: price.membershipSignupOfferSaving,
-      items: price.items.map((item) => ({ title: item.title, total: item.total })),
+      items: price.items.map((item) => ({ listingId: String(item.listingId), start: item.start, end: item.end, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}), ...(item.offerType ? { offerType: item.offerType } : {}), title: item.title, total: item.total, dailyRate: item.dailyRate, ...(item.accessoryOffer ? { accessoryOffer: item.accessoryOffer } : {}) })),
       subtotal: price.subtotal,
       depositHoldAmount: price.depositHoldAmount,
       depositAmount: price.depositAmount,
       quotedDeliveryFee: price.quotedDeliveryFee,
       deliveryFee: price.deliveryFee,
+      sameDayFee: price.sameDayFee,
       deliveryGroups: price.deliveryGroups,
       reductionLabel: price.reductionLabel,
       totalReduction: price.totalReduction,
+      accessoryOfferDiscount: price.accessoryOfferDiscount,
       benefitKind: price.benefitKind,
       refundCreditApplied: price.refundCreditApplied,
       earnedCreditApplied: price.earnedCreditApplied,
@@ -176,8 +221,28 @@ export const priceQuote = action({
   },
 });
 
+export const deliveryBenefitPreview = action({
+  args:{...priceQuoteArgs,previewProof:v.string()},
+  handler:async(ctx,args)=>{
+    if (!args.token || !process.env.DELIVERY_PREVIEW_SECRET || process.env.DELIVERY_PREVIEW_SECRET.length<32) throw Error("Delivery preview unavailable.");
+    const account=await ctx.runQuery(internal.accounts._byToken,{token:args.token});
+    if (!account || !(await ctx.runMutation((internal as any).delivery.allowBenefitPreview,{token:args.token}))) throw Error("Delivery preview unavailable.");
+    const postcode=normalizeDeliveryPostcode(args.deliveryPostcode??"");
+    const groups=groupDeliveryItems(args.items.map(item=>({listingId:String(item.listingId),start:item.start,end:item.end})));
+    const proof=await verifyDeliveryPreviewProof(process.env.DELIVERY_PREVIEW_SECRET,args.previewProof,{postcode,groups},Date.now());
+    if (!proof) throw Error("Delivery preview expired. Refresh it before continuing.");
+    const input={...args,items:args.items.map(item=>({...item,title:item.title??"Rental item",total:item.total??0,deposit:item.deposit??0})),fulfilment:"delivery" as const,deliveryPostcode:postcode,deliveryFee:undefined,customer:{email:args.customerEmail}};
+    const oneWay=await calculateRentalPrice(ctx,{...input,deliveryLegs:"one_way"},proof);
+    const roundTrip=await calculateRentalPrice(ctx,{...input,deliveryLegs:"round_trip"},proof);
+    const currentAccount=await ctx.runQuery(internal.accounts._byToken,{token:args.token});
+    if (!currentAccount || JSON.stringify(account)!==JSON.stringify(currentAccount) || JSON.stringify(account)!==JSON.stringify(oneWay.acct) || JSON.stringify(account)!==JSON.stringify(roundTrip.acct)) throw Error("Membership changed. Refresh your delivery estimate.");
+    return {oneWay:oneWay.deliveryFee,roundTrip:roundTrip.deliveryFee};
+  },
+});
+
 export const start = action({
   args: {
+    basketLease: v.optional(v.object({ capability: v.string(), leaseId: v.string(), revision: v.number(), fingerprint: v.string() })),
     items: v.array(
       v.object({
         listingId: v.id("listings"),
@@ -191,21 +256,26 @@ export const start = action({
         pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),
       }),
     ),
-    selectedMembership: v.optional(v.object({tier:v.string(),intro:v.union(v.literal("trial"),v.literal("credit"),v.literal("none")),termsVersion:v.string(),requestId:v.string()})),
+    selectedMembership: v.optional(v.object({tier:v.string(),intro:v.union(v.literal("trial"),v.literal("credit"),v.literal("none")),termsVersion:v.string(),requestId:v.string(),accountTermsPrivacyAcknowledged:v.optional(v.boolean()),accountTermsVersion:v.optional(v.string()),privacyNoticeVersion:v.optional(v.string())})),
     useAccountCredit:v.optional(v.boolean()),
     token: v.optional(v.string()), // session token — required to apply MEMBER perks (anti-spoof)
+    checkoutPhotoCapability: v.optional(v.string()),
     customer: v.object({
       email: v.string(),
       name: v.optional(v.string()),
       phone: v.optional(v.string()),
       billingAddress: v.string(),
+      billingPostcode: v.optional(v.string()),
     }),
     fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
+    deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
     address: v.optional(v.string()),
     deliveryPostcode: v.optional(v.string()),
     deliveryFee: v.number(),
     expectedTotalDue: v.number(),
     expectedSavedCardLimit: v.optional(v.number()),
+    expectedQuoteProof: v.optional(v.string()),
+    replacementQuote: v.optional(v.object({ quoteId: v.id("component_replacement_quotes"), guestCapability: v.optional(v.string()) })),
     promoCode: v.optional(v.string()),
     protection: v.optional(v.union(v.literal("verify"), v.literal("deposit"))),
     pickupTime: v.optional(v.string()),
@@ -216,17 +286,53 @@ export const start = action({
         requestId: v.optional(v.string()),
         securityHoldConsent: v.boolean(),
         laterChargeConsent: v.boolean(),
+        deliveryAccepted: v.optional(v.boolean()),
         documents: v.array(v.object({ kind: v.string(), version: v.string() })),
       }),
     ),
   },
-  handler: async (ctx, a): Promise<{ url: string }> => {
+  handler: async (ctx, a): Promise<{ url: string; sessionId: string } | { bookingId: string; alreadyPaid: true; sessionId: string }> => {
+    const basketCutover=process.env.GUEST_BASKET_CHECKOUT_ENABLED==="true";
+    if(basketCutover&&!a.basketLease||!basketCutover&&a.basketLease)throw Error("Basket checkout is unavailable. Refresh and try again.");
+    if(basketCutover&&!a.token&&a.selectedMembership)throw Error("Sign in and accept membership terms before selecting a plan.");
+    let leasedBasket:{capability:string;leaseId:string}|undefined;
+    if(a.basketLease){
+      if(a.token){
+        if(a.basketLease.capability!=="")throw Error("Account checkout cannot use a guest basket.");
+        const capability=await ctx.runQuery((internal as any).accountBasketSnapshot.resolveOwner,{token:a.token});
+        leasedBasket={capability,leaseId:a.basketLease.leaseId};
+      }else{
+        const secret=process.env.GUEST_BASKET_SIGNING_SECRET;
+        if(!secret||secret.length<32)throw Error("Basket checkout is unavailable.");
+        const verified=await verifyGuestBasketCapability(secret,a.basketLease.capability,Date.now());
+        if(!verified)throw Error("Basket capability unavailable or expired.");
+        leasedBasket={capability:verified.nonce,leaseId:a.basketLease.leaseId};
+      }
+      if(a.replacementQuote)throw Error("This replacement requires a fresh basket checkout.");
+    }
+    assertCheckoutLineLimit(a.items);
     if (a.items.length === 0) throw new Error("empty cart");
-    if (a.items.some((item) => item.qty !== 1 || !Number.isSafeInteger(item.start) ||
-        !Number.isSafeInteger(item.end) || item.end < item.start))
-      throw new Error("Each rental line must be one item with valid dates. Please refresh your basket.");
+    assertCheckoutLineShape(a.items);
+    if (!isCheckoutPhone(a.customer.phone)) throw new Error("Enter a valid phone number for your rental.");
+    a.customer.phone = a.customer.phone.trim();
+    if (a.replacementQuote && (process.env.COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT !== "true" ||
+        process.env.COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT !== "true" ||
+        !/^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? ""))) {
+      await ctx.runAction((internal as any).componentReplacementQuote.checkoutPricing, {
+        quoteId: a.replacementQuote.quoteId,
+        ...(a.token ? { token: a.token } : {}),
+        ...(a.replacementQuote.guestCapability ? { guestCapability: a.replacementQuote.guestCapability } : {}),
+        requestId: a.agreement?.requestId ?? "",
+        input: a,
+      });
+      throw new Error("Component substitutions are not available at checkout.");
+    }
     if (process.env.RENTAL_CHECKOUT_ENABLED !== "true")
       throw new ConvexError({code:"CHECKOUT_PAUSED",message:"Checkout is temporarily paused while we improve the booking experience. Your basket is saved; please check back soon."});
+    if (!RENTAL_DRAFT_RELEASE_READY)
+      throw new ConvexError({code:"RENTAL_AGREEMENT_REVIEW",message:"Online rental booking is temporarily paused while we complete the rental agreement and handover checks. Your basket is saved; please try again soon."});
+    if (!swapAuthorityAvailable())
+      throw new ConvexError({code:"STOCK_SYNC_UNAVAILABLE",message:"Online booking is temporarily paused while Rental Manager stock coordination is unavailable. Your basket is saved; please try again soon."});
     if (process.env.BUSINESS_VAT_REGISTERED === "true")
       throw new Error("Rental receipt tax configuration needs updating before checkout can continue.");
     if (!process.env.DIDIT_API_KEY || !process.env.DIDIT_WORKFLOW_ID || !process.env.DIDIT_WEBHOOK_SECRET ||
@@ -235,15 +341,19 @@ export const start = action({
     if ((/^(sk|rk|rkcs)_live_/.test(process.env.STRIPE_SECRET_KEY??"") && process.env.DIDIT_ENVIRONMENT !== "live") ||
         (/^(sk|rk|rkcs)_test_/.test(process.env.STRIPE_SECRET_KEY??"") && process.env.DIDIT_ENVIRONMENT !== "sandbox"))
       throw new Error("Payment and identity verification environments do not match.");
-    const hasGmailConnection = await ctx.runQuery(internal.gmailConnection.hasConnectedMailbox, {});
-    if (!process.env.STRIPE_WEBHOOK_SECRET || !process.env.INVOICE_SECRET || !process.env.APP_URL ||
+    const paymentConfigId = process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID?.trim();
+    const hasResendTransport = !!process.env.RESEND_API_KEY?.trim() && isBusinessSender(process.env.RESEND_FROM);
+    const hasGmailConnection = hasResendTransport ? false : await ctx.runQuery(internal.gmailConnection.hasConnectedMailbox, {});
+    if (!process.env.STRIPE_SECRET_KEY?.trim() || !process.env.STRIPE_WEBHOOK_SECRET?.trim() || !paymentConfigId)
+      throw new Error("Rental card payment setup is incomplete. Please contact us before paying.");
+    if (!process.env.INVOICE_SECRET || !process.env.APP_URL ||
         !process.env.BUSINESS_LEGAL_NAME || !process.env.BUSINESS_INVOICE_ADDRESS ||
-        !hasGmailConnection)
+        (!hasGmailConnection && !hasResendTransport))
       throw new Error("Rental receipts and payment notifications are being configured. Please contact us before paying.");
     const cfg: any = await ctx.runQuery(api.settings.get, {});
     if (!cfg.acceptingOrders)
       throw new Error("We're not accepting new bookings right now — please check back soon.");
-    const checkoutSecurityPolicyVersion=process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED==="true"?SETUP_INTENT_SECURITY_POLICY_VERSION:process.env.CARD_HOLD_SECURITY_POLICY_ENABLED==="true"?CARD_HOLD_SECURITY_POLICY_VERSION:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true"?ASSESSMENT_SECURITY_POLICY_VERSION:process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED==="true"?REFUNDABLE_DEPOSIT_POLICY_VERSION:SECURITY_POLICY_VERSION;
+    const checkoutSecurityPolicyVersion=currentRentalSecurityPolicy(process.env);
     const cardHoldPolicy=isCardHoldSecurityPolicy(checkoutSecurityPolicyVersion);
     const setupIntentPolicy=isSetupIntentSecurityPolicy(checkoutSecurityPolicyVersion);
     if (!a.agreement || !a.agreement.name.trim() || !a.agreement.securityHoldConsent || (!cardHoldPolicy && !a.agreement.laterChargeConsent))
@@ -255,16 +365,84 @@ export const start = action({
       throw new Error("Choose the agreed pickup and return times before paying.");
     if (!a.agreement?.requestId||!/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)) throw Error("Review and sign this booking before paying.");
 
-    const checkoutInputFingerprint=createHash("sha256").update(agreementRequestFingerprint({...a,token:undefined})).digest("hex");
-    const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint});
+    let currentAgreementAccepted = true;
+    try {
+      assertCurrentAgreement({...a.agreement,deliveryLegs:a.deliveryLegs,cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true",securityPolicyVersion:checkoutSecurityPolicyVersion}, a.fulfilment);
+      if(a.selectedMembership && a.selectedMembership.termsVersion !== MEMBERSHIP_TERMS_VERSION) currentAgreementAccepted=false;
+    } catch { currentAgreementAccepted=false; }
+
+    const { billingPostcode: _billingPostcode, ...fingerprintCustomer } = a.customer;
+    if (a.checkoutPhotoCapability && !/^[A-Za-z0-9_-]{43}$/.test(a.checkoutPhotoCapability)) throw Error("Your profile photo needs to be uploaded again.");
+    const checkoutPhotoCapabilityHash = a.checkoutPhotoCapability ? createHash("sha256").update(a.checkoutPhotoCapability).digest("hex") : undefined;
+    const checkoutInputFingerprint=createHash("sha256").update(agreementRequestFingerprint({...a,basketLease:undefined,customer:fingerprintCustomer,token:undefined,checkoutPhotoCapability:undefined,checkoutPhotoCapabilityHash})).digest("hex");
+    const priorAttempt=await ctx.runQuery(internal.bookings.checkoutAttempt,{requestId:a.agreement.requestId,checkoutInputFingerprint,...(leasedBasket?{basketLease:leasedBasket}:{})});
+    const retireMembershipCheckout = async (sb:Stripe,bookingId:any,session:Stripe.Checkout.Session,requiresFreshAcceptance:boolean,pickupPassed=false) => {
+      const expired=await expireUnpaidCheckout(ctx,sb,bookingId,session);
+      if(expired.paidSession){
+        await confirmPaidBookingWithLiveStock(ctx,bookingId,expired.paidSession);
+        return {bookingId:String(bookingId),alreadyPaid:true as const,sessionId:expired.paidSession.id};
+      }
+      if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"The saved checkout changed while we were checking it. Please do not pay again while we reconcile it.",freshAcceptanceRequired:false});
+      if(requiresFreshAcceptance)throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:pickupPassed?"The pickup time has passed. Choose a future date or time and sign again before paying.":"Your rental details or terms changed. Refresh checkout, review the current quote and sign again before paying.",freshAcceptanceRequired:true});
+      throw new ConvexError({code:"CHECKOUT_MEMBERSHIP_SESSION_RETIRED",message:"The previous payment link was closed because your quote changed. Your current agreement is still valid; continue checkout to create a fresh payment link.",freshAcceptanceRequired:false});
+    };
+    const pickupStillFuture = () => {
+      try { assertNewRentalPickups(normalizeRentalLineTimes(a.items,a)); return true; } catch { return false; }
+    };
     if(priorAttempt?.sessionId){
-      await ctx.runQuery(internal.bookings.assertCheckoutReservation,{bookingId:priorAttempt.bookingId});
-      const session=await stripe().checkout.sessions.retrieve(priorAttempt.sessionId);
+      const sb=stripe(),session=await sb.checkout.sessions.retrieve(priorAttempt.sessionId);
       if(session.id!==priorAttempt.sessionId||session.metadata?.bookingId!==String(priorAttempt.bookingId))throw Error("This payment session does not match the saved booking. Contact us before retrying.");
-      if(session.status!=="open"||!session.url)throw Error("This checkout has completed or expired. Use the existing booking or contact us.");
-      return {url:session.url};
+      // A completed payment retains the terms accepted when that session was
+      // created. Reconcile it as-is; never change or retroactively collect its
+      // security amount because the renter reopened checkout later.
+      if(checkoutCompleted(session)){
+        await confirmPaidBookingWithLiveStock(ctx,priorAttempt.bookingId,session);
+        return {bookingId:String(priorAttempt.bookingId),alreadyPaid:true,sessionId:session.id};
+      }
+      if(session.status==="complete"&&session.payment_status==="unpaid")
+        throw new ConvexError({code:"CHECKOUT_PAYMENT_PENDING",message:"Stripe is still resolving this payment. Keep this booking open and do not pay again.",freshAcceptanceRequired:false});
+      if(session.status==="expired"&&session.payment_status==="unpaid"){
+        const closed=await ctx.runMutation(internal.bookings.expireUnpaidPending,{bookingId:priorAttempt.bookingId,sessionId:session.id,sessionStatus:"expired",paymentStatus:"unpaid"});
+        if(!closed)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+        throw new ConvexError({code:"CHECKOUT_CLOSED",message:"This checkout expired. Review and accept the current rental terms again to continue.",freshAcceptanceRequired:true});
+      }
+      if(session.status!=="open"||session.payment_status!=="unpaid")
+        throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+      if(!pickupStillFuture()) return await retireMembershipCheckout(sb,priorAttempt.bookingId,session,true,true);
+      if(!currentAgreementAccepted) return await retireMembershipCheckout(sb,priorAttempt.bookingId,session,true);
+      if(!priorAttempt.fingerprintMatches){
+        const expired=await expireUnpaidCheckout(ctx,sb,priorAttempt.bookingId,session);
+        if(expired.paidSession){
+          await confirmPaidBookingWithLiveStock(ctx,priorAttempt.bookingId,expired.paidSession);
+          return {bookingId:String(priorAttempt.bookingId),alreadyPaid:true,sessionId:expired.paidSession.id};
+        }
+        if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"The saved checkout changed while we were checking it. Please do not pay again while we reconcile it.",freshAcceptanceRequired:false});
+        throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:"Your rental details changed. Review the updated quote and accept the terms again before paying.",freshAcceptanceRequired:true});
+      }
+      // New non-membership quotes continue through fresh server pricing and
+      // eligibility checks below before an unpaid URL can be reused.
+      if(priorAttempt.membershipCheckoutId){
+        if (a.replacementQuote) throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This replacement checkout needs review before reopening its payment link. Please do not pay again while we reconcile it.",freshAcceptanceRequired:false});
+        await assertDiditCheckoutCapacity(
+          process.env.DIDIT_API_KEY!,
+          process.env.DIDIT_WORKFLOW_ID!,
+          process.env.DIDIT_ENVIRONMENT!,
+          process.env.DIDIT_MAX_WORKFLOW_PRICE_USD,
+        );
+        if(!session.url)throw Error("Stripe did not return a checkout URL");
+        const reservationRecovery=await assertSavedCheckoutReservation(ctx,sb,priorAttempt.bookingId,session);
+        if(reservationRecovery)return reservationRecovery;
+        return {url:session.url,sessionId:session.id};
+      }
     }
-    if(priorAttempt&&!priorAttempt.membershipCheckoutId)throw Error("This checkout is still pending reconciliation. Do not submit a second acceptance or payment.");
+    if(priorAttempt&&!priorAttempt.sessionId&&!priorAttempt.membershipCheckoutId)throw Error("This checkout is still pending reconciliation. Do not submit a second acceptance or payment.");
+
+    if (!priorAttempt) {
+      const postcode = a.customer.billingPostcode?.trim() ?? "";
+      if (!isCheckoutBillingPostcode(postcode) || !billingAddressContainsPostcode(a.customer.billingAddress, postcode) ||
+          (normalizeDeliveryPostcode(postcode) && deliveryAddressHasConflictingPostcode(a.customer.billingAddress, postcode)))
+        throw Error("Enter the billing postcode shown in your billing address.");
+    }
 
     await assertDiditCheckoutCapacity(
       process.env.DIDIT_API_KEY!,
@@ -273,30 +451,96 @@ export const start = action({
       process.env.DIDIT_MAX_WORKFLOW_PRICE_USD,
     );
 
+    let existingMembershipCheckout:any=null;
     if (a.selectedMembership && /^[A-Za-z0-9_-]{32,100}$/.test(a.selectedMembership.requestId)) {
       const existing: any = await ctx.runQuery(internal.membershipBenefits.byRequest,{requestId:a.selectedMembership.requestId,email:a.customer.email});
+      existingMembershipCheckout=existing;
       if(priorAttempt&&existing&&(String(existing._id)!==String(priorAttempt.membershipCheckoutId)||String(existing.bookingId)!==String(priorAttempt.bookingId)))throw Error("This membership checkout does not match the saved booking. Contact us before retrying.");
-      if(priorAttempt&&existing&&!["creating","open"].includes(existing.state))throw Error("This membership checkout has completed or closed. Contact us before retrying.");
+      if(priorAttempt&&existing&&!["creating","open"].includes(existing.state)&&!existing.sessionId&&!existing.sessionParams)throw Error("This membership checkout has completed or closed. Contact us before retrying.");
       if (existing?.sessionId) {
-        if(existing.bookingId) await ctx.runQuery(internal.bookings.assertCheckoutReservation,{bookingId:existing.bookingId});
-        const session = await stripe().checkout.sessions.retrieve(existing.sessionId);
-        if(priorAttempt&&(session.id!==existing.sessionId||session.metadata?.bookingId!==String(priorAttempt.bookingId)))throw Error("This payment session does not match the saved booking. Contact us before retrying.");
-        if (session.status === "open" && session.url) return {url:session.url};
-        throw Error("This membership checkout is no longer open.");
+        if(!existing.bookingId)throw Error("This membership checkout is not attached to a rental. Finish it from your membership checkout before paying for a rental.");
+        const sb=stripe(),session=await sb.checkout.sessions.retrieve(existing.sessionId);
+        if(session.id!==existing.sessionId||session.metadata?.bookingId!==String(existing.bookingId))throw Error("This payment session does not match the saved booking. Contact us before retrying.");
+        await ctx.runMutation(internal.bookings.bindCheckoutSession,{bookingId:existing.bookingId,sessionId:session.id});
+        if(checkoutCompleted(session)){
+          await confirmPaidBookingWithLiveStock(ctx,existing.bookingId,session);
+          return {bookingId:String(existing.bookingId),alreadyPaid:true,sessionId:session.id};
+        }
+        if(session.status==="complete"&&session.payment_status==="unpaid")
+          throw new ConvexError({code:"CHECKOUT_PAYMENT_PENDING",message:"Stripe is still resolving this payment. Keep this booking open and do not pay again.",freshAcceptanceRequired:false});
+        if(session.status==="expired"&&session.payment_status==="unpaid"){
+          const expired=await expireUnpaidCheckout(ctx,sb,existing.bookingId,session);
+          if(expired.paidSession){
+            await confirmPaidBookingWithLiveStock(ctx,existing.bookingId,expired.paidSession);
+            return {bookingId:String(existing.bookingId),alreadyPaid:true,sessionId:expired.paidSession.id};
+          }
+          if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+          throw new ConvexError({code:"CHECKOUT_CLOSED",message:"This checkout expired. Review and accept the current rental terms again to continue.",freshAcceptanceRequired:true});
+        }
+        if(session.status!=="open"||session.payment_status!=="unpaid")
+          throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+        if(!pickupStillFuture()) return await retireMembershipCheckout(sb,existing.bookingId,session,true,true);
+        // A membership request ID can outlive the rental agreement attempt in
+        // the browser. Never return an old quote's Session as a fresh payment
+        // link. Preserve the current acceptance when no attempt exists for the
+        // new quote; require a fresh signature only if its fingerprint differs.
+        if(!priorAttempt||!priorAttempt.fingerprintMatches){
+          return await retireMembershipCheckout(sb,existing.bookingId,session,!!priorAttempt);
+        }
+        if(!currentAgreementAccepted) return await retireMembershipCheckout(sb,existing.bookingId,session,true);
+        if(!["creating","open"].includes(existing.state))
+          throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This membership checkout is closed but Stripe still reports it as open. Please do not pay again while we reconcile it.",freshAcceptanceRequired:false});
+        if (a.replacementQuote) throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This replacement checkout needs review before reopening its payment link. Please do not pay again while we reconcile it.",freshAcceptanceRequired:false});
+        if(!session.url)throw Error("Stripe did not return a checkout URL");
+        const reservationRecovery=await assertSavedCheckoutReservation(ctx,sb,existing.bookingId,session);
+        if(reservationRecovery)return reservationRecovery;
+        return {url:session.url,sessionId:session.id};
       }
+      if(priorAttempt&&existing&&!["creating","open"].includes(existing.state)&&!existing.sessionParams)throw Error("This membership checkout has completed or closed. Contact us before retrying.");
       if (existing?.sessionParams) {
-        if(existing.bookingId) await ctx.runQuery(internal.bookings.assertCheckoutReservation,{bookingId:existing.bookingId});
         const savedParams=JSON.parse(existing.sessionParams);
+        if(!existing.bookingId || savedParams.metadata?.bookingId!==String(existing.bookingId))throw Error("This payment setup does not match the saved booking. Contact us before retrying.");
         if(priorAttempt&&savedParams.metadata?.bookingId!==String(priorAttempt.bookingId))throw Error("This payment setup does not match the saved booking. Contact us before retrying.");
-        const session = await stripe().checkout.sessions.create(savedParams,{idempotencyKey:`dbc-member-checkout-${existing._id}`});
+        const sb = stripe();
+        const session = await sb.checkout.sessions.create(savedParams,{idempotencyKey:`dbc-member-checkout-${existing._id}`});
+        if(!existing.bookingId || !session.id || session.metadata?.bookingId!==String(existing.bookingId))throw Error("This payment session does not match the saved booking. Contact us before retrying.");
         await ctx.runMutation(internal.membershipBenefits.bindCheckout,{id:existing._id,sessionId:session.id,bookingId:existing.bookingId});
         await ctx.runMutation(internal.bookings.bindCheckoutSession,{bookingId:existing.bookingId,sessionId:session.id});
-        if (!session.url) throw Error("Stripe did not return a checkout URL");
-        return {url:session.url};
+        if(!priorAttempt||!priorAttempt.fingerprintMatches)
+          return await retireMembershipCheckout(sb,existing.bookingId,session,!!priorAttempt);
+        if(checkoutCompleted(session)){
+          await confirmPaidBookingWithLiveStock(ctx,existing.bookingId,session);
+          return {bookingId:String(existing.bookingId),alreadyPaid:true,sessionId:session.id};
+        }
+        if(session.status==="complete"&&session.payment_status==="unpaid")
+          throw new ConvexError({code:"CHECKOUT_PAYMENT_PENDING",message:"Stripe is still resolving this payment. Keep this booking open and do not pay again.",freshAcceptanceRequired:false});
+        if(session.status==="expired"&&session.payment_status==="unpaid"){
+          const expired=await expireUnpaidCheckout(ctx,sb,existing.bookingId,session);
+          if(expired.paidSession){
+            await confirmPaidBookingWithLiveStock(ctx,existing.bookingId,expired.paidSession);
+            return {bookingId:String(existing.bookingId),alreadyPaid:true,sessionId:expired.paidSession.id};
+          }
+          if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+          throw new ConvexError({code:"CHECKOUT_CLOSED",message:"This checkout expired. Review and accept the current rental terms again to continue.",freshAcceptanceRequired:true});
+        }
+        if(session.status!=="open"||session.payment_status!=="unpaid"||!session.url)
+          throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+        if(!pickupStillFuture()) return await retireMembershipCheckout(sb,existing.bookingId,session,true,true);
+        if(!currentAgreementAccepted) return await retireMembershipCheckout(sb,existing.bookingId,session,true);
+        if (a.replacementQuote) throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This replacement checkout needs review before reopening its payment link. Please do not pay again while we reconcile it.",freshAcceptanceRequired:false});
+        const reservationRecovery=await assertSavedCheckoutReservation(ctx,sb,existing.bookingId,session);
+        if(reservationRecovery)return reservationRecovery;
+        return {url:session.url,sessionId:session.id};
       }
     }
 
-    assertCurrentAgreement({...a.agreement,cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true",securityPolicyVersion:checkoutSecurityPolicyVersion}, a.fulfilment);
+    if (!validAccountEmail(a.customer.email.trim()))
+      throw new Error("Enter a valid email address for your rental confirmation.");
+
+    if (a.selectedMembership)
+      assertRentalBasketTrialAllowed(a.selectedMembership.intro, !!existingMembershipCheckout);
+
+    if(!currentAgreementAccepted) throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:"Rental or membership terms changed. Refresh checkout, review the current terms and sign again.",freshAcceptanceRequired:true});
 
     // New checkout must read current upstream stock, not only the scheduled
     // mirror. Existing bound membership recovery above retains its saved URL.
@@ -304,20 +548,44 @@ export const start = action({
     catch { throw new ConvexError({code:"STOCK_CHECK_UNAVAILABLE",message:"We couldn't check equipment availability. Please try again before paying."}); }
 
     // Recompute exactly what the renter reviewed, using current listing and account data.
-    const price = await calculateRentalPrice(ctx, a);
+    let replacement: any;
+    if (a.replacementQuote) {
+      try {
+        replacement = await ctx.runAction((internal as any).componentReplacementQuote.checkoutPricing, {
+          quoteId: a.replacementQuote.quoteId,
+          ...(a.token ? { token: a.token } : {}),
+          ...(a.replacementQuote.guestCapability ? { guestCapability: a.replacementQuote.guestCapability } : {}),
+          requestId: a.agreement!.requestId!, input: a,
+        });
+      } catch (error) {
+        if (priorAttempt?.sessionId) {
+          const sb = stripe(), session = await sb.checkout.sessions.retrieve(priorAttempt.sessionId);
+          if (session.id !== priorAttempt.sessionId || session.metadata?.bookingId !== String(priorAttempt.bookingId)) throw error;
+          return await retireMembershipCheckout(sb, priorAttempt.bookingId, session, true);
+        }
+        throw error;
+      }
+    }
+    const price: Awaited<ReturnType<typeof calculateRentalPrice>> = replacement ? replacement.price : await calculateRentalPrice(ctx, a);
+    assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
+    if (!replacement && !priorAttempt?.sessionId && !checkoutQuoteProofMatches(a.expectedQuoteProof, price, a, process.env.INVOICE_SECRET))
+      throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:"Your quote expired or changed. Refresh checkout, review the updated prices and sign again.",freshAcceptanceRequired:true});
     if (a.expectedSavedCardLimit !== price.savedCardLimit)
       throw new Error("The equipment value or saved-card limit changed. Review it and explicitly consent again before paying.");
     a.items = price.items;
 
+
     // Check the complete physical basket, preserving each line's own period.
     // Separate listings can share kit components; disjoint dates do not add.
-    const availability=await ctx.runQuery(api.availability.forCart,{items:a.items.map(i=>({listingId:i.listingId,start:i.start,end:i.end,qty:i.qty,pickupTime:i.pickupTime??a.pickupTime,returnTime:i.returnTime??a.returnTime}))});
-    const unavailable=a.items.find(i=>!availability[i.listingId]?.ok);
-    if(unavailable)throw Error(`"${unavailable.title}" isn't available in that quantity for those dates`);
+    if (!replacement) {
+      const availability=await ctx.runQuery(api.availability.forCart,{items:a.items.map(i=>({listingId:i.listingId,start:i.start,end:i.end,qty:i.qty,pickupTime:i.pickupTime??a.pickupTime,returnTime:i.returnTime??a.returnTime}))});
+      const unavailable=a.items.find(i=>!availability[i.listingId]?.ok);
+      if(unavailable)throw Error(`"${unavailable.title}" isn't available in that quantity for those dates`);
+    }
 
     const {
       acct: pricedAccount, month, freedCount, subtotal, protection, depositHoldAmount, depositAmount,
-      appliedCode, totalReduction, reductionLabel, deliveryFee, totalBeforeCredit: total,
+      appliedCode, totalReduction, reductionLabel, deliveryFee, sameDayFee, totalBeforeCredit: total,
     } = price;
     if (!Number.isSafeInteger(Math.round(a.expectedTotalDue * 100)) ||
         Math.round(a.expectedTotalDue * 100) !== Math.round(price.combinedTotalDue * 100))
@@ -326,19 +594,26 @@ export const start = action({
     let membershipCheckout: any = null;
     if (a.selectedMembership) {
       if (a.selectedMembership.termsVersion !== MEMBERSHIP_TERMS_VERSION || !/^[A-Za-z0-9_-]{32,100}$/.test(a.selectedMembership.requestId)) throw Error("Accept the membership terms and refresh your checkout.");
-      if (!acct) acct = await ctx.runMutation(internal.membershipBenefits.bootstrapCheckoutAccount, {email:price.customerEmail,name:a.customer.name!,seedHash:createHash("sha256").update(a.selectedMembership.requestId).digest("hex")});
+      if (!acct) {
+        const accountTermsVersion = legalVersionForPolicy(cfg);
+        if (!guestMembershipAccountConsentMatchesRentalAgreement(a.selectedMembership,a.agreement?.documents,cfg))
+          throw new Error("Accept the current rental and account Terms and Privacy Notice before creating your account.");
+        acct = await ctx.runMutation(internal.membershipBenefits.bootstrapCheckoutAccount, {
+          email:price.customerEmail,name:a.customer.name!,seedHash:createHash("sha256").update(a.selectedMembership.requestId).digest("hex"),
+          termsAndPrivacyAcknowledged:true,accountTermsVersion,privacyNoticeVersion:CURRENT_PRIVACY_NOTICE_VERSION,
+        });
+      }
       membershipCheckout = await ctx.runMutation(internal.membershipBenefits.reserveCheckout, {accountId:acct._id,tier:a.selectedMembership.tier,intro:a.selectedMembership.intro,requestId:a.selectedMembership.requestId,termsVersion:a.selectedMembership.termsVersion});
       if (membershipCheckout.sessionId) {
+        if (basketCutover) throw Error("Review your basket before resuming this membership checkout.");
         const existing = await stripe().checkout.sessions.retrieve(membershipCheckout.sessionId);
-        if (existing.status === "open" && existing.url) return {url:existing.url};
+        if (existing.status === "open" && existing.url) return {url:existing.url,sessionId:existing.id};
         throw Error("Your membership checkout is no longer open.");
       }
     }
     a.customer.email = price.customerEmail;
     const idVerifyStatus = "required";
     const sb = stripe();
-    const paymentConfigId = process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID;
-    if (!paymentConfigId) throw new Error("Rental card payment setup is incomplete. Please contact us before paying.");
     const paymentConfig = await sb.paymentMethodConfigurations.retrieve(paymentConfigId);
     if (!paymentConfig.active || paymentConfig.card?.display_preference?.value !== "on" ||
         paymentConfig.apple_pay?.display_preference?.value !== "off" ||
@@ -353,8 +628,12 @@ export const start = action({
     // Reserved transactionally inside createPending (double-spend-safe): it caps to the account's
     // available balance minus credit already reserved by its other pending checkouts, and returns
     // the amount actually applied, which drives the Stripe discount below.
-    const { bookingId, creditApplied, reused, sessionId: existingSessionId } = await ctx.runMutation(internal.bookings.createPending, {
-      pricingVersion:price.pricingVersion,benefitKind:price.benefitKind,useAccountCredit:a.useAccountCredit,
+    const basketCheckout=leasedBasket&&a.basketLease?{expectedRevision:a.basketLease.revision,fingerprint:a.basketLease.fingerprint,leaseId:leasedBasket.leaseId,checkout:{items:normalizeRentalLineTimes(a.items,a),promoCode:a.promoCode,selectedMembership:a.selectedMembership?{tier:a.selectedMembership.tier,intro:a.selectedMembership.intro}:undefined,expectedTotalDue:a.expectedTotalDue},authoritativeTotalPence:Math.round(price.combinedTotalDue*100)}:undefined;
+    const basketReservation=basketCheckout&&leasedBasket?(a.token?await ctx.runMutation((internal as any).accountBasketSnapshot.reserveCheckout,{...basketCheckout,token:a.token,...(a.selectedMembership?{membershipRequestId:a.selectedMembership.requestId,quoteProof:a.expectedQuoteProof}: {})}):await ctx.runMutation((internal as any).guestBasketSnapshot.reserveValidatedCheckout,{...basketCheckout,capability:leasedBasket.capability})):undefined;
+    if(basketReservation&&a.token&&basketReservation.capability!==leasedBasket?.capability)throw Error("Account basket ownership changed. Refresh and try again.");
+    const { bookingId, creditApplied, reused, staleCheckout, sessionId: existingSessionId } = await ctx.runMutation(internal.bookings.createPending, {
+      ...(leasedBasket&&basketReservation?{basketLease:{...leasedBasket,generation:basketReservation.generation}}:{}),
+      pricingVersion:price.pricingVersion,discountAllocationVersion:price.discountAllocationVersion,benefitKind:price.benefitKind,useAccountCredit:a.useAccountCredit,
       refundCreditApplied:price.refundCreditApplied,earnedCreditApplied:price.earnedCreditApplied,
       referralCode:price.referralCode,referralRewardId:price.referralRewardId,
       customerEmail: a.customer.email,
@@ -362,9 +641,11 @@ export const start = action({
       billingAddress: a.customer.billingAddress.trim(),
       phone: a.customer.phone,
       fulfilment: a.fulfilment,
+      deliveryLegs: a.deliveryLegs,
       address: a.address,
       deliveryFee,
-      lineItems: a.items.map((i, idx) => ({
+      sameDayFee,
+      lineItems: normalizeRentalLineTimes(a.items, a).map((i, idx) => ({
         listingId: i.listingId,
         title: i.title,
         start: i.start,
@@ -372,7 +653,12 @@ export const start = action({
         qty: i.qty,
         lineTotal: i.total,
         dailyRate: price.items[idx]?.dailyRate,
-        pickupTime:i.pickupTime??a.pickupTime,returnTime:i.returnTime??a.returnTime,
+        lateRateBasis: "unit-v1" as const,
+        checkoutAccessoryOffer: i.offerType === CHECKOUT_ACCESSORY_OFFER,
+        checkoutAccessoryOfferPercent: price.items[idx]?.accessoryOffer?.percent,
+        checkoutAccessoryOfferOriginalTotal: price.items[idx]?.accessoryOffer?.originalTotal,
+        checkoutAccessoryOfferSaving: price.items[idx]?.accessoryOffer?.saving,
+        pickupTime:i.pickupTime,returnTime:i.returnTime,
       })),
       subtotal,
       depositAmount,
@@ -384,6 +670,7 @@ export const start = action({
       discount: totalReduction,
       total,
       expectedTotalDue: price.totalDue,
+      expectedCheckoutAmountPence:Math.round(price.combinedTotalDue*100),
       membershipCreditApplied: price.membershipCreditApplied,
       membershipSignupOfferSaving: price.membershipSignupOfferSaving,
       weekendSaving: price.weekendSaving,
@@ -401,20 +688,43 @@ export const start = action({
       agreementName: a.agreement?.name,
       agreementRequestId: a.agreement?.requestId,
       checkoutInputFingerprint,
+      checkoutPhotoCapabilityHash,
+      ...(priorAttempt?.sessionId ? {expectedExistingBookingId:priorAttempt.bookingId} : {}),
       securityHoldConsent: a.agreement?.securityHoldConsent,
       laterChargeConsent: a.agreement?.laterChargeConsent,
+      deliveryAccepted: a.agreement?.deliveryAccepted,
       agreementDocs: a.agreement?.documents,
       protection,
       idVerifyStatus,
       verificationProvider: "didit",
       pickupTime: a.pickupTime,
       returnTime: a.returnTime,
+      ...(replacement ? { replacementQuoteProof: replacement.proof } : {}),
     });
     if (reused) {
       if (!existingSessionId) throw Error("This checkout is still pending reconciliation. Do not submit a second acceptance or payment.");
       const existingSession = await sb.checkout.sessions.retrieve(existingSessionId);
-      if (existingSession.status !== "open" || !existingSession.url) throw Error("This checkout has completed or expired. Use the existing booking or contact us.");
-      return {url:existingSession.url};
+      if(existingSession.id!==existingSessionId||existingSession.metadata?.bookingId!==String(bookingId))throw Error("This payment session does not match the saved booking. Contact us before retrying.");
+      if(checkoutCompleted(existingSession)){
+        await confirmPaidBookingWithLiveStock(ctx,bookingId,existingSession);
+        return {bookingId:String(bookingId),alreadyPaid:true,sessionId:existingSession.id};
+      }
+      if(existingSession.status==="complete"&&existingSession.payment_status==="unpaid")
+        throw new ConvexError({code:"CHECKOUT_PAYMENT_PENDING",message:"Stripe is still resolving this payment. Keep this booking open and do not pay again.",freshAcceptanceRequired:false});
+      if(staleCheckout||existingSession.status==="expired"&&existingSession.payment_status==="unpaid"){
+        const expired=await expireUnpaidCheckout(ctx,sb,bookingId,existingSession);
+        if(expired.paidSession){
+          await confirmPaidBookingWithLiveStock(ctx,bookingId,expired.paidSession);
+          return {bookingId:String(bookingId),alreadyPaid:true,sessionId:expired.paidSession.id};
+        }
+        if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+        throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:"Your rental details or eligibility changed. Review the updated quote and accept the terms again before paying.",freshAcceptanceRequired:true});
+      }
+      if(existingSession.status !== "open" || existingSession.payment_status!=="unpaid" || !existingSession.url)
+        throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again.",freshAcceptanceRequired:false});
+      const reservationRecovery=await assertSavedCheckoutReservation(ctx,sb,bookingId,existingSession);
+      if(reservationRecovery)return reservationRecovery;
+      return {url:existingSession.url,sessionId:existingSession.id};
     }
 
     // Reserve the units while Stripe resolves payment. The 35-minute marker is
@@ -463,9 +773,18 @@ export const start = action({
         },
       },
     } : null;
+    const sameDayFeeLineItem: Stripe.Checkout.SessionCreateParams.LineItem | null = sameDayFee > 0 ? {
+      quantity: 1,
+      price_data: {
+        currency: "gbp",
+        unit_amount: pence(sameDayFee),
+        product_data: { name: "Same-day booking fee · 10% of today’s discounted gear" },
+      },
+    } : null;
     const line_items: Stripe.Checkout.SessionCreateParams.LineItem[] = [
       ...rentalLineItems,
       ...deliveryLineItems,
+      ...(sameDayFeeLineItem ? [sameDayFeeLineItem] : []),
       ...(depositLineItem ? [depositLineItem] : []),
     ];
 
@@ -478,9 +797,12 @@ export const start = action({
     }
 
     // Apply rental discounts and first-month credit only to rental lines.
-    // Other account credit can cover remaining rental/delivery, never security.
+    // Other account credit can cover remaining rental, delivery and same-day fee, never security.
     // This applies to every checkout, including referrals without membership.
-    const allocations=checkoutLineAllocation(a.items.map(i=>i.total),price.deliveryGroups.map(group=>group.fee),totalReduction,price.membershipCreditApplied,creditApplied-price.membershipCreditApplied);
+    const accessoryOfferIndexes=a.items.flatMap((item,index)=>item.offerType===CHECKOUT_ACCESSORY_OFFER?[index]:[]);
+    const allocations=accessoryOfferIndexes.length
+      ?checkoutAccessoryLineAllocation(a.items.map(i=>i.total),accessoryOfferIndexes,price.deliveryGroups.map(group=>group.fee),totalReduction,price.membershipCreditApplied,creditApplied-price.membershipCreditApplied,sameDayFee>0?[sameDayFee]:[],a.items.map(i=>i.start))
+      :checkoutLineAllocation(a.items.map(i=>i.total),price.deliveryGroups.map(group=>group.fee),totalReduction,price.membershipCreditApplied,creditApplied-price.membershipCreditApplied,sameDayFee>0?[sameDayFee]:[],a.items.map(i=>i.start));
     const net=allocations.map(line=>line.card);
     let checkoutLines:Stripe.Checkout.SessionCreateParams.LineItem[]=line_items.slice(0,allocations.length).map((line,index)=>({...line,price_data:{...line.price_data!,unit_amount:pence(net[index])}}));
     if(depositLineItem)checkoutLines.push(depositLineItem);
@@ -489,7 +811,7 @@ export const start = action({
     const meta = {bookingId,rentalPaidPence:String(pence(price.totalDue)),securityPolicyVersion:price.securityPolicyVersion,savedCardLimitPence:String(pence(price.savedCardLimit)),...(membershipCheckout ? {membershipTier:membershipCheckout.tier,accountEmail:acct.email,membershipCheckoutId:String(membershipCheckout._id),membershipTerms:MEMBERSHIP_TERMS_VERSION}: {})};
     const submitMessage=cardHoldPolicy
       ?depositHoldAmount>0?`A temporary £${depositHoldAmount.toFixed(2)} card authorisation is requested separately. It is not a charge but may reduce your available balance. An issue-free return releases it automatically; any claim needs a recorded reason.`:"You qualify for the no-hold exemption. No security payment or card authorisation is requested."
-      :setupIntentPolicy?`No deposit or funds are held. Stripe saves your card for itemised, evidenced post-return damage or late-fee claims up to £${price.savedCardLimit.toFixed(2)} combined. No charge on an on-time return without a reported issue. Later bank approval is not guaranteed; insurance claims are separate.`
+      :setupIntentPolicy?isImmediateClaimSecurityPolicy(checkoutSecurityPolicyVersion)?`No deposit or funds are held. Stripe saves your card for itemised, evidenced post-return late fees or severe permanent damage/loss claims up to £${price.savedCardLimit.toFixed(2)} combined. An authorised team member sends the itemised notice before one immediate off-session attempt. No charge on an on-time return without an issue; bank approval is not guaranteed; insurance is separate.`:`No deposit or funds are held. Stripe saves your card for itemised, evidenced post-return damage or late-fee claims up to £${price.savedCardLimit.toFixed(2)} combined. No charge on an on-time return without a reported issue. Later bank approval is not guaranteed; insurance claims are separate.`
       :`${depositAmount>0?`A refundable £${depositAmount.toFixed(2)} deposit is included; no extra funds are blocked. Retained deposit reduces later collection for the same loss.`:"No cash security deposit or additional card hold is taken."} You agreed to save this card for evidenced damage/loss and late-return payments ${price.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?"for the itemised assessment,":`up to £${price.savedCardLimit.toFixed(2)} combined,`} after an itemised notice and at least seven days to raise a dispute. Bank approval may be required.`;
     const sessionParams: Stripe.Checkout.SessionCreateParams = {
       custom_text:{submit:{message:submitMessage}},
@@ -523,25 +845,66 @@ export const start = action({
       await flagCheckoutFailure();
       throw error;
     }
-    return { url: session.url };
+    return { url: session.url, sessionId: session.id };
   },
 });
 
 function checkoutCompleted(session: Stripe.Checkout.Session) {
-  return session.payment_status === "paid" || (session.status === "complete" && session.payment_status === "no_payment_required");
+  return checkoutSessionState(session) === "paid";
+}
+
+async function expireUnpaidCheckout(ctx:any,sb:Stripe,bookingId:any,session:Stripe.Checkout.Session){
+  const result=await expireUnpaidCheckoutSession({
+    session,
+    expireStripe:(sessionId)=>sb.checkout.sessions.expire(sessionId),
+    retrieveStripe:(sessionId)=>sb.checkout.sessions.retrieve(sessionId),
+    expireBooking:(sessionId,sessionStatus,paymentStatus)=>ctx.runMutation(internal.bookings.expireUnpaidPending,{bookingId,sessionId,sessionStatus,paymentStatus}),
+  });
+  return {paidSession:result.state==="paid"?result.session:null,expired:result.bookingExpired,session:result.session};
+}
+
+async function assertSavedCheckoutReservation(ctx:any,sb:Stripe,bookingId:any,session:Stripe.Checkout.Session){
+  try{
+    await ctx.runQuery(internal.bookings.assertCheckoutReservation,{bookingId});
+    return null;
+  }catch(error){
+    if(!(error instanceof Error) || !error.message.includes("This checkout no longer has available stock."))throw error;
+    const expired=await expireUnpaidCheckout(ctx,sb,bookingId,session);
+    if(expired.paidSession){
+      await confirmPaidBookingWithLiveStock(ctx,bookingId,expired.paidSession);
+      return {bookingId:String(bookingId),alreadyPaid:true as const,sessionId:expired.paidSession.id};
+    }
+    if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again while we check equipment availability.",freshAcceptanceRequired:false});
+    throw new ConvexError({code:"CHECKOUT_STOCK_REJECTED",message:"The saved equipment reservation is no longer available. This checkout has been closed; review your basket and accept the current terms again to continue.",freshAcceptanceRequired:true});
+  }
 }
 
 async function confirmPaidBookingWithLiveStock(ctx: any, bookingId: any, session: Stripe.Checkout.Session) {
   if (!checkoutCompleted(session) || session.metadata?.bookingId !== String(bookingId))
     throw Error("Paid checkout does not match this booking.");
-  const paymentIntentId = await checkoutPaymentIntent(session);
-  if (session.payment_status === "paid" && !paymentIntentId)
-    throw Error("The paid checkout has no identifiable payment. Review it before confirming the rental.");
-  const receipt = await ctx.runMutation(internal.bookings.recordPaidCheckoutReceipt, { bookingId, sessionId: session.id, paymentIntentId });
+  const sb=stripe();
+  const providerReceipt=await verifiedCheckoutReceipt(sb,session);
+  const paymentIntentId=providerReceipt.paymentIntentId;
+  const checkoutRecipientEmail=session.customer_details?.email??session.customer_email??undefined;
+  const receipt = await ctx.runMutation(internal.bookings.recordPaidCheckoutReceipt, { bookingId, sessionId: session.id, ...providerReceipt, ...(checkoutRecipientEmail?{checkoutRecipientEmail}:{}) });
   if (receipt.closed) return receipt;
+  if (receipt.awaitingInventoryReview) return receipt;
+  if (typeof receipt.requiresSavedCard !== "boolean")
+    throw new Error("The rental security requirement could not be verified. The payment is recorded and the rental remains held while we retry.");
+  if (receipt.requiresSavedCard) {
+    try {
+      const saved = await checkoutSavedCard(session, sb);
+      const applied = await ctx.runMutation(internal.savedCardState.save, { bookingId, sessionId: session.id, ...saved });
+      if (!applied) throw new Error("The verified card could not be attached to this paid rental.");
+    } catch (error) {
+      try { await ctx.runMutation(internal.savedCardState.failed, { bookingId }); } catch {}
+      throw new ConvexError({ code: "SAVED_CARD_SETUP_UNAVAILABLE", message: "Payment is recorded and the rental is held, but Stripe has not confirmed the saved card. The rental is not confirmed; we are retrying. Please do not pay again." });
+    }
+  }
   if (receipt.needsVerificationHoldRecovery) {
-    // Reacquire only the original paid allocation against a fresh Manager
-    // snapshot before the usual acknowledged delivery and confirmation.
+    // Old releases cancelled the paid hold on a Didit decline. Reacquire only
+    // its exact saved allocation against a fresh manager snapshot, before the
+    // normal acknowledged delivery and final stock check below.
     const fresh = await ctx.runAction(internal.sync.syncHyggloReservations, {force:true});
     if (!Number.isSafeInteger(fresh?.checkedAt)) throw new Error("Payment and verification are complete, but the equipment reservation needs review.");
     await ctx.runMutation(internal.bookings.restoreReleasedVerificationHold,{bookingId,sessionId:session.id,paymentIntentId,rentalManagerCheckedAt:fresh.checkedAt});
@@ -591,14 +954,33 @@ async function confirmPaidBookingWithLiveStock(ctx: any, bookingId: any, session
   });
 }
 /** New Stripe versions expose invoice payments separately from the Checkout Session. */
-export async function checkoutPaymentIntent(session: Stripe.Checkout.Session): Promise<string | undefined> {
+export async function checkoutPaymentIntent(session: Stripe.Checkout.Session, sb:Stripe=stripe()): Promise<string | undefined> {
   if (session.payment_intent) return typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent.id;
   const invoiceId = typeof session.invoice === "string" ? session.invoice : session.invoice?.id;
   if (!invoiceId) return;
-  const payments = await stripe().invoicePayments.list({ invoice: invoiceId, status: "paid", limit: 100 });
+  const payments = await sb.invoicePayments.list({ invoice: invoiceId, status: "paid", limit: 100 });
   const intents = payments.data.filter(p => p.payment.type === "payment_intent" && p.payment.payment_intent).map(p => typeof p.payment.payment_intent === "string" ? p.payment.payment_intent : p.payment.payment_intent!.id);
   if (intents.length > 1) throw Error("This invoice has multiple payments and needs financial reconciliation before rental confirmation.");
   return intents[0];
+}
+
+/** Verify the Checkout Session against its underlying Stripe payment before
+ * persisting a receipt. Checkout's paid flag alone is not a sufficient record
+ * for later clean-rental eligibility. */
+export async function verifiedCheckoutReceipt(sb:Stripe,session:Stripe.Checkout.Session){
+  if(!checkoutCompleted(session)||!session.id||!Number.isSafeInteger(session.amount_total)||session.amount_total!<0||
+    typeof session.currency!=="string"||!/^[a-z]{3}$/i.test(session.currency))
+    throw Error("Stripe did not return a complete checkout amount and currency. Review the payment before confirming the rental.");
+  const paymentIntentId=await checkoutPaymentIntent(session,sb);
+  if(session.payment_status==="paid"){
+    if(!paymentIntentId)throw Error("The paid checkout has no identifiable payment. Review it before confirming the rental.");
+    const payment=await sb.paymentIntents.retrieve(paymentIntentId);
+    if(!payment||payment.id!==paymentIntentId||payment.status!=="succeeded"||payment.amount_received!==session.amount_total||typeof payment.currency!=="string"||payment.currency.toLowerCase()!==session.currency.toLowerCase())
+      throw Error("The Stripe payment amount or currency does not match the checkout. Review the payment before confirming the rental.");
+  }else if(session.payment_status==="no_payment_required"&&(session.amount_total!==0||paymentIntentId)){
+    throw Error("Stripe marked a charged checkout as unpaid. Review the payment before confirming the rental.");
+  }
+  return {paymentIntentId,amountTotalPence:session.amount_total!,currency:session.currency!,paymentStatus:session.payment_status as "paid"|"no_payment_required"};
 }
 
 /** Payment, setup, paid subscription and trial subscription all save a reusable card. */
@@ -606,27 +988,52 @@ export async function checkoutSavedCard(session:Stripe.Checkout.Session,sb:Strip
  const customerId=typeof session.customer==="string"?session.customer:session.customer?.id;
  if(!customerId)throw Error("Rental checkout has no saved card customer.");
  let paymentMethod:string|undefined;
- const paymentId=await checkoutPaymentIntent(session);
- if(paymentId){const pi=await sb.paymentIntents.retrieve(paymentId);if(pi.status==="succeeded")paymentMethod=typeof pi.payment_method==="string"?pi.payment_method:pi.payment_method?.id;}
- if(!paymentMethod&&session.setup_intent){const setup=await sb.setupIntents.retrieve(typeof session.setup_intent==="string"?session.setup_intent:session.setup_intent.id);if(setup.status==="succeeded")paymentMethod=typeof setup.payment_method==="string"?setup.payment_method:setup.payment_method?.id;}
- if(!paymentMethod&&session.subscription){const sub=await sb.subscriptions.retrieve(typeof session.subscription==="string"?session.subscription:session.subscription.id);paymentMethod=typeof sub.default_payment_method==="string"?sub.default_payment_method:sub.default_payment_method?.id;if(!paymentMethod&&sub.pending_setup_intent){const setup=await sb.setupIntents.retrieve(typeof sub.pending_setup_intent==="string"?sub.pending_setup_intent:sub.pending_setup_intent.id);if(setup.status==="succeeded")paymentMethod=typeof setup.payment_method==="string"?setup.payment_method:setup.payment_method?.id;}}
+ if(session.setup_intent){
+  const setupId=typeof session.setup_intent==="string"?session.setup_intent:session.setup_intent.id;
+  const setup=await sb.setupIntents.retrieve(setupId);
+  const setupCustomer=typeof setup.customer==="string"?setup.customer:setup.customer?.id;
+  if(setup.id!==setupId||setup.status!=="succeeded"||setupCustomer!==customerId||setup.usage!=="off_session")throw Error("The rental SetupIntent has not successfully saved an off-session card to this customer.");
+  paymentMethod=typeof setup.payment_method==="string"?setup.payment_method:setup.payment_method?.id;
+ }
+ if(!paymentMethod&&session.subscription){
+  const subscriptionId=typeof session.subscription==="string"?session.subscription:session.subscription.id;
+  const sub=await sb.subscriptions.retrieve(subscriptionId);
+  const subscriptionCustomer=typeof sub.customer==="string"?sub.customer:sub.customer?.id;
+  if(sub.id!==subscriptionId||subscriptionCustomer!==customerId)throw Error("The rental subscription does not belong to this checkout customer.");
+  paymentMethod=typeof sub.default_payment_method==="string"?sub.default_payment_method:sub.default_payment_method?.id;
+  if(!paymentMethod&&sub.pending_setup_intent){
+   const setupId=typeof sub.pending_setup_intent==="string"?sub.pending_setup_intent:sub.pending_setup_intent.id;
+   const setup=await sb.setupIntents.retrieve(setupId);
+   const setupCustomer=typeof setup.customer==="string"?setup.customer:setup.customer?.id;
+   if(setup.id===setupId&&setup.status==="succeeded"&&setupCustomer===customerId&&setup.usage==="off_session")paymentMethod=typeof setup.payment_method==="string"?setup.payment_method:setup.payment_method?.id;
+  }
+ }
+ if(!paymentMethod){
+  const paymentId=await checkoutPaymentIntent(session,sb);
+  if(paymentId){
+   const pi=await sb.paymentIntents.retrieve(paymentId);
+   const paymentCustomer=typeof pi.customer==="string"?pi.customer:pi.customer?.id;
+   if(pi.id===paymentId&&pi.status==="succeeded"&&paymentCustomer===customerId&&pi.setup_future_usage==="off_session")
+    paymentMethod=typeof pi.payment_method==="string"?pi.payment_method:pi.payment_method?.id;
+  }
+ }
  if(!paymentMethod)throw Error("Your reusable card could not be saved. Open your rental account to complete card setup.");
  const method=await sb.paymentMethods.retrieve(paymentMethod);
  const attached=typeof method.customer==="string"?method.customer:method.customer?.id;
- if(method.type!=="card"||attached!==customerId)throw Error("The saved card is not attached to this rental customer.");
+ if(method.id!==paymentMethod||method.type!=="card"||attached!==customerId)throw Error("The saved card is not attached to this rental customer.");
  return {customerId,paymentMethodId:paymentMethod};
 }
 export const prepareSavedCard = internalAction({args:{bookingId:v.id("bookings")},handler:async(ctx,{bookingId})=>{
  const b:any=await ctx.runQuery(internal.savedCardState.context,{bookingId});
- const paidPending=b?.status==="pending_verification"&&Number.isSafeInteger(b.checkoutPaidAt)&&b.checkoutPaidAt>0;
+ const paidPending=b?.status==="pending_verification" && Number.isSafeInteger(b.checkoutPaidAt) && b.checkoutPaidAt>0;
  if(!isSavedCardRental(b)||(!["confirmed","active"].includes(b.status)&&!paidPending)||b.cancellationDecision||b.returnDecision||b.savedCardStatus==="saved")return;
  try{
   const sb=stripe(),session=await sb.checkout.sessions.retrieve(b.stripeCheckoutSessionId);
   if(session.metadata?.bookingId!==String(bookingId)||!checkoutCompleted(session))throw Error("The rental checkout payment is not confirmed.");
   if(paidPending){
-   // The existing setup/subscription paths still run after confirmation. This
-   // narrow recovery handles a paid checkout without inventing their amounts.
    if(session.mode!=='payment')return;
+   // Revalidate the paid checkout before using it to recover a saved-card
+   // receipt; the initial webhook may have committed before its response was lost.
    const customerId=typeof session.customer==='string'?session.customer:session.customer?.id;
    if(!customerId||!session.currency||!Number.isSafeInteger(session.amount_total)||session.amount_total!==Math.round(b.total*100)||session.currency.toUpperCase()!==(b.currency??'GBP').toUpperCase())throw Error('The checkout amount, currency or customer does not match this rental.');
    const paymentId=await checkoutPaymentIntent(session);if(!paymentId||paymentId!==b.stripePaymentIntentId)throw Error('The rental payment does not match this checkout.');
@@ -634,24 +1041,27 @@ export const prepareSavedCard = internalAction({args:{bookingId:v.id("bookings")
    if(payment.status!=='succeeded'||payment.amount_received!==session.amount_total||payment.currency.toUpperCase()!==session.currency.toUpperCase()||paymentCustomer!==customerId||payment.setup_future_usage!=='off_session'||!payment.payment_method)throw Error('Stripe has not confirmed this checkout card for future payments.');
   }
   const applied=await ctx.runMutation(internal.savedCardState.save,{bookingId,sessionId:session.id,...await checkoutSavedCard(session,sb)});
-  if(!applied)throw Error('The verified card receipt could not be recorded for this rental.');
+  if(!applied)throw Error("The verified card receipt could not be recorded for this rental.");
  }catch(error){await ctx.runMutation(internal.savedCardState.failed,{bookingId});throw error;}
 }});
+/** Bounded recovery for a paid checkout whose card receipt was interrupted. */
 export const recoverPendingSavedCard = internalAction({args:{bookingId:v.id("bookings"),attempt:v.number()},handler:async(ctx,{bookingId,attempt})=>{
  const b:any=await ctx.runQuery(internal.savedCardState.context,{bookingId});
- if(!b||b.status!=="pending_verification"||!Number.isSafeInteger(b.checkoutPaidAt)||b.checkoutPaidAt<=0||!isSavedCardRental(b)||b.savedCardStatus==="saved"||b.cancellationDecision||b.returnDecision)return;
+ if(!b || b.status!=="pending_verification" || !Number.isSafeInteger(b.checkoutPaidAt) || b.checkoutPaidAt<=0 || !isSavedCardRental(b) || b.savedCardStatus==="saved" || b.cancellationDecision || b.returnDecision)return;
  try{await ctx.runAction(internal.checkout.prepareSavedCard,{bookingId});}
  catch(error:any){
   const transient=["StripeConnectionError","StripeAPIError","StripeRateLimitError"].includes(error?.type);
-  if(transient&&attempt<3)await ctx.scheduler.runAfter(attempt*5*60_000,internal.checkout.recoverPendingSavedCard,{bookingId,attempt:attempt+1});
+  if(transient && attempt<3)await ctx.scheduler.runAfter(attempt*5*60_000,internal.checkout.recoverPendingSavedCard,{bookingId,attempt:attempt+1});
   else await ctx.runMutation(internal.savedCardState.alertRecoveryFailure,{bookingId});
  }
 }});
 export const retrySavedCard = action({args:{token:v.string(),bookingId:v.id("bookings"),admin:v.optional(v.boolean())},handler:async(ctx,a):Promise<void>=>{
- const b:any=await ctx.runQuery(internal.savedCardState.context,{bookingId:a.bookingId});
- if(a.admin)await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:a.token,fn:"checkout.retrySavedCard"});
- else{const account:any=await ctx.runQuery(internal.accounts._byToken,{token:a.token});if(!account||!belongsToRentalAccount(b,account))throw Error("Rental card access denied.");}
- if(!isSavedCardRental(b)||!["confirmed","active"].includes(b.status))throw Error("This rental is not awaiting card confirmation.");
+ let b:any;
+ if(a.admin)await ctx.runMutation(internal.securityChargeState.authorizeAdminPayment,{token:a.token,operation:"checkout.retrySavedCard"});
+ else{b=await ctx.runQuery(internal.savedCardState.context,{bookingId:a.bookingId});if(!await ctx.runQuery(internal.accounts._ownsRental,{token:a.token,bookingId:a.bookingId}))throw Error("Rental card access denied.");}
+ if(!b)b=await ctx.runQuery(internal.savedCardState.context,{bookingId:a.bookingId});
+ const paidPending=b?.status==="pending_verification" && Number.isSafeInteger(b.checkoutPaidAt) && b.checkoutPaidAt>0;
+ if(!isSavedCardRental(b)||(!["confirmed","active"].includes(b.status)&&!paidPending))throw Error("This rental is not awaiting card confirmation.");
  await ctx.runAction(internal.checkout.prepareSavedCard,{bookingId:a.bookingId});
 }});
 export const preparePickupSecurity = internalAction({args:{bookingId:v.id("bookings")},handler:async(ctx,{bookingId})=>{
@@ -745,6 +1155,54 @@ async function authorizeHold(ctx: any, session: Stripe.Checkout.Session): Promis
   return { status, clientSecret: status === "requires_action" ? intent.client_secret ?? undefined : undefined };
 }
 
+export const reconcileSecurityHoldWebhook = internalAction({
+  args: { bookingId: v.id("bookings"), intentId: v.string() },
+  handler: async (ctx, { bookingId, intentId }): Promise<boolean> => {
+    const context: any = await ctx.runQuery(internal.bookings.securityHoldWebhookContext, { bookingId });
+    if (!context || context.intentId !== intentId || context.securityPolicyVersion !== CARD_HOLD_SECURITY_POLICY_VERSION ||
+      !context.checkoutSessionId || !Number.isSafeInteger(Math.round(context.amount * 100)) || context.amount <= 0) return false;
+
+    const sb = stripe();
+    const session = await sb.checkout.sessions.retrieve(context.checkoutSessionId);
+    if (session.metadata?.bookingId !== String(bookingId) || !checkoutCompleted(session)) return false;
+    const savedCard = await checkoutSavedCard(session, sb);
+    const intent = await sb.paymentIntents.retrieve(intentId, { expand: ["latest_charge"] });
+    if (intent.id !== intentId) return false;
+
+    const expectedAmountPence = pence(context.amount);
+    const customerId = typeof intent.customer === "string" ? intent.customer : intent.customer?.id;
+    const paymentMethodId = typeof intent.payment_method === "string" ? intent.payment_method : intent.payment_method?.id;
+    const baseMatches = intent.metadata?.bookingId === String(bookingId) &&
+      intent.metadata?.purpose === "refundable_security_hold" &&
+      intent.currency?.toLowerCase() === "gbp" && intent.amount === expectedAmountPence &&
+      intent.capture_method === "manual" && customerId === savedCard.customerId &&
+      paymentMethodId === savedCard.paymentMethodId;
+
+    let status: "held" | "requires_action" | "failed" | "released" | "captured" = "failed";
+    let expiresAt: number | undefined;
+    if (baseMatches) {
+      if (intent.status === "requires_capture") {
+        const latestCharge: any = intent.latest_charge;
+        const captureBefore = latestCharge?.payment_method_details?.card?.capture_before;
+        expiresAt = Number.isSafeInteger(captureBefore) ? captureBefore * 1000 : undefined;
+        if (intent.amount_capturable === expectedAmountPence && intent.amount_received === 0 &&
+          Number.isFinite(expiresAt) && expiresAt! > Date.now()) status = "held";
+      } else if (intent.status === "requires_action" && intent.amount_received === 0 && intent.amount_capturable === 0) {
+        status = "requires_action";
+      } else if (intent.status === "canceled" && intent.amount_received === 0) {
+        status = "released";
+      } else if (intent.status === "succeeded" && Number.isSafeInteger(intent.amount_received) &&
+        intent.amount_received > 0 && intent.amount_received <= expectedAmountPence) {
+        status = "captured";
+      }
+    }
+
+    return await ctx.runMutation(internal.bookings.reconcileSecurityHoldWebhook, {
+      bookingId, intentId, expectedAmountPence, status, ...(status === "held" ? { expiresAt } : {}),
+    });
+  },
+});
+
 /** Instant add-on checkout: pay for one extra item attached to an existing
  *  booking. Blocked within 1 hour of the rental start. */
 export const startAddon = action({
@@ -774,12 +1232,35 @@ async function refundDuplicateCheckout(session:Stripe.Checkout.Session){
 
 async function fulfillLegacyAddon(ctx:any,session:Stripe.Checkout.Session){
  const m=session.metadata??{};
- const paymentIntentId=typeof session.payment_intent==="string"?session.payment_intent:session.payment_intent?.id;
- if(session.payment_status!=="paid"||!paymentIntentId||session.currency!=="gbp"||!session.amount_total)throw Error("Legacy addition payment is not confirmed");
+ if(session.mode!=="payment"||session.payment_status!=="paid"||session.currency!=="gbp"||!session.amount_total)throw Error("Legacy addition payment is not confirmed");
+ const paid=await verifiedCheckoutReceipt(stripe(),session),paymentIntentId=paid.paymentIntentId;
+ if(!paymentIntentId)throw Error("Legacy addition payment is not confirmed");
  const result=await ctx.runMutation(internal.bookings.attachAddon,{bookingId:m.addonBookingId as any,listingId:m.addonListingId as any,title:m.addonTitle??"Add-on",start:Number(m.addonStart),end:Number(m.addonEnd),total:session.amount_total/100,sessionId:session.id,paymentIntentId});
- if(result.closed)await stripe().refunds.create({payment_intent:paymentIntentId},{idempotencyKey:`dbc-closed-legacy-addition-${session.id}`});
+ if(result.closed){if(!result.id)throw Error("This older addition closure needs refund review.");await recoverLegacyAddonRefundReceipt(ctx,result.id);}
  return result;
 }
+
+async function recoverLegacyAddonRefundReceipt(ctx:any,id:any){
+ const row=await ctx.runQuery(internal.bookings.legacyAddonRefundContext,{id});
+ const receipt:RefundReceipt=row.legacyRefundReceipt;
+ const persist=async(next:RefundReceipt)=>{await ctx.runMutation(internal.bookings.recordLegacyAddonRefund,{id,receipt:next});};
+ const client=stripe();
+ const session=await client.checkout.sessions.retrieve(row.sessionId);
+ if(session.id!==row.sessionId||session.mode!=="payment"||session.payment_status!=="paid"||session.currency!=="gbp"||session.metadata?.addonBookingId!==String(row.bookingId)||session.metadata?.addonListingId!==String(row.listingId)||Number(session.metadata?.addonStart)!==row.start||Number(session.metadata?.addonEnd)!==row.end)throw Error("Legacy checkout evidence needs review.");
+ const paid=await verifiedCheckoutReceipt(client,session);
+ if(paid.paymentIntentId!==receipt.paymentIntentId||paid.amountTotalPence!==receipt.amountPence)throw Error("Legacy checkout payment does not match the refund.");
+ const result=await recoverApprovedRefund(client,receipt,{currency:"GBP",idempotencyKey:`dbc-closed-legacy-addition-${row.sessionId}`,metadata:{legacyAdditionId:String(id),legacyAdditionSession:row.sessionId},now:Date.now(),maxRefunds:100,persist,beforeCreate:async()=>{for await(const _refund of client.refunds.list({payment_intent:receipt.paymentIntentId,limit:100}))throw Error("This payment already has a refund and needs review.");}});
+ await persist(result);return result.status;
+}
+
+export const recoverLegacyAddonRefund=action({args:{token:v.string(),id:v.id("rental_additions")},handler:async(ctx,{token,id})=>{
+ await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token,fn:"checkout.recoverLegacyAddonRefund"});
+ return {status:await recoverLegacyAddonRefundReceipt(ctx,id)};
+}});
+export const reconcileLegacyAddonRefunds=internalAction({args:{},handler:async(ctx)=>{
+ const rows=await ctx.runQuery(internal.bookings.dueLegacyAddonRefunds,{});
+ for(const row of rows){if(!await ctx.runMutation(internal.bookings.claimLegacyAddonRefund,{id:row._id}))continue;try{await recoverLegacyAddonRefundReceipt(ctx,row._id);}catch{console.error("Legacy addition refund requires further review");}}
+}});
 
 async function ensurePrice(sb: Stripe, tier: { key: string; name: string; monthlyGbp: number }) {
   const lookup = `dbc_member_v5_${tier.key}`;
@@ -876,9 +1357,11 @@ export async function syncStripeMembership(ctx: any, sub: Stripe.Subscription, c
   return acct;
 }
 
-export async function grantStripeMembershipInvoice(ctx: any, invoice: Stripe.Invoice, sub: Stripe.Subscription, adminRetryToken?: string, fullRefundRecovery?: {id:any;token:string}) {
+export async function grantStripeMembershipInvoice(ctx: any, invoice: Stripe.Invoice, sub: Stripe.Subscription, adminRetryToken?: string, fullRefundRecovery?: {id:any;token:string}, preRefundedMembershipPence?: number) {
   const acct: any = await ctx.runQuery(internal.accounts._byEmail, { email: sub.metadata.accountEmail ?? "" });
   if (!acct || acct.stripeSubscriptionId !== sub.id) return;
+  const subscriptionCustomerId = typeof sub.customer === "string" ? sub.customer : sub.customer?.id;
+  if (!subscriptionCustomerId || acct.stripeCustomerId !== subscriptionCustomerId) throw Error("Stripe membership customer does not match the account.");
   if (process.env.MEMBERSHIP_HISTORICAL_INVOICE_CREDIT_V1 === "enabled") {
     if (invoice.status !== "paid" || invoice.amount_paid <= 0 || !["subscription_create", "subscription_cycle"].includes(invoice.billing_reason ?? "")) return;
     const reviewArgs = { accountId: acct._id, subscriptionId: sub.id, invoiceId: invoice.id };
@@ -923,8 +1406,8 @@ export async function grantStripeMembershipInvoice(ctx: any, invoice: Stripe.Inv
   for await (const line of stripe().invoices.listLineItems(invoice.id, { limit: 100 })) lines.push(line);
   const grant = paidRecurringMembership(invoice, lines, sub);
   if (grant) {
-    await ctx.runMutation(internal.membershipBenefits.grantPaidInvoice, { accountId: acct._id, subscriptionId: sub.id, invoiceId: invoice.id, ...(invoice.billing_reason === "subscription_create" && sub.metadata.membershipCheckoutId ? {checkoutId:sub.metadata.membershipCheckoutId as any} : {}), ...grant });
-    await reconcileMembershipCreditNotes(ctx,invoice,sub);
+    const alreadyRefundedPence = preRefundedMembershipPence ?? await membershipCreditNotesRefunded(invoice, sub);
+    await ctx.runMutation(internal.membershipBenefits.grantPaidInvoice, { accountId: acct._id, subscriptionId: sub.id, invoiceId: invoice.id, ...(invoice.billing_reason === "subscription_create" && sub.metadata.membershipCheckoutId ? {checkoutId:sub.metadata.membershipCheckoutId as any} : {}), ...(alreadyRefundedPence > 0 ? {initialRefundedPence:alreadyRefundedPence} : {}), ...grant });
   }
 }
 
@@ -997,7 +1480,7 @@ export async function reconcileFullyRefundedMembership(ctx:any, refund:Stripe.Re
     await ctx.runMutation(internal.membershipBenefits.revokeRefundedInvoice,{invoiceId:id,membershipRefundedPence:receipt.paidMembershipPence,...(job?{refundJobId:job.id,leaseToken:job.token}:{})});
     return;
   }
-  for(const p of payments.data){const id=typeof p.invoice==="string"?p.invoice:p.invoice.id;const invoice=await stripe().invoices.retrieve(id);const parent=invoice.parent?.subscription_details?.subscription;const subId=typeof parent==="string"?parent:parent?.id;if(!subId)continue;const sub=await stripe().subscriptions.retrieve(subId);const lines:Stripe.InvoiceLineItem[]=[];for await(const line of stripe().invoices.listLineItems(id,{limit:100}))lines.push(line);const grant=paidRecurringMembership(invoice,lines,sub);if(grant)await ctx.runMutation(internal.membershipBenefits.revokeRefundedInvoice,{invoiceId:id,membershipRefundedPence:grant.paidMembershipPence});}
+  for(const p of payments.data){const id=typeof p.invoice==="string"?p.invoice:p.invoice.id;const invoice=await stripe().invoices.retrieve(id);const parent=invoice.parent?.subscription_details?.subscription;const subId=typeof parent==="string"?parent:parent?.id;if(!subId)continue;const sub=await stripe().subscriptions.retrieve(subId);const lines:Stripe.InvoiceLineItem[]=[];for await(const line of stripe().invoices.listLineItems(id,{limit:100}))lines.push(line);const grant=paidRecurringMembership(invoice,lines,sub);if(grant){const account:any=await ctx.runQuery(internal.accounts._byEmail,{email:sub.metadata.accountEmail??""});if(account&&!account.stripeSubscriptionId)await syncStripeMembership(ctx,sub,sub.metadata.membershipCheckoutId);await grantStripeMembershipInvoice(ctx,invoice,sub,undefined,undefined,grant.paidMembershipPence);}}
 }
 
 export const retryMembershipRefund=internalAction({
@@ -1109,20 +1592,23 @@ export const adminRefreshMembership = action({
 });
 
 export const adminInspectMembershipInvoice = action({
-  args:{token:v.string(),accountId:v.id("accounts"),selection:v.optional(v.union(v.literal("latest"),v.literal("paid"))),inspectTier:v.optional(v.boolean())},
-  handler:async(ctx,args):Promise<{invoice:null|{id:string;status:string|null;amountPaidPence:number;currency:string;createdAt:number};receipt:null|{creditPence:number;bonusPence:number;revokedPence:number;paidMembershipPence:number;createdAt:number};tierCheck?:{state:string;tier?:string;earnedCreditPence?:number;reason?:string}} >=>{
-    const target:{customerId:string;subscriptionId:string}=await ctx.runMutation(internal.accountAdmin.billingPortalTarget,{token:args.token,accountId:args.accountId});
+  args:{token:v.string(),accountId:v.id("accounts"),invoiceId:v.optional(v.string()),selection:v.optional(v.union(v.literal("latest"),v.literal("paid"))),inspectTier:v.optional(v.boolean())},
+  handler:async(ctx,args):Promise<{invoice:null|{id:string;status:string|null;amountPaidPence:number;currency:string;createdAt:number;billingReason:string|null};receipt:null|{creditPence:number;bonusPence:number;revokedPence:number;paidMembershipPence:number;createdAt:number;hasHistoricalPrice:boolean};tierCheck?:{state:string;tier?:string;earnedCreditPence?:number;reason?:string}} >=>{
+    const target:{customerId:string;subscriptionId:string}=await ctx.runMutation(internal.accountAdmin.billingPortalTarget,{token:args.token,accountId:args.accountId,purpose:"membership_read"});
     const client=stripe(),sub=await client.subscriptions.retrieve(target.subscriptionId);
     const customerId=typeof sub.customer==="string"?sub.customer:sub.customer?.id;
     if(sub.id!==target.subscriptionId||customerId!==target.customerId)throw Error("The Stripe subscription does not match this account.");
     let invoiceId:string|undefined;
-    if(args.selection==="paid"){
+    if(args.invoiceId){
+      if(!/^in_[A-Za-z0-9]+$/.test(args.invoiceId))throw Error("Invalid membership invoice reference.");
+      invoiceId=args.invoiceId;
+    }else if(args.selection==="paid"){
       const recent=await client.invoices.list({subscription:target.subscriptionId,status:"paid",limit:100});
       invoiceId=recent.data.find(item=>item.status==="paid"&&Number.isSafeInteger(item.amount_paid)&&item.amount_paid>0)?.id;
       if(!invoiceId&&recent.has_more)throw Error("More invoice history needs review in Stripe before a paid invoice can be identified.");
     }else invoiceId=typeof sub.latest_invoice==="string"?sub.latest_invoice:sub.latest_invoice?.id;
-    let invoice:null|{id:string;status:string|null;amountPaidPence:number;currency:string;createdAt:number}=null;
-    let receipt:null|{creditPence:number;bonusPence:number;revokedPence:number;paidMembershipPence:number;createdAt:number}=null;
+    let invoice:null|{id:string;status:string|null;amountPaidPence:number;currency:string;createdAt:number;billingReason:string|null}=null;
+    let receipt:null|{creditPence:number;bonusPence:number;revokedPence:number;paidMembershipPence:number;createdAt:number;hasHistoricalPrice:boolean}=null;
     let tierCheck:{state:string;tier?:string;earnedCreditPence?:number;reason?:string}|undefined;
     if(invoiceId){
       const current=await client.invoices.retrieve(invoiceId);
@@ -1131,8 +1617,9 @@ export const adminInspectMembershipInvoice = action({
       const invoiceSubscription=typeof parent==="string"?parent:parent?.id;
       if(current.id!==invoiceId||invoiceCustomer!==target.customerId||invoiceSubscription!==target.subscriptionId||current.currency!=="gbp"||!Number.isSafeInteger(current.amount_paid)||current.amount_paid<0||!Number.isSafeInteger(current.created))throw Error("The Stripe invoice does not match this subscription. Review it in Stripe.");
       if(args.selection==="paid"&&(current.status!=="paid"||current.amount_paid<=0))throw Error("The selected paid invoice changed. Check again.");
-      invoice={id:current.id,status:current.status,amountPaidPence:current.amount_paid,currency:current.currency,createdAt:current.created*1000};
-      receipt=await ctx.runQuery(internal.accountAdmin.membershipInvoiceReceipt,{accountId:args.accountId,customerId:target.customerId,subscriptionId:target.subscriptionId,invoiceId});
+      invoice={id:current.id,status:current.status,amountPaidPence:current.amount_paid,currency:current.currency,createdAt:current.created*1000,billingReason:current.billing_reason??null};
+      const savedReceipt=await ctx.runQuery(internal.accountAdmin.membershipInvoiceReceipt,{accountId:args.accountId,customerId:target.customerId,subscriptionId:target.subscriptionId,invoiceId});
+      receipt=savedReceipt?{creditPence:savedReceipt.creditPence,bonusPence:savedReceipt.bonusPence,revokedPence:savedReceipt.revokedPence,paidMembershipPence:savedReceipt.paidMembershipPence,createdAt:savedReceipt.createdAt,hasHistoricalPrice:typeof savedReceipt.historicalPriceId==="string"}:null;
       if(args.inspectTier){
         let snapshots:MembershipPriceSnapshot[]=[];
         try {const parsed=JSON.parse(process.env.MEMBERSHIP_INVOICE_PRICE_SNAPSHOTS ?? "[]");if(Array.isArray(parsed)&&parsed.length<=100)snapshots=parsed;} catch {}
@@ -1146,7 +1633,7 @@ export const adminInspectMembershipInvoice = action({
         }
       }
     }
-    const latest:{customerId:string;subscriptionId:string}=await ctx.runMutation(internal.accountAdmin.billingPortalTarget,{token:args.token,accountId:args.accountId});
+    const latest:{customerId:string;subscriptionId:string}=await ctx.runMutation(internal.accountAdmin.billingPortalTarget,{token:args.token,accountId:args.accountId,purpose:"membership_read"});
     if(latest.customerId!==target.customerId||latest.subscriptionId!==target.subscriptionId)throw Error("The billing link changed while checking. Review the account and try again.");
     return {invoice,receipt,...(tierCheck?{tierCheck}:{})};
   },
@@ -1172,20 +1659,29 @@ export const adminRetryMembershipInvoice = action({
   },
 });
 
-type ReturnSelection = { bookingId: any; damageKept?: number; depositKept?: number; expectedSnapshot?: string; damageNote?: string; actualReturnedAt?: number; chargeLate: boolean; lateWaiverReason?: string; lateClaimReason?: string; inspection?: InspectionInput[] };
+type ReturnSelection = { token?: string; bookingId: any; damageKept?: number; depositKept?: number; claimBasis?: "loss" | "severe_cosmetic_damage"; expectedSnapshot?: string; damageNote?: string; claimItemKey?: string; claimEvidenceIds?: any[]; actualReturnedAt?: number; chargeLate: boolean; lateWaiverReason?: string; lateClaimReason?: string; inspection?: InspectionInput[]; sendReviewRequest?: boolean };
 async function validateReturnSelection(ctx: any, b: any, args: ReturnSelection) {
   if (args.expectedSnapshot && (b.returnDecision?.expectedSnapshot ? args.expectedSnapshot !== b.returnDecision.expectedSnapshot : !b.returnDecision && args.expectedSnapshot !== b.controlsSnapshot)) throw new ConvexError({code:"RETURN_REVIEW_STALE",message:"The rental changed after review. Refresh and review the deposit decision again."});
-  const { bookingId, damageKept, damageNote, actualReturnedAt, chargeLate, lateWaiverReason, lateClaimReason, inspection } = args;
+  if (b.returnDecision && (b.returnDecision.sendReviewRequest ?? true) !== (args.sendReviewRequest ?? true)) throw Error("Resume the saved review request preference.");
+    const { bookingId, damageKept, damageNote, actualReturnedAt, chargeLate, lateWaiverReason, lateClaimReason, inspection } = args;
     const legacyReturnDecision = !!b.returnDecision && b.returnDecision.lateClaimPolicyVersion !== "owner-claim-v1";
     if (args.depositKept !== undefined && !hasCashDepositPolicy(b.securityPolicyVersion)) throw Error("This rental does not use the refundable-deposit policy.");
     const depositKept = hasCashDepositPolicy(b.securityPolicyVersion) ? (args.depositKept ?? Math.min(b.depositAmount ?? 0, damageKept ?? 0)) : undefined;
+    const manualHoldDamageClaim = !hasCashDepositPolicy(b.securityPolicyVersion) && !isSavedCardRental(b) && (b.depositHoldAmount ?? 0) > 0 && (damageKept ?? 0) > 0;
     if (b.returnDecision && b.returnDecision.depositKept !== depositKept) throw Error("Resume the saved deposit decision before changing retained amounts.");
     if(!["confirmed","active","returned"].includes(b.status))throw Error("Booking is not available for return.");
     const returned = actualReturnedAt ?? Date.now();
-    if (!Number.isFinite(returned) || returned > Date.now() + 60000 || (returned < Date.now() - 45 * 86400000 && returned !== b.returnDecision?.actualReturnedAt))
-      throw new Error("Actual return time must be within the last 45 days.");
-    if(b.returnDecision && (b.returnDecision.actualReturnedAt!==returned || b.returnDecision.damageKept!==(damageKept??0) || (b.returnDecision.damageNote??"")!==(damageNote??"") || b.returnDecision.chargeLate!==chargeLate || (b.returnDecision.lateWaiverReason??"")!==(lateWaiverReason??"") || (b.returnDecision.lateClaimReason??"")!==(lateClaimReason??"")))throw Error("Resume the saved return decision; its amounts and return time cannot be changed during settlement.");
+    assertValidActualReturnTime(returned, b.returnDecision?.actualReturnedAt);
+    if(b.returnDecision){
+      const savedEvidence=[...(b.returnDecision.claimEvidenceIds??[])].map(String).sort(),providedEvidence=[...(args.claimEvidenceIds??[])].map(String).sort();
+      const mayAttachLateEvidence=b.returnDecision.chargeLate&&b.returnDecision.damageKept===0&&(b.returnDecision.depositKept??0)===0&&!savedEvidence.length&&providedEvidence.length>0&&Number.isSafeInteger(b.returnDecision.ownerClaimAuthorizedAt);
+      const mayAttachHoldDamageEvidence=manualHoldDamageClaim&&b.returnDecision.damageKept>0&&!savedEvidence.length&&providedEvidence.length>0&&Number.isSafeInteger(b.returnDecision.ownerClaimAuthorizedAt)&&(!b.returnDecision.claimItemKey||b.returnDecision.claimItemKey===args.claimItemKey);
+      const mayAttachHoldDamageItem=manualHoldDamageClaim&&b.returnDecision.damageKept>0&&!b.returnDecision.claimItemKey&&!!args.claimItemKey&&JSON.stringify(savedEvidence)===JSON.stringify(providedEvidence)&&Number.isSafeInteger(b.returnDecision.ownerClaimAuthorizedAt);
+      if(b.returnDecision.actualReturnedAt!==returned || b.returnDecision.damageKept!==(damageKept??0) || (b.returnDecision.damageNote??"")!==(damageNote??"") || b.returnDecision.claimBasis!==args.claimBasis || b.returnDecision.claimItemKey!==args.claimItemKey&&!mayAttachHoldDamageEvidence&&!mayAttachHoldDamageItem || b.returnDecision.chargeLate!==chargeLate || (b.returnDecision.lateWaiverReason??"")!==(lateWaiverReason??"") || (b.returnDecision.lateClaimReason??"")!==(lateClaimReason??"") || JSON.stringify(savedEvidence)!==JSON.stringify(providedEvidence)&&!mayAttachLateEvidence&&!mayAttachHoldDamageEvidence)throw Error("Resume the saved return decision; its amounts and return time cannot be changed during settlement.");
+    }
     const quotedLate = lateFeeQuote(b.lineItems, b.returnTime, returned);
+    if (chargeLate && !b.returnDecision && hasAmbiguousBookingLateRate(b, returned))
+      throw new Error("The late rate needs reconciliation before a claim. You can still record a return without a late claim.");
     if (chargeLate && quotedLate.amount <= 0)
       throw new Error("There is no calculated late amount to claim. Leave the claim unchecked.");
     if (chargeLate && quotedLate.amount > 0 && !legacyReturnDecision && (lateClaimReason ?? "").trim().length < 10)
@@ -1198,13 +1694,63 @@ async function validateReturnSelection(ctx: any, b: any, args: ReturnSelection) 
       ? { waivedAmount: quotedLate.amount, waiverReason: lateWaiverReason?.trim() } : {};
     if (((damageKept ?? 0) > 0 || (depositKept ?? 0) > 0) && (!damageNote || damageNote.trim().length < 10))
       throw new Error("Record the evidence and reason for a damage deduction.");
+    if (isSetupIntentSecurityPolicy(b.securityPolicyVersion) && (damageKept ?? 0) > 0 && !args.claimBasis)
+      throw new Error("Choose whether the saved-card claim is for a lost item or severe permanent cosmetic damage.");
+    if ((!isSetupIntentSecurityPolicy(b.securityPolicyVersion) || (damageKept ?? 0) <= 0) && args.claimBasis)
+      throw new Error("A claim basis is only valid for a saved-card damage or loss assessment.");
     if(!inspection && !b.returnDecision)throw Error("Inspect every individual item before settling this rental.");
     const inspected = inspection ? await ctx.runQuery(internal.returnInspections.validate, { bookingId, inspection, damage: damageKept ?? 0 }) : b.returnDecision?.inspection;
+    if (inspected || !b.returnDecision) assertDamageClaimItem(inspected, args.claimItemKey, damageKept ?? 0, !b.returnDecision && isSavedCardRental(b));
+    if (manualHoldDamageClaim) {
+      if (!args.claimItemKey || !inspected?.some((item: any) => item.key === args.claimItemKey && item.condition !== "good"))
+        throw Error("Select the inspected item that supports this card-hold damage claim.");
+      const evidenceIds = args.claimEvidenceIds ?? [];
+      if (!evidenceIds.length) throw Error("Attach at least one supporting file to this rental chat and select it for the affected item before capturing the hold.");
+      if (evidenceIds.length > 5 || new Set(evidenceIds.map(String)).size !== evidenceIds.length)
+        throw Error("Select up to five different supporting files for this damage claim.");
+      const available: any[] = await ctx.runQuery(api.securityChargeState.evidenceOptions, { token: args.token ?? "", bookingId });
+      const selected = evidenceIds.map(id => available.find(file => String(file.id) === String(id)));
+      if (selected.some(file => !file)) throw Error("Each selected evidence file must be published in this rental's chat.");
+      if (selected.reduce((total, file) => total + file.size, 0) > 12 * 1024 * 1024)
+        throw Error("Keep supporting files under 12 MB in total.");
+    }
     const damageLimit=isSavedCardRental(b)?savedCardRentalValue(b):(b.depositAmount??0)+(b.depositHoldAmount??0);
     if (!Number.isFinite(damageKept ?? 0) || (damageKept ?? 0) < 0 || (damageKept ?? 0) > damageLimit) throw Error("The damage assessment exceeds the retained equipment value or agreed security. Record fair, evidenced repair or loss costs.");
     const sources = b.paymentSources ?? (b.paymentIntentId ? [{ paymentIntentId: b.paymentIntentId, securityPence: pence(b.depositAmount ?? 0) }] : []);
     securityReturnPlan(sources, 0);
     return { returned, quotedLate, late, waiver, inspected, sources, depositKept };
+}
+type ReturnClaimOutcome = { kind: "damage" | "late"; amount: number; status: string; id?: any; message?: string };
+async function submitReturnSavedCardClaims(ctx: any, args: {
+  token: string; ownerClaimToken?: string; bookingId: any; booking: any; returned: number; damageAmount: number;
+  damageCoveredByDeposit: number; damageNote?: string; claimBasis?: "loss" | "severe_cosmetic_damage";
+  claimItemKey?:string;claimEvidenceIds?:any[];lateAmount: number; lateReason?: string;
+}): Promise<ReturnClaimOutcome[]> {
+  if (!isSavedCardRental(args.booking)) return [];
+  const safeBookingId = String(args.bookingId).replace(/[^A-Za-z0-9-]/g, "-").slice(-36);
+  const damagePence=Math.round(args.damageAmount*100),damageOffsetPence=Math.round(args.damageCoveredByDeposit*100),latePence=Math.round(args.lateAmount*100);
+  const amountPence=damagePence-damageOffsetPence+latePence;
+  if(amountPence<=0)return [];
+  const amount=amountPence/100,kind: "damage" | "late"=damagePence>0?"damage":"late";
+  const damageReason=args.damageNote?.trim()??"",lateReason=args.lateReason?.trim()??"";
+  const reason=[...(damagePence?[`Damage/loss ${(damagePence/100).toFixed(2)}: ${damageReason}`,...(damageOffsetPence?[`Deposit retained: -${(damageOffsetPence/100).toFixed(2)}`]:[])]:[]),...(latePence?[`Late fee ${(latePence/100).toFixed(2)}: ${lateReason}`]:[])].join("\n");
+  const claim={
+    token:args.token,bookingId:args.bookingId,requestId:`return-${safeBookingId}-${Math.trunc(args.returned)}-combined`,kind,amount,reason,
+    returnAssessment:{damageAmountPence:damagePence,damageOffsetPence,damageReason,lateAmountPence:latePence,lateReason},
+    ...(damagePence>0&&args.claimBasis?{claimBasis:args.claimBasis}:{}),
+    ...(damagePence>0&&args.claimItemKey?{itemKey:args.claimItemKey}:{}),
+    ...(args.claimEvidenceIds?.length?{evidenceIds:args.claimEvidenceIds}:{}),
+  };
+  try {
+    if (isImmediateClaimSecurityPolicy(args.booking.securityPolicyVersion)) {
+      const result: any = await ctx.runAction(internal.securityCharges.submitReturnDecisionClaim, claim);
+      return [{kind,amount,id:result.id,status:result.status}];
+    }
+    const id = await ctx.runMutation(internal.securityChargeState.prepareFromFrozenReturnDecision, { ...claim, immediate:false });
+    return [{kind,amount,id,status:"notice_pending"}];
+  } catch (error: any) {
+    return [{kind,amount,status:"needs_attention",message:String(error?.message??"The assessment could not be prepared.").slice(0,240)}];
+  }
 }
 function observedHoldAmounts(b: any, hold: Stripe.PaymentIntent | null) {
   if (!hold || !["requires_capture", "succeeded"].includes(hold.status)) return { available: 0, uncaptured: 0 };
@@ -1216,7 +1762,7 @@ function observedHoldAmounts(b: any, hold: Stripe.PaymentIntent | null) {
 
 /** Owner review only: provider reads and a draft PDF, never financial execution or email. */
 export const previewReturned = action({
-  args: { token: v.string(), bookingId: v.id("bookings"), damageKept: v.optional(v.number()), depositKept: v.optional(v.number()), expectedSnapshot: v.optional(v.string()), damageNote: v.optional(v.string()), actualReturnedAt: v.optional(v.number()), chargeLate: v.boolean(), lateWaiverReason: v.optional(v.string()), lateClaimReason: v.optional(v.string()), inspection: v.optional(v.array(inspectionInput)) },
+  args: { token: v.string(), bookingId: v.id("bookings"), damageKept: v.optional(v.number()), depositKept: v.optional(v.number()), claimBasis: v.optional(v.union(v.literal("loss"), v.literal("severe_cosmetic_damage"))), expectedSnapshot: v.optional(v.string()), damageNote: v.optional(v.string()), claimItemKey:v.optional(v.string()),claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))), actualReturnedAt: v.optional(v.number()), chargeLate: v.boolean(), lateWaiverReason: v.optional(v.string()), lateClaimReason: v.optional(v.string()), inspection: v.optional(v.array(inspectionInput)), sendReviewRequest: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<any> => {
     await ctx.runMutation(internal.adminAuth.assertAdminInternal, { token: args.token, fn: "checkout.previewReturned" });
     const b: any = await ctx.runQuery(internal.bookings.getForRefund, { bookingId: args.bookingId,includeControlsSnapshot:true });
@@ -1236,10 +1782,11 @@ export const previewReturned = action({
       ...(invoice.supplierAddress ? { supplierAddress: invoice.supplierAddress } : {}),
       ...(invoice.customerName ? { customerName: invoice.customerName } : {}), customerEmail: invoice.email ?? "",
       ...((invoice.billingAddress ?? invoice.address) ? { billingAddress: invoice.billingAddress ?? invoice.address } : {}), lineItems: invoice.lineItems,
-      subtotal: invoice.subtotal, discount: invoice.discount, deliveryFee: invoice.deliveryFee, creditApplied: invoice.creditApplied,
+      subtotal: invoice.subtotal, discount: invoice.discount, deliveryFee: invoice.deliveryFee, sameDayFee: invoice.sameDayFee ?? 0, creditApplied: invoice.creditApplied,
       checkoutPaid: invoice.total, rentalRefunded: invoice.rentalRefunded ?? 0,
       securityPaid: b.depositAmount ?? 0, securityRefunded: plan.depositRefund,
       holdStatus: hold?.status === "requires_capture" ? damage > 0 ? "captured" : retainedForLate ? "held" : "released" : hold?.status === "canceled" ? "released" : hold?.status === "succeeded" ? "captured" : b.depositHoldStatus ?? undefined,
+      ...(b.depositHoldAmount !== undefined ? { holdAmount: b.depositHoldAmount } : {}),
       damageTotal: b.depositRefunded ? b.depositKept ?? 0 : damage, damageFromHold: plan.damageFromHold,
       ...(args.damageNote ? { damageNote: args.damageNote.trim() } : {}), inspection: selection.inspected ?? [],
       lateAssessed: selection.late.amount, lateWaived: selection.waiver.waivedAmount ?? 0,
@@ -1247,7 +1794,18 @@ export const previewReturned = action({
       lateBreakdown: selection.late.breakdown,
     };
     if(hasCashDepositPolicy(b.securityPolicyVersion))Object.assign(statement,depositRefundStatementFields(b));
-    if(isSavedCardRental(b)){statement.securityPolicyVersion=b.securityPolicyVersion;if(b.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION)statement.savedCardLimit=b.savedCardLimit;statement.damageAssessed=damage;statement.damageTotal=hasCashDepositPolicy(b.securityPolicyVersion)?plan.damageFromDeposit:0;}
+    if(isSavedCardRental(b)||isCardHoldSecurityPolicy(b.securityPolicyVersion)){
+      statement.securityPolicyVersion=b.securityPolicyVersion;
+      if(isSavedCardRental(b)){
+        if(b.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION)statement.savedCardLimit=b.savedCardLimit;
+        statement.damageAssessed=damage;
+        statement.damageTotal=hasCashDepositPolicy(b.securityPolicyVersion)?plan.damageFromDeposit:0;
+      }else if(isCardHoldSecurityPolicy(b.securityPolicyVersion)){
+        statement.damageAssessed=damage;
+        statement.damageTotal=plan.damageFromHold;
+        statement.holdAmount=b.depositHoldAmount??0;
+      }
+    }
     const draft = !invoice.returnStatement;
     const secret = process.env.INVOICE_SECRET;
     if (!secret) throw Error("Return statement PDF previews are not configured");
@@ -1257,7 +1815,7 @@ export const previewReturned = action({
     if (!response.ok) throw Error("The return statement PDF preview is unavailable. No settlement has been executed.");
     const pdf = Buffer.from(await response.arrayBuffer());
     if (pdf.length > 1_000_000 || pdf.subarray(0, 5).toString() !== "%PDF-") throw Error("The return statement preview did not produce a valid PDF");
-    return { snapshot:b.returnDecision?.expectedSnapshot??b.controlsSnapshot, draft, observedAt: Date.now(), alreadySettled: !!invoice.returnStatement, securityAlreadySettled: !!b.depositRefunded, financial: { ...plan, ...(isSavedCardRental(b)?{...(b.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?{}:{savedCardLimit:b.savedCardLimit}),damageAssessed:damage}:{}), holdRelease: retainedForLate ? 0 : plan.holdRelease, holdRetainedForLate: retainedForLate, lateAssessed: statement.lateAssessed, lateWaived: statement.lateWaived }, statement, email: returnStatementEmail(statement, draft), pdf: { base64: pdf.toString("base64"), filename: `DbCinema-${draft ? "draft-" : ""}return-${String(args.bookingId).slice(-8)}.pdf` } };
+    return { snapshot:b.returnDecision?.expectedSnapshot??b.controlsSnapshot, draft, observedAt: Date.now(), alreadySettled: !!invoice.returnStatement, securityAlreadySettled: !!b.depositRefunded, emailDelivery: draft ? null : { status: b.returnStatementEmailStatus ?? "pending", ambiguous: b.returnStatementEmailAmbiguous ?? false }, financial: { ...plan, ...(isSavedCardRental(b)?{...(b.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?{}:{savedCardLimit:b.savedCardLimit}),damageAssessed:damage,immediateClaim:isImmediateClaimSecurityPolicy(b.securityPolicyVersion)}:{}), holdRelease: retainedForLate ? 0 : plan.holdRelease, holdRetainedForLate: retainedForLate, lateAssessed: statement.lateAssessed, lateWaived: statement.lateWaived }, statement, email: returnStatementEmail(statement, draft), pdf: { base64: pdf.toString("base64"), filename: `DbCinema-${draft ? "draft-" : ""}return-${String(args.bookingId).slice(-8)}.pdf` } };
   },
 });
 
@@ -1265,19 +1823,30 @@ export const previewReturned = action({
  *  retain part of the deposit for damage (that portion stays captured; the rest is refunded to the
  *  card). Idempotent — the depositRefunded flag plus a Stripe idempotency key prevent a double refund. */
 export const markReturned = action({
-  args: { token: v.string(), bookingId: v.id("bookings"), damageKept: v.optional(v.number()), depositKept: v.optional(v.number()), expectedSnapshot: v.optional(v.string()), damageNote: v.optional(v.string()), actualReturnedAt: v.optional(v.number()), chargeLate: v.boolean(), lateWaiverReason: v.optional(v.string()), lateClaimReason: v.optional(v.string()), inspection: v.optional(v.array(inspectionInput)) },
+  args: { token: v.string(), bookingId: v.id("bookings"), damageKept: v.optional(v.number()), depositKept: v.optional(v.number()), claimBasis: v.optional(v.union(v.literal("loss"), v.literal("severe_cosmetic_damage"))), expectedSnapshot: v.optional(v.string()), damageNote: v.optional(v.string()), claimItemKey:v.optional(v.string()),claimEvidenceIds:v.optional(v.array(v.id("chat_attachment_attempts"))), actualReturnedAt: v.optional(v.number()), chargeLate: v.boolean(), lateWaiverReason: v.optional(v.string()), lateClaimReason: v.optional(v.string()), ownerClaimToken: v.optional(v.string()), inspection: v.optional(v.array(inspectionInput)), sendReviewRequest: v.optional(v.boolean()) },
   handler: async (
     ctx,
-    { token, bookingId, damageKept, depositKept, expectedSnapshot, damageNote, actualReturnedAt, chargeLate, lateWaiverReason, lateClaimReason, inspection },
-  ): Promise<{ ok: boolean; released: number; kept: number; lateAmount: number; alreadyReleased: boolean;refundState?:string }> => {
+    { token, bookingId, damageKept, depositKept, claimBasis, expectedSnapshot, damageNote, claimItemKey, claimEvidenceIds, actualReturnedAt, chargeLate, lateWaiverReason, lateClaimReason, ownerClaimToken, inspection, sendReviewRequest },
+  ): Promise<{ ok: boolean; released: number; kept: number; lateAmount: number; alreadyReleased: boolean; refundState?:string; claims?: ReturnClaimOutcome[] }> => {
     await ctx.runMutation(internal.adminAuth.assertAdminInternal, { token, fn: "checkout.markReturned" });
     const b: any = await ctx.runQuery(internal.bookings.getForRefund, { bookingId, includeControlsSnapshot:true });
     if (!b) throw new Error("Booking not found.");
-    const { returned, quotedLate, late, waiver, sources, depositKept: retainedDeposit } = await validateReturnSelection(ctx, b, { bookingId, damageKept, depositKept, expectedSnapshot, damageNote, actualReturnedAt, chargeLate, lateWaiverReason, lateClaimReason, inspection });
+    const { returned, quotedLate, late, waiver, sources, depositKept: retainedDeposit } = await validateReturnSelection(ctx, b, { token, bookingId, damageKept, depositKept, claimBasis, expectedSnapshot, damageNote, claimItemKey, claimEvidenceIds, actualReturnedAt, chargeLate, lateWaiverReason, lateClaimReason, inspection, sendReviewRequest });
+    const returnSnapshot = b.returnDecision?.expectedSnapshot ?? expectedSnapshot ?? (b.returnDecision ? undefined : b.controlsSnapshot);
     const hasSecurityClaim=(damageKept??0)>0||(retainedDeposit??0)>0||late.amount>0;
+    // ADMIN_TOKEN authorizes ordinary rental operations. Keeping or charging a
+    // renter's money is an owner-only action and requires a separate secret.
+    // Clean returns never need this credential and still release automatically.
+    const savedOwnerClaimAt=b.returnDecision?.ownerClaimAuthorizedAt;
+    const savedOwnerClaimAuthorized=Number.isSafeInteger(savedOwnerClaimAt)&&savedOwnerClaimAt>0;
+    let ownerClaimAuthorizedAt:number|undefined;
+    if (hasSecurityClaim&&!savedOwnerClaimAuthorized) {
+      assertOwnerReturnClaimToken(ownerClaimToken);
+      ownerClaimAuthorizedAt=Date.now();
+    }
     if (hasCashDepositPolicy(b.securityPolicyVersion)) {
       const plan = refundableDepositPlan({deposit:b.depositAmount??0,capturedSecurity:sources.reduce((n:number,source:any)=>n+source.securityPence,0)/100,assessedDamage:damageKept??0,keptDeposit:retainedDeposit});
-      await ctx.runMutation(internal.bookings.beginReturnDecision,{bookingId,actualReturnedAt:returned,damageKept:damageKept??0,depositKept:plan.damageFromDeposit,expectedSnapshot,damageNote:(damageKept??0)>0?damageNote?.trim():undefined,chargeLate,lateWaiverReason:!chargeLate&&b.returnDecision?.lateClaimPolicyVersion!="owner-claim-v1"&&quotedLate.amount>0?lateWaiverReason?.trim():undefined,lateClaimReason:chargeLate&&quotedLate.amount>0?lateClaimReason?.trim():undefined,inspection});
+      await ctx.runMutation(internal.bookings.beginReturnDecision,{bookingId,actualReturnedAt:returned,damageKept:damageKept??0,depositKept:plan.damageFromDeposit,claimBasis,expectedSnapshot:returnSnapshot,damageNote:(damageKept??0)>0?damageNote?.trim():undefined,...((damageKept??0)>0&&claimItemKey?{claimItemKey}:{}),...(((damageKept??0)>0||late.amount>0)&&claimEvidenceIds?.length?{claimEvidenceIds}:{}),chargeLate,lateWaiverReason:!chargeLate&&b.returnDecision?.lateClaimPolicyVersion!="owner-claim-v1"&&quotedLate.amount>0?lateWaiverReason?.trim():undefined,lateClaimReason:chargeLate&&quotedLate.amount>0?lateClaimReason?.trim():undefined,ownerClaimAuthorizedAt,inspection,sendReviewRequest});
       await releaseUnclaimedReturnHolds(ctx,bookingId,b,hasSecurityClaim);
       await ctx.runMutation(internal.bookings.markReturnedStatus,{bookingId});
       let settlementReceipts:RefundReceipt[]=b.depositReturnReceipts??[];
@@ -1285,8 +1854,8 @@ export const markReturned = action({
         for (const allocation of securityReturnPlan(sources,pence(plan.depositRefund))) {
           const persist=async(receipt:RefundReceipt)=>{await ctx.runMutation(internal.bookings.recordDepositReturnReceipt,{bookingId,receipt});};
           const initial:RefundReceipt=b.depositReturnReceipts?.find((row:RefundReceipt)=>row.paymentIntentId===allocation.paymentIntentId)??{paymentIntentId:allocation.paymentIntentId,amountPence:allocation.amountPence,attemptedAt:Date.now(),status:"unknown"};
-          await persist(initial);
-          const refund=await recoverApprovedRefund(stripe(),initial,{currency:"GBP",idempotencyKey:`dbc-deposit-release-${bookingId}-${allocation.paymentIntentId}${initial.attemptKey?`-${initial.attemptKey}`:""}`,metadata:{dbc_deposit_return_booking:String(bookingId),dbc_deposit_return_source:allocation.paymentIntentId,dbc_deposit_return_pence:String(allocation.amountPence),...(initial.attemptKey?{dbc_deposit_return_attempt:initial.attemptKey}:{})},now:Date.now(),maxRefunds:100,persist});
+          const canonicalInitial=await ctx.runMutation(internal.bookings.recordDepositReturnReceipt,{bookingId,receipt:initial})??initial;
+          const refund=await recoverApprovedRefund(stripe(),canonicalInitial,{currency:"GBP",idempotencyKey:`dbc-deposit-release-${bookingId}-${allocation.paymentIntentId}${canonicalInitial.attemptKey?`-${canonicalInitial.attemptKey}`:""}`,metadata:{dbc_deposit_return_booking:String(bookingId),dbc_deposit_return_source:allocation.paymentIntentId,dbc_deposit_return_pence:String(allocation.amountPence),...(canonicalInitial.attemptKey?{dbc_deposit_return_attempt:canonicalInitial.attemptKey}:{})},now:Date.now(),maxRefunds:100,persist});
           await persist(refund);
           settlementReceipts=[...settlementReceipts.filter(row=>row.paymentIntentId!==refund.paymentIntentId),refund];
           if (!['succeeded','pending'].includes(refund.status)) throw new ConvexError({code:"DEPOSIT_REFUND_REVIEW",message:"The original deposit refund requires provider review before completion. Resume the saved decision after review; no second refund was issued.",...(refund.approvalUrl?{approvalUrl:refund.approvalUrl}:{})});
@@ -1295,24 +1864,20 @@ export const markReturned = action({
       }
       await ctx.runMutation(internal.savedCardState.markReturn,{bookingId,damageNote:damageNote?.trim()});
       await ctx.runMutation(internal.bookings.recordLateFee,{bookingId,actualReturnedAt:returned,...late,...waiver});
-      return {ok:true,released:b.depositRefunded?b.depositRefundAmount??0:plan.depositRefund,kept:b.depositRefunded?b.depositKept??0:plan.damageFromDeposit,lateAmount:late.amount,alreadyReleased:!!b.depositRefunded,refundState:depositRefundState(settlementReceipts,pence(plan.depositRefund))};
+      const claims=await submitReturnSavedCardClaims(ctx,{token,ownerClaimToken,bookingId,booking:b,returned,damageAmount:damageKept??0,damageCoveredByDeposit:plan.damageFromDeposit,damageNote:damageNote?.trim(),claimBasis,claimItemKey,claimEvidenceIds,lateAmount:late.amount,lateReason:lateClaimReason?.trim()});
+      return {ok:true,released:b.depositRefunded?b.depositRefundAmount??0:plan.depositRefund,kept:b.depositRefunded?b.depositKept??0:plan.damageFromDeposit,lateAmount:late.amount,alreadyReleased:!!b.depositRefunded,refundState:depositRefundState(settlementReceipts,pence(plan.depositRefund)),claims};
     }
     if(isSavedCardRental(b)){
-      await ctx.runMutation(internal.bookings.beginReturnDecision,{bookingId,actualReturnedAt:returned,damageKept:damageKept??0,damageNote:(damageKept??0)>0?damageNote?.trim():undefined,chargeLate,lateWaiverReason:!chargeLate&&b.returnDecision?.lateClaimPolicyVersion!="owner-claim-v1"&&quotedLate.amount>0?lateWaiverReason?.trim():undefined,lateClaimReason:chargeLate&&quotedLate.amount>0?lateClaimReason?.trim():undefined,inspection});
-      await releaseUnclaimedReturnHolds(ctx,bookingId,b,hasSecurityClaim);
+      await ctx.runMutation(internal.bookings.beginReturnDecision,{bookingId,actualReturnedAt:returned,damageKept:damageKept??0,claimBasis,expectedSnapshot:returnSnapshot,damageNote:(damageKept??0)>0?damageNote?.trim():undefined,...((damageKept??0)>0&&claimItemKey?{claimItemKey}:{}),...(((damageKept??0)>0||late.amount>0)&&claimEvidenceIds?.length?{claimEvidenceIds}:{}),chargeLate,lateWaiverReason:!chargeLate&&b.returnDecision?.lateClaimPolicyVersion!="owner-claim-v1"&&quotedLate.amount>0?lateWaiverReason?.trim():undefined,lateClaimReason:chargeLate&&quotedLate.amount>0?lateClaimReason?.trim():undefined,ownerClaimAuthorizedAt,inspection,sendReviewRequest});
+      // Saved-card assessment is a separate payment path. Release every leftover
+      // authorisation; the itemised claim below uses only the explicitly saved card.
+      await releaseUnclaimedReturnHolds(ctx,bookingId,b,false);
       await ctx.runMutation(internal.bookings.markReturnedStatus,{bookingId});
       await ctx.runMutation(internal.savedCardState.markReturn,{bookingId,damageNote:damageNote?.trim()});
       await ctx.runMutation(internal.bookings.recordLateFee,{bookingId,actualReturnedAt:returned,...late,...waiver});
-      return {ok:true,released:0,kept:0,lateAmount:late.amount,alreadyReleased:!!b.depositRefunded};
+      const claims=await submitReturnSavedCardClaims(ctx,{token,ownerClaimToken,bookingId,booking:b,returned,damageAmount:damageKept??0,damageCoveredByDeposit:0,damageNote:damageNote?.trim(),claimBasis,claimItemKey,claimEvidenceIds,lateAmount:late.amount,lateReason:lateClaimReason?.trim()});
+      return {ok:true,released:0,kept:0,lateAmount:late.amount,alreadyReleased:!!b.depositRefunded,claims};
     }
-    for (const oldId of b.depositHoldPreviousIntentIds ?? []) {
-      try {
-        const old = await stripe().paymentIntents.retrieve(oldId);
-        if (old.status === "requires_capture") await stripe().paymentIntents.cancel(oldId);
-        await ctx.runMutation(internal.bookings.clearPreviousHold, { bookingId, intentId: oldId });
-      } catch (error) { console.error("Could not release superseded hold at return", oldId, error); }
-    }
-
     const deposit = b.depositAmount ?? 0;
     if (!Number.isFinite(damageKept ?? 0) || (damageKept ?? 0) < 0 ||
         (damageKept ?? 0) > deposit + (b.depositHoldAmount ?? 0))
@@ -1331,20 +1896,22 @@ export const markReturned = action({
       if (!b.guestEmail) throw new Error("Customer email is required for an itemised damage notice.");
     }
     await ctx.runMutation(internal.bookings.beginReturnDecision, {
-      bookingId, actualReturnedAt: returned, damageKept: kept, damageNote: kept ? damageNote?.trim() : undefined,
+      bookingId, actualReturnedAt: returned, damageKept: kept, claimBasis, expectedSnapshot: returnSnapshot, damageNote: kept ? damageNote?.trim() : undefined,
+      ...(kept > 0 && claimItemKey ? { claimItemKey } : {}), ...(kept > 0 && claimEvidenceIds?.length ? { claimEvidenceIds } : {}), ownerClaimAuthorizedAt,
       chargeLate,
       lateWaiverReason: !chargeLate && b.returnDecision?.lateClaimPolicyVersion !== "owner-claim-v1" && quotedLate.amount > 0 ? lateWaiverReason?.trim() : undefined,
       lateClaimReason: chargeLate && quotedLate.amount > 0 ? lateClaimReason?.trim() : undefined,
-      inspection,
+      inspection, sendReviewRequest,
     });
+    if(!b.depositRefunded&&deposit>0&&b.returnDecision&&!b.returnDecision.legacyRefundTracked)throw new ConvexError({code:"DEPOSIT_REFUND_REVIEW",message:"This older return may already have a refund in Stripe. Review the original payment before another refund is issued."});
     await releaseUnclaimedReturnHolds(ctx,bookingId,b,hasSecurityClaim);
     if (kept > 0 && !b.depositRefunded && !b.damageNoticeSentAt) {
       const detail = (damageNote ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-      const sent = await sendMail(ctx, {
+      const sent = (await sendRentalContextEmail(ctx, bookingId, `rental-return:deduction:${String(bookingId)}`, {
         to: b.guestEmail,
         subject: `Db Cinema rental: itemised £${kept} damage or loss deduction`,
         html: `<h2>Rental return and security deduction</h2><p>We recorded a £${kept} deduction for the following documented reason:</p><p>${detail}</p><p>We will apply the available authorised hold first and use the refundable security payment only for any remaining amount. Reply to this email if the evidence or amount is wrong. We will not collect the same amount twice.</p>`,
-      });
+      })).sent;
       if (!sent) throw new Error("The itemised deduction notice could not be delivered. No damage amount was captured; please retry after fixing email delivery.");
       await ctx.runMutation(internal.bookings.markDamageNoticeSent, { bookingId });
     }
@@ -1379,7 +1946,21 @@ export const markReturned = action({
     const capturedSecurity = sources.reduce((sum:number,source:any)=>sum+source.securityPence,0);
     const toRefund = returnSecurityPlan({ deposit, capturedSecurity: capturedSecurity / 100, damage: kept, holdAvailable: capturedFromHold, holdUncaptured: 0 }).depositRefund;
     const refundablePence = pence(toRefund);
-    if(refundablePence>0){for(const allocation of securityReturnPlan(sources,refundablePence))await stripe().refunds.create({payment_intent:allocation.paymentIntentId,amount:allocation.amountPence},{idempotencyKey:allocation.paymentIntentId===b.paymentIntentId?`dbc-deposit-release-${bookingId}`:`dbc-deposit-release-${bookingId}-${allocation.paymentIntentId}`});}
+    if(refundablePence>0){
+      const frozen=await ctx.runMutation(internal.bookings.freezeLegacyDepositRefund,{bookingId,capturedFromHold});
+      if(frozen!==refundablePence)throw Error("The frozen deposit refund no longer matches this return.");
+      let receipts:RefundReceipt[]=b.depositReturnReceipts??[];
+      for(const allocation of securityReturnPlan(sources,refundablePence)){
+        const persist=async(receipt:RefundReceipt)=>{await ctx.runMutation(internal.bookings.recordDepositReturnReceipt,{bookingId,receipt});};
+        const initial:RefundReceipt=b.depositReturnReceipts?.find((row:RefundReceipt)=>row.paymentIntentId===allocation.paymentIntentId)??{paymentIntentId:allocation.paymentIntentId,amountPence:allocation.amountPence,attemptedAt:Date.now(),status:"unknown"};
+        const canonical=await ctx.runMutation(internal.bookings.recordDepositReturnReceipt,{bookingId,receipt:initial})??initial;
+        const refund=await recoverApprovedRefund(stripe(),canonical,{currency:"GBP",idempotencyKey:`dbc-legacy-deposit-release-${bookingId}-${allocation.paymentIntentId}${canonical.attemptKey?`-${canonical.attemptKey}`:""}`,metadata:{dbc_deposit_return_booking:String(bookingId),dbc_deposit_return_source:allocation.paymentIntentId,dbc_deposit_return_pence:String(allocation.amountPence),...(canonical.attemptKey?{dbc_deposit_return_attempt:canonical.attemptKey}:{})},now:Date.now(),maxRefunds:100,persist});
+        await persist(refund);receipts=[...receipts.filter(row=>row.paymentIntentId!==refund.paymentIntentId),refund];
+        if(!["succeeded","pending"].includes(refund.status))throw new ConvexError({code:"DEPOSIT_REFUND_REVIEW",message:"The original deposit refund needs provider review before completion.",...(refund.approvalUrl?{approvalUrl:refund.approvalUrl}:{})});
+      }
+      const refundState=depositRefundState(receipts,refundablePence);
+      if(refundState!=="succeeded")return {ok:true,released:0,kept,lateAmount:late.amount,alreadyReleased:false,refundState};
+    }
     const refunded = refundablePence / 100;
     await ctx.runMutation(internal.bookings.markDepositReleased, { bookingId, kept, refunded, capturedFromHold, note: damageNote?.trim() });
     await ctx.runMutation(internal.bookings.recordLateFee, { bookingId, actualReturnedAt: returned, ...late, ...waiver });
@@ -1392,10 +1973,11 @@ export const finalize = action({
   handler: async (
     ctx,
     { sessionId },
-  ): Promise<{ bookingId: string | null; paid: boolean; closed?: boolean; membership?: string; holdStatus?: string; holdClientSecret?: string;cardSaved?:boolean;additionId?:string;verificationPending?:boolean;dateCorrectionRequired?:boolean;swapStatus?:string }> => {
+  ): Promise<{ bookingId: string | null; paid: boolean; closed?: boolean; membership?: string; holdStatus?: string; holdClientSecret?: string;cardSaved?:boolean;additionId?:string;verificationPending?:boolean;dateCorrectionRequired?:boolean;inventoryReview?:boolean;swapStatus?:string;originalRentalCheckout?:boolean }> => {
     const session = await stripe().checkout.sessions.retrieve(sessionId);
     const m = session.metadata ?? {};
     const paid = checkoutCompleted(session);
+    if(m.activeExchangeAttemptId)return await ctx.runAction((internal as any).activeExchangeCheckout.verifyPaid,{sessionId});
     if(m.pickupCardBookingId){const bookingId=await recoverPickupCard(ctx,session);if(!bookingId)throw Error("This card update is no longer current. Refresh your rental account.");const b:any=await ctx.runQuery(internal.pickupSecurity.context,{bookingId:bookingId as any});return {bookingId,paid,holdStatus:b?.depositHoldStatus??"none",cardSaved:true};}
     if(m.filmFundEntryId){const r=await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId});return {bookingId:null,paid:r.paid};}
     if(m.rentalDeliveryQuoteId){if(paid)await ctx.runAction(internal.rentalDelivery.finalizePaid,{id:m.rentalDeliveryQuoteId as any,sessionId});else if(session.status==="expired")await ctx.runAction(internal.rentalDelivery.expire,{id:m.rentalDeliveryQuoteId as any,sessionId});return {bookingId:m.bookingId??null,paid};}
@@ -1432,29 +2014,38 @@ export const finalize = action({
         );
       } catch (error) {
         await ctx.scheduler.runAfter(60_000, internal.checkout.reconcilePendingPayments, {});
-        const code=error instanceof ConvexError&&typeof error.data==='object'&&error.data!==null?(error.data as {code?:unknown}).code:undefined;
-        if(code==='STOCK_SYNC_UNAVAILABLE'||code==='STOCK_CHECK_UNAVAILABLE'){
-          try{
-            const pending=await ctx.runQuery(internal.bookings.verificationAccess,{bookingId:bookingId as any});
-            if(pending?.status==='pending_verification'&&pending.verificationProvider==='didit'&&pending.stripeCheckoutSessionId===sessionId&&Number.isSafeInteger(pending.checkoutPaidAt)&&pending.checkoutPaidAt!>0&&!pending.cancellationDecision&&!pending.returnDecision)
-              return {bookingId,paid,verificationPending:true};
-          }catch{/* Preserve the original error if the receipt cannot be verified. */}
+        const errorCode = error instanceof ConvexError && typeof error.data === "object" && error.data !== null
+          ? (error.data as { code?: unknown }).code
+          : undefined;
+        if (errorCode === "STOCK_SYNC_UNAVAILABLE" || errorCode === "STOCK_CHECK_UNAVAILABLE") {
+          try {
+            const pending = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId: bookingId as any });
+            if (pending?.status === "pending_verification" && pending.verificationProvider === "didit" &&
+                pending.stripeCheckoutSessionId === sessionId && typeof pending.checkoutPaidAt === "number" &&
+                Number.isSafeInteger(pending.checkoutPaidAt) && pending.checkoutPaidAt > 0 &&
+                !pending.cancellationDecision && !pending.returnDecision)
+              return { bookingId, paid, verificationPending: true, originalRentalCheckout: !m.pendingAdditionId };
+          } catch {
+            // Preserve the original provider error if the paid booking cannot be
+            // re-read safely; the automatic reconciliation still runs.
+          }
         }
         throw error;
       }
       if (confirmation.closed) {if(confirmation.duplicatePayment)await refundDuplicateCheckout(session);return { bookingId, paid, closed: true };}
+      if (confirmation.awaitingCreditReview) return { bookingId, paid, verificationPending: true, originalRentalCheckout: !m.pendingAdditionId };
       if (confirmation.awaitingVerification) {
         const hold = await authorizeHold(ctx, session);
-        return { bookingId, paid, verificationPending: true, holdStatus: hold.status, holdClientSecret: hold.clientSecret };
+        return { bookingId, paid, verificationPending: true, holdStatus: hold.status, holdClientSecret: hold.clientSecret, originalRentalCheckout: !m.pendingAdditionId };
       }
       if (confirmation.awaitingDateCorrection) return { bookingId, paid, verificationPending: true, dateCorrectionRequired: true };
       if (confirmation.awaitingInventoryReview) {
-        await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: bookingId as any, attempt: 1 });
-        return { bookingId, paid, verificationPending: true };
+        if (!confirmation.localStockReview) await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: bookingId as any, attempt: 1 });
+        return { bookingId, paid, inventoryReview: true, originalRentalCheckout: !m.pendingAdditionId };
       }
       if (!confirmation.already) await ctx.runMutation(api.analytics.track, { type: "purchase" });
       const hold = await authorizeHold(ctx, session);
-      return { bookingId, paid, holdStatus: hold.status, holdClientSecret: hold.clientSecret };
+      return { bookingId, paid, holdStatus: hold.status, holdClientSecret: hold.clientSecret, originalRentalCheckout: !m.pendingAdditionId };
     }
     return { bookingId, paid };
   },
@@ -1471,7 +2062,7 @@ export const confirmAfterVerification = internalAction({
     try { booking = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId }); }
     catch (error) { console.error("Paid Didit booking lookup failed", bookingId, error); await retry(); return; }
     if (!booking || !["pending_payment", "pending_verification"].includes(booking.status) || booking.verificationProvider !== "didit" ||
-        booking.idVerifyStatus !== "verified") return;
+        !bookingVerificationProvenance(booking)) return;
     if (!booking.stripeCheckoutSessionId) {
       await ctx.runMutation(internal.bookings.markVerificationConfirmationFailure, { bookingId });
       return;
@@ -1491,9 +2082,11 @@ export const confirmAfterVerification = internalAction({
       if (confirmation.duplicatePayment) await refundDuplicateCheckout(session);
       return;
     }
-    if (confirmation.awaitingDateCorrection) return;
+    if (confirmation.awaitingDateCorrection || confirmation.awaitingCreditReview) return;
     if (confirmation.awaitingInventoryReview) {
+      if (confirmation.localStockReview) return;
       if (attempt < 3) await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId, attempt: attempt + 1 });
+      else await ctx.runMutation(internal.bookings.markVerificationConfirmationFailure, { bookingId });
       return;
     }
     if (confirmation.awaitingVerification || confirmation.already) return;
@@ -1513,14 +2106,43 @@ export const syncHold = action({
   },
 });
 
+export const expireCheckoutAtPickup = internalAction({
+  args: { bookingId: v.id("bookings"), sessionId: v.string(), attempt: v.number() },
+  handler: async (ctx, { bookingId, sessionId, attempt }) => {
+    try {
+      const pending = await ctx.runQuery(internal.bookings.pendingCheckoutAtPickup, { bookingId, sessionId });
+      if (!pending) return;
+      if (pending.pickupAt > Date.now()) {
+        await ctx.scheduler.runAfter(pending.pickupAt - Date.now(), internal.checkout.expireCheckoutAtPickup, { bookingId, sessionId, attempt });
+        return;
+      }
+      const sb = stripe();
+      const session = await sb.checkout.sessions.retrieve(sessionId);
+      if (session.id !== sessionId || session.metadata?.bookingId !== String(bookingId)) throw Error("Checkout session does not match the booking.");
+      const result = await expireUnpaidCheckout(ctx, sb, bookingId, session);
+      if (result.paidSession) {
+        if (result.paidSession.metadata?.bookingId !== String(bookingId)) throw Error("Paid checkout does not match the booking.");
+        if (result.paidSession.metadata?.membershipTier) await fulfillMembershipForBooking(ctx, result.paidSession);
+        await confirmPaidBookingWithLiveStock(ctx, bookingId, result.paidSession);
+      }
+      if (!result.paidSession && !result.expired && ["open_unpaid", "expired_unpaid"].includes(checkoutSessionState(result.session)))
+        throw Error("Checkout expiry is not yet reconciled.");
+    } catch (error) {
+      console.error("Pickup checkout expiry needs retry", bookingId, error);
+      if (attempt < 3) await ctx.scheduler.runAfter((attempt + 1) * 60_000, internal.checkout.expireCheckoutAtPickup, { bookingId, sessionId, attempt: attempt + 1 });
+    }
+  },
+});
+
 /** Stripe is authoritative for abandoned checkouts. A delayed webhook must
  * never cause a paid booking to be age-expired or its stock hold to be released. */
 export const reconcilePendingPayments = internalAction({
-  args: {},
-  handler: async (ctx): Promise<{ checked: number; confirmed: number; expired: number; failures: number }> => {
+  args: { cursor: v.optional(v.string()) },
+  handler: async (ctx, args): Promise<{ checked: number; confirmed: number; expired: number; failures: number }> => {
     if (!process.env.STRIPE_SECRET_KEY) return { checked: 0, confirmed: 0, expired: 0, failures: 0 };
-    const pending: { bookingId: any; sessionId: string | null; createdAt: number }[] =
-      await ctx.runQuery(internal.bookings.pendingCheckoutSessions, {});
+    const batch: { page: { bookingId: any; sessionId: string | null; createdAt: number; pickupAt?: number | null }[]; isDone: boolean; continueCursor: string } =
+      await ctx.runQuery(internal.bookings.pendingCheckoutSessions, args.cursor ? { cursor: args.cursor } : {});
+    const pending = batch.page;
     const sb = stripe();
     const now = Date.now();
     let confirmed = 0, expired = 0, failures = 0;
@@ -1547,10 +2169,7 @@ export const reconcilePendingPayments = internalAction({
             failures++;
             continue;
           }
-          if (result.awaitingDateCorrection) {
-            failures++;
-            continue;
-          }
+          if (result.awaitingDateCorrection || result.awaitingCreditReview) { failures++; continue; }
           if (result.awaitingInventoryReview) {
             await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: booking.bookingId, attempt: 1 });
             failures++;
@@ -1566,11 +2185,19 @@ export const reconcilePendingPayments = internalAction({
           catch (error) { console.error("Card hold authorization failed during reconciliation", error); }
           continue;
         }
-        if (session.status === "open" && (session.created ? session.created * 1000 : booking.createdAt) < now - 45 * 60 * 1000)
-          session = await sb.checkout.sessions.expire(session.id);
-        if (session.status === "expired" && session.payment_status !== "paid" &&
+        if (session.status === "open" && (Number.isSafeInteger(booking.pickupAt) && booking.pickupAt! <= now || (session.created ? session.created * 1000 : booking.createdAt) < now - 45 * 60 * 1000)) {
+          const result = await expireUnpaidCheckout(ctx, sb, booking.bookingId, session);
+          if (result.paidSession) {
+            if(result.paidSession.metadata?.bookingId!==String(booking.bookingId))throw Error("Paid checkout does not match the booking.");
+            if(result.paidSession.metadata?.membershipTier)await fulfillMembershipForBooking(ctx,result.paidSession);
+            await confirmPaidBookingWithLiveStock(ctx,booking.bookingId,result.paidSession);
+            confirmed++;
+          } else if(result.expired) expired++;
+          continue;
+        }
+        if (session.status === "expired" && session.payment_status === "unpaid" &&
             await ctx.runMutation(internal.bookings.expireUnpaidPending, {
-              bookingId: booking.bookingId, sessionId: booking.sessionId,
+              bookingId: booking.bookingId, sessionId: booking.sessionId, sessionStatus: "expired", paymentStatus: "unpaid",
             })) expired++;
         // A completed but unpaid session may still be processing; leave it pending.
       } catch (error) {
@@ -1578,6 +2205,7 @@ export const reconcilePendingPayments = internalAction({
         failures++;
       }
     }
+    if (!batch.isDone) await ctx.scheduler.runAfter(0, internal.checkout.reconcilePendingPayments, { cursor: batch.continueCursor });
     return { checked: pending.length, confirmed, expired, failures };
   },
 });
@@ -1602,9 +2230,18 @@ export const releasePausedLateHold = internalAction({
  * Confirms bookings server-side so a paid booking is never left unconfirmed if the
  * customer closes the tab before the success page runs finalize().
  * ACTIVATION (2 steps, both required):
- *   1. In the Stripe dashboard, add a webhook endpoint for this deployment's
- *      /stripe-webhook path, including `checkout.session.completed` and
- *      `checkout.session.async_payment_succeeded`; copy its signing secret.
+ *   1. In Stripe, subscribe this deployment's /stripe-webhook endpoint to the event types
+ *      routed below: checkout.session.completed, checkout.session.async_payment_succeeded,
+ *      checkout.session.async_payment_failed, checkout.session.expired,
+ *      customer.subscription.created, customer.subscription.updated, customer.subscription.deleted,
+ *      customer.subscription.paused, customer.subscription.resumed, invoice.paid,
+ *      invoice.payment_failed, invoice.payment_action_required, credit_note.created,
+ *      credit_note.updated, credit_note.voided, refund.created, refund.updated, refund.failed,
+ *      payment_intent.amount_capturable_updated, payment_intent.requires_action,
+ *      payment_intent.succeeded, payment_intent.processing,
+ *      payment_intent.payment_failed, payment_intent.canceled,
+ *      charge.dispute.created, charge.dispute.updated, and charge.dispute.closed.
+ *      Copy the endpoint's signing secret.
  *   2. `npx convex env set STRIPE_WEBHOOK_SECRET whsec_...`
  * Until the secret is set this returns false (no-op) and the success-page finalize() still
  * confirms bookings — so deploying this is safe and non-breaking.
@@ -1620,15 +2257,37 @@ export const stripeWebhook = internalAction({
     } catch {
       return false; // bad signature
     }
-    if (event.type === "charge.dispute.created" || event.type === "charge.dispute.updated" || event.type === "charge.dispute.closed") {
+    if (event.type === "charge.dispute.created" || event.type === "charge.dispute.updated" || event.type === "charge.dispute.closed" ||
+        event.type === "charge.dispute.funds_withdrawn" || event.type === "charge.dispute.funds_reinstated") {
       const dispute = event.data.object as Stripe.Dispute;
-      const intent = typeof dispute.payment_intent === "string" ? dispute.payment_intent : dispute.payment_intent?.id;
-      await ctx.runMutation((internal as any).stripeDisputes.record, { eventId: event.id, eventType: event.type, paymentIntentId: intent ?? undefined });
+      const disputeCharge = dispute.charge;
+      const chargeId = typeof disputeCharge === "string" ? disputeCharge : disputeCharge?.id;
+      let intent = typeof dispute.payment_intent === "string" ? dispute.payment_intent : dispute.payment_intent?.id;
+      if (!intent && typeof disputeCharge === "object" && disputeCharge) {
+        const chargeIntent = disputeCharge.payment_intent;
+        intent = typeof chargeIntent === "string" ? chargeIntent : chargeIntent?.id;
+      }
+      let paymentLookupFailed = false;
+      if (!intent && chargeId && /^ch_[A-Za-z0-9_]{1,196}$/.test(chargeId)) {
+        try {
+          const charge = typeof disputeCharge === "object" && disputeCharge ? disputeCharge : await stripe().charges.retrieve(chargeId);
+          const chargeIntent = charge.payment_intent;
+          intent = typeof chargeIntent === "string" ? chargeIntent : chargeIntent?.id;
+        } catch {
+          paymentLookupFailed = true;
+        }
+      }
+      await ctx.runMutation((internal as any).stripeDisputes.record, {
+        eventId: event.id, eventType: event.type, paymentIntentId: intent ?? undefined, chargeId: chargeId ?? undefined, paymentLookupFailed,
+        disputeId: dispute.id, status: dispute.status ?? undefined, reason: dispute.reason ?? undefined,
+        eventCreatedAt: event.created,
+      });
       return true;
     }
     if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
       const s = event.data.object as Stripe.Checkout.Session;
       const m = s.metadata ?? {};
+      if(m.activeExchangeAttemptId){if(checkoutCompleted(s))await ctx.runAction((internal as any).activeExchangeCheckout.verifyPaid,{sessionId:s.id});return true;}
       if(m.pickupCardBookingId){await recoverPickupCard(ctx,await stripe().checkout.sessions.retrieve(s.id));return true;}
       if(m.filmFundEntryId){await ctx.runAction(internal.filmFundPayments.fulfill,{sessionId:s.id});return true;}
       if(m.rentalDeliveryQuoteId){if(checkoutCompleted(s))await ctx.runAction(internal.rentalDelivery.finalizePaid,{id:m.rentalDeliveryQuoteId as any,sessionId:s.id});return true;}
@@ -1641,7 +2300,7 @@ export const stripeWebhook = internalAction({
         if (m.bookingId) {
           const confirmation = await confirmPaidBookingWithLiveStock(ctx, m.bookingId as any, s);
           if (confirmation.closed) {if(confirmation.duplicatePayment)await refundDuplicateCheckout(s);return true;}
-          if (confirmation.awaitingDateCorrection) return true;
+          if (confirmation.awaitingDateCorrection || confirmation.awaitingCreditReview) return true;
           if (confirmation.awaitingInventoryReview) {
             await ctx.scheduler.runAfter(15 * 60000, internal.checkout.confirmAfterVerification, { bookingId: m.bookingId as any, attempt: 1 });
             return true;
@@ -1661,13 +2320,30 @@ export const stripeWebhook = internalAction({
     }
     if (event.type === "checkout.session.async_payment_failed" || event.type === "checkout.session.expired") {
       const s = event.data.object as Stripe.Checkout.Session;
+      if(s.metadata?.activeExchangeAttemptId){await ctx.runAction((internal as any).activeExchangeCheckout.verifyTerminal,{sessionId:s.id,reason:event.type==="checkout.session.expired"?"expired":"failed"});return true;}
       if(s.metadata?.itemSwapId){
-        if(event.type==="checkout.session.async_payment_failed"&&typeof s.amount_total==="number"&&typeof s.currency==="string")await ctx.runMutation(internal.rentalSwapState.asyncPaymentFailed,{id:s.metadata.itemSwapId as any,sessionId:s.id,amountPence:s.amount_total,currency:s.currency});
+        if(event.type==="checkout.session.async_payment_failed"&&typeof s.amount_total==="number"&&typeof s.currency==="string"){
+          const recorded=await ctx.runMutation(internal.rentalSwapState.asyncPaymentFailed,{id:s.metadata.itemSwapId as any,sessionId:s.id,amountPence:s.amount_total,currency:s.currency});
+          if(recorded?.recorded)await ctx.runAction(internal.rentalSwapPayments.reconcileAsyncPaymentFailure,{id:s.metadata.itemSwapId as any});
+        }
         return true;
       }
       if (s.metadata?.rentalDeliveryQuoteId) {
         if (event.type === "checkout.session.expired") await ctx.runAction(internal.rentalDelivery.expire, { id: s.metadata.rentalDeliveryQuoteId as any, sessionId: s.id });
         else await ctx.runAction(internal.rentalDelivery.markFailed, { id: s.metadata.rentalDeliveryQuoteId as any, sessionId: s.id });
+        return true;
+      }
+      if (s.metadata?.bookingId) {
+        const current = await stripe().checkout.sessions.retrieve(s.id);
+        const expectedStatus = event.type === "checkout.session.expired" ? "expired" : "complete";
+        if (current.id !== s.id || current.metadata?.bookingId !== s.metadata.bookingId ||
+            current.status !== expectedStatus || current.payment_status !== "unpaid") return true;
+        await ctx.runMutation(internal.bookings.expireUnpaidPending, {
+          bookingId: s.metadata.bookingId as any,
+          sessionId: current.id,
+          sessionStatus: expectedStatus,
+          paymentStatus: "unpaid",
+        });
         return true;
       }
     }
@@ -1680,6 +2356,15 @@ export const stripeWebhook = internalAction({
         await ctx.runAction(internal.holdRenewal.reconcileRenewalWebhook,{bookingId:intent.metadata.bookingId as any,intentId:intent.id});
       }
     }
+    if (["payment_intent.amount_capturable_updated", "payment_intent.requires_action", "payment_intent.processing", "payment_intent.payment_failed", "payment_intent.canceled", "payment_intent.succeeded"].includes(event.type)) {
+      const intent = event.data.object as Stripe.PaymentIntent;
+      if (intent.metadata?.purpose === "refundable_security_hold" && intent.metadata.bookingId) {
+        await ctx.runAction(internal.checkout.reconcileSecurityHoldWebhook, {
+          bookingId: intent.metadata.bookingId as any,
+          intentId: intent.id,
+        });
+      }
+    }
     if (["payment_intent.succeeded","payment_intent.processing","payment_intent.payment_failed","payment_intent.canceled"].includes(event.type)) {
       const intent=event.data.object as Stripe.PaymentIntent;
       if(intent.metadata?.purpose==="rental_saved_card_charge"&&intent.metadata.securityChargeId)
@@ -1690,6 +2375,21 @@ export const stripeWebhook = internalAction({
       if(refund.metadata?.dbc_deposit_return_booking)await ctx.runAction(internal.checkout.reconcileDepositRefund,{refundId:refund.id});
       const feePayment = typeof refund.payment_intent === "string" ? refund.payment_intent : refund.payment_intent?.id;
       if (feePayment) await ctx.runAction(internal.securityCharges.refundWebhook, {paymentIntentId:feePayment});
+      if (feePayment && refund.created && refund.status) {
+        const payment = await stripe().paymentIntents.retrieve(feePayment);
+        const sourceHints = ([
+          ["rental_additions", payment.metadata?.rentalAdditionId],
+          ["booking_change_requests", payment.metadata?.changeRequestId],
+          ["rental_price_adjustments", payment.metadata?.priceAdjustmentId],
+          ["rental_delivery_quotes", payment.metadata?.rentalDeliveryQuoteId],
+          ["rental_item_swaps", payment.metadata?.itemSwapId],
+        ] as const).flatMap(([table, id]) => id ? [{ table, id }] : []);
+        await ctx.runMutation(internal.cancellationRefundAlerts.observe, {
+          paymentIntentId: feePayment, refundId: refund.id, status: refund.status, createdAt: refund.created * 1000,
+          ...(payment.metadata?.bookingId ? { bookingHint: payment.metadata.bookingId } : {}),
+          ...(sourceHints.length ? { sourceHints } : {}),
+        });
+      }
       await reconcileFullyRefundedMembership(ctx,refund);
       await ctx.runAction(internal.filmFundPayments.reconcileRefund,{refundId:refund.id});
       if(refund.metadata?.rentalRefundId)await ctx.runAction(internal.checkout.reconcileRentalRefund,{refundId:refund.id});
@@ -1763,10 +2463,32 @@ export const reconcileMemberships = internalAction({
  * Only site-sourced bookings; never touches Hygglo-mirrored reservations.
  */
 async function releaseUnclaimedReturnHolds(ctx:any,bookingId:any,b:any,hasSecurityClaim:boolean) {
-  if(hasSecurityClaim)return;
+  if(hasSecurityClaim){await releaseAuxiliaryReturnHolds(ctx,bookingId,b);return;}
   const primaryIntentId=b.stripeDepositIntentId??b.depositHoldIntentId;
   const ids=[primaryIntentId,b.depositHoldRenewalIntentId,...(b.depositHoldPreviousIntentIds??[])].filter((id):id is string=>!!id);
   if(ids.length)await releaseBookingHolds(ctx,bookingId,b);
+}
+
+/** A claim may use the current authorization, but never needs superseded or in-flight replacements. */
+async function releaseAuxiliaryReturnHolds(ctx:any,bookingId:any,b:any) {
+  const primaryIntentId=b.stripeDepositIntentId??b.depositHoldIntentId;
+  const renewalIntentId=b.depositHoldRenewalIntentId;
+  const previousIds=new Set<string>(b.depositHoldPreviousIntentIds??[]);
+  const ids=[...new Set([renewalIntentId,...previousIds].filter((id):id is string=>!!id&&id!==primaryIntentId))];
+  if(!ids.length)return;
+  const sb=stripe();
+  for(const id of ids){
+    let hold=await sb.paymentIntents.retrieve(id);
+    if(hold.status==='succeeded'||hold.amount_received>0)
+      throw new RefundReviewRequired('A superseded or renewed security authorisation has captured funds. Review it before finishing this return.');
+    if(['requires_capture','requires_action','requires_confirmation','requires_payment_method'].includes(hold.status))
+      hold=await sb.paymentIntents.cancel(id,{}, {idempotencyKey:`dbc-return-release-aux-${bookingId}-${id}`});
+    if(hold.status!=='canceled'||hold.amount_received>0)
+      throw Error('A superseded or renewed security hold is still unresolved. Retry this saved return after checking the provider status.');
+    if(previousIds.has(id))await ctx.runMutation(internal.bookings.clearPreviousHold,{bookingId,intentId:id});
+    if(id===renewalIntentId&&primaryIntentId)
+      await ctx.runMutation(internal.bookings.setRenewalResult,{bookingId,oldIntentId:primaryIntentId,intentId:id,status:'released'});
+  }
 }
 
 async function releaseBookingHolds(ctx: any, bookingId: any, b: any) {
@@ -1811,7 +2533,11 @@ async function paymentBeforeCancellation(b: any): Promise<string | null> {
   throw new Error("Checkout payment is still processing. Contact support before cancelling.");
 }
 
-async function remainingCancellationPayment(payment: Stripe.PaymentIntent, maxPaidPence?: number) {
+function cancellationSources(b: any, originalIntentId: string | null) {
+ return b.paymentSources?.length ? b.paymentSources : originalIntentId ? [{paymentIntentId:originalIntentId,securityPence:pence(b.depositAmount)}] : [];
+}
+
+async function remainingCancellationPayment(payment: Stripe.PaymentIntent, maxPaidPence?: number, protectSecurityAllocation = false, rentalOnlyRefunds: Array<{paymentIntentId:string;refundId:string;amountPence:number}> = []) {
   const refunds:Stripe.Refund[]=[];for await(const refund of stripe().refunds.list({payment_intent:payment.id,limit:100})){if(refunds.length>=100)throw new RefundReviewRequired("Refund history exceeds the safe review bound. No new refund was issued.");refunds.push(refund);}
   const memberRefunds=new Map<string,number>();
   if(maxPaidPence!==undefined&&maxPaidPence<payment.amount_received&&refunds.length){
@@ -1825,37 +2551,49 @@ async function remainingCancellationPayment(payment: Stripe.PaymentIntent, maxPa
         if(note.status!=="issued"||!note.refunds.length)continue;
         const lines:Stripe.CreditNoteLineItem[]=[];for await(const line of stripe().creditNotes.listLineItems(note.id,{limit:100}))lines.push(line);
         if(!lines.length||lines.some(l=>!l.invoice_line_item||!memberLines.has(l.invoice_line_item)))continue;
-        for(const allocation of note.refunds){const id=typeof allocation.refund==="string"?allocation.refund:allocation.refund.id;memberRefunds.set(id,(memberRefunds.get(id)??0)+allocation.amount_refunded);}
+        for(const allocation of note.refunds){const id=typeof allocation.refund==="string"?allocation.refund:allocation.refund.id;addMembershipRefund(memberRefunds,id,allocation.amount_refunded);}
       }
     }
   }
+  if(protectSecurityAllocation && refunds.some(refund=>refund.status!=="failed"&&refund.status!=="canceled"&&refund.amount>(memberRefunds.get(refund.id)??0) &&
+      !(refund.status==="succeeded" && rentalOnlyRefunds.some(evidence=>evidence.paymentIntentId===payment.id && evidence.refundId===refund.id && evidence.amountPence===refund.amount))))
+    throw new RefundReviewRequired("A previous refund may include security. Review its allocation before settling this cancellation.");
   return rentalRefundBalance(payment.amount_received,maxPaidPence,refunds,memberRefunds);
 }
 
-async function cancellationSourceBalance(source:any,b:any,bookingId:any,strict=false){
+async function cancellationSourceBalance(source:any,b:any,bookingId:any,strict=false,expectedAmountPence?:number,protectSecurityAllocation=false){
  const payment=await stripe().paymentIntents.retrieve(source.paymentIntentId);
- if(strict&&(payment.id!==source.paymentIntentId||payment.status!=="succeeded"||payment.currency!==(b.currency??"GBP").toLowerCase()||!Number.isSafeInteger(payment.amount_received)||payment.amount_received<0||payment.metadata?.bookingId&&payment.metadata.bookingId!==String(bookingId)))throw new RefundReviewRequired("The payment does not match this rental's captured currency or ownership. Review before settlement.");
- return {...source,availablePence:await remainingCancellationPayment(payment,source.maxPaidPence)};
+ if(strict&&(!payment||payment.id!==source.paymentIntentId||payment.status!=="succeeded"||payment.currency!==(b.currency??"GBP").toLowerCase()||!Number.isSafeInteger(payment.amount_received)||payment.amount_received<0||expectedAmountPence!==undefined&&payment.amount_received!==expectedAmountPence||payment.metadata?.bookingId&&payment.metadata.bookingId!==String(bookingId)))throw new RefundReviewRequired("The payment does not match this rental's captured currency or ownership. Review before settlement.");
+ return {...source,availablePence:await remainingCancellationPayment(payment,source.maxPaidPence,protectSecurityAllocation && source.securityPence>0,b.rentalOnlyRefundEvidence??[])};
 }
 async function cancelRental(ctx:any,bookingId:any,b:any,accountId?:any,adminReason?:string,fullCreditOfferId?:any,changeRequestId?:any,expectedCancellationKind?:"full_refund"|"store_credit"|"no_refund",customerChoice?:"refund"|"credit"){
  const requestId=changeRequestId??b.cancellationDecision?.changeRequestId;
  const resolvedCustomerChoice=customerChoice??b.cancellationDecision?.customerChoice;
- const decision=await ctx.runMutation(internal.bookings.prepareCancellation,{bookingId,fullCreditOfferId,...(b.cancellationDecision?.operatorOfferId?{operatorOfferId:b.cancellationDecision.operatorOfferId}:{}),...(requestId?{changeRequestId:requestId}:{}),...(expectedCancellationKind?{expectedCancellationKind}:{}),...(resolvedCustomerChoice?{customerChoice:resolvedCustomerChoice}:{})});
+ const decision=await ctx.runMutation(internal.bookings.prepareCancellation,{bookingId,fullCreditOfferId,expectedAccountId:accountId??null,...(b.cancellationDecision?.operatorOfferId?{operatorOfferId:b.cancellationDecision.operatorOfferId}:{}),...(requestId?{changeRequestId:requestId}:{}),...(expectedCancellationKind?{expectedCancellationKind}:{}),...(resolvedCustomerChoice?{customerChoice:resolvedCustomerChoice}:{})});
+ const frozen:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId});
+ if(!frozen?.cancellationDecision || frozen.cancellationDecision.createdAt!==decision.createdAt || frozen.cancellationDecision.kind!==decision.kind || frozen.cancellationDecision.operatorOfferId!==decision.operatorOfferId || frozen.cancellationDecision.changeRequestId!==decision.changeRequestId || frozen.cancellationDecision.fullCreditOfferId!==decision.fullCreditOfferId || frozen.cancellationDecision.customerChoice!==decision.customerChoice || (frozen.accountId??undefined)!==(accountId??undefined))
+  throw new RefundReviewRequired("The rental or cancellation ownership changed. Review it before settlement.");
+ b=frozen;
+ const declinedDiditPaidBooking=isRejectedPendingDiditBooking(b);if(declinedDiditPaidBooking&&(fullCreditOfferId||b.cancellationDecision?.operatorOfferId))throw Error("A declined verification booking can only receive its original payment settlement, without a cancellation bonus.");
+ const rentalWasConfirmed=b.status==="confirmed"||b.status==="pending_verification"&&Number.isSafeInteger(b.checkoutPaidAt)&&b.checkoutPaidAt>0||declinedDiditPaidBooking;
  const operatorContext:any=decision.operatorOfferId?await ctx.runQuery(internal.operatorCancellationState.byId,{offerId:decision.operatorOfferId}):null;
  const operator:any=operatorContext?.offer??null;
  if(decision.operatorOfferId&&(!operator||operator.state!=="chosen"||!operator.choice))throw Error("The cancellation settlement choice is not ready.");
- if(operator?.choice==="credit"&&(!operatorContext.account||operatorContext.account.blockedAt!=null))throw new RefundReviewRequired("The account was restricted after its cancellation choice. Review the agreed terms and settlement before issuing credit or changing the choice.");
+ if(operator?.choice==="credit"&&!operatorCancellationCreditAllowed(operatorContext.account,operator))throw new RefundReviewRequired("The account restriction changed after its cancellation choice. Only the original-payment refund remains available.");
  let quote=decision.quote;
  if(!quote){
   const paidIntentId=await paymentBeforeCancellation(b);
   let mode:"none"|"refund"|"credit"|"no_refund"="none",refundAmount=0,creditAmount=0,bonusCreditAmount=0,allocations:any[]=[];
-  if(paidIntentId || (b.status==="confirmed"||operator)&&(b.creditApplied??0)>0){
-   const sources=paidIntentId?(b.paymentSources?.length?b.paymentSources:[{paymentIntentId:paidIntentId,securityPence:pence(b.depositAmount)}]):[];
-   const balances=await Promise.all(sources.map((source:any)=>cancellationSourceBalance(source,b,bookingId,!!operator||!!decision.inventoryConflictRefund)));
+  const sources=cancellationSources(b,paidIntentId);
+  if(decision.fullCreditOfferId && sources.some((source:any)=>source.securityPence>0))
+   throw new RefundReviewRequired("This legacy credit offer includes refundable security. Review the payment before settlement.");
+  const spent=(rentalWasConfirmed||operator)?(b.spentCreditPence??checkoutCreditSpentPence(b)):0;
+  if(sources.length || spent>0){
+   const protectSecurityAllocation=operator?operator.choice==="credit":decision.customerChoice==="credit"||decision.kind!=="full_refund";
+   const balances=await Promise.all(sources.map((source:any)=>cancellationSourceBalance(source,b,bookingId,true,declinedDiditPaidBooking?b.checkoutPaymentAmountPence:undefined,protectSecurityAllocation)));
    if(decision.inventoryConflictRefund&&(balances.length!==1||balances[0].paymentIntentId!==paidIntentId||balances[0].availablePence!==pence(b.total)))throw new RefundReviewRequired("The original payment balance changed. Review it before refunding.");
-   const spent=(b.status==="confirmed"||operator)?pence(b.creditApplied??0):0;
    const settlement = decision.fullCreditOfferId
-    ? { allocations: [], refundPence: 0, creditPence: balances.reduce((sum:number, source:any) => sum + source.availablePence, 0) + pence(b.creditApplied ?? 0) }
+    ? { allocations: [], refundPence: 0, creditPence: balances.reduce((sum:number, source:any) => sum + source.availablePence, 0) + (b.spentCreditPence??checkoutCreditSpentPence(b)) }
     : cancellationPaymentPlan(operator?(operator.choice==="credit"?"store_credit":"full_refund"):decision.customerChoice==="credit"?"store_credit":decision.kind,balances,spent);
    if(operator){
     const security=cancellationPaymentPlan("store_credit",balances,0).refundPence,cash=balances.reduce((n:number,s:any)=>n+s.availablePence,0);
@@ -1870,13 +2608,24 @@ async function cancelRental(ctx:any,bookingId:any,b:any,accountId?:any,adminReas
    mode=operator?(operator.choice==="credit"?"credit":"refund"):decision.fullCreditOfferId||decision.customerChoice==="credit"?"credit":decision.kind==="full_refund"?"refund":decision.kind==="no_refund"?"no_refund":"credit";refundAmount=settlement.refundPence/100;creditAmount=settlement.creditPence/100;
    if(creditAmount>0&&!accountId)throw Error("The renter needs an account with their booking email before account credit can be issued. Resume this cancellation after account creation.");
   }
-  quote=await ctx.runMutation(internal.bookings.recordCancellationQuote,{bookingId,quote:{mode,refundAmount,creditAmount,...(operator?{bonusCreditAmount}:{}),paymentIntentId:paidIntentId??undefined,allocations}});
+  quote=await ctx.runMutation(internal.bookings.recordCancellationQuote,{bookingId,quote:{mode,refundAmount,creditAmount,...(operator?{bonusCreditAmount}:{}),paymentIntentId:paidIntentId??undefined,allocations,sourceVersion:2}});
  }
  const job:any=await ctx.runMutation(internal.cancellationRecovery.claim,{bookingId,accountId,adminReason,legacy:!!decision.quote});
  const pending=()=>new ConvexError({code:"CANCELLATION_PENDING",message:"Cancellation settlement is processing. Any required Stripe approval must be completed by the team. We will finish automatically once the refund and security release are confirmed."});
  if(!job)throw pending();
  let complete=false,review=false;
  try{
+  if(quote.sourceVersion !== 2)
+   throw new RefundReviewRequired("This older cancellation quote may omit later payments. Review its settlement before retrying.");
+  if(decision.fullCreditOfferId){
+   const offer:any=await ctx.runQuery(internal.rentalCreditOffers.byId,{offerId:decision.fullCreditOfferId});
+   const paidIntentId=await paymentBeforeCancellation(b);
+   const sources=cancellationSources(b,paidIntentId);
+   if(sources.some((source:any)=>source.securityPence>0))throw new RefundReviewRequired("This legacy credit offer includes refundable security. Review the payment before settlement.");
+   const balances=await Promise.all(sources.map((source:any)=>cancellationSourceBalance(source,b,bookingId,true)));
+   const remaining=balances.reduce((sum:number,source:any)=>sum+source.availablePence,0)+(b.spentCreditPence??checkoutCreditSpentPence(b));
+   if(!offer||offer.bookingId!==bookingId||offer.accountId!==accountId||offer.status!=="offered"||quote.mode!=="credit"||quote.refundAmount!==0||Math.round(quote.creditAmount*100)!==offer.amountPence||remaining!==offer.amountPence)throw new RefundReviewRequired("The payment balance or credit offer changed. Review the settlement before completing cancellation.");
+  }
   for(const receipt of job.receipts){
    const persist=async(receipt:any)=>{await ctx.runMutation(internal.cancellationRecovery.receipt,{id:job._id,generation:job.generation,receipt});};
    const result=await recoverApprovedRefund(stripe(),receipt,{currency:b.currency,now:Date.now(),persist,
@@ -1888,7 +2637,6 @@ async function cancelRental(ctx:any,bookingId:any,b:any,accountId?:any,adminReas
   }
   await releaseBookingHolds(ctx,bookingId,b);
   await ctx.runMutation(internal.bookings._finalizeCancellation,{bookingId,accountId:job.accountId,mode:quote.mode,refundAmount:quote.refundAmount,creditAmount:quote.creditAmount,currency:b.currency,adminReason:job.adminReason});
-  if(decision.fullCreditOfferId)await ctx.runMutation(internal.rentalCreditOffers.accepted,{offerId:decision.fullCreditOfferId});
   complete=true;
   return {ok:true,mode:quote.mode,refundAmount:quote.refundAmount,creditAmount:quote.creditAmount};
  }catch(error){review=error instanceof RefundReviewRequired||(error as any)?.data?.code==="CANCELLATION_REVIEW";throw error;}
@@ -1902,10 +2650,10 @@ export const operatorCancellationBalance=internalAction({args:{offerId:v.id("ope
  const context:any=await ctx.runQuery(internal.operatorCancellationState.byId,a),offer=context?.offer;
  const b:any=offer?await ctx.runQuery(internal.bookings.getForCancel,{bookingId:offer.bookingId}):null;
  if(!b||!offer||b.cancellationDecision?.operatorOfferId!==offer._id||Date.now()<offer.decisionAfter)throw Error("The cancellation decision window is still open or changed.");
- if((context.account?.membershipCreditDebtPence??0)>0&&(b.creditApplied??0)>0)throw new RefundReviewRequired("Reversed membership credit must be reconciled before offering this settlement.");
- const id=await paymentBeforeCancellation(b),sources=id?(b.paymentSources?.length?b.paymentSources:[{paymentIntentId:id,securityPence:pence(b.depositAmount)}]):[];
- const balances=await Promise.all(sources.map((source:any)=>cancellationSourceBalance(source,b,offer.bookingId,true)));
- const cashRemainingPence=balances.reduce((n:number,s:any)=>n+s.availablePence,0),securityRemainingPence=cancellationPaymentPlan("store_credit",balances,0).refundPence,spentCreditPence=pence(b.creditApplied??0);
+ if((context.account?.membershipCreditDebtPence??0)>0&&checkoutCreditSpentPence(b)>0)throw new RefundReviewRequired("Reversed membership credit must be reconciled before offering this settlement.");
+ const id=await paymentBeforeCancellation(b),sources=cancellationSources(b,id);
+ const balances=await Promise.all(sources.map((source:any)=>cancellationSourceBalance(source,b,offer.bookingId,true,undefined,true)));
+ const cashRemainingPence=balances.reduce((n:number,s:any)=>n+s.availablePence,0),securityRemainingPence=cancellationPaymentPlan("store_credit",balances,0).refundPence,spentCreditPence=b.spentCreditPence??checkoutCreditSpentPence(b);
  operatorCancellationOptions({cashRemainingPence,securityRemainingPence,spentCreditPence});return {cashRemainingPence,securityRemainingPence,spentCreditPence};
  }catch(error){if(error instanceof RefundReviewRequired)throw new ConvexError({code:"OPERATOR_CANCELLATION_REVIEW",message:error.message});throw error;}
 }});
@@ -1922,15 +2670,15 @@ export const reconcileCancellations=internalAction({args:{},handler:async(ctx)=>
  for(const job of jobs){
   try{
    const b:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId:job.bookingId});
-   if(b?.status==="cancelled"&&!b.cancellationDecision?.operatorOfferId){await ctx.runMutation(internal.cancellationRecovery.finishAttempt,{id:job._id,complete:true});continue;}
+   if(b?.status==="cancelled"&&!b.cancellationDecision?.operatorOfferId){if(b.cancellationDecision?.fullCreditOfferId)await ctx.runMutation(internal.rentalCreditOffers.accepted,{offerId:b.cancellationDecision.fullCreditOfferId});await ctx.runMutation(internal.cancellationRecovery.finishAttempt,{id:job._id,complete:true});continue;}
    if(b?.cancellationDecision?.quote)await cancelRental(ctx,job.bookingId,b,job.accountId,job.adminReason,b.cancellationDecision.fullCreditOfferId);
   }catch{/* The durable ledger retains provider receipts and the next retry. */}
  }
  return {checked:jobs.length};
 }});
-/** Read-only provider quote. Gaffer can offer, but only the renter can accept. */
+/** Read-only provider quote. Renters can request review but cannot settle it themselves. */
 export const offerFullCredit = internalAction({
- args:{accountId:v.id("accounts"),bookingId:v.id("bookings")},
+ args:{accountId:v.id("accounts"),bookingId:v.id("bookings"),sourceMessageId:v.id("messages"),expectedGeneration:v.number()},
  handler:async(ctx,args):Promise<any>=>{
   if(process.env.CUSTOMER_BOOKING_ACTIONS!=="true")return null;
   const booking:any=await ctx.runQuery(internal.rentalCreditOffers.context,{bookingId:args.bookingId});
@@ -1940,26 +2688,23 @@ export const offerFullCredit = internalAction({
   if(!b?.siteOnly||b.accountId!==args.accountId||b.cancellationDecision)return null;
   const holds = [...new Set([b.stripeDepositIntentId,b.depositHoldRenewalIntentId,...(b.depositHoldPreviousIntentIds??[])].filter(Boolean))];
   for(const id of holds){const hold=await stripe().paymentIntents.retrieve(id as string);if(hold.amount_received>0||hold.status==="processing")return null;}
-  const sources=b.paymentSources??[];
-  const amountPence=(await Promise.all(sources.map(async(source:any)=>remainingCancellationPayment(await stripe().paymentIntents.retrieve(source.paymentIntentId),source.maxPaidPence)))).reduce((sum:number,amount:number)=>sum+amount,0)+pence(b.creditApplied??0);
+  const sources=cancellationSources(b,await paymentBeforeCancellation(b));
+  if(sources.some((source:any)=>source.securityPence>0))return null;
+  const amountPence=(await Promise.all(sources.map((source:any)=>cancellationSourceBalance(source,b,args.bookingId,true)))).reduce((sum:number,source:any)=>sum+source.availablePence,0)+(b.spentCreditPence??checkoutCreditSpentPence(b));
   return ctx.runMutation(internal.rentalCreditOffers.create,{...args,amountPence,fingerprint:creditOfferFingerprint(booking)});
  }
 });
 export const acceptFullCredit = action({
  args:{token:v.string(),offerId:v.id("rental_credit_offers"),consent:v.boolean()},
  handler:async(ctx,{token,offerId,consent}):Promise<any>=>{
-  if(process.env.CUSTOMER_BOOKING_ACTIONS!=="true")throw Error("Please ask the team to arrange cancellation.");
-  if(!consent)throw Error("Confirm that you choose account credit instead of a card refund.");
+  if(process.env.CUSTOMER_BOOKING_ACTIONS!=="true")throw Error("Please submit a cancellation request in the rental conversation.");
+  if(!consent)throw Error("Please review the credit option before requesting team review.");
   const me:any=await ctx.runQuery(api.accounts.me,{token});if(!me)throw Error("Please sign in.");
   const offer:any=await ctx.runQuery(internal.rentalCreditOffers.byId,{offerId});
   if(!offer||offer.accountId!==me._id)throw Error("Credit offer unavailable.");
   const b:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId:offer.bookingId});
   if(!b?.siteOnly||b.accountId!==me._id)throw Error("Credit offer unavailable.");
-  if(b.status==="cancelled"&&b.cancellationDecision?.fullCreditOfferId===offerId){await ctx.runMutation(internal.rentalCreditOffers.accepted,{offerId});return {ok:true};}
-  const booking:any=await ctx.runQuery(internal.rentalCreditOffers.context,{bookingId:offer.bookingId});
-  if(b.cancellationDecision?.fullCreditOfferId !== offerId) assertCreditOffer(offer,booking);
-  const result=await cancelRental(ctx,offer.bookingId,b,me._id,undefined,offerId);
-  await ctx.runMutation(internal.rentalCreditOffers.accepted,{offerId});return result;
+  throw Error("This credit option needs team approval. Submit a cancellation request in the rental conversation; nothing changes until the team approves it.");
  }
 });
 export const cancelByAdmin = action({
@@ -1967,14 +2712,23 @@ export const cancelByAdmin = action({
  handler:async(ctx,{token,bookingId,reason,changeRequestId,expectedCancellationKind,customerChoice}):Promise<{refundAmount:number;creditAmount:number;mode:string}>=>{
   await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token,fn:"checkout.cancelByAdmin"});
   if(customerChoice&&!changeRequestId)throw Error("A renter settlement choice must be linked to their approved cancellation request.");
-  reason=reason?.trim()||(changeRequestId?"Requested cancellation approved":"Equipment unexpectedly unavailable");
+  const suppliedReason=reason?.trim();
   const b:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId});
-  if(!changeRequestId&&(b?.cancellationDecision?.operatorOfferId||process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true"&&b?.status==="confirmed")){
+  const declinedDiditPaidBooking=isRejectedPendingDiditBooking(b);
+  reason=suppliedReason||(changeRequestId?"Requested cancellation approved":b?.status==="pending_verification"&&b?.verificationProvider==="didit"&&b?.idVerifyStatus==="rejected"?"Didit verification not approved":"DB Cinema cancellation");
+  if(changeRequestId && b?.status==="cancelled" && b.completedChangeRequestId===changeRequestId && b.cancellationDecision?.quote)return {refundAmount:b.cancellationDecision.quote.refundAmount,creditAmount:b.cancellationDecision.quote.creditAmount,mode:b.cancellationDecision.quote.mode};
+  const resumeExistingCancellation=!changeRequestId&&!!b?.cancellationDecision;
+  if(!resumeExistingCancellation){
+   const blockers:any=await ctx.runQuery(internal.rentalRequests.blockingActionsInternal,{bookingId,...(changeRequestId?{ignoreRequestId:changeRequestId,expectedKind:"cancel" as const}:{})});
+   if(!blockers.ready)throw Error("This rental has a long request history. Review earlier requests before cancelling it.");
+   if(blockers.any)throw Error("A renter request is still awaiting a decision or completion. Review it before cancelling this rental.");
+  }
+  if(!declinedDiditPaidBooking&&!changeRequestId&&(b?.cancellationDecision?.operatorOfferId||process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true"&&b?.status==="confirmed")){
    const offer:any=await ctx.runMutation(internal.operatorCancellationState.begin,{bookingId,reason});
    return {refundAmount:0,creditAmount:0,mode:offer.state==="settled"?"settled":"waiting"};
   }
-  if(changeRequestId && b?.status==="cancelled" && b.completedChangeRequestId===changeRequestId && b.cancellationDecision?.quote)return {refundAmount:b.cancellationDecision.quote.refundAmount,creditAmount:b.cancellationDecision.quote.creditAmount,mode:b.cancellationDecision.quote.mode};
-  if(!b||!["confirmed","pending_payment"].includes(b.status)||!b.siteOnly)throw Error("Only unstarted direct bookings can be cancelled here");
+  const approvedPendingVerificationCancellation=b?.status==="pending_verification"&&b.verificationProvider==="didit"&&!!changeRequestId;
+  if(!b||(!["confirmed","pending_payment"].includes(b.status)&&!declinedDiditPaidBooking&&!approvedPendingVerificationCancellation)||!b.siteOnly)throw Error("Only unstarted direct bookings can be cancelled here");
   return cancelRental(ctx,bookingId,b,b.accountId??undefined,reason.trim().slice(0,400),undefined,changeRequestId,expectedCancellationKind,customerChoice);
  }
 });
@@ -1986,7 +2740,7 @@ export const refundInventoryConflict = action({
   if(!confirmed)throw Error("Review the original payment and confirm the refund first.");
   const b:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId});
   if(b?.status==="cancelled"&&b.cancellationDecision?.inventoryConflictRefund)return {ok:true,already:true};
-  if(!b||b.status!=="pending_verification"||b.verificationConfirmationIssue!=="inventory_unavailable"||!b.siteOnly||!b.stripeCheckoutSessionId||!b.stripePaymentIntentId)throw Error("A paid unconfirmed rental with an inventory conflict is required.");
+  if(!b||b.status!=="pending_verification"||!(b.verificationConfirmationIssue==="inventory_unavailable"||b.verificationConfirmationIssue==="manager_capacity_conflict")||!b.siteOnly||!b.stripeCheckoutSessionId||!b.stripePaymentIntentId)throw Error("A paid unconfirmed rental with an inventory conflict is required.");
   const session=await stripe().checkout.sessions.retrieve(b.stripeCheckoutSessionId);
   const paymentId=await checkoutPaymentIntent(session);
   if(!paymentId||session.id!==b.stripeCheckoutSessionId||session.status!=="complete"||session.payment_status!=="paid"||session.metadata?.bookingId!==String(bookingId)||paymentId!==b.stripePaymentIntentId||session.currency?.toLowerCase()!==(b.currency??"GBP").toLowerCase()||session.amount_total!==pence(b.total))throw Error("The original checkout payment does not match this rental. No refund was issued.");
@@ -1999,9 +2753,9 @@ export const refundInventoryConflict = action({
 export const cancelUnpaidByCustomer = action({
  args:{token:v.string(),bookingId:v.id("bookings")},
  handler:async(ctx,{token,bookingId}):Promise<{ok:boolean;mode:string;refundAmount:number;creditAmount:number}>=>{
-  const me:any=await ctx.runQuery(api.accounts.me,{token});if(!me)throw Error("Please sign in.");
+  const me:any=await ctx.runQuery(internal.accounts._byToken,{token});if(!me)throw Error("Please sign in.");
   const b:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId});
-  if(!belongsToRentalAccount(b,me))throw Error("unauthorized");
+  if(!await ctx.runQuery(internal.accounts._ownsRental,{token,bookingId}))throw Error("unauthorized");
   if(b.status!=="pending_payment"||!b.siteOnly)throw Error("Only unpaid direct checkouts can be abandoned here.");
   return cancelRental(ctx,bookingId,b,me._id);
  }
@@ -2010,9 +2764,9 @@ export const cancelByCustomer = action({
  args:{token:v.string(),bookingId:v.id("bookings"),expectedCancellationKind:v.optional(v.union(v.literal("full_refund"),v.literal("store_credit"),v.literal("no_refund"))),customerChoice:v.optional(v.union(v.literal("refund"),v.literal("credit")))},
  handler:async(ctx,{token,bookingId,expectedCancellationKind,customerChoice}):Promise<{ok:boolean;mode:string;refundAmount:number;creditAmount:number}>=>{
   if(process.env.CUSTOMER_BOOKING_ACTIONS!=="true")throw Error("Online cancellation isn't available yet — please contact us to cancel.");
-  const me:any=await ctx.runQuery(api.accounts.me,{token});if(!me)throw Error("Please sign in.");
+  const me:any=await ctx.runQuery(internal.accounts._byToken,{token});if(!me)throw Error("Please sign in.");
   const b:any=await ctx.runQuery(internal.bookings.getForCancel,{bookingId});
-  if(!belongsToRentalAccount(b,me))throw Error("unauthorized");
+  if(!await ctx.runQuery(internal.accounts._ownsRental,{token,bookingId}))throw Error("unauthorized");
   if(b.status==="cancelled"&&b.cancellationDecision?.quote&&!b.cancellationDecision.operatorOfferId){const quote=b.cancellationDecision.quote;return {ok:true,mode:quote.mode,refundAmount:quote.refundAmount,creditAmount:quote.creditAmount};}
   if(b.cancelledAt||b.status==="cancelled")throw Error("This booking is already cancelled.");
   if(b.status!=="pending_payment"||!b.siteOnly)throw Error("A paid or confirmed rental can only be cancelled after the team reviews your request.");
@@ -2020,21 +2774,39 @@ export const cancelByCustomer = action({
  }
 });
 
+async function recordLegacyRentalRefund(ctx: any, job: any, refund: any) {
+ const paymentIntentId=typeof refund.payment_intent==="string"?refund.payment_intent:refund.payment_intent?.id;
+ const booking:any=await ctx.runQuery(internal.rentalOperations.refundContext,{bookingId:job.bookingId});
+ if(!booking||!paymentIntentId||paymentIntentId!==booking.stripePaymentIntentId||refund.id!==job.stripeRefundId||refund.currency!=="gbp"||refund.amount!==job.amountPence||(refund.metadata?.bookingId&&refund.metadata.bookingId!==String(job.bookingId))||(refund.metadata?.rentalRefundId&&refund.metadata.rentalRefundId!==String(job._id))||refund.metadata?.rentalRefundAttempt)throw Error("Legacy rental refund receipt mismatch.");
+ const status=refund.status==="succeeded"?"succeeded":refund.status==="failed"||refund.status==="canceled"?"failed":"pending";
+ return ctx.runMutation(internal.rentalOperations.recordRefund,{id:job._id,stripeRefundId:refund.id,status,expectedPaymentIntentId:paymentIntentId,expectedAmountPence:refund.amount,...(status==="failed"?{verifiedProviderFailure:true}:{})});
+}
+
 /** Owner-only, durable and idempotent rental refund. Security is handled by return/cancel. */
+export const registerRentalRefund=action({
+ args:{token:v.string(),bookingId:v.id("bookings"),requestId:v.string(),amountPence:v.optional(v.number()),lineIndex:v.optional(v.number()),reason:v.string(),expectedSnapshot:v.string()},
+ handler:async(ctx,args):Promise<{status:string;amountPence:number}>=>{
+  if(!args.expectedSnapshot.trim())throw Error("Review the rental before registering a refund.");
+  const job:any=await ctx.runMutation(internal.rentalOperations.prepareRefund,args);
+  return {status:job.refundStatusConflict?"review":job.status,amountPence:job.amountPence};
+ }
+});
+
 export const refundRental=action({
- args:{token:v.string(),bookingId:v.id("bookings"),requestId:v.string(),amountPence:v.optional(v.number()),reason:v.string(),expectedSnapshot:v.optional(v.string())},
+ args:{token:v.string(),bookingId:v.id("bookings"),requestId:v.string(),amountPence:v.optional(v.number()),lineIndex:v.optional(v.number()),reason:v.string(),expectedSnapshot:v.optional(v.string())},
  handler:async(ctx,args):Promise<{status:string;amount:number;approvalUrl?:string}>=>{
   const job:any=await ctx.runMutation(internal.rentalOperations.prepareRefund,args);
+  if(job.refundStatusConflict)return {status:"review",amount:job.amountPence/100};
   if(job.status==="succeeded"||job.status==="failed")return {status:job.status,amount:job.amountPence/100};
   // Resume receipts produced by the previous single-payment implementation without charging again.
   if(job.stripeRefundId&&!job.allocations){
    const refund=await stripe().refunds.retrieve(job.stripeRefundId);
-   const status=refund.status==="succeeded"?"succeeded":refund.status==="failed"||refund.status==="canceled"?"failed":"pending";
-   await ctx.runMutation(internal.rentalOperations.recordRefund,{id:job._id,stripeRefundId:refund.id,status});
-   return {status,amount:job.amountPence/100};
+   const result=await recordLegacyRentalRefund(ctx,job,refund);
+   if(!result)throw Error("Rental refund no longer exists.");
+   return {status:result.status,amount:job.amountPence/100};
   }
   let allocations=job.allocations;
-  if(!allocations){const sources=await ctx.runQuery(internal.rentalOperations.paymentSources,{bookingId:args.bookingId});const balances=await Promise.all(sources.map(async(source:any)=>({...source,availablePence:await remainingCancellationPayment(await stripe().paymentIntents.retrieve(source.paymentIntentId),source.maxPaidPence)})));allocations=await ctx.runMutation(internal.rentalOperations.bindRefundAllocations,{id:job._id,allocations:rentalRefundPlan(balances,job.amountPence)});}
+  if(!allocations){const sources=await ctx.runQuery(internal.rentalOperations.paymentSources,{bookingId:args.bookingId});const caps=job.lineAllocation?(job.lineAllocation.sourceCaps??[{paymentIntentId:job.lineAllocation.paymentIntentId,amountPence:job.amountPence}]):null;const eligible=caps?sources.filter((source:any)=>caps.some((cap:any)=>cap.paymentIntentId===source.paymentIntentId)):sources;if(caps&&eligible.length!==caps.length)throw Error("The original item payment is unavailable. Review the rental payment history before refunding this item.");const balances=await Promise.all(eligible.map(async(source:any)=>{const {availablePence}=await cancellationSourceBalance(source,{},args.bookingId,true);const cap=caps?.find((entry:any)=>entry.paymentIntentId===source.paymentIntentId);return cap?{...source,availablePence:Math.min(Math.max(0,availablePence-source.securityPence),cap.amountPence),securityPence:0}:{...source,availablePence};}));allocations=await ctx.runMutation(internal.rentalOperations.bindRefundAllocations,{id:job._id,allocations:rentalRefundPlan(balances,job.amountPence)});}
   let status="succeeded";
   for(const allocation of allocations){
    const part=job.parts?.find((p:any)=>p.paymentIntentId===allocation.paymentIntentId);
@@ -2051,7 +2823,7 @@ export const refundRental=action({
 });
 
 function savedReturnArguments(bookingId:any,d:any){
- return {token:process.env.ADMIN_TOKEN??"",bookingId,actualReturnedAt:d.actualReturnedAt,damageKept:d.damageKept,depositKept:d.depositKept,expectedSnapshot:d.expectedSnapshot,damageNote:d.damageNote,chargeLate:d.chargeLate,lateWaiverReason:d.lateWaiverReason,inspection:d.inspection?.map(({key,condition,details,openCase}:any)=>({key,condition,details,openCase}))};
+ return {token:process.env.ADMIN_TOKEN??"",bookingId,actualReturnedAt:d.actualReturnedAt,damageKept:d.damageKept,depositKept:d.depositKept,claimBasis:d.claimBasis,expectedSnapshot:d.expectedSnapshot,damageNote:d.damageNote,claimItemKey:d.claimItemKey,claimEvidenceIds:d.claimEvidenceIds,chargeLate:d.chargeLate,lateWaiverReason:d.lateWaiverReason,lateClaimReason:d.lateClaimReason,sendReviewRequest:d.sendReviewRequest,inspection:d.inspection?.map(({key,condition,details,openCase}:any)=>({key,condition,details,openCase}))};
 }
 async function resumeDepositDecision(ctx:any,bookingId:any,b:any){
  if(!b.returnDecision||b.depositRefunded)return {ok:true,alreadyReleased:!!b.depositRefunded};
@@ -2063,15 +2835,20 @@ export const recoverDepositReturn=internalAction({args:{bookingId:v.id("bookings
  let b:any;
  try{b=await ctx.runQuery(internal.bookings.getForRefund,{bookingId,includeControlsSnapshot:true});}catch{if(attempt<delays.length)await ctx.scheduler.runAfter(delays[attempt],internal.checkout.recoverDepositReturn,{bookingId,attempt:attempt+1});await ctx.runMutation(internal.bookings.alertDepositRecovery,{bookingId});return;}
  if(!b?.returnDecision)return;
- const cashPolicy=hasCashDepositPolicy(b.securityPolicyVersion);
- const unclaimedHoldRelease=!cashPolicy&&!b.returnDecision.chargeLate&&(b.returnDecision.damageKept??0)===0&&(b.returnDecision.depositKept??0)===0&&!!(b.stripeDepositIntentId||b.depositHoldIntentId||b.depositHoldRenewalIntentId||(b.depositHoldPreviousIntentIds??[]).length);
- if(!cashPolicy&&!unclaimedHoldRelease)return;
- if(unclaimedHoldRelease){
-  try{await ctx.runAction(api.checkout.markReturned,savedReturnArguments(bookingId,b.returnDecision));}
+ const cashPolicy=hasCashDepositPolicy(b.securityPolicyVersion)||b.returnDecision.legacyRefundTracked===true;
+ const hasHoldIntent=!!(b.stripeDepositIntentId||b.depositHoldIntentId||b.depositHoldRenewalIntentId||(b.depositHoldPreviousIntentIds??[]).length);
+ const unclaimedHoldRelease=!cashPolicy&&!b.returnDecision.chargeLate&&(b.returnDecision.damageKept??0)===0&&(b.returnDecision.depositKept??0)===0&&hasHoldIntent;
+ const claimRequiresOwnerAuthorization=(b.returnDecision.damageKept??0)>0||(b.returnDecision.depositKept??0)>0||b.returnDecision.chargeLate;
+ const validOwnerClaimReceipt=Number.isSafeInteger(b.returnDecision.ownerClaimAuthorizedAt)&&b.returnDecision.ownerClaimAuthorizedAt>0;
+ const savedCardReturn=!cashPolicy&&isSavedCardRental(b)&&(!claimRequiresOwnerAuthorization||validOwnerClaimReceipt);
+ if(savedCardReturn&&!claimRequiresOwnerAuthorization&&b.status==="returned"&&b.actualReturnedAt&&b.hasReturnStatement&&b.savedCardStatus==="closed"&&!hasHoldIntent)return;
+ if(!cashPolicy&&!unclaimedHoldRelease&&!savedCardReturn)return;
+ if(unclaimedHoldRelease||savedCardReturn){
+  try{const result:any=await ctx.runAction(api.checkout.markReturned,savedReturnArguments(bookingId,b.returnDecision));if(result?.claims?.some((claim:any)=>["needs_attention","notice_failed","failed"].includes(claim.status)))await ctx.runMutation(internal.bookings.alertDepositRecovery,{bookingId,reason:"claim"});}
   catch{if(attempt<delays.length)await ctx.scheduler.runAfter(delays[attempt],internal.checkout.recoverDepositReturn,{bookingId,attempt:attempt+1});await ctx.runMutation(internal.bookings.alertDepositRecovery,{bookingId});}
   return;
  }
- const expected=pence(Math.max(0,(b.depositAmount??0)-(b.returnDecision.depositKept??0)));
+ const expected=b.returnDecision.legacyRefundPence??pence(Math.max(0,(b.depositAmount??0)-(b.returnDecision.depositKept??0)));
  const state=depositRefundState(b.depositReturnReceipts??[],expected);
  if(b.actualReturnedAt&&b.depositRefunded&&state==="succeeded")return;
  if(state==="failed"){await ctx.runMutation(internal.bookings.alertDepositRecovery,{bookingId});return;}
@@ -2084,7 +2861,7 @@ export const recoverDepositReturn=internalAction({args:{bookingId:v.id("bookings
 }});
 export const reconcileDepositRefund=internalAction({args:{refundId:v.string()},handler:async(ctx,{refundId}):Promise<any>=>{
  const refund=await stripe().refunds.retrieve(refundId),bookingId=refund.metadata?.dbc_deposit_return_booking;if(!bookingId)return {ignored:true};
- const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:bookingId as any,includeControlsSnapshot:true});if(!b||!hasCashDepositPolicy(b.securityPolicyVersion)||!b.returnDecision)return {ignored:true};
+ const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:bookingId as any,includeControlsSnapshot:true});if(!b||!b.returnDecision||(!hasCashDepositPolicy(b.securityPolicyVersion)&&!b.returnDecision.legacyRefundTracked))return {ignored:true};
  const pi=typeof refund.payment_intent==="string"?refund.payment_intent:refund.payment_intent?.id;
  const receipt=b.depositReturnReceipts.find((r:RefundReceipt)=>r.paymentIntentId===pi);
  if(!receipt||(receipt.stripeRefundId&&receipt.stripeRefundId!==refund.id)||receipt.attemptKey!==(refund.metadata?.dbc_deposit_return_attempt||undefined))return {ignored:true};
@@ -2096,17 +2873,17 @@ export const reconcileDepositRefund=internalAction({args:{refundId:v.string()},h
  // Resolve only the saved operator decision; this action never makes a new retention choice.
  try{return await resumeDepositDecision(ctx,bookingId,fresh);}catch(e){if(e instanceof RefundReviewRequired||e instanceof ConvexError&&(e.data as any)?.code==="DEPOSIT_REFUND_REVIEW")return {needsReview:true};throw e;}
 }});
-export const resumeDepositRefund=action({args:{token:v.string(),bookingId:v.id("bookings"),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:a.token,fn:"checkout.resumeDepositRefund"});if(!a.confirmed)throw Error("Confirm resuming the saved deposit decision first.");const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});if(!b||!hasCashDepositPolicy(b.securityPolicyVersion))throw Error("Refundable-deposit rental required.");return resumeDepositDecision(ctx,a.bookingId,b);}});
+export const resumeDepositRefund=action({args:{token:v.string(),bookingId:v.id("bookings"),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:a.token,fn:"checkout.resumeDepositRefund"});if(!a.confirmed)throw Error("Confirm resuming the saved deposit decision first.");const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});if(!b||(!hasCashDepositPolicy(b.securityPolicyVersion)&&!b.returnDecision?.legacyRefundTracked))throw Error("Refundable-deposit rental required.");return resumeDepositDecision(ctx,a.bookingId,b);}});
 export const retryDepositRefund=action({args:{token:v.string(),bookingId:v.id("bookings"),refundId:v.string(),requestId:v.string(),expectedSnapshot:v.string(),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{
  await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:a.token,fn:"checkout.retryDepositRefund"});if(!a.confirmed)throw Error("Review and confirm the failed deposit refund first.");
- const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});if(!b||!hasCashDepositPolicy(b.securityPolicyVersion)||!b.returnDecision)throw Error("A saved refundable-deposit decision is required.");
+ const b:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});if(!b||!b.returnDecision||(!hasCashDepositPolicy(b.securityPolicyVersion)&&!b.returnDecision.legacyRefundTracked))throw Error("A saved refundable-deposit decision is required.");
  const replay=b.depositReturnReceipts.find((r:RefundReceipt)=>r.attemptKey===a.requestId);
  if(!replay){const receipt=b.depositReturnReceipts.find((r:RefundReceipt)=>r.stripeRefundId===a.refundId);if(!receipt||receipt.status!=="failed")throw Error("Only a failed original-card refund can be retried.");const original=await stripe().refunds.retrieve(a.refundId);const pi=typeof original.payment_intent==="string"?original.payment_intent:original.payment_intent?.id;if(!["failed","canceled"].includes(original.status??"")||pi!==receipt.paymentIntentId||original.currency!=="gbp"||original.amount!==receipt.amountPence)throw Error("The original refund is not confirmed failed. No new refund was issued.");}
  await ctx.runMutation(internal.bookings.beginDepositRefundRetry,{bookingId:a.bookingId,refundId:a.refundId,requestId:a.requestId,expectedSnapshot:a.expectedSnapshot});
  const fresh:any=await ctx.runQuery(internal.bookings.getForRefund,{bookingId:a.bookingId,includeControlsSnapshot:true});return resumeDepositDecision(ctx,a.bookingId,fresh);
 }});
 
-export const resumeRentalRefund=action({args:{token:v.string(),refundId:v.id("rental_refunds"),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{await ctx.runMutation(internal.adminAuth.assertAdminInternal,{token:a.token,fn:"checkout.resumeRentalRefund"});if(!a.confirmed)throw Error("Confirm resuming the original refund first.");const r:any=await ctx.runQuery(internal.rentalOperations.refundJob,{id:a.refundId});if(!r)throw Error("Refund missing");return ctx.runAction(api.checkout.refundRental,{token:a.token,bookingId:r.bookingId,requestId:r.requestId,amountPence:r.amountPence,reason:r.reason});}});
+export const resumeRentalRefund=action({args:{token:v.string(),refundId:v.id("rental_refunds"),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{await ctx.runMutation(internal.rentalOperations.authorizeRefundRecovery,{token:a.token});if(!a.confirmed)throw Error("Confirm resuming the original refund first.");const r:any=await ctx.runQuery(internal.rentalOperations.refundJob,{id:a.refundId});if(!r)throw Error("Refund missing");return ctx.runAction(api.checkout.refundRental,{token:a.token,bookingId:r.bookingId,requestId:r.requestId,amountPence:r.amountPence,...(r.lineAllocation?{lineIndex:r.lineAllocation.lineIndex}:{}),reason:r.reason});}});
 
 export const reconcileRentalRefund=internalAction({args:{refundId:v.string()},handler:async(ctx,{refundId}):Promise<any>=>{
   const refund=await stripe().refunds.retrieve(refundId),id=refund.metadata?.rentalRefundId;
@@ -2125,9 +2902,12 @@ export const reconcileRentalRefund=internalAction({args:{refundId:v.string()},ha
       receipt={paymentIntentId:pi,amountPence:allocation.amountPence,attemptedAt:r.createdAt,status:"unknown"};
     }
     if(!receipt)throw Error("Rental refund attempt is not recorded; no settlement was changed.");
-    await ctx.runMutation(internal.rentalOperations.recordRefundReceipt,{id:r._id,receipt:{...receipt,stripeRefundId:refund.id,status}});
-    return ctx.runMutation(internal.rentalOperations.recordRefundPart,{id:r._id,paymentIntentId:pi,stripeRefundId:refund.id,status,attemptKey});
+    const recorded:any=await ctx.runMutation(internal.rentalOperations.recordRefundReceipt,{id:r._id,receipt:{...receipt,stripeRefundId:refund.id,status},...(status==="failed"?{verifiedProviderFailure:true}:{})});
+    if(recorded?.needsReview)return recorded;
+    const part:any=await ctx.runMutation(internal.rentalOperations.recordRefundPart,{id:r._id,paymentIntentId:pi,stripeRefundId:refund.id,status,attemptKey});
+    if(part?.status==="succeeded"&&r.requestId?.startsWith("swap-"))
+      await ctx.scheduler.runAfter(0,internal.rentalSwapPayments.reconcileRefundWebhook,{id:r.requestId.slice("swap-".length) as any});
+    return part;
   }
-  if(r.stripeRefundId!==refund.id||r.amountPence!==refund.amount||attemptKey)throw Error("Legacy rental refund receipt mismatch.");
-  return ctx.runMutation(internal.rentalOperations.recordRefund,{id:r._id,stripeRefundId:refund.id,status});
+  return recordLegacyRentalRefund(ctx,r,refund);
 }});

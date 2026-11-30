@@ -5,13 +5,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = false }: { src: string; mobileSrc?: string; poster: string; mobileAutoplay?: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   const userRequestedPlayback = useRef(false);
+  const sourceGeneration = useRef(0);
   const playbackWatchdog = useRef<number | null>(null);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
-  const [mobileViewport, setMobileViewport] = useState(false);
 
   const ensureViewportSource = useCallback((video: HTMLVideoElement) => {
     const nextSrc = window.matchMedia("(max-width: 767px)").matches ? mobileSrc ?? src : src;
     if (video.dataset.activeSrc !== nextSrc) {
+      sourceGeneration.current++;
       video.dataset.activeSrc = nextSrc;
       video.src = nextSrc;
       video.load();
@@ -25,7 +26,6 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
     const viewport = window.matchMedia("(max-width: 767px)");
     let visible = false;
     let canPlayRetryRegistered = false;
-    setMobileViewport(viewport.matches);
     const clearPlaybackWatchdog = () => {
       if (playbackWatchdog.current !== null) {
         window.clearTimeout(playbackWatchdog.current);
@@ -34,6 +34,11 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
     };
     const playbackStarted = () => {
       clearPlaybackWatchdog();
+      if (!visible || document.hidden || (motion.matches && !userRequestedPlayback.current)) {
+        video.pause();
+        if (visible && !document.hidden && motion.matches && !userRequestedPlayback.current) setPlaybackBlocked(true);
+        return;
+      }
       setPlaybackBlocked(false);
     };
     const playbackFailed = () => {
@@ -42,14 +47,15 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
     };
     const retryAfterCanPlay = () => {
       canPlayRetryRegistered = false;
-      if (!visible || document.hidden || !video.paused) return;
-      void video.play().then(playbackStarted).catch(playbackFailed);
+      if (!visible || document.hidden || !video.paused || (motion.matches && !userRequestedPlayback.current)) return;
+      const generation = ++sourceGeneration.current;
+      void video.play().then(() => { if (sourceGeneration.current === generation) playbackStarted(); }).catch(() => { if (sourceGeneration.current === generation) playbackFailed(); });
     };
     const playVisibleVideo = () => {
       video.muted = true;
       video.playsInline = true;
       video.setAttribute("webkit-playsinline", "true");
-      video.autoplay = viewport.matches && mobileAutoplay || userRequestedPlayback.current;
+      video.autoplay = !motion.matches && viewport.matches && mobileAutoplay || userRequestedPlayback.current;
       if (!video.paused && !video.ended) {
         playbackStarted();
         return;
@@ -63,7 +69,9 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
         playbackWatchdog.current = null;
         if (visible && !document.hidden && video.paused) setPlaybackBlocked(true);
       }, 1400);
-      void video.play().then(playbackStarted).catch((error: unknown) => {
+      const generation = ++sourceGeneration.current;
+      void video.play().then(() => { if (sourceGeneration.current === generation) playbackStarted(); }).catch((error: unknown) => {
+        if (sourceGeneration.current !== generation) return;
         // iOS may abort the first play request while load() switches to the
         // phone-sized source. The canplay retry above starts it once decoded.
         if ((error as { name?: string } | null)?.name === "AbortError" && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
@@ -71,34 +79,38 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
       });
     };
     const sync = () => {
-      const mobileViewport = viewport.matches;
-      if (visible && !document.hidden && (!motion.matches || userRequestedPlayback.current || (mobileViewport && mobileAutoplay))) {
+      if (visible && !document.hidden && (!motion.matches || userRequestedPlayback.current)) {
         ensureViewportSource(video);
         playVisibleVideo();
       } else {
+        sourceGeneration.current++;
         video.pause();
-        if (visible && motion.matches && !(mobileViewport && mobileAutoplay)) setPlaybackBlocked(true);
+        if (visible && motion.matches && !userRequestedPlayback.current) setPlaybackBlocked(true);
       }
+    };
+    const onMotionChange = () => {
+      if (motion.matches) userRequestedPlayback.current = false;
+      sync();
     };
     const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); }, { threshold: 0.05 });
     const onError = playbackFailed;
     observer.observe(video);
     video.addEventListener("error", onError);
     video.addEventListener("playing", playbackStarted);
-    motion.addEventListener("change", sync);
+    motion.addEventListener("change", onMotionChange);
     const onViewportChange = () => {
-      setMobileViewport(viewport.matches);
       sync();
     };
     viewport.addEventListener("change", onViewportChange);
     document.addEventListener("visibilitychange", sync);
     return () => {
+      sourceGeneration.current++;
       observer.disconnect();
       clearPlaybackWatchdog();
       video.removeEventListener("canplay", retryAfterCanPlay);
       video.removeEventListener("error", onError);
       video.removeEventListener("playing", playbackStarted);
-      motion.removeEventListener("change", sync);
+      motion.removeEventListener("change", onMotionChange);
       viewport.removeEventListener("change", onViewportChange);
       document.removeEventListener("visibilitychange", sync);
       video.pause();
@@ -113,12 +125,13 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
     video.muted = true;
     video.playsInline = true;
     video.autoplay = true;
-    void video.play().then(() => setPlaybackBlocked(false)).catch(() => setPlaybackBlocked(true));
+    const generation = ++sourceGeneration.current;
+    void video.play().then(() => { if (sourceGeneration.current === generation) setPlaybackBlocked(false); }).catch(() => { if (sourceGeneration.current === generation) setPlaybackBlocked(true); });
   };
 
   return (
     <>
-      <video ref={ref} className="absolute inset-0 h-full w-full object-cover object-center" poster={poster} autoPlay={mobileAutoplay && mobileViewport} muted loop playsInline preload="none" aria-hidden="true" />
+      <video ref={ref} className="absolute inset-0 h-full w-full object-cover object-center" poster={poster} muted loop playsInline preload="none" aria-hidden="true" />
       {playbackBlocked && (
         <button
           type="button"

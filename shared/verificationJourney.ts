@@ -1,15 +1,23 @@
-import { securityReady, verificationExpired, verificationValidUntil } from "./verificationProgress";
+import { bookingVerificationExpired, securityReady, verificationChecksApproved, verificationPickupIssue } from "./verificationProgress";
+import { hasBookingDiditApproval } from "./renterRentalActionGate";
 import type { VerificationBooking } from "./rentalReadiness";
 import {isSavedCardRental} from './savedCardSecurity';
 
-export function verificationLinkLabel(booking: VerificationBooking, reviewed: boolean): string {
+export function verificationLinkLabel(booking: VerificationBooking, reviewed: boolean, now = Date.now()): string {
+  if (booking.diditProviderPendingRevision != null) return "Verification being checked · view progress";
+  if (booking.idVerifyStatus === "verified" && !reviewed && bookingVerificationExpired(booking, now)) return "Verification expired · view next steps";
+  if (booking.idVerifyStatus === "verified" && ["pending_verification", "confirmed"].includes(booking.status)) {
+    const issue = Array.isArray(booking.lineItems) ? verificationPickupIssue(booking, now) : booking.pickupVerificationIssue;
+    if (issue === "expires") return "Verification needed before pickup · view options";
+    if (issue === "unknown") return "Check pickup time · view verification";
+  }
   if (booking.idVerifyStatus === "verified" && booking.requiresDroneLicence && booking.droneLicenceStatus !== "approved") {
     if (booking.droneLicenceStatus === "review") return "Drone licence review · view progress";
     if (booking.droneLicenceStatus === "requires_input") return "Replace drone licence · view progress";
     return "Upload drone licence · view progress";
   }
   if (reviewed) return "View approved verification";
-  if (booking.idVerifyStatus === "requires_input") return "Replace documents · view progress";
+  if (booking.idVerifyStatus === "requires_input") return "Continue verification · view progress";
   if (booking.idVerifyStatus === "manual_review") return "Verification needs review · view progress";
   if (booking.idVerifyStatus === "rejected") return "Verification needs attention · view progress";
   if (!booking.idVerifyStatus || booking.idVerifyStatus === "required") return "Open verification and uploads";
@@ -28,20 +36,13 @@ export function verificationJourney(
     ["cancelled", "returned"].includes(booking.status) ||
     !!booking.cancellationPending ||
     !!booking.returnPending;
-  const paid = ["pending_verification", "confirmed", "active", "returned"].includes(booking.status);
-  const unexpired = !verificationExpired(booking, now);
-  const checksPassed = ["identity", "selfie", "address"].every(
-    (key) => booking.verificationChecks?.[key] === "approved",
-  );
-  const verifiedUntil = verificationValidUntil(booking);
-  const verified =
-    booking.idVerifyStatus === "verified" &&
-    verifiedUntil != null &&
-    unexpired &&
-    (booking.idVerificationSource === "manual" ||
-      !booking.verificationChecks ||
-      checksPassed);
-  const reviewed = verified && booking.verificationArchiveReady === true;
+  const paymentAt = booking.status === "pending_verification" ? booking.checkoutPaidAt : booking.paidConfirmedAt;
+  const paid = ["pending_verification", "confirmed", "active", "returned"].includes(booking.status) &&
+    Number.isSafeInteger(paymentAt) && paymentAt! > 0 && paymentAt! <= now;
+  const unexpired = !bookingVerificationExpired(booking, now);
+  const checksPassed = verificationChecksApproved(booking.verificationChecks);
+  const verified = hasBookingDiditApproval(booking, now) && unexpired;
+  const reviewed = verified;
   const documents = unexpired && !["requires_input", "rejected"].includes(booking.idVerifyStatus ?? "") && (checksPassed || verified);
   const drone =
     !booking.requiresDroneLicence || booking.droneLicenceStatus === "approved";
@@ -50,7 +51,10 @@ export function verificationJourney(
     (!booking.depositHoldAmount ||
       (booking.depositHoldExpiresAt != null &&
         booking.depositHoldExpiresAt > now));
-  const ready = !closed && booking.status !== "pending_verification" && paid && reviewed && drone && security;
+  const paymentConfirmed = Number.isSafeInteger(booking.paidConfirmedAt) && booking.paidConfirmedAt! > 0 && booking.paidConfirmedAt! <= now;
+  const pickupIssue = ["pending_verification", "confirmed"].includes(booking.status) && Array.isArray(booking.lineItems)
+    ? verificationPickupIssue(booking, now) : booking.pickupVerificationIssue;
+  const ready = !closed && !pickupIssue && booking.status !== "pending_verification" && paid && paymentConfirmed && reviewed && drone && security;
   const steps = [
     {
       label: "Payment",
@@ -59,21 +63,21 @@ export function verificationJourney(
     },
     {
       label: "Documents",
-      detail: documents ? "Checks complete" : booking.idVerifyStatus === "processing" ? "Verification in progress" : "Verify your identity",
+      detail: documents ? "Checks complete" : booking.diditProviderPendingRevision != null ? "Checking result" : booking.idVerifyStatus === "processing" ? "Verification in progress" : "Verify your identity",
       done: documents,
     },
     {
       label: "Review",
       detail: reviewed
         ? "Approved"
-        : verified
-          ? "Document storage unconfirmed"
-          : booking.idVerifyStatus === "processing"
+        : booking.diditProviderPendingRevision != null
+            ? "Checking result"
+        : booking.idVerifyStatus === "processing"
             ? "Verification in progress"
             : booking.idVerifyStatus === "manual_review"
               ? "Review needed"
               : booking.idVerifyStatus === "requires_input"
-                ? "Replacement needed"
+                ? "Action needed"
                 : booking.idVerifyStatus === "rejected"
                   ? "Needs attention"
                   : "Awaiting checks",
@@ -94,6 +98,10 @@ export function verificationJourney(
         ? "All set"
         : booking.status === "pending_verification"
           ? "Booking confirmation pending"
+        : pickupIssue === "unknown"
+          ? "Pickup time needs review"
+        : pickupIssue
+          ? "Verification needed before pickup"
         : reviewed && drone
           ? isSavedCardRental(booking) ? "Complete saved-card setup" : "Card hold required"
           : "Awaiting checks",

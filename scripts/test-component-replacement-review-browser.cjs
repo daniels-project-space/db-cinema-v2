@@ -1,0 +1,46 @@
+const assert = require('node:assert/strict'), fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path'), { spawn } = require('node:child_process');
+const esbuild = require('esbuild');
+const source = fs.readFileSync('scripts/test-membership-browser.cjs', 'utf8');
+const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + '\nreturn connect;')(require);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+(async () => {
+  const bundle = await esbuild.build({ stdin: { resolveDir: process.cwd(), loader: 'jsx', contents: `import React,{useState} from 'react';import{createRoot}from'react-dom/client';import{ComponentReplacementReview}from'./src/components/checkout/ComponentReplacementReview';function App(){const[phone,setPhone]=useState('123');const[accepted,setAccepted]=useState(null);window.changePhone=setPhone;return <main><button id="pay" disabled>Pay</button><output id="accepted">{accepted?.phone===phone?accepted.quote.review.amounts.totalDuePence:''}</output><ComponentReplacementReview key={phone} input={{token:'account-token',customer:{phone}}} onAccepted={quote=>setAccepted(quote?{phone,quote}:null)} onClose={()=>{}}/></main>}createRoot(document.getElementById('root')).render(<App/>);` }, bundle: true, write: false, define: { 'process.env.NEXT_PUBLIC_COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT': '"false"' }, plugins: [{ name: 'fixture', setup(build) {
+    build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/lib\/pricing)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
+    build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'jsx', contents: args.path === 'convex/react' ? `export const useAction=ref=>async args=>{window.calls.push({ref,args});return ref==='issue'?{quoteId:'quote',expiresAt:Date.now()+(window.quoteTtl??60000),offer:{authoritative:true},review:{replacement:{item:'Camera kit',original:'Old lens',replacement:'New lens',adjustmentPence:500},items:[{title:'Camera kit',quantity:1,start:1893888000000,end:1893974400000,totalPence:10500}],amounts:{subtotalPence:10500,discountPence:0,deliveryPence:0,sameDayFeePence:0,membershipFeePence:0,creditPence:0,securityPaymentPence:0,totalDuePence:10500},security:{policy:window.securityPolicy??'2026-11-immediate-claim-v3',equipmentValuePence:500000,savedCardLimitPence:30000,holdPence:0},fulfilment:window.fulfilment??{method:'pickup'},customer:{email:'renter@example.invalid'},documents:[{kind:'terms',version:'v1',title:'Rental terms'},{kind:'rental-agreement',version:'v2',title:'Rental agreement'}]}}:{acceptedAt:Date.now()}};` : args.path.includes('_generated/api') ? `export const api={componentReplacementQuote:{issueForCustomer:'issue',acceptForCustomer:'accept'}};` : `export const formatGbp=value=>'£'+value.toFixed(2);` }));
+  } }] });
+  const server = http.createServer((request, response) => { if (request.url === '/bundle.js') { response.setHeader('content-type', 'text/javascript'); return response.end(bundle.outputFiles[0].text); } response.end('<div id="root"></div><script>window.calls=[]</script><script src="/bundle.js"></script>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-replacement-review-'));
+  const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${temporary}`], { stdio:'ignore', detached:true });
+  let client;
+  try {
+    let port; for (let attempt=0;attempt<100;attempt++) { try { port=fs.readFileSync(`${temporary}/DevToolsActivePort`,'utf8').split('\n')[0]; break; } catch { await wait(100); } }
+    assert(port); process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`; client=await connect(); await client.cmd('Page.enable'); await client.cmd('Runtime.enable');
+    await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+    for(let attempt=0;attempt<100&&!await client.evaluate(`document.body?.textContent.includes('Get a quote')`);attempt++) await wait(50);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Get a quote').click()`); await wait(100);
+    assert(await client.evaluate(`document.body.textContent.includes('Old lens → New lens') && document.body.textContent.includes('£105.00') && document.querySelector('#pay').disabled`));
+    assert(await client.evaluate(`document.querySelector('[data-testid="replacement-security-terms"]').textContent.includes('£300.00') && document.querySelector('[data-testid="replacement-security-terms"]').textContent.includes('not charged or held now')`));
+    assert(await client.evaluate(`(() => { const links = [...document.querySelectorAll('[data-testid="replacement-agreements"] a')]; return links.length === 2 && links[0].getAttribute('href') === '/legal/terms?version=v1' && links[1].getAttribute('href') === '/legal/rental-agreement?version=v2' && links.every(link => link.target === '_blank' && link.rel.includes('noopener')); })()`), 'each agreement opens the version included in the offer');
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Accept this quote').click()`); await wait(100);
+    assert(await client.evaluate(`window.calls[1].args.presentedOffer.authoritative && window.calls[1].args.token==='account-token' && document.body.textContent.includes('Online payment for this change is not available yet') && document.querySelector('#pay').disabled && document.querySelector('#accepted').textContent==='10500'`));
+    await client.evaluate(`window.changePhone('456')`); await wait(100);
+    assert(await client.evaluate(`document.body.textContent.includes('Get a quote') && !document.body.textContent.includes('Quote accepted') && !document.querySelector('#accepted').textContent`), 'changing the reviewed customer inputs resets acceptance and parent summary');
+    await client.evaluate(`window.quoteTtl=300; [...document.querySelectorAll('button')].find(button=>button.textContent==='Get a quote').click()`); await wait(80);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Accept this quote').click()`); await wait(400);
+    assert(await client.evaluate(`document.body.textContent.includes('This quote has expired') && !document.body.textContent.includes('Quote accepted') && !document.querySelector('#accepted').textContent && ![...document.querySelectorAll('button')].some(button=>button.textContent==='Accept this quote')`), 'accepted quotes and parent summary expire without further interaction');
+    await client.evaluate(`window.quoteTtl=60000; [...document.querySelectorAll('button')].find(button=>button.textContent==='Get a fresh quote').click()`); await wait(100);
+    assert(await client.evaluate(`document.body.textContent.includes('Accept this quote') && !document.body.textContent.includes('This quote has expired')`), 'a fresh quote resets expiry');
+    await client.evaluate(`window.fulfilment={method:'delivery',legs:'one_way',postcode:'SW1A 1AA'};window.changePhone('789')`); await wait(100);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Get a quote').click()`); await wait(100);
+    assert(await client.evaluate(`document.querySelector('[data-testid="replacement-fulfilment"]').textContent.includes('Delivery only · return in Trafalgar Square.') && document.querySelector('[data-testid="replacement-fulfilment"] a').getAttribute('href').startsWith('/legal/delivery-disclaimer?version=')`), 'one-way delivery and versioned terms are shown');
+    await client.evaluate(`window.fulfilment={method:'delivery',legs:'round_trip',postcode:'SW1A 1AA'};window.changePhone('999')`); await wait(100);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Get a quote').click()`); await wait(100);
+    assert(await client.evaluate(`document.querySelector('[data-testid="replacement-fulfilment"]').textContent.includes('Delivery and collection.')`), 'round-trip delivery is distinguished');
+    await client.evaluate(`window.securityPolicy='unrecognised';window.changePhone('new')`); await wait(100);
+    await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Get a quote').click()`); await wait(100);
+    assert(await client.evaluate(`document.querySelector('[data-testid="replacement-security-terms"]').textContent.includes('need confirmation') && [...document.querySelectorAll('button')].find(button=>button.textContent==='Accept this quote').disabled`), 'unrecognised security policies cannot be accepted');
+    console.log('PASS replacement review: scoped quote, exact offer acceptance and input-change reset; no payment enabled (synthetic browser).');
+  } finally { if(client)client.close(); if(chrome.exitCode===null&&chrome.signalCode===null){process.kill(-chrome.pid,'SIGTERM');await new Promise(resolve=>chrome.once('exit',resolve));} server.close(); await fs.promises.rm(temporary,{recursive:true,force:true,maxRetries:30,retryDelay:200}); }
+})().catch(error=>{console.error(error);process.exitCode=1;});

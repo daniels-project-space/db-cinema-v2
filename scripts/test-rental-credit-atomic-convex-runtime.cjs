@@ -1,0 +1,33 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {spawn}=require('node:child_process');
+const {ConvexHttpClient}=require('convex/browser'),{makeFunctionReference}=require('convex/server');
+const root=path.resolve(__dirname,'..'),workspace=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-credit-atomic-'));
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));let child;
+async function main(){
+  for(const name of ['convex','shared','src/lib'])fs.cpSync(path.join(root,name),path.join(workspace,name),{recursive:true});
+  fs.mkdirSync(path.join(workspace,'src/components/admin'),{recursive:true});
+  fs.copyFileSync(path.join(root,'src/components/admin/accountControlSearch.ts'),path.join(workspace,'src/components/admin/accountControlSearch.ts'));
+  for(const name of ['package.json','tsconfig.json'])fs.copyFileSync(path.join(root,name),path.join(workspace,name));
+  fs.symlinkSync(path.join(root,'node_modules'),path.join(workspace,'node_modules'),'dir');
+  fs.rmSync(path.join(workspace,'convex/crons.ts'),{force:true});
+  fs.copyFileSync(path.join(__dirname,'fixtures/rental-credit-atomic-runtime.ts.fixture'),path.join(workspace,'convex/rental_credit_atomic_qualify.ts'));
+  const schema=path.join(workspace,'convex/schema.ts'),source=fs.readFileSync(schema,'utf8');
+  assert.match(source,/\}\);\s*$/);fs.writeFileSync(schema,source.replace(/\}\);\s*$/,'}, { schemaValidation: false });\n'));
+  const env={PATH:process.env.PATH,HOME:process.env.HOME,CONVEX_AGENT_MODE:'anonymous',XDG_CONFIG_HOME:path.join(workspace,'config')};
+  child=spawn(path.join(root,'node_modules/.bin/convex'),['dev','--typecheck','disable','--codegen','disable','--tail-logs','disable'],{cwd:workspace,env,detached:true,stdio:['ignore','pipe','pipe']});
+  let output='';child.stdout.on('data',chunk=>output+=chunk);child.stderr.on('data',chunk=>output+=chunk);
+  for(let attempt=0;attempt<180&&!output.includes('Convex functions ready!')&&child.exitCode===null&&child.signalCode===null;attempt++)await sleep(1000);
+  const match=output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+  if(!match||!output.includes('[Local]')||!output.includes('Convex functions ready!'))throw Error(`Isolated backend did not start: ${output.slice(-1200)}`);
+  const client=new ConvexHttpClient(match[0]),ref=name=>makeFunctionReference(`rental_credit_atomic_qualify:${name}`),fixture=await client.mutation(ref('seed'),{});
+  const args={account:fixture.account,booking:fixture.booking,addition:fixture.addition};
+  const ids=await Promise.all([client.mutation(ref('reserve'),args),client.mutation(ref('reserve'),args)]);
+  assert.equal(ids[0],ids[1]);
+  const state=await client.query(ref('inspect'),{addition:fixture.addition,credit:fixture.credit});
+  assert.equal(state.reservations.length,1);assert.equal(state.reservations[0].bindingProtocol,1);assert.equal(state.addition.creditReservationId,ids[0]);assert.equal(state.credit.remaining,10);
+  await client.mutation(ref('erase'),{addition:fixture.addition});
+  await assert.rejects(client.mutation(ref('reserve'),args),/no longer matches/);
+  console.log('PASS isolated Convex concurrent first-credit reservations: one binding, no debit, erased bindings rejected.');
+}
+main().catch(error=>{console.error(error);process.exitCode=1}).finally(async()=>{if(child?.pid){try{process.kill(-child.pid,'SIGTERM')}catch(error){if(error.code!=='ESRCH')throw error}for(let attempt=0;attempt<50&&child.exitCode===null&&child.signalCode===null;attempt++)await sleep(100);if(child.exitCode===null&&child.signalCode===null)try{process.kill(-child.pid,'SIGKILL')}catch(error){if(error.code!=='ESRCH')throw error}}fs.rmSync(workspace,{recursive:true,force:true})});

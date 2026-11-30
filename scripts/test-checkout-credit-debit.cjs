@@ -1,0 +1,25 @@
+const assert=require('node:assert/strict');
+const {load,db,put}=require('./lib/rentalTestHarness.cjs');
+const {consumeCheckoutCredit}=load('convex/lib/checkoutCredit.ts');
+const now=Date.now();
+const account=put('accounts',{email:'checkout-debit@example.invalid'});
+const source=(remaining,kind='refund')=>put('credits',{accountId:account._id,status:'active',kind,remaining,createdAt:now-1000,expiresAt:now+10000});
+const booking=(allocations,total)=>({accountId:account._id,_creationTime:now,creditApplied:total,creditAllocations:allocations});
+(async()=>{
+ const first=source(10),second=source(10,'earned');
+ const allocations=[{creditId:first._id,kind:'refund',amount:4.01},{creditId:second._id,kind:'earned',amount:5.99}];
+ await consumeCheckoutCredit({db},booking(allocations,10),account);
+ assert.equal(first.remaining,5.99);assert.equal(second.remaining,4.01);
+ const safe=source(10),missing=source(3);
+ account.membershipCreditDebtPence=-1;
+ await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'refund',amount:2}],2),account),/debt needs reconciliation/i);
+ assert.equal(safe.remaining,10,'invalid debt cannot debit checkout credit');
+ delete account.membershipCreditDebtPence;
+ await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'refund',amount:5},{creditId:missing._id,kind:'refund',amount:4}],9),account),/credit/);
+ assert.equal(safe.remaining,10,'invalid later source cannot partially debit earlier sources');
+ await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'earned',amount:2}],2),account),/source/);
+ await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'refund',amount:2},{creditId:safe._id,kind:'refund',amount:2}],4),account),/source/);
+ await assert.rejects(consumeCheckoutCredit({db},booking([{creditId:safe._id,kind:'refund',amount:2}],3),account),/incomplete/);
+ assert.equal(safe.remaining,10);
+ console.log('checkout credit debit checks passed');
+})().catch(error=>{console.error(error);process.exitCode=1});

@@ -1,0 +1,86 @@
+const assert = require('node:assert/strict');
+const {load,db,put,putFreshSharedStock}=require('./lib/rentalTestHarness.cjs');
+const {reservationOccupancy}=load('convex/lib/reservationOccupancy.ts');
+const {assertPhysicalRentalInventory}=load('convex/lib/rentalInventory.ts');
+const availability=load('convex/availability.ts');
+const {londonRentalInstant}=load('shared/rentalWindow.ts');
+const day=Date.UTC(2031,6,15);
+const unit=put('inventory_units',{active:true,quantityOwned:2,name:'Legacy camera'});
+const listing=put('listings',{active:true,title:'Camera',components:[{inventoryUnitId:unit._id,qty:1}]});
+const early={listingId:listing._id,start:day,end:day,qty:1,pickupTime:'09:00',returnTime:'10:00'};
+const late={...early,pickupTime:'16:00',returnTime:'18:00'};
+const booking=put('bookings',{status:'confirmed',lineItems:[early,late]});
+const first=put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:unit._id,start:day,end:day,qty:1,status:'confirmed',source:'site'});
+const second=put('reservations',{bookingId:booking._id,listingId:listing._id,inventoryUnitId:unit._id,start:day,end:day,qty:1,status:'confirmed',source:'site'});
+const ctx={db};
+(async()=>{
+ putFreshSharedStock();
+ for(const lines of [[early,late],[late,early]]){
+  await db.patch(booking._id,{lineItems:lines});
+  for(const row of [first,second]){
+   const occupied=await reservationOccupancy(ctx,row);
+   assert.equal(occupied.start,londonRentalInstant(day,'09:00'));
+   assert.equal(occupied.end,londonRentalInstant(day,'18:00')+3600000,'An ambiguous legacy row cannot release before either candidate return and turnaround');
+  }
+  await assert.rejects(assertPhysicalRentalInventory(ctx,[{inventoryUnitId:unit._id,start:day,end:day,pickupTime:'17:00',returnTime:'18:00',qty:2}]),/already reserved/i,'The second legacy rental cannot disappear because the earlier line was first');
+  await assertPhysicalRentalInventory(ctx,[{inventoryUnitId:unit._id,start:day,end:day,pickupTime:'07:00',returnTime:'08:00',qty:2}]);
+  await assertPhysicalRentalInventory(ctx,[{inventoryUnitId:unit._id,start:day,end:day,pickupTime:'20:00',returnTime:'21:00',qty:2}]);
+ }
+ const allocation=(id,qty)=>({version:'component-allocation-v1',id,replacementValuePence:100000,components:[{inventoryUnitId:unit._id,qty}]});
+ const identifiedEarly={...early,lineInstanceId:'00000000-0000-4000-8000-000000000001',physicalAllocation:allocation('first',1)};
+ const identifiedLate={...late,qty:2,lineInstanceId:'00000000-0000-4000-8000-000000000002',physicalAllocation:allocation('second',1)};
+ const signed={format:1,version:'fixture',signer:'Renter',acceptedAt:1,documents:[{kind:'rental-agreement',version:'fixture',text:{sections:[]}}],particulars:{timeZone:'Europe/London',lineItems:[identifiedEarly,identifiedLate]}};
+ await db.patch(booking._id,{lineItems:[identifiedEarly,identifiedLate],agreementSnapshot:JSON.stringify(signed),agreementSignedAt:1,agreementName:'Renter',agreementDocs:[{kind:'rental-agreement',version:'fixture'}]});
+ await db.patch(second._id,{qty:2}); await db.patch(unit._id,{quantityOwned:3});
+ for(const lines of [[identifiedEarly,identifiedLate],[identifiedLate,identifiedEarly]]){
+  await db.patch(booking._id,{lineItems:lines});
+  assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'10:00')+3600000,'Signed distinct quantities attribute the first window independent of order');
+  assert.equal((await reservationOccupancy(ctx,second)).start,londonRentalInstant(day,'16:00'),'Signed distinct quantities attribute the second window');
+  await assertPhysicalRentalInventory(ctx,[{inventoryUnitId:unit._id,start:day,end:day,pickupTime:'12:00',returnTime:'13:00',qty:3}]);
+  await assert.rejects(assertPhysicalRentalInventory(ctx,[{inventoryUnitId:unit._id,start:day,end:day,pickupTime:'17:00',returnTime:'18:00',qty:2}]),/already reserved/i,'Proved attribution still blocks a real quantity conflict');
+  const gap={listingId:listing._id,start:day,end:day,pickupTime:'12:00',returnTime:'13:00',qty:3};
+  const conflict={...gap,pickupTime:'17:00',returnTime:'18:00',qty:2};
+  assert.equal((await availability.forCart.handler(ctx,{items:[gap]}))[listing._id].ok,true,'Cart availability agrees with the physical checkout check in the proven gap');
+  assert.equal((await availability.forCart.handler(ctx,{items:[conflict]}))[listing._id].ok,false,'Cart availability agrees on the real late conflict');
+ }
+ const doubleEarly={...identifiedEarly,physicalAllocation:allocation('first',2)},doubleLate={...identifiedLate,physicalAllocation:allocation('second',2)};
+ const doubleSigned={...signed,particulars:{...signed.particulars,lineItems:[doubleEarly,doubleLate]}};
+ await db.patch(booking._id,{lineItems:[doubleEarly,doubleLate],agreementSnapshot:JSON.stringify(doubleSigned)});
+ await db.patch(first._id,{qty:2});await db.patch(second._id,{qty:4});await db.patch(unit._id,{quantityOwned:6});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'10:00')+3600000,'Signed two-per-kit allocations are attributed by their own quantities');
+ await assertPhysicalRentalInventory(ctx,[{inventoryUnitId:unit._id,start:day,end:day,pickupTime:'12:00',returnTime:'13:00',qty:6}]);
+ const reversedEarly={...identifiedEarly,physicalAllocation:allocation('first',4)},reversedLate={...identifiedLate,physicalAllocation:allocation('second',1)};
+ const reversedSigned={...signed,particulars:{...signed.particulars,lineItems:[reversedEarly,reversedLate]}};
+ await db.patch(booking._id,{lineItems:[reversedEarly,reversedLate],agreementSnapshot:JSON.stringify(reversedSigned)});
+ assert.equal((await reservationOccupancy(ctx,first)).start,londonRentalInstant(day,'16:00'),'Different signed historical multipliers map row quantities to the correct line, not an assumed common multiplier');
+ assert.equal((await reservationOccupancy(ctx,second)).end,londonRentalInstant(day,'10:00')+3600000);
+ await db.patch(first._id,{qty:1});await db.patch(second._id,{qty:2});await db.patch(unit._id,{quantityOwned:3});
+ await db.patch(booking._id,{lineItems:[identifiedEarly,identifiedLate],agreementSnapshot:JSON.stringify(signed)});
+ await db.patch(booking._id,{agreementSignedAt:undefined});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'18:00')+3600000,'A parseable but unsigned agreement cannot authorize an attribution');
+ await db.patch(booking._id,{agreementSignedAt:1});
+ await db.patch(booking._id,{agreementDocs:[]});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'18:00')+3600000,'A snapshot without matching accepted documents cannot authorize attribution');
+ await db.patch(booking._id,{agreementDocs:[{kind:'rental-agreement',version:'fixture'}]});
+ const unsignedLines=[{...identifiedEarly,physicalAllocation:undefined},{...identifiedLate,physicalAllocation:undefined}];
+ const unsignedAllocationSnapshot={...signed,particulars:{...signed.particulars,lineItems:unsignedLines}};
+ await db.patch(booking._id,{lineItems:unsignedLines,agreementSnapshot:JSON.stringify(unsignedAllocationSnapshot)});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'18:00')+3600000,'A common quantity pattern cannot prove unsigned historical component multipliers');
+ await db.patch(booking._id,{lineItems:[identifiedEarly,identifiedLate],agreementSnapshot:JSON.stringify(signed)});
+ const changedSigned=structuredClone(signed); changedSigned.particulars.lineItems[1].returnTime='17:00';
+ await db.patch(booking._id,{agreementSnapshot:JSON.stringify(changedSigned)});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'18:00')+3600000,'Changed signed evidence retains the conservative union');
+ assert.equal((await availability.forCart.handler(ctx,{items:[{listingId:listing._id,start:day,end:day,pickupTime:'12:00',returnTime:'13:00',qty:3}]}))[listing._id].ok,false,'Cart uses the same conservative fallback when signed proof changes');
+ await db.patch(booking._id,{agreementSnapshot:JSON.stringify(signed)});
+ await db.patch(second._id,{source:'hygglo'});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'18:00')+3600000,'An external or changed ledger cannot be used as proof of attribution');
+ await db.patch(second._id,{source:'site'});
+ await db.patch(second._id,{qty:1});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'18:00')+3600000,'Quantities that cannot prove a full mapping retain the conservative union');
+ await db.patch(unit._id,{quantityOwned:2});
+ await db.patch(booking._id,{lineItems:[early]});
+ assert.equal((await reservationOccupancy(ctx,first)).end,londonRentalInstant(day,'10:00')+3600000,'An unambiguous legacy row retains its precise return');
+ const precise={...first,start:londonRentalInstant(day,'09:00'),end:londonRentalInstant(day,'11:00'),endExclusive:true,turnaroundBufferMinutes:60};
+ assert.deepEqual(await reservationOccupancy(ctx,precise),{start:precise.start,end:precise.end,qty:1,endExclusive:true},'Modern exact reservations never inherit another line’s window');
+ console.log('PASS legacy duplicate reservations: signed unique attribution, conservative ambiguous fallback, cart/checkout parity and exact modern windows');
+})().catch(error=>{console.error(error);process.exitCode=1});

@@ -20,6 +20,9 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
 }
 
 (async()=>{
+  const insightsCopy=fs.readFileSync('src/components/admin/AdminInsights.tsx','utf8'), searchCopy=fs.readFileSync('src/components/admin/SearchConsoleInsights.tsx','utf8');
+  assert.match(insightsCopy,/undetected bots may remain/i,'First-party analytics does not promise complete bot exclusion');
+  assert.match(searchCopy,/may still count undetected bots/i,'Search Console clearly distinguishes crawler counts from heuristic filtering');
   const gscRange=searchConsole.buildSearchConsoleDateRange(7,Date.UTC(2026,10,2,20));
   assert.equal(gscRange.startDate,'2026-10-24'); assert.equal(gscRange.endDate,'2026-10-30'); assert.equal(gscRange.days,7,'Search Console range uses finalized Pacific dates and a three-day processing buffer');
   const searchSummary=searchConsole.summarizeSearchConsoleRows([
@@ -44,8 +47,10 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   visit.window.location.pathname='/gear'; assert.equal(visit.get(),'excluded:internal');
 
   for (const type of types) await analytics.track.handler({db},{type,path:type==='view'?'/gear':'test lens',sessionId:human.get(),qty:2});
-  // Server-originated payment receipts have no browser ID and remain authoritative.
+  // Public event payloads are never evidence of a paid booking.
   await analytics.track.handler({db},{type:'purchase'});
+  put('bookings',{status:'pending_verification',currency:'GBP',total:25,checkoutPaidAt:now,checkoutExpectedAmountPence:2500,checkoutPaymentAmountPence:2500,checkoutPaymentCurrency:'gbp',checkoutPaymentStatus:'paid',stripePaymentIntentId:'pi_fixture',lineItems:[]});
+  put('bookings',{status:'pending_verification',currency:'GBP',total:30,checkoutPaidAt:now,checkoutExpectedAmountPence:3000,checkoutPaymentAmountPence:3000,checkoutPaymentCurrency:'gbp',checkoutPaymentStatus:'paid',lineItems:[]});
   const args={token:'fixture-owner',now:now+60000,days:30};
   const ctx={db:{...db,normalizeId:()=>null}};
   const snapshot=async()=>({summary:await analytics.adminSummary.handler(ctx,args),insights:await analytics.insights.handler(ctx,args),demand:await analytics.cartDemand.handler(ctx,args)});
@@ -62,7 +67,19 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
     put('events',{type,path:'/admin',sessionId:'legacy-admin',at:now,qty:99});
   }
   assert.deepEqual(await snapshot(),before,'Summary, insights, rankings, live viewers, funnel and cart demand consistently exclude marked history');
+  for(const type of types) put('events',{type,path:'/future',sessionId:'future-human',at:args.now+60000,qty:99});
+  for(let index=0;index<20001;index++) put('events',{type:'view',path:'/future',sessionId:`future-${index}`,at:args.now+60000});
+  assert.deepEqual(await snapshot(),before,'Future events cannot enter any report or displace current events in the bounded insights sample');
   assert.equal(before.insights.pageViews,1); assert.equal(before.insights.searchCount,1);
   assert.equal(before.insights.gaffer,1); assert.equal(before.insights.purchases,1);
+  await analytics.track.handler({db},{type:'purchase',sessionId:human.get()});
+  const replay = await snapshot();
+  assert.equal(replay.summary.purchases24,1,'Public purchase events cannot inflate paid bookings');
+  assert.equal(replay.insights.purchases,1,'Unproven booking receipt and duplicate purchase events are excluded');
+  put('bookings',{status:'returned',currency:'GBP',total:0,subtotal:35,creditApplied:35,checkoutCreditState:'spent',checkoutPaidAt:now,checkoutExpectedAmountPence:0,checkoutPaymentAmountPence:0,checkoutPaymentCurrency:'gbp',checkoutPaymentStatus:'no_payment_required',lineItems:[]});
+  put('bookings',{status:'pending_verification',currency:'GBP',total:25,checkoutPaidAt:now+120000,checkoutExpectedAmountPence:2500,checkoutPaymentAmountPence:2500,checkoutPaymentCurrency:'gbp',checkoutPaymentStatus:'paid',stripePaymentIntentId:'pi_future',lineItems:[]});
+  const withCredit = await snapshot();
+  assert.equal(withCredit.summary.purchases24,2,'A fully spent-credit receipt counts once; future receipts do not');
+  assert.equal(withCredit.insights.purchases,2);
   console.log('PASS analytics traffic: real browsers, storage failures, bots, WebDriver, persistent admin/QA opt-out, ingestion and every aggregate; payment receipts preserved.');
 })().catch(e=>{console.error(e);process.exitCode=1});

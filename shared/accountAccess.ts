@@ -1,9 +1,23 @@
 /** Public recovery copy and fixed, own-rental destinations; never display provider stack traces. */
 export function accountAccessDestination(bookingId?:string,next?:string|null){
- if(next==="chat")return "/account?conversation=general#chat";
+ if(next==="chat")return bookingId?`/account?rental=${encodeURIComponent(bookingId)}#chat`:"/account?conversation=general#chat";
  if(next==="review"&&bookingId){const id=encodeURIComponent(bookingId);return `/account?rental=${id}&review=1#rental-review-${id}`;}
  if(!bookingId)return "/account";
  return next==="verification"?`/account/verification/${encodeURIComponent(bookingId)}`:`/account?rental=${encodeURIComponent(bookingId)}#chat`;
+}
+export function accountAccessTarget(search:string,hash:string): {next?:"chat"|"review"|"verification";bookingId?:string} {
+ const params=new URLSearchParams(search),bookingId=params.get("rental")||undefined;
+ if(params.get("review")==="1"&&bookingId)return {next:"review",bookingId};
+ if(params.get("next")==="verification"&&bookingId)return {next:"verification",bookingId};
+ if(params.get("next")==="review"&&bookingId)return {next:"review",bookingId};
+ if(params.get("next")==="chat"||hash.toLowerCase()==="#chat")return {next:"chat",...(bookingId?{bookingId}:{})};
+ return {};
+}
+export function accountResetDestination(search:string,hash:string){
+ const target=accountAccessTarget(search,hash),params=new URLSearchParams({purpose:"reset"});
+ if(target.next)params.set("next",target.next);
+ if(target.bookingId)params.set("rental",target.bookingId);
+ return `/account/setup?${params}`;
 }
 export function accountAccessError(error:unknown){
  const code=(error as {data?:{code?:string}})?.data?.code;

@@ -1,55 +1,10 @@
-const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
-const h = require('./lib/rentalTestHarness.cjs');
-
-delete process.env.SUPPORT_EMAIL_FROM;
-
-const action = h.load('convex/emailMailer.ts').sendBusinessReply;
-const args = {
-  deliveryKey: 'fixture-key',
-  to: 'renter@example.invalid',
-  subject: 'Re: rental',
-  html: 'Hello',
-  replyTo: ['replies@example.invalid', 'owner@example.invalid'],
-  inReplyTo: '<incoming@example.invalid>',
-  references: ['<incoming@example.invalid>'],
-};
-
-(async () => {
-  let dispatched;
-  const ctx = {
-    runAction: async (reference, payload) => {
-      dispatched = { reference, payload };
-      return { sent: true, providerId: 'gmail-provider-id' };
-    },
-  };
-
-  const result = await action.handler(ctx, args);
-  assert.ok(dispatched.reference, 'the mailer dispatches through the internal Gmail action');
-  assert.deepEqual(dispatched.payload.mail, {
-    deliveryKey: args.deliveryKey,
-    from: 'Bookings <bookings@dbcinemarentals.com>',
-    to: args.to,
-    subject: args.subject,
-    html: args.html,
-    replyTo: args.replyTo,
-    inReplyTo: args.inReplyTo,
-    references: args.references,
-  });
-
-  const digest = createHash('sha256').update(args.deliveryKey).digest('hex');
-  assert.deepEqual(result, {
-    sent: true,
-    messageId: '<rental-' + digest + '@dbcinemarentals.com>',
-  });
-
-  const unavailable = await action.handler({
-    runAction: async () => ({ sent: false }),
-  }, args);
-  assert.deepEqual(unavailable, { sent: false });
-
-  console.log('[business email] Gmail action dispatches support replies and honors delivery failures');
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
+process.env.RESEND_API_KEY='fixture';process.env.RESEND_FROM='DB Cinema <bookings@dbcinemarentals.com>';
+process.env.GMAIL_USER='dbcinemarentals@gmail.com';process.env.GMAIL_APP_PASSWORD='unused-fixture';
+const action=h.load('convex/emailMailer.ts').sendBusinessReply;let lookupOk=true,posted,posts=0;
+global.fetch=async(url,options)=>{if(url==='https://api.resend.com/emails'){posts++;posted=JSON.parse(options.body);return new Response(JSON.stringify({id:'provider-id'}),{status:200})}assert.equal(url,'https://api.resend.com/emails/provider-id');return new Response(JSON.stringify(lookupOk?{message_id:'<actual@example.invalid>'}:{}),{status:lookupOk?200:503})};
+(async()=>{const args={deliveryKey:'fixture-key',to:'renter@example.invalid',subject:'Re: rental',html:'Hello',replyTo:['replies@example.invalid','owner@example.invalid'],inReplyTo:'<incoming@example.invalid>',references:['<incoming@example.invalid>']};
+ const result=await action.handler({},args);assert.deepEqual(posted.reply_to,args.replyTo);assert.equal(posted.headers['In-Reply-To'],args.inReplyTo);assert.deepEqual(result,{sent:true,ambiguous:false,resendEmailId:'provider-id',messageId:'<actual@example.invalid>'});
+ lookupOk=false;const unavailable=await action.handler({},args);assert.deepEqual(unavailable,{sent:true,ambiguous:false,resendEmailId:'provider-id'},'A failed read-only provider lookup does not invent a Message-ID or resend');assert.equal(posts,2,'Gmail environment variables never trigger a second transport');
+ delete process.env.RESEND_FROM;const missing=await action.handler({},args);assert.deepEqual(missing,{sent:false,ambiguous:false});assert.equal(posts,2,'An unconfigured verified sender fails closed');
+ console.log('PASS verified Resend reply routing, truthful provider Message-ID and no duplicate fallback. Synthetic transport only.');})().catch(e=>{console.error(e);process.exitCode=1});

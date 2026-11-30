@@ -1,0 +1,13 @@
+const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
+setMock('../../shared/verificationSourceRollout',{SOURCE_LEVEL_FENCE_READY:true});
+const {seedVerificationFiles}=require('./lib/verificationFiles.cjs');
+const feed=load('convex/rmv2_sync.ts');
+const account=put('accounts',{email:'cross-app@example.invalid'});
+const listing=put('listings',{title:'Fixture camera',itemType:'camera-body',components:[]});
+const source=put('bookings',{accountId:account._id,status:'confirmed',paidConfirmedAt:Date.now(),idVerifyStatus:'verified',idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},idVerifiedAt:Date.now(),diditSessionId:'synthetic-provider-session',verificationProvider:'didit',depositHoldAmount:100,depositHoldStatus:'held',depositHoldExpiresAt:Date.now()+86400000,lineItems:[{listingId:listing._id,title:listing.title,start:Date.now()+2*86400000,end:Date.now()+3*86400000,pickupTime:'10:00',qty:1}]});
+const archive=put('verification_archives',{bookingId:source._id,accountId:account._id,sessionId:source.diditSessionId,status:'complete'});
+seedVerificationFiles(put,archive);
+const {_id,_creationTime,...fields}=source;
+const rental=put('bookings',{...fields,idVerificationSource:'reused_didit',verificationReusedFrom:source._id,rmv2Revision:7});
+const projection=()=>feed.forRmv2SyncOne.handler({db},{bookingId:rental._id});
+(async()=>{const approved=await projection();source.diditProviderPendingRevision=1;const pending=await projection();const {queueRmv2Sync}=load('convex/lib/rmv2SyncQueue.ts');const ctx={db,scheduler:{runAfter:async()=>{}}};await queueRmv2Sync(ctx,rental._id,false);const queuedPending=await projection();source.diditProviderPendingRevision=undefined;await queueRmv2Sync(ctx,rental._id,false);const restored=await projection();process.stdout.write(JSON.stringify({approved,pending,queuedPending,restored}));})().catch(error=>{console.error(error);process.exitCode=1});

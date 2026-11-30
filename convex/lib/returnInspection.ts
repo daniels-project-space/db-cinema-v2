@@ -1,10 +1,69 @@
 import { peak } from "../availability";
+import { bookingStockLines, rentalWindow, STOCK_DAY } from "../../shared/rentalWindow";
 import type { InspectionItem } from "../../shared/returnInspection";
+
+export function assertKnownReturnListingsCovered(booking: any, rows: any[]) {
+  if (booking.returnDecision?.inspection || booking.status === "returned") return;
+  const reservations = rows.filter((row: any) => ["confirmed", "active", "returned"].includes(row.status));
+  const allocatedLines = booking.lineItems.filter((line: any) => line.physicalAllocation);
+  if (allocatedLines.length && (!reservations.length || reservations.some((row: any) => !row.listingId)))
+    throw Error("The booked equipment and inventory records do not match. Reconcile the missing items before completing inspection.");
+  if (!reservations.length || !reservations.every((row: any) => row.listingId) || !booking.lineItems.every((line: any) => line.listingId)) return;
+  const reservedListings = new Set(reservations.map((row: any) => String(row.listingId)));
+  if (booking.lineItems.some((line: any) => !reservedListings.has(String(line.listingId))))
+    throw Error("The booked equipment and inventory records do not match. Reconcile the missing items before completing inspection.");
+  const validLines = bookingStockLines(booking).map((line: any) => {
+    if (!Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.start % STOCK_DAY || line.end % STOCK_DAY)
+      throw Error("The booked equipment dates need reconciliation before completing inspection.");
+    try { return { ...line, ...rentalWindow(line, true) }; }
+    catch { throw Error("The booked equipment dates need reconciliation before completing inspection."); }
+  });
+  const covered = (demands: any[], supply: any[]) => {
+    const events = new Map<number, number>();
+    const add = (time: number, delta: number) => events.set(time, (events.get(time) ?? 0) + delta);
+    for (const row of demands) { add(row.start, -row.qty); add(row.end, row.qty); }
+    for (const row of supply) {
+      if (!row.endExclusive && row.start % STOCK_DAY === 0 && row.end % STOCK_DAY === 0) {
+        const window = rentalWindow(row, false);
+        add(window.start, row.qty); add(window.end, -row.qty);
+      } else {
+        add(row.start, row.qty); add(row.endExclusive ? row.end : row.end + STOCK_DAY, -row.qty);
+      }
+    }
+    let balance = 0;
+    for (const [, delta] of [...events.entries()].sort((left, right) => left[0] - right[0])) { balance += delta; if (balance < 0) return false; }
+    return true;
+  };
+  for (const line of booking.lineItems) {
+    const listingRows = reservations.filter((row: any) => String(row.listingId) === String(line.listingId));
+    if (!Number.isSafeInteger(line.qty) || line.qty < 1 || listingRows.some((row: any) => !Number.isSafeInteger(row.qty) || row.qty < 1 || !Number.isFinite(row.start) || !Number.isFinite(row.end) || row.end < row.start) || peak(listingRows) < line.qty)
+      throw Error("The booked equipment quantities and inventory records do not match. Reconcile the missing items before completing inspection.");
+    for (const component of line.physicalAllocation?.components ?? []) {
+      const componentRows = listingRows.filter((row: any) => String(row.inventoryUnitId) === String(component.inventoryUnitId));
+      if (!Number.isSafeInteger(component.qty) || component.qty < 1 || !Number.isSafeInteger(component.qty * line.qty) || peak(componentRows) < component.qty * line.qty)
+        throw Error("The booked equipment quantities and inventory records do not match. Reconcile the missing items before completing inspection.");
+    }
+  }
+  for (const listingId of reservedListings) {
+    const listingLines = validLines.filter((line: any) => String(line.listingId) === listingId);
+    if (!listingLines.length) continue;
+    const listingRows = reservations.filter((row: any) => String(row.listingId) === listingId);
+    if (!covered(listingLines, listingRows))
+      throw Error("The booked equipment quantities and inventory records do not match. Reconcile the missing items before completing inspection.");
+    const components = new Set<string>(listingLines.flatMap((line: any) => (line.physicalAllocation?.components ?? []).map((component: any) => String(component.inventoryUnitId))));
+    for (const componentId of components) {
+      const demands = listingLines.flatMap((line: any) => (line.physicalAllocation?.components ?? []).filter((component: any) => String(component.inventoryUnitId) === componentId).map((component: any) => ({ start: line.start, end: line.end, qty: component.qty * line.qty })));
+      if (!covered(demands, listingRows.filter((row: any) => String(row.inventoryUnitId) === componentId)))
+        throw Error("The booked equipment quantities and inventory records do not match. Reconcile the missing items before completing inspection.");
+    }
+  }
+}
 
 /** Use the rental's own reserved inventory, not today's editable kit contents. */
 export async function returnInspectionSchedule(ctx: any, booking: any, reservationRows?: any[]): Promise<InspectionItem[]> {
   if (booking.returnDecision?.inspection) return booking.returnDecision.inspection.map(({ key, title, sku, inventoryUnitId }: any) => ({ key, title, ...(sku ? { sku } : {}), ...(inventoryUnitId ? { inventoryUnitId } : {}) }));
   const reservations = (reservationRows ?? await ctx.db.query("reservations").withIndex("by_booking", (q: any) => q.eq("bookingId", booking._id)).collect()).filter((r: any) => ["confirmed", "active", "returned"].includes(r.status));
+  assertKnownReturnListingsCovered(booking, reservations);
   const groups = new Map<string, any[]>();
   for (const row of reservations) groups.set(String(row.inventoryUnitId), [...(groups.get(String(row.inventoryUnitId)) ?? []), row]);
   const items: { key: string; title: string; sku?: string; inventoryUnitId?: any }[] = [];

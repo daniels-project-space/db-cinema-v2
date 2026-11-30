@@ -1,0 +1,6 @@
+.panel { container-type:inline-size; }
+.fields { display:grid; gap:.5rem; grid-template-columns:minmax(0,1fr); }
+.fields > label { min-width:0; }
+@container (min-width: 430px) {
+  .fields { grid-template-columns:minmax(6rem,.38fr) minmax(0,1fr); }
+}

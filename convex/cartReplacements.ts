@@ -1,45 +1,85 @@
-import { stockRequestFields } from "./lib/stockRequest";
+import { stockRequestFields, validateCartStockItems } from "./lib/stockRequest";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { rentalUnavailable, marketingRedirect } from "./lib/marketingInventory";
-import { assertRentalInventory } from "./lib/rentalInventory";
+import { hasUnknownBasketInventory, isPubliclyBookable } from "./lib/bookability";
+import { assertRentalInventory, RentalInventoryUnavailableError } from "./lib/rentalInventory";
+import { hasFreshSharedStock } from "./lib/shared_stock_sync";
 import { quote } from "./lib/pricing";
 import { listingImages } from "./lib/catalogImages";
 import { deriveItemType } from "./lib/taxonomy";
 import { bestCompat, parseMounts } from "./lib/mount";
 import { bundleContentSimilarity } from "../shared/verifiedRentalCopy";
 import { createPublicListingCopy } from "./lib/publicListingCopy";
+import { rentalPricingDays } from "../shared/rentalDuration";
+import { dateLabel, rentalWindow, type RentalWindowInput } from "../shared/rentalWindow";
+
+function rentalDatesOverlap(first: RentalWindowInput, second: RentalWindowInput) {
+  if (dateLabel(first.start) > dateLabel(second.end) || dateLabel(second.start) > dateLabel(first.end)) return false;
+  if (!first.pickupTime || !first.returnTime || !second.pickupTime || !second.returnTime) return true;
+  try {
+    const firstWindow = rentalWindow(first), secondWindow = rentalWindow(second);
+    return firstWindow.start < secondWindow.end && secondWindow.start < firstWindow.end;
+  } catch {
+    return true;
+  }
+}
 
 /** Listing packs such as "3x Sony FX3" represent three requested bodies. */
-const packSize = (title: string) => Math.min(100, Math.max(1, Number(title.match(/(?:^|[\s(])([1-9]\d*)\s*[x×](?=\s|[A-Za-z)]|$)/i)?.[1] ?? 1)));
+const packSize = (title: string): number | null => {
+  const counts = [...title.trim().matchAll(/(?:^|[\s(])([1-9]\d*)\s*[x×](?=\s|[A-Za-z)]|$)/gi)];
+  if (!counts.length) return 1;
+  if (counts.length !== 1) return null;
+  if (counts[0].index !== 0) {
+    const before = title.slice(0, counts[0].index).trimEnd();
+    const after = title.slice((counts[0].index ?? 0) + counts[0][0].length).replace(/^\s*\)?\s*/, "");
+    if (!batteryFamily(title) || !/batter(?:y|ies)\s*\(?$/i.test(before) || /^(?:chargers?|cables?|plates?)\b/i.test(after)) return null;
+  }
+  const quantity = Number(counts[0][1]);
+  return Number.isSafeInteger(quantity) && quantity <= 100 ? quantity : null;
+};
 
 const batteryFamily=(title:string)=>/v[ -]?mount/i.test(title)&&!/camera|bmpcc|blackmagic|komodo|pyxis/i.test(title)?"vmount":/np[ -]?f/i.test(title)?"npf":null;
 const powerCompatible=(a:any,b:any)=>!batteryFamily(a.title)||batteryFamily(a.title)===batteryFamily(b.title);
+const validateBasket = (items: {key:string;start:number;end:number;qty?:number}[]) => {
+  if (new Set(items.map(item => item.key)).size !== items.length) throw Error("Basket items need unique keys.");
+  validateCartStockItems(items);
+};
 
 export const sets = query({
   args: { items: v.array(v.object({key:v.string(),...stockRequestFields})), sourceKey: v.string(), limit: v.optional(v.number()) },
   handler: async (ctx, { items, sourceKey, limit = 2 }) => {
     if (items.length > 100 || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw Error("Invalid replacement request");
+    validateBasket(items);
+    if (!await hasFreshSharedStock(ctx)) return { status: "refresh_required" as const };
     const source = items.find(i => i.key === sourceKey);
     if (!source || !Number.isSafeInteger(source.start) || !Number.isSafeInteger(source.end) || source.end < source.start || source.end - source.start > 365 * 86400000) return null;
     const original = await ctx.db.get(source.listingId);
     if (!original) return null;
+    if (!Array.isArray(original.components) || original.components.some(component => !component || typeof component.inventoryUnitId !== "string" || !component.inventoryUnitId || !Number.isSafeInteger(component.qty) || component.qty < 1)) return { status: "refresh_required" as const };
     const decoratePublic=createPublicListingCopy(ctx);
     const [displayOriginal]=await decoratePublic([original]);
     const group = items.filter(i => i.listingId === source.listingId && i.start === source.start && i.end === source.end && i.pickupTime===source.pickupTime && i.returnTime===source.returnTime);
-    const keys = group.map(i => i.key), requested = group.reduce((sum,line)=>sum+(line.qty??1),0) * packSize(original.title);
+    const keys = group.map(i => i.key), sourcePackSize = packSize(original.title), requested = sourcePackSize === null ? null : group.reduce((sum,line)=>sum+(line.qty??1),0) * sourcePackSize;
     const cache = { records: new Map<string, any>(), reservations: new Map<string, any[]>() };
-    const days = Math.round((source.end - source.start) / 86400000) + 1;
-    try { await assertRentalInventory(ctx, items.map(i => ({ ...i, qty: i.qty??1 })), undefined, cache); return { keys, requested, options: [], singles: [], searchLimited: false }; } catch {}
+    const days = rentalPricingDays(source.start, source.end, source.pickupTime, source.returnTime);
+    const originalTotal = Math.round(quote(original.pricing, days).total * group.reduce((sum, line) => sum + (line.qty ?? 1), 0) * 100) / 100;
     const retained = await Promise.all(items.filter(i => !keys.includes(i.key)).map(async line => ({ line, listing: await ctx.db.get(line.listingId) })));
+    if (retained.some(entry => hasUnknownBasketInventory(entry.listing))) return { status: "refresh_required" as const };
+    const sourceUnits = new Set(original.components.map(component => String(component.inventoryUnitId)));
+    const sharingSourceUnits = retained.filter(entry => entry.listing && !rentalUnavailable(entry.listing) && entry.listing.components.some(component => sourceUnits.has(String(component.inventoryUnitId))));
+    try { await assertRentalInventory(ctx, [...group.map(line => ({ ...line, qty: line.qty??1 })), ...sharingSourceUnits.map(entry => ({ ...entry.line, qty: entry.line.qty??1 }))], undefined, cache); return { status: "ready" as const, keys, requested, originalTotal, options: [], singles: [], searchLimited: false, sourceAvailable: true }; } catch (error) { if (!(error instanceof RentalInventoryUnavailableError)) return { status: "refresh_required" as const }; }
+    if (requested === null) return { status: "ready" as const, keys, requested, originalTotal, options: [], singles: [], searchLimited: true };
+    const requestedCount = requested;
     const type = original.itemType ?? deriveItemType(original.title);
     const redirect = marketingRedirect(original);
     const categoryRows=await ctx.db.query("listings").withIndex("by_category", q => q.eq("category", original.category)).take(257);
     const candidateSearchLimited=categoryRows.length>256;
     const rawCandidates=categoryRows.slice(0,256)
-      .filter(l => !rentalUnavailable(l) && powerCompatible(original,l) && (l.itemType ?? deriveItemType(l.title)) === type && days >= (l.minimumRentalDays ?? 1))
+      .filter(l => isPubliclyBookable(l) && packSize(l.title) !== null && powerCompatible(original,l) && (l.itemType ?? deriveItemType(l.title)) === type && days >= (l.minimumRentalDays ?? 1))
       .filter(candidate => !retained.some(r => {
         if (!r.listing || rentalUnavailable(r.listing)) return false;
+        if (!rentalDatesOverlap(source, r.line)) return false;
         const other = r.listing.itemType ?? deriveItemType(r.listing.title);
         const lens = type === "lens" && other === "camera-body" ? candidate : other === "lens" && type === "camera-body" ? r.listing : null;
         const body = lens === candidate ? r.listing : candidate;
@@ -59,13 +99,14 @@ export const sets = query({
       return { listingId: String(l._id), slug: l.slug, title: l.title, included:l.rentalContents?.included??[],verifiedComponentContents:l.verifiedComponentContents??[],heroImage: listingImages(l)[0] ?? null, imageSources: listingImages(l), days, perDay: Math.round(total / days * 100) / 100, total, deposit: l.depositAmount };
     };
     const availability = new Map<string, boolean>();
+    let stockCheckFailed = false;
     async function available(trial: typeof candidates) {
           const signature = trial.map(l => String(l._id)).sort().join("|");
           if (availability.has(signature)) return availability.get(signature)!;
           const units = new Set(trial.flatMap(l => l.components.map(c => String(c.inventoryUnitId))));
           const keep = retained.filter(r => r.listing && !rentalUnavailable(r.listing) && r.listing.components.some(c => units.has(String(c.inventoryUnitId))));
           try { await assertRentalInventory(ctx, [...trial.map(l => ({ listingId: l._id, start: source!.start, end: source!.end,pickupTime:source!.pickupTime,returnTime:source!.returnTime, qty: 1 })), ...keep.map(r => ({ ...r.line, qty: r.line.qty??1 }))], undefined, cache); }
-          catch { availability.set(signature, false); return false; }
+          catch (error) { if (!(error instanceof RentalInventoryUnavailableError)) stockCheckFailed = true; availability.set(signature, false); return false; }
           availability.set(signature, true); return true;
     }
     // Keep independently available cards even when no full set fits. Customers
@@ -81,7 +122,7 @@ export const sets = query({
     // quantity. Non-decreasing indices enumerate each combination only once.
     async function search(selected: typeof candidates, covered: number, first: number): Promise<void> {
       if (options.length >= limit || searchLimited) return;
-      if (covered >= requested) {
+      if (covered >= requestedCount) {
         const replacements = selected.map(describe);
         options.push({ id: selected.map(l => String(l._id)).sort().join("|"), total: replacements.reduce((sum, l) => sum + l.total, 0), items: replacements });
         return;
@@ -89,14 +130,16 @@ export const sets = query({
       if (selected.length + retained.length >= 100) return;
       for (let index = first; index < viable.length && options.length < limit && !searchLimited; index++) {
         const candidate = viable[index], quantity = packSize(candidate.title);
-        if (covered + quantity > requested && !batteryFamily(original!.title)) continue;
+        if (quantity === null) continue;
+        if (covered + quantity > requestedCount && !batteryFamily(original!.title)) continue;
         if (++examined > 10000) { searchLimited = true; return; }
         const trial = [...selected, candidate];
         if (await available(trial)) await search(trial, covered + quantity, index);
       }
     }
     await search([], 0, 0);
-    return { keys, requested, options, singles, searchLimited:searchLimited||candidateSearchLimited };
+    if (stockCheckFailed) return { status: "refresh_required" as const };
+    return { status: "ready" as const, keys, requested, originalTotal, options, singles, searchLimited:searchLimited||candidateSearchLimited };
   },
 });
 
@@ -110,6 +153,8 @@ export const forCart = query({
     if (!Number.isFinite(limit)) throw Error("Invalid replacement limit");
     limit = Math.max(2, Math.min(100, Math.floor(limit)));
     if (items.length > 100) throw Error("Basket is too large");
+    validateBasket(items);
+    if (!await hasFreshSharedStock(ctx)) return { status: "refresh_required" as const, results: {} as Record<string, { listingId: string; slug: string; title: string; included:string[];verifiedComponentContents:string[];heroImage: string | null; imageSources: string[]; days: number; perDay: number; total: number; deposit: number }[]> };
     const originals = await Promise.all(items.map(i => ctx.db.get(i.listingId)));
     const decoratePublic=createPublicListingCopy(ctx),displayById=new Map<string,any>();
     for(const listing of await decoratePublic(originals.filter(Boolean)))displayById.set(String(listing._id),listing);
@@ -117,18 +162,24 @@ export const forCart = query({
     const categories = new Map<string, any[]>();
     for (let index = 0; index < items.length; index++) {
       const source = originals[index], line = items[index];
+      result[line.key] = [];
       if (!source || !Number.isSafeInteger(line.start) || !Number.isSafeInteger(line.end) || line.end < line.start || line.end-line.start > 365*86400000) continue;
+      if (!Array.isArray(source.components) || source.components.some(component => !component || typeof component.inventoryUnitId !== "string" || !component.inventoryUnitId || !Number.isSafeInteger(component.qty) || component.qty < 1)) { result[line.key] = []; continue; }
+      if (originals.some((listing,j) => j !== index && hasUnknownBasketInventory(listing))) return {status:"refresh_required" as const,results:{}};
       const retained = originals.flatMap((l, j) => j !== index && l && !rentalUnavailable(l) ? [{ listing: l, line: items[j] }] : []);
+      if (retained.some(entry => !isPubliclyBookable(entry.listing))) return { status: "refresh_required" as const, results: {} };
       const sourceUnits = new Set(source.components.map(c => String(c.inventoryUnitId)));
       try {
         await assertRentalInventory(ctx, [ { ...line, qty: line.qty??1 }, ...retained.filter(r => r.listing.components.some(c => sourceUnits.has(String(c.inventoryUnitId)))).map(r => ({ ...r.line, qty: r.line.qty??1 })) ]);
         continue; // available source: no substitution needed
-      } catch { /* unavailable source */ }
-      const days = Math.round((line.end - line.start) / 86400000) + 1;
+      } catch (error) { if (!(error instanceof RentalInventoryUnavailableError)) return { status: "refresh_required" as const, results: {} }; }
+      const sourcePackSize = packSize(source.title);
+      if (sourcePackSize === null) { result[line.key] = []; continue; }
+      const days = rentalPricingDays(line.start, line.end, line.pickupTime, line.returnTime);
       if (!categories.has(source.category)) categories.set(source.category, await ctx.db.query("listings").withIndex("by_category", q => q.eq("category", source.category)).take(512));
       const type = source.itemType ?? deriveItemType(source.title), redirect = marketingRedirect(source);
       const displaySource=displayById.get(String(source._id))??source;
-      const candidateRows=categories.get(source.category)!.filter(l => l._id !== source._id && !rentalUnavailable(l) && powerCompatible(source,l) && packSize(l.title)>=packSize(source.title) && (l.itemType ?? deriveItemType(l.title)) === type && days >= (l.minimumRentalDays ?? 1));
+      const candidateRows=categories.get(source.category)!.filter(l => { const candidatePackSize=packSize(l.title); return l._id !== source._id && isPubliclyBookable(l) && candidatePackSize !== null && powerCompatible(source,l) && candidatePackSize>=sourcePackSize && (l.itemType ?? deriveItemType(l.title)) === type && days >= (l.minimumRentalDays ?? 1); });
       for(const listing of await decoratePublic(candidateRows))displayById.set(String(listing._id),listing);
       const score = (l: any) => {
         let score = redirect?.alternative.test(l.title) ? 100 : 0;
@@ -146,9 +197,10 @@ export const forCart = query({
       result[line.key] = [];
       for (const candidate of candidates) {
         const signature = candidate.components.map((c: any) => `${c.inventoryUnitId}:${c.qty}`).sort().join("|");
-        if (!signature || seen.has(signature) || retained.some(r => r.line.listingId === candidate._id && r.line.start === line.start && r.line.end === line.end)) continue;
+        if (!signature || seen.has(signature) || retained.some(r => r.line.listingId === candidate._id && r.line.start === line.start && r.line.end === line.end && r.line.pickupTime === line.pickupTime && r.line.returnTime === line.returnTime)) continue;
         // Do not replace glass/body with a known incompatible mount for this kit.
         const incompatible = retained.some(r => {
+          if (!rentalDatesOverlap(line, r.line)) return false;
           const otherType = r.listing.itemType ?? deriveItemType(r.listing.title);
           const lens = type === "lens" && otherType === "camera-body" ? candidate : otherType === "lens" && type === "camera-body" ? r.listing : null;
           const body = lens === candidate ? r.listing : candidate;
@@ -158,15 +210,15 @@ export const forCart = query({
         const units = new Set(candidate.components.map((c: any) => String(c.inventoryUnitId)));
         try {
           await assertRentalInventory(ctx, [{ ...line,listingId: candidate._id,qty:line.qty??1 }, ...retained.filter(r => r.listing.components.some(c => units.has(String(c.inventoryUnitId)))).map(r => ({ ...r.line, qty: r.line.qty??1 }))]);
-        } catch { continue; }
+        } catch (error) { if (!(error instanceof RentalInventoryUnavailableError)) return { status: "refresh_required" as const, results: {} }; continue; }
         const price = quote(candidate.pricing, days);
-        const total = price.total;
+        const total = Math.round(price.total * (line.qty ?? 1) * 100) / 100;
         const publicCandidate=displayById.get(String(candidate._id))??candidate;
         result[line.key].push({ listingId: candidate._id, slug: candidate.slug, title: publicCandidate.title, included:publicCandidate.rentalContents?.included??[],verifiedComponentContents:publicCandidate.verifiedComponentContents??[],heroImage: listingImages(candidate)[0] ?? null, imageSources: listingImages(candidate), days, perDay: Math.round(total/days*100)/100, total, deposit: candidate.depositAmount });
         seen.add(signature);
         if (result[line.key].length >= limit) break;
       }
     }
-    return result;
+    return { status: "ready" as const, results: result };
   },
 });

@@ -1,0 +1,20 @@
+import { v } from "convex/values";
+import { mutation, query } from "./_generated/server";
+import { reserveRentalCredit } from "./lib/rentalCreditFunding";
+
+export const seed = mutation({ args: {}, handler: async ctx => {
+  const now=Date.now();
+  const account=await ctx.db.insert("accounts",{email:"credit-atomic@example.invalid"} as any);
+  const booking=await ctx.db.insert("bookings",{accountId:account,status:"confirmed"} as any);
+  const addition=await ctx.db.insert("rental_additions",{bookingId:booking,customerAccountId:account,lineTotal:10,status:"prepared"} as any);
+  const credit=await ctx.db.insert("credits",{accountId:account,amount:10,remaining:10,currency:"GBP",kind:"refund",status:"active",createdAt:now-1000,expiresAt:now+86400000} as any);
+  return {account,booking,addition,credit};
+}});
+export const reserve = mutation({args:{account:v.id("accounts"),booking:v.id("bookings"),addition:v.id("rental_additions")},handler:async(ctx,args)=>{
+  const reservation=await reserveRentalCredit(ctx,{accountId:args.account,bookingId:args.booking,operationType:"addition",operationId:String(args.addition),requestedPence:1000});
+  if(!reservation)throw Error("Missing reservation");
+  await ctx.db.patch(args.addition,{creditOptIn:true,creditReservationId:reservation._id,creditAppliedPence:reservation.amountPence});
+  return reservation._id;
+}});
+export const inspect = query({args:{addition:v.id("rental_additions"),credit:v.id("credits")},handler:async(ctx,args)=>({addition:await ctx.db.get(args.addition),credit:await ctx.db.get(args.credit),reservations:await ctx.db.query("rental_credit_reservations").withIndex("by_operation",q=>q.eq("operationType","addition").eq("operationId",String(args.addition))).collect()})});
+export const erase = mutation({args:{addition:v.id("rental_additions")},handler:async(ctx,args)=>ctx.db.patch(args.addition,{creditOptIn:undefined,creditReservationId:undefined,creditAppliedPence:undefined})});

@@ -4,14 +4,40 @@ import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
 import { handleChat } from "@/lib/gaffer";
 import { CONTACT_EMAIL } from "@/lib/site";
-import { formatGafferEmailReply, hasSpecificModelQuoteMismatch, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, replyKeyFrom, senderFrom } from "@/lib/inboundEmail";
+import { emailAlternativeConsent, emailQuoteCustomerContext, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isGmailForwardingConfirmation, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
 import { minimumRentalBasketLines } from "../../../../../shared/gafferEmailQuote";
+import type { ResendDeliveryStatus } from "../../../../../shared/emailDeliveryStatus";
+import { redactAccountBearerLinks } from "../../../../../shared/redactAccountBearerLinks";
+import { emailHtmlToText } from "../../../../../shared/emailHtmlToText";
 
 export const runtime = "nodejs";
 export const maxDuration = 180;
 export const dynamic = "force-dynamic";
 
-const OWNER_EMAIL = "info@dbcinemarentals.com";
+const OWNER_EMAIL = CONTACT_EMAIL;
+
+function verifyResendSignature(req: NextRequest, raw: string): boolean {
+  const secret = process.env.RESEND_WEBHOOK_SECRET;
+  const id = req.headers.get("svix-id");
+  const timestamp = req.headers.get("svix-timestamp");
+  const signature = req.headers.get("svix-signature");
+  if (!secret || !id || !timestamp || !signature) return false;
+  const seconds = Number(timestamp);
+  if (!Number.isFinite(seconds) || Math.abs(Date.now() / 1000 - seconds) > 300) return false;
+  try {
+    const encodedSecret = secret.startsWith("whsec_") ? secret.slice(6) : secret;
+    const key = Buffer.from(encodedSecret, "base64");
+    const expected = createHmac("sha256", key).update(`${id}.${timestamp}.${raw}`).digest();
+    return signature.split(/\s+/).some((part) => {
+      const [version, value] = part.split(",", 2);
+      if (version !== "v1" || !value) return false;
+      const received = Buffer.from(value, "base64");
+      return received.length === expected.length && timingSafeEqual(received, expected);
+    });
+  } catch {
+    return false;
+  }
+}
 
 function headerValue(headers: any, key: string): string {
   if (!headers) return "";
@@ -21,22 +47,6 @@ function headerValue(headers: any, key: string): string {
   }
   const value = headers[key] ?? headers[key.toLowerCase()] ?? headers[key.toUpperCase()];
   return Array.isArray(value) ? value.join(" ") : typeof value === "string" ? value : "";
-}
-
-function htmlToText(html: string): string {
-  return String(html ?? "")
-    .replace(/<\s*(script|style)[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, " ")
-    .replace(/<\s*br\s*\/?>|<\/(?:p|div|li|tr|h[1-6])\s*>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;|&#160;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 function nameFrom(rawFrom: unknown): string | undefined {
@@ -54,12 +64,20 @@ function addressList(value: unknown): string[] {
   }).filter((part) => part.includes("@"));
 }
 
+function inboundRecipient(value: unknown): string {
+  const received = addressList(value)[0];
+  if (received) return received;
+  const configured = process.env.INBOUND_REPLY_ADDRESS?.trim().toLowerCase();
+  return configured && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(configured) ? configured : OWNER_EMAIL;
+}
+
 function referencesFrom(headers: any, field: string): string[] {
   return headerValue(headers, field).match(/<[^>]+>|[^\s,]+/g)?.filter(Boolean).slice(-20) ?? [];
 }
 
 type PriorEmailMessage = { providerId: string; subject: string; text: string; at: number };
 type InboundEmail = {
+  gmailLease?: { generation: number; historical: boolean };
   providerId: string;
   providerThreadId?: string;
   messageId?: string;
@@ -70,7 +88,10 @@ type InboundEmail = {
   to: string;
   subject: string;
   text: string;
+  noAutoReply?: boolean;
   replyThreadId?: any;
+  replyCapabilityKey?: string;
+  quarantineReason?: string;
   priorMessage?: PriorEmailMessage;
 };
 
@@ -79,33 +100,65 @@ async function processGafferInboundEmail(message: InboundEmail) {
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!secret || !url) return NextResponse.json({ error: "Inbound email storage is not configured." }, { status: 503 });
   if (!message.from || !message.text) return NextResponse.json({ ok: true, ignored: !message.from ? "no sender" : "empty body" });
-  if (message.from === OWNER_EMAIL && !message.providerId.startsWith("contact-form:")) {
+  if (message.from === OWNER_EMAIL.toLowerCase() && !message.providerId.startsWith("contact-form:")) {
     return NextResponse.json({ ok: true, ignored: "self mail" });
   }
+  const safeSubject = redactAccountBearerLinks(message.subject);
+  const safeText = redactAccountBearerLinks(message.text);
+  const forwardingConfirmation = isGmailForwardingConfirmation(message.from, safeSubject);
 
   const client = new ConvexHttpClient(url);
   let stored: any = null;
   let explicitlyRequestedHuman = false;
   try {
+    let replyThreadId: any;
+    let replyCapabilityKey: string | undefined;
+    let quarantineReason = message.quarantineReason;
+    let legacyPriorMessage = message.priorMessage;
+    const candidateReplyKey = message.replyCapabilityKey?.trim().toLowerCase();
+    if (candidateReplyKey && /^[a-f0-9]{24}$/.test(candidateReplyKey)) {
+      const resolved: any = await client.mutation(api.emailInbox.resolveReplyKey, {
+        secret,
+        replyKey: candidateReplyKey,
+        email: message.from,
+      });
+      if (resolved?.ok && (!message.replyThreadId || resolved.threadId === message.replyThreadId)) {
+        replyThreadId = resolved.threadId;
+        replyCapabilityKey = candidateReplyKey;
+      } else if (!resolved?.conflict && !message.replyThreadId) {
+        const followUp: any = await client.mutation(api.followUp.resolveInbound, { secret, replyKey: candidateReplyKey, email: message.from });
+        if (followUp?.ok) legacyPriorMessage = { providerId: `gaffer-follow-up:${candidateReplyKey}`, subject: followUp.original.subject, text: followUp.original.body, at: followUp.original.at };
+        else quarantineReason = "Reply address could not be safely matched";
+      } else {
+        quarantineReason = "Reply address could not be safely matched";
+      }
+    }
     stored = await client.mutation(api.emailInbox.ingest, {
       secret,
+      ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
       providerId: message.providerId,
+      ...(message.noAutoReply || forwardingConfirmation ? { noAutoReply: true } : {}),
       ...(message.providerThreadId ? { providerThreadId: message.providerThreadId } : {}),
       references: message.references,
       from: message.from,
       to: message.to,
-      subject: message.subject,
-      text: message.text,
+      subject: safeSubject,
+      text: safeText,
       ...(message.messageId ? { messageId: message.messageId } : {}),
       ...(message.inReplyTo ? { inReplyTo: message.inReplyTo } : {}),
-      ...(message.replyThreadId ? { replyThreadId: message.replyThreadId } : {}),
-      ...(message.priorMessage ? { priorMessage: message.priorMessage } : {}),
+      ...(replyThreadId && replyCapabilityKey ? { replyThreadId, replyCapabilityKey } : {}),
+      ...(quarantineReason ? { quarantineReason } : {}),
+      ...(legacyPriorMessage ? { priorMessage: { ...legacyPriorMessage, subject: redactAccountBearerLinks(legacyPriorMessage.subject), text: redactAccountBearerLinks(legacyPriorMessage.text) }, disableHeaderThreading: true } : {}),
     });
-    explicitlyRequestedHuman = isHumanHandoffRequested(message.subject, message.text);
+    if (message.noAutoReply || forwardingConfirmation || stored.quarantined) {
+      return NextResponse.json({ ok: true, stored: true, requiresAdminAction: true });
+    }
+    explicitlyRequestedHuman = isHumanHandoffRequested(safeSubject, safeText);
     const claim: any = await client.mutation(api.emailInbox.claimInbound, {
       secret,
       inboundId: stored.inboundId,
       humanRequested: explicitlyRequestedHuman,
+      ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
     });
     if (claim.state === "done") return NextResponse.json({ ok: true, duplicate: true });
     if (claim.state === "human_waiting") return NextResponse.json({ ok: true, humanRequested: true });
@@ -119,31 +172,37 @@ async function processGafferInboundEmail(message: InboundEmail) {
       );
     }
 
-    const assistant = await handleChat({ messages: claim.history, channel: "email", emailSubject: message.subject });
+    const assistant = await handleChat(
+      { messages: claim.history, channel: "email", emailSubject: safeSubject },
+      claim.rentalContext ?? null,
+    );
     if (!assistant?.reply?.trim() || assistant.reply.includes("The assistant isn't configured yet.")) {
       throw new Error("Gaffer could not produce an email reply");
     }
-    const customerEmailText = `${message.subject}\n${message.text}`;
-    const humanRequested = explicitlyRequestedHuman || assistant.humanRequested === true ||
-      hasSpecificModelQuoteMismatch(customerEmailText, assistant.enquiry);
     const quote = assistant.enquiry;
+    const customerEmailText = emailQuoteCustomerContext(safeSubject, claim.history ?? [], safeText);
+    const alternativeConsent = emailAlternativeConsent(safeSubject, claim.history ?? [], assistant.enquiry);
+    const alternativesAllowed = alternativeConsent.allowed;
+    const mismatchedQuote = hasSpecificModelQuoteMismatch(customerEmailText, assistant.enquiry, alternativesAllowed, alternativeConsent.history);
+    const humanRequested = explicitlyRequestedHuman || assistant.humanRequested === true || mismatchedQuote;
     const completeQuoteResolved = Boolean(quote?.timed && quote.start && quote.end && quote.complete && quote.stockVerified);
     const resolvedInquiry = !humanRequested && (assistant.resolvedInquiry === true || completeQuoteResolved);
     if (humanRequested) {
-      await client.mutation(api.emailInbox.markHumanRequested, { secret, inboundId: stored.inboundId });
+      await client.mutation(api.emailInbox.markHumanRequested, { secret, inboundId: stored.inboundId, ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
     }
     let preparedBasketUrl: string | undefined;
     const proposedLines = quote ? minimumRentalBasketLines(quote) : null;
-    if (quote?.timed && quote.start && quote.end && ((quote.complete && quote.stockVerified) || proposedLines)) {
+    const dateOnlyChecked = !!quote && !quote.timed && !quote.estimated && quote.availabilityWindow?.suggested === true;
+    if (!mismatchedQuote && quote && (quote.timed || dateOnlyChecked) && quote.start && quote.end && ((quote.complete && quote.stockVerified) || proposedLines)) {
       const lines = proposedLines ?? quote.requests.flatMap(request => request.lines.flatMap(line =>
-        Array.from({ length: Math.min(100, line.quantity) }, () => ({ listingId: line.listingId as any, start: Date.parse(quote.start + "T00:00:00Z"), end: Date.parse(quote.end + "T00:00:00Z"), pickupTime: quote.pickupTime, returnTime: quote.returnTime }))));
+        Array.from({ length: Math.min(100, line.quantity) }, () => ({ listingId: line.listingId as any, start: Date.parse(quote.start + "T00:00:00Z"), end: Date.parse(quote.end + "T00:00:00Z"), ...(quote.timed ? { pickupTime: quote.pickupTime, returnTime: quote.returnTime } : {}) }))));
       if (lines.length && lines.length <= 100) {
         const shareKey = createHmac("sha256", secret).update(`email-cart:${stored.inboundId}`).digest("base64url");
-        await client.mutation(api.emailInbox.prepareQuotedCart, { secret, inboundId: stored.inboundId, shareKey, lines: lines.map(line => ({ ...line, listingId: line.listingId as any })) });
+        await client.mutation(api.emailInbox.prepareQuotedCart, { secret, inboundId: stored.inboundId, shareKey, lines: lines.map(line => ({ ...line, listingId: line.listingId as any })), ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
         preparedBasketUrl = `https://dbcinemarentals.com/cart/quote/${shareKey}`;
       }
     }
-    const replyText = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText);
+    const replyText = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText, alternativesAllowed, alternativeConsent.history);
     const delivered: any = await client.action(api.emailInbox.sendAssistantReply, {
       secret,
       threadId: stored.threadId,
@@ -151,6 +210,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       text: replyText,
       humanRequested,
       resolvedInquiry,
+      ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
     });
     if (!delivered?.ok) {
       return NextResponse.json(
@@ -164,7 +224,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       // A failed answer needs visible human attention as well as a retry.
       {
         try {
-          await client.mutation(api.emailInbox.markHumanRequested, { secret, inboundId: stored.inboundId });
+          await client.mutation(api.emailInbox.markHumanRequested, { secret, inboundId: stored.inboundId, ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
         } catch { /* don't replace the original delivery error */ }
       }
       try {
@@ -172,6 +232,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
           secret,
           inboundId: stored.inboundId,
           error: String((error as any)?.message ?? error),
+          ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
         });
       } catch { /* the provider retries if this request returns 5xx */ }
     }
@@ -180,8 +241,53 @@ async function processGafferInboundEmail(message: InboundEmail) {
   }
 }
 
-async function processResendEmail(_req: NextRequest, _raw: string) {
-  return NextResponse.json({ error: "Resend inbound email is disabled. Gmail sync is the active mailbox connection." }, { status: 410 });
+async function processResendEmail(req: NextRequest, raw: string) {
+  if (!process.env.INBOUND_EMAIL_SECRET || !process.env.NEXT_PUBLIC_CONVEX_URL) {
+    return NextResponse.json({ error: "Inbound email storage is not configured." }, { status: 503 });
+  }
+  if (!verifyResendSignature(req, raw)) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  let event: any;
+  try { event = JSON.parse(raw); } catch { return NextResponse.json({ error: "bad payload" }, { status: 400 }); }
+  const eventName = String(event?.type ?? "");
+  const deliveryStatusByEvent: Record<string, ResendDeliveryStatus | "sent"> = {
+    "email.sent": "sent",
+    "email.delivered": "delivered",
+    "email.delivery_delayed": "delivery_delayed",
+    "email.bounced": "bounced",
+    "email.suppressed": "suppressed",
+    "email.failed": "failed",
+    "email.complained": "complained",
+  };
+  const deliveryStatus = deliveryStatusByEvent[eventName];
+  if (deliveryStatus) {
+    const resendEmailId = String(event?.data?.email_id ?? "").trim();
+    const webhookEventId = String(req.headers.get("svix-id") ?? "").trim();
+    if (!resendEmailId || !webhookEventId) return NextResponse.json({ error: "missing delivery event identity" }, { status: 400 });
+    const date = Date.parse(String(event?.data?.created_at ?? event?.created_at ?? ""));
+    const detail = event?.data?.bounce?.message ?? event?.data?.suppressed?.message ??
+      event?.data?.failed?.message ?? event?.data?.failed?.reason ?? event?.data?.reason;
+    const reason = typeof detail === "string" ? detail.replace(/[\r\n\t]+/g, " ").trim().slice(0, 500) : undefined;
+    const client = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL);
+    try {
+      const result: any = await client.mutation(api.emailInbox.recordResendDeliveryEvent, {
+        secret: process.env.INBOUND_EMAIL_SECRET,
+        webhookEventId,
+        resendEmailId,
+        eventType: deliveryStatus,
+        recipients: addressList(event?.data?.to).slice(0, 25),
+        from: String(event?.data?.from ?? ""),
+        occurredAt: Number.isFinite(date) ? date : Date.now(),
+        ...(typeof event?.data?.message_id === "string" ? { messageId: event.data.message_id } : {}),
+        ...(reason ? { reason } : {}),
+      });
+      return NextResponse.json({ ok: true, ...result });
+    } catch (error) {
+      console.error("[email/inbound] could not record Resend delivery status", String((error as any)?.message ?? error));
+      return NextResponse.json({ error: "delivery status could not be recorded" }, { status: 503, headers: { "Retry-After": "120" } });
+    }
+  }
+  if (eventName === "email.received") return NextResponse.json({ error: "Resend inbound email is disabled. Gmail sync is the active mailbox connection." }, { status: 410 });
+  return NextResponse.json({ ok: true, ignored: "event type" });
 }
 
 async function processLegacyFollowUp(req: NextRequest, raw: string, secret: string) {
@@ -189,11 +295,11 @@ async function processLegacyFollowUp(req: NextRequest, raw: string, secret: stri
   let payload: any;
   try { payload = JSON.parse(raw); } catch { return NextResponse.json({ error: "bad payload" }, { status: 400 }); }
   const msg = payload?.data ?? payload;
-  const replyKey = replyKeyFrom(...recipientCandidates(msg));
-  if (!replyKey) return NextResponse.json({ ok: true, ignored: "no reply key" });
+  const replyRoute = inboundReplyRoute(process.env.INBOUND_REPLY_ADDRESS, ...recipientCandidates(msg));
+  if (replyRoute.kind === "none") return NextResponse.json({ ok: true, ignored: "no reply key" });
   const email = senderFrom(msg);
   if (!email) return NextResponse.json({ ok: true, ignored: "no sender" });
-  const body = newTextOnly(plainBody(msg) || htmlToText(msg?.html ?? msg?.HtmlBody ?? msg?.["body-html"] ?? ""));
+  const body = newTextOnly(plainBody(msg) || emailHtmlToText(msg?.html ?? msg?.HtmlBody ?? msg?.["body-html"] ?? ""));
   if (!body) return NextResponse.json({ ok: true, ignored: "empty body" });
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!url) return NextResponse.json({ error: "not configured" }, { status: 503 });
@@ -201,13 +307,18 @@ async function processLegacyFollowUp(req: NextRequest, raw: string, secret: stri
   const headers = msg?.headers ?? msg?.Headers ?? {};
   const messageId = headerValue(headers, "message-id") || String(msg?.message_id ?? msg?.MessageId ?? "").trim();
   const subject = String(msg?.subject ?? msg?.Subject ?? "Customer email reply").trim().slice(0, 500);
+  if (replyRoute.kind === "quarantine") {
+    const providerHash = messageId || createHash("sha256").update(`${email}\0${subject}\0${body}`).digest("hex");
+    return processGafferInboundEmail({ providerId: `gaffer-quarantine:${providerHash}`, from: email, to: inboundRecipient(msg?.to ?? msg?.To ?? msg?.envelope?.to), subject, text: body, references: [], quarantineReason: "Conflicting or invalid reply addresses" });
+  }
+  const replyKey = replyRoute.key;
   const providerHash = messageId || createHash("sha256").update(`${email}\0${replyKey}\0${subject}\0${body}`).digest("hex");
   const providerId = `gaffer-reply:${replyKey}:${providerHash}`;
   const client = new ConvexHttpClient(url);
   try {
     const resolved: any = await client.mutation(api.emailInbox.resolveReplyKey, { secret, replyKey, email });
     if (resolved.ok) {
-      const recipient = addressList(msg?.to ?? msg?.To ?? msg?.envelope?.to)[0] ?? `gaffer+${replyKey}@${process.env.INBOUND_EMAIL_DOMAIN ?? "dbcinemarentals.com"}`;
+      const recipient = inboundRecipient(msg?.to ?? msg?.To ?? msg?.envelope?.to);
       return processGafferInboundEmail({
         providerId,
         messageId: messageId || undefined,
@@ -219,12 +330,15 @@ async function processLegacyFollowUp(req: NextRequest, raw: string, secret: stri
         subject,
         text: body,
         replyThreadId: resolved.threadId,
+        replyCapabilityKey: replyKey,
       });
     }
 
+    if (resolved.conflict) return processGafferInboundEmail({ providerId, from: email, to: inboundRecipient(msg?.to ?? msg?.To ?? msg?.envelope?.to), subject, text: body, references: [], quarantineReason: "Reply address could not be safely matched" });
+
     const followUp: any = await client.mutation(api.followUp.resolveInbound, { secret, replyKey, email });
-    if (!followUp.ok) return NextResponse.json({ ok: true, ignored: "unknown reply address" });
-    const recipient = addressList(msg?.to ?? msg?.To ?? msg?.envelope?.to)[0] ?? `gaffer+${replyKey}@${process.env.INBOUND_EMAIL_DOMAIN ?? "dbcinemarentals.com"}`;
+    if (!followUp.ok) return processGafferInboundEmail({ providerId, from: email, to: inboundRecipient(msg?.to ?? msg?.To ?? msg?.envelope?.to), subject, text: body, references: [], quarantineReason: "Reply address could not be safely matched" });
+    const recipient = inboundRecipient(msg?.to ?? msg?.To ?? msg?.envelope?.to);
     return processGafferInboundEmail({
       providerId,
       messageId: messageId || undefined,
@@ -275,34 +389,42 @@ async function processContactFormReply(raw: string) {
   });
 }
 
-async function processGmailWorkerMessage(raw: string) {
-  let payload: any;
-  try { payload = JSON.parse(raw); } catch { return NextResponse.json({ error: "bad Gmail worker payload" }, { status: 400 }); }
-  const message = payload?.message;
+async function processGmailMessage(raw: string) {
+  if (process.env.GMAIL_INBOUND_ENABLED !== "true") return NextResponse.json({ error: "Gmail inbound is disabled" }, { status: 503 });
+  let message: any;
+  let gmailLease: any;
+  let source: unknown;
+  try { const payload = JSON.parse(raw); message = payload?.message; gmailLease = payload?.gmailLease; source = payload?.source; } catch { return NextResponse.json({ error: "bad Gmail payload" }, { status: 400 }); }
+  if (!Number.isSafeInteger(gmailLease?.generation) || gmailLease.generation < 1 || typeof gmailLease.historical !== "boolean") return NextResponse.json({ error: "invalid Gmail lease" }, { status: 400 });
+  if (gmailLease.historical && message?.noAutoReply !== true) return NextResponse.json({ error: "historical Gmail cannot trigger replies" }, { status: 400 });
+  const providerId = typeof message?.providerId === "string" ? message.providerId : "";
+  const from = typeof message?.from === "string" ? message.from.trim().toLowerCase() : "";
+  const to = typeof message?.to === "string" ? message.to.trim().toLowerCase() : "";
+  const text = typeof message?.text === "string" ? newTextOnly(message.text).trim() : "";
   const emailPattern = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-  const header = (value: unknown) => typeof value === "string" && value.length <= 512 && !/[\r\n]/.test(value) ? value : undefined;
-  if (payload?.source !== "gmail" || !message || typeof message !== "object" ||
-      typeof message.providerId !== "string" || !/^gmail:[A-Za-z0-9_-]{1,200}$/.test(message.providerId) ||
-      typeof message.providerThreadId !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(message.providerThreadId) ||
-      typeof message.from !== "string" || !emailPattern.test(message.from) ||
-      typeof message.to !== "string" || !emailPattern.test(message.to) ||
-      typeof message.subject !== "string" || message.subject.length > 500 ||
-      typeof message.text !== "string" || message.text.length > 50_000 ||
-      !Array.isArray(message.references) || message.references.length > 20 ||
-      message.references.some((item: unknown) => !header(item))) {
-    return NextResponse.json({ error: "invalid Gmail worker payload" }, { status: 400 });
+  const safeHeader = (value: unknown) => typeof value === "string" && value.length <= 512 && !/[\r\n]/.test(value);
+  if (source !== "gmail" || !message || typeof message !== "object" || !/^gmail:[A-Za-z0-9_-]{1,255}$/.test(providerId) || !emailPattern.test(from) || !emailPattern.test(to) || !text || text.length > 50_000 || typeof message.subject !== "string" || message.subject.length > 500) {
+    return NextResponse.json({ error: "invalid Gmail payload" }, { status: 400 });
   }
+  if (from === OWNER_EMAIL.toLowerCase()) return NextResponse.json({ ok: true, ignored: "self mail" });
+  const references = Array.isArray(message.references) && message.references.length <= 20 && message.references.every(safeHeader) ? message.references as string[] : [];
+  if (Array.isArray(message.references) && (message.references.length > 20 || !message.references.every(safeHeader))) return NextResponse.json({ error: "invalid Gmail headers" }, { status: 400 });
+  if (message.messageId !== undefined && !safeHeader(message.messageId)) return NextResponse.json({ error: "invalid Gmail message ID" }, { status: 400 });
+  if (message.inReplyTo !== undefined && !safeHeader(message.inReplyTo)) return NextResponse.json({ error: "invalid Gmail reply header" }, { status: 400 });
+  if (message.providerThreadId !== undefined && (typeof message.providerThreadId !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(message.providerThreadId))) return NextResponse.json({ error: "invalid Gmail thread ID" }, { status: 400 });
+  const recipients = Array.isArray(message.recipients) ? message.recipients : [];
+  const invalidRecipients = recipients.length > 30 || recipients.some((value: unknown) => typeof value !== "string" || value.length > 4096);
+  const replyRoute = invalidRecipients ? { kind: "quarantine" as const } : inboundReplyRoute(process.env.INBOUND_REPLY_ADDRESS, to, recipients);
   return processGafferInboundEmail({
-    providerId: message.providerId,
-    providerThreadId: message.providerThreadId,
-    ...(header(message.messageId) ? { messageId: message.messageId } : {}),
-    ...(header(message.inReplyTo) ? { inReplyTo: message.inReplyTo } : {}),
-    references: message.references,
-    from: message.from.trim().toLowerCase(),
+    providerId, from, to, text, references, gmailLease: { generation: gmailLease.generation, historical: gmailLease.historical },
+    ...(message.noAutoReply === true ? { noAutoReply: true } : {}),
+    ...(typeof message.providerThreadId === "string" && /^[A-Za-z0-9_-]{1,255}$/.test(message.providerThreadId) ? { providerThreadId: message.providerThreadId } : {}),
+    subject: message.subject.replace(/[\r\n\t]+/g, " ").slice(0, 500),
     ...(typeof message.name === "string" && message.name.length <= 120 ? { name: message.name } : {}),
-    to: message.to.trim().toLowerCase(),
-    subject: message.subject.trim(),
-    text: newTextOnly(message.text),
+    ...(typeof message.messageId === "string" && message.messageId.length <= 512 ? { messageId: message.messageId } : {}),
+    ...(typeof message.inReplyTo === "string" && message.inReplyTo.length <= 512 ? { inReplyTo: message.inReplyTo } : {}),
+    ...(replyRoute.kind === "reply" ? { replyCapabilityKey: replyRoute.key } : {}),
+    ...(replyRoute.kind === "quarantine" ? { quarantineReason: "Conflicting or invalid reply addresses" } : {}),
   });
 }
 
@@ -320,9 +442,9 @@ export async function POST(req: NextRequest) {
   const legacySecret = process.env.INBOUND_EMAIL_SECRET;
   if (legacySecret) {
     if (hasContactWorkerAuthorization(req, legacySecret)) {
-      if (req.nextUrl.pathname === "/api/email/inbound" && req.headers.get("content-type")?.includes("application/json")) {
-        try { if (JSON.parse(raw)?.source === "gmail") return processGmailWorkerMessage(raw); } catch { /* contact form validation returns a bad payload response */ }
-      }
+      try {
+        if (JSON.parse(raw)?.source === "gmail") return processGmailMessage(raw);
+      } catch { return NextResponse.json({ error: "bad payload" }, { status: 400 }); }
       return processContactFormReply(raw);
     }
     const legacy = await processLegacyFollowUp(req, raw, legacySecret);

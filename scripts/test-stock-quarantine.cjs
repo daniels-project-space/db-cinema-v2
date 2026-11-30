@@ -1,0 +1,54 @@
+const assert = require('node:assert/strict');
+const { load, db, put } = require('./lib/rentalTestHarness.cjs');
+const quarantine = load('convex/lib/sharedStockQuarantine.ts');
+const sync = load('convex/lib/shared_stock_sync.ts');
+const freshness = load('convex/sync.ts');
+const ctx = { db };
+
+(async () => {
+  const now = Date.now();
+  put('rmv2_sync_state', { key: 'shared-stock-v1', status: 'ok', lastSyncedAt: now, cursor: JSON.stringify({ checkedAt: now }) });
+  delete process.env.SHARED_STOCK_QUARANTINE_EXPERIMENTAL;
+  assert.equal(await sync.hasFreshSharedStock(ctx, now), true);
+  const fingerprint = 'a'.repeat(64);
+  await quarantine.openStockQuarantine(ctx, 'booking-one', 3, fingerprint);
+  assert.deepEqual(await quarantine.readStockQuarantine(ctx), { generation: 1, blocked: true });
+  await quarantine.openStockQuarantine(ctx, 'booking-one', 2);
+  await quarantine.openStockQuarantine(ctx, 'booking-one', 3, 'b'.repeat(64));
+  const first = await db.query('shared_stock_quarantine').withIndex('by_booking', q => q.eq('bookingId', 'booking-one')).first();
+  assert.equal(first.evidenceFingerprint, undefined, 'Conflicting evidence invalidates the original fingerprint');
+  assert.equal(first.evidenceConflict, true);
+  assert.deepEqual(await quarantine.readStockQuarantine(ctx), { generation: 2, blocked: true });
+  await quarantine.openStockQuarantine(ctx, 'booking-one', 3, fingerprint);
+  assert.equal(first.evidenceConflict, true, 'Replaying either fingerprint cannot clear the conflict');
+  assert.deepEqual(await quarantine.readStockQuarantine(ctx), { generation: 2, blocked: true });
+  await quarantine.openStockQuarantine(ctx, 'booking-two', 1);
+  await quarantine.openStockQuarantine(ctx, 'booking-one', 4);
+  assert.equal(first.evidenceFingerprint, undefined, 'A new revision cannot inherit old evidence');
+  assert.equal(first.evidenceConflict, undefined, 'A new revision is evaluated independently');
+  assert.deepEqual(await quarantine.readStockQuarantine(ctx), { generation: 4, blocked: true });
+  assert.equal(await sync.hasFreshSharedStock(ctx, now), true, 'The experimental guard defaults off');
+  process.env.SHARED_STOCK_QUARANTINE_EXPERIMENTAL = 'true';
+  assert.equal(await sync.hasFreshSharedStock(ctx, now), false);
+  assert.equal(await freshness.sharedStockSyncFreshness.handler(ctx, { maxAgeMs: 300000 }), null);
+  const state = await db.query('rmv2_sync_state').withIndex('by_key', q => q.eq('key', 'shared-stock-v1')).first();
+  await db.patch(state._id, { status: 'ok', lastSyncedAt: now + 1, cursor: JSON.stringify({ checkedAt: now + 1 }) });
+  assert.equal(await sync.hasFreshSharedStock(ctx, now + 1), false, 'A new snapshot cannot clear an open fence');
+  await assert.rejects(quarantine.openStockQuarantine(ctx, 'booking-one', -1), /Invalid/);
+  await assert.rejects(quarantine.openStockQuarantine(ctx, 'booking-one', 5, 'invalid'), /Invalid/);
+  const generation = await db.query('shared_stock_quarantine_generation').withIndex('by_key', q => q.eq('key', 'shared-stock')).first();
+  const previousGeneration = generation.generation;
+  for (const invalid of [-2, 0, Number.MAX_SAFE_INTEGER]) {
+    generation.generation = invalid;
+    await assert.rejects(quarantine.openStockQuarantine(ctx, 'invalid-generation-booking', 1, fingerprint), /Invalid stock quarantine generation/);
+    assert.equal(await db.query('shared_stock_quarantine').withIndex('by_booking', q => q.eq('bookingId', 'invalid-generation-booking')).first(), null);
+  }
+  generation.generation = previousGeneration;
+  const oldCheck = await freshness.beginSharedStockCheck.handler(ctx, {});
+  await quarantine.openStockQuarantine(ctx, 'booking-three', 1, 'c'.repeat(64));
+  assert.equal(state.status, 'error', 'Opening another quarantine invalidates any earlier stock snapshot');
+  assert.equal(state.stockCheckFailureSequence, oldCheck, 'An in-flight check is superseded atomically');
+  await assert.rejects(freshness.applySharedStock.handler(ctx, { checkSequence: oldCheck, snapshot: { version: 2, turnaroundBufferMinutes: 60, checkedAt: Date.now(), stockReviewEpoch: 1, units: [] } }), /newer stock check failed/);
+  delete process.env.SHARED_STOCK_QUARANTINE_EXPERIMENTAL;
+  console.log('PASS staged stock quarantine: indexed per-booking revision fences, idempotent replay, monotonic generation, multiple risks and cached freshness fail closed; guard defaults off.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,15 +1,16 @@
-import { stockRequest, stockRequestFields } from "./lib/stockRequest";
+import { stockRequest, stockRequestFields, validateCartStockItems } from "./lib/stockRequest";
 import { stockTimePrecision, stockWindow, capacityBands, intersectCapacity, windowCapacity, rentalSlots, type CapacityBand } from "./lib/stockWindows";
+import { hasFreshSharedStock } from "./lib/shared_stock_sync";
 import { rentalWindow, RENTAL_TIME_SLOTS, londonRentalInstant } from "../shared/rentalWindow";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
-import { rentalUnavailable } from "./lib/marketingInventory";
 import { reservationOccupancy } from "./lib/reservationOccupancy";
 import { inventoryCapacity } from "./lib/inventoryCapacity";
+import { hasUnknownBasketInventory, isPubliclyBookable } from "./lib/bookability";
 
 const DAY = 86400000;
 
-function dayRange(startMs: number, endMs: number): string[] {
+export function dayRange(startMs: number, endMs: number): string[] {
   const out: string[] = [];
   const d = new Date(startMs);
   d.setUTCHours(0, 0, 0, 0);
@@ -22,23 +23,40 @@ function dayRange(startMs: number, endMs: number): string[] {
   return out;
 }
 
-export function blockedSet(raw: string[]): Set<string> {
-  const set = new Set<string>();
-  for (const entry of raw) {
-    if (/^\d{4}-\d{2}-\d{2}/.test(entry)) {
-      set.add(entry.slice(0, 10));
-      continue;
+type BlockedDates = { has(day: string): boolean };
+
+export function blockedSet(raw: string[]): BlockedDates {
+  const ranges: Array<{from: string; to: string}> = [];
+  let unknown = !Array.isArray(raw);
+  const date = (value: unknown): string | null => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(value)) return null;
+    if (value.length > 10 && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value) || !Number.isFinite(Date.parse(value)))) return null;
+    const label = value.slice(0, 10), parsed = Date.parse(`${label}T00:00:00Z`);
+    return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === label ? label : null;
+  };
+  for (const entry of Array.isArray(raw) ? raw : []) {
+    let from: string | null = null, to: string | null = null;
+    if (typeof entry === "string" && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(entry)) {
+      from = to = date(entry);
+    } else {
+      try {
+        const value = JSON.parse(entry);
+        if (value && typeof value === "object" && !Array.isArray(value)) {
+          const keys = ["from", "start", "date", "to", "end"].filter(key => Object.prototype.hasOwnProperty.call(value, key));
+          const valid = keys.length > 0 && keys.every(key => date(value[key]) !== null);
+          const start = date(value.from ?? value.start ?? value.date);
+          const end = date(value.to ?? value.end ?? value.from ?? value.start ?? value.date);
+          const conflicting = (value.from !== undefined && value.start !== undefined && date(value.from) !== date(value.start)) ||
+            (value.to !== undefined && value.end !== undefined && date(value.to) !== date(value.end)) ||
+            (value.date !== undefined && start !== null && end !== null && (date(value.date)! < start || date(value.date)! > end));
+          if (valid && !conflicting) { from = start; to = end; }
+        }
+      } catch {}
     }
-    try {
-      const o = JSON.parse(entry);
-      const from = o.from ?? o.start ?? o.date;
-      const to = o.to ?? o.end ?? from;
-      if (from) for (const day of dayRange(Date.parse(from), Date.parse(to))) set.add(day);
-    } catch {
-      /* ignore */
-    }
+    if (!from || !to || from > to) unknown = true;
+    else ranges.push({from, to});
   }
-  return set;
+  return {has: day => unknown || ranges.some(range => range.from <= day && day <= range.to)};
 }
 
 export type Iv = { start: number; end: number; qty: number; endExclusive?: boolean };
@@ -49,6 +67,7 @@ export type AvailabilityReadCache = {
   reservationsByUnit: Map<string, Promise<any[]>>;
   occupancyByReservationId: Map<string, Promise<Iv | null>>;
   stockTimePrecision?: Promise<boolean>;
+  sharedStockFresh?: Promise<boolean>;
 };
 
 export function createAvailabilityReadCache(): AvailabilityReadCache {
@@ -133,13 +152,17 @@ export async function listingAvailability(
   },
   cache?: AvailabilityReadCache,
 ) {
+  stockWindow({ start, end, pickupTime, returnTime }, false);
+  const stockFresh = cache
+    ? await (cache.sharedStockFresh ??= hasFreshSharedStock(ctx))
+    : await hasFreshSharedStock(ctx);
+  if (!stockFresh) return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
   const precision = cache
     ? await (cache.stockTimePrecision ??= stockTimePrecision(ctx))
     : await stockTimePrecision(ctx);
   const window = stockWindow({ start, end, pickupTime, returnTime }, precision);
   const l = await getAvailabilityListing(ctx, listingId, cache);
-  if (!l || rentalUnavailable(l)) return { available: 0, owned: 0 };
-  if (!l.components.length || l.components.some((c: any) => !Number.isSafeInteger(c.qty) || c.qty < 1)) return { available: 0, owned: 0 };
+  if (!isPubliclyBookable(l)) return { available: 0, owned: 0 };
   const requested = dayRange(start, end);
   if (requested.some((d) => blockedSet(l.unavailableDates ?? []).has(d)))
     return { available: 0, owned: 0, blocked: true };
@@ -169,10 +192,11 @@ export const forListing = query({
   args: stockRequestFields,
   handler: async (ctx, request) => {
     const {listingId,start,end}=request;
+    stockWindow(request,false);
+    if (!await hasFreshSharedStock(ctx)) return { available: 0, owned: 0, stockStatus: "refresh_required" as const };
     const window=stockWindow(request,await stockTimePrecision(ctx));
     const l = await ctx.db.get(listingId);
-    if (!l || rentalUnavailable(l)) return { available: 0, owned: 0 };
-    if (!l.components.length || l.components.some(c => !Number.isSafeInteger(c.qty) || c.qty < 1)) return { available: 0, owned: 0 };
+    if (!isPubliclyBookable(l)) return { available: 0, owned: 0 };
     const requested = dayRange(start, end);
     if (requested.some((d) => blockedSet(l.unavailableDates ?? []).has(d)))
       return { available: 0, owned: 0, blocked: true };
@@ -198,13 +222,19 @@ export const forListing = query({
  * cart lines (respecting each bundle's BOM qty) plus site + Hygglo + subscription
  * reservations, then flags every listing that pushes any shared unit over stock.
  */
-export const forCart = query({
-  args: {
-    items: v.array(stockRequest),
-  },
-  handler: async (ctx, { items }) => {
-    if (items.length === 0) return {};
-    if(items.length>100)throw Error("Basket is too large");
+async function cartAvailability(ctx: any, items: any[]) {
+    validateCartStockItems(items);
+    if (items.length === 0) return { grouped: {}, lines: [] };
+    const demandedFor = (listingId: string) => items.reduce((sum, item) => sum + (String(item.listingId) === listingId ? (item.qty ?? 1) : 0), 0);
+    if (!await hasFreshSharedStock(ctx)) {
+      const lines = items.map(item => ({
+      available: 0,
+      demanded: item.qty ?? 1,
+      ok: null,
+      stockStatus: "refresh_required" as const,
+      }));
+      return { grouped: Object.fromEntries(items.map(item => [String(item.listingId), { ...lines[0], demanded: demandedFor(String(item.listingId)) }])), lines };
+    }
     const precision=await stockTimePrecision(ctx);
     const invalid = new Set<string>();
     const windows=items.map(i=>{try{return stockWindow(i,precision);}catch(error){if(!(error instanceof Error)||error.message!=="Return must be after pickup")throw error;invalid.add(String(i.listingId));return stockWindow({start:i.start,end:i.end},false);}});
@@ -212,17 +242,19 @@ export const forCart = query({
     const hi = Math.max(...windows.map(i=>i.end));
 
     // resolve each cart line's components
-    const lines: { listingId: string; start: number; end: number; qty:number; comps: any[] }[] = [];
+    const lines: { index:number; listingId: string; start: number; end: number; qty:number; comps: any[] }[] = [];
+    const unknownDemand: {start:number;end:number}[] = [];
     for (const [index,it] of items.entries()) {
-      if(!Number.isSafeInteger(it.qty??1)||(it.qty??1)<1||(it.qty??1)>100)throw Error("Invalid rental quantity");
       const l = await ctx.db.get(it.listingId);
-      if (!l || rentalUnavailable(l) || !l.components.length || l.components.some(c => !Number.isSafeInteger(c.qty) || c.qty < 1) ||
-          dayRange(it.start, it.end).some(d => blockedSet(l.unavailableDates ?? []).has(d))) {
+      if (hasUnknownBasketInventory(l)) unknownDemand.push(windows[index]);
+      if (!isPubliclyBookable(l) ||
+          dayRange(it.start, it.end).some(d => blockedSet(l.unavailableDates ?? []).has(d)) ||
+          (it.pickupTime && it.returnTime && it.start === it.end && it.returnTime <= it.pickupTime)) {
         invalid.add(it.listingId);
       } else {
         const components=new Map<string,number>();
         for(const c of l.components)components.set(String(c.inventoryUnitId),(components.get(String(c.inventoryUnitId))??0)+c.qty);
-        lines.push({ listingId: it.listingId, ...windows[index], qty:it.qty??1, comps:[...components].map(([inventoryUnitId,qty])=>({inventoryUnitId,qty})) });
+        lines.push({ index, listingId: it.listingId, ...windows[index], qty:it.qty??1, comps:[...components].map(([inventoryUnitId,qty])=>({inventoryUnitId,qty})) });
       }
     }
 
@@ -255,22 +287,46 @@ export const forCart = query({
       if (g) g.push(ln);
       else groups.set(ln.listingId, [ln]);
     }
-    const result: Record<string, { available: number; demanded: number; ok: boolean }> = {};
-    for (const id of invalid) result[id] = { available: 0, demanded: items.filter(i => i.listingId === id).length, ok: false };
+    const result: Record<string, { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required" }> = {};
+    const perLine: { available: number; demanded: number; ok: boolean | null; stockStatus?: "refresh_required" }[] = items.map((item, index) => ({ available: 0, demanded: item.qty ?? 1, ok: false }));
+    for (const ln of lines) {
+      if (unknownDemand.some(window => window.start < ln.end && window.end > ln.start)) { perLine[ln.index] = {available:0,demanded:ln.qty,ok:null,stockStatus:"refresh_required"}; continue; }
+      const ok = ln.comps.every(c => peak(overlappingIntervals([...resIvs[c.inventoryUnitId], ...cartIvs[c.inventoryUnitId]], ln.start, ln.end, true)) <= owned[c.inventoryUnitId]);
+      const available = Math.min(...ln.comps.map(c => Math.floor(Math.max(0, owned[c.inventoryUnitId] - peak(overlappingIntervals(resIvs[c.inventoryUnitId], ln.start, ln.end, true))) / c.qty)));
+      perLine[ln.index] = { available, demanded: ln.qty, ok };
+    }
+    for (const id of invalid) result[id] = { available: 0, demanded: demandedFor(String(id)), ok: false };
     for (const [listingId, g] of groups) {
       if (invalid.has(listingId)) continue;
+      if (g.some(ln => perLine[ln.index].ok === null)) { result[listingId] = {available:0,demanded:demandedFor(listingId),ok:null,stockStatus:"refresh_required"}; continue; }
       const ok = g.every(ln => ln.comps.every(c =>
         peak(overlappingIntervals([...resIvs[c.inventoryUnitId], ...cartIvs[c.inventoryUnitId]], ln.start, ln.end,true)) <= owned[c.inventoryUnitId]));
       const available = Math.min(...g.flatMap(ln => ln.comps.map(c =>
         Math.floor(Math.max(0, owned[c.inventoryUnitId] - peak(overlappingIntervals(resIvs[c.inventoryUnitId], ln.start, ln.end,true))) / c.qty))));
-      result[listingId] = { available, demanded: g.length, ok };
+      result[listingId] = { available, demanded: demandedFor(listingId), ok };
     }
-    return result;
-  },
+    return { grouped: result, lines: perLine };
+}
+
+export const forCart = query({
+  args: { items: v.array(stockRequest) },
+  handler: async (ctx, { items }) => (await cartAvailability(ctx, items)).grouped,
+});
+
+export const forCartLines = query({
+  args: { items: v.array(stockRequest) },
+  handler: async (ctx, { items }) => cartAvailability(ctx, items),
 });
 
 const NEXT_AVAILABLE_DAYS = 90;
-const MAX_RENTAL_DAYS = 365;
+const NEXT_AVAILABILITY_RESERVATION_LIMIT = 1000;
+
+function reservationNeedsInspection(row: any, endFloor: number): boolean {
+  if (!["confirmed", "active", "hold"].includes(row.status)) return false;
+  if (!Number.isSafeInteger(row.start) || !Number.isSafeInteger(row.end) || row.end < row.start ||
+      row.endExclusive && row.end === row.start || !Number.isSafeInteger(row.qty) || row.qty < 1) return true;
+  return row.end >= endFloor;
+}
 
 type NextAvailabilityLine = {
   request: any;
@@ -280,7 +336,7 @@ type NextAvailabilityLine = {
   window: Iv;
   invalidTimeOrder: boolean;
   blockedNow: boolean;
-  blockedDates: Set<string>;
+  blockedDates: BlockedDates;
   inventoryValid: boolean;
 };
 
@@ -316,15 +372,23 @@ export const nextAvailableForCart = query({
       !Number.isSafeInteger(index) || index < 0 || index >= items.length
     ) || new Set(lineIndices).size !== lineIndices.length) throw Error("Invalid next availability request");
     if (!lineIndices.length) return [];
+    for (const item of items) {
+      stockWindow({start:item.start,end:item.end},false);
+      if (!Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1 || (item.qty ?? 1) > 100) throw Error("Invalid next availability rental dates or quantity");
+    }
+    if (!await hasFreshSharedStock(ctx)) return lineIndices.map(lineIndex => ({
+      lineIndex,
+      currentlyAvailable: false,
+      suggestion: null,
+      searchedDays: NEXT_AVAILABLE_DAYS,
+      stockStatus: "refresh_required" as const,
+    }));
 
     const now = Date.now();
     const today = new Date(new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(now)) + "T00:00:00.000Z").getTime();
     const precision = await stockTimePrecision(ctx);
     const listingRecords = new Map<string, any>();
     for (const item of items) {
-      if (!Number.isSafeInteger(item.start) || !Number.isSafeInteger(item.end) || item.start % DAY !== 0 || item.end % DAY !== 0 ||
-          item.end < item.start || item.end - item.start > MAX_RENTAL_DAYS * DAY ||
-          !Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1 || (item.qty ?? 1) > 100) throw Error("Invalid next availability rental dates or quantity");
       const id = String(item.listingId);
       if (!listingRecords.has(id)) listingRecords.set(id, await ctx.db.get(item.listingId));
     }
@@ -333,8 +397,7 @@ export const nextAvailableForCart = query({
       const listing = listingRecords.get(String(request.listingId));
       const requirements = new Map<string, number>();
       const components = listing?.components;
-      const inventoryValid = !!listing && !rentalUnavailable(listing) && Array.isArray(components) && components.length > 0 &&
-        components.every((component: any) => Number.isSafeInteger(component.qty) && component.qty > 0);
+      const inventoryValid = isPubliclyBookable(listing);
       if (inventoryValid) for (const component of components) {
         const unitId = String(component.inventoryUnitId);
         requirements.set(unitId, (requirements.get(unitId) ?? 0) + component.qty);
@@ -360,23 +423,21 @@ export const nextAvailableForCart = query({
       const firstStart = Math.max(line.request.start, today);
       const lastStart = firstStart + (NEXT_AVAILABLE_DAYS - 1) * DAY;
       const duration = line.request.end - line.request.start;
-      const candidateBounds = stockWindow({ start: firstStart, end: lastStart + duration, pickupTime: "09:00", returnTime: "22:00" }, true);
+      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: "09:00", returnTime: "22:00" }, true);
+      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: "09:00", returnTime: "22:00" }, true);
       const includeCurrent = line.request.start >= today;
       plans.set(index, {
         firstStart,
         lastStart,
-        from: includeCurrent ? Math.min(candidateBounds.start, line.window.start) : candidateBounds.start,
-        until: includeCurrent ? Math.max(candidateBounds.end, line.window.end) : candidateBounds.end,
+        from: includeCurrent ? Math.min(firstWindow.start, line.window.start) : firstWindow.start,
+        until: includeCurrent ? Math.max(lastWindow.end, line.window.end) : lastWindow.end,
       });
     }
 
-    if (!plans.size) return lineIndices.map((lineIndex) => ({ lineIndex, currentlyAvailable: false, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS }));
+    if (!plans.size) return lineIndices.map((lineIndex) => ({ lineIndex, currentlyAvailable: false, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS, stockStatus: "listing_unconfirmed" as const }));
     const from = Math.min(...[...plans.values()].map((plan) => plan.from));
     const until = Math.max(...[...plans.values()].map((plan) => plan.until));
-    const reservationStart = Math.max(0, from - (MAX_RENTAL_DAYS + 1) * DAY);
-    // One day of end padding covers legacy UTC-midnight reservation labels
-    // whose London occupancy begins before their stored start timestamp.
-    const reservationEnd = until + DAY;
+    const reservationEndFloor = from - 2 * DAY;
 
     const targetUnits = new Set<string>();
     for (const index of lineIndices) for (const unitId of lines[index].requirements.keys()) targetUnits.add(unitId);
@@ -384,10 +445,15 @@ export const nextAvailableForCart = query({
     const reservations: Record<string, Iv[]> = {};
     for (const unitId of targetUnits) {
       owned[unitId] = inventoryCapacity(await ctx.db.get(unitId as any) as any) ?? 0;
-      const rows = await ctx.db.query("reservations").withIndex("by_unit_and_start", (q: any) =>
-        q.eq("inventoryUnitId", unitId).gte("start", reservationStart).lte("start", reservationEnd),
-      ).collect();
-      const intervals = await Promise.all(rows.map((row: any) => reservationOccupancy(ctx, row)));
+      const rows = (await ctx.db.query("reservations").withIndex("by_unit", (q: any) =>
+        q.eq("inventoryUnitId", unitId),
+      ).collect()).filter((row: any) => reservationNeedsInspection(row, reservationEndFloor));
+      if (rows.length > NEXT_AVAILABILITY_RESERVATION_LIMIT) return lineIndices.map((lineIndex) => ({
+        lineIndex, currentlyAvailable: false, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS, stockStatus: "refresh_required" as const,
+      }));
+      let intervals: Awaited<ReturnType<typeof reservationOccupancy>>[];
+      try { intervals = await Promise.all(rows.map((row: any) => reservationOccupancy(ctx, row))); }
+      catch { return lineIndices.map((lineIndex) => ({ lineIndex, currentlyAvailable: false, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS, stockStatus: "refresh_required" as const })); }
       const occupied: Iv[] = [];
       for (const interval of intervals) if (interval) occupied.push(interval as Iv);
       reservations[unitId] = overlappingIntervals(occupied, from, until, true);
@@ -402,12 +468,14 @@ export const nextAvailableForCart = query({
       }
     }
 
-    const result = new Map<number, { lineIndex: number; currentlyAvailable: boolean; suggestion: { start: number; end: number; pickupTime: string; returnTime: string } | null; searchedDays: number }>();
+    const unknownWindows=lines.filter(line => hasUnknownBasketInventory(line.listing)).map(line=>line.window);
+    const overlapsUnknown=(window:{start:number;end:number})=>unknownWindows.some(unknown=>unknown.start<window.end&&unknown.end>window.start);
+    const result = new Map<number, { lineIndex: number; currentlyAvailable: boolean; suggestion: { start: number; end: number; pickupTime: string; returnTime: string } | null; searchedDays: number; stockStatus?: "listing_unconfirmed" | "refresh_required" }>();
     for (const lineIndex of lineIndices) {
       const line = lines[lineIndex];
       const plan = plans.get(lineIndex);
       if (!line.inventoryValid || !plan) {
-        result.set(lineIndex, { lineIndex, currentlyAvailable: false, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS });
+        result.set(lineIndex, { lineIndex, currentlyAvailable: false, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS, stockStatus: "listing_unconfirmed" });
         continue;
       }
 
@@ -424,7 +492,7 @@ export const nextAvailableForCart = query({
         bands = bands === null ? capacity : intersectCapacity(bands, capacity);
       }
 
-      const currentWindowAvailable = line.request.start >= today && !line.blockedNow && !line.invalidTimeOrder &&
+      const currentWindowAvailable = line.request.start >= today && !line.blockedNow && !line.invalidTimeOrder && !overlapsUnknown(line.window) &&
         windowCapacity(bands ?? [], line.window.start, line.window.end) > 0;
       if (currentWindowAvailable) {
         result.set(lineIndex, { lineIndex, currentlyAvailable: true, suggestion: null, searchedDays: NEXT_AVAILABLE_DAYS });
@@ -438,14 +506,16 @@ export const nextAvailableForCart = query({
       const blockedPrefix = [0];
       for (const day of blockedDays) blockedPrefix.push(blockedPrefix[blockedPrefix.length - 1] + Number(blocks.has(day)));
       let suggestion: { start: number; end: number; pickupTime: string; returnTime: string } | null = null;
+      let unknownPreventedSearch = overlapsUnknown(line.window);
       for (let offset = 0; offset < NEXT_AVAILABLE_DAYS && !suggestion; offset++) {
         const start = plan.firstStart + offset * DAY;
         const end = start + duration;
         if (blockedPrefix[offset + durationDays + 1] - blockedPrefix[offset]) continue;
+        if (overlapsUnknown(stockWindow({start,end},false))) { unknownPreventedSearch = true; continue; }
         const pair = firstAvailableRentalPair(bands ?? [], start, end, now, line.request.returnTime);
         if (pair) suggestion = { start, end, pickupTime: pair.pickupTime, returnTime: pair.returnTime };
       }
-      result.set(lineIndex, { lineIndex, currentlyAvailable: false, suggestion, searchedDays: NEXT_AVAILABLE_DAYS });
+      result.set(lineIndex, { lineIndex, currentlyAvailable: false, suggestion, searchedDays: NEXT_AVAILABLE_DAYS, ...(!suggestion && unknownPreventedSearch ? {stockStatus:"refresh_required" as const} : {}) });
     }
     return lineIndices.map((lineIndex) => result.get(lineIndex)!);
   },
@@ -458,18 +528,28 @@ export const forCalendar = query({
   handler: async (ctx, {listingId, monthStart, rangeStart, items,pickupTime,returnTime}) => {
     const date=new Date(monthStart);
     if(!Number.isSafeInteger(monthStart)||date.getUTCDate()!==1||date.getUTCHours()!==0||date.getUTCMinutes()!==0||date.getUTCSeconds()!==0||date.getUTCMilliseconds()!==0||(rangeStart!==undefined&&(!Number.isSafeInteger(rangeStart)||rangeStart%DAY!==0||Math.abs(monthStart-rangeStart)>365*DAY))||items.length>100||items.some(i=>!Number.isSafeInteger(i.start)||!Number.isSafeInteger(i.end)||i.end<i.start||i.end-i.start>365*DAY||i.start%DAY!==0||i.end%DAY!==0||!Number.isSafeInteger(i.qty??1)||(i.qty??1)<1||(i.qty??1)>100))throw Error("Invalid calendar stock request");
-    const precision=await stockTimePrecision(ctx);
     const days=new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth()+1,0)).getUTCDate();
+    if (!await hasFreshSharedStock(ctx)) return Object.fromEntries(Array.from({length: days}, (_, index) => {
+      const key = new Date(monthStart + index * DAY).toISOString().slice(0, 10);
+      return [key, { ok: false, available: 0, stockStatus: "refresh_required" as const }];
+    }));
+    const precision=await stockTimePrecision(ctx);
     const records=new Map<string,any>();
     for(const id of new Set([String(listingId),...items.map(i=>String(i.listingId))]))records.set(id,await ctx.db.get(id as any));
     const listing=records.get(String(listingId));
-    const valid=(l:any)=>l&&!rentalUnavailable(l)&&l.components?.length&&l.components.every((c:any)=>Number.isSafeInteger(c.qty)&&c.qty>0);
+    const valid=isPubliclyBookable;
+    const unknownWindows=items.filter(item=>hasUnknownBasketInventory(records.get(String(item.listingId)))).map(item=>stockWindow(item,precision));
+    const hasUnknown=(start:number,end:number)=>{const window=stockWindow({start,end},false);return unknownWindows.some(unknown=>unknown.start<window.end&&unknown.end>window.start);};
     const unitIds=new Set<string>(valid(listing)?listing.components.map((c:any)=>String(c.inventoryUnitId)):[]);
     const owned:Record<string,number>={},occupied:Record<string,Iv[]>={},cart:Record<string,Iv[]>={};
+    const earliestStart=Math.min(monthStart,rangeStart??monthStart);
+    const reservationEndFloor=stockWindow({start:earliestStart,end:earliestStart},false).start-2*DAY;
     for(const uid of unitIds){
       owned[uid]=inventoryCapacity(await ctx.db.get(uid as any) as any)??0;
-      const rows=await ctx.db.query("reservations").withIndex("by_unit",q=>q.eq("inventoryUnitId",uid as any)).collect();
-      occupied[uid]=(await Promise.all(rows.map(row=>reservationOccupancy(ctx,row)))).filter((row):row is NonNullable<typeof row>=>!!row);
+      const rows=(await ctx.db.query("reservations").withIndex("by_unit",q=>q.eq("inventoryUnitId",uid as any)).collect()).filter(row=>reservationNeedsInspection(row,reservationEndFloor));
+      if(rows.length>NEXT_AVAILABILITY_RESERVATION_LIMIT)return Object.fromEntries(Array.from({length:days},(_,index)=>[new Date(monthStart+index*DAY).toISOString().slice(0,10),{ok:false,available:0,stockStatus:"refresh_required" as const}]));
+      try { occupied[uid]=(await Promise.all(rows.map(row=>reservationOccupancy(ctx,row)))).filter((row):row is NonNullable<typeof row>=>!!row); }
+      catch { return Object.fromEntries(Array.from({length:days},(_,index)=>[new Date(monthStart+index*DAY).toISOString().slice(0,10),{ok:false,available:0,stockStatus:"refresh_required" as const}])); }
       cart[uid]=items.flatMap(i=>{
         const l=records.get(String(i.listingId));
         if(!valid(l))return [];
@@ -486,7 +566,7 @@ export const forCalendar = query({
       for(const [uid,qty] of requirements){const next=capacityBands([...occupied[uid],...cart[uid]],owned[uid],qty,from,until);bands=bands===null?next:intersectCapacity(bands,next);}
       for(let n=0;n<days;n++){
         const end=monthStart+n*DAY,key=new Date(end).toISOString().slice(0,10),start=rangeStart!==undefined&&rangeStart<=end?rangeStart:end;
-        const slots=valid(listing)&&!dayRange(start,end).some(day=>blocks.has(day))?rentalSlots(bands??[],{start,end,pickupTime,returnTime}):{pickup:[],return:[],available:0,pickupBoundarySlots:[],returnBoundarySlots:[],validPairs:[]};
+        const slots=valid(listing)&&!hasUnknown(start,end)&&!dayRange(start,end).some(day=>blocks.has(day))?rentalSlots(bands??[],{start,end,pickupTime,returnTime}):{pickup:[],return:[],available:0,pickupBoundarySlots:[],returnBoundarySlots:[],validPairs:[]};
         result[key]={ok:slots.available>=1,available:slots.available,partial:slots.pickup.length>0&&(slots.pickup.length<(start===end?13:14)||slots.return.length<(start===end?13:14)),pickupSlots:slots.pickup,returnSlots:slots.return,precision:true};
       }
       return result;
@@ -495,7 +575,7 @@ export const forCalendar = query({
       const start=monthStart+n*DAY,key=new Date(start).toISOString().slice(0,10);
       let available=0,ok=false;
       const from=rangeStart!==undefined&&rangeStart<=start?rangeStart:start;
-      if(valid(listing)&&!dayRange(from,start).some(day=>blocks.has(day))){
+      if(valid(listing)&&!hasUnknown(from,start)&&!dayRange(from,start).some(day=>blocks.has(day))){
         const window=stockWindow({start:from,end:start},false);
         available=Math.min(...[...requirements].map(([uid,qty])=>Math.floor(Math.max(0,owned[uid]-peak(overlappingIntervals([...occupied[uid],...cart[uid]],window.start,window.end,true)))/qty)));
         ok=available>=1;
@@ -512,22 +592,32 @@ export const forTimeSlots=query({
   args:{...stockRequestFields,items:v.array(stockRequest)},
   handler:async(ctx,{listingId,start,end,pickupTime,returnTime,qty=1,items})=>{
     if(items.length>100||!Number.isSafeInteger(qty)||qty<1||qty>100)throw Error("Invalid time availability request");
+    for(const item of items){
+      stockWindow({start:item.start,end:item.end},false);
+      if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
+    }
     const precision=await stockTimePrecision(ctx),window=stockWindow({start,end},false);
     const listing=await ctx.db.get(listingId);
-    const empty={precision,pickupSlots:[] as string[],returnSlots:[] as string[],available:0,pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>};
-    if(!listing||rentalUnavailable(listing)||!listing.components.length||dayRange(start,end).some(d=>blockedSet(listing.unavailableDates??[]).has(d)))return empty;
+    const empty={precision,pickupSlots:[] as string[],returnSlots:[] as string[],available:0,pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,stockStatus:"fresh" as const};
+    if (!await hasFreshSharedStock(ctx)) return { ...empty, stockStatus: "refresh_required" as const };
+    if(!isPubliclyBookable(listing)||dayRange(start,end).some(d=>blockedSet(listing.unavailableDates??[]).has(d)))return empty;
     const requirements=new Map<string,number>();
     for(const c of listing.components){if(!Number.isSafeInteger(c.qty)||c.qty<1)return empty;requirements.set(String(c.inventoryUnitId),(requirements.get(String(c.inventoryUnitId))??0)+c.qty*qty);}
     const records=new Map<string,any>();
     for(const i of items)if(!records.has(String(i.listingId)))records.set(String(i.listingId),await ctx.db.get(i.listingId));
+    const unknownCartDemand=items.some(i=>{
+      const row=records.get(String(i.listingId));
+      if(!hasUnknownBasketInventory(row))return false;
+      const other=stockWindow({start:i.start,end:i.end},false);
+      return other.start<window.end&&other.end>window.start;
+    });
     let bands:CapacityBand[]|null=null;
     for(const [uid,required]of requirements){
       const owned=inventoryCapacity(await ctx.db.get(uid as any) as any)??0;
       const reservations=await unitReservations(ctx,uid,window.start,window.end);
       const cart=items.flatMap(i=>{
         const l=records.get(String(i.listingId));
-        if(!Number.isSafeInteger(i.qty??1)||(i.qty??1)<1||(i.qty??1)>100)throw Error("Invalid cart quantity");
-        if(!l||rentalUnavailable(l))return [];
+        if(!isPubliclyBookable(l))return [];
         return l.components.filter((c:any)=>String(c.inventoryUnitId)===uid).map((c:any)=>({...stockWindow(i,precision),qty:c.qty*(i.qty??1)}));
       });
       const capacity=capacityBands([...reservations,...cart],owned,required,window.start,window.end);
@@ -536,10 +626,10 @@ export const forTimeSlots=query({
     if(!precision){
       const available=windowCapacity(bands??[],window.start,window.end);
       const slots=available?rentalSlots(bands??[],{start,end,pickupTime,returnTime}):{pickup:[],return:[],available:0,pickupBoundarySlots:[],returnBoundarySlots:[],validPairs:[]};
-      return {precision,pickupSlots:slots.pickup,returnSlots:slots.return,available:slots.available,pickupBoundarySlots:slots.pickupBoundarySlots,returnBoundarySlots:slots.returnBoundarySlots,validPairs:slots.validPairs};
+      return {precision,pickupSlots:slots.pickup,returnSlots:slots.return,available:slots.available,pickupBoundarySlots:slots.pickupBoundarySlots,returnBoundarySlots:slots.returnBoundarySlots,validPairs:slots.validPairs,unknownCartDemand,stockStatus:"fresh" as const};
     }
     const slots=rentalSlots(bands??[],{start,end,pickupTime,returnTime});
-    return {precision,pickupSlots:slots.pickup,returnSlots:slots.return,available:slots.available,pickupBoundarySlots:slots.pickupBoundarySlots,returnBoundarySlots:slots.returnBoundarySlots,validPairs:slots.validPairs};
+    return {precision,pickupSlots:slots.pickup,returnSlots:slots.return,available:slots.available,pickupBoundarySlots:slots.pickupBoundarySlots,returnBoundarySlots:slots.returnBoundarySlots,validPairs:slots.validPairs,unknownCartDemand,stockStatus:"fresh" as const};
   },
 });
 
@@ -547,17 +637,23 @@ export const forTimeSlots=query({
 export const forCheckoutTimeSlots=query({
  args:{items:v.array(stockRequest),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string())},
  handler:async(ctx,{items,pickupTime,returnTime})=>{
-  const empty={pickupSlots:[] as string[],returnSlots:[] as string[],pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>};
+  const empty={pickupSlots:[] as string[],returnSlots:[] as string[],pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,unavailableLineIndices:[] as number[],stockStatus:"fresh" as const};
   if(!items.length)return empty;
   if(items.length>100)throw Error("Invalid basket time request");
+  for(const item of items){
+   stockWindow({start:item.start,end:item.end},false);
+   if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
+  }
+  if(!await hasFreshSharedStock(ctx))return {...empty,stockStatus:"refresh_required" as const};
   const precision=await stockTimePrecision(ctx),records=new Map<string,any>(),requirements=new Map<string,number>();
   const full=items.map(i=>stockWindow({start:i.start,end:i.end},false)),lo=Math.min(...full.map(w=>w.start)),hi=Math.max(...full.map(w=>w.end));
-  for(const i of items){
-   if(!Number.isSafeInteger(i.qty??1)||(i.qty??1)<1||(i.qty??1)>100)throw Error("Invalid cart quantity");
+  const unavailableLineIndices:number[]=[];
+  for(const [index,i] of items.entries()){
    const l=records.get(String(i.listingId))??await ctx.db.get(i.listingId);records.set(String(i.listingId),l);
-   if(!l||rentalUnavailable(l)||!l.components.length||dayRange(i.start,i.end).some(d=>blockedSet(l.unavailableDates??[]).has(d)))return empty;
-   for(const c of l.components){if(!Number.isSafeInteger(c.qty)||c.qty<1)return empty;requirements.set(String(c.inventoryUnitId),0);}
+   if(!isPubliclyBookable(l)||dayRange(i.start,i.end).some(d=>blockedSet(l.unavailableDates??[]).has(d))){unavailableLineIndices.push(index);continue;}
+   for(const c of l.components)requirements.set(String(c.inventoryUnitId),0);
   }
+  if(unavailableLineIndices.length)return {...empty,unavailableLineIndices};
   const pools=new Map<string,{owned:number;occupied:Iv[]}>();
   for(const uid of requirements.keys())pools.set(uid,{owned:inventoryCapacity(await ctx.db.get(uid as any) as any)??0,occupied:await unitReservations(ctx,uid,lo,hi)});
   const pickups=new Set<string>(),returns=new Set<string>(),allPickup=new Set<string>(),allReturn=new Set<string>();
@@ -587,6 +683,6 @@ export const forCheckoutTimeSlots=query({
   const pickupBoundary=new Set<string>(),returnBoundary=new Set<string>();
   for(const first of RENTAL_TIME_SLOTS)if(returnTime?fits(first,returnTime,"pickup"):RENTAL_TIME_SLOTS.some(last=>fits(first,last,"pickup")))pickupBoundary.add(first);
   for(const last of RENTAL_TIME_SLOTS)if(pickupTime?fits(pickupTime,last,"return"):RENTAL_TIME_SLOTS.some(first=>fits(first,last,"return")))returnBoundary.add(last);
-  return {pickupSlots:[...(pickups.size?pickups:allPickup)],returnSlots:[...(returns.size?returns:allReturn)],pickupBoundarySlots:RENTAL_TIME_SLOTS.filter(t=>pickupBoundary.has(t)),returnBoundarySlots:RENTAL_TIME_SLOTS.filter(t=>returnBoundary.has(t)),validPairs};
+  return {pickupSlots:[...(pickups.size?pickups:allPickup)],returnSlots:[...(returns.size?returns:allReturn)],pickupBoundarySlots:RENTAL_TIME_SLOTS.filter(t=>pickupBoundary.has(t)),returnBoundarySlots:RENTAL_TIME_SLOTS.filter(t=>returnBoundary.has(t)),validPairs,unavailableLineIndices,stockStatus:"fresh" as const};
  },
 });

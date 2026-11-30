@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
-const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
-const { page, __bookingPage } = load("convex/rentalChatSearch.ts");
+const { load, db, put, tables, setMock } = require("./lib/rentalTestHarness.cjs");
+let ready = false, sessionValid = false;
+setMock("./adminAccountSessionV2", { adminSessionMigrationReady: () => ready, assertCustomerReadSession: async (_ctx, token) => { if (!sessionValid || token !== "scoped") throw Error("unauthorized session"); } });
+const { page, __bookingPage, authorize } = load("convex/rentalChatSearch.ts");
 process.env.ADMIN_TOKEN = "fixture-owner-only";
 const token = process.env.ADMIN_TOKEN;
 const account = put("accounts", { name: "Fixture account" });
@@ -28,6 +30,7 @@ put("messages", {
 });
 const ctx = {
   runQuery: async (ref, args) => {
+    if (String(ref) === "rentalChatSearch.authorize") return authorize.handler({ db }, args);
     let reads = 0;
     const scopedDb = {
       ...db,
@@ -57,6 +60,15 @@ const ctx = {
     page.handler(ctx, { token: "foreign", requests: [] }),
     /Unauthorized/,
   );
+  process.env.ADMIN_SESSION_CUSTOMER_READ_V2 = "enabled";
+  await assert.rejects(page.handler(ctx, { token, requests: [] }), /migration is not ready/);
+  ready = true;
+  await assert.rejects(page.handler(ctx, { token, requests: [] }), /unauthorized session/);
+  sessionValid = true;
+  await page.handler(ctx, { token: "scoped", requests: [] });
+  const revokedCtx = { runQuery: async (ref, args) => { if (String(ref) === "rentalChatSearch.authorize") { await authorize.handler({ db }, args); sessionValid = false; return; } return __bookingPage.handler({ db }, args); } };
+  await assert.rejects(page.handler(revokedCtx, { token: "scoped", requests: [{ bookingId: booking._id, terms: ["café"], cursor: null }] }), /unauthorized session/, "revocation between batch authorization and page read is enforced");
+  delete process.env.ADMIN_SESSION_CUSTOMER_READ_V2;
   let terms = ["café", "acetate"],
     cursor = null,
     result,

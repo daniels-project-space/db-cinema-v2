@@ -1,0 +1,36 @@
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { internal } from "./_generated/api";
+import { v } from "convex/values";
+
+const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+const equal=(left:any,right:any)=>JSON.stringify(canonical(left))===JSON.stringify(canonical(right));
+
+async function current(ctx:any,id:any){
+  const operation=await ctx.db.get(id),proposal=operation&&await ctx.db.get(operation.proposalId),booking=operation&&await ctx.db.get(operation.bookingId),mapping=operation&&await ctx.db.get(operation.mappingId),payment=operation?.checkoutAttemptId&&await ctx.db.get(operation.checkoutAttemptId),consent=operation&&await ctx.db.get(operation.consentId);
+  const account=proposal&&await ctx.db.get(proposal.accountId),manager=operation&&await ctx.db.get(operation.managerOperationId);
+  if(!operation||operation.state!=="prepared"||!proposal||!booking||!mapping||!payment||!consent||proposal.status!=="accepted"||proposal.bookingId!==booking._id||proposal.accountId!==booking.accountId||booking.status!=="active"||booking.activeExchangeProposalId!==proposal._id||booking.rmv2Revision!==operation.bookingRevision||mapping.bookingId!==booking._id||mapping.proposalId!==proposal._id||mapping.bookingRevision!==operation.bookingRevision||mapping.quoteSnapshot!==operation.quoteSnapshot||proposal.quoteSnapshot!==operation.quoteSnapshot||consent.bookingId!==booking._id||consent.accountId!==booking.accountId||consent.proposalId!==proposal._id||consent.quoteSnapshot!==operation.quoteSnapshot||consent.deltaPence!==operation.deltaPence||payment.proposalId!==proposal._id||payment.bookingId!==booking._id||payment.accountId!==booking.accountId||payment.consentId!==consent._id||payment.state!=="paid"||payment.settlementDecision!=="apply"||payment.amountPence!==operation.deltaPence||payment.quoteSnapshot!==operation.quoteSnapshot||payment.paymentIntentId!==operation.paymentIntentId||payment.sessionId!==operation.paymentSessionId||!mapping.lineWindows)throw Error("Full handover needs review.");
+  if(!account||account.blockedAt!=null||!manager||manager.bookingId!==booking._id||manager.proposalId!==proposal._id||manager.mappingId!==mapping._id||manager.state!=="confirmed"||!manager.fingerprint||payment.managerFingerprint!==manager.fingerprint||payment.managerRequestId!==mapping.managerRequestId||payment.bookingRevision!==operation.bookingRevision||!Number.isSafeInteger(payment.paidObservedAt)||consent.restoredPence!==operation.restoredPence||operation.deltaPence<=0)throw Error("Full handover needs review.");
+  return {operation,proposal,booking,mapping};
+}
+export const request=internalQuery({args:{id:v.id("active_exchange_settlement_operations")},handler:async(ctx,args)=>{if(process.env.ACTIVE_EXCHANGE_FULL_HANDOVER_INGEST_ENABLED!=="enabled")throw Error("Full handover is unavailable.");const {mapping}=await current(ctx,args.id);return {requestId:mapping.managerRequestId};}});
+export const ingest=internalMutation({args:{id:v.id("active_exchange_settlement_operations"),response:v.any()},handler:async(ctx,args)=>{
+  if(process.env.ACTIVE_EXCHANGE_FULL_HANDOVER_INGEST_ENABLED!=="enabled")throw Error("Full handover is unavailable.");
+  const {operation,proposal,booking,mapping}=await current(ctx,args.id),response=args.response;
+  let receipt:any;try{receipt=JSON.parse(response?.receipt);}catch{throw Error("Full handover needs review.");}
+  const line=mapping.lineWindows[proposal.lineIndex],expected=line?.newItems.filter((item:any)=>item.start===mapping.exchangeAt).map((item:any)=>({itemId:item.itemId,start:item.start,end:item.returnAt+3600000,quantity:item.quantity}));
+  if(response.requestId!==mapping.managerRequestId||response.bookingId!==String(booking._id)||response.bookingRevision!==mapping.bookingRevision||response.quoteFingerprint!==operation.quoteSnapshot||response.paymentVerified!==false||response.stockReleased!==false||receipt.version!==1||receipt.requestId!==mapping.managerRequestId||receipt.bookingId!==String(booking._id)||receipt.bookingRevision!==mapping.bookingRevision||receipt.quoteFingerprint!==operation.quoteSnapshot||receipt.replacementLineInstanceId!==proposal.replacementLineInstanceId||line?.replacementLineInstanceId!==proposal.replacementLineInstanceId||!expected?.length||!equal(receipt.items,expected)||!receipt.eventId||!receipt.actorIssuer||!receipt.actorSubject||receipt.occurredAt!==mapping.exchangeAt)throw Error("Full handover needs review.");
+  if(operation.fullHandoverReceipt){if(operation.fullHandoverReceipt!==response.receipt)throw Error("Full handover evidence changed.");return {recorded:true,replayed:true};}
+  await ctx.db.patch(operation._id,{fullHandoverReceipt:response.receipt});return {recorded:true,replayed:false};
+}});
+export const fetch=internalAction({args:{id:v.id("active_exchange_settlement_operations"),attempt:v.optional(v.number())},handler:async(ctx,args):Promise<{recorded:boolean;replayed:boolean;retryScheduled?:boolean}>=>{
+  const base=process.env.RMV2_WEBHOOK_URL,secret=process.env.ACTIVE_EXCHANGE_HANDOVER_READ_SECRET;
+  if(process.env.ACTIVE_EXCHANGE_FULL_HANDOVER_INGEST_ENABLED!=="enabled"||!base||!secret||secret.length<32||!/^https:\/\/[a-z0-9.-]+\.convex\.site(?:\/.*)?$/i.test(base))throw Error("Full handover is unavailable.");
+  const attempt=args.attempt??0;if(!Number.isSafeInteger(attempt)||attempt<0||attempt>8)throw Error("Full handover needs review.");
+  const input=await ctx.runQuery((internal as any).activeExchangeFullHandover.request,{id:args.id});
+  let response:Response;try{response=await globalThis.fetch(`${new URL(base).origin}/dbcinema/active-exchange-handover`,{method:"POST",headers:{"content-type":"application/json","x-exchange-read-capability":secret},body:JSON.stringify(input),signal:AbortSignal.timeout(15000)});}catch{if(attempt>=8)throw Error("Full handover could not be verified.");await ctx.scheduler.runAfter(120000,(internal as any).activeExchangeFullHandover.fetch,{id:args.id,attempt:attempt+1});return {recorded:false,replayed:false,retryScheduled:true};}
+  if(!response.ok){if((response.status===404||response.status===429||response.status>=500)&&attempt<8){await ctx.scheduler.runAfter(120000,(internal as any).activeExchangeFullHandover.fetch,{id:args.id,attempt:attempt+1});return {recorded:false,replayed:false,retryScheduled:true};}throw Error("Full handover could not be verified.");}
+  if(Number(response.headers.get("content-length")??0)>65536)throw Error("Full handover could not be verified.");const text=await response.text();if(text.length>65536)throw Error("Full handover could not be verified.");let payload:any;try{payload=JSON.parse(text);}catch{throw Error("Full handover could not be verified.");}
+  const result=await ctx.runMutation((internal as any).activeExchangeFullHandover.ingest,{id:args.id,response:payload});
+  if(process.env.ACTIVE_EXCHANGE_ATOMIC_APPLY_QUALIFIED==="enabled"&&process.env.ACTIVE_EXCHANGE_SETTLEMENT_LIFECYCLE_QUALIFIED==="enabled"&&process.env.ACTIVE_EXCHANGE_SETTLEMENT_PLAN_ENABLED==="enabled")await ctx.scheduler.runAfter(0,(internal as any).activeExchangeApply.apply,{id:args.id});
+  return result;
+}});

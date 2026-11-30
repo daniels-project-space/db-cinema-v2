@@ -22,7 +22,8 @@ async function dispatch(ctx: any, notice: any) {
     return;
   }
   if (!account.emailVerifiedAt || account.emailVerificationRequired) return attention(ctx, notice);
-  await ctx.db.patch(notice._id, { state: "sending", dueAt: now + LEASE, updatedAt: now });
+  const transport=notice.transport??(process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail":"resend");
+  await ctx.db.patch(notice._id, { state: "sending", transport, dueAt: now + LEASE, updatedAt: now });
   await ctx.scheduler.runAfter(0, internal.accountRestrictionMail.deliver, { noticeId: notice._id });
 }
 
@@ -42,7 +43,7 @@ export const claim = internalMutation({ args: { noticeId: v.id("account_restrict
     return null;
   }
   await ctx.db.patch(noticeId, { state: "delivering", updatedAt: Date.now() });
-  return { recipient: notice.recipient };
+  return { recipient: notice.recipient, reason: typeof notice.reason === "string" ? notice.reason.slice(0, 500) : "",transport:notice.transport??"resend" };
 } });
 export const finish = internalMutation({ args: { noticeId: v.id("account_restriction_notices"), result: v.union(v.literal("sent"), v.literal("skipped"), v.literal("uncertain")) }, handler: async (ctx, { noticeId, result }) => {
   const notice = await ctx.db.get(noticeId);

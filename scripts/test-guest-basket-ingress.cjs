@@ -1,0 +1,38 @@
+const assert = require('node:assert/strict');
+const { load, db, tables } = require('./lib/rentalTestHarness.cjs');
+const { issue, execute } = load('convex/guestBasketIngress.ts');
+const { verifyGuestBasketCapability } = load('shared/guestBasketCapability.ts');
+const call = args => issue.handler({ db }, args);
+const gatewaySecret = 'g'.repeat(48), signingSecret = 's'.repeat(48), clientKey = 'c'.repeat(64);
+const nonce = number => number.toString(16).padStart(64, '0');
+
+(async () => {
+  process.env.GUEST_BASKET_GATEWAY_SECRET = gatewaySecret;
+  process.env.GUEST_BASKET_SIGNING_SECRET = signingSecret;
+  delete process.env.GUEST_BASKET_INGRESS_ENABLED;
+  await assert.rejects(() => call({ gatewaySecret, clientKey, nonce: nonce(1) }), /unavailable/);
+  process.env.GUEST_BASKET_INGRESS_ENABLED = 'true';
+  await assert.rejects(() => call({ gatewaySecret: 'wrong', clientKey, nonce: nonce(1) }), /unavailable/);
+  await assert.rejects(() => call({ gatewaySecret, clientKey: 'untrusted raw ip', nonce: nonce(1) }), /Invalid basket request/);
+  const first = await call({ gatewaySecret, clientKey, nonce: nonce(1) });
+  assert.deepEqual(await verifyGuestBasketCapability(signingSecret, first.capability, Date.now()), { nonce: nonce(1), expiresAt: first.expiresAt });
+  assert.equal(tables.get('guest_basket_snapshots')[0].expiresAt, first.expiresAt);
+  assert.notEqual(tables.get('guest_basket_snapshots')[0].capabilityHash, nonce(1));
+  const change = (capability, revision, requestId, command) => execute.handler({ db }, { gatewaySecret, clientKey, capability, expectedRevision: revision, requestId, command });
+  const line = { key: 'camera', listingId: 'camera', start: '2030-01-01', end: '2030-01-03' };
+  const added = await change(first.capability, 0, 'first-request-0001', { type: 'add', line });
+  assert.equal(added.revision, 1);
+  assert.deepEqual(await change(first.capability, 0, 'first-request-0001', { type: 'add', line }), added);
+  const removed = await change(first.capability, 1, 'remove-request-001', { type: 'remove', key: 'camera' });
+  assert.deepEqual(removed.snapshot.items, []);
+  await assert.rejects(() => change(first.capability, 1, 'stale-request-0001', { type: 'add', line }), /changed in another session/);
+  await assert.rejects(() => change(first.capability.replace(/.$/, 'x'), 2, 'tamper-request-001', { type: 'clear' }), /unavailable or expired/);
+  assert.equal(tables.get('guest_basket_snapshots')[0].expiresAt, first.expiresAt, 'writes cannot extend the signed expiry');
+  await assert.rejects(() => call({ gatewaySecret, clientKey, nonce: nonce(1) }), /already used/);
+  for (let index = 2; index <= 10; index++) await call({ gatewaySecret, clientKey, nonce: nonce(index) });
+  await assert.rejects(() => call({ gatewaySecret, clientKey, nonce: nonce(11) }), /Too many/);
+  assert.equal(tables.get('guest_basket_snapshots').length, 10);
+  delete process.env.GUEST_BASKET_SIGNING_SECRET;
+  await assert.rejects(() => call({ gatewaySecret, clientKey: 'd'.repeat(64), nonce: nonce(12) }), /unavailable/);
+  console.log('PASS gated guest basket issuance and execution: fail-closed configuration, signed expiry, isolation, replay and bounded issuance; client cutover remains disabled.');
+})().catch(error => { console.error(error); process.exitCode = 1; });

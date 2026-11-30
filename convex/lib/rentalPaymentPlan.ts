@@ -7,6 +7,7 @@ export type PaymentBalance = {
 export type RefundAllocation = { paymentIntentId: string; amountPence: number };
 function validate(payments: PaymentBalance[]) {
   const seen = new Set<string>();
+  let available = 0;
   for (const p of payments) {
     if (
       !p.paymentIntentId ||
@@ -15,6 +16,9 @@ function validate(payments: PaymentBalance[]) {
         (n) => Number.isSafeInteger(n) && n >= 0,
       )
     )
+      throw Error("Invalid rental payment balance");
+    available += p.availablePence;
+    if (!Number.isSafeInteger(available))
       throw Error("Invalid rental payment balance");
     seen.add(p.paymentIntentId);
   }
@@ -52,6 +56,8 @@ export function cancellationPaymentPlan(
   restoredCreditPence: number,
 ) {
   validate(payments);
+  if (!["full_refund", "store_credit", "no_refund"].includes(kind))
+    throw Error("Invalid cancellation settlement");
   if (!Number.isSafeInteger(restoredCreditPence) || restoredCreditPence < 0)
     throw Error("Invalid restored credit");
   const allocations = payments
@@ -65,12 +71,15 @@ export function cancellationPaymentPlan(
     .filter((p) => p.amountPence > 0);
   const refundPence = allocations.reduce((n, p) => n + p.amountPence, 0),
     available = payments.reduce((n, p) => n + p.availablePence, 0);
+  const creditPence =
+    (kind === "store_credit" ? available - refundPence : 0) +
+    (kind === "no_refund" ? 0 : restoredCreditPence);
+  if (!Number.isSafeInteger(creditPence))
+    throw Error("Invalid restored credit");
   return {
     allocations,
     refundPence,
-    creditPence:
-      (kind === "store_credit" ? available - refundPence : 0) +
-      (kind === "no_refund" ? 0 : restoredCreditPence),
+    creditPence,
   };
 }
 export function securityReturnPlan(
@@ -101,19 +110,35 @@ export function confirmedRentalRefundPence(
   jobs: {
     amountPence: number;
     status: string;
-    parts?: { status: string; amountPence: number }[];
+    parts?: { status: string; amountPence: number; stripeRefundId?: string }[];
   }[],
 ) {
-  return jobs.reduce(
-    (sum, r) =>
-      sum +
-      (r.parts
-        ? r.parts
-            .filter((p) => p.status === "succeeded")
-            .reduce((n, p) => n + p.amountPence, 0)
-        : r.status === "succeeded"
-          ? r.amountPence
-          : 0),
-    0,
-  );
+  let total = 0;
+  const refundIds = new Set<string>();
+  for (const job of jobs) {
+    if (!Number.isSafeInteger(job.amountPence) || job.amountPence <= 0)
+      throw Error("Refund history has invalid amounts; review it before continuing.");
+    let confirmed = 0;
+    if (job.parts) {
+      for (const part of job.parts) {
+        if (part.stripeRefundId !== undefined) {
+          if (typeof part.stripeRefundId !== "string" || !part.stripeRefundId.trim() || refundIds.has(part.stripeRefundId))
+            throw Error("Refund history has duplicate or invalid provider receipts; review it before continuing.");
+          refundIds.add(part.stripeRefundId);
+        }
+        if (part.status !== "succeeded") continue;
+        if (!Number.isSafeInteger(part.amountPence) || part.amountPence <= 0)
+          throw Error("Refund history has invalid amounts; review it before continuing.");
+        confirmed += part.amountPence;
+        if (!Number.isSafeInteger(confirmed) || confirmed > job.amountPence)
+          throw Error("Refund history exceeds the recorded request; review it before continuing.");
+      }
+    } else if (job.status === "succeeded") {
+      confirmed = job.amountPence;
+    }
+    total += confirmed;
+    if (!Number.isSafeInteger(total))
+      throw Error("Refund history has invalid amounts; review it before continuing.");
+  }
+  return total;
 }

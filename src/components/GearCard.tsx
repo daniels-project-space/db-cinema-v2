@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
@@ -9,7 +9,7 @@ import { useAccount } from "@/components/account/AccountProvider";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
 import { IconHeart, IconCheck } from "@/components/icons";
-import { formatRate } from "@/lib/pricing";
+import { formatRate, quote } from "@/lib/pricing";
 import { getSessionId } from "@/lib/session";
 import { trackGenerateLead } from "@/lib/analytics";
 
@@ -20,6 +20,7 @@ export type GearListing = {
   category: string;
   itemType?: string | null;
   isPackage?: boolean | null;
+  marketingOnly?: boolean | null;
   heroImage: string | null;
   imageSources?: string[];
   pricing: { daily: number; day3?: number; day7?: number };
@@ -35,6 +36,9 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
   const router = useRouter();
   const track = useMutation(api.analytics.track);
   const [registered, setRegistered] = useState(false);
+  const [savingFavourite, setSavingFavourite] = useState(false);
+  const [favouriteError, setFavouriteError] = useState(false);
+  const favouritePending = useRef(false);
   const faved = !!account.me?.favorites?.includes(listing._id);
   // lit up when Gaffer names this item on a call, just before it goes in the basket
   const { focusedId, suggestedIds } = useGafferFocus();
@@ -67,20 +71,29 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
     });
   }
 
-  function toggleFav(e: React.MouseEvent) {
+  async function toggleFav(e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
     if (!account.me) {
       router.push("/account");
       return;
     }
-    account.toggleFavorite(listing._id);
+    if (favouritePending.current) return;
+    favouritePending.current = true;
+    setSavingFavourite(true);
+    setFavouriteError(false);
+    try {
+      await account.toggleFavorite(listing._id);
+    } catch {
+      setFavouriteError(true);
+    } finally {
+      favouritePending.current = false;
+      setSavingFavourite(false);
+    }
   }
 
   return (
-    <Link
-      href={`/gear/${slug}`}
-      data-listing-id={listing._id}
+    <article
       data-gaffer-focus={picked ? "true" : undefined}
       data-gaffer-suggested={suggested ? "true" : undefined}
       data-gaffer-dimmed={dimmed ? "true" : undefined}
@@ -89,7 +102,9 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
       <button
         onClick={toggleFav}
         aria-label={faved ? "Remove favourite" : "Add favourite"}
-        className={`absolute right-2.5 top-2.5 z-10 flex h-10 w-10 items-center justify-center rounded-full transition-all ${
+        aria-pressed={faved}
+        disabled={savingFavourite}
+        className={`absolute right-2.5 top-2.5 z-20 flex h-11 w-11 items-center justify-center rounded-full transition-all ${
           faved
             ? "bg-accent-500/90 text-white"
             : "bg-black/45 text-white/60 opacity-100 hover:text-white lg:opacity-0 lg:group-hover:opacity-100"
@@ -97,6 +112,9 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
       >
         <IconHeart filled={faved} className="h-4 w-4" />
       </button>
+      {favouriteError && <p role="alert" className="absolute right-2 top-14 z-20 max-w-[12rem] rounded-lg bg-black/90 px-3 py-2 text-xs text-white">Couldn’t update favourite. Try again.</p>}
+
+      <Link href={`/gear/${slug}`} data-listing-id={listing._id} className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden">
 
       <div className="relative overflow-hidden">
         {/* Says why this card is lit up. A ring on its own reads as a hover
@@ -113,10 +131,6 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
         {displayOnly ? (
           <span className="absolute left-2.5 top-2.5 z-10 rounded-full bg-sky-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-lg">
             Display only
-          </span>
-        ) : listing.bookable === false ? (
-          <span className="absolute left-2.5 top-2.5 z-10 rounded-full border border-amber-300/30 bg-black/70 px-2 py-1 text-[10px] font-bold uppercase tracking-wide text-amber-100 shadow-lg backdrop-blur">
-            Request to confirm
           </span>
         ) : null}
         <SmartImage fit="contain"
@@ -136,28 +150,31 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
         <h3 className="line-clamp-2 flex-1 text-sm leading-snug text-white/85 transition-colors group-hover:text-white">
           {title}
         </h3>
-        {displayOnly ? (
-          <button
-            onClick={registerInterest}
-            disabled={registered}
-            className={`mt-0.5 flex w-full items-center justify-center gap-1.5 rounded-full px-3 py-2 text-xs font-semibold transition ${registered ? "bg-emerald-500/85 text-white" : "bg-sky-500/90 text-white hover:bg-sky-400"}`}
-          >
-            {registered ? <><IconCheck className="h-3.5 w-3.5" /> Interest noted</> : "Register interest"}
-          </button>
-        ) : (
-          <div className="flex items-baseline gap-1">
+        {!displayOnly ? (
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-1">
               <span className="font-display text-xl font-bold text-accent-400 sm:text-2xl">
               £{formatRate(pricing.daily)}
             </span>
             <span className="text-sm text-white/40">/day</span>
             {pricing.day7 ? (
               <span className="ml-auto font-mono text-[11px] text-white/35">
-                £{formatRate(pricing.day7)}/d · 7+
+                7-day £{formatRate(quote(pricing, 7).total)}
               </span>
             ) : null}
+            </div>
+            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{listing.bookable === false ? "View details" : "Choose dates"} <span aria-hidden="true" className="text-accent-300">→</span></span>
           </div>
-        )}
+        ) : null}
       </div>
-    </Link>
+      </Link>
+      {displayOnly && <button
+        onClick={registerInterest}
+        disabled={registered}
+        className={`relative z-10 mx-2.5 mb-2.5 flex min-h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold transition sm:mx-4 sm:mb-4 ${registered ? "bg-emerald-500/85 text-white" : "bg-sky-500/90 text-white hover:bg-sky-400"}`}
+      >
+        {registered ? <><IconCheck className="h-3.5 w-3.5" /> Interest noted</> : "Register interest"}
+      </button>}
+    </article>
   );
 }

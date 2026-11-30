@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { preferredCallSummaryPoints } from "@/lib/gafferCallSummary";
 
 /**
  * INTERNAL ONLY — Gaffer voice-call log for the admin panel.
@@ -98,15 +99,28 @@ export function AdminGafferCalls({ token }: { token: string }) {
   const [data, setData] = useState<{ calls: Call[]; metrics: Metrics } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [listToken, setListToken] = useState(token);
+  const listGeneration = useRef(0);
 
   const [openId, setOpenId] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [detailToken, setDetailToken] = useState<string | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailGeneration = useRef(0);
+  const currentToken = useRef(token);
+  currentToken.current = token;
   const [voiceSettings, setVoiceSettings] = useState<ProviderAgentSettings[] | null>(null);
   const [voiceSettingsBusy, setVoiceSettingsBusy] = useState(false);
   const [voiceSettingsError, setVoiceSettingsError] = useState<string | null>(null);
+  const [settingsToken, setSettingsToken] = useState(token);
+  const settingsGeneration = useRef(0);
 
   const load = useCallback(async () => {
+    const generation = ++listGeneration.current;
+    const isCurrent = () => listGeneration.current === generation && currentToken.current === token;
+    setListToken(token);
+    setData(null);
     setLoading(true);
     setError(null);
     try {
@@ -117,17 +131,31 @@ export function AdminGafferCalls({ token }: { token: string }) {
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error ?? `Request failed (${r.status})`);
-      setData(j);
+      if (isCurrent()) setData(j);
     } catch (e: any) {
-      setError(e?.message ?? "Could not load calls.");
+      if (isCurrent()) setError(e?.message ?? "Could not load calls.");
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [token]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); return () => { listGeneration.current += 1; }; }, [load]);
+
+  useEffect(() => {
+    setOpenId(null);
+    setDetail(null);
+    setDetailBusy(false);
+    setDetailError(null);
+    setVoiceSettings(null);
+    setVoiceSettingsError(null);
+    setVoiceSettingsBusy(false);
+    return () => { detailGeneration.current += 1; settingsGeneration.current += 1; };
+  }, [token]);
 
   async function loadVoiceSettings() {
+    const generation = ++settingsGeneration.current;
+    const isCurrent = () => settingsGeneration.current === generation && currentToken.current === token;
+    setSettingsToken(token);
     setVoiceSettingsBusy(true);
     setVoiceSettingsError(null);
     try {
@@ -138,16 +166,19 @@ export function AdminGafferCalls({ token }: { token: string }) {
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error ?? `Request failed (${r.status})`);
-      setVoiceSettings(Array.isArray(j?.agents) ? j.agents : []);
+      if (isCurrent()) setVoiceSettings(Array.isArray(j?.agents) ? j.agents : []);
     } catch (e: any) {
-      setVoiceSettingsError(e?.message ?? "Could not read provider settings.");
+      if (isCurrent()) setVoiceSettingsError(e?.message ?? "Could not read provider settings.");
     } finally {
-      setVoiceSettingsBusy(false);
+      if (isCurrent()) setVoiceSettingsBusy(false);
     }
   }
 
   async function openCall(id: string) {
-    if (openId === id) { setOpenId(null); setDetail(null); return; }
+    const generation = ++detailGeneration.current;
+    const isCurrent = () => detailGeneration.current === generation && currentToken.current === token;
+    setDetailError(null);
+    if (openId === id) { setOpenId(null); setDetail(null); setDetailBusy(false); return; }
     setOpenId(id);
     setDetail(null);
     setDetailBusy(true);
@@ -159,15 +190,18 @@ export function AdminGafferCalls({ token }: { token: string }) {
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error ?? "Transcript unavailable.");
+      if (j?.id !== id) throw new Error("Transcript does not match the selected call.");
+      if (!isCurrent()) return;
+      setDetailToken(token);
       setDetail(j);
     } catch (e: any) {
-      setError(e?.message ?? "Transcript unavailable.");
+      if (isCurrent()) setDetailError(e?.message ?? "Transcript unavailable.");
     } finally {
-      setDetailBusy(false);
+      if (isCurrent()) setDetailBusy(false);
     }
   }
 
-  if (loading) return <div className="mt-6 text-sm text-white/35">Loading Gaffer calls…</div>;
+  if (listToken !== token || loading) return <div className="mt-6 text-sm text-white/35">Loading Gaffer calls…</div>;
 
   if (error && !data) {
     return (
@@ -211,13 +245,13 @@ export function AdminGafferCalls({ token }: { token: string }) {
         <button onClick={() => void load()} className="ml-auto text-white/40 underline underline-offset-2 hover:text-white/80">
           Refresh
         </button>
-        <button onClick={() => void loadVoiceSettings()} aria-expanded={voiceSettings !== null} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/30 hover:text-white">
+        <button onClick={() => void loadVoiceSettings()} aria-expanded={settingsToken === token && voiceSettings !== null} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/30 hover:text-white">
           {voiceSettingsBusy ? "Reading…" : "Voice settings"}
         </button>
       </div>
 
-      {voiceSettingsError && <p role="alert" className="mt-2 text-xs text-rose-300/80">{voiceSettingsError}</p>}
-      {voiceSettings && <section className="mt-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3" aria-label="Read-only voice provider settings">
+      {settingsToken === token && voiceSettingsError && <p role="alert" className="mt-2 text-xs text-rose-300/80">{voiceSettingsError}</p>}
+      {settingsToken === token && voiceSettings && <section className="mt-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3" aria-label="Read-only voice provider settings">
         <div className="flex flex-wrap items-baseline justify-between gap-2"><strong className="text-xs text-white/80">Voice setup</strong><span className="text-[10px] text-white/35">Provider readback · not an audio test</span></div>
         <div className="mt-2 grid gap-2 md:grid-cols-2">{voiceSettings.map(agent => <article key={agent.agentId} className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2">
           <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs"><strong className="text-white/80">{agent.role}</strong><span className="text-white/40">{agent.name ?? agent.agentId}</span></div>
@@ -235,7 +269,7 @@ export function AdminGafferCalls({ token }: { token: string }) {
 
       {m.truncated && (
         <p className="mt-2 text-[11px] text-amber-200/70">
-          Showing the most recent 1,000 conversations — older calls are in the ElevenLabs dashboard.
+          Some conversations could not be loaded. Check ElevenLabs for the complete call history.
         </p>
       )}
 
@@ -250,6 +284,8 @@ export function AdminGafferCalls({ token }: { token: string }) {
 
         {calls.map((c) => {
           const open = openId === c.id;
+          const hasCurrentDetail = open && detail?.id === c.id && detailToken === token;
+          const summaryPoints = preferredCallSummaryPoints(c.summary, hasCurrentDetail ? detail.summary : undefined);
           return (
             <div key={c.id} className="rounded-2xl border border-white/[0.06] bg-[#141414]">
               <button
@@ -280,17 +316,18 @@ export function AdminGafferCalls({ token }: { token: string }) {
                 )}
                 <span className="ml-auto text-xs text-white/30">{open ? "Hide" : "Transcript"}</span>
 
-                {/* what the caller actually wanted — the bit worth scanning */}
-                <span className={`w-full text-sm leading-relaxed text-white/60 ${open?"":"line-clamp-2"}`}>
-                  {c.title ? <b className="text-white/85">{c.title}. </b> : null}
-                  {c.summary ?? <span className="text-white/25">No summary — call too short, or still processing.</span>}
+                <span className="mt-2 w-full rounded-xl border border-white/[0.07] bg-white/[0.025] px-4 py-3">
+                  <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-accent-300/75">Call summary</span>
+                  {c.title && <span className="mt-1 block text-sm font-semibold text-white/90">{c.title}</span>}
+                  {summaryPoints.length ? <span className="mt-2 grid gap-1.5">{summaryPoints.map((point, index) => <span key={`${index}-${point}`} className="flex gap-2 text-sm leading-relaxed text-white/65"><span aria-hidden="true" className="text-accent-300">•</span><span>{point}</span></span>)}</span> : <span className="mt-1 block text-xs text-white/35">No substantive summary available. Open the transcript for details.</span>}
                 </span>
               </button>
 
               {open && (
                 <div className="border-t border-white/[0.06] px-4 py-3">
                   {detailBusy && <div className="text-xs text-white/35">Fetching transcript…</div>}
-                  {detail && (
+                  {detailError && <div role="alert" className="text-xs text-rose-200/90">{detailError}</div>}
+                  {detail && detailToken === token && (
                     <section className="mb-4 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
                       <div className="text-[10px] uppercase tracking-[0.12em] text-white/40">Voice timing · metadata only</div>
                       {detail.telemetry ? (
@@ -322,10 +359,10 @@ export function AdminGafferCalls({ token }: { token: string }) {
                       )}
                     </section>
                   )}
-                  {detail && detail.turns.length === 0 && (
+                  {detail && detailToken === token && detail.turns.length === 0 && (
                     <div className="text-xs text-white/35">No spoken turns recorded on this call.</div>
                   )}
-                  {detail && detail.turns.length > 0 && (
+                  {detail && detailToken === token && detail.turns.length > 0 && (
                     <div className="flex flex-col gap-2">
                       {detail.turns.map((t, i) => (
                         <div key={i} className="flex gap-3 text-sm">

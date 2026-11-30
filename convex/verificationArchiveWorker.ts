@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { createHash } from "node:crypto";
 import { verificationReadSnapshot } from "./lib/verificationReadProof";
+import { matchesDiditProviderBinding } from "./lib/diditProviderBinding";
 
 export function documentMedia(report: any): { kind: string; url: string }[] {
   const media: { kind: string; url: string }[] = [];
@@ -36,6 +37,20 @@ export function trustedMediaUrl(raw: string): boolean {
       (host.endsWith(".didit.me") || host.endsWith(".cloudfront.net") || /^[a-z0-9.-]+\.s3(?:[.-][a-z0-9-]+)?\.amazonaws\.com$/.test(host) || host.endsWith(".r2.cloudflarestorage.com") || (process.env.DIDIT_ARCHIVE_MEDIA_HOSTS ?? "").split(",").map(h => h.trim()).filter(Boolean).includes(host));
   } catch { return false; }
 }
+export function providerReportMatchesArchive(report:any,archive:any,workflowId:string|undefined):boolean {
+  if(!workflowId||typeof archive.email!=="string"||report?.workflow_id!==workflowId)return false;
+  if (archive.laterHandoverClaimId) return !archive.shadowId && !!archive.laterHandoverAttemptId && matchesDiditProviderBinding(report,{kind:"later_handover",claimId:String(archive.laterHandoverClaimId),sessionId:archive.sessionId,email:archive.email,attemptId:archive.laterHandoverAttemptId,workflowId});
+  return archive.shadowId
+    ? !!archive.shadowAttemptId&&matchesDiditProviderBinding(report,{kind:"proposal",shadowId:String(archive.shadowId),sessionId:archive.sessionId,email:archive.email,attemptId:archive.shadowAttemptId,workflowId})
+    : matchesDiditProviderBinding(report,{kind:"booking",bookingId:String(archive.bookingId),sessionId:archive.sessionId,email:archive.email});
+}
+export function verificationDocumentType(bytes:Buffer):string|null {
+  if(bytes.subarray(0,5).toString()==="%PDF-")return "application/pdf";
+  if(bytes.length>=4&&bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff&&bytes[bytes.length-2]===0xff&&bytes[bytes.length-1]===0xd9)return "image/jpeg";
+  if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return "image/png";
+  if(bytes.subarray(0,4).toString()==="RIFF"&&bytes.subarray(8,12).toString()==="WEBP")return "image/webp";
+  return null;
+}
 export const capture = internalAction({ args: { archiveId: v.id("verification_archives"), supplemental:v.optional(v.boolean()) }, handler: async (ctx, { archiveId,supplemental }) => {
   const archive = await ctx.runMutation(supplemental ? internal.verificationArchive.claimSupplemental : internal.verificationArchive.claim, { archiveId });
   if (!archive) return;
@@ -51,7 +66,7 @@ export const capture = internalAction({ args: { archiveId: v.id("verification_ar
     const response = await fetch(`https://verification.didit.me/v3/session/${archive.sessionId}/decision/`, { headers: { "x-api-key": key }, signal: AbortSignal.timeout(20000) });
     if (!response.ok) throw Error("Provider decision unavailable");
     const report = await response.json();
-    if (report.session_id !== archive.sessionId || report.vendor_data !== `dbc-booking-${archive.bookingId}` || report.contact_details?.email?.trim().toLowerCase() !== archive.email.trim().toLowerCase() || report.workflow_id !== process.env.DIDIT_WORKFLOW_ID || report.session_kind !== "user") throw Error("Verification case mismatch");
+    if (!providerReportMatchesArchive(report,archive,process.env.DIDIT_WORKFLOW_ID)) throw Error("Verification case mismatch");
     const media = documentMedia(report).filter(file=>!supplemental || /^(selfie-|face-match-|id-extra-)/.test(file.kind));
     observedResponse=true;
     imagesPresent=media.some(m=>m.kind.startsWith("selfie-"))&&media.some(m=>m.kind.startsWith("face-match-")&&m.kind.endsWith("source_image"))&&media.some(m=>m.kind.startsWith("face-match-")&&m.kind.endsWith("target_image"));
@@ -75,19 +90,19 @@ export const capture = internalAction({ args: { archiveId: v.id("verification_ar
       const chunks: Uint8Array[] = []; let size = 0;
       while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > 15 * 1024 * 1024) { await reader.cancel(); throw Error("Document exceeds limit"); } chunks.push(value); }
       const bytes = Buffer.concat(chunks);
-      const type = bytes.subarray(0, 5).toString() === "%PDF-" ? "application/pdf" : bytes[0] === 0xff && bytes[1] === 0xd8 ? "image/jpeg" : bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) ? "image/png" : bytes.subarray(0,4).toString() === "RIFF" && bytes.subarray(8,12).toString() === "WEBP" ? "image/webp" : null;
+      const type = verificationDocumentType(bytes);
       if (!type) throw Error("Unexpected document format");
       if (/^(selfie-|face-match-|id-extra-)/.test(file.kind) && !type.startsWith("image/")) throw Error("Unexpected verification image format");
       const sha256 = createHash("sha256").update(bytes).digest("hex");
       const previous = documents.find(d => d.kind === file.kind && d.sha256 === sha256);
       if (previous) {
         const stored = await ctx.storage.get(previous.storageId);
-        if (stored && stored.size === size && createHash("sha256").update(Buffer.from(await stored.arrayBuffer())).digest("hex") === sha256) return;
+        if (previous.contentType === type && previous.size === size && stored && stored.type === type && stored.size === size && createHash("sha256").update(Buffer.from(await stored.arrayBuffer())).digest("hex") === sha256) return;
       }
       const storageId = await ctx.storage.store(new Blob([bytes], { type }));
       try {
         const stored = await ctx.storage.get(storageId);
-        if (!stored || stored.size !== size || createHash("sha256").update(Buffer.from(await stored.arrayBuffer())).digest("hex") !== sha256) throw Error("Stored document integrity check failed");
+        if (!stored || stored.type !== type || stored.size !== size || createHash("sha256").update(Buffer.from(await stored.arrayBuffer())).digest("hex") !== sha256) throw Error("Stored document integrity check failed");
         const saved=await ctx.runMutation(internal.verificationArchive.save, { archiveId,generation,kind: file.kind, storageId, sha256, size, contentType: type, ...(supplemental?{supplemental:true}:{}), ...(previous ? { replaceStorageId: previous.storageId } : {}) });
         if(!saved)throw Error("Archive revision changed");
       }
@@ -106,10 +121,23 @@ export const capture = internalAction({ args: { archiveId: v.id("verification_ar
   await ctx.runMutation(supplemental ? internal.verificationArchive.finishSupplemental : internal.verificationArchive.finish, { archiveId,generation:archive.generation,complete,...(supplemental?{observedKinds,observedSaved,observedResponse}:{imagesPresent}) });
 } });
 export const retryDue = internalAction({ args: {}, handler: async ctx => {
-  const jobs = await ctx.runQuery(internal.verificationArchive.due, {});
-  for (const job of jobs) await ctx.runAction(internal.verificationArchiveWorker.capture, { archiveId: job._id });
-  const extra = await ctx.runQuery(internal.verificationArchive.supplementalDue, {});
-  for (const job of extra) await ctx.runAction(internal.verificationArchiveWorker.capture, { archiveId: job._id,supplemental:true });
+  let scheduled = 0;
+  for (const supplemental of [false, true]) {
+    let jobs;
+    try {
+      jobs = await ctx.runQuery(supplemental ? internal.verificationArchive.supplementalDue : internal.verificationArchive.due, {});
+    } catch {
+      console.error("Verification archive retry query failed");
+      continue;
+    }
+    for (const job of jobs) {
+      try {
+        await ctx.scheduler.runAfter(scheduled++ * 2000, internal.verificationArchiveWorker.capture, { archiveId: job._id, ...(supplemental ? { supplemental:true } : {}) });
+      } catch {
+        console.error("Verification archive retry could not be scheduled");
+      }
+    }
+  }
 } });
 export const checkReadability=internalAction({args:{archiveId:v.id("verification_archives"),proofGeneration:v.number()},handler:async(ctx,args)=>{
   const candidate=await ctx.runQuery(internal.verificationArchive.readProofCandidate,args);
@@ -119,12 +147,7 @@ export const checkReadability=internalAction({args:{archiveId:v.id("verification
       const blob=await ctx.storage.get(document.storageId);
       if(!blob||blob.size!==document.size||blob.type!==document.contentType)throw Error("Required verification copy unavailable");
       const bytes=Buffer.from(await blob.arrayBuffer());
-      const signatureValid=document.contentType==="application/pdf"?bytes.subarray(0,5).toString()==="%PDF-"
-        :document.contentType==="image/jpeg"?bytes[0]===0xff&&bytes[1]===0xd8&&bytes[2]===0xff&&bytes[bytes.length-2]===0xff&&bytes[bytes.length-1]===0xd9
-        :document.contentType==="image/png"?bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))
-        :document.contentType==="image/webp"?bytes.subarray(0,4).toString()==="RIFF"&&bytes.subarray(8,12).toString()==="WEBP"
-        :false;
-      if(!signatureValid||createHash("sha256").update(bytes).digest("hex")!==document.sha256)throw Error("Required verification copy unavailable");
+      if(verificationDocumentType(bytes)!==document.contentType||createHash("sha256").update(bytes).digest("hex")!==document.sha256)throw Error("Required verification copy unavailable");
     }
   }catch{
     await ctx.runMutation(internal.verificationArchive.reuseReadFailure,{archiveId:args.archiveId,generation:candidate.generation,proofGeneration:args.proofGeneration});return;

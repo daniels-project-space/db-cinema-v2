@@ -1,10 +1,15 @@
 "use client";
 
 import { Authenticated, ConvexProviderWithAuth, type ConvexReactClient } from "convex/react";
-import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { createAdminAuthController } from "../../lib/adminAuthController";
 
 type Controller = ReturnType<typeof createAdminAuthController>;
+const AdminSessionContext = createContext<string | null>(null);
+
+export function useAdminScopedSessionToken(): string | null {
+  return useContext(AdminSessionContext);
+}
 
 export function AdminIdentityProvider({ controller, client, children }: { controller: Controller; client: ConvexReactClient; children: ReactNode }) {
   const subscribe = useCallback((listener: () => void) => controller.subscribe(listener), [controller]);
@@ -23,5 +28,5 @@ export function AdminIdentityProvider({ controller, client, children }: { contro
     return controller.fetchAccessToken();
   }, [controller]);
   const useAdminAuth = useCallback(() => ({ isLoading: false, isAuthenticated: active, fetchAccessToken }), [active, fetchAccessToken, token]);
-  return <ConvexProviderWithAuth key={active ? token : "signed-out"} client={client} useAuth={useAdminAuth}><Authenticated>{active ? children : null}</Authenticated></ConvexProviderWithAuth>;
+  return <ConvexProviderWithAuth key={active ? token : "signed-out"} client={client} useAuth={useAdminAuth}><Authenticated>{active ? <AdminSessionContext.Provider value={token}>{children}</AdminSessionContext.Provider> : null}</Authenticated></ConvexProviderWithAuth>;
 }

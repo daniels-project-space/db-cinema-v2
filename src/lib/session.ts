@@ -26,3 +26,17 @@ export function getSessionId(): string {
   try { localStorage.setItem("dbc_sid", memoryId); } catch { /* Keep the id stable for this page session. */ }
   return memoryId;
 }
+
+/** Per-tab identifier for private checkout-recovery consent, separate from analytics. */
+export function getCheckoutRecoverySessionId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const saved = sessionStorage.getItem("dbc_checkout_recovery_session_v1");
+    if (saved && /^[a-f0-9-]{36}$/i.test(saved)) return saved;
+    const id = crypto.randomUUID();
+    sessionStorage.setItem("dbc_checkout_recovery_session_v1", id);
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}

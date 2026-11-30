@@ -1,4 +1,4 @@
-import { belongsToRentalAccount } from "./rentalAccount";
+import { rentalOwnedByAccount } from "./rentalAccount";
 import type { Id, Doc } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 
@@ -6,7 +6,7 @@ import type { MutationCtx } from "../_generated/server";
 export async function linkVerificationCopies(ctx: MutationCtx, bookingId: Id<"bookings">, accountId: Id<"accounts">) {
   const booking = await ctx.db.get(bookingId);
   const account = await ctx.db.get(accountId);
-  if (!belongsToRentalAccount(booking, account)) throw Error("Verification copies do not belong to this rental account.");
+  if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Verification copies do not belong to this rental account.");
   const archives = await ctx.db.query("verification_archives").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect();
   const documents: Doc<"verification_documents">[] = [];
   for (const archive of archives) {

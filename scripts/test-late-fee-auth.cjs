@@ -6,6 +6,7 @@ const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
 const refs = new Proxy({}, {get: (_, group) => new Proxy({}, {get: (_, name) => `${String(group)}:${String(name)}`})});
 const registered = {action:x=>x,internalAction:x=>x,query:x=>x,internalQuery:x=>x,mutation:x=>x,internalMutation:x=>x};
+const modules = new Map();
 const intents = new Map();
 const canceled = [];
 class FakeStripe {
@@ -16,12 +17,14 @@ class FakeStripe {
 }
 function load(file) {
   const filename = path.resolve(root,file);
+  if (modules.has(filename)) return modules.get(filename).exports;
   const source = ts.transpileModule(fs.readFileSync(filename,'utf8'),{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,esModuleInterop:true},
   }).outputText;
   const mod = {exports:{}};
+  modules.set(filename,mod);
   const mocks = {'./_generated/server':registered,'./_generated/api':{internal:refs,api:refs},stripe:FakeStripe};
-  new Function('require','module','exports',source)((name)=>{
+  try { new Function('require','module','exports',source)((name)=>{
     if(name in mocks)return mocks[name];
     if(name.startsWith('.')){
       let target=path.resolve(path.dirname(filename),name);
@@ -30,7 +33,7 @@ function load(file) {
       return require(target);
     }
     return require(name);
-  },mod,mod.exports);
+  },mod,mod.exports); } catch(error) { modules.delete(filename); throw error; }
   return mod.exports;
 }
 
@@ -49,10 +52,10 @@ const {settleAuthenticatedLateCharge}=load('convex/bookings.ts');
     metadata:{bookingId:'booking-1',purpose:'late_rental_time_separate_charge'}};
   intents.set(intent.id,intent);
   const mutations=[];
-  let owner=true;
+  let owner=true,verified=true;
   const ctx={
     runQuery:async ref=>{
-      if(ref==='accounts:_byToken')return owner?{email:'renter@example.invalid'}:{email:'someone-else@example.invalid'};
+      if(ref==='accounts:_ownsRental')return owner && verified;
       if(ref==='bookings:lateFeeContext')return booking;
       if(ref==='bookings:pendingLateAuthentications')return ['booking-1'];
       throw Error(`Unexpected query ${ref}`);
@@ -63,6 +66,9 @@ const {settleAuthenticatedLateCharge}=load('convex/bookings.ts');
   await assert.rejects(resume.handler(ctx,{token:'other',bookingId:'booking-1'}),/access denied/);
   assert.equal(mutations.length,0);
   owner=true;
+  verified=false;
+  await assert.rejects(resume.handler(ctx,{token:'renter',bookingId:'booking-1'}),/access denied/,'An unverified email cannot recover a guest rental payment');
+  verified=true;
   process.env.LATE_FEE_AUTOCOLLECT_ENABLED='false';
   assert.deepEqual(await resume.handler(ctx,{token:'renter',bookingId:'booking-1'}),
     {status:'paused',clientSecret:null});

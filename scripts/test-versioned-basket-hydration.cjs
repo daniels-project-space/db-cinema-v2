@@ -1,0 +1,15 @@
+const assert = require('node:assert/strict');
+const { load } = require('./lib/rentalTestHarness.cjs');
+const { hydrateVersionedBasket } = load('src/lib/hydrateVersionedBasket.ts');
+const first = { key:'camera-1', listingId:'camera', start:'2030-01-01', end:'2030-01-03', pickupTime:'10:00', returnTime:'18:00' };
+const second = { ...first, key:'camera-2', start:'2030-01-04', end:'2030-01-04' };
+const listing = { _id:'camera', slug:'camera', title:'Actual camera', heroImage:'/camera.jpg', depositAmount:100 };
+const price = (line,total) => ({ listingId:line.listingId, start:Date.parse(`${line.start}T00:00:00Z`), end:Date.parse(`${line.end}T00:00:00Z`), pickupTime:line.pickupTime, returnTime:line.returnTime, total });
+const result = hydrateVersionedBasket([first,second],[listing],[price(second,40),price(first,90)]);
+assert.deepEqual(result.map(item=>[item.key,item.total,item.title,item.heroImage]),[['camera-1',90,'Actual camera','/camera.jpg'],['camera-2',40,'Actual camera','/camera.jpg']]);
+assert.throws(()=>hydrateVersionedBasket([first],[listing],[{...price(first,90),listingId:'other'}]),/fresh/);
+assert.throws(()=>hydrateVersionedBasket([first],[],[price(first,90)]),/fresh/);
+assert.throws(()=>hydrateVersionedBasket([first],[{...listing,depositAmount:undefined}],[price(first,90)]),/value/);
+assert.throws(()=>hydrateVersionedBasket([first,{...first,key:'camera-duplicate'}],[listing],[price(first,90),price(first,80)]),/fresh/,'identical identities with different prices cannot be associated safely');
+assert.throws(()=>hydrateVersionedBasket([first,first],[listing],[price(first,90),price(first,90)]),/fresh/);
+console.log('PASS versioned basket hydration matches real catalogue and quote identities, rejects missing and ambiguous data; no cutover');
