@@ -52,11 +52,16 @@ const backend=resolveConvexTestTarget(process.env),base=process.env.DBC_CHECKOUT
   await until(`!!document.querySelector('[data-testid="checkout-progress-01"]')&&!document.querySelector('[data-testid="checkout-progress-01"]').disabled`,'Checkout Details navigation is available');
   const checkoutPolicy=await client.query(api.settings.get,{});
   if(checkoutPolicy?.checkoutProfilePhotoRequired===undefined){
-   assert.equal(checkoutPolicy.checkoutEnabled,false,'A preview missing the photo-policy contract is acceptable only while its global booking gate is closed');
-   await until(`!!document.querySelector('[data-testid="checkout-pay-button"]')`,'Checkout payment control renders');
-   const paymentDisabled=await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===true`);
-   assert.equal(paymentDisabled,true,'Checkout cannot submit payment while the preview policy contract is incomplete');
-   console.log('PASS checkout preview is missing the photo-policy contract but remains globally disabled; no booking or payment was attempted.');
+   await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-01"]')?.click()`);
+   await until(`document.querySelector('[data-testid="checkout-step-heading-01"]')?.getAttribute('aria-expanded')==='true'&&!!document.querySelector('#co-email')`,'Checkout Details are visible before proving the missing-policy gate');
+   await c.evaluate(`(()=>{const values={'#co-email':'boundary-proof@example.com','#co-name':'Boundary Test Renter','#co-phone':'+447700900123','#co-billing-address':'10 Downing Street, London, SW1A 2AA','#co-billing-postcode':'SW1A 2AA'};for(const[selector,value]of Object.entries(values)){const element=document.querySelector(selector);if(!element)throw Error('Missing checkout details field '+selector);const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element),'value')?.set;if(!setter)throw Error('Missing input value setter '+selector);setter.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));element.dispatchEvent(new Event('change',{bubbles:true}))}})()`);
+   await delay(500);
+   const blocked=await c.evaluate(`(()=>({step:document.querySelector('[data-testid="checkout-progress-01"]')?.closest('li')?.getAttribute('aria-current'),continueDisabled:document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled,photoVisible:!!document.querySelector('#co-checkout-photo'),paymentDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===true}))()`);
+   assert.equal(blocked.step,'step','Checkout stays on Details when the backend omits its required photo policy');
+   assert.equal(blocked.continueDisabled,true,'Valid contact/address details cannot bypass the missing photo-policy contract');
+   assert.equal(blocked.photoVisible,false,'Checkout does not invent a profile-photo requirement when the backend omits its policy');
+   assert.equal(blocked.paymentDisabled,true,'Payment cannot be submitted while the photo-policy contract is unavailable');
+   console.log(`PASS checkout fails closed with missing photo-policy contract (global checkout ${checkoutPolicy.checkoutEnabled?'enabled':'disabled'}); no booking or payment was attempted.`);
    return;
   }
   await c.evaluate(`document.querySelector('[data-testid="checkout-progress-01"]').click()`);
