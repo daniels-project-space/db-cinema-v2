@@ -664,6 +664,7 @@ export default defineSchema({
     rmv2DeliveredRevision: v.optional(v.number()),
     rmv2SyncStatus: v.optional(v.union(v.literal("pending"), v.literal("delivered"), v.literal("attention"))),
     rmv2SyncAttempts: v.optional(v.number()), rmv2SyncDueAt: v.optional(v.number()),
+    rmv2SyncIncidentGeneration: v.optional(v.number()),
     rmv2SyncError: v.optional(v.string()), rmv2SyncDeliveredAt: v.optional(v.number()),
     rmv2SyncLeaseUntil: v.optional(v.number()),
     rmv2SyncLeaseGeneration: v.optional(v.number()),

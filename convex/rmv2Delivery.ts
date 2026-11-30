@@ -43,6 +43,7 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
   const booking = await ctx.db.get(args.bookingId);
   if (!booking || (booking.rmv2Revision ?? 0) !== args.revision || booking.rmv2DeliveredRevision === args.revision || booking.rmv2SyncStatus !== "pending" || booking.rmv2SyncLeaseGeneration !== args.generation || typeof booking.rmv2SyncLeaseUntil !== "number") return;
   const paidStockAck = args.paidPendingStockAcknowledgement;
+  const incidentGeneration = booking.rmv2SyncIncidentGeneration ?? Math.max(1, booking.rmv2Revision ?? args.revision);
   const paidPendingVerification = isPaidPendingVerificationBooking(booking);
   if (args.ok && paidPendingVerificationTimestampInvalid(booking)) throw Error("The paid checkout timestamp needs reconciliation before delivery.");
   if (args.ok && paidPendingVerification && !paidStockAck)
@@ -110,14 +111,14 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
   if (args.reason === "stock_reconciliation_needs_review") {
     if (stockQuarantineEnabled()) await openStockQuarantine(ctx, booking._id, args.revision, args.stockReviewFingerprint);
     const account = await accountForRental(ctx, booking);
-    await queueOwnerNotification(ctx, { eventKey: `rental-stock-reconciliation:${booking._id}:${args.revision}`, kind: "checkout_failure", ...(account ? { accountId: account._id } : {}), bookingId: booking._id, title: "Rental stock needs review", body: "The rental and stock records could not be reconciled. Check both systems before handover; stock protection is not confirmed." });
+    await queueOwnerNotification(ctx, { eventKey: `rental-stock-reconciliation:${booking._id}:${incidentGeneration}`, kind: "checkout_failure", ...(account ? { accountId: account._id } : {}), bookingId: booking._id, title: "Rental stock needs review", body: "The rental and stock records could not be reconciled. Check both systems before handover; stock protection is not confirmed." });
   }
   if (args.reason === "paid_pending_stock_capacity_conflict" && booking.status === "pending_verification" && typeof booking.checkoutPaidAt === "number") {
     if (booking.verificationProvider === "didit")
       await ctx.db.patch(booking._id, { verificationConfirmationIssue: "manager_capacity_conflict" });
     const account = await accountForRental(ctx, booking);
     await queueOwnerNotification(ctx, {
-      eventKey: `paid-stock-capacity-conflict:${booking._id}:${args.revision}`,
+      eventKey: `paid-stock-capacity-conflict:${booking._id}:${incidentGeneration}`,
       kind: "checkout_failure",
       ...(account ? { accountId: account._id } : {}),
       bookingId: booking._id,
@@ -128,7 +129,7 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
   if (paidPendingVerification && args.reason !== "paid_pending_stock_capacity_conflict" && args.reason !== "stock_reconciliation_needs_review") {
     const account = await accountForRental(ctx, booking);
     await queueOwnerNotification(ctx, {
-      eventKey: `paid-stock-unconfirmed:${booking._id}:${args.revision}`,
+      eventKey: `paid-stock-unconfirmed:${booking._id}:${incidentGeneration}`,
       kind: "checkout_failure",
       ...(account ? { accountId: account._id } : {}),
       bookingId: booking._id,
@@ -141,12 +142,12 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
     const initialClaim=await ctx.db.query("booking_stock_claims").withIndex("by_booking",q=>q.eq("bookingId",booking._id)).unique();
     if(swapReceipt||initialClaim?.state==="applied"&&!initialClaim.acknowledgedAt){
       const account=await accountForRental(ctx,booking);
-      await queueOwnerNotification(ctx,{eventKey:`stock-sync-risk:${booking._id}:${args.revision}`,kind:"checkout_failure",...(account?{accountId:account._id}:{}),bookingId:booking._id,title:"Rental stock needs checking",body:"Rental Manager has not confirmed this stock change. Check availability and the payment before handover or further changes; the site is retrying."});
+      await queueOwnerNotification(ctx,{eventKey:`stock-sync-risk:${booking._id}:${incidentGeneration}`,kind:"checkout_failure",...(account?{accountId:account._id}:{}),bookingId:booking._id,title:"Rental stock needs checking",body:"Rental Manager has not confirmed this stock change. Check availability and the payment before handover or further changes; the site is retrying."});
     }
   }
   if (attempts === 3 || attempts >= 12) {
     const account = await accountForRental(ctx, booking);
-    await queueOwnerNotification(ctx, { eventKey: `rental-manager-sync:${booking._id}:${args.revision}:${attempts >= 12 ? "attention" : "retrying"}`, kind: "checkout_failure", ...(account ? { accountId: account._id } : {}), bookingId: booking._id, title: attempts >= 12 ? "Rental has not synced to Rental Manager" : "Rental Manager sync is delayed", body: attempts >= 12 ? "This rental has not synced. Check the rental and shared availability before handover or further changes." : "The rental update is still syncing. We are retrying; check shared availability before handover." });
+    await queueOwnerNotification(ctx, { eventKey: `rental-manager-sync:${booking._id}:${incidentGeneration}:${attempts >= 12 ? "attention" : "retrying"}`, kind: "checkout_failure", ...(account ? { accountId: account._id } : {}), bookingId: booking._id, title: attempts >= 12 ? "Rental has not synced to Rental Manager" : "Rental Manager sync is delayed", body: attempts >= 12 ? "This rental has not synced. Check the rental and shared availability before handover or further changes." : "The rental update is still syncing. We are retrying; check shared availability before handover." });
   }
 } });
 export const status = query({ args: { token: v.string(), bookingId: v.id("bookings") }, handler: async (ctx, args) => {
@@ -156,5 +157,5 @@ export const status = query({ args: { token: v.string(), bookingId: v.id("bookin
 } });
 export const retry = mutation({ args: { token: v.string(), bookingId: v.id("bookings") }, handler: async (ctx, args) => {
   await assertAdmin(ctx, args.token, "rmv2Delivery.retry");
-  await queueRmv2Sync(ctx, args.bookingId);
+  await queueRmv2Sync(ctx, args.bookingId, true, { restartIncident: true });
 } });

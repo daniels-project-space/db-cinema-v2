@@ -4,6 +4,7 @@ import { bump } from "./rateLimit";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { BUSINESS_CONTACT_EMAIL } from "../shared/businessEmail";
+import { queueOwnerNotification } from "./lib/adminPush";
 
 function makeEmailReplyKey() {
   const bytes = new Uint8Array(12);
@@ -79,6 +80,20 @@ export const markAutoHandled = internalMutation({
     if (!row || row.routedTo !== "contact-form" || row.handled) return { ok: false };
     await ctx.db.patch(id, { handled: true });
     return { ok: true };
+  },
+});
+
+export const alertGafferReplyFailure = internalMutation({
+  args: { id: v.id("contact_messages") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (!row || row.routedTo !== "contact-form" || row.handled) return null;
+    return queueOwnerNotification(ctx, {
+      eventKey: `contact-auto-reply-failed:${id}`,
+      kind: "email_failure",
+      title: "Website message needs a reply",
+      body: "Gaffer could not complete a reply to a contact-form enquiry. Open the central Messages inbox to respond.",
+    });
   },
 });
 

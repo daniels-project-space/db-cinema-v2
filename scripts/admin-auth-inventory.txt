@@ -1159,6 +1159,7 @@ export convex/componentReplacementQuoteState.ts:checkoutProof
 export convex/componentReplacementQuoteState.ts:issue
 export convex/componentReplacementQuoteState.ts:purgeExpired
 export convex/contact.ts:adminList
+export convex/contact.ts:alertGafferReplyFailure
 export convex/contact.ts:markAutoHandled
 export convex/contact.ts:openCentralThread
 export convex/contact.ts:submit
