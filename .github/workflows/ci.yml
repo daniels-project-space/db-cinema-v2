@@ -227,6 +227,7 @@ jobs:
           node scripts/test-hero-video-startup-browser.cjs
           node scripts/test-verification-admin-delivery-browser.cjs
           node scripts/test-account-verification-badge-browser.cjs
+          npm run test:cart-replacement-snapshot
           DBC_CHECKOUT_ROOT=http://127.0.0.1:41795 node scripts/test-checkout-boundary-browser.cjs
           DBC_CHECKOUT_SCREENSHOTS="$RUNNER_TEMP/dbc-checkout-draft-review" node scripts/test-checkout-draft-browser.cjs
       - name: Customer workspace browser regression

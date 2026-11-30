@@ -1,6 +1,6 @@
 /** Catalogue image refreshes do not alter the rental a customer accepted. */
 export function cartReplacementSnapshot(items: object[]): string {
-  return JSON.stringify(items.map(item=>{const {heroImage,imageSources,...rental}=item as Record<string,unknown>;return rental;}));
+  return JSON.stringify(items.map(item=>{const {heroImage,imageSources,marketingOnly,...rental}=item as Record<string,unknown>;return {...rental,marketingOnly:marketingOnly??false};}));
 }
 export function assertReplacementSnapshot(items: object[], expected: string, message = "Your basket changed. Check the alternatives again."): void {
   if (cartReplacementSnapshot(items) !== expected) throw Error(message);
