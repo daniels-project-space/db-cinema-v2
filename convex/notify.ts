@@ -302,8 +302,8 @@ export const contactAutoReply = internalAction({
       await ctx.scheduler.runAfter([120_000, 300_000, 900_000][attempt], internal.notify.contactAutoReply, { ...a, attempt: attempt + 1 });
       return { ok: false, retrying: true };
     }
-    await telegram(`🚨 <b>Contact enquiry needs attention</b>\nGaffer could not deliver an answer after ${attempt + 1} attempt(s). Contact ID: ${a.contactId}`);
-    await email(ctx, process.env.OWNER_EMAIL?.trim() || CONTACT_EMAIL, "URGENT: Gaffer contact reply failed", `<p>Gaffer could not answer a contact enquiry. Review the admin contact inbox.</p><p>Contact ID: ${esc(a.contactId)}</p>`, undefined, undefined, `contact-failed:${a.contactId}`);
+    await ctx.runMutation(internal.contact.alertGafferReplyFailure, { id: a.contactId });
+    await email(ctx, process.env.OWNER_EMAIL?.trim() || CONTACT_EMAIL, "Website message needs a reply", `<p>Gaffer could not complete a reply to a contact-form enquiry. Review the central Messages inbox.</p><p>Contact ID: ${esc(a.contactId)}</p>`, undefined, undefined, `contact-failed:${a.contactId}`);
     return { ok: false, escalated: true };
   },
 });

@@ -4,10 +4,11 @@ const path = require("node:path");
 const { db, docs, load, setMock, tables } = require("./lib/rentalTestHarness.cjs");
 
 const sentMail = [];
+const sentDeliveryKeys = new Set();
 let convexClientCreations = 0;
 let gafferCalls = 0;
 setMock("./lib/mailer", {
-  sendMail: async (_ctx, payload) => { sentMail.push(payload); return true; },
+  sendMail: async (_ctx, payload) => { if (payload.deliveryKey && sentDeliveryKeys.has(payload.deliveryKey)) return true; if (payload.deliveryKey) sentDeliveryKeys.add(payload.deliveryKey); sentMail.push(payload); return true; },
 });
 setMock("convex/browser", { ConvexHttpClient: class { constructor() { convexClientCreations += 1; } } });
 setMock("@/lib/gaffer", { handleChat: async () => { gafferCalls += 1; return { reply: "private reply" }; } });
@@ -20,8 +21,9 @@ const ctx = {
   db,
   scheduler: { runAfter: async (delay, reference, args) => scheduled.push({ delay, reference, args }) },
   runMutation: async (reference, args) => {
-    assert.match(String(reference), /contact\.markAutoHandled$/);
-    return contact.markAutoHandled.handler({ db }, args);
+    if (/contact\.markAutoHandled$/.test(String(reference))) return contact.markAutoHandled.handler({ db }, args);
+    if (/contact\.alertGafferReplyFailure$/.test(String(reference))) return contact.alertGafferReplyFailure.handler({ db, scheduler: ctx.scheduler }, args);
+    throw new Error(`Unexpected mutation ${String(reference)}`);
   },
 };
 
@@ -102,6 +104,7 @@ const response = (status, body) => ({ ok: status >= 200 && status < 300, status,
     // Expired retries alert the team, but do not include renter message or address in the alert.
     sentMail.length = 0;
     scheduled.length = 0;
+    await db.patch(submitted.id, { handled: false });
     global.fetch = async () => response(503, { error: "internal details" });
     const expired = await notify.contactAutoReply.handler(ctx, {
       ...scheduled[0]?.args,
@@ -116,6 +119,11 @@ const response = (status, body) => ({ ok: status >= 200 && status < 300, status,
     assert.equal(sentMail[0].to, "info@dbcinemarentals.com");
     assert.match(sentMail[0].html, new RegExp(submitted.id));
     assert.doesNotMatch(sentMail[0].html, /SECRET-RENTER-DETAILS-DO-NOT-LEAK|kevin@example\.invalid|Kevin Johnson/);
+    const escalationKey = `contact-auto-reply-failed:${submitted.id}`;
+    assert.equal(tables.get("admin_notifications").filter(row => row.eventKey === escalationKey).length, 1, "a failed Gaffer reply creates one durable, deduplicated owner alert");
+    await notify.contactAutoReply.handler(ctx, { contactId: submitted.id, name: "Kevin Johnson", email: "kevin@example.invalid", message: request.message, attempt: 3 });
+    assert.equal(tables.get("admin_notifications").filter(row => row.eventKey === escalationKey).length, 1, "replayed terminal failures do not repeat owner notifications");
+    assert.equal(sentMail.length, 1, "the stable delivery key prevents a duplicate failure email");
 
     // A missing worker secret is a configuration failure, not a false Gaffer success.
     sentMail.length = 0;
@@ -131,7 +139,7 @@ const response = (status, body) => ({ ok: status >= 200 && status < 300, status,
     assert.deepEqual(missingSecret, { ok: false, escalated: true });
     assert.equal(calls, 0, "the app does not call the inbound worker without its bearer secret");
     assert.equal(tables.get("email_messages").length, 1, "configuration failures preserve the central inbox message");
-    assert.equal(sentMail.length, 1);
+    assert.equal(sentMail.length, 0, "a repeated terminal failure reuses the same provider idempotency key");
 
     const contactSource = fs.readFileSync(path.join(__dirname, "../convex/contact.ts"), "utf8");
     const contactPage = fs.readFileSync(path.join(__dirname, "../src/app/contact/page.tsx"), "utf8");
