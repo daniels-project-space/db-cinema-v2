@@ -5,6 +5,7 @@ import { notificationAdminWrite } from "./adminNotifications";
 import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { gafferHandledStillCurrent, isOwnerChatNotification } from "./lib/adminPush";
+import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
 
 const MAX_ATTEMPTS = 8;
 const LEASE_MS = 60_000;
@@ -22,6 +23,14 @@ export const claim = internalMutation({
   handler: async (ctx, {notificationId}) => {
     const notification = await ctx.db.get(notificationId), now = Date.now();
     if (!notification || !["queued", "sending"].includes(notification.telegramStatus ?? "") || (notification.telegramDueAt ?? 0) > now) return null;
+    if (notification.telegramStatus === "sending") {
+      await ctx.db.patch(notificationId, {telegramStatus:"review",telegramOutcomeUncertain:true,telegramLastError:"The previous Telegram send may have reached the team, but its receipt was not recorded. Check Telegram before retrying; it will not be resent automatically."});
+      return null;
+    }
+    if (!await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) {
+      await ctx.db.patch(notificationId, {telegramStatus:"skipped"});
+      return null;
+    }
     if (notification.read || now - notification.createdAt > 86400000) {
       await ctx.db.patch(notificationId, {telegramStatus:"skipped"});
       return null;
@@ -30,7 +39,7 @@ export const claim = internalMutation({
       await ctx.db.patch(notificationId, {telegramStatus:"skipped"});
       return null;
     }
-    if (notification.telegramStatus === "sending" || telegramDeliveryUncertain(notification)) {
+    if (telegramDeliveryUncertain(notification)) {
       await ctx.db.patch(notificationId, {telegramStatus:"review",telegramOutcomeUncertain:true,telegramLastError:"Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically."});
       return null;
     }
@@ -65,10 +74,14 @@ export const claim = internalMutation({
 });
 
 export const finish = internalMutation({
-  args: {notificationId:v.id("admin_notifications"),generation:v.number(),result:v.union(v.literal("sent"),v.literal("retry"),v.literal("review")),messageId:v.optional(v.number()),sentChatId:v.optional(v.string()),error:v.optional(v.string()),uncertain:v.optional(v.boolean()),retryAfterMs:v.optional(v.number())},
+  args: {notificationId:v.id("admin_notifications"),generation:v.number(),result:v.union(v.literal("sent"),v.literal("retry"),v.literal("review"),v.literal("skipped")),messageId:v.optional(v.number()),sentChatId:v.optional(v.string()),error:v.optional(v.string()),uncertain:v.optional(v.boolean()),retryAfterMs:v.optional(v.number())},
   handler: async (ctx, args) => {
     const notification = await ctx.db.get(args.notificationId);
     if (!notification || notification.telegramStatus !== "sending" || notification.telegramGeneration !== args.generation) return false;
+    if (args.result === "skipped") {
+      await ctx.db.patch(notification._id, {telegramStatus:"skipped",telegramDueAt:Date.now(),telegramLastError:args.error,telegramOutcomeUncertain:false});
+      return true;
+    }
     const review = args.result === "review" || args.result === "retry" && (notification.telegramAttempts ?? 0) >= MAX_ATTEMPTS;
     if (args.retryAfterMs !== undefined && (!Number.isSafeInteger(args.retryAfterMs) || args.retryAfterMs < 0 || args.retryAfterMs > 86400000)) throw Error("Invalid Telegram retry delay.");
     const retryDelay=Math.max(Math.min(3600000,30000*2**Math.min(notification.telegramAttempts ?? 1,7)),args.retryAfterMs??0);
@@ -83,11 +96,25 @@ export const finish = internalMutation({
   },
 });
 
+export const beforeDelivery = internalQuery({
+  args:{notificationId:v.id("admin_notifications"),generation:v.number()},
+  handler:async(ctx,{notificationId,generation})=>{
+    const notification=await ctx.db.get(notificationId);
+    if(!notification||notification.telegramStatus!=="sending"||notification.telegramGeneration!==generation||!await isCanonicalRmv2SyncIncidentNotification(ctx,notification))return null;
+    return {title:notification.title,body:notification.body};
+  },
+});
+
 export const deliver = internalAction({
   args: {notificationId:v.id("admin_notifications")},
   handler: async (ctx, args) => {
     const claimed = await ctx.runMutation(internal.ownerTelegram.claim, args);
     if (!claimed) return;
+    const current = await ctx.runQuery(internal.ownerTelegram.beforeDelivery, {notificationId:args.notificationId,generation:claimed.generation});
+    if (!current) {
+      await ctx.runMutation(internal.ownerTelegram.finish, {...args,generation:claimed.generation,result:"skipped"});
+      return;
+    }
     let result: "sent"|"retry"|"review" = "review", error: string|undefined, messageId: number|undefined, sentChatId: string|undefined, retryAfterMs: number|undefined, uncertain = false, dispatchStarted = false;
     try {
       const token = process.env.TELEGRAM_BOT_TOKEN, chat = process.env.TELEGRAM_ADMIN_CHAT_ID;
@@ -95,7 +122,7 @@ export const deliver = internalAction({
       else {
         const origin = new URL(process.env.APP_URL ?? "https://dbcinemarentals.com").origin;
         const link = claimed.bookingId ? `${origin}/admin?rental=${claimed.bookingId}#messages` : claimed.accountId ? `${origin}/admin?account=${claimed.accountId}#messages` : `${origin}/admin`;
-        const text = [claimed.title, claimed.email, claimed.messageText ?? claimed.body, `Open conversation: ${link}`, claimed.handoffReply ? "Reply to this alert to answer while the handoff is active, or send /gaffer to return to Gaffer." : undefined].filter(Boolean).join("\n\n");
+        const text = [current.title ?? claimed.title, claimed.email, claimed.messageText ?? current.body ?? claimed.body, `Open conversation: ${link}`, claimed.handoffReply ? "Reply to this alert to answer while the handoff is active, or send /gaffer to return to Gaffer." : undefined].filter(Boolean).join("\n\n");
         const request = {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({chat_id:chat,text}),signal:AbortSignal.timeout(20000)};
         dispatchStarted = true;
         const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, request);

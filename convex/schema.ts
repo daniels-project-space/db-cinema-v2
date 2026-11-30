@@ -1117,7 +1117,7 @@ export default defineSchema({
     income: v.optional(v.object({ gross: v.number(), net: v.number(), currency: v.string() })),
     managerStatus: v.optional(v.string()), managerAttempts: v.optional(v.number()),
     managerDueAt: v.optional(v.number()), managerGeneration: v.optional(v.number()),
-    managerPayload: v.optional(v.string()), managerLastError: v.optional(v.string()),
+    managerPayload: v.optional(v.string()), managerLastError: v.optional(v.string()), managerOutcomeUncertain: v.optional(v.boolean()),
     telegramStatus: v.optional(v.string()), telegramAttempts: v.optional(v.number()),
     telegramDueAt: v.optional(v.number()), telegramGeneration: v.optional(v.number()),
     telegramLastError: v.optional(v.string()), telegramMessageId: v.optional(v.number()), telegramOutcomeUncertain: v.optional(v.boolean()), handoffGeneration: v.optional(v.number()),
@@ -1132,7 +1132,7 @@ export default defineSchema({
   admin_push_deliveries: defineTable({
     notificationId: v.id("admin_notifications"), subscriptionId: v.id("admin_push_subscriptions"),
     status: v.string(), attempts: v.number(), nextAttemptAt: v.number(), updatedAt: v.number(),
-    claimId: v.optional(v.string()), claimedAt: v.optional(v.number()), lastError: v.optional(v.string()),
+    claimId: v.optional(v.string()), claimedAt: v.optional(v.number()), lastError: v.optional(v.string()), outcomeUncertain:v.optional(v.boolean()),
     subscriptionUpdatedAt: v.optional(v.number()),
   }).index("by_status_due", ["status", "nextAttemptAt"]),
 

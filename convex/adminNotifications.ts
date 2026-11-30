@@ -10,6 +10,7 @@ import type { Doc } from "./_generated/dataModel";
 import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
 import { ownerConversationUrl } from "../shared/ownerConversationRoute";
 import { rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
+import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
 
 async function notificationChatOwnershipValid(ctx: QueryCtx | MutationCtx, notification: Doc<"admin_notifications">) {
   if (!notification.accountId || !isOwnerChatNotification(notification.kind)) return true;
@@ -169,10 +170,22 @@ export const claim = internalMutation({
   args: { deliveryId: v.id("admin_push_deliveries"), claimId: v.string() },
   handler: async (ctx, { deliveryId, claimId }) => {
     const delivery = await ctx.db.get(deliveryId);
-    if (!delivery || ["sent", "skipped", "permanent_failure"].includes(delivery.status) || delivery.nextAttemptAt > Date.now() ||
-      delivery.status === "delivering" && (delivery.claimedAt ?? 0) > Date.now() - 120000) return null;
+    if (!delivery || ["sent", "skipped", "permanent_failure"].includes(delivery.status) || delivery.nextAttemptAt > Date.now()) return null;
+    if (delivery.status === "delivering") {
+      if ((delivery.claimedAt ?? 0) > Date.now() - 120000) return null;
+      await ctx.db.patch(deliveryId, {
+        status: "permanent_failure", outcomeUncertain: true, updatedAt: Date.now(),
+        lastError: "The previous push may have reached the device. Check it before retrying; this alert will not be resent automatically.",
+      });
+      return null;
+    }
     const subscription = await ctx.db.get(delivery.subscriptionId);
     const notification = await ctx.db.get(delivery.notificationId);
+    if (notification && !await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) {
+      const uncertain = delivery.status === "delivering";
+      await ctx.db.patch(deliveryId, {status:uncertain?"permanent_failure":"skipped",outcomeUncertain:uncertain,updatedAt:Date.now(),lastError:uncertain?"A duplicate incident alert was superseded while sending. Check the device before acting; this alert will not be retried automatically.":undefined});
+      return null;
+    }
     if (!subscription?.enabled || !notification || notification.read || subscription.updatedAt !== delivery.subscriptionUpdatedAt || !ownerPushAllowed(subscription,notification.kind) || Date.now() - notification.createdAt > 86400000) {
       await ctx.db.patch(deliveryId, { status: "skipped", updatedAt: Date.now() }); return null;
     }
@@ -189,14 +202,25 @@ export const claim = internalMutation({
     return { subscription, notification, attempts: delivery.attempts + 1 };
   },
 });
+export const beforeDelivery = internalQuery({
+  args:{deliveryId:v.id("admin_push_deliveries"),claimId:v.string()},
+  handler:async(ctx,{deliveryId,claimId})=>{
+    const delivery=await ctx.db.get(deliveryId);
+    if(!delivery||delivery.status!=="delivering"||delivery.claimId!==claimId)return null;
+    const [subscription,notification]=await Promise.all([ctx.db.get(delivery.subscriptionId),ctx.db.get(delivery.notificationId)]);
+    if(!subscription?.enabled||!notification||notification.read||subscription.updatedAt!==delivery.subscriptionUpdatedAt||!ownerPushAllowed(subscription,notification.kind)||Date.now()-notification.createdAt>86400000||!await notificationChatOwnershipValid(ctx,notification)||!await gafferHandledStillCurrent(ctx,notification)||!await isCanonicalRmv2SyncIncidentNotification(ctx,notification))return null;
+    return {subscription,notification};
+  },
+});
 export const finish = internalMutation({
-  args: { deliveryId: v.id("admin_push_deliveries"), claimId: v.string(), sent: v.boolean(), expired: v.boolean(), permanent: v.optional(v.boolean()), error: v.optional(v.string()) },
-  handler: async (ctx, { deliveryId, claimId, sent, expired, permanent, error }) => {
+  args: { deliveryId: v.id("admin_push_deliveries"), claimId: v.string(), sent: v.boolean(), expired: v.boolean(), permanent: v.optional(v.boolean()), uncertain:v.optional(v.boolean()), skipped:v.optional(v.boolean()), error: v.optional(v.string()) },
+  handler: async (ctx, { deliveryId, claimId, sent, expired, permanent, uncertain, skipped, error }) => {
     const delivery = await ctx.db.get(deliveryId);
     if (!delivery || delivery.claimId !== claimId || delivery.status !== "delivering") return;
-    const retry = !sent && !expired && !permanent && delivery.attempts < 5;
+    if(skipped){await ctx.db.patch(deliveryId,{status:"skipped",outcomeUncertain:false,updatedAt:Date.now(),nextAttemptAt:Date.now(),lastError:error});return;}
+    const retry = !sent && !expired && !permanent && !uncertain && delivery.attempts < 5;
     const next = Date.now() + Math.min(3600000, 30000 * 2 ** delivery.attempts);
-    await ctx.db.patch(deliveryId, { status: sent ? "sent" : retry ? "retry" : "permanent_failure", updatedAt: Date.now(), nextAttemptAt: next, lastError: error });
+    await ctx.db.patch(deliveryId, { status: sent ? "sent" : retry ? "retry" : "permanent_failure", outcomeUncertain: uncertain === true, updatedAt: Date.now(), nextAttemptAt: next, lastError: error });
     const subscription = expired ? await ctx.db.get(delivery.subscriptionId) : null;
     if (expired && subscription && subscription.updatedAt === delivery.subscriptionUpdatedAt)
       await ctx.db.patch(delivery.subscriptionId, { enabled: false, lastError: "Push subscription expired. Enable the bell again.", updatedAt: Math.max(Date.now(),subscription.updatedAt+1) });
@@ -223,11 +247,11 @@ export const settings = query({args:{token:v.string()},handler:async(ctx,{token}
   return {configured:!!process.env.ADMIN_PUSH_PUBLIC_KEY&&!!process.env.ADMIN_PUSH_PRIVATE_KEY,moreDevices:devices.length>50,
     managerPaused,managerWaiting,
     telegramConfigured:!!process.env.TELEGRAM_BOT_TOKEN&&!!process.env.TELEGRAM_ADMIN_CHAT_ID,
-    managerNeedsReview:await Promise.all(managerReview.slice(0,5).map(async n=>({_id:n._id,title:n.title,createdAt:n.createdAt,lastError:n.managerLastError??null,href:n.kind!=="gaffer_resume_failure"&&(n.bookingId||n.accountId||n.emailThreadId)&&await notificationChatOwnershipValid(ctx,n)?ownerConversationUrl(n):null}))),moreManagerNeedsReview:managerReview.length>5,
+    managerNeedsReview:await Promise.all(managerReview.slice(0,5).map(async n=>({_id:n._id,title:n.title,createdAt:n.createdAt,lastError:n.managerLastError??null,outcomeUncertain:n.managerOutcomeUncertain===true,href:n.kind!=="gaffer_resume_failure"&&(n.bookingId||n.accountId||n.emailThreadId)&&await notificationChatOwnershipValid(ctx,n)?ownerConversationUrl(n):null}))),moreManagerNeedsReview:managerReview.length>5,
     telegramDeliveries:recentAlerts.filter(n=>n.telegramStatus).map(n=>{const uncertain=telegramDeliveryUncertain(n);return {_id:n._id,title:n.title,status:uncertain?"uncertain":n.telegramStatus!,attempts:n.telegramAttempts??0,createdAt:n.createdAt,lastError:uncertain?"Delivery uncertain. Check Telegram before acting; this alert will not be resent automatically.":n.telegramLastError??null,canRetry:n.telegramStatus==="review"&&!uncertain&&!n.read&&Date.now()-n.createdAt<=86400000}}),
     devices:devices.slice(0,50).map(d=>({deviceId:d.deviceId,label:d.label??"Unnamed device",enabled:d.enabled,humanRequests:d.humanRequests!==false,renterMessages:d.renterMessages!==false,createdAt:d.createdAt,updatedAt:d.updatedAt,lastError:d.lastError??null})),
-    deliveries:await Promise.all(deliveries.map(async d=>{const n=await ctx.db.get(d.notificationId),s=await ctx.db.get(d.subscriptionId);return {_id:d._id,deviceLabel:s?.label??"Unnamed device",kind:n?.kind??"unknown",title:n?.title??"Removed notification",status:d.status,attempts:d.attempts,updatedAt:d.updatedAt,lastError:d.lastError??null,
-      canRetry:["retry","permanent_failure"].includes(d.status)&&!!s?.enabled&&s.updatedAt===d.subscriptionUpdatedAt&&!!n&&!n.read&&Date.now()-n.createdAt<=86400000&&ownerPushAllowed(s,n.kind)&&await notificationChatOwnershipValid(ctx,n)};}))};
+    deliveries:await Promise.all(deliveries.map(async d=>{const n=await ctx.db.get(d.notificationId),s=await ctx.db.get(d.subscriptionId);return {_id:d._id,deviceLabel:s?.label??"Unnamed device",kind:n?.kind??"unknown",title:n?.title??"Removed notification",status:d.outcomeUncertain?"uncertain":d.status,attempts:d.attempts,updatedAt:d.updatedAt,lastError:d.lastError??null,
+      canRetry:!d.outcomeUncertain&&["retry","permanent_failure"].includes(d.status)&&!!s?.enabled&&s.updatedAt===d.subscriptionUpdatedAt&&!!n&&!n.read&&Date.now()-n.createdAt<=86400000&&ownerPushAllowed(s,n.kind)&&await notificationChatOwnershipValid(ctx,n)};}))};
 }});
 export const preferences = mutation({args:{token:v.string(),deviceId:v.string(),label:v.string(),humanRequests:v.boolean(),renterMessages:v.boolean()},handler:async(ctx,{token,deviceId,label,humanRequests,renterMessages})=>{
   await notificationAdminWrite(ctx,token,"adminNotifications.preferences");
@@ -238,7 +262,7 @@ export const preferences = mutation({args:{token:v.string(),deviceId:v.string(),
 }});
 export const retry = mutation({args:{token:v.string(),deliveryId:v.id("admin_push_deliveries")},handler:async(ctx,{token,deliveryId})=>{
   await notificationAdminWrite(ctx,token,"adminNotifications.retry");
-  const d=await ctx.db.get(deliveryId);if(!d||!["retry","permanent_failure"].includes(d.status))throw Error("This delivery does not need a retry.");
+  const d=await ctx.db.get(deliveryId);if(!d||d.outcomeUncertain||!["retry","permanent_failure"].includes(d.status))throw Error("This delivery does not need a retry.");
   const s=await ctx.db.get(d.subscriptionId),n=await ctx.db.get(d.notificationId);
   if(!s?.enabled||s.updatedAt!==d.subscriptionUpdatedAt)throw Error("This device changed or expired. Enable it again for future alerts.");
   if(!n||n.read||Date.now()-n.createdAt>86400000)throw Error("This alert has been read or is too old to send.");

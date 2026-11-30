@@ -2902,3 +2902,13 @@ export src/app/api/basket-v2/route.ts:POST
 export src/app/api/basket-v2/route.ts:dynamic
 export src/app/api/basket-v2/route.ts:runtime
 route src/app/api/basket-v2/route.ts
+export convex/adminNotifications.ts:beforeDelivery
+export convex/adminPushDelivery.ts:rmv2SyncPushTag
+export convex/lib/rmv2SyncQueue.ts:Rmv2SyncIncidentStage
+export convex/lib/rmv2SyncQueue.ts:isCanonicalRmv2SyncIncidentNotification
+export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentEventKeys
+export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentGeneration
+export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentNotifications
+export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentStage
+export convex/managerNotifications.ts:beforeDelivery
+export convex/ownerTelegram.ts:beforeDelivery

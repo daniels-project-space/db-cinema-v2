@@ -401,6 +401,12 @@ const helperChecks = [
   ["convex/lib/rentalCreditReservationIntegrity.ts", "assertRentalCreditReservationIntegrity", "function"],
   ["convex/lib/lateFee.ts", "hasAmbiguousLateRate", "function"],
   ["convex/lib/verificationReuse.ts", "verificationRecordMatchesSource", "function"],
+  ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentGeneration", "function"],
+  ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentStage", "function"],
+  ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentEventKeys", "function"],
+  ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentNotifications", "async function"],
+  ["convex/lib/rmv2SyncQueue.ts", "isCanonicalRmv2SyncIncidentNotification", "async function"],
+  ["convex/adminPushDelivery.ts", "rmv2SyncPushTag", "function"],
   ...["weekendCapAfterSaving", "weekendCapAfterSwap", "weekendCapAtCheckout", "weekendCapRemainingPence"].map(name => ["convex/lib/weekendBenefitLedger.ts", name, "function"]),
   ["convex/lib/shared_stock_sync.ts", "hasFreshSharedStock", "async function"],
 ];
@@ -409,6 +415,13 @@ for (const [filename, name, kind] of helperChecks) {
   assert.match(helperSource, new RegExp(`export ${kind} ${name}\\(`),
     `${filename}:${name} is a server-side helper, not an exposed Convex endpoint.`);
 }
+for (const filename of ["convex/adminNotifications.ts", "convex/managerNotifications.ts", "convex/ownerTelegram.ts"]) {
+  const querySource = fs.readFileSync(path.join(root, filename), "utf8");
+  assert.match(querySource, /export const beforeDelivery\s*=\s*internalQuery\(/,
+    `${filename}:beforeDelivery remains a server-only pre-dispatch query, not a public action surface.`);
+}
+assert.match(fs.readFileSync(path.join(root, "convex/lib/rmv2SyncQueue.ts"), "utf8"), /export type Rmv2SyncIncidentStage\s*=/,
+  "Rental Manager incident stages remain a type-only internal contract.");
 assert.match(fs.readFileSync(path.join(root, "convex/lib/rentalInventory.ts"), "utf8"), /export class RentalCapacityConflictError extends RentalInventoryUnavailableError/,
   "Capacity conflict is a server-side error class, not an exposed Convex endpoint.");
 const waiverSource = fs.readFileSync(path.join(root, "convex/lib/strictDepositWaiver.ts"), "utf8");
