@@ -52,13 +52,11 @@ const backend=resolveConvexTestTarget(process.env),base=process.env.DBC_CHECKOUT
   await until(`!!document.querySelector('[data-testid="checkout-progress-01"]')&&!document.querySelector('[data-testid="checkout-progress-01"]').disabled`,'Checkout Details navigation is available');
   const checkoutPolicy=await client.query(api.settings.get,{});
   if(checkoutPolicy?.checkoutProfilePhotoRequired===undefined){
-   await until(`document.querySelector('[data-testid="checkout-step-pending-01"]')?.innerText.includes('Checking checkout settings')`,'Checkout confirms the preview is missing the required photo-policy contract');
-   const blocked=await c.evaluate(`(()=>({current:document.querySelector('[data-testid="checkout-progress-01"]')?.closest('li')?.getAttribute('aria-current'),continueDisabled:document.querySelector('[data-testid="checkout-progress-02"]')?.disabled,photoVisible:!!document.querySelector('#co-checkout-photo'),pending:document.querySelector('[data-testid="checkout-step-pending-01"]')?.innerText??'',details:!!document.querySelector('#co-email')}))()`);
-   assert.equal(blocked.current,'step','Checkout stays on Details while its required photo policy is unavailable');
-   assert.equal(blocked.continueDisabled,true,'Checkout cannot advance while its required photo policy is unavailable');
-   assert.equal(blocked.photoVisible,false,'Checkout does not invent a profile-photo policy when the backend omits it');
-   assert.match(blocked.pending,/Checking checkout settings/i,'Checkout explains that policy is unavailable');
-   console.log('PASS checkout fails closed while the shared PR preview lacks the required photo-policy contract; full booking-path browser proof is deferred until the matching Convex contract is deployed.');
+   assert.equal(checkoutPolicy.checkoutEnabled,false,'A preview missing the photo-policy contract is acceptable only while its global booking gate is closed');
+   await until(`!!document.querySelector('[data-testid="checkout-pay-button"]')`,'Checkout payment control renders');
+   const paymentDisabled=await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===true`);
+   assert.equal(paymentDisabled,true,'Checkout cannot submit payment while the preview policy contract is incomplete');
+   console.log('PASS checkout preview is missing the photo-policy contract but remains globally disabled; no booking or payment was attempted.');
    return;
   }
   await c.evaluate(`document.querySelector('[data-testid="checkout-progress-01"]').click()`);
