@@ -149,6 +149,9 @@ const db = {
           )
           .slice(0, n),
       paginate: async ({ numItems, cursor }) => {
+        const indexKey = row => indexName === "by_published_source_date"
+          ? row.date ?? 0
+          : row.at ?? row._creationTime;
         let boundary = null;
         if (cursor != null) {
           try {
@@ -157,10 +160,14 @@ const db = {
           } catch {}
         }
         const compare = (left, right) => (descending ? -1 : 1) *
-          (((left.at ?? left._creationTime) - (right.at ?? right._creationTime)) || String(left._id).localeCompare(String(right._id)));
+          ((indexKey(left) - indexKey(right)) || String(left._id).localeCompare(String(right._id)));
         rows.sort(compare);
         const candidates = boundary
-          ? rows.filter(row => compare(row, { at: boundary[0], _creationTime: boundary[0], _id: boundary[1] }) > 0)
+          ? rows.filter(row => compare(row, {
+            [indexName === "by_published_source_date" ? "date" : "at"]: boundary[0],
+            _creationTime: boundary[0],
+            _id: boundary[1],
+          }) > 0)
           : rows;
         if (!boundary && cursor != null && !Number.isNaN(Number(cursor))) {
           const start = Number(cursor);
@@ -172,7 +179,7 @@ const db = {
         return {
           page,
           isDone: candidates.length <= numItems,
-          continueCursor: last ? JSON.stringify([last.at ?? last._creationTime, last._id]) : cursor ?? "",
+          continueCursor: last ? JSON.stringify([indexKey(last), last._id]) : cursor ?? "",
         };
       },
       async *[Symbol.asyncIterator]() {
