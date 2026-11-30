@@ -45,6 +45,6 @@ export async function POST(req: NextRequest) {
       reply: "Sorry, I couldn't finish that answer just now. Please try again. If you still need the team, [open the contact form](/contact).",
       cards: [],
       suggestions: ["Try again"],
-    });
+    }, { status: 503, headers: { "cache-control": "no-store" } });
   }
 }
