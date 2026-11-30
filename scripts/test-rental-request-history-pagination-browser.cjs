@@ -30,12 +30,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-request-pagination-"));
-  const chrome = spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${directory}`], { stdio: "ignore" });
+  let chromeError = "";
+  const chrome = spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${directory}`], { stdio: ["ignore", "ignore", "pipe"] });
+  chrome.stderr.setEncoding("utf8"); chrome.stderr.on("data", chunk => { chromeError = (chromeError + chunk).slice(-4000); });
   let client;
   try {
     let port;
-    for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(directory, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { await wait(100); } }
-    assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect();
+    for (let attempt = 0; !port && attempt < 300 && chrome.exitCode === null; attempt++) { try { port = fs.readFileSync(path.join(directory, "DevToolsActivePort"), "utf8").split("\n")[0]; } catch { await wait(100); } }
+    assert(port, `Chrome did not publish its DevTools port within 30 seconds${chromeError ? `: ${chromeError}` : ""}`); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect();
     await client.cmd("Page.enable"); await client.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('section[aria-label="Review customer requests"]')`); attempt++) await wait(50);
