@@ -13,10 +13,10 @@ const wait=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
  }}]});
  const css=await postcss([require('@tailwindcss/postcss')()]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
  const server=http.createServer((request,response)=>{if(request.url==='/fixture.js'){response.setHeader('Content-Type','application/javascript');response.end(fs.readFileSync(path.join(directory,'fixture.js')))}else if(request.url==='/style.css'){response.setHeader('Content-Type','text/css');response.end(css.css)}else{response.setHeader('Content-Type','text/html');response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><div id="root"></div><script src="/fixture.js"></script>')}});
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let client;
- const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${directory}/chrome`],{stdio:'ignore'});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let client,chrome;
  try{
-  let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${directory}/chrome/DevToolsActivePort`,'utf8').split('\n')[0];break;}catch{await wait(100);}}assert(port,'Local browser must start');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
+  if(process.env.DBC_CDP_URL){const response=await fetch(`${process.env.DBC_CDP_URL}/json/version`);assert(response.ok,'Configured browser must be reachable');}
+  else{chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${directory}/chrome`],{stdio:'ignore'});let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${directory}/chrome/DevToolsActivePort`,'utf8').split('\n')[0];break;}catch{await wait(100);}}assert(port,'Local browser must start');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;}
   client=await connect('about:blank');await client.cmd('Page.enable');await client.cmd('Runtime.enable');await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/#profile`});
   for(let attempts=0;attempts<100&&!(await client.evaluate(`document.readyState!=='loading'&&document.body?.textContent.includes('Your rental workspace')===true`));attempts++)await wait(100);
   assert.equal(await client.evaluate(`document.body?.textContent.includes('Your rental workspace')===true`),true,'account page is mounted before badge assertions');
@@ -52,5 +52,5 @@ const wait=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
   await client.evaluate(`window.fixture.me={...window.fixture.me,membershipHasBillingSubscription:false};window.renderFixture()`);await wait(100);
   assert.equal(await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Granted by DB Cinema').disabled`),true,'A grant alone does not invent a billing subscription');
   console.log('PASS account profile browser: actual badge appears only for the authoritative verified flag and disappears on revocation; synthetic local fixture only.');
- }finally{if(client){client.close();await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`)}if(chrome.exitCode===null){const done=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await done;}server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await wait(300);fs.rmSync(directory,{recursive:true,force:true,maxRetries:20,retryDelay:100})}
+ }finally{if(client){client.close();await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`)}if(chrome&&chrome.exitCode===null){const done=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await done;}server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await wait(300);fs.rmSync(directory,{recursive:true,force:true,maxRetries:20,retryDelay:100})}
 })().catch(error=>{console.error(error);process.exitCode=1});
