@@ -3,7 +3,7 @@ export function cartReplacementSnapshot(items: object[]): string {
   return JSON.stringify(items.map(item=>{const {heroImage,imageSources,marketingOnly,...rental}=item as Record<string,unknown>;return {...rental,marketingOnly:marketingOnly??false};}));
 }
 export function assertReplacementSnapshot(items: object[], expected: string, message = "Your basket changed. Check the alternatives again."): void {
-  if (cartReplacementSnapshot(items) !== expected) throw Error(message);
+  if (!unchanged(items, expected)) throw Error(message);
 }
 function unchanged(current: object[], expected: string) {
   try { return cartReplacementSnapshot(current) === cartReplacementSnapshot(JSON.parse(expected)); } catch { return false; }
