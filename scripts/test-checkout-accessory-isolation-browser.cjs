@@ -15,8 +15,16 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${temporary}`], { stdio:'ignore', detached:true });
   let client;
   try {
-    let port; for (let attempt=0;attempt<100;attempt++) { try { port=fs.readFileSync(`${temporary}/DevToolsActivePort`,'utf8').split('\n')[0]; break; } catch { await wait(100); } }
-    assert(port); process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Runtime.enable');
+    let port; for (let attempt=0;attempt<100;attempt++) {
+      try {
+        const candidate = fs.readFileSync(`${temporary}/DevToolsActivePort`,'utf8').split('\n')[0].trim();
+        if (/^\d+$/.test(candidate) && Number(candidate) > 0 && Number(candidate) <= 65535) { port = candidate; break; }
+      } catch {}
+      if (chrome.exitCode !== null || chrome.signalCode !== null) break;
+      await wait(100);
+    }
+    assert(port, `Chrome did not publish a valid DevTools port${chrome.exitCode !== null ? ` (exit ${chrome.exitCode})` : chrome.signalCode ? ` (signal ${chrome.signalCode})` : ''}`);
+    process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Runtime.enable');
     const messages=[];client.on(event=>{if(event.method==='Runtime.consoleAPICalled'&&event.params.type==='error')messages.push(event.params.args.map(arg=>arg.value??arg.description).join(' '));});
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`document.body?.textContent.includes('Accessory offers are temporarily unavailable')`);attempt++)await wait(50);

@@ -1,5 +1,79 @@
 import { internal } from "../_generated/api";
 import { enqueueRentalReminderPlan } from "./rentalReminderPlanQueue";
+
+const rmv2IncidentEventPrefixes = [
+  "paid-stock-capacity-conflict",
+  "rental-stock-reconciliation",
+  "paid-stock-unconfirmed",
+  "stock-sync-risk",
+  "rental-manager-sync",
+];
+
+export function rmv2SyncIncidentGeneration(eventKey: string, bookingId: any) {
+  const bookingKey = String(bookingId);
+  for (const prefix of rmv2IncidentEventPrefixes) {
+    const start = `${prefix}:${bookingKey}:`;
+    if (!eventKey.startsWith(start)) continue;
+    const remainder = eventKey.slice(start.length);
+    const [generationText, suffix, extra] = remainder.split(":");
+    if (!/^\d+$/.test(generationText) || extra !== undefined) return null;
+    if (prefix === "rental-manager-sync" ? suffix !== undefined && !["retrying", "attention"].includes(suffix) : suffix !== undefined) return null;
+    const generation = Number(generationText);
+    return Number.isSafeInteger(generation) && generation > 0 ? generation : null;
+  }
+  return null;
+}
+
+export type Rmv2SyncIncidentStage = "initial" | "retrying" | "attention";
+
+export function rmv2SyncIncidentStage(eventKey: string, bookingId: any): Rmv2SyncIncidentStage | null {
+  const generation = rmv2SyncIncidentGeneration(eventKey, bookingId);
+  if (generation === null) return null;
+  const stagePrefix = `rental-manager-sync:${String(bookingId)}:${generation}:`;
+  if (eventKey === `${stagePrefix}retrying`) return "retrying";
+  if (eventKey === `${stagePrefix}attention`) return "attention";
+  return "initial";
+}
+
+export function rmv2SyncIncidentEventKeys(bookingId: any, generation: number, stage?: Rmv2SyncIncidentStage) {
+  const bookingKey = String(bookingId);
+  const stages: Record<Rmv2SyncIncidentStage, string[]> = {
+    initial: [
+      `paid-stock-capacity-conflict:${bookingKey}:${generation}`,
+      `rental-stock-reconciliation:${bookingKey}:${generation}`,
+      `paid-stock-unconfirmed:${bookingKey}:${generation}`,
+      `stock-sync-risk:${bookingKey}:${generation}`,
+      `rental-manager-sync:${bookingKey}:${generation}`,
+    ],
+    retrying: [`rental-manager-sync:${bookingKey}:${generation}:retrying`],
+    attention: [`rental-manager-sync:${bookingKey}:${generation}:attention`],
+  };
+  return stage ? stages[stage] : [...stages.initial, ...stages.retrying, ...stages.attention];
+}
+
+export async function rmv2SyncIncidentNotifications(ctx: any, bookingId: any, generation: number, stage?: Rmv2SyncIncidentStage) {
+  const allRows = (await Promise.all(rmv2SyncIncidentEventKeys(bookingId, generation).map((eventKey) =>
+    ctx.db.query("admin_notifications").withIndex("by_event", (q: any) => q.eq("eventKey", eventKey)).collect(),
+  ))).flat();
+  allRows.sort((left: any, right: any) =>
+    (left.createdAt ?? 0) - (right.createdAt ?? 0) ||
+    (left._creationTime ?? 0) - (right._creationTime ?? 0) ||
+    String(left._id).localeCompare(String(right._id)),
+  );
+  const rows = stage ? allRows.filter((row: any) => rmv2SyncIncidentStage(row.eventKey, bookingId) === stage) : allRows;
+  return { rows, allRows, canonical: rows[0] ?? null };
+}
+
+export async function isCanonicalRmv2SyncIncidentNotification(ctx: any, notification: any) {
+  if (!notification?.bookingId || notification.kind !== "checkout_failure") return true;
+  const generation = rmv2SyncIncidentGeneration(notification.eventKey, notification.bookingId);
+  if (generation === null) return true;
+  const stage = rmv2SyncIncidentStage(notification.eventKey, notification.bookingId);
+  if (!stage) return true;
+  const group = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, stage);
+  return group.canonical?._id === notification._id;
+}
+
 /** Durable delivery state is committed in the same transaction as the rental. */
 export async function queueRmv2Sync(
   ctx: any,
@@ -20,7 +94,7 @@ export async function queueRmv2Sync(
     rmv2SyncAttempts: incidentOpen ? booking.rmv2SyncAttempts ?? 0 : 0,
     rmv2SyncIncidentGeneration: incidentGeneration,
     rmv2SyncDueAt: Date.now(),
-    rmv2SyncError: undefined,
+    rmv2SyncError: options.restartIncident ? undefined : booking.rmv2SyncError,
     rmv2SyncLeaseUntil: undefined,
   });
   if (refreshReminders) await enqueueRentalReminderPlan(ctx,bookingId);
