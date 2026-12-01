@@ -44,6 +44,15 @@ const nextConfig: NextConfig = {
       { source: "/:path*", headers: securityHeaders },
     ];
   },
+  async redirects() {
+    return [
+      {
+        source: "/how-it-works%5C",
+        destination: "/how-it-works",
+        permanent: true,
+      },
+    ];
+  },
 };
 
 export default nextConfig;

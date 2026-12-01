@@ -1,7 +1,12 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),ts=require('typescript');
 const h=require('./lib/rentalTestHarness.cjs');
 const discovery=h.load('convex/catalog.ts').discovery;
+const { default: loadConfig } = require('next/dist/server/config');
+const { PHASE_PRODUCTION_BUILD } = require('next/constants');
 (async()=>{
+ const nextConfig=await loadConfig(PHASE_PRODUCTION_BUILD,process.cwd(),false);
+ const redirects=await nextConfig.redirects();
+ assert.deepEqual(redirects.find(redirect=>redirect.source==='/how-it-works%5C'),{source:'/how-it-works%5C',destination:'/how-it-works',permanent:true},'A malformed backslash URL must redirect before Next.js tries to resolve it as a route');
  let reads=0;
  const source=[{_id:'owned',active:true,slug:'owned-kit',title:'Owned kit',category:'Cameras',components:[{inventoryUnitId:'unit',qty:1}],stockMappingStatus:'complete',_creationTime:100,copyReview:{reviewedAt:200},r2Images:['https://images.example/owned.jpg']},{_id:'marketing',active:true,slug:'marketing',title:'Marketing only',category:'Cameras',marketingOnly:true,_creationTime:100},{_id:'hidden',active:true,suppressed:true,slug:'hidden',title:'Hidden',category:'Cameras',_creationTime:100},{_id:'unbookable',active:true,slug:'unbookable',title:'Unbookable',category:'Cameras',components:[],stockMappingStatus:'complete',_creationTime:100}];
  const db={query(table){assert.equal(table,'listings');reads++;return {withIndex(name,select){assert.equal(name,'by_active');select({eq(k,v){assert.equal(k,'active');assert.equal(v,true)}});return {async paginate(opts){assert.equal(opts.numItems,200);return {page:source,isDone:false,continueCursor:'next-page'}}}}}}};
