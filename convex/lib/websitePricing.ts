@@ -1,8 +1,12 @@
 import { buildTiers, quote } from "../../shared/rentalPricing";
 
 const LEGACY_WEBSITE_PRICE_INCREASE = 1.227;
-export const WEBSITE_PRICE_POLICY_VERSION = 8;
+export const WEBSITE_PRICE_POLICY_VERSION = 10;
 const DAILY_PRICE_REDUCTION = 0.9;
+const THREE_DAY_PRICE_REDUCTION = 0.9;
+const SEVEN_DAY_PRICE_REDUCTION = 0.7;
+const PREVIOUS_DAILY_PRICE_REDUCTION = 0.9;
+const PREVIOUS_THREE_DAY_PRICE_REDUCTION = 0.9;
 export const WEBSITE_PRICE_DISCOUNTS = {
   daily: 0,
   day3: 0.10,
@@ -13,13 +17,14 @@ export const WEBSITE_PRICE_DISCOUNTS = {
 
 export const WEBSITE_PRICE_KEYS = ["daily", "day3", "day7", "day14", "day30"] as const;
 type PriceKey = (typeof WEBSITE_PRICE_KEYS)[number];
-type PriceFactorKey = PriceKey | "day3Total";
+type PriceFactorKey = PriceKey | "day3Total" | "day7Total";
 
 export type WebsitePriceLadder = {
   daily: number;
   day3?: number;
   day3Total?: number;
   day7?: number;
+  day7Total?: number;
   day14?: number;
   day30?: number;
 };
@@ -53,6 +58,10 @@ function factorFromRates(sourceRate: number, targetRate: number, fallbackFactor:
 
 function sourceThreeDayTotal(pricing: WebsitePriceLadder): number {
   return quote({ daily: effectiveRates(pricing).daily }, 3).total;
+}
+
+function sourceSevenDayTotal(pricing: WebsitePriceLadder): number {
+  return quote({ daily: effectiveRates(pricing).daily }, 7).total;
 }
 
 function factorFromVisibleRate(sourceRate: number, baselineRate: number): number {
@@ -89,8 +98,17 @@ export function websitePriceFactors(
     target3dayTotal!,
     dailyFactor,
   );
-  if (!Number.isFinite(day3TotalFactor) || day3TotalFactor <= 0) {
-    throw new Error("Invalid stored website 3-day total price factor");
+  const source7dayTotal = sourceSevenDayTotal(source);
+  const target7dayTotal = savedFactors?.day7Total === undefined
+    ? quote({ daily: targetDaily }, 7).total
+    : undefined;
+  const day7TotalFactor = savedFactors?.day7Total ?? factorFromRates(
+    source7dayTotal,
+    target7dayTotal!,
+    dailyFactor,
+  );
+  if (!Number.isFinite(day3TotalFactor) || day3TotalFactor <= 0 || !Number.isFinite(day7TotalFactor) || day7TotalFactor <= 0) {
+    throw new Error("Invalid stored website duration total price factor");
   }
   for (const key of WEBSITE_PRICE_KEYS) {
     const value = sourceRates[key];
@@ -110,6 +128,7 @@ export function websitePriceFactors(
         : dailyFactor * (1 - discount);
   }
   factors.day3Total = day3TotalFactor;
+  factors.day7Total = day7TotalFactor;
   return factors;
 }
 
@@ -120,7 +139,7 @@ export function websitePriceFactorsForPolicy(
   currentVisiblePricing?: WebsitePriceLadder,
 ): WebsitePriceFactors {
   if (savedPolicyVersion === WEBSITE_PRICE_POLICY_VERSION) {
-    if (!savedFactors || WEBSITE_PRICE_KEYS.some((key) => savedFactors[key] === undefined) || savedFactors.day3Total === undefined) {
+    if (!savedFactors || WEBSITE_PRICE_KEYS.some((key) => savedFactors[key] === undefined) || savedFactors.day3Total === undefined || savedFactors.day7Total === undefined) {
       throw new Error("Stored website price factors are incomplete for the active policy");
     }
     return websitePriceFactors(source, savedFactors);
@@ -142,20 +161,41 @@ export function websitePriceFactorsForPolicy(
     const dailyFactor = factorFromRates(sourceDaily, targetDaily, LEGACY_WEBSITE_PRICE_INCREASE);
     const source3dayTotal = sourceThreeDayTotal(source);
     const visible3dayTotal = quote(currentVisiblePricing, 3).total;
-    const target3dayTotal = Math.ceil(roundPenny(visible3dayTotal * DAILY_PRICE_REDUCTION));
+    const target3dayTotal = Math.ceil(roundPenny(visible3dayTotal * THREE_DAY_PRICE_REDUCTION));
     const day3TotalFactor = factorFromRates(source3dayTotal, target3dayTotal, dailyFactor);
-    return websitePriceFactors(source, { daily: dailyFactor, day3Total: day3TotalFactor }, currentVisiblePricing);
+    const source7dayTotal = sourceSevenDayTotal(source);
+    const visible7dayTotal = quote(currentVisiblePricing, 7).total;
+    const target7dayTotal = Math.ceil(roundPenny(visible7dayTotal * SEVEN_DAY_PRICE_REDUCTION));
+    const day7TotalFactor = factorFromRates(source7dayTotal, target7dayTotal, dailyFactor);
+    return websitePriceFactors(source, { daily: dailyFactor, day3Total: day3TotalFactor, day7Total: day7TotalFactor }, currentVisiblePricing);
   }
 
-  const previous = websitePriceFactors(source, savedFactors?.daily === undefined
-    ? undefined
-    : { daily: savedFactors.daily });
+  const previousFactors = websitePriceFactors(source, {
+    ...(savedFactors?.daily === undefined ? {} : { daily: savedFactors.daily }),
+    ...(savedFactors?.day3Total === undefined ? {} : { day3Total: savedFactors.day3Total }),
+    ...(savedFactors?.day7Total === undefined ? {} : { day7Total: savedFactors.day7Total }),
+  });
+  const legacyVisiblePricing = applyWebsitePriceFactors(source, previousFactors);
+  const previousVisiblePricing = !savedFactors && savedPolicyVersion === undefined
+    ? {
+        daily: Math.ceil(roundPenny(legacyVisiblePricing.daily * PREVIOUS_DAILY_PRICE_REDUCTION)),
+        day3: legacyVisiblePricing.day3,
+        day7: legacyVisiblePricing.day7,
+        day14: legacyVisiblePricing.day14,
+        day30: legacyVisiblePricing.day30,
+        day3Total: Math.ceil(roundPenny(legacyVisiblePricing.day3Total! * PREVIOUS_THREE_DAY_PRICE_REDUCTION)),
+      }
+    : legacyVisiblePricing;
   const sourceDaily = effectiveRates(source).daily;
-  const previousDaily = Math.ceil(roundPenny(sourceDaily * previous.daily!));
-  const dailyFactor = sourceDaily > 0
-    ? previousDaily * (savedPolicyVersion === 4 ? 1 : DAILY_PRICE_REDUCTION) / sourceDaily
-    : previous.daily!;
-  return websitePriceFactors(source, { daily: dailyFactor });
+  const targetDaily = Math.ceil(roundPenny(previousVisiblePricing.daily * DAILY_PRICE_REDUCTION));
+  const target3dayTotal = Math.ceil(roundPenny(quote(previousVisiblePricing, 3).total * THREE_DAY_PRICE_REDUCTION));
+  const target7dayTotal = Math.ceil(roundPenny(quote(previousVisiblePricing, 7).total * SEVEN_DAY_PRICE_REDUCTION));
+  const dailyFactor = factorFromRates(sourceDaily, targetDaily, previousFactors.daily!);
+  const source3dayTotal = sourceThreeDayTotal(source);
+  const day3TotalFactor = factorFromRates(source3dayTotal, target3dayTotal, dailyFactor);
+  const source7dayTotal = sourceSevenDayTotal(source);
+  const day7TotalFactor = factorFromRates(source7dayTotal, target7dayTotal, dailyFactor);
+  return websitePriceFactors(source, { daily: dailyFactor, day3Total: day3TotalFactor, day7Total: day7TotalFactor });
 }
 
 export function applyWebsitePriceFactors(
@@ -176,6 +216,11 @@ export function applyWebsitePriceFactors(
     daily,
     day3Total: Math.ceil(roundPenny(sourceThreeDayTotal(source) * day3TotalFactor)),
   };
+  const day7TotalFactor = factors.day7Total;
+  if (day7TotalFactor === undefined || !Number.isFinite(day7TotalFactor) || day7TotalFactor <= 0) {
+    throw new Error("Missing website 7-day total price factor");
+  }
+  result.day7Total = Math.ceil(roundPenny(sourceSevenDayTotal(source) * day7TotalFactor));
   for (const key of WEBSITE_PRICE_KEYS) {
     const value = sourceRates[key];
     const factor = factors[key];

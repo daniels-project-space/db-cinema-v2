@@ -11,6 +11,7 @@ try {
   });
   build("shared/rentalDuration.ts", "rentalDuration.cjs");
   build("shared/rentalPricing.ts", "shared-pricing.cjs");
+  build("shared/sameDayRentalFee.ts", "same-day-fee.cjs");
   build("convex/lib/pricing.ts", "pricing.cjs");
   build("src/lib/pricing.ts", "storefront-pricing.cjs");
   build("convex/lib/websitePricing.ts", "website-pricing.cjs");
@@ -18,8 +19,16 @@ try {
   const { quote, toPence } = require(path.join(output, "pricing.cjs"));
   const { quote: storefrontQuote, formatRate } = require(path.join(output, "storefront-pricing.cjs"));
   const sharedQuote = require(path.join(output, "shared-pricing.cjs")).quote;
+  const { sameDayRentalFeePence } = require(path.join(output, "same-day-fee.cjs"));
   const websitePricing = require(path.join(output, "website-pricing.cjs"));
   const day = (value) => Date.parse(`${value}T00:00:00.000Z`);
+
+  const sameDayNow = Date.parse("2026-06-10T23:30:00.000Z");
+  assert.equal(sameDayRentalFeePence([
+    { pickupAt: Date.parse("2026-06-10T23:45:00.000Z"), discountedEquipmentAmount: 72.4 },
+    { pickupAt: Date.parse("2026-06-11T22:00:00.000Z"), discountedEquipmentAmount: 27.6 },
+    { pickupAt: Date.parse("2026-06-11T23:15:00.000Z"), discountedEquipmentAmount: 900 },
+  ], sameDayNow), 1000, "the 10% surcharge applies to discounted equipment picked up today in London, and not tomorrow");
 
   assert.equal(rentalPricingDays(day("2026-06-10"), day("2026-06-10"), "09:00", "13:00"), 1, "same-day rentals bill one day");
   assert.equal(rentalPricingDays(day("2026-06-10"), day("2026-06-11"), "09:00", "08:59"), 1, "23h59 across dates bills one day");
@@ -48,19 +57,30 @@ try {
   const conflictingSourceTiers = [1, 3, 7, 14, 30].map(days => sharedQuote({ daily: 100, day3: 99, day7: 105, day14: 95, day30: 100 }, days).perDay);
   assert.deepEqual(conflictingSourceTiers, [100, 90, 70, 65, 60], "explicit Rental Manager rates cannot bypass the authoritative duration discount policy");
   const sourcePrice = { daily: 47.25 };
-  const newListingFactors = websitePricing.websitePriceFactors(sourcePrice);
+  const currentV9VisiblePrice = { daily: 54, day3: 49, day3Total: 144, day7: 38, day14: 36, day30: 33 };
+  const newListingFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice);
   const newListingPrice = websitePricing.applyWebsitePriceFactors(sourcePrice, newListingFactors);
-  assert.equal(newListingPrice.daily, 59, "new listings get one 22.7% increase over the renter-visible £48 rate, rounded up");
-  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).total), [59, 160, 290, 537, 1062], "the increased daily rate feeds exact 10/30/35/40% total discounts, then rounds each final duration total up once");
-  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).perDay), [59, 53.33, 41.43, 38.36, 35.4], "per-day averages derive from the final rounded duration totals");
-  const migrationFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, undefined, 4, newListingPrice);
+  assert.equal(newListingPrice.daily, 49, "new listings begin 10% below the established renter-visible daily price, rounded up to whole pounds");
+  assert.equal(sharedQuote(newListingPrice, 3).total, Math.ceil(sharedQuote(currentV9VisiblePrice, 3).total * 0.9), "new listings begin 10% below the established renter-visible 3-day total");
+  assert.equal(sharedQuote(newListingPrice, 7).total, Math.ceil(sharedQuote(currentV9VisiblePrice, 7).total * 0.7), "new listings begin 30% below the established renter-visible 7-day total");
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).total), [49, 130, 186, 446, 882], "daily, exact 3-day and exact 7-day reductions preserve existing 14/30-day tiers with whole-pound upward rounding");
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).perDay), [49, 43.33, 26.57, 31.86, 29.4], "per-day averages derive from the final rounded duration totals");
+  const migrationFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, websitePricing.websitePriceFactors(sourcePrice), 9, currentV9VisiblePrice);
   const migratedPrice = websitePricing.applyWebsitePriceFactors(sourcePrice, migrationFactors);
-  assert.equal(migratedPrice.daily, 54, "a pricing-policy migration lowers the current renter-visible daily rate by 10%, rounding upward");
-  assert.equal(sharedQuote(migratedPrice, 3).total, 144, "the migrated 3-day checkout total is 10% below the current visible 3-day total, rounded upward");
-  assert.equal(sharedQuote(migratedPrice, 1).next.total, 144, "the daily quote's 3-day upsell uses the independently migrated total");
-  assert.equal(sharedQuote(migratedPrice, 3).next.total, sharedQuote(migratedPrice, 7).total, "the 3-day quote's weekly upsell keeps the existing 7-day discount policy");
+  assert.deepEqual(migratedPrice, { daily: 49, day3: 45, day3Total: 130, day7: 35, day7Total: 186, day14: 32, day30: 30 }, "a policy migration lowers the current daily price 10%, exact 3-day total 10%, and exact 7-day total 30%");
+  assert.equal(sharedQuote(migratedPrice, 3).total, 130, "the migrated 3-day checkout total is 10% below the current visible 3-day total, rounded upward");
+  assert.equal(sharedQuote(migratedPrice, 7).total, 186, "the migrated 7-day checkout total is 30% below the current visible 7-day total, rounded upward");
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(migratedPrice, days).total), [49, 130, 186, 446, 882], "migration applies the approved reductions and preserves 14/30-day tiers");
+  assert.equal(sharedQuote(migratedPrice, 1).next.total, 130, "the daily quote's 3-day upsell uses the independently migrated total");
+  assert.equal(sharedQuote(migratedPrice, 3).next.total, sharedQuote(migratedPrice, 7).total, "the 3-day quote's weekly upsell uses the exact migrated 7-day total");
+  const savedIndependent3DayFactors = { daily: 1.25, day3Total: 1.5 };
+  const migratedWithoutVisibleBaseline = websitePricing.applyWebsitePriceFactors(
+    { daily: 40 },
+    websitePricing.websitePriceFactorsForPolicy({ daily: 40 }, savedIndependent3DayFactors, 9),
+  );
+  assert.deepEqual(migratedWithoutVisibleBaseline, { daily: 45, day3: 41, day3Total: 146, day7: 32, day7Total: 172, day14: 30, day30: 27 }, "migration without stored visible prices preserves saved independent 3-day and 7-day totals before applying their reductions");
   const stableFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, migrationFactors, websitePricing.WEBSITE_PRICE_POLICY_VERSION, migratedPrice);
-  assert.deepEqual(websitePricing.applyWebsitePriceFactors(sourcePrice, stableFactors), migratedPrice, "subsequent catalogue syncs do not compound the approved price increase");
+  assert.deepEqual(websitePricing.applyWebsitePriceFactors(sourcePrice, stableFactors), migratedPrice, "subsequent catalogue syncs do not compound the approved price reductions");
   const gearCard = fs.readFileSync("src/components/GearCard.tsx", "utf8");
   assert.match(gearCard, /formatRate\(quote\(pricing,\s*7\)\.total\)/, "the catalogue seven-day teaser uses the exact authoritative weekly total");
   const expected = [
@@ -91,6 +111,7 @@ try {
   assert.deepEqual([1, 3, 7].map(days => sharedQuote(increasedLadder, days).perDay), [29, 26.33, 20.43], "average per-day rates derive from each final whole-pound rental total");
   const bookingPanel = fs.readFileSync("src/components/booking/BookingPanel.tsx", "utf8");
   assert.match(bookingPanel, /formatRate\(tier\.total\)\} total/, "duration ladder labels show the exact period total rather than a rounded average that cannot multiply back");
+  assert.match(bookingPanel, /q\.days === 7 && listing\.pricing\.day7Total !== undefined/, "an independently migrated 7-day quote does not claim the nominal daily-based discount percentage");
   assert.match(bookingPanel, /q\.days === 3 && listing\.pricing\.day3Total !== undefined/, "an independently migrated 3-day quote does not claim the nominal daily-based discount percentage");
   assert.doesNotMatch(bookingPanel, /formatRate\(q\.perDay\)\/day × \{days\}/, "selected total does not imply a rounded per-day multiplication");
 
