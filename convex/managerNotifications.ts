@@ -110,6 +110,10 @@ export const deliver = internalAction({
       return;
     }
     const payload = current.payload ?? claimed.payload;
+    if (typeof payload !== "string" || payload.length === 0) {
+      await ctx.runMutation(internal.managerNotifications.finish, { ...a, generation: claimed.generation, result: "review", error: "Manager notification payload was unavailable; nothing was sent." });
+      return;
+    }
     let result: "sent" | "retry" | "review" | "uncertain" = "retry", error: string | undefined;
     try {
       const base = process.env.RMV2_WEBHOOK_URL ?? "", secret = process.env.RMV2_WEBHOOK_SECRET;

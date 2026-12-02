@@ -124,6 +124,20 @@ async function retryAfterAmbiguousAcceptance(firstFailure) {
   assert.equal(invalidLease.managerOutcomeUncertain, true);
   assert.equal(invalidLeaseCalls, 0, 'an unverifiable saved payload is never resent');
 
+  const missingPayload = queuedNotification('manager-missing-payload');
+  let missingPayloadCalls = 0;
+  const missingPayloadCtx = {
+    db,
+    runMutation: async (ref, args) => ref === 'managerNotifications.claim'
+      ? { ...(await notifications.claim.handler(ctx, args)), payload: undefined }
+      : notifications.finish.handler(ctx, args),
+    runQuery: async () => ({ payload: undefined }),
+  };
+  global.fetch = async () => { missingPayloadCalls++; throw Error('missing payload must not be sent'); };
+  await notifications.deliver.handler(missingPayloadCtx, { notificationId: missingPayload._id });
+  assert.equal(missingPayload.managerStatus, 'review');
+  assert.equal(missingPayloadCalls, 0, 'a missing outbound payload is not sent');
+
   console.log('PASS Manager notification delivery retries ambiguous sends idempotently, recovers expired leases, fences stale completions, and rejects unsafe replays.');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
   global.fetch = savedFetch;
