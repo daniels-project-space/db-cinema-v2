@@ -59,6 +59,15 @@ function input(start, end = start, targetListing = listing) {
     depositAmount: 0,
     components: [{ inventoryUnitId: roundUpUnit._id, qty: 1 }],
   });
+  const weeklyUnit = harness.put("inventory_units", { active: true, quantityOwned: 2 });
+  const weeklyListing = harness.put("listings", {
+    title: "Independent weekly-total fixture",
+    active: true,
+    stockMappingStatus: "complete",
+    pricing: { daily: 100, day3Total: 270, day7Total: 343 },
+    depositAmount: 0,
+    components: [{ inventoryUnitId: weeklyUnit._id, qty: 1 }],
+  });
   const realNow = Date.now;
   let sameDayQuote, nextDayQuote, multiDayQuote, roundUpQuote;
   try {
@@ -238,6 +247,27 @@ function input(start, end = start, targetListing = listing) {
   }
   assert.equal(roundUpCheckoutQuote.items[0].total, 79, "the checkout price-quote endpoint shares the whole-pound duration calculation");
   assert.equal(roundUpCheckoutQuote.totalDue, 86.9, "the checkout price-quote endpoint matches the exact same-day total");
+  const weeklyArgs = { ...input(sameDayStart, sameDayStart + 6 * dayMs, weeklyListing), customerEmail: "weekly-pricing@example.invalid" };
+  delete weeklyArgs.customer;
+  let threeDayCheckoutQuote, weeklyCheckoutQuote, weeklyTomorrowQuote, weeklyFinalPrice;
+  try {
+    Date.now = () => Date.UTC(2030, 0, 1, 8);
+    threeDayCheckoutQuote = await checkout.priceQuote.handler(context, { ...weeklyArgs, items: [{ ...weeklyArgs.items[0], end: sameDayStart + 2 * dayMs }] });
+    weeklyCheckoutQuote = await checkout.priceQuote.handler(context, weeklyArgs);
+    weeklyTomorrowQuote = await checkout.priceQuote.handler(context, { ...weeklyArgs, items: [{ ...weeklyArgs.items[0], start: nextDayStart, end: nextDayStart + 6 * dayMs }] });
+    weeklyFinalPrice = await calculateRentalPrice(context, { ...weeklyArgs, customer: { email: weeklyArgs.customerEmail } });
+  } finally {
+    Date.now = realNowForQuote;
+  }
+  assert.equal(threeDayCheckoutQuote.items[0].total, 270, "the checkout quote uses the independently reduced exact 3-day total");
+  assert.equal(threeDayCheckoutQuote.sameDayFee, 27, "same-day surcharge is calculated from the exact discounted 3-day total");
+  assert.equal(threeDayCheckoutQuote.totalDue, 297, "three-day checkout total adds the same-day surcharge exactly once");
+  assert.equal(weeklyCheckoutQuote.items[0].total, 343, "the checkout quote uses the independently reduced exact 7-day total");
+  assert.equal(weeklyFinalPrice.items[0].total, weeklyCheckoutQuote.items[0].total, "final payment pricing matches the previewed exact weekly price");
+  assert.equal(weeklyCheckoutQuote.sameDayFee, 34.3, "same-day surcharge is calculated from the exact discounted weekly total");
+  assert.equal(weeklyCheckoutQuote.totalDue, 377.3, "weekly checkout total adds the same-day surcharge exactly once");
+  assert.equal(weeklyTomorrowQuote.items[0].total, 343, "the weekly equipment total is stable for tomorrow pickup");
+  assert.equal(weeklyTomorrowQuote.sameDayFee, 0, "tomorrow pickup has no same-day surcharge on an exact weekly total");
 
   console.log("PASS same-day checkout surcharge: London cutoff, discounted/mixed-date gear, quote parity and one-time Stripe allocation.");
 })().catch(error => {

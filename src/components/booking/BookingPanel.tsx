@@ -270,7 +270,7 @@ export function BookingPanel({
             <p className="mt-1 text-right text-[11px] text-white/50">Discounts and fees are confirmed at checkout.</p>
             {q.saved > 0 && (
               <div className="mt-1.5 text-right text-xs font-medium text-emerald-300" role="status" data-testid="booking-duration-saving">
-                ✓ {q.tier.label} discount applied · save £{formatRate(q.saved)}{q.days === 3 && listing.pricing.day3Total !== undefined ? "" : ` (${q.discountPercent}% before whole-pound rounding)`}
+                ✓ {q.tier.label} discount applied · save £{formatRate(q.saved)}{(q.days === 3 && listing.pricing.day3Total !== undefined) || (q.days === 7 && listing.pricing.day7Total !== undefined) ? "" : ` (${q.discountPercent}% before whole-pound rounding)`}
               </div>
             )}
             {start && end && !listing.marketingOnly && listing.bookable !== false && (
