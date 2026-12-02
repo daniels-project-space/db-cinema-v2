@@ -7,6 +7,14 @@ import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
 
 const LEASE_MS = 60_000;
 const MAX_ATTEMPTS = 3;
+function hasStableManagerEventKey(notification: any) {
+  try {
+    const payload = JSON.parse(notification.managerPayload ?? "");
+    return payload.version === 1 && payload.eventKey === notification.eventKey;
+  } catch {
+    return false;
+  }
+}
 export const claim = internalMutation({
   args: { notificationId: v.id("admin_notifications") },
   handler: async (ctx, { notificationId }) => {
@@ -22,11 +30,20 @@ export const claim = internalMutation({
       return null;
     }
     if (n.managerStatus === "sending") {
+      if ((n.managerAttempts ?? 0) >= MAX_ATTEMPTS || !hasStableManagerEventKey(n)) {
+        await ctx.db.patch(n._id, {
+          managerStatus: "review", managerOutcomeUncertain: true, managerDueAt: now,
+          managerLastError: "The previous Manager send may have reached Aria, but a safe retry could not be verified. Check Aria before retrying.",
+        });
+        return null;
+      }
+      const generation = (n.managerGeneration ?? 0) + 1;
       await ctx.db.patch(n._id, {
-        managerStatus: "review", managerOutcomeUncertain: true, managerDueAt: now,
-        managerLastError: "The previous Manager send may have reached Aria, but its receipt was not recorded. Check Aria before retrying; it will not be resent automatically.",
+        managerStatus: "sending", managerOutcomeUncertain: true, managerAttempts: (n.managerAttempts ?? 0) + 1,
+        managerGeneration: generation, managerDueAt: now + LEASE_MS,
+        managerLastError: "Retrying the same Manager event key after an unconfirmed send.",
       });
-      return null;
+      return { generation, payload: n.managerPayload };
     }
     if (n.read && ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_provider_failure"].includes(n.kind)) {
       await ctx.db.patch(n._id, { managerStatus: "skipped" }); return null;
@@ -103,14 +120,14 @@ export const deliver = internalAction({
           signal: AbortSignal.timeout(20_000) });
         if (response.ok) {
           const receipt = await response.json();
-          result = receipt.ok === true && receipt.version === 1 && receipt.eventKey === JSON.parse(payload).eventKey ? "sent" : "uncertain";
-          if (result === "uncertain") error = "Manager accepted a response without a matching receipt. Check Aria; it will not be resent automatically.";
+          result = receipt.ok === true && receipt.version === 1 && receipt.eventKey === JSON.parse(payload).eventKey ? "sent" : "retry";
+          if (result === "retry") error = "Manager returned no matching receipt; retrying with the same event key.";
         } else {
-          result = response.status >= 500 ? "uncertain" : response.status === 429 ? "retry" : "review";
-          error = result === "uncertain" ? `Manager HTTP ${response.status}; the notification may have been accepted. Check Aria before retrying.` : `Manager HTTP ${response.status}`;
+          result = response.status >= 500 ? "retry" : response.status === 429 ? "retry" : "review";
+          error = result === "retry" ? `Manager HTTP ${response.status}; retrying with the same event key.` : `Manager HTTP ${response.status}`;
         }
       }
-    } catch { result = "uncertain"; error = "Manager delivery timed out or failed without a receipt. It may have reached Aria; check before retrying."; }
+    } catch { result = "retry"; error = "Manager delivery failed without a receipt; retrying with the same event key."; }
     await ctx.runMutation(internal.managerNotifications.finish, { ...a, generation: claimed.generation, result, error });
   },
 });
