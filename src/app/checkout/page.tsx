@@ -11,6 +11,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
 import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary, CHECKOUT_PAUSED_MESSAGE } from "@/components/cart/CheckoutStatus";
@@ -510,7 +511,7 @@ export default function CheckoutPage() {
           if (fulfilment === "delivery" && String(e?.message ?? "").includes("Your delivery quote has changed")) {
             setDq(null);
             resetRentalAcceptance();
-          } else setQuoteError(e?.message ?? "Could not calculate this rental total.");
+          } else setQuoteError(checkoutQuoteError(e, "Could not calculate this rental total."));
         }
       });
     }, 250);

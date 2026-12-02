@@ -25,7 +25,8 @@ import { replacementMembershipFingerprint } from "../../shared/componentReplacem
 import { normalizeRentalLineTimes } from "../../shared/rentalLineTimes";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
-import { assertNewRentalPickups, validNewRentalDateRange } from "../../shared/newRentalDates";
+import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
+import { ConvexError } from "convex/values";
 
 export type RentalPriceInput = {
   items: {
@@ -133,7 +134,12 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   assertCheckoutLineShape(a.items);
   if (!a.items.length || a.items.some((item) => !validNewRentalDateRange(item.start, item.end)))
     throw new Error("Each rental line must be one item with valid dates. Please refresh your basket.");
-  assertNewRentalPickups(a.items);
+  try {
+    assertNewRentalPickups(a.items);
+  } catch (error) {
+    if (error instanceof PickupTimePassedError) throw new ConvexError({ code: "PICKUP_TIME_PASSED", message: error.message });
+    throw error;
+  }
 
   const customerEmail = a.customer.email.trim().toLowerCase();
   const acct: any = a.token ? await ctx.runQuery(internal.accounts._byToken, { token: a.token }) : null;
