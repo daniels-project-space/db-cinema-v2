@@ -81,7 +81,7 @@ for (const [filename, names] of [
   ["convex/lib/gafferHumanIntent.ts", ["hasImmediateSafetyRisk", "requiresImmediateNonCancellationReview"]],
   ["convex/lib/rentalOperationFence.ts", ["hasBlockingRentalOperation"]],
   ["convex/diditShadowBatches.ts", ["queueShadowProjection", "queueShadowRevocation"]],
-  ["convex/lib/adminPush.ts", ["gafferHandledStillCurrent", "isOwnerChatNotification"]],
+  ["convex/lib/adminPush.ts", ["gafferHandledStillCurrent", "isOwnerChatNotification", "managerPrimaryAlert"]],
   ["convex/lib/cancellationCheckoutCreditIntegrity.ts", ["assertCancellationCheckoutCreditIntegrity"]],
   ["convex/lib/diditProviderBinding.ts", ["matchesDiditProviderBinding"]],
   ["convex/lib/pendingSourceCheckoutRecovery.ts", ["recoverPaidCheckoutReadOnly"]],
