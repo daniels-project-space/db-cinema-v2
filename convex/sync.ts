@@ -249,7 +249,7 @@ export const applyCatalog = fencedInternalMutation({
     ),
   },
   handler: async (ctx, { items, fingerprint }) => {
-    const stateKey = "catalog-payload-v11-stable-listing-identity";
+    const stateKey = "catalog-payload-v12-exact-duration-pricing";
     const state = fingerprint
       ? await ctx.db
           .query("rmv2_sync_state")
