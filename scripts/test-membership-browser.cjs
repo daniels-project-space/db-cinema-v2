@@ -314,7 +314,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     `localStorage.clear();localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify([item]))});true`,
   );
   await reload();
-  await until(`!!document.querySelector('[data-testid="add-membership"]')`);
+  try { await until(`!!document.querySelector('[data-testid="add-membership"]')`); }
+  catch (error) {
+    console.error({basketDiagnostic:await c.evaluate(`({text:document.querySelector('main')?.innerText?.slice(0,2500),cart:localStorage.getItem('dbc_cart_v1')})`)});
+    throw error;
+  }
   await until(
     `document.querySelector('[data-testid="basket-due"]')?.textContent.includes('£')`,
   );
