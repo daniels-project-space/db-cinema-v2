@@ -1439,6 +1439,7 @@ export convex/lib/adminPush.ts:acknowledgeOwnerNotificationPage
 export convex/lib/adminPush.ts:acknowledgeOwnerNotifications
 export convex/lib/adminPush.ts:gafferHandledStillCurrent
 export convex/lib/adminPush.ts:isOwnerChatNotification
+export convex/lib/adminPush.ts:managerPrimaryAlert
 export convex/lib/adminPush.ts:ownerPushAllowed
 export convex/lib/adminPush.ts:queueOwnerNotification
 export convex/lib/adminPush.ts:validatePushSubscription
