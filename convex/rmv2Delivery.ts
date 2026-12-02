@@ -207,6 +207,7 @@ export const retry = mutation({ args: { token: v.string(), bookingId: v.id("book
   await assertAdmin(ctx, args.token, "rmv2Delivery.retry");
   const booking = await ctx.db.get(args.bookingId);
   if (!booking) throw Error("Cannot retry a missing rental");
+  if ((booking.rmv2SyncLeaseUntil ?? 0) > Date.now()) throw Error("The current Rental Manager request is still settling; retry shortly.");
   const localStockReview = localStockReviewRequired(booking);
   const exhaustedSync = booking.rmv2SyncStatus === "attention" && !localStockReview && (booking.rmv2SyncAttempts ?? 0) >= 12;
   const staleDeliveredRevision = !localStockReview && booking.rmv2SyncStatus === "delivered" && (booking.rmv2DeliveredRevision ?? 0) !== (booking.rmv2Revision ?? 0);
