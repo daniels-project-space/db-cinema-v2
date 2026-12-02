@@ -204,7 +204,10 @@ jobs:
           fi
           node scripts/test-browser-cdp.cjs
           node scripts/test-cart-stock-reactive-recovery-browser.cjs
-          npm run test:membership-browser
+          node scripts/test-fx3-hire-browser.cjs
+          node scripts/test-assembly-showcase-browser.cjs
+          node scripts/test-catalog-revision-browser.cjs
+          DBC_TEST_CATALOG_PLACEMENT=1 node scripts/test-catalog-cache-integration.cjs
           node scripts/test-verification-suspension-browser.cjs
           node scripts/test-verification-claim-browser.cjs
           node scripts/test-verification-signin-browser.cjs
@@ -233,3 +236,18 @@ jobs:
           DBC_CHECKOUT_SCREENSHOTS="$RUNNER_TEMP/dbc-checkout-draft-review" node scripts/test-checkout-draft-browser.cjs
       - name: Customer workspace browser regression
         run: node scripts/test-customer-workspace-browser.cjs
+  isolated-membership-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Prepare local Convex binary
+        run: node scripts/test-membership-atomic-runtime.cjs
+      - name: Run isolated full membership browser regression
+        run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs

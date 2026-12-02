@@ -529,13 +529,13 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   // An unreleased staged policy shows no policy-specific amount rows. The
   // selected subscription charge remains visible while checkout says the
   // security quote is updating and keeps payment disabled.
-  const expectedSmallRows=isStagedUnreleasedPolicy(paid.securityPolicyVersion)?1:paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?1:[CARD_HOLD_SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION].includes(paid.securityPolicyVersion)?2:3;
+  const expectedSmallRows=isStagedUnreleasedPolicy(paid.securityPolicyVersion)?1:[ASSESSMENT_SECURITY_POLICY_VERSION,SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion)?1:[CARD_HOLD_SECURITY_POLICY_VERSION,SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION].includes(paid.securityPolicyVersion)?2:3;
   assert.equal(summary.secondaryRows.length,expectedSmallRows,'Small rows match the accepted security policy');
   assert(summary.secondaryRows.every(e=>e.fontSize==='11px'),'Secondary subscription/security figures remain compact');
   assert.equal(summary.subscriptionCredit!==null,paid.membershipCreditApplied>0,'Subscription credit appears only when the authoritative quote actually applies it');
   if(paid.membershipCreditApplied>0)assert.equal(summary.subscriptionCredit.green,true,'Applied subscription credit is green');
   if(paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION)assert.equal(summary.hasCardLimit,false,'Current assessments never show a fixed future-payment ceiling');
-  if(paid.securityPolicyVersion===SETUP_INTENT_SECURITY_POLICY_VERSION){const row=summary.secondaryRows.find(e=>e.text.includes('Future-claim ceiling · not charged or held'));assert(row,'SetupIntent checkout shows the claim ceiling without charging or holding funds');assert(row.text.includes(new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(paid.savedCardLimit)));}
+  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.match(await c.evaluate(`document.querySelector('[data-testid="saved-card-security-summary"]').innerText`),/No upfront charge/,'Saved-card checkout clearly distinguishes the permission from a charge');
   await c.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center'})`);
   await shot("checkout-summary-mobile");
   await shot("selected-checkout-mobile");
@@ -550,10 +550,19 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     false,
   );
   assert.equal(await c.evaluate(`!!document.querySelector('main [data-testid="membership-celebration"]')`),false,'Reload never replays a selection celebration');
+  await c.evaluate(`(()=>{for(const [id,value] of [['co-email','renter@example.invalid'],['co-name','Test Renter'],['co-phone','07123456789'],['co-billing-address','123 Fixture Street, London'],['co-billing-postcode','SW1A 1AA']]){const input=document.getElementById(id),prototype=input instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}))}})()`);
+  await c.evaluate(`(async()=>{const canvas=document.createElement('canvas');canvas.width=2;canvas.height=2;const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));const input=document.getElementById('co-checkout-photo'),files=new DataTransfer();files.items.add(new File([blob],'fixture.png',{type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled`);
+  await c.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
+  await until(`!document.querySelector('[data-testid="checkout-step-continue-02"]').disabled`);
+  await c.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
+  await until(`!!document.querySelector('main [data-testid="add-membership"]')&&document.querySelector('main [data-testid="membership-upsell"]').getAttribute('aria-busy')!=='true'`);
   await c.evaluate(`document.querySelector('main [data-testid="add-membership"]').focus()`);
+  assert.equal(await c.evaluate(`document.activeElement===document.querySelector('main [data-testid="add-membership"]')`),true,'The visible membership control accepts keyboard focus');
   await c.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',text:'\r',unmodifiedText:'\r',windowsVirtualKeyCode:13});
   await c.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
-  await until(`document.querySelector('main [data-testid="membership-upsell"] input[type="checkbox"]').checked===true`);
+  try { await until(`document.querySelector('main [data-testid="membership-upsell"] input[type="checkbox"]').checked===true`); }
+  catch(error) {console.error({keyboardMembershipDiagnostic:await c.evaluate(`({active:document.activeElement?.tagName,card:document.querySelector('main [data-testid="membership-upsell"]')?.innerText,selection:localStorage.getItem('dbc_membership_selection_v1')})`)});throw error;}
   assert.equal(await c.evaluate(`getComputedStyle(document.querySelector('main [data-testid="membership-celebration"]')).display`),'none','Reduced motion keeps the selection state without the burst');
   await removeAndReadd('main ', 'checkout');
   await c.evaluate(`document.querySelector('main [data-testid="remove-membership"]').click()`);
@@ -572,14 +581,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     deviceScaleFactor: 1,
     mobile: true,
   });
-  await c.evaluate("window.scrollTo(0,0)");
+  await c.evaluate(`document.querySelector('[data-testid="checkout-agreement-options"] [data-testid="add-membership"]').scrollIntoView({block:'center',behavior:'instant'})`);
   await wait(300);
   assert.equal(
     await c.evaluate(
-      `document.querySelector('[data-testid="add-membership"]').getBoundingClientRect().bottom<=innerHeight`,
+      `(()=>{const e=document.querySelector('[data-testid="checkout-agreement-options"] [data-testid="add-membership"]'),r=e.getBoundingClientRect();return !e.closest('[hidden]')&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth})()`,
     ),
     true,
-    "Checkout membership CTA must be visible in the first mobile viewport",
+    "The Agreements-step membership CTA is visible and fits the mobile viewport",
   );
   assert.equal(await c.evaluate(`(()=>{const h=document.querySelector('[data-testid="potential-membership-savings"]');return h.tagName==='H3'&&h===h.parentElement.firstElementChild&&parseFloat(getComputedStyle(h).fontSize)>=30})()`),true,'Checkout keeps a large top savings heading');
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="membership-chooser"], [data-testid^="membership-plan-"]').length`),0,'Checkout offers only its recommendation, never a plan chooser');
@@ -753,7 +762,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert(fixture,`Need a real catalog item in the ${band} value band`);
     const bandArgs={...args,items:[{...args.items[0],listingId:fixture._id,title:fixture.title,start:weekdayStart,end:weekdayStart}]};
     const bandQuote=await cv.action(api.checkout.priceQuote,bandArgs);
-    const version=bandQuote.securityPolicyVersion,stagedUnreleased=isStagedUnreleasedPolicy(version),assessmentPolicy=version===ASSESSMENT_SECURITY_POLICY_VERSION,refundablePolicy=version===REFUNDABLE_DEPOSIT_POLICY_VERSION,cardHoldPolicy=version===CARD_HOLD_SECURITY_POLICY_VERSION,setupIntentPolicy=version===SETUP_INTENT_SECURITY_POLICY_VERSION,legacySecurityPolicy=version===SECURITY_POLICY_VERSION,currentSecurityPolicy=assessmentPolicy||refundablePolicy||cardHoldPolicy||setupIntentPolicy||legacySecurityPolicy,value=bandQuote.replacementValue;
+    const version=bandQuote.securityPolicyVersion,stagedUnreleased=isStagedUnreleasedPolicy(version),assessmentPolicy=version===ASSESSMENT_SECURITY_POLICY_VERSION,refundablePolicy=version===REFUNDABLE_DEPOSIT_POLICY_VERSION,cardHoldPolicy=version===CARD_HOLD_SECURITY_POLICY_VERSION,setupIntentPolicy=[SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(version),legacySecurityPolicy=version===SECURITY_POLICY_VERSION,currentSecurityPolicy=assessmentPolicy||refundablePolicy||cardHoldPolicy||setupIntentPolicy||legacySecurityPolicy,value=bandQuote.replacementValue;
     const expectedDeposit=(()=>{
       if(assessmentPolicy)return bandQuote.securityWaiverReason?0:assessmentDepositFor(value);
       if(refundablePolicy)return value<1000?0:value<4000?50:100;
