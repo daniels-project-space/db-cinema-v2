@@ -118,7 +118,7 @@ assert.equal(verificationLinkLabel({status:'pending_verification',idVerifyStatus
 assert.equal(verificationLinkLabel({status:'confirmed',idVerifyStatus:'verified',idVerifiedAt:1},true,90*86400000+2),'View approved verification','An already-confirmed rental retains its accepted verification');
 assert.equal(verificationLinkLabel({status:'confirmed',idVerifyStatus:'not_required'},false),'View verification progress');
 for(const [state,label] of [['review','Drone licence review · view progress'],['requires_input','Replace drone licence · view progress'],['required','Upload drone licence · view progress']])assert.equal(verificationLinkLabel({status:'confirmed',idVerifyStatus:'verified',requiresDroneLicence:true,droneLicenceStatus:state},true),label);
-assert.equal(verificationCanStart({...pickupPaid,...scheduledVerification}),true,'paid new-policy rental must allow document onboarding before pickup when its schedule is valid');
+assert.equal(verificationCanStart({...pickupPaid,...scheduledVerification},journeyNow),true,'paid new-policy rental must allow document onboarding before pickup when its schedule is valid');
 assert.equal(securityReady(pickupPaid),false,'document onboarding must never approve security handover');
 assert.equal(verificationCanStart({...pickupPaid,...scheduledVerification,status:'pending_payment'}),false);
 assert.equal(verificationCanStart({...pickupPaid,...scheduledVerification,cancellationDecision:{kind:'full_refund'}}),false);
