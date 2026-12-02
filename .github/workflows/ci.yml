@@ -203,6 +203,7 @@ jobs:
             exit 1
           fi
           node scripts/test-browser-cdp.cjs
+          node scripts/test-cart-stock-reactive-recovery-browser.cjs
           npm run test:membership-browser
           node scripts/test-verification-suspension-browser.cjs
           node scripts/test-verification-claim-browser.cjs
