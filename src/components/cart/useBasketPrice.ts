@@ -7,6 +7,7 @@ import { useCart } from "./CartProvider";
 import { useAccount } from "../account/AccountProvider";
 import { useLondonRentalDay } from "./useLondonRentalDay";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 export function useBasketPrice(enabled = true, resetPreference = true, pickupTime = "", returnTime = "") {
   const rentalDay = useLondonRentalDay();
   const cart = useCart(),
@@ -59,7 +60,7 @@ export function useBasketPrice(enabled = true, resetPreference = true, pickupTim
         })
         .catch((e) => {
           if (!cancelled)
-            setError(e.message ?? "Could not refresh basket pricing.");
+            setError(checkoutQuoteError(e, "Could not refresh basket pricing."));
         });
     }, 200);
     return () => {

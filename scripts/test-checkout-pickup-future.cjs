@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const harness = require('./lib/rentalTestHarness.cjs');
 const { assertNewRentalPickups } = harness.load('shared/newRentalDates.ts');
+const { checkoutQuoteError } = harness.load('shared/checkoutQuoteError.ts');
 const checkout = harness.load('convex/checkout.ts');
 const bookings = harness.load('convex/bookings.ts');
 
@@ -17,6 +18,12 @@ const bookings = harness.load('convex/bookings.ts');
     const noSideEffects = { runQuery: async () => { throw Error('Unexpected query'); }, db: { query: () => { throw Error('Unexpected write or query'); } } };
     const line = { listingId: 'fixture', title: 'Camera', qty: 1, start: today, end: today, pickupTime: '09:00', returnTime: '18:00', total: 100, deposit: 0 };
     await assert.rejects(checkout.priceQuote.handler(noSideEffects, { items: [line], customerEmail: 'renter@example.invalid', fulfilment: 'pickup' }), /pickup time has passed/i);
+    await assert.rejects(checkout.priceQuote.handler(noSideEffects, { items: [line], customerEmail: 'renter@example.invalid', fulfilment: 'pickup' }), error => {
+      assert.equal(error.data.code, 'PICKUP_TIME_PASSED');
+      assert.equal(checkoutQuoteError(error, 'Could not calculate this rental total.'), 'The pickup time has passed. Choose a future date or time.');
+      return true;
+    });
+    assert.equal(checkoutQuoteError(new Error('Other failure'), 'Fallback'), 'Other failure');
     await assert.rejects(checkout.priceQuote.handler(noSideEffects, { items: [{ ...line, pickupTime: undefined }], pickupTime: '09:00', customerEmail: 'renter@example.invalid', fulfilment: 'pickup' }), /pickup time has passed/i);
     await assert.rejects(bookings.createPending.handler(noSideEffects, { phone: '+447700900123', lineItems: [line] }), /pickup time has passed/i);
     await assert.rejects(bookings.createPending.handler(noSideEffects, { phone: '+447700900123', lineItems: [{ ...line, pickupTime: undefined }], pickupTime: '09:00' }), /pickup time has passed/i);
