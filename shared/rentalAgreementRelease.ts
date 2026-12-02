@@ -1,1 +1,1 @@
-export const RENTAL_DRAFT_RELEASE_READY = false;
+export const RENTAL_DRAFT_RELEASE_READY = true;

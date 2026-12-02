@@ -147,7 +147,7 @@ const historicAgreement = {
   securityHoldConsentAt: 123,
   laterChargeConsentAt: 123,
 };
-assert.throws(() => assertAgreementBeforeRelease(historicAgreement), /Broker, legal and operational review/, "A previously signed v20 agreement passes its historical copy check after v21 is introduced");
+assert.doesNotThrow(() => assertAgreementBeforeRelease(historicAgreement), "A previously signed v20 agreement passes its historical copy check");
 const historicV26Agreement = {
   ...historicAgreement,
   securityPolicyVersion: currentSecurityPolicy,
@@ -158,7 +158,10 @@ const historicV26Agreement = {
     particulars: { timeZone: "Europe/London", lineItems: [] },
   }),
 };
-assert.throws(() => assertAgreementBeforeRelease(historicV26Agreement), /Broker, legal and operational review/, "a previously signed v26 agreement remains valid under the same scaled-security policy");
+assert.doesNotThrow(() => assertAgreementBeforeRelease(historicV26Agreement), "a previously signed v26 agreement remains valid under the same scaled-security policy");
+const currentReleaseAgreement = {...historicV26Agreement, agreementDocs:[{kind:'rental-agreement',version:'2026-11-v34'}], agreementSnapshot:historicV26Agreement.agreementSnapshot.replaceAll('2026-11-v26','2026-11-v34')};
+assert.doesNotThrow(() => assertAgreementBeforeRelease(currentReleaseAgreement), "a signed current scaled-security agreement remains valid");
+assert.throws(() => assertAgreementBeforeRelease({...currentReleaseAgreement,laterChargeConsentAt:undefined}), /missing or inconsistent/, "opening release cannot replace saved-card consent");
 
 const { returnStatementEmail } = load("shared/returnStatement.ts");
 const statement = returnStatementEmail({
