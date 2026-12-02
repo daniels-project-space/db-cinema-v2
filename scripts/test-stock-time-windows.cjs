@@ -114,6 +114,16 @@ const fit=items=>availability.forCart.handler(ctx,{items});
  const shifted=[{...nextItems[0],start:nextResults[0].suggestion.start,end:nextResults[0].suggestion.end,pickupTime:nextResults[0].suggestion.pickupTime,returnTime:nextResults[0].suggestion.returnTime},nextItems[1],nextItems[2]];
  assert.equal((await fit(shifted))[nextTarget._id].ok,true,'Suggested shift passes the full-cart stock check');
  assert.equal((await fit(shifted))[nextOther._id].ok,true,'Suggested shift leaves the rest of the basket valid');
+ const duplicate={listingId:nextOther._id,start:nextDate+10*day,end:nextDate+10*day,pickupTime:'18:00',returnTime:'20:00'};
+ for(const precise of [true,false]){
+  state.cursor=JSON.stringify(precise?{version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()}:{version:1,checkedAt:Date.now()});
+  const duplicateItems=[duplicate,duplicate];
+  const suggestion=(await availability.nextAvailableForCart.handler(ctx,{items:duplicateItems,lineIndices:[0]}))[0].suggestion;
+  assert(suggestion,`A viable suggestion exists with precise stock ${precise}`);
+  assert.equal((await fit([{...duplicate,...suggestion},duplicate]))[nextOther._id].ok,true,`Suggested window passes the authoritative cart check with precise stock ${precise}`);
+  if(!precise)assert(suggestion.start>duplicate.start,'Day-precision stock must not suggest an overlapping intraday window');
+ }
+ state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()});
  const longSearchUnit=put('inventory_units',{name:'Long-duration camera',quantityOwned:1,active:true});
  const longSearchListing=put('listings',{title:'Long-duration camera',active:true,components:[{inventoryUnitId:longSearchUnit._id,qty:1}],unavailableDates:[new Date(nextDate).toISOString().slice(0,10)]});
  for(const duration of [277,365]){

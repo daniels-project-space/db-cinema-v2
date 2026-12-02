@@ -340,7 +340,7 @@ type NextAvailabilityLine = {
   inventoryValid: boolean;
 };
 
-function firstAvailableRentalPair(bands: CapacityBand[], start: number, end: number, now: number, preferredReturn?: string | null) {
+function firstAvailableRentalPair(bands: CapacityBand[], start: number, end: number, now: number, precision: boolean, preferredReturn?: string | null) {
   const starts = RENTAL_TIME_SLOTS.map((time) => ({ time, at: londonRentalInstant(start, time) })).filter((slot) => slot.at > now);
   const ends = RENTAL_TIME_SLOTS.map((time) => ({ time, at: londonRentalInstant(end, time) }));
   for (const first of starts) {
@@ -350,7 +350,8 @@ function firstAvailableRentalPair(bands: CapacityBand[], start: number, end: num
       return aPenalty - bPenalty || a.time.localeCompare(b.time);
     });
     for (const last of returns) {
-      if (windowCapacity(bands, first.at, last.at + 3600000) > 0) return { pickupTime: first.time, returnTime: last.time };
+      const window = stockWindow({ start, end, pickupTime: first.time, returnTime: last.time }, precision);
+      if (windowCapacity(bands, window.start, window.end) > 0) return { pickupTime: first.time, returnTime: last.time };
     }
   }
   return null;
@@ -423,8 +424,8 @@ export const nextAvailableForCart = query({
       const firstStart = Math.max(line.request.start, today);
       const lastStart = firstStart + (NEXT_AVAILABLE_DAYS - 1) * DAY;
       const duration = line.request.end - line.request.start;
-      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: "09:00", returnTime: "22:00" }, true);
-      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: "09:00", returnTime: "22:00" }, true);
+      const firstWindow = stockWindow({ start: firstStart, end: firstStart + duration, pickupTime: "09:00", returnTime: "22:00" }, precision);
+      const lastWindow = stockWindow({ start: lastStart, end: lastStart + duration, pickupTime: "09:00", returnTime: "22:00" }, precision);
       const includeCurrent = line.request.start >= today;
       plans.set(index, {
         firstStart,
@@ -512,7 +513,7 @@ export const nextAvailableForCart = query({
         const end = start + duration;
         if (blockedPrefix[offset + durationDays + 1] - blockedPrefix[offset]) continue;
         if (overlapsUnknown(stockWindow({start,end},false))) { unknownPreventedSearch = true; continue; }
-        const pair = firstAvailableRentalPair(bands ?? [], start, end, now, line.request.returnTime);
+        const pair = firstAvailableRentalPair(bands ?? [], start, end, now, precision, line.request.returnTime);
         if (pair) suggestion = { start, end, pickupTime: pair.pickupTime, returnTime: pair.returnTime };
       }
       result.set(lineIndex, { lineIndex, currentlyAvailable: false, suggestion, searchedDays: NEXT_AVAILABLE_DAYS, ...(!suggestion && unknownPreventedSearch ? {stockStatus:"refresh_required" as const} : {}) });

@@ -1,0 +1,19 @@
+import { mutation } from "./_generated/server";
+
+export const seed = mutation({args:{},handler:async ctx=>{
+  const now=Date.now();
+  const inventoryUnitId=await ctx.db.insert("inventory_units",{sku:"fixture-camera",name:"Fixture camera",quantityOwned:1,replacementCost:1000,active:true});
+  const listingId=await ctx.db.insert("listings",{slug:"fixture-camera",title:"Fixture camera",category:"Cameras",itemType:"camera-body",sourceImages:["/images/home/maintained-cinema-gear-20261028.webp"],pricing:{daily:150},depositAmount:1000,stockMappingStatus:"complete",active:true,components:[{inventoryUnitId,qty:1}]});
+  const tierUnit=await ctx.db.insert("inventory_units",{sku:"fixture-tier",name:"Fixture tier camera",quantityOwned:3,replacementCost:500,active:true});
+  await ctx.db.insert("listings",{slug:"fixture-tier-camera",title:"Fixture tier camera",category:"Cameras",itemType:"camera-body",pricing:{daily:120},depositAmount:500,stockMappingStatus:"complete",active:true,components:[{inventoryUnitId:tierUnit,qty:1}]});
+  const lowUnit=await ctx.db.insert("inventory_units",{sku:"fixture-low",name:"Fixture accessory",quantityOwned:2,replacementCost:100,active:true});
+  await ctx.db.insert("listings",{slug:"fixture-accessory",title:"Fixture accessory",category:"Accessories",itemType:"accessory",pricing:{daily:20},depositAmount:100,stockMappingStatus:"complete",active:true,components:[{inventoryUnitId:lowUnit,qty:1}]});
+  await ctx.db.insert("rmv2_sync_state",{key:"shared-stock-v1",lastSyncedAt:now,status:"ok",cursor:JSON.stringify({checkedAt:now})});
+  return {listingId,inventoryUnitId};
+}});
+export const refresh = mutation({args:{},handler:async ctx=>{
+  const state=await ctx.db.query("rmv2_sync_state").withIndex("by_key",query=>query.eq("key","shared-stock-v1")).unique();
+  if(!state) throw Error("Synthetic stock state is missing");
+  const now=Date.now();
+  await ctx.db.patch(state._id,{lastSyncedAt:now,status:"ok",cursor:JSON.stringify({checkedAt:now})});
+}});

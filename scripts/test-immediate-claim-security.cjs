@@ -119,7 +119,7 @@ function rental(policyVersion,agreementVersion){
   const row=await db.get(id);assert.equal(row.collectAfter-row.noticeAt,7*86400000,`${version} still requires the full seven days`);
   await assert.rejects(state.claim.handler(ctx,{id}),/notice period finishes/);
   const willRelease=Object.fromEntries(["agreementName","agreementSignedAt","agreementDocs","agreementSnapshot","securityPolicyVersion","securityHoldConsentAt","laterChargeConsentAt"].map(key=>[key,old[key]]));
-  await assert.rejects(Promise.resolve().then(()=>agreement.assertAgreementBeforeRelease({...willRelease,securityHoldConsentAt:old.agreementSignedAt})),/Broker, legal and operational review/);
+  assert.doesNotThrow(()=>agreement.assertAgreementBeforeRelease({...willRelease,securityHoldConsentAt:old.agreementSignedAt}), 'The historical signed agreement remains valid');
  }
  assert.equal(currentLegal.legalVersionForPolicy({setupIntentSecurityEnabled:true}),legal.IMMEDIATE_CLAIM_LEGAL_VERSION,'the feature flag selects the latest full agreement version for new checkouts');
  const immediate=security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
@@ -137,7 +137,7 @@ function rental(policyVersion,agreementVersion){
   assert.equal(snapshot.documents.find(doc=>doc.kind==='rental-agreement').version,version,`${version} snapshot retains its accepted document version`);
   assert.deepEqual(snapshot.documents.find(doc=>doc.kind==='deposit-agreement').text,legalDocs[version]['deposit-agreement'],`${version} security text is not rewritten`);
   assert.equal(consent.assertSavedCardConsent(retained),100,`${version} accepted scaled cap remains valid`);
-  assert.throws(()=>agreement.assertAgreementBeforeRelease(retained),/Broker, legal and operational review/,`${version} remains accepted without bypassing the release-review gate`);
+  assert.doesNotThrow(()=>agreement.assertAgreementBeforeRelease(retained),`${version} remains accepted with its original signed terms`);
  }
  const clean= rental(immediate,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
  assert.equal(consent.assertSavedCardConsent(clean),100);consent.assertSavedCardCollection(clean);

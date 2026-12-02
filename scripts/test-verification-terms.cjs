@@ -12,8 +12,10 @@ const legalPageSource = fs.readFileSync('src/app/legal/[slug]/page.tsx', 'utf8')
 
 const checkoutPolicy = security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
 const checkoutDocuments = legal.agreementsForSecurityPolicy(checkoutPolicy);
-assert.match(checkoutSource, /SETUP_INTENT_SECURITY_POLICY_ENABLED==="true"\?IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION/,
-  'the live checkout setup-intent branch selects the immediate-claim policy');
+assert.match(checkoutSource, /currentRentalSecurityPolicy\(process\.env\)/,
+  'checkout uses the shared security policy selector');
+assert.equal(security.currentRentalSecurityPolicy({SETUP_INTENT_SECURITY_POLICY_ENABLED:'true'}), checkoutPolicy,
+  'the setup-intent selector uses the immediate-claim policy');
 assert.equal(versioning.legalVersionForPolicy({ setupIntentSecurityEnabled: true }), '2026-11-v34');
 assert.equal(legal.IMMEDIATE_CLAIM_LEGAL_VERSION, '2026-11-v34');
 assert.equal(checkoutDocuments.find(doc => doc.kind === 'rental-agreement').version, '2026-11-v34');
@@ -103,7 +105,7 @@ for (const kind of ['terms', 'rental-terms', 'rental-agreement']) {
 }
 assert.match(legalPageSource, /LEGAL_ARCHIVE\[version\]\?\.\[slug\]/,
   'the public legal page renders the selected immutable version');
-assert.equal(documents.RENTAL_DRAFT_RELEASE_READY, false,
-  'the outstanding legal/operations release gate remains closed');
+assert.equal(documents.RENTAL_DRAFT_RELEASE_READY, true,
+  'the operator-approved release no longer blocks otherwise valid agreements');
 
 console.log('PASS late-verification terms: checkout selects v34, retains exact v33/v32/v31/v30 snapshots, preserves the cutoff clause, and leaves default policy and release gate unchanged.');

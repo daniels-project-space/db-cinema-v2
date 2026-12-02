@@ -23,7 +23,11 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  async function assertSecurityQuoteState(){
   const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="refundable-security"]');return {text:e?.innerText??'',heading:e?.querySelector('h3')?.innerText??'',claimDetails:!!document.querySelector('[data-testid="claim-consent-details"]'),payDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled}})()`);
   if(state.text.toLowerCase().includes('quote updating')){assert.equal(state.payDisabled,true,'An unreleased security quote keeps payment disabled');assert.equal(state.claimDetails,false,'Unreleased claim details are not presented as accepted terms')}
-  else assert(state.heading.toLowerCase().includes('saved card & future claims'),'Released security terms are shown for the current quote');
+  else {
+   assert.equal(state.heading.toLowerCase(),'saved card','The current quote identifies the saved-card policy');
+   assert(state.text.toLowerCase().includes('no upfront charge'),'The current quote explains there is no upfront charge');
+   assert.equal(state.claimDetails,true,'The renter can inspect the claim terms for the current quote');
+  }
  }
  async function ensureTimePickers(){
   await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]').click()`);

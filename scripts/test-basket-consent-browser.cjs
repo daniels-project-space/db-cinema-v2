@@ -23,7 +23,7 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
   for(let attempt=0;attempt<100&&!await browser.evaluate('!!window.cart');attempt++)await wait(50);
   await browser.evaluate(`window.cart.replace([{key:'one',listingId:'listing',slug:'one',title:'Camera',heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0}])`);
   await wait(200);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="basket-reminder-consent"]')`),false,'The toggle waits for server consent state');
-  assert.equal(await browser.evaluate(`window.queries.some(([query,args])=>query==='checkoutRecovery.mineGuest'&&args!=='skip')`),RENTAL_DRAFT_RELEASE_READY,'Guest recovery reads only run after the matching backend release is ready');
+  assert.equal(await browser.evaluate(`window.queries.some(([query,args])=>query==='checkoutRecovery.mineGuest'&&args!=='skip')`),false,'Signed-in accounts never query guest basket recovery, even when release is enabled');
   await browser.evaluate(`window.setRecovery({_id:'row',consentAt:10,consentRevision:2,state:'sent',followupStage:'complete',lines:[{listingId:'listing',start:Date.parse('2030-11-06T00:00Z'),end:Date.parse('2030-11-08T00:00Z'),qty:1}]})`);await wait(100);
   for(let attempt=0;attempt<60&&!await browser.evaluate(`!!document.querySelector('[data-testid="basket-reminder-consent"]')`);attempt++)await wait(50);
   assert.equal(await browser.evaluate(`document.querySelector('[data-testid="basket-reminder-consent"]')?.checked ?? null`),false,JSON.stringify(await browser.evaluate(`({items:window.cart?.items,recovery:window.recovery,html:document.body.innerHTML.slice(0,1500)})`)));

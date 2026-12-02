@@ -221,7 +221,7 @@ async function runReadinessSuite() {
     "New rental-basket membership attempts must use the server trial rule after preserving an existing accepted attempt");
 
   const { RENTAL_DRAFT_RELEASE_READY } = load("shared/legalDocuments.ts");
-  assert.equal(RENTAL_DRAFT_RELEASE_READY, false, "Rental agreement release stays closed until its separate review is complete");
+  assert.equal(RENTAL_DRAFT_RELEASE_READY, true, "The operator-approved agreement release is enabled");
   assert.match(checkoutPageSource, /import \{ RENTAL_DRAFT_RELEASE_READY \} from "\.\.\/\.\.\/\.\.\/shared\/rentalAgreementRelease"/,
     "The renter-facing form shares the same release flag as the server");
   assert.match(checkoutPageSource, /const savedCardQuoteReady = RENTAL_DRAFT_RELEASE_READY &&/,
@@ -237,6 +237,7 @@ async function runReadinessSuite() {
   assert.match(checkoutPageSource, /disabled=\{!draftReady \|\| !agreementQuoteReady/,
     "The signature field remains disabled until both the draft and exact security quote are ready");
   process.env.RENTAL_CHECKOUT_ENABLED = "true";
+  process.env.SHARED_STOCK_AUTHORITY_READY = "disabled";
   const checkout = load("convex/checkout.ts");
   assert.throws(() => checkout.assertRentalBasketTrialAllowed("trial", false), /only be started from the Memberships page/i,
     "A direct new rental-checkout request cannot obtain the standalone seven-day trial");
@@ -257,8 +258,8 @@ async function runReadinessSuite() {
     fulfilment: "pickup", deliveryFee: 0, expectedTotalDue: 100, expectedSavedCardLimit: 100, pickupTime: "10:00", returnTime: "18:00",
     agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: [] },
   };
-  await assert.rejects(() => checkout.start.handler(ctx, args), error => error?.data?.code === "RENTAL_AGREEMENT_REVIEW" && /basket is saved/i.test(error.message),
-    "Checkout explains that the saved basket is preserved while rental handover review is incomplete");
+  await assert.rejects(() => checkout.start.handler(ctx, args), error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
+    "Opening the agreement gate must not bypass stock coordination");
   assert.equal(externalCalls, 0, "A blocked new checkout never reads/writes database, inventory, Didit, or Stripe");
 
   for (const childCase of ["checkout", "release", "stock", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "public-readiness-agreement", "public-readiness-stock", "public-readiness-ready"]) {
