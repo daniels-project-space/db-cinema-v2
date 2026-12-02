@@ -19,6 +19,15 @@ export function isOwnerChatNotification(kind: string) {
   return ["human_request", "renter_message", "gaffer_handled", "gaffer_resumed", "gaffer_alert_failure", "gaffer_provider_failure"].includes(kind);
 }
 
+const MANAGER_PRIMARY_ALERT_KINDS = new Set([
+  "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure",
+  "verification_archive", "verification_failure", "email_failure", "checkout_failure",
+]);
+
+export function managerPrimaryAlert(kind: string) {
+  return MANAGER_PRIMARY_ALERT_KINDS.has(kind);
+}
+
 export async function gafferHandledStillCurrent(ctx: any, notification: any) {
   if (notification.kind === "gaffer_provider_failure") {
     if (!notification.accountId || !notification.eventKey.startsWith("gaffer-provider-failure:")) return false;
@@ -52,7 +61,7 @@ export async function queueOwnerNotification(ctx: any, args: {
   const managerEnabled = !!process.env.RMV2_WEBHOOK_URL && !!process.env.RMV2_WEBHOOK_SECRET;
   const telegramEnabled = !!process.env.TELEGRAM_BOT_TOKEN && !!process.env.TELEGRAM_ADMIN_CHAT_ID;
   const handoff = args.kind === "human_request" && args.accountId ? await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", args.accountId).eq("bookingId", args.bookingId)).first() : null;
-  const directTelegram = (managerEnabled || telegramEnabled) && !args.emailThreadId && ["renter_message", "human_request", "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure", "verification_archive", "verification_failure", "email_failure", "checkout_failure"].includes(args.kind);
+  const directTelegram = telegramEnabled && !args.emailThreadId && ["renter_message", "human_request", ...MANAGER_PRIMARY_ALERT_KINDS].includes(args.kind) && !(managerEnabled && managerPrimaryAlert(args.kind));
   const id = await ctx.db.insert("admin_notifications", { ...args, createdAt: Date.now(), read: false, ...(handoff?.escalated ? { handoffGeneration: handoff.gafferGeneration ?? 0 } : {}),
     ...(managerEnabled ? { managerStatus: "queued", managerAttempts: 0, managerDueAt: Date.now() } : {}),
     ...(directTelegram ? { telegramStatus: "queued", telegramAttempts: 0, telegramDueAt: Date.now() } : {}) });

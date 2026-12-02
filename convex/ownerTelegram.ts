@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { notificationAdminWrite } from "./adminNotifications";
 import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
-import { gafferHandledStillCurrent, isOwnerChatNotification } from "./lib/adminPush";
+import { gafferHandledStillCurrent, isOwnerChatNotification, managerPrimaryAlert } from "./lib/adminPush";
 import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
 
 const MAX_ATTEMPTS = 8;
@@ -25,6 +25,10 @@ export const claim = internalMutation({
     if (!notification || !["queued", "sending"].includes(notification.telegramStatus ?? "") || (notification.telegramDueAt ?? 0) > now) return null;
     if (notification.telegramStatus === "sending") {
       await ctx.db.patch(notificationId, {telegramStatus:"review",telegramOutcomeUncertain:true,telegramLastError:"The previous Telegram send may have reached the team, but its receipt was not recorded. Check Telegram before retrying; it will not be resent automatically."});
+      return null;
+    }
+    if (managerPrimaryAlert(notification.kind) && notification.managerStatus) {
+      await ctx.db.patch(notificationId, {telegramStatus:"skipped",telegramDueAt:now});
       return null;
     }
     if (!await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) {
