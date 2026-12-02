@@ -77,6 +77,12 @@ async function main() {
   const test = spawn(process.execPath,[path.join(root,'scripts/test-membership-browser.cjs')],{cwd:root,env:{...siteEnv,DBC_BROWSER_ROOT:`http://127.0.0.1:${sitePort}`,DBC_CDP_URL:`http://127.0.0.1:${chromePort}`},stdio:'inherit'});
   assert.equal(await new Promise(resolve=>test.once('exit',resolve)),0,'Full membership browser regression passes on the isolated backend');
   console.log('PASS full membership browser regression against anonymous local Convex.');
+  await client.mutation(makeFunctionReference('membership_browser_fixture:refresh'), {});
+  const boundary=spawn(process.execPath,[path.join(root,'scripts/test-checkout-boundary-browser.cjs')],{cwd:root,env:{...siteEnv,DBC_CHECKOUT_ROOT:`http://127.0.0.1:${sitePort}`,DBC_CDP_URL:`http://127.0.0.1:${chromePort}`,DBC_CHECKOUT_SCREENSHOTS:path.join(workspace,'boundary')},stdio:'inherit'});
+  assert.equal(await new Promise(resolve=>boundary.once('exit',resolve)),0,'Checkout boundary browser regression passes on the isolated backend');
+  await client.mutation(makeFunctionReference('membership_browser_fixture:refresh'), {});
+  const draft=spawn(process.execPath,[path.join(root,'scripts/test-checkout-draft-browser.cjs')],{cwd:root,env:{...siteEnv,DBC_CHECKOUT_ROOT:`http://127.0.0.1:${sitePort}`,DBC_CDP_URL:`http://127.0.0.1:${chromePort}`,DBC_CHECKOUT_SCREENSHOTS:path.join(workspace,'draft')},stdio:'inherit'});
+  assert.equal(await new Promise(resolve=>draft.once('exit',resolve)),0,'Checkout draft browser regression passes on the isolated backend');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
