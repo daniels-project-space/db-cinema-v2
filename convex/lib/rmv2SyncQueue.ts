@@ -84,6 +84,21 @@ export async function queueRmv2Sync(
   const booking = await ctx.db.get(bookingId);
   if (!booking) throw Error("Cannot queue a missing rental");
   const revision = booking.rmv2Revision ?? 0;
+  const status = booking.rmv2SyncStatus ?? "";
+  const attempts = booking.rmv2SyncAttempts ?? 0;
+  const exhaustedIncident = !options.restartIncident && ["pending", "attention"].includes(status) && attempts >= 12;
+  if (exhaustedIncident) {
+    const activeLease = (booking.rmv2SyncLeaseUntil ?? 0) > Date.now();
+    await ctx.db.patch(bookingId, {
+      rmv2Revision: revision + 1,
+      rmv2SyncStatus: "attention",
+      rmv2SyncIncidentGeneration: booking.rmv2SyncIncidentGeneration ?? Math.max(1, revision),
+      rmv2SyncDueAt: undefined,
+      ...(!activeLease ? { rmv2SyncLeaseUntil: undefined } : {}),
+    });
+    if (refreshReminders) await enqueueRentalReminderPlan(ctx, bookingId);
+    return;
+  }
   const incidentOpen = !options.restartIncident && ["pending", "attention"].includes(booking.rmv2SyncStatus ?? "");
   const incidentGeneration = incidentOpen
     ? booking.rmv2SyncIncidentGeneration ?? Math.max(1, revision)
