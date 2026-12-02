@@ -2,6 +2,10 @@ import { dayMs, isCalendarDate } from "../src/lib/dates";
 import { rentalPricingDays } from "./rentalDuration";
 
 export type SharedTimePair = { pickupTime: string; returnTime: string };
+export function shouldStartSharedCheckoutTimes(items: ReadonlyArray<{ pickupTime?: string | null; returnTime?: string | null }>): boolean {
+  return items.some(item => !item.pickupTime || !item.returnTime);
+}
+
 export function assertCheckoutTimeMode(expectedVersion: number, currentVersion: number): void {
   if (expectedVersion !== currentVersion) throw new Error("Schedule setting changed while checking the price. Choose your times again.");
 }

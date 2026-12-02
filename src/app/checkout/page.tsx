@@ -20,6 +20,7 @@ import { useBasketPrice } from "@/components/cart/useBasketPrice";
 import { useLondonRentalDay } from "@/components/cart/useLondonRentalDay";
 import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
+import { shouldStartSharedCheckoutTimes } from "../../../shared/checkoutTimeSelection";
 import { verificationPickupInstants } from "../../../shared/rentalWindow";
 import { useCartStockCheck } from "@/components/cart/useCartStockCheck";
 import { CartStockNotice } from "@/components/cart/CartStockNotice";
@@ -181,7 +182,6 @@ export default function CheckoutPage() {
   const [defaultRentalTimes, setDefaultRentalTimes] = useState<{ pickupTime: string; returnTime: string }>();
   const sharedDefaultsInitialized = useRef(false);
   const automaticSharedTimes = useRef(true);
-  const selectedSharedTimes = useRef({ pickup: false, return: false });
   const [openStep, setOpenStep] = useState("01");
   const pendingResumeStep = useRef<"01" | "02" | "03" | null>(null);
   const previousOpenStep = useRef(openStep);
@@ -216,7 +216,6 @@ export default function CheckoutPage() {
       if (sharedDefaultsInitialized.current) {
         sharedDefaultsInitialized.current = false;
         automaticSharedTimes.current = true;
-        selectedSharedTimes.current = { pickup: false, return: false };
         setDefaultRentalTimes(undefined);
         setSharedRentalTimes(true);
       }
@@ -228,19 +227,17 @@ export default function CheckoutPage() {
       const first = items[0];
       if (first.pickupTime && first.returnTime && items.every(item => item.pickupTime === first.pickupTime && item.returnTime === first.returnTime))
         setDefaultRentalTimes({ pickupTime: first.pickupTime!, returnTime: first.returnTime! });
-      automaticSharedTimes.current = false;
-      setSharedRentalTimes(false);
+      const shouldShareTimes = shouldStartSharedCheckoutTimes(items);
+      automaticSharedTimes.current = shouldShareTimes;
+      setSharedRentalTimes(shouldShareTimes);
     }
   }, [hydrated, items]);
-  const sharedTimeSelected = (field: "pickup" | "return", times: { pickupTime: string; returnTime: string }) => {
+  const sharedTimeSelected = (_field: "pickup" | "return", times: { pickupTime: string; returnTime: string }) => {
     setDefaultRentalTimes(times);
     if (!automaticSharedTimes.current) return;
-    selectedSharedTimes.current[field] = true;
-    if (selectedSharedTimes.current.pickup && selectedSharedTimes.current.return) {
-      automaticSharedTimes.current = false;
-      setSharedRentalTimes(false);
-      setTimeAdjustmentNotice("Times applied to all items. You can now adjust each item separately.");
-    }
+    automaticSharedTimes.current = false;
+    setSharedRentalTimes(false);
+    setTimeAdjustmentNotice("Times applied to all items. You can now adjust each item separately.");
   };
   const [agreed, setAgreed] = useState(false);
   const [signature, setSignature] = useState("");
