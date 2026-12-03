@@ -10,7 +10,7 @@ import { api } from "@cvx/_generated/api";
 import { formatGbp, formatRate } from "@/lib/pricing";
 import { useCart } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
-import { addDaysIso, dayMs } from "@/lib/dates";
+import { addDaysIso, rentalDayMs as dayMs } from "@/lib/dates";
 import { rentalPricingDays } from "../../shared/rentalDuration";
 import { IconCheck, IconPlus } from "@/components/icons";
 

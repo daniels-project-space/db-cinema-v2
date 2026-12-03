@@ -15,7 +15,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   const mocks = {
     'convex/react': `export const useQuery=()=>window.results;export const useConvex=()=>({query:async()=>window.results});export const useAction=()=>async args=>{window.quoteArgs=args;return {items:[{total:75},{total:20}]}};`,
     '@cvx/_generated/api': `export const api={availability:{nextAvailableForCart:'next'},checkout:{priceQuote:'quote'}};`,
-    '@/lib/dates': `export const dayMs=value=>Date.parse(value+'T00:00:00Z');`,
+    '@/lib/dates': `export const dayMs=value=>Date.parse(value+'T00:00:00Z');export const rentalDayMs=value=>Date.parse(value.slice(0,10)+'T00:00:00Z');`,
     '@/components/SmartImage': `import React from'react';export const SmartImage=()=>React.createElement('span');`,
     '@/components/cart/CartProvider': `export const useCart=()=>({items:window.cart,checkoutScope:'account:member',membership:{tier:'pro',intro:'paid'},promo:'SAVE',updateDatesAsync:async (...args)=>{window.shiftArgs=args}});`,
     '@/components/account/AccountProvider': `export const useAccount=()=>({loading:false,token:'token',me:{email:'member@example.test'}});`,

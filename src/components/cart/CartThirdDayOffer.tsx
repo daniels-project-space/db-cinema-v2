@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { dayMs, addDaysIso } from "@/lib/dates";
+import { rentalDayMs as dayMs, addDaysIso } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { useAccount } from "@/components/account/AccountProvider";
 import { formatGbp } from "@/lib/pricing";

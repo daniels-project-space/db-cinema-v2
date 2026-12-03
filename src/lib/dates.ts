@@ -25,6 +25,13 @@ export const dayMs = (d: string) => {
   return Number.isNaN(t) ? 0 : t;
 };
 
+/** Parse a rental's calendar date to UTC midnight, ignoring any stored time component. */
+export function rentalDayMs(value: string): number {
+  if (typeof value !== "string" || !isCalendarDate(value.slice(0, 10)) || (value.length > 10 && value[10] !== "T")) return 0;
+  if (value.length > 10 && Number.isNaN(Date.parse(value))) return 0;
+  return Date.parse(`${value.slice(0, 10)}T00:00:00Z`);
+}
+
 export function addDaysIso(start: string, n: number): string {
   const [y, m, d] = start.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + n));

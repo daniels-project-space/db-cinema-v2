@@ -6,7 +6,7 @@ import { api } from "@cvx/_generated/api";
 import { useCart, type CartItem } from "@/components/cart/CartProvider";
 import { SmartImage } from "@/components/SmartImage";
 import { formatGbp } from "@/lib/pricing";
-import { dayMs } from "@/lib/dates";
+import { rentalDayMs as dayMs } from "@/lib/dates";
 import { CHECKOUT_ACCESSORY_OFFER, CHECKOUT_ACCESSORY_OFFER_LIMIT } from "../../../shared/checkoutAccessoryOffer";
 import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 

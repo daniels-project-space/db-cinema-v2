@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { dayMs } from "@/lib/dates";
+import { rentalDayMs as dayMs } from "@/lib/dates";
 import { useCart } from "./CartProvider";
 import { useAccount } from "../account/AccountProvider";
 import { useLondonRentalDay } from "./useLondonRentalDay";

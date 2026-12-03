@@ -14,7 +14,7 @@ import { useAccount } from "@/components/account/AccountProvider";
 import {useCreditBalance} from "@/components/account/useCreditBalance";
 import { refundableDepositFor, assessmentDepositFor, cardHoldFor, savedCardChargeLimit, immediateClaimSecurityLimit } from "../../../shared/rentalSecurity";
 import { resolveDate, inclusiveDays, londonToday } from "@/lib/voiceDates";
-import { dayMs } from "@/lib/dates";
+import { rentalDayMs as dayMs } from "@/lib/dates";
 import { useGafferFocus, scrollToId } from "@/components/gaffer/GafferFocus";
 import { voiceCartReviewSignature, voiceCartShareSignature } from "@/components/gaffer/cartSnapshot";
 

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useAction, useConvex, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { dayMs, daysInclusive } from "@/lib/dates";
+import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
 import { TimeSlotPicker } from "../checkout/TimeSlotPicker";

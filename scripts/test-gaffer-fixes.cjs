@@ -251,7 +251,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     '@/components/account/useCreditBalance':{useCreditBalance:()=>undefined},
     '@/components/gaffer/cartSnapshot':load('src/components/gaffer/cartSnapshot.ts'),
     '@/components/cart/CartProvider':{useCart:()=>cart},'@/components/account/AccountProvider':{useAccount:()=>({token:'verified-session',me:{email:'person@example.invalid'}})},
-    '@/lib/pricing':{quote:(pricing,days)=>({total:pricing.daily*days})},'@/lib/voiceDates':{londonToday:()=> '2026-09-13',resolveDate:value=>({ok:true,date:/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'2026-09-14'}),inclusiveDays:()=>1},'@/lib/dates':{dayMs:value=>Date.parse(`${value}T00:00:00Z`)},
+    '@/lib/pricing':{quote:(pricing,days)=>({total:pricing.daily*days})},'@/lib/voiceDates':{londonToday:()=> '2026-09-13',resolveDate:value=>({ok:true,date:/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'2026-09-14'}),inclusiveDays:()=>1},'@/lib/dates':{dayMs:value=>Date.parse(`${value}T00:00:00Z`),rentalDayMs:value=>Date.parse(`${value.slice(0,10)}T00:00:00Z`)},
     '@/components/gaffer/GafferFocus':{useGafferFocus:()=>({focusedId:null,suggestedIds:[],focus:()=>{},suggest:async()=>false}),scrollToId:async()=>false},
   });
   const priceTool=useGafferTools();

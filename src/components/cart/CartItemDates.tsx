@@ -3,7 +3,7 @@
 import { useId, useState } from "react";
 import { useAction, useConvex, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { dayMs, isCalendarDate } from "@/lib/dates";
+import { rentalDayMs as dayMs, isCalendarDate } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
