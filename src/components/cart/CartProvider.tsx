@@ -12,7 +12,6 @@ import {
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
-import { useCheckoutStatus } from "./CheckoutStatus";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { refreshMissingCartValue } from "@/lib/cartListingRefresh";
 import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
@@ -208,11 +207,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
     previousAccountToken.current = account.token; accountGeneration.current += 1; acceptedLegacyBaseline.current = null; basketRecovery.current = null; guestTransferReview.current = null;
   }, [account.token, account.me?._id, account.loading, setMembership]);
   const convex = useConvex();
-  const checkout = useCheckoutStatus();
+  const checkoutConfig = useQuery(api.settings.get, {});
+  const rentalCheckoutEnabled = checkoutConfig?.rentalCheckoutEnabled === true;
   const quoteVersionedBasket = useAction(api.checkout.priceQuote);
   const quoteVersionedBasketWhenEnabled = useCallback((args: Parameters<typeof quoteVersionedBasket>[0]) =>
-    quoteWhileRentalCheckoutEnabled(checkout.enabled, () => quoteVersionedBasket(args)),
-  [checkout.enabled, quoteVersionedBasket]);
+    quoteWhileRentalCheckoutEnabled(rentalCheckoutEnabled, () => quoteVersionedBasket(args)),
+  [rentalCheckoutEnabled, quoteVersionedBasket]);
   const readAccountBasket = useMutation((api as any).accountBasketSnapshot.read);
   const executeAccountBasket = useMutation((api as any).accountBasketSnapshot.execute);
   const copyGuestBasket = useMutation((api as any).accountBasketSnapshot.copyGuestBasket);

@@ -9,7 +9,6 @@ import { SmartImage } from "@/components/SmartImage";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useAccount } from "@/components/account/AccountProvider";
-import { useCheckoutStatus } from "@/components/cart/CheckoutStatus";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 
 type Suggestion = { start: number; end: number; pickupTime: string; returnTime: string };
@@ -42,12 +41,12 @@ function rentalGroupKey(item: CartItem) {
   ]);
 }
 
-export function NextAvailableRentalOptions({ lineIndices }: {
+export function NextAvailableRentalOptions({ lineIndices, quoteEnabled = false }: {
   lineIndices: number[];
+  quoteEnabled?: boolean;
 }) {
   const cart = useCart();
   const account = useAccount();
-  const checkout = useCheckoutStatus();
   const convex = useConvex();
   const priceQuote = useAction(api.checkout.priceQuote);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -74,7 +73,7 @@ export function NextAvailableRentalOptions({ lineIndices }: {
   const byIndex = new Map((results ?? []).map((result) => [result.lineIndex, result]));
 
   async function shift(group: RentalGroup, expected: Suggestion) {
-    if (busyKey || !checkout.enabled) return;
+    if (busyKey || !quoteEnabled) return;
     setBusyKey(group.key);
     setErrors((current) => ({ ...current, [group.key]: "" }));
     const expectedBasket = cartReplacementSnapshot(cart.items);
@@ -97,7 +96,7 @@ export function NextAvailableRentalOptions({ lineIndices }: {
 
       const item = cart.items[targetIndex];
       if (!item) throw Error("Your basket changed. Refresh checkout and try again.");
-      const quote = await quoteWhileRentalCheckoutEnabled(checkout.enabled, () => priceQuote({
+      const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabled, () => priceQuote({
         items: cart.items.map((line, index) => ({
           listingId: line.listingId as any,
           title: line.title,
@@ -171,8 +170,8 @@ export function NextAvailableRentalOptions({ lineIndices }: {
                   <button
                     type="button"
                     onClick={() => void shift(group, result!.suggestion!)}
-                    disabled={!!busyKey || !checkout.enabled}
-                    title={!checkout.enabled ? "Checkout is temporarily paused" : undefined}
+                    disabled={!!busyKey || !quoteEnabled}
+                    title={!quoteEnabled ? "Checkout is temporarily paused" : undefined}
                     aria-label={`Shift one ${group.item.title} rental${group.lineIndices.length > 1 ? ` of ${group.lineIndices.length}` : ""} to ${dateLabel(result!.suggestion!.start)} at ${result!.suggestion!.pickupTime}`}
                     className="btn-ghost mt-2 min-h-9 w-full !px-3 !py-2 text-xs disabled:cursor-not-allowed disabled:opacity-50"
                   >

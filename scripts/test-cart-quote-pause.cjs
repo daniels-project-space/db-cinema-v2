@@ -53,6 +53,10 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   assert.match(drawer, /useBasketPrice\(isOpen && checkout\.enabled\)/, "drawer follows rental checkout readiness");
   assert.match(cartPage, /CartThirdDayOffer[^>]+quoteEnabled=\{checkout\.enabled\}/, "cart duration offers do not quote while paused");
   assert.match(drawer, /CartThirdDayOffer[^>]+quoteEnabled=\{checkout\.enabled\}/, "drawer duration offers do not quote while paused");
+  assert.match(cartPage, /CartItemDates item=\{it\} quoteEnabled=\{checkout\.enabled\}/, "cart date editor follows rental checkout readiness");
+  assert.match(drawer, /CartItemDates item=\{it\} quoteEnabled=\{checkout\.enabled\}/, "drawer date editor follows rental checkout readiness");
+  const checkoutPage = fs.readFileSync(path.join(__dirname, "../src/app/checkout/page.tsx"), "utf8");
+  assert.match(checkoutPage, /NextAvailableRentalOptions lineIndices=\{unavailableLineIndices\} quoteEnabled=\{checkout\.enabled\}/, "next-available date shifts follow rental checkout readiness");
   for (const file of [
     "../src/components/cart/CartProvider.tsx",
     "../src/components/cart/CartItemDates.tsx",
