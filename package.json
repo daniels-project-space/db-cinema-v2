@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:cart-quote-pause": "node scripts/test-cart-quote-pause.cjs",
     "test:gmail-sent": "node scripts/test-gmail-missing-gap.cjs && node scripts/test-gmail-sent-staging.cjs && node scripts/test-gmail-sent-history-replay.cjs && node scripts/test-gmail-sent-reconciliation.cjs && node scripts/test-gmail-sent-worker.cjs && node scripts/test-gmail-sent-triage-browser.cjs && node scripts/test-email-chat-attempt-race.cjs",
     "test:admin-control-search": "node scripts/test-admin-control-search.cjs",
     "test:checkout-renter-entrypoints": "node scripts/test-checkout-renter-entrypoints.cjs && node scripts/test-checkout-phone-boundary.cjs && node scripts/test-checkout-third-day-browser.cjs && node scripts/test-checkout-individual-schedule-guidance-browser.cjs && npm run test:checkout-photo",

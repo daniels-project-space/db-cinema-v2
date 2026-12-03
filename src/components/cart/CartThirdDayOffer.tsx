@@ -16,7 +16,7 @@ import { useCart, type CartItem } from "./CartProvider";
 type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number; days: number };
 type AppliedDuration = { context: string; saving: number };
 
-export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnabled = true }: { item: CartItem; currentTotal: number; customerEmail?: string; quoteEnabled?: boolean }) {
+export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnabled = false }: { item: CartItem; currentTotal: number; customerEmail?: string; quoteEnabled?: boolean }) {
   const cart = useCart(), account = useAccount();
   const priceQuote = useAction(api.checkout.priceQuote);
   const refreshStock = useAction(api.sync.refreshCartStock);

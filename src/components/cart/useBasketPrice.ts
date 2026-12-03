@@ -8,7 +8,7 @@ import { useAccount } from "../account/AccountProvider";
 import { useLondonRentalDay } from "./useLondonRentalDay";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
-export function useBasketPrice(enabled = true, resetPreference = true, pickupTime = "", returnTime = "") {
+export function useBasketPrice(enabled = false, resetPreference = true, pickupTime = "", returnTime = "") {
   const rentalDay = useLondonRentalDay();
   const cart = useCart(),
     account = useAccount(),
@@ -44,7 +44,10 @@ export function useBasketPrice(enabled = true, resetPreference = true, pickupTim
   const key = JSON.stringify({ args, account: accountPricingContext(account.me), rentalDay });
   const offerContext = membershipOfferContext({ ...args, account: accountPricingContext(account.me) });
   useEffect(() => {
-    if (!enabled || !args.items.length) return;
+    if (!enabled || !args.items.length) {
+      setError(null);
+      return;
+    }
     let cancelled = false;
     setError(null);
     const timer = setTimeout(() => {
@@ -69,10 +72,10 @@ export function useBasketPrice(enabled = true, resetPreference = true, pickupTim
     };
   }, [key, enabled, priceQuote, resetPreference]);
   return {
-    quote: result?.key === key ? result.quote : null,
-    recommendations: membershipRecommendationPreview(result ? {
+    quote: enabled && result?.key === key ? result.quote : null,
+    recommendations: enabled && result ? membershipRecommendationPreview({
       offerContext: result.offerContext, recommendations: result.quote.recommendations,
-    } : null, offerContext, !!error),
+    }, offerContext, !!error) : undefined,
     error,
     loading: enabled && !!cart.items.length && result?.key !== key && !error,
   };
