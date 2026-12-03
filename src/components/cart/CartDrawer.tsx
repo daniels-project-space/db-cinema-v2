@@ -20,7 +20,7 @@ export function CartDrawer() {
   const { items, removeAsync, clearAsync, isOpen, close, membership, setMembership } = useCart();
   const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
-  const { quote, recommendations, error, loading } = useBasketPrice(isOpen);
+  const { quote, recommendations, error, loading } = useBasketPrice(isOpen && checkout.enabled);
 
   return (
     <>
@@ -101,7 +101,7 @@ export function CartDrawer() {
                     <div className="mt-0.5 font-mono text-[11px] text-white/40">
                       {it.start} → {it.end} · {it.days}d
                     </div>
-                    <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total}/></div>
+                    <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total} quoteEnabled={checkout.enabled}/></div>
                   </div>
                   <button
                     onClick={() => void cartAction.run(() => removeAsync(it.key))}
@@ -148,7 +148,13 @@ export function CartDrawer() {
             <div className="flex justify-between text-sm text-white/60">
               <span>Estimated basket total</span>
               <span className="font-mono text-white/90">
-                {quote ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100) : "Calculating…"}
+                {quote
+                  ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
+                  : checkout.loading
+                    ? "Checking…"
+                    : checkout.enabled
+                      ? loading ? "Calculating…" : error ? "Price unavailable" : "Calculating…"
+                      : "Checkout paused"}
               </span>
             </div>
             {error && (

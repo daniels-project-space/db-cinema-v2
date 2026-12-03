@@ -38,16 +38,22 @@ export default function CartPage() {
     setMembership,
   } = useCart();
   const cartAction = useAsyncCartAction();
-  const { quote, recommendations, error: quoteError, loading } = useBasketPrice();
-  const promo = usePromo(eligibleSubtotal);
   const checkout = useCheckoutStatus();
+  const { quote, recommendations, error: quoteError, loading } = useBasketPrice(checkout.enabled);
+  const promo = usePromo(eligibleSubtotal);
 
   const stock=useCartStockCheck(items),avail=stock.availability,router=useRouter();
   const canReviewAtCheckout = (lines: { ok: boolean | null }[] | undefined) => !!lines && lines.length === items.length && items.every((item, index) => lines[index]?.ok === true || (item.marketingOnly === true && lines[index]?.ok === false));
   const blocked = !!items.length && !stock.needsTimes && !stock.invalidTimeOrder && (!stock.ready || !avail || !canReviewAtCheckout(stock.lineAvailability));
   const checkoutActionRef = useRef<HTMLDivElement | null>(null);
   const [showCheckoutDock, setShowCheckoutDock] = useState(true);
-  const basketDue = quote ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100) : "Calculating…";
+  const basketDue = quote
+    ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
+    : checkout.loading
+      ? "Checking…"
+      : checkout.enabled
+        ? loading ? "Calculating…" : quoteError ? "Price unavailable" : "Calculating…"
+        : "Checkout paused";
   useEffect(() => {
     const target = checkoutActionRef.current;
     if (!items.length || !target || !("IntersectionObserver" in window)) return;
@@ -163,7 +169,7 @@ export default function CartPage() {
                         ) : null}
                       </div>
                       <div className="col-start-2 row-start-2 flex flex-row items-center justify-end gap-3 sm:col-start-auto sm:row-start-auto sm:flex-col sm:items-end sm:justify-between">
-                        <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total}/></div>
+                        <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total} quoteEnabled={checkout.enabled}/></div>
                         <button
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}
                           disabled={cartAction.pending}

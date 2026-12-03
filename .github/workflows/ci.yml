@@ -59,6 +59,8 @@ jobs:
           node scripts/test-swap-webhook-routing.cjs
       - name: Verify saved checkout prices use exact rental duration
         run: node scripts/test-checkout-recovery-pricing.cjs
+      - name: Verify cart pricing respects the rental checkout pause
+        run: npm run test:cart-quote-pause
       - name: Verify private admin Gaffer authorization and request facts
         run: node scripts/test-admin-gaffer-read.cjs
       - name: Verify Gaffer quote and planner boundaries
