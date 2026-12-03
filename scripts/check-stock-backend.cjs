@@ -2,7 +2,7 @@
 function binding(value){
  try{const url=new URL(value);if(url.protocol!=='https:'||url.username||url.password||url.search||url.hash||url.pathname!=='/'||!url.hostname.endsWith('.convex.cloud'))return null;return url.origin}catch{return null}
 }
-async function checkStockBackend({backendUrl,frontendUrl,fetchImpl=fetch}){
+async function checkStockBackend({backendUrl,frontendUrl,fetchImpl=fetch,requireCheckoutSetting=process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_REF==='refs/heads/main'}){
  const backend=binding(backendUrl),frontend=binding(frontendUrl);
  if(!backend||!frontend)return {ok:false,code:'INVALID_BACKEND_BINDING'};
  if(backend!==frontend)return {ok:false,code:'FRONTEND_BACKEND_MISMATCH'};
@@ -29,6 +29,14 @@ async function checkStockBackend({backendUrl,frontendUrl,fetchImpl=fetch}){
     // A frontend revision can add optional quote arguments before its staging
     // backend is published. Detect this here, before a generic browser timeout.
     const quote=await request('action','checkout:priceQuote',{items:[{listingId:listing._id,title:listing.title??'Gear',start,end:start,qty:1,total:0,deposit:0}],customerEmail:'',fulfilment:'pickup',protection:'verify',useAccountCredit:false});
+    const settings=await request('query','settings:get',{});
+    const rentalCheckoutEnabled=settings.response.ok&&settings.json?.status==='success'&&typeof settings.json.value?.rentalCheckoutEnabled==='boolean'?settings.json.value.rentalCheckoutEnabled:undefined;
+    if(rentalCheckoutEnabled===false){
+      if(quote.json?.status==='error'&&quote.json?.errorData?.code==='CHECKOUT_PAUSED')return {ok:true,code:'CHECKOUT_PAUSED_AS_CONFIGURED',backend};
+      return {ok:false,code:'CHECKOUT_PAUSE_NOT_ENFORCED',backend};
+    }
+    if(rentalCheckoutEnabled===undefined&&requireCheckoutSetting)return {ok:false,code:'CHECKOUT_SETTINGS_UNAVAILABLE',backend};
+    if(quote.json?.status==='error'&&quote.json?.errorData?.code==='CHECKOUT_PAUSED')return {ok:false,code:'CHECKOUT_PAUSE_STATE_UNVERIFIED',backend};
     const value=quote.json?.value;
     if(!quote.response.ok||quote.json?.status!=='success'||value?.availableAccountCredit!==0||value?.creditUseSelected!==false||!Number.isFinite(value?.combinedTotalDue)||value.combinedTotalDue<0)return {ok:false,code:'CREDIT_QUOTE_NOT_DEPLOYED',backend};
     return {ok:true,code:'STOCK_FUNCTION_AVAILABLE',backend};
