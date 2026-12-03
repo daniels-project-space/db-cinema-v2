@@ -405,6 +405,7 @@ const helperChecks = [
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentStage", "function"],
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentEventKeys", "function"],
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentNotifications", "async function"],
+  ["convex/lib/rmv2SyncQueue.ts", "resolveRmv2SyncIncidentNotifications", "async function"],
   ["convex/lib/rmv2SyncQueue.ts", "isCanonicalRmv2SyncIncidentNotification", "async function"],
   ["convex/lib/rmv2SyncQueue.ts", "resolveRmv2SyncIncidentNotifications", "async function"],
   ["convex/adminPushDelivery.ts", "rmv2SyncPushTag", "function"],
