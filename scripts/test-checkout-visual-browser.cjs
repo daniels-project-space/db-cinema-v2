@@ -57,7 +57,7 @@ const bundleEntry=`import React from 'react';import{createRoot}from'react-dom/cl
   build.onResolve({filter:/^\.\/CheckoutStatus$/},()=>({path:'@/components/cart/CheckoutStatus',namespace:'fixture'}));
   build.onResolve({filter:/^\.\.\/CheckoutMembership$/},()=>({path:'@/components/CheckoutMembership',namespace:'fixture'}));
   build.onResolve({filter:/^convex\/react$/},()=>({path:'convex-react',namespace:'fixture'}));
-  build.onLoad({filter:/^convex-react$/,namespace:'fixture'},()=>({loader:'js',contents:`export const useQuery=(ref,args)=>window.__query(ref,args);export const useAction=ref=>window.__action(ref);export const useMutation=ref=>window.__action(ref);export const useConvex=()=>({query:async()=>null});`}));
+  build.onLoad({filter:/^convex-react$/,namespace:'fixture'},()=>({loader:'js',contents:`export const useQuery=(ref,args)=>window.__query(ref,args);export const useAction=ref=>ref==='sync.refreshCartStock'?async args=>({checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))}):window.__action(ref);export const useMutation=ref=>window.__action(ref);export const useConvex=()=>({query:async()=>null});`}));
   build.onResolve({filter:/^@cvx\/_generated\/api$/},()=>({path:'generated-api',namespace:'fixture'}));
   build.onLoad({filter:/^generated-api$/,namespace:'fixture'},()=>({loader:'js',contents:`export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+'.'+String(name)})});`}));
   build.onResolve({filter:/^next\/link$/},()=>({path:'next-link',namespace:'fixture'}));
