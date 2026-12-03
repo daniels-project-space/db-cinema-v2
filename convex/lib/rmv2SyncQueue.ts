@@ -68,10 +68,23 @@ export async function isCanonicalRmv2SyncIncidentNotification(ctx: any, notifica
   if (!notification?.bookingId || notification.kind !== "checkout_failure") return true;
   const generation = rmv2SyncIncidentGeneration(notification.eventKey, notification.bookingId);
   if (generation === null) return true;
+  const booking = await ctx.db.get(notification.bookingId);
+  if (booking) {
+    const activeGeneration = booking.rmv2SyncIncidentGeneration;
+    if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
+    if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
+  }
   const stage = rmv2SyncIncidentStage(notification.eventKey, notification.bookingId);
   if (!stage) return true;
   const group = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, stage);
   return group.canonical?._id === notification._id;
+}
+
+export async function resolveRmv2SyncIncidentNotifications(ctx: any, bookingId: any, generation: number) {
+  const { allRows } = await rmv2SyncIncidentNotifications(ctx, bookingId, generation);
+  for (const notification of allRows) {
+    if (!notification.read) await ctx.db.patch(notification._id, { read: true });
+  }
 }
 
 /** Durable delivery state is committed in the same transaction as the rental. */

@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
-const {queueRmv2Sync}=load('convex/lib/rmv2SyncQueue.ts');
-const delivery=load('convex/rmv2Delivery.ts'),webhook=load('convex/rmv2_webhook.ts'),managerNotifications=load('convex/managerNotifications.ts');
+const {queueRmv2Sync,isCanonicalRmv2SyncIncidentNotification}=load('convex/lib/rmv2SyncQueue.ts');
+const delivery=load('convex/rmv2Delivery.ts'),webhook=load('convex/rmv2_webhook.ts'),managerNotifications=load('convex/managerNotifications.ts'),ownerTelegram=load('convex/ownerTelegram.ts'),adminNotifications=load('convex/adminNotifications.ts');
 const managerUi=require('node:fs').readFileSync('src/components/admin/RentalManagerDelivery.tsx','utf8');
 assert.match(managerUi,/Latest rental update delivered/);assert.match(managerUi,/deliveredRevision === data.revision/);assert.match(managerUi,/not the customer's delivery choice or a live availability check/);assert.match(managerUi,/Queue another sync/);assert.match(managerUi,/data.localStockReview === true \|\| data.error === "local_stock_review"/);assert.match(managerUi,/!localStockReview && \(staleDeliveredRevision \|\| data.status === "attention" && data.attempts >= 12\)/);
 (async()=>{
@@ -21,6 +21,25 @@ assert.match(managerUi,/Latest rental update delivered/);assert.match(managerUi,
   await delivery.record.handler(ctx,{bookingId:pending._id,revision:1,generation:lease.generation,ok:true,paidPendingStockAcknowledgement:{bookingId:pending._id,bookingRevision:1,outcome:'execution_started',holdsStock:true}});assert.equal(pending.rmv2SyncStatus,'delivered');
  }
  scheduled=[];
+ const recoveredIncident=put('bookings',{status:'confirmed',rmv2SyncStatus:'pending',rmv2Revision:41,rmv2DeliveredRevision:40,rmv2SyncAttempts:3,rmv2SyncIncidentGeneration:41,rmv2SyncLeaseGeneration:7,rmv2SyncLeaseUntil:Date.now()+60000});
+ const recoveredAlert=put('admin_notifications',{eventKey:`rental-manager-sync:${recoveredIncident._id}:41:retrying`,kind:'checkout_failure',bookingId:recoveredIncident._id,title:'Rental Manager sync is delayed',body:'The rental update is retrying.',createdAt:Date.now(),read:false,managerStatus:'queued',managerAttempts:0,managerDueAt:0});
+ const recoveredPush=put('admin_push_deliveries',{notificationId:recoveredAlert._id,subscriptionId:'admin_push_subscriptions_fixture',subscriptionUpdatedAt:1,status:'queued',attempts:0,nextAttemptAt:Date.now(),updatedAt:Date.now()});
+ assert.equal(await isCanonicalRmv2SyncIncidentNotification(ctx,recoveredAlert),true,'An open sync incident remains eligible for its alert');
+ await delivery.record.handler(ctx,{bookingId:recoveredIncident._id,revision:41,generation:7,ok:true});
+ assert.equal(recoveredAlert.read,true,'A recovered sync closes its stale admin alert');
+ assert.equal(await isCanonicalRmv2SyncIncidentNotification(ctx,recoveredAlert),false,'A recovered generation is no longer deliverable');
+ assert.equal(await managerNotifications.claim.handler(ctx,{notificationId:recoveredAlert._id}),null,'A queued Aria message is suppressed after the sync recovers');
+ assert.equal(recoveredAlert.managerStatus,'skipped');
+ assert.equal(await adminNotifications.claim.handler(ctx,{deliveryId:recoveredPush._id,claimId:'recovered-alert'}),null,'A queued browser push is suppressed after the sync recovers');
+ assert.equal(recoveredPush.status,'skipped');
+ const recoveredTelegramBooking=put('bookings',{status:'confirmed',rmv2SyncStatus:'pending',rmv2Revision:42,rmv2DeliveredRevision:41,rmv2SyncAttempts:3,rmv2SyncIncidentGeneration:42,rmv2SyncLeaseGeneration:8,rmv2SyncLeaseUntil:Date.now()+60000});
+ const recoveredTelegramAlert=put('admin_notifications',{eventKey:`rental-manager-sync:${recoveredTelegramBooking._id}:42:retrying`,kind:'checkout_failure',bookingId:recoveredTelegramBooking._id,title:'Rental Manager sync is delayed',body:'The rental update is retrying.',createdAt:Date.now(),read:false,telegramStatus:'queued',telegramAttempts:0,telegramDueAt:0});
+ await delivery.record.handler(ctx,{bookingId:recoveredTelegramBooking._id,revision:42,generation:8,ok:true});
+ assert.equal(await ownerTelegram.claim.handler(ctx,{notificationId:recoveredTelegramAlert._id}),null,'A queued Telegram fallback is suppressed after the sync recovers');
+ assert.equal(recoveredTelegramAlert.telegramStatus,'skipped');
+ const supersededIncident=put('bookings',{status:'confirmed',rmv2SyncStatus:'pending',rmv2Revision:43,rmv2DeliveredRevision:41,rmv2SyncIncidentGeneration:43});
+ const supersededAlert=put('admin_notifications',{eventKey:`rental-manager-sync:${supersededIncident._id}:42:retrying`,kind:'checkout_failure',bookingId:supersededIncident._id,title:'Old Rental Manager alert',body:'Superseded incident.',createdAt:Date.now(),read:false,managerStatus:'queued',managerAttempts:0,managerDueAt:0});
+ assert.equal(await isCanonicalRmv2SyncIncidentNotification(ctx,supersededAlert),false,'A new incident generation retires queued alerts from its predecessor');
  const invalidDeferredRevisions=revision=>[['negative',-1],['stale',revision-1],['future',revision+1],['malformed string',String(revision)],['fractional',revision+0.5],['missing',undefined]];
  const b=put('bookings',{status:'confirmed'}),claim=revision=>delivery.claim.handler(ctx,{bookingId:b._id,revision}),record=(revision,generation,ok)=>delivery.record.handler(ctx,{bookingId:b._id,revision,generation,ok});
  await queueRmv2Sync(ctx,b._id);assert.equal(b.rmv2Revision,1);assert.equal(scheduled.filter(job=>job.reference==='rmv2_webhook.push'&&job.args.bookingId===b._id).length,1,'Queue the manager push exactly once');assert.equal(scheduled.filter(job=>job.reference==='rentalChatReminders.recover').length,1,'Independently queue reminder recovery');assert.deepEqual(await claim(1),{generation:1});assert.equal(await claim(1),null);assert(!(await delivery.due.handler(ctx,{})).some(x=>x._id===b._id),'Leased work cannot occupy the head of the due queue');
