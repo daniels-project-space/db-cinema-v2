@@ -14,7 +14,7 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
    args.path==='@cvx/_generated/api'?`export const api=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,name)=>String(group)+'.'+String(name)})});`:
    args.path==='@/components/account/AccountProvider'?`const account={token:'fixture',me:{_id:'account'}};export const useAccount=()=>account;`:
    args.path==='@/lib/session'?`export const getSessionId=()=>'fixture';export const getCheckoutRecoverySessionId=()=>'fixture-checkout-session';`:
-   `export const dayMs=v=>Date.parse(v+'T00:00:00Z');export const daysInclusive=(a,b)=>Math.round((dayMs(b)-dayMs(a))/86400000)+1;`}));
+   `export const dayMs=v=>Date.parse(v+'T00:00:00Z');export const rentalDayMs=v=>Date.parse(String(v).slice(0,10)+'T00:00:00Z');export const daysInclusive=(a,b)=>Math.round((dayMs(b)-dayMs(a))/86400000)+1;`}));
  }}]});
  const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}res.setHeader('content-type','text/html');res.end('<div id="root"></div><script src="/bundle.js"></script>')});
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-consent-ui-')),chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
