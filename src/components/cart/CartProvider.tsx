@@ -13,7 +13,7 @@ import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { refreshMissingCartValue } from "@/lib/cartListingRefresh";
-import { dayMs, daysInclusive } from "@/lib/dates";
+import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
 import {
   restoreMembershipSelection,

@@ -21,7 +21,7 @@ async function main(){
   ["@/components/cart/CartProvider",`import React,{createContext,useContext,useState}from'react';const Cart=createContext(null);export function CartProvider({children}){const[items,setItems]=useState([]);const value={items,async addManyAsync(lines){window.__addedItems.push(...lines);setItems(previous=>[...previous,...lines]);return true}};return <Cart.Provider value={value}>{children}</Cart.Provider>}export function useCart(){return useContext(Cart)}`],
   ["@/components/account/AccountProvider",`export function useAccount(){return{me:null,token:null}}`],
   ["@/lib/pricing",`export const formatGbp=value=>'£'+Number(value).toFixed(2);export const formatRate=value=>'£'+Number(value).toFixed(2)`],
-  ["@/lib/dates",`export const dayMs=value=>new Date(value+'T00:00:00Z').getTime();export const addDaysIso=(value,days)=>{const date=new Date(value+'T00:00:00Z');date.setUTCDate(date.getUTCDate()+days);return date.toISOString().slice(0,10)}`],
+  ["@/lib/dates",`export const dayMs=value=>new Date(value+'T00:00:00Z').getTime();export const rentalDayMs=value=>new Date(value.slice(0,10)+'T00:00:00Z').getTime();export const addDaysIso=(value,days)=>{const date=new Date(value+'T00:00:00Z');date.setUTCDate(date.getUTCDate()+days);return date.toISOString().slice(0,10)}`],
   ["@/lib/liveRecommendations",`export const liveWindow=()=>({start:0,end:1});export const stockLines=()=>[]`],
   ["../../shared/recommendationPolicy",`export const automaticRecommendation=()=>true`],
   ["../../shared/rentalDuration",`export const rentalPricingDays=(start,end)=>Math.max(1,Math.round((end-start)/86400000)+1)`],

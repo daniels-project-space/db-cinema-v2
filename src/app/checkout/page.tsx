@@ -43,7 +43,7 @@ import { CHECKOUT_ACCESSORY_OFFER } from "../../../shared/checkoutAccessoryOffer
 import { NextAvailableRentalOptions } from "@/components/checkout/NextAvailableRentalOptions";
 import { ReplacementSets } from "@/components/cart/ReplacementSets";
 import { ComponentReplacementReview, type AcceptedReplacementQuote } from "@/components/checkout/ComponentReplacementReview";
-import { dayMs as ms } from "@/lib/dates";
+import { rentalDayMs as ms } from "@/lib/dates";
 import { checkoutStartDestination } from "@/lib/checkoutStartResult";
 import { bindCheckoutPayment, checkoutBoundPaymentSession } from "@/lib/checkoutResume";
 import { HOURS_SENTENCE } from "@/lib/site";

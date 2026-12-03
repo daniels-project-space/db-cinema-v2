@@ -30,7 +30,7 @@ const mockModules={
  "@/lib/checkoutDraft":`export function browserCheckoutStorage(){return process.env.NEXT_PUBLIC_CHECKOUT_PROFILE_PHOTO_REQUIRED==='true'?window.localStorage:{getItem(){return null},setItem(){},removeItem(){}}};export function readCheckoutDraft(_storage,scope){(window.__draftScopes??=[]).push(scope);return null};export function saveCheckoutDraft(){}`,
  "@/components/checkout/NextAvailableRentalOptions":`export function NextAvailableRentalOptions(){return null}`,
  "@/components/cart/ReplacementSets":`export function ReplacementSets({item}){return <div data-testid="replacement-group">{item.title}</div>}`,
- "@/lib/dates":`export function dayMs(value){return Date.parse(value+'T00:00:00.000Z')};export function daysInclusive(a,b){return Math.round((dayMs(b)-dayMs(a))/86400000)+1};export function addDaysIso(value,days){const date=new Date(dayMs(value)+days*86400000);return date.toISOString().slice(0,10)}`,
+ "@/lib/dates":`export function dayMs(value){return Date.parse(value+'T00:00:00.000Z')};export function rentalDayMs(value){return Date.parse(value.slice(0,10)+'T00:00:00.000Z')};export function daysInclusive(a,b){return Math.round((dayMs(b)-dayMs(a))/86400000)+1};export function addDaysIso(value,days){const date=new Date(dayMs(value)+days*86400000);return date.toISOString().slice(0,10)}`,
  "../../../shared/rentalDuration":`export function rentalPricingDays(){return 2}`,
  "../../../shared/rentalAgreementRelease":`export const RENTAL_DRAFT_RELEASE_READY=true`,
  "@/lib/checkoutStartResult":`export function checkoutStartDestination(result){return result.url}`,
