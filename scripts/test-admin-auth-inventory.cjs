@@ -406,6 +406,7 @@ const helperChecks = [
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentEventKeys", "function"],
   ["convex/lib/rmv2SyncQueue.ts", "rmv2SyncIncidentNotifications", "async function"],
   ["convex/lib/rmv2SyncQueue.ts", "isCanonicalRmv2SyncIncidentNotification", "async function"],
+  ["convex/lib/rmv2SyncQueue.ts", "resolveRmv2SyncIncidentNotifications", "async function"],
   ["convex/adminPushDelivery.ts", "rmv2SyncPushTag", "function"],
   ...["weekendCapAfterSaving", "weekendCapAfterSwap", "weekendCapAtCheckout", "weekendCapRemainingPence"].map(name => ["convex/lib/weekendBenefitLedger.ts", name, "function"]),
   ["convex/lib/shared_stock_sync.ts", "hasFreshSharedStock", "async function"],
