@@ -2,7 +2,7 @@ import { query, internalQuery } from "./_generated/server";
 import { mutation, internalMutation } from "./fencedMutations";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import { queueRmv2Sync, rmv2SyncIncidentNotifications, type Rmv2SyncIncidentStage } from "./lib/rmv2SyncQueue";
+import { queueRmv2Sync, resolveRmv2SyncIncidentNotifications, rmv2SyncIncidentNotifications, type Rmv2SyncIncidentStage } from "./lib/rmv2SyncQueue";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { accountForRental, belongsToRentalAccount } from "./lib/rentalAccount";
 import { postRentalMessage } from "./lib/rentalChat";
@@ -164,6 +164,7 @@ export const record = internalMutation({ args: { bookingId: v.id("bookings"), re
         ? { verificationConfirmationIssue: undefined }
         : {}),
     });
+    await resolveRmv2SyncIncidentNotifications(ctx, booking._id, incidentGeneration);
     if(args.stockAcknowledgement){
       const remaining=await ctx.db.query("swap_stock_applied_receipts").withIndex("by_booking_delivery",q=>q.eq("bookingId",booking._id).eq("deliveryState","pending")).first();
       if(remaining)await queueRmv2Sync(ctx,booking._id);

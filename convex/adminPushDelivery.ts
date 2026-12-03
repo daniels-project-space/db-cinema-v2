@@ -15,7 +15,7 @@ export function rmv2SyncPushTag(notification: {eventKey:string;bookingId?:unknow
   const generation = rmv2SyncIncidentGeneration(notification.eventKey, notification.bookingId);
   const stage = rmv2SyncIncidentStage(notification.eventKey, notification.bookingId);
   if (generation === null || !stage) return null;
-  const key = `${String(notification.bookingId)}:${generation}:${stage}`;
+  const key = `${String(notification.bookingId)}:${generation}`;
   return `rmv2-sync-${createHash("sha256").update(key).digest("hex").slice(0,24)}`;
 }
 

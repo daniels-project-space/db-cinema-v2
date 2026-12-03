@@ -2910,6 +2910,8 @@ export convex/lib/rmv2SyncQueue.ts:isCanonicalRmv2SyncIncidentNotification
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentEventKeys
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentGeneration
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentNotifications
+export convex/lib/rmv2SyncQueue.ts:resolveRmv2SyncIncidentNotifications
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentStage
+export convex/lib/rmv2SyncQueue.ts:resolveRmv2SyncIncidentNotifications
 export convex/managerNotifications.ts:beforeDelivery
 export convex/ownerTelegram.ts:beforeDelivery

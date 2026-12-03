@@ -60,7 +60,11 @@ export async function rmv2SyncIncidentNotifications(ctx: any, bookingId: any, ge
     (left._creationTime ?? 0) - (right._creationTime ?? 0) ||
     String(left._id).localeCompare(String(right._id)),
   );
-  const rows = stage ? allRows.filter((row: any) => rmv2SyncIncidentStage(row.eventKey, bookingId) === stage) : allRows;
+  const rows = stage
+    ? allRows.filter((row: any) => stage === "attention"
+      ? rmv2SyncIncidentStage(row.eventKey, bookingId) === "attention"
+      : rmv2SyncIncidentStage(row.eventKey, bookingId) !== "attention")
+    : allRows;
   return { rows, allRows, canonical: rows[0] ?? null };
 }
 
@@ -70,8 +74,26 @@ export async function isCanonicalRmv2SyncIncidentNotification(ctx: any, notifica
   if (generation === null) return true;
   const stage = rmv2SyncIncidentStage(notification.eventKey, notification.bookingId);
   if (!stage) return true;
+  const booking = await ctx.db.get(notification.bookingId);
+  if (booking) {
+    const activeGeneration = booking.rmv2SyncIncidentGeneration;
+    if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
+    if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
+    if (stage === "attention" && (booking.rmv2SyncStatus !== "attention" || (booking.rmv2SyncAttempts ?? 0) < 12)) return false;
+    if (stage !== "attention" && booking.rmv2SyncStatus === "attention" && (booking.rmv2SyncAttempts ?? 0) >= 12) {
+      const escalation = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, "attention");
+      if (escalation.canonical) return false;
+    }
+  }
   const group = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, stage);
   return group.canonical?._id === notification._id;
+}
+
+export async function resolveRmv2SyncIncidentNotifications(ctx: any, bookingId: any, generation: number) {
+  const { allRows } = await rmv2SyncIncidentNotifications(ctx, bookingId, generation);
+  for (const notification of allRows) {
+    if (!notification.read) await ctx.db.patch(notification._id, { read: true });
+  }
 }
 
 /** Durable delivery state is committed in the same transaction as the rental. */
