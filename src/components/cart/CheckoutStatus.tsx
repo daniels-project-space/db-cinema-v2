@@ -4,7 +4,7 @@ import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { legalVersionForPolicy } from "../../../shared/legalVersioning";
 import { COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS } from "@/lib/legal";
-export const CHECKOUT_PAUSED_MESSAGE = "Checkout is temporarily paused while we improve the booking experience. Your basket is saved; please check back soon.";
+export const CHECKOUT_PAUSED_MESSAGE = "Checkout is temporarily paused because we can’t confirm equipment availability. Your basket is saved.";
 export function useCheckoutStatus(mode: "rental" | "membership" = "rental") {
   const config = useQuery(api.settings.get, {});
   const version = config ? legalVersionForPolicy(config) : null;
@@ -20,7 +20,7 @@ export function useCheckoutStatus(mode: "rental" | "membership" = "rental") {
   };
 }
 export function CheckoutPauseNotice({ loading = false }: { loading?: boolean }) {
-  return <p data-testid="checkout-paused-notice" role="status" className="mt-3 rounded-xl border border-amber-300/20 bg-amber-300/5 px-4 py-3 text-sm leading-relaxed text-amber-100/85">{loading ? "Checking checkout availability…" : CHECKOUT_PAUSED_MESSAGE}</p>;
+  return <p data-testid="checkout-paused-notice" role="status" className="mt-3 rounded-xl border border-amber-300/20 bg-amber-300/5 px-4 py-3 text-sm leading-relaxed text-amber-100/85">{loading ? "Checking checkout availability…" : <>{CHECKOUT_PAUSED_MESSAGE} <Link href="/contact" className="underline underline-offset-4">Contact the team</Link> if you need help.</>}</p>;
 }
 
 export function CancellationProtectionSummary({
