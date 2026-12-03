@@ -653,7 +653,7 @@ export function useGafferTools() {
           return `Added ${hit.title} to a proposed kit. It has no dates yet, so I haven't checked availability or quoted a price. I can email a private link with the real listing photo; checkout will collect dates before checking stock and price.`;
         }
         if (checkoutSettings?.rentalCheckoutEnabled !== true) {
-          return checkoutSettings
+          return checkoutSettings?.rentalCheckoutEnabled === false
             ? "Rental checkout is paused. I haven't checked stock or changed your basket. Please try again later."
             : "I'm checking whether rental checkout is available. I haven't checked stock or changed your basket. Please try again in a moment.";
         }
