@@ -10,5 +10,11 @@ export function checkoutQuoteError(error: unknown, fallback: string): string {
       return RENTAL_CHECKOUT_PAUSED_MESSAGE;
     }
   }
-  return error instanceof Error ? error.message : fallback;
+  if (error instanceof Error) {
+    if (/^\[CONVEX [A-Z]\([^)]*\)\](?:\s+\[Request ID:[^\]]+\])?\s+Server Error Called by client$/i.test(error.message.trim())) {
+      return fallback;
+    }
+    return error.message;
+  }
+  return fallback;
 }

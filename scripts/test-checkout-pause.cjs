@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const { load, setMock } = require("./lib/rentalTestHarness.cjs");
 let priceQuoteCalculations = 0;
 setMock("./lib/rentalPrice", {
@@ -43,6 +44,17 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     assert.equal(quoteSettingsReads, 1, "server quote checks the authoritative checkout setting");
     assert.equal(priceQuoteCalculations, 0, "a stale client cannot run price calculation while checkout is paused");
     assert.equal(checkoutQuoteError({ data: { code: "CHECKOUT_PAUSED" } }, "fallback"), "Checkout is temporarily paused. Your basket is saved and unchanged.");
+    assert.equal(
+      checkoutQuoteError(new Error("[CONVEX A(checkout:priceQuote)] [Request ID: bdc65e65914bbebb] Server Error Called by client"), "Could not calculate this rental total."),
+      "Could not calculate this rental total.",
+      "internal Convex request IDs are not shown to renters",
+    );
+    const checkoutPage = fs.readFileSync(`${__dirname}/../src/app/checkout/page.tsx`, "utf8");
+    const cartPage = fs.readFileSync(`${__dirname}/../src/app/cart/page.tsx`, "utf8");
+    const cartDrawer = fs.readFileSync(`${__dirname}/../src/components/cart/CartDrawer.tsx`, "utf8");
+    assert.match(checkoutPage, /checkout\.enabled && !componentSelection && quoteError/);
+    assert.match(cartPage, /checkoutAvailable && quoteError &&/);
+    assert.match(cartDrawer, /checkoutAvailable && error &&/);
 
     let quoteCalls = 0;
     const quote = async () => {

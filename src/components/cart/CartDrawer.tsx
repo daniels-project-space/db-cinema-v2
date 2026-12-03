@@ -159,7 +159,7 @@ export function CartDrawer() {
                       : "Checkout paused"}
               </span>
             </div>
-            {error && (
+            {checkoutAvailable && error && (
               <p role="alert" className="mt-1 text-xs text-red-300">
                 {error}
               </p>

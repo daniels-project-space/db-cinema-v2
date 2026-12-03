@@ -274,7 +274,7 @@ export default function CartPage() {
                       muted
                     />
                   )}
-                  {quoteError && (
+                  {checkoutAvailable && quoteError && (
                     <p role="alert" className="text-xs text-red-300">
                       {quoteError}
                     </p>
