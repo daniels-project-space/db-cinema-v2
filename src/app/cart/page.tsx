@@ -24,6 +24,7 @@ import { CartThirdDayOffer } from "@/components/cart/CartThirdDayOffer";
 import { IconX, IconArrowRight, IconLock } from "@/components/icons";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { useAsyncCartAction } from "@/components/cart/useAsyncCartAction";
+import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 
 
 export default function CartPage() {
@@ -40,6 +41,7 @@ export default function CartPage() {
   const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
   const { quote, recommendations, error: quoteError, loading } = useBasketPrice(checkout.enabled);
+  const checkoutAvailable = checkout.enabled && quoteError !== RENTAL_CHECKOUT_PAUSED_MESSAGE;
   const promo = usePromo(eligibleSubtotal);
 
   const stock=useCartStockCheck(items),avail=stock.availability,router=useRouter();
@@ -51,7 +53,7 @@ export default function CartPage() {
     ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
     : checkout.loading
       ? "Checking…"
-      : checkout.enabled
+      : checkoutAvailable
         ? loading ? "Calculating…" : quoteError ? "Price unavailable" : "Calculating…"
         : "Checkout paused";
   useEffect(() => {
@@ -62,13 +64,13 @@ export default function CartPage() {
     return () => observer.disconnect();
   }, [items.length]);
   async function continueCheckout(){
-    if (!checkout.enabled) return;
+    if (!checkoutAvailable) return;
     if (stock.needsTimes||stock.invalidTimeOrder) { router.push("/checkout"); return; }
     const receipt=await stock.recheck();
     if(receipt&&canReviewAtCheckout(receipt.lines))router.push("/checkout");
   }
-  const checkoutControl = (className: string, compact = false) => !checkout.enabled ? (
-    <button type="button" data-testid={!checkout.enabled ? "checkout-paused-button" : undefined} disabled className={`${className} cursor-not-allowed bg-white/10 text-white/50`}>
+  const checkoutControl = (className: string, compact = false) => !checkoutAvailable ? (
+    <button type="button" data-testid="checkout-paused-button" disabled className={`${className} cursor-not-allowed bg-white/10 text-white/50`}>
       {compact ? "Checkout paused" : "Checkout temporarily paused"}
     </button>
   ) : blocked ? (
@@ -169,7 +171,7 @@ export default function CartPage() {
                         ) : null}
                       </div>
                       <div className="col-start-2 row-start-2 flex flex-row items-center justify-end gap-3 sm:col-start-auto sm:row-start-auto sm:flex-col sm:items-end sm:justify-between">
-                        <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total} quoteEnabled={checkout.enabled}/></div>
+                        <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total} quoteEnabled={checkoutAvailable}/></div>
                         <button
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}
                           disabled={cartAction.pending}
@@ -179,7 +181,7 @@ export default function CartPage() {
                           <IconX className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkout.enabled} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>
+                      <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>
                     </div>
                     {dim && <ReplacementSets item={it} />}
                     </Fragment>
@@ -286,8 +288,8 @@ export default function CartPage() {
                 </div>
 
                 <div ref={checkoutActionRef} className="mt-5">
-                  {checkoutControl(checkout.enabled && !blocked ? "btn-primary w-full py-3" : "w-full rounded-full py-3 font-medium")}
-                  {!checkout.enabled && <CheckoutPauseNotice loading={checkout.loading}/>}
+                  {checkoutControl(checkoutAvailable && !blocked ? "btn-primary w-full py-3" : "w-full rounded-full py-3 font-medium")}
+                  {!checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading}/>}
                 </div>
                 <p className="mt-3 flex items-center justify-center gap-1.5 text-center font-mono text-[10px] uppercase tracking-[0.15em] text-white/25">
                   <IconLock className="h-3 w-3" /> Secured by Stripe
@@ -328,7 +330,7 @@ export default function CartPage() {
             <div className="text-[9px] uppercase tracking-[0.12em] text-white/45">Estimated total</div>
             <div className="truncate font-mono text-sm font-semibold text-white" data-testid="mobile-basket-due">{basketDue}</div>
           </div>
-          {checkoutControl(checkout.enabled && !blocked ? "btn-primary min-h-11 min-w-[150px] px-4 py-2 text-sm" : "min-h-11 min-w-[150px] rounded-full px-3 py-2 text-center text-xs", true)}
+          {checkoutControl(checkoutAvailable && !blocked ? "btn-primary min-h-11 min-w-[150px] px-4 py-2 text-sm" : "min-h-11 min-w-[150px] rounded-full px-3 py-2 text-center text-xs", true)}
         </div>
       </div>}
     </>

@@ -47,12 +47,12 @@ async function main() {
   const items = [{ listingId: fixture.listingId, start, end, pickupTime: '10:00', returnTime: '17:00', qty: 1 }];
   const stock = await client.action(makeFunctionReference('sync:refreshCartStock'), { items });
   assert.equal(stock.lines[0].ok, true, 'The real stock handler checks the cached synthetic inventory');
-  const quote = await client.action(makeFunctionReference('checkout:priceQuote'), { items, customerEmail: '', fulfilment: 'pickup', protection: 'verify' });
-  assert(quote.recommendations.some(offer => offer.netSaving > 0), 'The real pricing handler produces an applicable membership offer');
   const cli = path.join(root, 'node_modules/.bin/convex');
   for (const [key, value] of Object.entries({RENTAL_CHECKOUT_ENABLED:'true',SETUP_INTENT_SECURITY_POLICY_ENABLED:'true',INVOICE_SECRET:'fixture-invoice-secret-12345678901234567890',SHARED_STOCK_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture.convex.site/dbcinema/booking-sync'}))
     execFileSync(cli, ['env', 'set', key, value], { cwd:workspace, env, stdio:'pipe' });
   assert.equal((await client.query(makeFunctionReference('settings:get'), {})).rentalCheckoutEnabled,true,'The fixture must exercise the enabled checkout branch');
+  const quote = await client.action(makeFunctionReference('checkout:priceQuote'), { items, customerEmail: '', fulfilment: 'pickup', protection: 'verify' });
+  assert(quote.recommendations.some(offer => offer.netSaving > 0), 'The real pricing handler produces an applicable membership offer');
   const siteEnv = {...env, NEXT_PUBLIC_CONVEX_URL:match[0], DBC_CONVEX_URL:match[0], NEXT_TELEMETRY_DISABLED:'1'};
   const siteRoot=path.join(workspace,'site');
   fs.cpSync(root,siteRoot,{recursive:true,filter:source=>!['node_modules','.next','.git','graphify-out'].includes(path.basename(source))});

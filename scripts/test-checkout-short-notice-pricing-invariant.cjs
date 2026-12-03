@@ -22,6 +22,7 @@ const listing = harness.put("listings", {
 const context = {
   db: harness.db,
   runQuery: async (reference, args) => {
+    if (reference === "settings.get") return { rentalCheckoutEnabled: true };
     if (reference === "accounts._byEmail") return null;
     if (reference === "catalog.repriceLines") return catalog.repriceLines.handler(context, args);
     throw Error(`Unexpected query ${reference}`);

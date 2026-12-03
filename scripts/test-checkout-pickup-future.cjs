@@ -15,7 +15,7 @@ const bookings = harness.load('convex/bookings.ts');
     assert.doesNotThrow(() => assertNewRentalPickups([{ start: tomorrow, pickupTime: '09:00' }]));
     for (const line of [{ start: yesterday }, { start: today, pickupTime: '09:00' }, { start: today, pickupTime: '10:00' }])
       assert.throws(() => assertNewRentalPickups([line]), /pickup time has passed/i);
-    const noSideEffects = { runQuery: async () => { throw Error('Unexpected query'); }, db: { query: () => { throw Error('Unexpected write or query'); } } };
+    const noSideEffects = { runQuery: async (ref) => { if (ref === 'settings.get') return { rentalCheckoutEnabled: true }; throw Error('Unexpected query'); }, db: { query: () => { throw Error('Unexpected write or query'); } } };
     const line = { listingId: 'fixture', title: 'Camera', qty: 1, start: today, end: today, pickupTime: '09:00', returnTime: '18:00', total: 100, deposit: 0 };
     await assert.rejects(checkout.priceQuote.handler(noSideEffects, { items: [line], customerEmail: 'renter@example.invalid', fulfilment: 'pickup' }), /pickup time has passed/i);
     await assert.rejects(checkout.priceQuote.handler(noSideEffects, { items: [line], customerEmail: 'renter@example.invalid', fulfilment: 'pickup' }), error => {
