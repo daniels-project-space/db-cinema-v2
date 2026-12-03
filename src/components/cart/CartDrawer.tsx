@@ -15,12 +15,14 @@ import { rentalTitle } from "@/lib/rentalPresentation";
 import { useAsyncCartAction } from "./useAsyncCartAction";
 import { BasketVersionRecovery } from "./BasketVersionRecovery";
 import { GuestBasketTransfer } from "./GuestBasketTransfer";
+import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 
 export function CartDrawer() {
   const { items, removeAsync, clearAsync, isOpen, close, membership, setMembership } = useCart();
   const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
   const { quote, recommendations, error, loading } = useBasketPrice(isOpen && checkout.enabled);
+  const checkoutAvailable = checkout.enabled && error !== RENTAL_CHECKOUT_PAUSED_MESSAGE;
 
   return (
     <>
@@ -101,7 +103,7 @@ export function CartDrawer() {
                     <div className="mt-0.5 font-mono text-[11px] text-white/40">
                       {it.start} → {it.end} · {it.days}d
                     </div>
-                    <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total} quoteEnabled={checkout.enabled}/></div>
+                    <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total} quoteEnabled={checkoutAvailable}/></div>
                   </div>
                   <button
                     onClick={() => void cartAction.run(() => removeAsync(it.key))}
@@ -111,7 +113,7 @@ export function CartDrawer() {
                   >
                     <IconX className="h-3.5 w-3.5" />
                   </button>
-                  <div className="col-span-3"><CartItemDates item={it} quoteEnabled={checkout.enabled} /></div>
+                  <div className="col-span-3"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /></div>
                 </div>
               ))}
               {isOpen && (
@@ -152,7 +154,7 @@ export function CartDrawer() {
                   ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
                   : checkout.loading
                     ? "Checking…"
-                    : checkout.enabled
+                    : checkoutAvailable
                       ? loading ? "Calculating…" : error ? "Price unavailable" : "Calculating…"
                       : "Checkout paused"}
               </span>
@@ -162,7 +164,7 @@ export function CartDrawer() {
                 {error}
               </p>
             )}
-            {!checkout.enabled && <CheckoutPauseNotice loading={checkout.loading}/>}
+            {!checkoutAvailable && <CheckoutPauseNotice loading={checkout.loading}/>}
             <Link
               href="/cart"
               onClick={close}

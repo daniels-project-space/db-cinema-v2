@@ -33,6 +33,7 @@ const unit=put('inventory_units',{name:'Camera',quantityOwned:100,active:true});
 const camera=put('listings',{active:true,title:'Camera',pricing:{daily:300},depositAmount:1000,components:[{inventoryUnitId:unit._id,qty:1}]});
 let account;
 const ctx={db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,args)=>{
+ if(ref==='settings.get')return {rentalCheckoutEnabled:true};
  if(ref==='accounts._byEmail')return load('convex/accounts.ts')._byEmail.handler({db},args);
  if(ref==='accounts._byToken'){
   const session=await db.query('sessions').withIndex('by_token',q=>q.eq('token',args.token)).first();

@@ -1,8 +1,16 @@
 const assert = require("node:assert/strict");
-const { load } = require("./lib/rentalTestHarness.cjs");
-const { start, startMembership } = load("convex/checkout.ts");
+const { load, setMock } = require("./lib/rentalTestHarness.cjs");
+let priceQuoteCalculations = 0;
+setMock("./lib/rentalPrice", {
+  calculateRentalPrice: async () => {
+    priceQuoteCalculations++;
+    throw Error("A paused quote must not calculate prices");
+  },
+});
+const { start, startMembership, priceQuote } = load("convex/checkout.ts");
 const settings = load("convex/settings.ts");
 const { quoteWhileRentalCheckoutEnabled } = load("shared/checkoutQuoteGate.ts");
+const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
 
 (async () => {
   const old = process.env.RENTAL_CHECKOUT_ENABLED;
@@ -22,6 +30,19 @@ const { quoteWhileRentalCheckoutEnabled } = load("shared/checkoutQuoteGate.ts");
       await assert.rejects(handler.handler(ctx, args), (error) => error.data?.code === "CHECKOUT_PAUSED");
     }
     assert.equal(calls, 0, "pause must reject before account, booking, stock hold or payment calls");
+
+    let quoteSettingsReads = 0;
+    await assert.rejects(
+      priceQuote.handler({ runQuery: async (reference) => {
+        quoteSettingsReads++;
+        assert.equal(reference, "settings.get");
+        return { rentalCheckoutEnabled: false };
+      } }, { items: [{ listingId: "fixture-listing", title: "Camera", start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 1), qty: 1, total: 1, deposit: 0, pickupTime: "10:00", returnTime: "18:00" }], customerEmail: "", fulfilment: "pickup" }),
+      (error) => error.data?.code === "CHECKOUT_PAUSED",
+    );
+    assert.equal(quoteSettingsReads, 1, "server quote checks the authoritative checkout setting");
+    assert.equal(priceQuoteCalculations, 0, "a stale client cannot run price calculation while checkout is paused");
+    assert.equal(checkoutQuoteError({ data: { code: "CHECKOUT_PAUSED" } }, "fallback"), "Checkout is temporarily paused. Your basket is saved and unchanged.");
 
     let quoteCalls = 0;
     const quote = async () => {

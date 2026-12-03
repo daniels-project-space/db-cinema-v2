@@ -86,7 +86,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     const ctx = {
       runQuery: async (ref,args) => {
         if(ref==='bookings:checkoutAttempt') return null;
-        if(ref==='settings:get') return {acceptingOrders:true};
+        if(ref==='settings:get') return {acceptingOrders:true,rentalCheckoutEnabled:true};
         if(ref==='gmailConnection:hasConnectedMailbox') return true;
         if(ref==='catalog:repriceLines') return prices.map((total,i)=>({title:`Real item ${i}`,total,deposit:1000}));
         if(ref==='availability:forCart') return Object.fromEntries(args.items.map(i=>[i.listingId,{available:10,ok:true}]));
@@ -164,7 +164,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
     runQuery: async (ref,args) => {
       if(ref==='accounts:_byEmail') return null; // Guest fixture has no stored account.
       if(ref==='bookings:checkoutAttempt') return null;
-      if(ref==='settings:get') return {acceptingOrders:true};
+      if(ref==='settings:get') return {acceptingOrders:true,rentalCheckoutEnabled:true};
       if(ref==='gmailConnection:hasConnectedMailbox') return true;
       if(ref==='catalog:repriceLines') return [{title:'Real camera',total:200,deposit:1000,dailyRate:40}];
       if(ref==='availability:forCart') return Object.fromEntries(args.items.map(i=>[i.listingId,{available:1,ok:true}]));

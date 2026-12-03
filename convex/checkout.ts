@@ -56,6 +56,7 @@ import { MEMBERSHIP_TERMS_VERSION,membershipActiveNow,membershipTierFor } from "
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION, guestMembershipAccountConsentMatchesRentalAgreement } from "../shared/legalVersioning";
 import { assertOwnerReturnClaimToken } from "./lib/ownerReturnClaim";
 import { toPence as pence } from "./lib/pricing";
+import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../shared/checkoutQuoteGate";
 
 const subActive = (status: string) => status === "active" || status === "trialing";
 const deliveryDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
@@ -149,6 +150,11 @@ const priceQuoteArgs = {
 export const priceQuote = action({
   args: priceQuoteArgs,
   handler: async (ctx, a): Promise<PriceQuoteResult> => {
+    assertCheckoutLineLimit(a.items);
+    assertCheckoutLineShape(a.items);
+    const checkoutSettings = await ctx.runQuery(api.settings.get, {});
+    if (checkoutSettings.rentalCheckoutEnabled !== true)
+      throw new ConvexError({ code: "CHECKOUT_PAUSED", message: RENTAL_CHECKOUT_PAUSED_MESSAGE });
     const priceInput = {
       ...a,
       items: a.items.map(item => ({ ...item, title: item.title ?? "Rental item", total: item.total ?? 0, deposit: item.deposit ?? 0 })),
