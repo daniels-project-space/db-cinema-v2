@@ -9,10 +9,12 @@ import { useAction, useConvex, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { formatGbp, formatRate } from "@/lib/pricing";
 import { useCart } from "@/components/cart/CartProvider";
+import { useCheckoutStatus } from "@/components/cart/CheckoutStatus";
 import { useAccount } from "@/components/account/AccountProvider";
 import { addDaysIso, rentalDayMs as dayMs } from "@/lib/dates";
 import { rentalPricingDays } from "../../shared/rentalDuration";
 import { IconCheck, IconPlus } from "@/components/icons";
+import { quoteWhileRentalCheckoutEnabled } from "../../shared/checkoutQuoteGate";
 
 type PricedRecommendation = { id: string; total: number; dailyRate: number };
 type RecommendationPreview = { key: string; items: PricedRecommendation[]; total: number; saving: number; days: number };
@@ -31,6 +33,8 @@ export function Recommendations({
   title?: string;
 }) {
   const cart = useCart();
+  const checkout = useCheckoutStatus("rental");
+  const checkoutEnabled = checkout.enabled === true;
   const account = useAccount();
   const convex = useConvex();
   const priceQuote = useAction(api.checkout.priceQuote);
@@ -77,11 +81,12 @@ export function Recommendations({
   const basketAvailabilityLines = cart.items.map((item) => ({ listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), qty: 1, pickupTime: item.pickupTime || undefined, returnTime: item.returnTime || undefined }));
   const selectedAvailability = useQuery(api.availability.forCart, haveDates && offerEnd && selectedRecs.length ? { items: [...basketAvailabilityLines, ...selectedRecs.map((r) => ({ listingId: r._id as any, start: dayMs(start!), end: dayMs(offerEnd), qty: 1, pickupTime: reference?.pickupTime, returnTime: reference?.returnTime }))] } : "skip");
   const availabilityStamp = JSON.stringify(selectedAvailability ?? null);
-  const quoteKey = JSON.stringify({ selectedKey, start, offerEnd, pickupTime: reference?.pickupTime, returnTime: reference?.returnTime, basket: cart.items.map((item) => [item.listingId, item.start, item.end, item.pickupTime, item.returnTime]), membership: cart.membership, promo: cart.promo, email: account.me?.email, token: account.token, availabilityStamp });
+  const quoteKey = JSON.stringify({ checkoutEnabled, selectedKey, start, offerEnd, pickupTime: reference?.pickupTime, returnTime: reference?.returnTime, basket: cart.items.map((item) => [item.listingId, item.start, item.end, item.pickupTime, item.returnTime]), membership: cart.membership, promo: cart.promo, email: account.me?.email, token: account.token, availabilityStamp });
   const latestQuoteKey = useRef(quoteKey);
   latestQuoteKey.current = quoteKey;
 
   async function getPreview(items: any[], rentalEnd: string, requestKey: string, includeDailyBaseline: boolean) {
+    await quoteWhileRentalCheckoutEnabled(checkout.enabled, async () => true);
     const availabilityItems = [...cart.items.map((item) => ({ listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), qty: 1, pickupTime: item.pickupTime || undefined, returnTime: item.returnTime || undefined })), ...items.map((r) => ({
       listingId: r._id as any,
       start: dayMs(start!),
@@ -117,10 +122,11 @@ export function Recommendations({
       promoCode: cart.promo ?? undefined,
       protection: "verify" as const,
     };
+    const requestQuote = (quoteArgs: typeof args) => quoteWhileRentalCheckoutEnabled(checkout.enabled, () => priceQuote(quoteArgs));
     const [quoted, daily] = await Promise.all([
-      priceQuote(args),
+      requestQuote(args),
       includeDailyBaseline
-        ? priceQuote({
+        ? requestQuote({
             ...args,
             items: args.items.map((item) => ({ ...item, end: dayMs(start!), pickupTime: undefined, returnTime: undefined })),
           })
@@ -148,7 +154,7 @@ export function Recommendations({
   }
 
   useEffect(() => {
-    if (!haveDates || !offerEnd || selectedRecs.length === 0) {
+    if (!checkoutEnabled || !haveDates || !offerEnd || selectedRecs.length === 0) {
       setPreview(null);
       setQuoteLoading(false);
       setQuoteError(null);
@@ -174,7 +180,7 @@ export function Recommendations({
       clearTimeout(timer);
       if (requestId === quoteRequest.current) quoteRequest.current++;
     };
-  }, [quoteKey, selectedKey, haveDates, offerEnd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [checkoutEnabled, quoteKey, selectedKey, haveDates, offerEnd]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setExtraDays(0);
@@ -190,7 +196,7 @@ export function Recommendations({
     });
 
   async function addSelected() {
-    if (!haveDates || !offerEnd || selectedRecs.length === 0 || addInFlight.current) return;
+    if (!checkoutEnabled || !haveDates || !offerEnd || selectedRecs.length === 0 || addInFlight.current) return;
     addInFlight.current = true;
     setAdding(true);
     setAddError(null);
@@ -235,12 +241,13 @@ export function Recommendations({
         <h2 className="font-display text-2xl font-bold text-white/90">{title}</h2>
         <button
           onClick={() => void addSelected()}
-          disabled={selected.size === 0 || !haveDates || quoteLoading || adding || preview?.key !== quoteKey || !!quoteError}
+          disabled={!checkoutEnabled || selected.size === 0 || !haveDates || quoteLoading || adding || preview?.key !== quoteKey || !!quoteError}
           className="btn-primary px-5 py-2 text-sm"
         >
-          {!haveDates ? "Pick dates to add" : adding ? "Checking & adding…" : quoteLoading && selected.size ? "Checking live price…" : `Add ${selected.size || ""} to kit`.trim()}
+          {!checkoutEnabled ? "Checkout paused" : !haveDates ? "Pick dates to add" : adding ? "Checking & adding…" : quoteLoading && selected.size ? "Checking live price…" : `Add ${selected.size || ""} to kit`.trim()}
         </button>
       </div>
+      {!checkoutEnabled && <p data-testid="recommendations-checkout-paused" role="status" className="mt-3 text-xs text-white/55">Live rental prices and add-ons are paused right now.</p>}
       {haveDates && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent-300/15 bg-white/[.025] px-4 py-3" data-testid="recommendation-duration-offer">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-white/85">Multi-day rental</p>
