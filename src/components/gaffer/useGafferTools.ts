@@ -2,6 +2,7 @@
 import { listingMentions, createSpokenListingTracker, type Alignment } from "./spokenListings";
 import { contentsText } from "../../../shared/rentalContents";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -651,6 +652,11 @@ export function useGafferTools() {
           setCatalogOnlyLinesView(next);
           return `Added ${hit.title} to a proposed kit. It has no dates yet, so I haven't checked availability or quoted a price. I can email a private link with the real listing photo; checkout will collect dates before checking stock and price.`;
         }
+        if (checkoutSettings?.rentalCheckoutEnabled !== true) {
+          return checkoutSettings
+            ? "Rental checkout is paused. I haven't checked stock or changed your basket. Please try again later."
+            : "I'm checking whether rental checkout is available. I haven't checked stock or changed your basket. Please try again in a moment.";
+        }
         const minimumDays = Number.isSafeInteger(hit.minDays) && hit.minDays > 0 ? hit.minDays : 1;
         if (days < minimumDays) {
           return `${hit.title} has a ${minimumDays}-day minimum. These dates cover ${days} rental day${days === 1 ? "" : "s"}, so I haven't added it or changed your dates. Would you like to choose dates covering at least ${minimumDays} days?`;
@@ -700,7 +706,7 @@ export function useGafferTools() {
               deposit: hit.deposit ?? 0,
             },
           ];
-          const quoteResult = await convex.action(api.checkout.priceQuote, {
+          const quoteResult = await quoteWhileRentalCheckoutEnabled(checkoutSettings?.rentalCheckoutEnabled, () => convex.action(api.checkout.priceQuote, {
             items: proposedItems,
             token: account.token && account.me ? account.token : undefined,
             customerEmail: account.me?.email ?? "",
@@ -711,7 +717,7 @@ export function useGafferTools() {
             fulfilment: "pickup",
             promoCode: cart.promo ?? undefined,
             protection: "verify",
-          });
+          }));
           const candidateLine = quoteResult.items?.[proposedItems.length - 1];
           quotedLineTotal = Number(candidateLine?.total);
           const subtotal = Number(quoteResult.subtotal);
