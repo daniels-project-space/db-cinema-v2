@@ -53,6 +53,16 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   assert.match(drawer, /useBasketPrice\(isOpen && checkout\.enabled\)/, "drawer follows rental checkout readiness");
   assert.match(cartPage, /CartThirdDayOffer[^>]+quoteEnabled=\{checkout\.enabled\}/, "cart duration offers do not quote while paused");
   assert.match(drawer, /CartThirdDayOffer[^>]+quoteEnabled=\{checkout\.enabled\}/, "drawer duration offers do not quote while paused");
+  for (const file of [
+    "../src/components/cart/CartProvider.tsx",
+    "../src/components/cart/CartItemDates.tsx",
+    "../src/components/cart/CartItemTimes.tsx",
+    "../src/components/cart/CartThirdDayOffer.tsx",
+    "../src/components/checkout/NextAvailableRentalOptions.tsx",
+  ]) {
+    const source = fs.readFileSync(path.join(__dirname, file), "utf8");
+    assert.match(source, /quoteWhileRentalCheckoutEnabled/, `${path.basename(file)} must share the fail-closed quote guard`);
+  }
   console.log("PASS cart quote pause: paused cart surfaces make no quote call; enabled checkout still quotes.");
 })().catch(error => {
   console.error(error);

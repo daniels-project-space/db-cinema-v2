@@ -1,0 +1,13 @@
+export const RENTAL_CHECKOUT_PAUSED_MESSAGE = "Checkout is temporarily paused. Your basket is saved and unchanged.";
+
+export async function quoteWhileRentalCheckoutEnabled<T>(
+  enabled: boolean | undefined,
+  quote: () => Promise<T>,
+): Promise<T> {
+  if (enabled !== true) {
+    const error = new Error(RENTAL_CHECKOUT_PAUSED_MESSAGE);
+    Object.assign(error, { data: { code: "CHECKOUT_PAUSED" } });
+    throw error;
+  }
+  return quote();
+}
