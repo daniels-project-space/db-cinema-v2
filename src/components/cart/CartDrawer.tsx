@@ -111,7 +111,7 @@ export function CartDrawer() {
                   >
                     <IconX className="h-3.5 w-3.5" />
                   </button>
-                  <div className="col-span-3"><CartItemDates item={it} /></div>
+                  <div className="col-span-3"><CartItemDates item={it} quoteEnabled={checkout.enabled} /></div>
                 </div>
               ))}
               {isOpen && (

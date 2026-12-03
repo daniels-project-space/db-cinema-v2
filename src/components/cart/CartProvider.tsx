@@ -12,6 +12,8 @@ import {
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
+import { useCheckoutStatus } from "./CheckoutStatus";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { refreshMissingCartValue } from "@/lib/cartListingRefresh";
 import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
@@ -206,7 +208,11 @@ export function CartProvider({ children }: { children: ReactNode }) {
     previousAccountToken.current = account.token; accountGeneration.current += 1; acceptedLegacyBaseline.current = null; basketRecovery.current = null; guestTransferReview.current = null;
   }, [account.token, account.me?._id, account.loading, setMembership]);
   const convex = useConvex();
+  const checkout = useCheckoutStatus();
   const quoteVersionedBasket = useAction(api.checkout.priceQuote);
+  const quoteVersionedBasketWhenEnabled = useCallback((args: Parameters<typeof quoteVersionedBasket>[0]) =>
+    quoteWhileRentalCheckoutEnabled(checkout.enabled, () => quoteVersionedBasket(args)),
+  [checkout.enabled, quoteVersionedBasket]);
   const readAccountBasket = useMutation((api as any).accountBasketSnapshot.read);
   const executeAccountBasket = useMutation((api as any).accountBasketSnapshot.execute);
   const copyGuestBasket = useMutation((api as any).accountBasketSnapshot.copyGuestBasket);
@@ -241,7 +247,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }
     const listings = await convex.query(api.catalog.listingsByIds, { ids: [...new Set(lines.map(line => line.listingId))] });
     const byId = new Map(listings.map(listing => [String(listing._id), listing]));
-    const quote = await quoteVersionedBasket({
+    const quote = await quoteVersionedBasketWhenEnabled({
       items: lines.map(line => {
         const listing = byId.get(line.listingId);
         if (!listing || typeof listing.depositAmount !== "number") throw Error("An item needs a fresh listing check. Your basket is unchanged.");
@@ -257,7 +263,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const latest = await request({ type: "read", capability });
     if (latest.revision !== basket.revision || latest.fingerprint !== basket.fingerprint || generation !== accountGeneration.current) throw Error("Your basket changed while refreshing. Review it and try again.");
     return { basket, items };
-  }, [account.token, account.me, account.loading, convex, quoteVersionedBasket, readAccountBasket, executeAccountBasket]);
+  }, [account.token, account.me, account.loading, convex, quoteVersionedBasketWhenEnabled, readAccountBasket, executeAccountBasket]);
   const prepareVersionedBasket = useCallback(async (options?: { restoreMembership?: boolean }) => {
     if (!hydrated || storageRestoreFailed.current || account.loading || (account.token && !account.me)) throw Error("Your basket is not ready to synchronize.");
     if (account.token && (guestTransferPending.current || (!previousAccountToken.current && latestItems.current.length > 0))) throw Error("Your guest basket is not transferred automatically. Sign out to review it before continuing.");
@@ -329,7 +335,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (lines.length) {
       const listings = await convex.query(api.catalog.listingsByIds, { ids: [...new Set(lines.map(line => line.listingId))] as any });
       const byId = new Map(listings.map(listing => [String(listing._id), listing]));
-      const quote = await quoteVersionedBasket({ items: lines.map(line => {
+      const quote = await quoteVersionedBasketWhenEnabled({ items: lines.map(line => {
         const listing = byId.get(line.listingId);
         if (!listing || typeof listing.depositAmount !== "number") throw Error("An item needs a fresh listing check. Your basket is unchanged.");
         return { listingId: line.listingId as any, title: listing.title, start: dayMs(line.start), end: dayMs(line.end), qty: 1, total: 0, deposit: listing.depositAmount, ...(line.pickupTime ? { pickupTime: line.pickupTime } : {}), ...(line.returnTime ? { returnTime: line.returnTime } : {}), ...(line.offerType ? { offerType: line.offerType } : {}) };
@@ -342,7 +348,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (generation !== accountGeneration.current || JSON.stringify(readLegacyBasketState(localStorage)) !== JSON.stringify(baseline)) throw Error("Your basket or account changed. Review it again.");
     basketRecovery.current = { capability, generation, baseline, basket: result.basket, legacy, server: result.items, requestIds: { legacy: crypto.randomUUID(), server: crypto.randomUUID() } };
     return { legacy, server: result.items, legacyPromo: baseline.promo, serverPromo: result.basket.snapshot.promo };
-  }, [hydrated, account.loading, account.token, account.me, convex, quoteVersionedBasket, readAccountBasket, loadVersionedBasket]);
+  }, [hydrated, account.loading, account.token, account.me, convex, quoteVersionedBasketWhenEnabled, readAccountBasket, loadVersionedBasket]);
   const chooseBasketRecovery = useCallback(async (source: "legacy" | "server") => {
     const review = basketRecovery.current;
     if (!AUTHORITATIVE_CART_MUTATION_CUTOVER || !review || review.generation !== accountGeneration.current || JSON.stringify(readLegacyBasketState(localStorage)) !== JSON.stringify(review.baseline)) throw Error("Your basket or account changed. Review it again.");
@@ -374,14 +380,14 @@ export function CartProvider({ children }: { children: ReactNode }) {
     if (source.snapshot.items.length) {
       const listings = await convex.query(api.catalog.listingsByIds, {ids:[...new Set(source.snapshot.items.map(line=>line.listingId))] as any});
       const byId = new Map(listings.map(listing=>[String(listing._id),listing]));
-      const quote = await quoteVersionedBasket({items:source.snapshot.items.map(line=>{const listing=byId.get(line.listingId);if(!listing || typeof listing.depositAmount!=="number")throw Error("An item needs a fresh listing check.");return {listingId:line.listingId as any,title:listing.title,start:dayMs(line.start),end:dayMs(line.end),qty:1,total:0,deposit:listing.depositAmount,...(line.pickupTime?{pickupTime:line.pickupTime}:{}),...(line.returnTime?{returnTime:line.returnTime}:{}),...(line.offerType?{offerType:line.offerType}:{})};}),token,customerEmail:account.me.email??"",fulfilment:"pickup",promoCode:source.snapshot.promo??undefined,protection:"verify"});
+      const quote = await quoteVersionedBasketWhenEnabled({items:source.snapshot.items.map(line=>{const listing=byId.get(line.listingId);if(!listing || typeof listing.depositAmount!=="number")throw Error("An item needs a fresh listing check.");return {listingId:line.listingId as any,title:listing.title,start:dayMs(line.start),end:dayMs(line.end),qty:1,total:0,deposit:listing.depositAmount,...(line.pickupTime?{pickupTime:line.pickupTime}:{}),...(line.returnTime?{returnTime:line.returnTime}:{}),...(line.offerType?{offerType:line.offerType}:{})};}),token,customerEmail:account.me.email??"",fulfilment:"pickup",promoCode:source.snapshot.promo??undefined,protection:"verify"});
       guest = hydrateVersionedBasket(source.snapshot.items,listings,quote.items);
     }
     const latest = await readGuest();
     if (generation!==accountGeneration.current || latest.revision!==source.revision || latest.fingerprint!==source.fingerprint || JSON.stringify(readLegacyBasketState(localStorage))!==JSON.stringify(baseline)) throw Error("Your basket changed. Compare both versions again.");
     guestTransferReview.current={generation,token,capability,source,target:target.basket,baseline,requestId:crypto.randomUUID(),keepRequestId:crypto.randomUUID()};
     return {guest,account:target.items,guestPromo:source.snapshot.promo,accountPromo:target.basket.snapshot.promo};
-  }, [account.token,account.me,account.loading,convex,quoteVersionedBasket,loadVersionedBasket]);
+  }, [account.token,account.me,account.loading,convex,quoteVersionedBasketWhenEnabled,loadVersionedBasket]);
   const confirmGuestTransfer = useCallback(async () => {
     const review=guestTransferReview.current;
     if (!AUTHORITATIVE_CART_MUTATION_CUTOVER || !review || review.generation!==accountGeneration.current || review.token!==account.token || JSON.stringify(readLegacyBasketState(localStorage))!==JSON.stringify(review.baseline)) throw Error("Your account or basket changed. Compare both versions again.");

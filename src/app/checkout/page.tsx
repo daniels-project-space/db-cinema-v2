@@ -1194,7 +1194,7 @@ export default function CheckoutPage() {
             {availabilityBlocked&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">Some gear is unavailable. <Link href="/cart" className="underline">Review your basket and switch to an available alternative</Link>.</p>}
             {unavailableItems.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Unavailable items and replacement sets">
               <h3 className="text-sm font-semibold text-amber-100">Unavailable for these rental dates</h3>
-              <NextAvailableRentalOptions lineIndices={unavailableLineIndices} />
+              <NextAvailableRentalOptions lineIndices={unavailableLineIndices} quoteEnabled={checkout.enabled} />
               <p className="mt-2 text-xs leading-5 text-white/55">You can shift one item to its next checked time above, or choose a checked replacement set below. The rest of your basket stays in place.</p>
               <div className="mt-3 grid gap-3">{unavailableGroups.map(item => <ReplacementSets key={item.key} item={item} onReviewComponent={reviewComponent} />)}</div>
             </section>}

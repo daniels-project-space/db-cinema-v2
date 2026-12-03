@@ -14,6 +14,7 @@ import { useAccount } from "@/components/account/AccountProvider";
 import { assertCheckoutTimeMode, selectSharedTimePair } from "../../../shared/checkoutTimeSelection";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { useAsyncCartAction } from "./useAsyncCartAction";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 
 type CommonTimeSlots = {
   pickupSlots?: string[];
@@ -90,12 +91,12 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         if (!quoteEnabledRef.current) return;
         if (availability?.stockStatus !== "fresh" || !availability.available || !availability.validPairs?.some(pair => pair.pickupTime === pickup && pair.returnTime === returned))
           throw new Error("The default times are unavailable for this item. Choose another time or retry.");
-        const quote = await priceQuote({
+        const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabledRef.current, () => priceQuote({
           items: lines.map((line, lineIndex) => ({ listingId: line.listingId as any, title: line.title, start: dayMs(line.start), end: dayMs(line.end), pickupTime: lineIndex === index ? pickup : line.pickupTime, returnTime: lineIndex === index ? returned : line.returnTime, qty: 1, total: line.total, deposit: line.deposit, offerType: line.offerType })),
           customerEmail: pricingEmail, token: account.token && account.me ? account.token : undefined,
           selectedMembership: cart.membership ? { tier: cart.membership.tier, intro: cart.membership.intro } : undefined,
           promoCode: cart.promo ?? undefined, fulfilment: "pickup", protection: "verify",
-        });
+        }));
         if (!quoteEnabledRef.current) return;
         if (quote.items.length !== lines.length || !Number.isFinite(quote.items[index]?.total)) throw new Error("Could not check the default times. Choose another time or retry.");
         if (latestDefault.current.useSharedTimes || latestDefault.current.defaultTimes?.pickupTime !== pickup || latestDefault.current.defaultTimes?.returnTime !== returned)
@@ -147,7 +148,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         offerType: entry.offerType,
       }));
       const expectedBasket = cartReplacementSnapshot(cart.items);
-      const quote = await priceQuote({
+      const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabledRef.current, () => priceQuote({
         items: quoteItems,
         customerEmail: pricingEmail,
         token: account.token && account.me ? account.token : undefined,
@@ -155,7 +156,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         promoCode: cart.promo ?? undefined,
         fulfilment: "pickup",
         protection: "verify",
-      });
+      }));
       if (!quoteEnabledRef.current) return;
       if (quote.items.length !== cart.items.length) throw new Error("The updated price does not match the items in your kit. Refresh checkout and try again.");
       if (latestPricingContext.current !== pricingContext) throw new Error("Your checkout details changed. Choose a time or retry.");

@@ -12,6 +12,7 @@ import { checkoutDurationUpsellDays } from "../../../shared/checkoutDurationOffe
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useCart, type CartItem } from "./CartProvider";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 
 type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number; days: number };
 type AppliedDuration = { context: string; saving: number };
@@ -75,7 +76,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
       if (!quoteEnabledRef.current) return;
       if (!Number.isSafeInteger(stock?.checkedAt) || stock.checkedAt < 1 || !Array.isArray(stock.lines) || stock.lines.length !== nextItems.length || stock.lines.some(line => typeof line.ok !== "boolean")) throw new Error("Availability could not be checked. Please try again.");
       if (stock.lines.some(line => !line.ok)) throw new Error("That duration does not fit the available stock for your whole kit.");
-      const quote = await priceQuote({
+      const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabledRef.current, () => priceQuote({
         items: nextItems,
         customerEmail: pricingEmail,
         token: account.token && account.me ? account.token : undefined,
@@ -83,7 +84,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
         promoCode: cart.promo ?? undefined,
         fulfilment: "pickup",
         protection: "verify",
-      });
+      }));
       if (!quoteEnabledRef.current) return;
       const lineIndex = cart.items.findIndex(line => line.key === item.key);
       const pricedLine = quote.items[lineIndex];
