@@ -473,15 +473,15 @@ export default function CheckoutPage() {
   const reuseVerificationFresh=useFreshVerification(reuseVerification?.proofExpiresAt);
   const quoteKey = JSON.stringify({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, creditReservation:creditAvailability?.available??null, policy:{setupIntent:checkoutSettings?.setupIntentSecurityEnabled,cardHold:checkoutSettings?.cardHoldSecurityEnabled,assessment:checkoutSettings?.assessmentSecurityEnabled,deposit:checkoutSettings?.refundableDepositEnabled,cancellation:checkoutSettings?.cancellationProtectionEnabled}, account: accountPricingContext(account.me), rentalDay, refresh:quoteRefreshRevision });
   const offerContext = membershipOfferContext({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, account: accountPricingContext(account.me) });
-  const currentQuote = quoted?.key === quoteKey ? quoted.value : null;
+  const currentQuote = checkout.enabled && quoted?.key === quoteKey ? quoted.value : null;
   // Keep the last quote only as a labelled display reference while a changed
   // basket is being requoted. It never participates in payment eligibility.
-  const previousSecurityQuote = currentQuote ?? quoted?.value ?? null;
+  const previousSecurityQuote = checkout.enabled ? currentQuote ?? quoted?.value ?? null : null;
   const previousDepositAmount = previousSecurityQuote?.depositAmount ?? 0;
   const previousCardHoldAmount = previousSecurityQuote?.depositHoldAmount ?? 0;
   // Delivery details are not needed to quote the rental-only joining saving.
   // This preview never becomes the billing quote or enables payment.
-  const rentalPreview = useBasketPrice(true, false, effectivePickupTime, effectiveReturnTime);
+  const rentalPreview = useBasketPrice(checkout.enabled, false, effectivePickupTime, effectiveReturnTime);
   const membershipDisplayQuote = currentQuote ?? rentalPreview.quote;
   const membershipRecommendations = membershipRecommendationPreview(membershipRecommendationCache.current, offerContext, !!quoteError);
   const displayedRecommendations = membershipRecommendations?.length ? membershipRecommendations : rentalPreview.recommendations?.length ? rentalPreview.recommendations : membershipDisplayQuote?.recommendations ?? [];
@@ -492,6 +492,11 @@ export default function CheckoutPage() {
   useEffect(() => { if (equipmentValue !== null && equipmentValue < 1000 && protection === "deposit") setProtection("verify"); }, [equipmentValue, protection]);
 
   useEffect(() => {
+    if (!checkout.enabled) {
+      setQuoteError(null);
+      setQuoted(null);
+      return;
+    }
     setQuoteError(null);
     if (!draftReady || !priceArgs.items.length || (fulfilment === "delivery" && (!deliveryQuoteCurrent || !quotedPostcode))) return;
     let cancelled = false;
@@ -516,7 +521,7 @@ export default function CheckoutPage() {
       });
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [quoteKey, getPriceQuote, draftReady]);
+  }, [quoteKey, getPriceQuote, draftReady, checkout.enabled]);
 
   const beginCheckoutSent = useRef(false);
   useEffect(() => {
@@ -1117,7 +1122,7 @@ export default function CheckoutPage() {
             <div hidden={openStep !== "03"} data-testid="checkout-agreement-options" className={styles.agreementOptions}>
               <CheckoutCode benefitKind={currentQuote?.benefitKind}/>
               {(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))&&<CancellationProtection version={checkoutLegalVersion} showV16RenterPolicy={Boolean(assessmentPolicy&&currentQuote?.cancellationProtectionEnabled)}/>}
-              <CheckoutMembership variant="checkout" loading={rentalPreview.loading && !quoteError} appliedSavings={membershipDisplayQuote ?? undefined} suggestions={displayedRecommendations} selected={membership} onChange={value=>{setMembership(value); membershipRequest.current=null;}} />
+              <CheckoutMembership variant="checkout" loading={checkout.enabled && rentalPreview.loading && !quoteError} appliedSavings={membershipDisplayQuote ?? undefined} suggestions={displayedRecommendations} selected={membership} onChange={value=>{setMembership(value); membershipRequest.current=null;}} />
             </div>
           </div>
 
@@ -1143,7 +1148,7 @@ export default function CheckoutPage() {
             <CheckoutAccessoryOffers items={items} />
             <hr className="receipt-sep" />
             <div className="text-sm">
-              <Row label="Rental subtotal" value={currentQuote?.subtotal ?? subtotal} />
+              <Row label={currentQuote ? "Rental subtotal" : checkout.enabled ? "Rental subtotal" : "Estimated rental subtotal"} value={currentQuote?.subtotal ?? subtotal} />
               {!!currentQuote && currentQuote.totalReduction - currentQuote.membershipSignupOfferSaving > 0 && (
                 <div className="flex justify-between text-emerald-300">
                   <span>{currentQuote.reductionLabel ?? "Rental discount"}</span>
@@ -1166,15 +1171,15 @@ export default function CheckoutPage() {
               <div data-testid="checkout-secondary-charges" className="space-y-2">
                 {!!membership && <Row label={membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"} value={currentQuote?.membershipFee ?? 0} muted />}
                 <section data-testid="refundable-security" data-quote-current={currentQuote ? "true" : "false"} className="mt-3 rounded-xl border border-white/10 bg-white/[.015] p-3">
-                  <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':'Quote updating'}</h3>
-                  {savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No upfront charge. Later claims follow your rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:<>{previousDepositAmount>0&&<Row label="Previous refundable deposit" value={previousDepositAmount} muted/>}{previousCardHoldAmount>0&&<Row label="Previous card authorisation" value={previousCardHoldAmount} muted/>}<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">{previousSecurityQuote?"Security terms are updating. Payment stays disabled until the new quote is ready.":"Calculating security terms. Payment stays disabled until the quote is ready."}</p></>}
+                  <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{!checkout.enabled?"Checkout paused":savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':'Quote updating'}</h3>
+                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No upfront charge. Later claims follow your rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:<>{previousDepositAmount>0&&<Row label="Previous refundable deposit" value={previousDepositAmount} muted/>}{previousCardHoldAmount>0&&<Row label="Previous card authorisation" value={previousCardHoldAmount} muted/>}<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">{previousSecurityQuote?"Security terms are updating. Payment stays disabled until the new quote is ready.":"Calculating security terms. Payment stays disabled until the quote is ready."}</p></>}
                 </section>
               </div>
               <hr className="receipt-sep" />
               <CancellationProtectionSummary enabled={Boolean(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))} version={checkoutLegalVersion} testId="checkout-free-cancellation" />
               <div className={styles.summaryTotal}>
                 <span className={styles.summaryTotalLabel}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Total due</span>
-                <span data-testid="checkout-due" className="font-mono">{componentSelection ? "See replacement quote" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : "Calculating…"}</span>
+                <span data-testid="checkout-due" className="font-mono">{!checkout.enabled ? "Checkout paused" : componentSelection ? "See replacement quote" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : "Calculating…"}</span>
               </div>
               {!!membership && currentQuote && <p className="mt-2 text-[11px] leading-5 text-white/50">Includes the rental with credits applied, {currentQuote.membershipFee > 0 ? "your first subscription month and " : ""}any delivery charge.</p>}
             </div>
