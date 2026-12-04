@@ -94,7 +94,10 @@ export const latest = query({
 });
 
 async function presentNotifications(ctx: QueryCtx, notifications: Doc<"admin_notifications">[]) {
-    return Promise.all(notifications.map(async n => {
+    const currentNotifications = (await Promise.all(notifications.map(async notification =>
+      await isCanonicalRmv2SyncIncidentNotification(ctx, notification) ? notification : null,
+    ))).filter((notification): notification is Doc<"admin_notifications"> => notification !== null);
+    return Promise.all(currentNotifications.map(async n => {
       let accountId = n.accountId, bookingId = n.bookingId;
       const ownershipChanged = !await notificationChatOwnershipValid(ctx, n);
       if (ownershipChanged) { accountId = undefined; bookingId = undefined; }
