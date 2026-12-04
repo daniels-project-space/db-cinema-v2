@@ -400,19 +400,46 @@ export const emailHumanRequestAlert = internalAction({
     const attempt = Math.max(1, Math.min(3, Math.floor(a.attempt ?? 1)));
     const subject = `URGENT: Human requested — ${a.subject.slice(0, 160)}`;
     const html = `<p><b>A customer requested a human reply.</b></p><p>From: ${esc(a.email)}<br/>Subject: ${esc(a.subject)}</p><blockquote>${esc(a.body).replace(/\n/g, "<br/>")}</blockquote>`;
-    let delivered = false;
+    const owner = OWNER_EMAIL();
+    let deliveryStatus: "accepted" | "failed_before_dispatch" | "uncertain" = "uncertain";
+    let deliveredByBackup = false;
     try {
-      delivered = await email(ctx, OWNER_EMAIL(), subject, html, undefined, undefined, `human-request:${a.inboundId}`) === true;
+      const result = await ctx.runAction(internal.gmailTransport.send, {
+        mail: { to: owner, subject, html, deliveryKey: `human-request:${a.inboundId}` },
+      });
+      if (result?.sent === true || result?.status === "accepted") deliveryStatus = "accepted";
+      else if (result?.status === "failed_before_dispatch") deliveryStatus = "failed_before_dispatch";
     } catch (error) {
       console.error("[email/human-alert] delivery attempt failed", String((error as any)?.message ?? error));
     }
 
-    if (delivered) {
-      await telegram(`🚨 <b>URGENT — customer requested a human</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\n\n${esc(a.body.slice(0, 800))}`);
+    if (deliveryStatus === "failed_before_dispatch") {
+      try {
+        const backup = await sendBusinessMailTracked({
+          to: owner,
+          subject,
+          html,
+          deliveryKey: `human-request-fallback:${a.inboundId}`,
+        });
+        if (backup.sent) {
+          deliveryStatus = "accepted";
+          deliveredByBackup = true;
+        } else if (backup.ambiguous) {
+          deliveryStatus = "uncertain";
+        }
+      } catch (error) {
+        deliveryStatus = "uncertain";
+        console.error("[email/human-alert] backup delivery outcome unavailable", String((error as any)?.message ?? error));
+      }
+    }
+
+    if (deliveryStatus === "accepted") {
+      const route = deliveredByBackup ? " via backup email" : "";
+      await telegram(`🚨 <b>URGENT — customer requested a human</b>${route}\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\n\n${esc(a.body.slice(0, 800))}`);
       return;
     }
 
-    console.error(`[email/human-alert] business inbox delivery failed on attempt ${attempt}/3`);
+    console.error(`[email/human-alert] owner alert ${deliveryStatus} on attempt ${attempt}/3`);
     if (attempt < 3) {
       await ctx.runMutation(internal.emailInbox.scheduleHumanRequestAlertRetry, {
         email: a.email,
@@ -421,11 +448,17 @@ export const emailHumanRequestAlert = internalAction({
         inboundId: a.inboundId,
         failedAttempt: attempt,
       });
-      await telegram(`🚨 <b>URGENT — human request email needs retry</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\nEmail delivery attempt ${attempt}/3 failed; retry scheduled.`);
+      const retryNote = deliveryStatus === "uncertain"
+        ? "Delivery could not be confirmed; retrying with the same safe delivery key."
+        : "Both email routes were unavailable before delivery; retry scheduled.";
+      await telegram(`🚨 <b>URGENT — human request email needs retry</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\n${retryNote} Attempt ${attempt}/3.`);
       return;
     }
 
-    await telegram(`🚨 <b>URGENT — human request email failed</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\nEmail delivery failed after 3 attempts.`);
+    const finalNote = deliveryStatus === "uncertain"
+      ? "Delivery outcome is unconfirmed after 3 attempts. Check the owner inbox before manually resending."
+      : "Email could not be delivered after 3 attempts via Gmail or the backup route.";
+    await telegram(`🚨 <b>URGENT — human request email needs attention</b>\nFrom: ${esc(a.email)}\nSubject: ${esc(a.subject)}\n${finalNote}`);
   },
 });
 
