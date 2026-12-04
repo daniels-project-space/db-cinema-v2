@@ -61,9 +61,7 @@ export async function rmv2SyncIncidentNotifications(ctx: any, bookingId: any, ge
     String(left._id).localeCompare(String(right._id)),
   );
   const rows = stage
-    ? allRows.filter((row: any) => stage === "attention"
-      ? rmv2SyncIncidentStage(row.eventKey, bookingId) === "attention"
-      : rmv2SyncIncidentStage(row.eventKey, bookingId) !== "attention")
+    ? allRows.filter((row: any) => rmv2SyncIncidentStage(row.eventKey, bookingId) === stage)
     : allRows;
   return { rows, allRows, canonical: rows[0] ?? null };
 }
