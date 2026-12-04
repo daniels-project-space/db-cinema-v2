@@ -39,6 +39,7 @@ Object.assign(process.env, {
   // Let checkout tests reach the behavior under test using synthetic stock
   // authority. No provider request is made by these fixtures.
   SHARED_STOCK_AUTHORITY_READY: 'enabled', SHARED_STOCK_BRIDGE_EXPERIMENTAL: 'true',
+  SHARED_STOCK_CHECKOUT_AUTHORITY_READY: 'enabled',
   SHARED_STOCK_WEBSITE_SECRET: 'fixture-stock-authority-secret-12345678901234567890',
   RMV2_WEBHOOK_URL: 'https://fixture-manager.convex.site/dbcinema/booking-sync', RMV2_WEBHOOK_SECRET: 'fixture-private-read',
   RENTAL_CHECKOUT_ENABLED: 'true', DIDIT_API_KEY: 'test', DIDIT_WORKFLOW_ID: 'test', DIDIT_WEBHOOK_SECRET: 'test', DIDIT_APPLICATION_ID: 'test', DIDIT_ENVIRONMENT: 'sandbox',

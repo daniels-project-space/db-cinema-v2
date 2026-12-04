@@ -75,7 +75,7 @@ export const lease=fencedInternalMutation({args:{id:v.id("booking_stock_claims")
   }
   const acquire=claim.state==="acquiring";
   if(!acquire&&(!claim.managerRequestId||!claim.fingerprint))throw Error("Booking stock claim identity needs reconciliation.");
-  const request=acquire?{operation:"acquire" as const,args:{requestId:`booking_${claim.bookingId}`,items:claim.items}}:{operation:"beginExecution" as const,args:{id:claim.managerRequestId!,fingerprint:claim.fingerprint!,executionKey:`booking_execution_${claim.bookingId}`}};
+  const request=acquire?{operation:"acquire" as const,args:{requestId:`booking_${claim.bookingId}`,bookingId:String(claim.bookingId),items:claim.items}}:{operation:"beginExecution" as const,args:{id:claim.managerRequestId!,fingerprint:claim.fingerprint!,executionKey:`booking_execution_${claim.bookingId}`}};
   await ctx.db.patch(claim._id,{state:acquire?"acquiring":"executing",leaseToken:args.token,leaseUntil:Date.now()+60000,retryAt:Date.now()+60000,updatedAt:Date.now()});
   return {status:"leased",request};
 }});

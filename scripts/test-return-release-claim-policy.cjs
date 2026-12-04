@@ -64,6 +64,7 @@ const { hasAmbiguousLateRate, lateFeeQuote } = load("convex/lib/lateFee.ts");
 const { returnStatementEmail } = load("shared/returnStatement.ts");
 const scheduled = [];
 const now = Date.UTC(2026, 10, 4, 10, 0);
+Date.now = () => now;
 const date = new Date(now);
 const today = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 const ctx = {

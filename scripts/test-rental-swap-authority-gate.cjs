@@ -36,9 +36,17 @@ const args = { token: process.env.ADMIN_TOKEN, bookingId: "booking-fixture", lin
   assert.equal(bookingClaimEnabled(), true, "paid checkout recovery uses the same dedicated authority");
   assert.equal(swapAuthorityAvailable(), false, "checkout readiness does not enable the separate swap authority");
   assert.equal(rentalItemSwapFeatureReady(), false, "swap actions stay closed without their own global authority flag");
-  assert.equal(isCheckoutStockRequest({ operation: "acquire", args: { requestId: "booking_booking-fixture", items: [] } }), true);
+  process.env.RMV2_OUTBOUND_ENABLED = "false";
+  assert.equal(checkoutStockAuthorityAvailable(), false, "checkout stays closed when Rental Manager outbound sync is disabled");
+  assert.equal(bookingClaimEnabled(), false, "paid booking claims stay closed when Rental Manager outbound sync is disabled");
+  delete process.env.RMV2_OUTBOUND_ENABLED;
+  assert.equal(checkoutStockAuthorityAvailable(), true, "checkout recovers when its configured outbound authority is available again");
+  assert.equal(isCheckoutStockRequest({ operation: "acquire", args: { requestId: "booking_booking-fixture", bookingId: "booking-fixture", items: [] } }), true);
+  assert.equal(isCheckoutStockRequest({ operation: "acquire", args: { requestId: "booking_other-fixture", bookingId: "booking-fixture", items: [] } }), false);
+  assert.equal(isCheckoutStockRequest({ operation: "acquire", args: { requestId: "booking_booking-fixture", items: [] } }), false);
   assert.equal(isCheckoutStockRequest({ operation: "acquire", args: { requestId: "swap-fixture-123456", items: [] } }), false);
   assert.equal(isCheckoutStockRequest({ operation: "beginExecution", args: { id: "booking_fixture", fingerprint: "fingerprint", executionKey: "booking_execution_fixture" } }), true);
+  assert.equal(isCheckoutStockRequest({ operation: "beginExecution", args: { id: "booking_fixture", fingerprint: "fingerprint", executionKey: "booking_execution_other" } }), false);
   assert.equal(isCheckoutStockRequest({ operation: "beginExecution", args: { id: "swap_fixture", fingerprint: "fingerprint", executionKey: "execution_fixture" } }), false);
   assert.equal(isCheckoutStockRequest({ operation: "acquirePaidBooking", args: {} }), true);
   assert.equal(isCheckoutStockRequest({ operation: "releaseBooking", args: {} }), true);

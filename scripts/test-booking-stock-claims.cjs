@@ -1,6 +1,6 @@
 const assert=require("node:assert/strict");
 const {load,db,put,tables,setMock}=require("./lib/rentalTestHarness.cjs");
-setMock("./lib/rentalSwapAuthority",{swapAuthorityAvailable:()=>true});
+setMock("./lib/rentalSwapAuthority",{checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
 process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL="true";
 const claims=load("convex/bookingStockClaims.ts"),ctx={db};
 const start=Date.UTC(2031,0,1),end=start+86400000;

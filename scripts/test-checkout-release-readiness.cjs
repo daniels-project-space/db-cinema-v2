@@ -10,26 +10,27 @@ async function runSavedSessionGateCase() {
   if (gateCase.startsWith("public-readiness-")) {
     const { setMock } = require("./lib/rentalTestHarness.cjs");
     setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "public-readiness-agreement" });
-    setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => gateCase !== "public-readiness-stock" });
+    setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => gateCase !== "public-readiness-stock" && gateCase !== "public-readiness-outbound" });
     setMock("../../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "public-readiness-agreement" });
-    setMock("./rentalSwapAuthority", { swapAuthorityAvailable: () => gateCase !== "public-readiness-stock" });
-    process.env.RENTAL_CHECKOUT_ENABLED = "true";
+    setMock("./rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => gateCase !== "public-readiness-stock" && gateCase !== "public-readiness-outbound" });
+    process.env.RENTAL_CHECKOUT_ENABLED = gateCase !== "public-readiness-disabled" ? "true" : "false";
     const settings = load("convex/settings.ts");
-    const ctx = { db: { query: () => ({ first: async () => ({ acceptingOrders: true }) }) } };
+    const acceptingOrders = gateCase !== "public-readiness-orders";
+    const ctx = { db: { query: () => ({ first: async () => ({ acceptingOrders }) }) } };
     const publicConfig = await settings.get.handler(ctx, {});
-    assert.equal(publicConfig.checkoutEnabled, true, "membership checkout remains independently available");
-    assert.equal(publicConfig.rentalCheckoutEnabled, gateCase === "public-readiness-ready", "public rental readiness requires both release and stock gates");
+    assert.equal(publicConfig.checkoutEnabled, process.env.RENTAL_CHECKOUT_ENABLED === "true" && acceptingOrders, "membership checkout follows its own enablement and order setting");
+    assert.equal(publicConfig.rentalCheckoutEnabled, gateCase === "public-readiness-ready", "public rental readiness requires checkout, order, release and stock gates");
     return;
   }
   if (gateCase === "membership-replay-paid") return runSavedMembershipReplayPaid();
   const { setMock } = require("./lib/rentalTestHarness.cjs");
-  let stockAuthorityReady = gateCase !== "stock";
+  let stockAuthorityReady = gateCase !== "stock" && gateCase !== "outbound";
   let stripeRetrievals = 0;
   let stripeCreates = 0;
   let diditCapacityReads = 0;
   const calls = [];
   setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: gateCase !== "release" });
-  setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => stockAuthorityReady });
+  setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => stockAuthorityReady });
   setMock("stripe", {
     default: class StripeFixture {
       checkout = {
@@ -115,6 +116,7 @@ async function runSavedSessionGateCase() {
     checkout: error => error?.data?.code === "CHECKOUT_PAUSED",
     release: error => error?.data?.code === "RENTAL_AGREEMENT_REVIEW",
     stock: error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
+    outbound: error => error?.data?.code === "STOCK_SYNC_UNAVAILABLE",
     didit: error => /Automatic identity and address verification is being configured/.test(error?.message ?? ""),
     "didit-capacity": error => /Identity verification is temporarily unavailable/.test(error?.message ?? ""),
     mail: error => /Rental receipts and payment notifications are being configured/.test(error?.message ?? ""),
@@ -143,7 +145,7 @@ async function runSavedMembershipReplayPaid() {
   const { setMock } = require("./lib/rentalTestHarness.cjs");
   const trace = [];
   setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: true });
-  setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => true });
+  setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => true });
   setMock("stripe", { default: class StripeFixture {
     checkout = { sessions: {
       create: async () => ({ id: "cs-membership-replay-paid", status: "complete", payment_status: "paid", url: "https://checkout.stripe.test/completed", amount_total: 10000, currency: "gbp", payment_intent: "pi-membership-replay-paid", metadata: { bookingId: "bookings-saved" } }),
@@ -155,7 +157,9 @@ async function runSavedMembershipReplayPaid() {
     DIDIT_APPLICATION_ID: "fixture", DIDIT_ENVIRONMENT: "sandbox", STRIPE_SECRET_KEY: "sk_test_fixture", STRIPE_WEBHOOK_SECRET: "fixture",
     STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_fixture", INVOICE_SECRET: "fixture", APP_URL: "https://rental.fixture.invalid",
     BUSINESS_LEGAL_NAME: "DB Cinema Rentals Ltd", BUSINESS_INVOICE_ADDRESS: "Trafalgar Square, London", RESEND_API_KEY: "fixture",
-    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>", SHARED_STOCK_BRIDGE_EXPERIMENTAL: "false",
+    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>", SHARED_STOCK_CHECKOUT_AUTHORITY_READY: "enabled",
+    SHARED_STOCK_BRIDGE_EXPERIMENTAL: "true", SHARED_STOCK_WEBSITE_SECRET: "fixture-stock-authority-secret-at-least-32-characters",
+    RMV2_WEBHOOK_URL: "https://fixture-manager.convex.site/dbcinema/shared-stock",
   });
   const checkout = require("./lib/rentalTestHarness.cjs").load("convex/checkout.ts");
   const requestId = "membership-replay-request-000000000000";
@@ -181,6 +185,7 @@ async function runSavedMembershipReplayPaid() {
       trace.push(`mutation:${ref}`);
       if (ref === "bookings.recordPaidCheckoutReceipt") return { requiresSavedCard: false, awaitingVerification: true };
       if (ref === "bookings.confirm") return { awaitingVerification: true };
+      if (ref === "bookingStockClaims.prepare") return { id: "booking-stock-claim-saved", ready: true };
       if (ref === "membershipBenefits.bindCheckout" || ref === "bookings.bindCheckoutSession") return true;
       throw Error(`Unexpected mutation ${ref} ${JSON.stringify(value)}`);
     },
@@ -188,12 +193,14 @@ async function runSavedMembershipReplayPaid() {
       trace.push(`action:${ref}`);
       if (ref === "rmv2_webhook.push") return { ok: true };
       if (ref === "sync.syncHyggloReservations") return { checkedAt: Date.now() };
+      if (ref === "bookingStockClaims.advance") return { status: "executed" };
       throw Error(`Unexpected action ${ref}`);
     },
   };
   const result = await checkout.start.handler(ctx, args);
   assert.deepEqual(result, { bookingId: "bookings-saved", alreadyPaid: true, sessionId: "cs-membership-replay-paid" }, "an idempotent Stripe replay returns paid status, never a completed checkout URL");
   assert.ok(trace.indexOf("mutation:bookings.bindCheckoutSession") < trace.indexOf("mutation:bookings.recordPaidCheckoutReceipt"), "the replayed paid session binds to the rental before its receipt is confirmed");
+  assert.ok(trace.indexOf("mutation:bookingStockClaims.prepare") < trace.indexOf("mutation:bookings.confirm"), "the paid replay claims shared stock before confirmation");
   assert.ok(trace.includes("mutation:bookings.confirm"), "the payment flow remains pending verification behind the normal confirmation gate");
   console.log("PASS lost-response membership checkout replay reconciles a paid session instead of returning a stale payment link.");
 }
@@ -204,7 +211,7 @@ async function runReadinessSuite() {
   const gatePositions = [
     checkoutSource.indexOf('if (process.env.RENTAL_CHECKOUT_ENABLED !== "true")'),
     checkoutSource.indexOf("if (!RENTAL_DRAFT_RELEASE_READY)"),
-    checkoutSource.indexOf("if (!swapAuthorityAvailable())"),
+    checkoutSource.indexOf("if (!checkoutStockAuthorityAvailable())"),
     checkoutSource.indexOf("if (!process.env.DIDIT_API_KEY"),
     checkoutSource.indexOf("if (!process.env.STRIPE_SECRET_KEY?.trim()"),
     checkoutSource.indexOf("const paymentConfigId = process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID?.trim()"),
@@ -215,7 +222,7 @@ async function runReadinessSuite() {
     "Checkout, agreement-release, stock-authority, Didit, and mail/payment configuration gates must precede saved-session lookup");
   assert.match(checkoutSource, /if\s*\(!RENTAL_DRAFT_RELEASE_READY\)[\s\S]{0,300}RENTAL_AGREEMENT_REVIEW/,
     "Rental checkout must share the handover release-readiness gate");
-  assert.match(checkoutSource, /if\s*\(!swapAuthorityAvailable\(\)\)[\s\S]{0,300}STOCK_SYNC_UNAVAILABLE/,
+  assert.match(checkoutSource, /if\s*\(!checkoutStockAuthorityAvailable\(\)\)[\s\S]{0,300}STOCK_SYNC_UNAVAILABLE/,
     "Rental checkout must stop before payment when paid pending-verification stock claims cannot reach Rental Manager");
   assert.match(checkoutSource, /assertRentalBasketTrialAllowed\(a\.selectedMembership\.intro,\s*!!existingMembershipCheckout\)/,
     "New rental-basket membership attempts must use the server trial rule after preserving an existing accepted attempt");
@@ -262,7 +269,7 @@ async function runReadinessSuite() {
     "Opening the agreement gate must not bypass stock coordination");
   assert.equal(externalCalls, 0, "A blocked new checkout never reads/writes database, inventory, Didit, or Stripe");
 
-  for (const childCase of ["checkout", "release", "stock", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "public-readiness-agreement", "public-readiness-stock", "public-readiness-ready"]) {
+  for (const childCase of ["checkout", "release", "stock", "outbound", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders", "public-readiness-ready"]) {
     const result = spawnSync(process.execPath, [__filename], {
       encoding: "utf8",
       env: { ...process.env, DBC_CHECKOUT_GATE_CASE: childCase },

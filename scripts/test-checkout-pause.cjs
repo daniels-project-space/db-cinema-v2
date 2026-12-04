@@ -97,13 +97,17 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
 
     const publicCtx = { db: { query: () => ({ first: async () => ({ acceptingOrders: true }) }) } };
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, false);
+    assert.equal((await settings.get.handler(publicCtx, {})).rentalCheckoutEnabled, false, "public rental checkout stays paused without its dedicated stock gate");
     process.env.RENTAL_CHECKOUT_ENABLED = "true";
     process.env.SHARED_STOCK_CHECKOUT_AUTHORITY_READY = "enabled";
     process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL = "true";
     process.env.RMV2_WEBHOOK_URL = "https://manager.convex.site/dbcinema/booking-sync";
     process.env.SHARED_STOCK_WEBSITE_SECRET = "s".repeat(32);
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, true);
-    assert.equal((await settings.get.handler({ db: { query: () => ({ first: async () => ({ acceptingOrders: false }) }) } }, {})).checkoutEnabled, false);
+    assert.equal((await settings.get.handler(publicCtx, {})).rentalCheckoutEnabled, true, "rental readiness opens only with the dedicated checkout authority and release gate");
+    const closedOrders = await settings.get.handler({ db: { query: () => ({ first: async () => ({ acceptingOrders: false }) }) } }, {});
+    assert.equal(closedOrders.checkoutEnabled, false);
+    assert.equal(closedOrders.rentalCheckoutEnabled, false, "closed order acceptance keeps rental checkout paused");
     const checkoutSource = fs.readFileSync(`${__dirname}/../convex/checkout.ts`, "utf8");
     assert.doesNotMatch(checkoutSource, /Checkout is temporarily paused while we improve the booking experience/);
     delete process.env.RENTAL_CHECKOUT_ENABLED;
