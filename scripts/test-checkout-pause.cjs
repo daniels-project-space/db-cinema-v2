@@ -14,9 +14,14 @@ const { quoteWhileRentalCheckoutEnabled, RENTAL_CHECKOUT_PAUSED_MESSAGE } = load
 const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
 
 (async () => {
-  const old = process.env.RENTAL_CHECKOUT_ENABLED;
+  const readinessEnvironment = ["RENTAL_CHECKOUT_ENABLED", "SHARED_STOCK_CHECKOUT_AUTHORITY_READY", "SHARED_STOCK_BRIDGE_EXPERIMENTAL", "RMV2_WEBHOOK_URL", "SHARED_STOCK_WEBSITE_SECRET"];
+  const previousEnvironment = Object.fromEntries(readinessEnvironment.map((key) => [key, process.env[key]]));
   try {
     process.env.RENTAL_CHECKOUT_ENABLED = "false";
+    delete process.env.SHARED_STOCK_CHECKOUT_AUTHORITY_READY;
+    delete process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL;
+    delete process.env.RMV2_WEBHOOK_URL;
+    delete process.env.SHARED_STOCK_WEBSITE_SECRET;
     let calls = 0;
     const ctx = {
       runQuery: async () => {
@@ -93,6 +98,10 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     const publicCtx = { db: { query: () => ({ first: async () => ({ acceptingOrders: true }) }) } };
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, false);
     process.env.RENTAL_CHECKOUT_ENABLED = "true";
+    process.env.SHARED_STOCK_CHECKOUT_AUTHORITY_READY = "enabled";
+    process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL = "true";
+    process.env.RMV2_WEBHOOK_URL = "https://manager.convex.site/dbcinema/booking-sync";
+    process.env.SHARED_STOCK_WEBSITE_SECRET = "s".repeat(32);
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, true);
     assert.equal((await settings.get.handler({ db: { query: () => ({ first: async () => ({ acceptingOrders: false }) }) } }, {})).checkoutEnabled, false);
     const checkoutSource = fs.readFileSync(`${__dirname}/../convex/checkout.ts`, "utf8");
@@ -103,8 +112,10 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, false, "unknown launch state must fail closed");
     console.log("PASS checkout pause: rentals, membership and paused quote callers fail closed before writes or provider calls.");
   } finally {
-    if (old === undefined) delete process.env.RENTAL_CHECKOUT_ENABLED;
-    else process.env.RENTAL_CHECKOUT_ENABLED = old;
+    for (const [key, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 })().catch((error) => {
   console.error(error);

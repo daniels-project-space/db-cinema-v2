@@ -29,7 +29,7 @@ import { verifyGuestBasketCapability } from "../shared/guestBasketCapability";
 import { action, internalAction } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
-import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
+import { checkoutStockAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { inspectionInput } from "./lib/returnInspectionFields";
 import { assertCreditOffer, creditOfferFingerprint } from "./lib/rentalCreditPolicy";
 import { cancellationPaymentPlan,rentalRefundPlan,securityReturnPlan } from "./lib/rentalPaymentPlan";
@@ -337,7 +337,7 @@ export const start = action({
       throw new ConvexError({code:"CHECKOUT_PAUSED",message:RENTAL_CHECKOUT_PAUSED_MESSAGE});
     if (!RENTAL_DRAFT_RELEASE_READY)
       throw new ConvexError({code:"RENTAL_AGREEMENT_REVIEW",message:"Online rental booking is temporarily paused while we complete the rental agreement and handover checks. Your basket is saved; please try again soon."});
-    if (!swapAuthorityAvailable())
+    if (!checkoutStockAuthorityAvailable())
       throw new ConvexError({code:"STOCK_SYNC_UNAVAILABLE",message:"Online booking is temporarily paused while Rental Manager stock coordination is unavailable. Your basket is saved; please try again soon."});
     if (process.env.BUSINESS_VAT_REGISTERED === "true")
       throw new Error("Rental receipt tax configuration needs updating before checkout can continue.");
@@ -945,7 +945,7 @@ async function confirmPaidBookingWithLiveStock(ctx: any, bookingId: any, session
       code: "STOCK_CHECK_UNAVAILABLE",
       message: "Payment was received, but live equipment availability could not be verified. The rental remains unconfirmed while we retry; please do not pay again.",
     });
-  if(swapAuthorityAvailable()&&process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL==="true"){
+  if(checkoutStockAuthorityAvailable()){
     const refs=internal as any;
     const claim=await ctx.runMutation(refs.bookingStockClaims.prepare,{bookingId,sessionId:session.id,paymentIntentId});
     if(claim.ready){
