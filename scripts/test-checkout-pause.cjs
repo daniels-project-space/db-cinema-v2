@@ -10,7 +10,7 @@ setMock("./lib/rentalPrice", {
 });
 const { start, startMembership, priceQuote } = load("convex/checkout.ts");
 const settings = load("convex/settings.ts");
-const { quoteWhileRentalCheckoutEnabled } = load("shared/checkoutQuoteGate.ts");
+const { quoteWhileRentalCheckoutEnabled, RENTAL_CHECKOUT_PAUSED_MESSAGE } = load("shared/checkoutQuoteGate.ts");
 const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
 
 (async () => {
@@ -28,7 +28,11 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
       [start, { customer: { phone: "07123456789" }, items: [{ qty: 1, start: Date.UTC(2027, 0, 6), end: Date.UTC(2027, 0, 8) }] }],
       [startMembership, { token: "unused", tier: "pro" }],
     ]) {
-      await assert.rejects(handler.handler(ctx, args), (error) => error.data?.code === "CHECKOUT_PAUSED");
+      await assert.rejects(handler.handler(ctx, args), (error) => {
+        assert.equal(error.data?.code, "CHECKOUT_PAUSED");
+        if (handler === start) assert.equal(error.data?.message, RENTAL_CHECKOUT_PAUSED_MESSAGE);
+        return true;
+      });
     }
     assert.equal(calls, 0, "pause must reject before account, booking, stock hold or payment calls");
 
@@ -43,7 +47,7 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     );
     assert.equal(quoteSettingsReads, 1, "server quote checks the authoritative checkout setting");
     assert.equal(priceQuoteCalculations, 0, "a stale client cannot run price calculation while checkout is paused");
-    assert.equal(checkoutQuoteError({ data: { code: "CHECKOUT_PAUSED" } }, "fallback"), "Checkout is temporarily paused. Your basket is saved and unchanged.");
+    assert.equal(checkoutQuoteError({ data: { code: "CHECKOUT_PAUSED" } }, "fallback"), RENTAL_CHECKOUT_PAUSED_MESSAGE);
     assert.equal(
       checkoutQuoteError(new Error("[CONVEX A(checkout:priceQuote)] [Request ID: bdc65e65914bbebb] Server Error Called by client"), "Could not calculate this rental total."),
       "Could not calculate this rental total.",
@@ -76,6 +80,8 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     process.env.RENTAL_CHECKOUT_ENABLED = "true";
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, true);
     assert.equal((await settings.get.handler({ db: { query: () => ({ first: async () => ({ acceptingOrders: false }) }) } }, {})).checkoutEnabled, false);
+    const checkoutSource = fs.readFileSync(`${__dirname}/../convex/checkout.ts`, "utf8");
+    assert.doesNotMatch(checkoutSource, /Checkout is temporarily paused while we improve the booking experience/);
     delete process.env.RENTAL_CHECKOUT_ENABLED;
     await assert.rejects(startMembership.handler(ctx, { token: "unused", tier: "pro" }), (error) => error.data?.code === "CHECKOUT_PAUSED");
     assert.equal(calls, 0, "unknown membership launch state rejects before reads or writes");

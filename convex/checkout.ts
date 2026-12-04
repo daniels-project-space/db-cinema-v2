@@ -334,7 +334,7 @@ export const start = action({
       throw new Error("Component substitutions are not available at checkout.");
     }
     if (process.env.RENTAL_CHECKOUT_ENABLED !== "true")
-      throw new ConvexError({code:"CHECKOUT_PAUSED",message:"Checkout is temporarily paused while we improve the booking experience. Your basket is saved; please check back soon."});
+      throw new ConvexError({code:"CHECKOUT_PAUSED",message:RENTAL_CHECKOUT_PAUSED_MESSAGE});
     if (!RENTAL_DRAFT_RELEASE_READY)
       throw new ConvexError({code:"RENTAL_AGREEMENT_REVIEW",message:"Online rental booking is temporarily paused while we complete the rental agreement and handover checks. Your basket is saved; please try again soon."});
     if (!swapAuthorityAvailable())
