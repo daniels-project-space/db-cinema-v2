@@ -12,6 +12,16 @@ const root = path.resolve(__dirname, "..");
 const connectSource = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
 const connect = new Function("require", connectSource.slice(0, connectSource.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+const waitForBrowserState = async (read, ready, description, timeoutMs = 5000) => {
+  const deadline = Date.now() + timeoutMs;
+  let lastState;
+  while (Date.now() < deadline) {
+    lastState = await read();
+    if (ready(lastState)) return lastState;
+    await wait(25);
+  }
+  assert.fail(`Timed out waiting for ${description}; last state: ${JSON.stringify(lastState)}`);
+};
 const accountPageSource = fs.readFileSync(path.join(root, "src/app/account/page.tsx"), "utf8");
 const renterChatSource = fs.readFileSync(path.join(root, "src/components/RenterChat.tsx"), "utf8");
 const checkoutPageSource = fs.readFileSync(path.join(root, "src/app/checkout/page.tsx"), "utf8");
@@ -1222,9 +1232,15 @@ const mocks = {
     await client.cmd('Emulation.setDeviceMetricsOverride',{width:1500,height:900,deviceScaleFactor:1,mobile:false}); await wait(80);
     await client.evaluate(`(()=>{const field=document.querySelector('[data-testid="refund-item-choice"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(field,'');field.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(50);
     await client.evaluate(`(()=>{const form=document.querySelector('[data-testid="owner-rental-tools"] form');for(const [selector,value] of [['input[type=number]','15'],['textarea','Fixture refund reason']]){const input=form.querySelector(selector);Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(input,value);input.dispatchEvent(new Event('input',{bubbles:true}));}})()`); await wait(50);
-    await client.evaluate(`document.querySelector('[data-testid="owner-rental-tools"] form').requestSubmit()`); await wait(100);
-    assert.deepEqual(await client.evaluate(`(()=>{const call=window.__mutationCalls.find(item=>item.ref==='checkout.refundRental');return call?{bookingId:call.args.bookingId,amountPence:call.args.amountPence,reason:call.args.reason}:null})()`), {bookingId:'booking-legacy',amountPence:1500,reason:'Fixture refund reason'}, 'Refund controls target the selected rental with the confirmed amount and reason');
-    assert.deepEqual(await client.evaluate(`(()=>{const link=document.querySelector('[data-testid=owner-rental-tools] [role=status] a');return link?{text:link.textContent,href:link.href}:null})()`),{text:'Review in Stripe',href:'https://dashboard.stripe.com/settings/approvals/requests/apreq_synthetic'},'A Stripe-required refund approval link is shown immediately and uses the provider dashboard URL');
+    await client.evaluate(`document.querySelector('[data-testid="owner-rental-tools"] form').requestSubmit()`);
+    const refundSubmission = await waitForBrowserState(
+      () => client.evaluate(`(()=>{const calls=window.__mutationCalls;const registration=calls.find(item=>item.ref==='checkout.registerRentalRefund');const refund=calls.find(item=>item.ref==='checkout.refundRental');const link=document.querySelector('[data-testid=owner-rental-tools] [role=status] a');const form=document.querySelector('[data-testid="owner-rental-tools"] form');return{registrationRequestId:registration?.args.requestId??null,refund:refund?{bookingId:refund.args.bookingId,amountPence:refund.args.amountPence,reason:refund.args.reason,requestId:refund.args.requestId}:null,approvalLink:link?{text:link.textContent,href:link.href}:null,formValid:form?.checkValidity()??null,validationMessage:form?.querySelector(':invalid')?.validationMessage??null}})()`),
+      state => !!state.registrationRequestId && !!state.refund && !!state.approvalLink,
+      'the registered rental refund and Stripe approval link',
+    );
+    assert.deepEqual({bookingId:refundSubmission.refund.bookingId,amountPence:refundSubmission.refund.amountPence,reason:refundSubmission.refund.reason},{bookingId:'booking-legacy',amountPence:1500,reason:'Fixture refund reason'},'Refund controls target the selected rental with the confirmed amount and reason');
+    assert.equal(refundSubmission.refund.requestId,refundSubmission.registrationRequestId,'Refund registration and execution reuse the same idempotency request');
+    assert.deepEqual(refundSubmission.approvalLink,{text:'Review in Stripe',href:'https://dashboard.stripe.com/settings/approvals/requests/apreq_synthetic'},'A Stripe-required refund approval link is shown immediately and uses the provider dashboard URL');
     await client.evaluate(`(()=>{const select=document.querySelector('[data-testid="admin-managed-rental-select"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'booking-camera');select.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(80);
     const selectedRentalImages=await client.evaluate(`(()=>{const strip=document.querySelector('[data-testid="owner-rental-tools"] [aria-label="Booked equipment images"]');return{alts:[...(strip?.querySelectorAll('img')??[])].map(image=>image.alt),sources:[...(strip?.querySelectorAll('img')??[])].map(image=>image.getAttribute('src')),quantity:strip?.textContent??''}})()`);
     assert.deepEqual(selectedRentalImages.alts,['Sony FX3 camera','Sony 24–70mm lens'],'The selected booking shows a distinct real listing photo and accessible title for each booked item');
