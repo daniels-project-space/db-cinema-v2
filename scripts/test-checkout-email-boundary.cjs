@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { load, setMock } = require('./lib/rentalTestHarness.cjs');
 
 setMock('../shared/rentalAgreementRelease', { RENTAL_DRAFT_RELEASE_READY: true });
-setMock('./lib/rentalSwapAuthority', { swapAuthorityAvailable: () => true });
+setMock('./lib/rentalSwapAuthority', { checkoutStockAuthorityAvailable: () => true, swapAuthorityAvailable: () => true });
 Object.assign(process.env, { RENTAL_CHECKOUT_ENABLED: 'true', DIDIT_API_KEY: 'fixture', DIDIT_WORKFLOW_ID: 'fixture', DIDIT_WEBHOOK_SECRET: 'fixture', DIDIT_APPLICATION_ID: 'fixture', DIDIT_ENVIRONMENT: 'sandbox', STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'fixture', INVOICE_SECRET: 'fixture', APP_URL: 'https://rental.fixture.invalid', BUSINESS_LEGAL_NAME: 'DB Cinema Rentals Ltd', BUSINESS_INVOICE_ADDRESS: 'London', RESEND_API_KEY: 'fixture', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>' });
 const checkout = load('convex/checkout.ts');
 const { checkoutBillingAddress } = load('src/lib/billingAddress.ts');

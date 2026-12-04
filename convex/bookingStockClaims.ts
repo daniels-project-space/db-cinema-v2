@@ -3,12 +3,12 @@ import { internalAction, internalQuery } from "./_generated/server";
 import { internalMutation as fencedInternalMutation } from "./fencedMutations";
 import { wrapStockReleaseDatabase } from "./lib/stockReleaseWriteFence";
 import { internal } from "./_generated/api";
-import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
+import { checkoutStockAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { bookingClaimItems, bookingReadyForStockClaim } from "./lib/bookingStockClaim";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 
-export const bookingClaimEnabled=()=>swapAuthorityAvailable() && process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL==="true";
+export const bookingClaimEnabled=()=>checkoutStockAuthorityAvailable();
 const enabled=bookingClaimEnabled;
 const find=(ctx:any,bookingId:any)=>ctx.db.query("booking_stock_claims").withIndex("by_booking",(query:any)=>query.eq("bookingId",bookingId)).unique();
 async function claimMatchesCurrentBooking(ctx:any,claim:any,booking:any){
@@ -75,7 +75,7 @@ export const lease=fencedInternalMutation({args:{id:v.id("booking_stock_claims")
   }
   const acquire=claim.state==="acquiring";
   if(!acquire&&(!claim.managerRequestId||!claim.fingerprint))throw Error("Booking stock claim identity needs reconciliation.");
-  const request=acquire?{operation:"acquire" as const,args:{requestId:`booking_${claim.bookingId}`,items:claim.items}}:{operation:"beginExecution" as const,args:{id:claim.managerRequestId!,fingerprint:claim.fingerprint!,executionKey:`booking_execution_${claim.bookingId}`}};
+  const request=acquire?{operation:"acquire" as const,args:{requestId:`booking_${claim.bookingId}`,bookingId:String(claim.bookingId),items:claim.items}}:{operation:"beginExecution" as const,args:{id:claim.managerRequestId!,fingerprint:claim.fingerprint!,executionKey:`booking_execution_${claim.bookingId}`}};
   await ctx.db.patch(claim._id,{state:acquire?"acquiring":"executing",leaseToken:args.token,leaseUntil:Date.now()+60000,retryAt:Date.now()+60000,updatedAt:Date.now()});
   return {status:"leased",request};
 }});

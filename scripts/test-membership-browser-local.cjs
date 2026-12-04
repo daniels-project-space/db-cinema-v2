@@ -48,7 +48,7 @@ async function main() {
   const stock = await client.action(makeFunctionReference('sync:refreshCartStock'), { items });
   assert.equal(stock.lines[0].ok, true, 'The real stock handler checks the cached synthetic inventory');
   const cli = path.join(root, 'node_modules/.bin/convex');
-  for (const [key, value] of Object.entries({RENTAL_CHECKOUT_ENABLED:'true',SETUP_INTENT_SECURITY_POLICY_ENABLED:'true',INVOICE_SECRET:'fixture-invoice-secret-12345678901234567890',SHARED_STOCK_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture.convex.site/dbcinema/booking-sync'}))
+  for (const [key, value] of Object.entries({RENTAL_CHECKOUT_ENABLED:'true',SETUP_INTENT_SECURITY_POLICY_ENABLED:'true',INVOICE_SECRET:'fixture-invoice-secret-12345678901234567890',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture.convex.site/dbcinema/booking-sync'}))
     execFileSync(cli, ['env', 'set', key, value], { cwd:workspace, env, stdio:'pipe' });
   assert.equal((await client.query(makeFunctionReference('settings:get'), {})).rentalCheckoutEnabled,true,'The fixture must exercise the enabled checkout branch');
   const quote = await client.action(makeFunctionReference('checkout:priceQuote'), { items, customerEmail: '', fulfilment: 'pickup', protection: 'verify' });

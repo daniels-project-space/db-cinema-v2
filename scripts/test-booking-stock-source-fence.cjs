@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 const h=require('./lib/rentalTestHarness.cjs');
 h.setMock('../../shared/verificationSourceRollout',{SOURCE_LEVEL_FENCE_READY:true});
-h.setMock('./lib/rentalSwapAuthority',{swapAuthorityAvailable:()=>true});
+h.setMock('./lib/rentalSwapAuthority',{checkoutStockAuthorityAvailable:()=>true});
 process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL='true';
 const claims=h.load('convex/bookingStockClaims.ts'),ctx={db:h.db,scheduler:{runAfter:async()=>{}}};
 const now=Date.now(),day=Math.floor(now/86400000)*86400000+2*86400000;

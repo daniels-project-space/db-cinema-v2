@@ -48,7 +48,7 @@ async function runCase() {
 
   harness.setMock("../shared/legalDocuments", { RENTAL_DRAFT_RELEASE_READY: true });
   harness.setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: true });
-  harness.setMock("./lib/rentalSwapAuthority", { swapAuthorityAvailable: () => true });
+  harness.setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => true, swapAuthorityAvailable: () => true });
   harness.setMock("./lib/diditCapacity", { assertDiditCheckoutCapacity: async () => { trace.push("didit.capacity"); } });
   harness.setMock("stripe", {
     default: class StripeFixture {
@@ -103,7 +103,10 @@ async function runCase() {
     BUSINESS_INVOICE_ADDRESS: "Trafalgar Square, London",
     RESEND_API_KEY: "fixture",
     RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>",
-    SHARED_STOCK_BRIDGE_EXPERIMENTAL: "false",
+    SHARED_STOCK_CHECKOUT_AUTHORITY_READY: "enabled",
+    SHARED_STOCK_BRIDGE_EXPERIMENTAL: "true",
+    SHARED_STOCK_WEBSITE_SECRET: "fixture-stock-authority-secret-at-least-32-characters",
+    RMV2_WEBHOOK_URL: "https://fixture-manager.convex.site/dbcinema/shared-stock",
   });
 
   const checkout = harness.load("convex/checkout.ts");
@@ -175,6 +178,7 @@ async function runCase() {
       }
       if (ref === "bookings.recordPaidCheckoutReceipt")
         return { requiresSavedCard: false, awaitingVerification: true };
+      if (ref === "bookingStockClaims.prepare") return { id: "booking-stock-claim-fixture", ready: true };
       if (ref === "bookings.confirm") return { confirmed: true };
       throw Error(`Unexpected mutation ${ref} ${JSON.stringify(value)}`);
     },
@@ -182,6 +186,7 @@ async function runCase() {
       trace.push(`action:${ref}`);
       if (ref === "rmv2_webhook.push") return { ok: true };
       if (ref === "sync.syncHyggloReservations") return { checkedAt: Date.now() };
+      if (ref === "bookingStockClaims.advance") return { status: "executed" };
       throw Error(`Unexpected action ${ref}`);
     },
   };
@@ -192,6 +197,7 @@ async function runCase() {
       assert.deepEqual(result,{bookingId,alreadyPaid:true,sessionId:paymentSession.id},"A paid session is reconciled even if pickup is past");
       if(scenario.includes("race"))assert(trace.includes("stripe.expire"),"An expiry racing payment is reconciled");
       assert(trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
+      assert(trace.includes("mutation:bookingStockClaims.prepare"), "Paid replay keeps the Rental Manager reservation before final confirmation.");
     } else {
       await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED"&&/pickup time has passed/i.test(error.data.message));
       assert(trace.includes("stripe.expire"));assert(trace.includes("mutation:bookings.expireUnpaidPending"));assert(!trace.includes("reservation.assert"));

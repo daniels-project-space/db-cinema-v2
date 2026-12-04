@@ -1801,6 +1801,8 @@ export convex/lib/rentalRevenueSync.ts:queueChangedRentalRevenue
 export convex/lib/rentalRevenueSync.ts:rentalRevenueSnapshot
 export convex/lib/rentalStripeBalance.ts:remainingRentalPayment
 export convex/lib/rentalSwapAuthority.ts:assertSwapAuthorityAvailable
+export convex/lib/rentalSwapAuthority.ts:checkoutStockAuthorityAvailable
+export convex/lib/rentalSwapAuthority.ts:isCheckoutStockRequest
 export convex/lib/rentalSwapAuthority.ts:rentalItemSwapFeatureReady
 export convex/lib/rentalSwapAuthority.ts:swapAuthorityAvailable
 export convex/lib/rentalSwapFunding.ts:adjustedSwapCreditBalances

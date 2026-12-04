@@ -4,7 +4,7 @@ const h = require("./lib/rentalTestHarness.cjs");
 const release = { RENTAL_DRAFT_RELEASE_READY: true };
 let stockReady = true;
 h.setMock("../../shared/rentalAgreementRelease", release);
-h.setMock("./rentalSwapAuthority", { swapAuthorityAvailable: () => stockReady });
+h.setMock("./rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => stockReady });
 const recovery = h.load("convex/checkoutRecovery.ts");
 const lib = h.load("convex/lib/checkoutRecovery.ts");
 const {recoveryConsentVersion}=h.load("shared/recoveryConsentVersion.ts");

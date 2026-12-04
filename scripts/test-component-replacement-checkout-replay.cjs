@@ -3,7 +3,7 @@ const { load, setMock } = require('./lib/rentalTestHarness.cjs');
 let sessionStatus = 'paid', creates = 0, paidDuringExpire = false;
 const trace = [];
 setMock('../shared/rentalAgreementRelease', { RENTAL_DRAFT_RELEASE_READY: true });
-setMock('./lib/rentalSwapAuthority', { swapAuthorityAvailable: () => true });
+setMock('./lib/rentalSwapAuthority', { checkoutStockAuthorityAvailable: () => true, swapAuthorityAvailable: () => true });
 setMock('stripe', { default: class StripeFixture {
   checkout = { sessions: {
     retrieve: async id => ({ id, status: sessionStatus === 'paid' ? 'complete' : sessionStatus, payment_status: sessionStatus === 'paid' ? 'paid' : 'unpaid', url: 'https://checkout.stripe.test/saved', amount_total: 10000, currency: 'gbp', payment_intent: 'pi-fixture', metadata: { bookingId: 'bookings-saved' } }),

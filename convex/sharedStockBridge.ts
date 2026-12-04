@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { internalAction } from "./_generated/server";
-import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
-import { sendSharedStockRequest } from "./lib/sharedStockTransport";
+import { checkoutStockAuthorityAvailable, isCheckoutStockRequest, swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
+import { sendSharedStockRequest, type StockRequest } from "./lib/sharedStockTransport";
 
 const request = v.union(
   v.object({ operation: v.literal("checkActiveSplit"), args: v.object({ requestId:v.string(), fingerprint:v.string() }) }),
@@ -28,9 +28,13 @@ const request = v.union(
 
 export const send = internalAction({
   args: { request },
-  handler: async (_ctx, args) => sendSharedStockRequest(args.request, {
-    enabled: swapAuthorityAvailable() && process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL === "true",
-    managerUrl: process.env.RMV2_WEBHOOK_URL,
-    secret: process.env.SHARED_STOCK_WEBSITE_SECRET,
-  }),
+  handler: async (_ctx, args) => {
+    const request = args.request as StockRequest;
+    const enabled = isCheckoutStockRequest(request) ? checkoutStockAuthorityAvailable() : swapAuthorityAvailable();
+    return sendSharedStockRequest(request, {
+      enabled,
+      managerUrl: process.env.RMV2_WEBHOOK_URL,
+      secret: process.env.SHARED_STOCK_WEBSITE_SECRET,
+    });
+  },
 });

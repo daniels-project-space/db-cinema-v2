@@ -569,7 +569,7 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
     }
     setMock('stripe', {default:StripeFixture});
     setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});
-    setMock('./lib/rentalSwapAuthority', {swapAuthorityAvailable:()=>true});
+    setMock('./lib/rentalSwapAuthority', {checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
     Object.assign(process.env, {COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'fixture',DIDIT_WORKFLOW_ID:'fixture',DIDIT_WEBHOOK_SECRET:'fixture',DIDIT_APPLICATION_ID:'fixture',DIDIT_ENVIRONMENT:'sandbox',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:'fixture',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture',INVOICE_SECRET:'fixture',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture',BUSINESS_INVOICE_ADDRESS:'London',RESEND_API_KEY:'fixture',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>'});
     const checkout=load('convex/checkout.ts'), bookings=load('convex/bookings.ts');
     const price={...e2eInput.price, deliveryGroups:[],totalDue:10,totalBeforeCredit:10,freedCount:0,month:'2040-01', items:e2eInput.price.items.map(item=>({...item,deposit:100,dailyRate:10}))};
@@ -589,6 +589,7 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
         return {checkedAt};
       }
       if(ref==='componentReplacementQuote.checkoutPricing')return e2eAction.checkoutPricing.handler(e2eCtx,args);
+      if(ref==='bookingStockClaims.advance')return {status:'executed'};
       if(ref==='rmv2_webhook.push')return {ok:true};
       if(ref==='checkout.prepareSavedCard')return;
       throw Error('Unexpected action '+ref);
@@ -597,6 +598,7 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
       if(ref==='bookings.placeHolds')return bookings.placeHolds.handler(e2eCtx,args);
       if(ref==='bookings.bindCheckoutSession')return bookings.bindCheckoutSession.handler(e2eCtx,args);
       if(ref==='bookings.recordPaidCheckoutReceipt')return bookings.recordPaidCheckoutReceipt.handler(e2eCtx,args);
+      if(ref==='bookingStockClaims.prepare')return {id:'checkout-stock-claim-fixture',ready:true};
       if(ref==='bookings.confirm')return bookings.confirm.handler(e2eCtx,args);
       if(ref==='savedCardState.save')return load('convex/savedCardState.ts').save.handler(e2eCtx,args);
       if(ref==='savedCardState.failed')return load('convex/savedCardState.ts').failed.handler(e2eCtx,args);

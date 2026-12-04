@@ -197,7 +197,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   }
   setMock('stripe', {default:StripeFixture});
   setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});
-  setMock('./lib/rentalSwapAuthority', {swapAuthorityAvailable:()=>true});
+  setMock('./lib/rentalSwapAuthority', {checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
   const checkout = load('convex/checkout.ts'), bookings = load('convex/bookings.ts');
   const fullCtx = {db, scheduler:{runAfter:async()=>{}}, runQuery:async(ref,args)=>{
     if (ref==='settings.get') return {acceptingOrders:true};
@@ -208,6 +208,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   }, runAction:async(ref,args)=>{
     if (ref==='sync.syncHyggloReservations') { const checkedAt=Date.now(); await db.patch(stockState._id,{cursor:JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt})}); return {checkedAt}; }
     if (ref==='componentReplacementQuote.checkoutPricing') return quoteAction.checkoutPricing.handler(fullCtx,args);
+    if (ref==='bookingStockClaims.advance') return {status:'executed'};
     if (ref==='rmv2_webhook.push') return {ok:true};
     if (ref==='checkout.prepareSavedCard') return;
     return ctx.runAction(ref,args);
@@ -217,6 +218,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     if (ref==='bookings.placeHolds') return bookings.placeHolds.handler(fullCtx,args);
     if (ref==='bookings.bindCheckoutSession') return bookings.bindCheckoutSession.handler(fullCtx,args);
     if (ref==='bookings.recordPaidCheckoutReceipt') return bookings.recordPaidCheckoutReceipt.handler(fullCtx,args);
+    if (ref==='bookingStockClaims.prepare') return {id:'checkout-stock-claim-fixture',ready:true};
     if (ref==='bookings.confirm') return bookings.confirm.handler(fullCtx,args);
     if (ref==='savedCardState.save') return load('convex/savedCardState.ts').save.handler(fullCtx,args);
     if (ref==='savedCardState.failed') return load('convex/savedCardState.ts').failed.handler(fullCtx,args);
