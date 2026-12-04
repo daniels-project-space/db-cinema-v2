@@ -7,6 +7,11 @@ const listing = { _id:'camera', slug:'camera', title:'Actual camera', heroImage:
 const price = (line,total) => ({ listingId:line.listingId, start:Date.parse(`${line.start}T00:00:00Z`), end:Date.parse(`${line.end}T00:00:00Z`), pickupTime:line.pickupTime, returnTime:line.returnTime, total });
 const result = hydrateVersionedBasket([first,second],[listing],[price(second,40),price(first,90)]);
 assert.deepEqual(result.map(item=>[item.key,item.total,item.title,item.heroImage]),[['camera-1',90,'Actual camera','/camera.jpg'],['camera-2',40,'Actual camera','/camera.jpg']]);
+const legacyTimestampLine = { ...first, start:'2030-01-01T12:30:00Z', end:'2030-01-03T10:00:00Z' };
+const normalizedQuote = { ...price(first,90), start:Date.parse('2030-01-01T12:30:00Z'), end:Date.parse('2030-01-03T10:00:00Z') };
+const migrated = hydrateVersionedBasket([legacyTimestampLine],[listing],[normalizedQuote]);
+assert.deepEqual([migrated[0].start,migrated[0].end],['2030-01-01','2030-01-03'],'legacy timestamp strings hydrate against canonical quote dates and return date-only basket values');
+assert.equal(migrated[0].total,90);
 assert.throws(()=>hydrateVersionedBasket([first],[listing],[{...price(first,90),listingId:'other'}]),/fresh/);
 assert.throws(()=>hydrateVersionedBasket([first],[],[price(first,90)]),/fresh/);
 assert.throws(()=>hydrateVersionedBasket([first],[{...listing,depositAmount:undefined}],[price(first,90)]),/value/);

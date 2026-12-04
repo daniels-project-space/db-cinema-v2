@@ -42,6 +42,13 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   const quoteInput = value => ({ ...value, items: value.items.map(({componentReplacement, ...item}) => componentReplacement ? { ...item, componentReplacementOptionId: optionId } : item) });
   await assert.rejects(quoteAction.issue.handler(ctx, { input: { ...input, customer: { ...input.customer, phone: "" } }, requestId: "replacement-missing-phone-01" }), /valid phone number/i);
   const priced = await calculateRentalPrice(ctx, input);
+  const timestampInput = { ...input, items: input.items.map(item => ({ ...item, start: futureDay + 12 * 60 * 60 * 1000, end: futureDay + 14 * 60 * 60 * 1000 })) };
+  const timestampPriced = await calculateRentalPrice(ctx, timestampInput);
+  assert.equal(timestampPriced.items[0].start, futureDay, "the shared pricing boundary canonicalizes legacy start timestamps before repricing");
+  assert.equal(timestampPriced.items[0].end, futureDay, "the shared pricing boundary canonicalizes legacy end timestamps before repricing");
+  assert.equal(timestampPriced.items[0].pickupTime, input.pickupTime, "date normalization does not change pickup time");
+  assert.equal(timestampPriced.items[0].returnTime, input.returnTime, "date normalization does not change return time");
+  assert.equal(timestampPriced.totalDue, priced.totalDue, "legacy timestamp dates produce the same authoritative price as canonical dates");
   const membershipPreview = { ...input, selectedMembership: { tier: 'pro', intro: 'none' } };
   const membershipCheckout = { ...input, selectedMembership: { tier: 'pro', intro: 'none', termsVersion: 'membership-version', requestId: 'membership-checkout-request-0001', accountTermsPrivacyAcknowledged: true, accountTermsVersion: 'terms-version', privacyNoticeVersion: 'privacy-version' } };
   const membershipPreviewPrice = await calculateRentalPrice(ctx, membershipPreview);
