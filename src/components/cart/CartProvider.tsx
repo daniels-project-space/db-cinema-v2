@@ -14,6 +14,7 @@ import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useCheckoutStatus } from "./CheckoutStatus";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 import { refreshMissingCartValue } from "@/lib/cartListingRefresh";
 import { rentalDayMs as dayMs, daysInclusive } from "@/lib/dates";
 import { rentalPricingDays } from "../../../shared/rentalDuration";
@@ -211,7 +212,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const checkout = useCheckoutStatus();
   const quoteVersionedBasket = useAction(api.checkout.priceQuote);
   const quoteVersionedBasketWhenEnabled = useCallback((args: Parameters<typeof quoteVersionedBasket>[0]) =>
-    quoteWhileRentalCheckoutEnabled(checkout.enabled, () => quoteVersionedBasket(args)),
+    quoteWhileRentalCheckoutEnabled(checkout.enabled, async () => {
+      try {
+        return await quoteVersionedBasket(args);
+      } catch (error) {
+        const fallback = "Could not refresh this basket price. Please try again.";
+        if (checkoutQuoteError(error, fallback) === fallback) throw new Error(fallback);
+        throw error;
+      }
+    }),
   [checkout.enabled, quoteVersionedBasket]);
   const readAccountBasket = useMutation((api as any).accountBasketSnapshot.read);
   const executeAccountBasket = useMutation((api as any).accountBasketSnapshot.execute);

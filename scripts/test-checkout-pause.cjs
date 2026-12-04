@@ -48,6 +48,8 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     assert.equal(quoteSettingsReads, 1, "server quote checks the authoritative checkout setting");
     assert.equal(priceQuoteCalculations, 0, "a stale client cannot run price calculation while checkout is paused");
     assert.equal(checkoutQuoteError({ data: { code: "CHECKOUT_PAUSED" } }, "fallback"), RENTAL_CHECKOUT_PAUSED_MESSAGE);
+    assert.equal(checkoutQuoteError({ data: { message: "[CONVEX A(checkout:priceQuote)] [Request ID: bdc65e65914bbebb] Server Error Called by client" } }, "Try again."), "Try again.");
+    assert.equal(checkoutQuoteError({ data: { message: "The delivery quote has changed." } }, "fallback"), "The delivery quote has changed.");
     assert.equal(
       checkoutQuoteError(new Error("[CONVEX A(checkout:priceQuote)] [Request ID: bdc65e65914bbebb] Server Error Called by client"), "Could not calculate this rental total."),
       "Could not calculate this rental total.",
@@ -56,6 +58,7 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     const checkoutPage = fs.readFileSync(`${__dirname}/../src/app/checkout/page.tsx`, "utf8");
     const cartPage = fs.readFileSync(`${__dirname}/../src/app/cart/page.tsx`, "utf8");
     const cartDrawer = fs.readFileSync(`${__dirname}/../src/components/cart/CartDrawer.tsx`, "utf8");
+    const cartProvider = fs.readFileSync(`${__dirname}/../src/components/cart/CartProvider.tsx`, "utf8");
     for (const file of [
       "src/components/Recommendations.tsx",
       "src/components/cart/CartItemDates.tsx",
@@ -67,6 +70,8 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
       assert.match(source, /checkoutQuoteError\(/, `${file} must sanitize quote action failures`);
     }
     assert.match(checkoutPage, /checkout\.enabled && !componentSelection && quoteError/);
+    assert.match(checkoutPage, /setErr\(checkoutQuoteError\(e,/);
+    assert.match(cartProvider, /checkoutQuoteError\(error, fallback\)/, "basket quote calls must sanitize internal Convex errors before exposing them to UI callers");
     assert.match(cartPage, /checkoutAvailable && quoteError &&/);
     assert.match(cartDrawer, /checkoutAvailable && error &&/);
 
