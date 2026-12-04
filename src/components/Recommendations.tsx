@@ -15,6 +15,7 @@ import { addDaysIso, rentalDayMs as dayMs } from "@/lib/dates";
 import { rentalPricingDays } from "../../shared/rentalDuration";
 import { IconCheck, IconPlus } from "@/components/icons";
 import { quoteWhileRentalCheckoutEnabled } from "../../shared/checkoutQuoteGate";
+import { checkoutQuoteError } from "../../shared/checkoutQuoteError";
 
 type PricedRecommendation = { id: string; total: number; dailyRate: number };
 type RecommendationPreview = { key: string; items: PricedRecommendation[]; total: number; saving: number; days: number };
@@ -170,7 +171,7 @@ export function Recommendations({
           if (requestId === quoteRequest.current) setPreview(result);
         })
         .catch((reason) => {
-          if (requestId === quoteRequest.current) setQuoteError(reason instanceof Error ? reason.message : "Could not check this rental price.");
+          if (requestId === quoteRequest.current) setQuoteError(checkoutQuoteError(reason, "Could not check this rental price."));
         })
         .finally(() => {
           if (requestId === quoteRequest.current) setQuoteLoading(false);
@@ -227,7 +228,7 @@ export function Recommendations({
       setSelected(new Set());
       setExtraDays(0);
     } catch (reason) {
-      if (mounted.current) setAddError(reason instanceof Error ? reason.message : "Could not add the selected items. Please try again.");
+      if (mounted.current) setAddError(checkoutQuoteError(reason, "Could not add the selected items. Please try again."));
     } finally {
       addInFlight.current = false;
       if (mounted.current) setAdding(false);

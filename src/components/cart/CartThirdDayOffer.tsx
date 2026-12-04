@@ -13,6 +13,7 @@ import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useCart, type CartItem } from "./CartProvider";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 
 type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number; days: number };
 type AppliedDuration = { context: string; saving: number };
@@ -106,7 +107,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
       }
     } catch (reason) {
       if (mounted.current && quoteEnabledRef.current && !silent) {
-        setError(reason instanceof Error ? reason.message : "Could not check this rental duration.");
+        setError(checkoutQuoteError(reason, "Could not check this rental duration."));
         setFailedChange(change);
       }
     } finally {
