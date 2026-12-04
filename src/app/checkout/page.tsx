@@ -819,7 +819,7 @@ export default function CheckoutPage() {
       } else if(agreementRequest.current===acceptanceAttempt) {
         setRecovery({key:recoveryKey,acceptance:acceptanceAttempt});
       }
-      setErr(typeof e?.data?.message === "string" ? e.data.message : e?.message ?? "Something went wrong");
+      setErr(checkoutQuoteError(e, "Checkout couldn't start. Please try again."));
       setBusy(false);
     }
   }

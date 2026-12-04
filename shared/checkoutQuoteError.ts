@@ -9,6 +9,12 @@ export function checkoutQuoteError(error: unknown, fallback: string): string {
     if (typeof data === "object" && data !== null && "code" in data && data.code === "CHECKOUT_PAUSED") {
       return RENTAL_CHECKOUT_PAUSED_MESSAGE;
     }
+    if (typeof data === "object" && data !== null && "message" in data && typeof data.message === "string") {
+      if (/^\[CONVEX [A-Z]\([^)]*\)\](?:\s+\[Request ID:[^\]]+\])?\s+Server Error Called by client$/i.test(data.message.trim())) {
+        return fallback;
+      }
+      return data.message;
+    }
   }
   if (error instanceof Error) {
     if (/^\[CONVEX [A-Z]\([^)]*\)\](?:\s+\[Request ID:[^\]]+\])?\s+Server Error Called by client$/i.test(error.message.trim())) {
