@@ -3,8 +3,9 @@ import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { legalVersionForPolicy } from "../../../shared/legalVersioning";
+import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../../../shared/checkoutQuoteGate";
 import { COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS } from "@/lib/legal";
-export const CHECKOUT_PAUSED_MESSAGE = "Checkout is temporarily paused because we can’t confirm equipment availability. Your basket is saved.";
+export const CHECKOUT_PAUSED_MESSAGE = RENTAL_CHECKOUT_PAUSED_MESSAGE;
 export function useCheckoutStatus(mode: "rental" | "membership" = "rental") {
   const config = useQuery(api.settings.get, {});
   const version = config ? legalVersionForPolicy(config) : null;
