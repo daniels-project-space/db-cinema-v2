@@ -12,6 +12,7 @@ import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
 import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary, CHECKOUT_PAUSED_MESSAGE } from "@/components/cart/CheckoutStatus";
@@ -145,6 +146,8 @@ export default function CheckoutPage() {
   const account = useAccount();
   const promo = usePromo(eligibleSubtotal);
   const checkout = useCheckoutStatus();
+  const checkoutEnabledRef = useRef(checkout.enabled);
+  checkoutEnabledRef.current = checkout.enabled;
   const checkoutSettings=useQuery(api.settings.get,{});
   const creditAvailability=useCreditBalance(account.token&&account.me?account.token:null);
   const start = useAction(api.checkout.start);
@@ -501,7 +504,7 @@ export default function CheckoutPage() {
     if (!draftReady || !priceArgs.items.length || (fulfilment === "delivery" && (!deliveryQuoteCurrent || !quotedPostcode))) return;
     let cancelled = false;
     const timer = setTimeout(() => {
-      getPriceQuote(priceArgs).then((value) => {
+      void quoteWhileRentalCheckoutEnabled(checkoutEnabledRef.current, () => getPriceQuote(priceArgs)).then((value) => {
         if (!cancelled) {
           if (!membership && value.recommendations?.length) membershipRecommendationCache.current={offerContext,recommendations:value.recommendations};
           setQuoted({ key: quoteKey, offerContext, value });

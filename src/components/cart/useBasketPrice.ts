@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { rentalDayMs as dayMs } from "@/lib/dates";
@@ -8,7 +8,10 @@ import { useAccount } from "../account/AccountProvider";
 import { useLondonRentalDay } from "./useLondonRentalDay";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 export function useBasketPrice(enabled = false, resetPreference = true, pickupTime = "", returnTime = "") {
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const rentalDay = useLondonRentalDay();
   const cart = useCart(),
     account = useAccount(),
@@ -51,7 +54,7 @@ export function useBasketPrice(enabled = false, resetPreference = true, pickupTi
     let cancelled = false;
     setError(null);
     const timer = setTimeout(() => {
-      priceQuote(args)
+      void quoteWhileRentalCheckoutEnabled(enabledRef.current, () => priceQuote(args))
         .then((quote) => {
           if (!cancelled) {
             setResult({ key, offerContext, quote });

@@ -4,9 +4,23 @@ const path = require("node:path");
 const { load, setMock } = require("./lib/rentalTestHarness.cjs");
 
 let quoteCalls = 0;
+let enabledRef;
+let effectCleanup = null;
+const scheduledCallbacks = [];
+const originalSetTimeout = global.setTimeout;
+const originalClearTimeout = global.clearTimeout;
+global.setTimeout = callback => {
+  scheduledCallbacks.push(callback);
+  return scheduledCallbacks.length;
+};
+global.clearTimeout = () => {};
 setMock("react", {
-  useEffect: effect => effect(),
+  useEffect: effect => {
+    effectCleanup?.();
+    effectCleanup = effect() ?? null;
+  },
   useState: initial => [initial, () => {}],
+  useRef: initial => enabledRef ??= { current: initial },
 });
 setMock("convex/react", {
   useAction: () => async () => {
@@ -33,19 +47,26 @@ setMock("../../../shared/membershipSelection", {
 });
 
 const { useBasketPrice } = load("src/components/cart/useBasketPrice.ts");
-const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 (async () => {
   const paused = useBasketPrice(false);
   assert.equal(paused.quote, null);
   assert.equal(paused.loading, false);
-  await wait(250);
+  assert.equal(scheduledCallbacks.length, 0, "initially paused carts do not schedule quote work");
   assert.equal(quoteCalls, 0, "paused carts must not request or retry a basket quote");
 
   const enabled = useBasketPrice(true);
   assert.equal(enabled.loading, true);
-  await wait(250);
+  scheduledCallbacks.shift()();
+  await Promise.resolve();
   assert.equal(quoteCalls, 1, "an open checkout must still obtain its authoritative quote");
+
+  useBasketPrice(true);
+  const staleDebouncedQuote = scheduledCallbacks.shift();
+  useBasketPrice(false);
+  staleDebouncedQuote();
+  await Promise.resolve();
+  assert.equal(quoteCalls, 1, "pausing before a dequeued debounce callback must suppress its stale quote request");
 
   const cartPage = fs.readFileSync(path.join(__dirname, "../src/app/cart/page.tsx"), "utf8");
   const drawer = fs.readFileSync(path.join(__dirname, "../src/components/cart/CartDrawer.tsx"), "utf8");
@@ -57,6 +78,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   assert.match(drawer, /CartItemDates item=\{it\} quoteEnabled=\{checkoutAvailable\}/, "drawer date editor follows server and client checkout readiness");
   const checkoutPage = fs.readFileSync(path.join(__dirname, "../src/app/checkout/page.tsx"), "utf8");
   assert.match(checkoutPage, /NextAvailableRentalOptions lineIndices=\{unavailableLineIndices\} quoteEnabled=\{checkout\.enabled\}/, "next-available date shifts follow rental checkout readiness");
+  assert.match(checkoutPage, /quoteWhileRentalCheckoutEnabled\(checkoutEnabledRef\.current,\s*\(\) => getPriceQuote\(priceArgs\)\)/, "checkout's primary quote checks the latest readiness at dispatch");
+  const basketPrice = fs.readFileSync(path.join(__dirname, "../src/components/cart/useBasketPrice.ts"), "utf8");
+  assert.match(basketPrice, /quoteWhileRentalCheckoutEnabled\(enabledRef\.current,\s*\(\) => priceQuote\(args\)\)/, "basket preview checks the latest readiness at dispatch");
   for (const file of [
     "../src/components/cart/CartProvider.tsx",
     "../src/components/cart/CartItemDates.tsx",
@@ -67,8 +91,11 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");
     assert.match(source, /quoteWhileRentalCheckoutEnabled/, `${path.basename(file)} must share the fail-closed quote guard`);
   }
-  console.log("PASS cart quote pause: paused cart surfaces make no quote call; enabled checkout still quotes.");
+  console.log("PASS cart quote pause: a pause during debounce suppresses stale quotes; enabled checkout still quotes.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;
+}).finally(() => {
+  global.setTimeout = originalSetTimeout;
+  global.clearTimeout = originalClearTimeout;
 });
