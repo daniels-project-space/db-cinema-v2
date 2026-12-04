@@ -15,6 +15,7 @@ import { assertCheckoutTimeMode, selectSharedTimePair } from "../../../shared/ch
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { useAsyncCartAction } from "./useAsyncCartAction";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 
 type CommonTimeSlots = {
   pickupSlots?: string[];
@@ -105,7 +106,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         assertCheckoutTimeMode(modeVersion, timeMode.current.version);
         await cart.updateDatesAsync(item.key, item.start, item.end, quote.items[index].total, pickup, returned, "Default times applied to the new item.", { expectedBasket: defaultSnapshot });
       } catch (reason) {
-        if (quoteEnabledRef.current) setError(reason instanceof Error ? reason.message : "Could not check the default times. Choose another time or retry.");
+        if (quoteEnabledRef.current) setError(checkoutQuoteError(reason, "Could not check the default times. Choose another time or retry."));
       } finally { setBusy(false); }
     })();
   }, [defaultSnapshot, defaultTimes?.pickupTime, defaultTimes?.returnTime, item.key, item.pickupTime, item.returnTime, useSharedTimes, retryDefault, busy, pricingContext, quoteEnabled]);
@@ -170,7 +171,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
       }
       if (notice) onNotice?.(notice);
     } catch (e) {
-      if (quoteEnabledRef.current) setError(e instanceof Error ? e.message : "Could not update this rental time.");
+      if (quoteEnabledRef.current) setError(checkoutQuoteError(e, "Could not update this rental time."));
     } finally {
       setBusy(false);
     }

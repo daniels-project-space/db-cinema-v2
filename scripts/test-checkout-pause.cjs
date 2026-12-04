@@ -56,6 +56,16 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     const checkoutPage = fs.readFileSync(`${__dirname}/../src/app/checkout/page.tsx`, "utf8");
     const cartPage = fs.readFileSync(`${__dirname}/../src/app/cart/page.tsx`, "utf8");
     const cartDrawer = fs.readFileSync(`${__dirname}/../src/components/cart/CartDrawer.tsx`, "utf8");
+    for (const file of [
+      "src/components/Recommendations.tsx",
+      "src/components/cart/CartItemDates.tsx",
+      "src/components/cart/CartItemTimes.tsx",
+      "src/components/cart/CartThirdDayOffer.tsx",
+      "src/components/checkout/NextAvailableRentalOptions.tsx",
+    ]) {
+      const source = fs.readFileSync(`${__dirname}/../${file}`, "utf8");
+      assert.match(source, /checkoutQuoteError\(/, `${file} must sanitize quote action failures`);
+    }
     assert.match(checkoutPage, /checkout\.enabled && !componentSelection && quoteError/);
     assert.match(cartPage, /checkoutAvailable && quoteError &&/);
     assert.match(cartDrawer, /checkoutAvailable && error &&/);

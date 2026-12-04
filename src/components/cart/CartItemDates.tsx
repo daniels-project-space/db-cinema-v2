@@ -13,6 +13,7 @@ import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelea
 import { useAccount } from "@/components/account/AccountProvider";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 
 export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; quoteEnabled?: boolean }) {
   const cart = useCart(), convex = useConvex(), priceQuote = useAction(api.checkout.priceQuote), refreshStock = useAction(api.sync.refreshCartStock);
@@ -70,7 +71,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       if (quote.items.length !== quotedLines.length || quote.items.some((line, index) => line.listingId !== String(quotedLines[index].listingId) || line.start !== quotedLines[index].start || line.end !== quotedLines[index].end || (line.pickupTime ?? "") !== (quotedLines[index].pickupTime ?? "") || (line.returnTime ?? "") !== (quotedLines[index].returnTime ?? "") || (line.offerType ?? "") !== (quotedLines[index].offerType ?? "")) || !quotedItem || !Number.isFinite(quotedItem.total) || quotedItem.total < 0) throw Error("The updated rental price could not be checked. Please try again.");
       await cart.updateDatesAsync(item.key, start, end, quotedItem.total, pickupTime, returnTime, undefined, { expectedBasket, expectedPricing, preserveMembership: true });
       setOpen(false);
-    } catch (e) { setError(e instanceof Error ? e.message : "Couldn't update dates. Please try again."); }
+    } catch (e) { setError(checkoutQuoteError(e, "Couldn't update dates. Please try again.")); }
     finally { setBusy(false); }
   }
 

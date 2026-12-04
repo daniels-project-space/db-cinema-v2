@@ -10,6 +10,7 @@ import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useAccount } from "@/components/account/AccountProvider";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 
 type Suggestion = { start: number; end: number; pickupTime: string; returnTime: string };
 type Result = { lineIndex: number; currentlyAvailable: boolean; suggestion: Suggestion | null; searchedDays: number; stockStatus?: "refresh_required" | "listing_unconfirmed" };
@@ -130,7 +131,7 @@ export function NextAvailableRentalOptions({ lineIndices, quoteEnabled = false }
         { preserveMembership: true, expectedBasket, expectedPricing },
       );
     } catch (error) {
-      setErrors((current) => ({ ...current, [group.key]: error instanceof Error ? error.message : "Could not move this rental. Please try again." }));
+      setErrors((current) => ({ ...current, [group.key]: checkoutQuoteError(error, "Could not move this rental. Please try again.") }));
     } finally {
       setBusyKey(null);
     }
