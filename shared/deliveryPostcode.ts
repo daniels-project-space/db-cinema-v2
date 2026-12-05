@@ -22,3 +22,12 @@ export function deliveryAddressMatchesPostcode(address: string, postcode: string
   const normalizedPostcode = normalizeDeliveryPostcode(postcode);
   return address.trim().length >= 10 && !!normalizedPostcode && normalizedPostcode === postcodeFromAddress(address);
 }
+
+export function checkoutDeliveryQuoteAddressGate(fulfilment: "pickup" | "delivery", address: string | undefined, postcode: string | undefined) {
+  const fullAddressMatches = fulfilment !== "delivery" || deliveryAddressMatchesPostcode(address ?? "", postcode ?? "");
+  return {
+    allowIncompleteAddressEstimate: fulfilment === "delivery" && !fullAddressMatches,
+    issueQuoteProof: fullAddressMatches,
+    deliveryAddressRequired: fulfilment === "delivery" && !fullAddressMatches,
+  };
+}

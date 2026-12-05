@@ -57,6 +57,7 @@ import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION, guestMembershipA
 import { assertOwnerReturnClaimToken } from "./lib/ownerReturnClaim";
 import { toPence as pence } from "./lib/pricing";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../shared/checkoutQuoteGate";
+import { checkoutDeliveryQuoteAddressGate } from "../shared/deliveryPostcode";
 
 const subActive = (status: string) => status === "active" || status === "trialing";
 const deliveryDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
@@ -155,20 +156,22 @@ export const priceQuote = action({
     const checkoutSettings = await ctx.runQuery(api.settings.get, {});
     if (checkoutSettings.rentalCheckoutEnabled !== true)
       throw new ConvexError({ code: "CHECKOUT_PAUSED", message: RENTAL_CHECKOUT_PAUSED_MESSAGE });
+    const deliveryAddressGate = checkoutDeliveryQuoteAddressGate(a.fulfilment, a.address, a.deliveryPostcode);
+    const priceOptions = { allowIncompleteDeliveryAddress: deliveryAddressGate.allowIncompleteAddressEstimate };
     const priceInput = {
       ...a,
       items: a.items.map(item => ({ ...item, title: item.title ?? "Rental item", total: item.total ?? 0, deposit: item.deposit ?? 0 })),
     };
     const price = await calculateRentalPrice(ctx, {
       ...priceInput, customer: { email: a.customerEmail },
-    });
+    }, undefined, priceOptions);
     assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
-    const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:undefined}) : price;
+    const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:undefined}, undefined, priceOptions) : price;
     const netSaving = (preview: typeof price) => Math.round(((base.totalDue-base.depositAmount) - (preview.totalDue-preview.depositAmount+preview.membershipFee))*100)/100;
     const recommendations = (membershipActiveNow(price.acct) ? [] : await Promise.all(TIERS.filter(tier => Math.round((base.subtotal-base.totalReduction+base.deliveryFee)*100) >= MEMBERSHIP_BASKET_MINIMUM[tier.key]*100).map(async tier => {
       const intros: ("trial"|"none")[] = ["none"];
       const offers = await Promise.all(intros.map(async intro => {
-        const preview = await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:{tier:tier.key,intro}});
+        const preview = await calculateRentalPrice(ctx, {...priceInput, customer:{email:a.customerEmail}, selectedMembership:{tier:tier.key,intro}}, undefined, priceOptions);
         if (stripeCheckoutLineLimitExceeded(preview, true)) return null;
         const rentalSaving = Math.round((base.subtotal-base.totalReduction-preview.subtotal+preview.totalReduction)*100)/100;
         const deliverySaving = base.deliveryFee-preview.deliveryFee;
@@ -188,7 +191,7 @@ export const priceQuote = action({
         ? {tier:activeTier.key,netSaving:membershipNetSaving,state:"current"}
         : recommended ? {tier:recommended.tier,netSaving:recommended.netSaving,state:"join"} : null;
     return {
-      quoteProof: issueCheckoutQuoteProof(price, a, process.env.INVOICE_SECRET),
+      ...(deliveryAddressGate.issueQuoteProof ? { quoteProof: issueCheckoutQuoteProof(price, a, process.env.INVOICE_SECRET) } : {}),
       quoteSemantic: checkoutQuoteSemantic(price, a),
       recommendations,
       membershipOffer,
