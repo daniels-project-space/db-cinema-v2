@@ -38,6 +38,8 @@ jobs:
         run: node scripts/check-stock-backend.cjs
       - name: Verify rental checkout release readiness
         run: node scripts/test-checkout-release-readiness.cjs
+      - name: Verify delivery quote previews remain payment-gated
+        run: node scripts/test-checkout-delivery-address-gate.cjs
       - name: Verify guarded basket and verification lifecycle contracts
         run: |
           node scripts/test-guest-basket-ingress.cjs

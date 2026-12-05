@@ -128,7 +128,7 @@ function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalN
 }
 
 /** One authoritative calculation for the on-page quote and Stripe checkout. */
-export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?:DeliveryPreview): Promise<RentalPrice> {
+export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?:DeliveryPreview, options: {allowIncompleteDeliveryAddress?:boolean} = {}): Promise<RentalPrice> {
   assertCheckoutLineLimit(a.items);
   a = normalizeReplacementRentalTimes(a);
   assertCheckoutLineShape(a.items);
@@ -251,7 +251,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   let deliveryGroups: RentalPrice["deliveryGroups"] = [];
   if (a.fulfilment === "delivery") {
     const postcode = postcodeFromAddress(a.deliveryPostcode ?? "");
-    if (!preview && !deliveryAddressMatchesPostcode(a.address ?? "", a.deliveryPostcode ?? ""))
+    if (!preview && !options.allowIncompleteDeliveryAddress && !deliveryAddressMatchesPostcode(a.address ?? "", a.deliveryPostcode ?? ""))
       throw new Error("Enter the full delivery address with the same postcode used for the quote.");
     const groups=groupDeliveryItems(items);
     const deliveryLegs = a.deliveryLegs ?? "round_trip";
