@@ -22,7 +22,7 @@ import { useBasketPrice } from "@/components/cart/useBasketPrice";
 import { useRentalPickupClockHour } from "@/components/cart/useLondonRentalDay";
 import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
-import { needsClockRepair, shouldStartSharedCheckoutTimes } from "../../../shared/checkoutTimeSelection";
+import { needsClockRepair, nextBasketPickupExpiry, shouldStartSharedCheckoutTimes, validBasketClocks } from "../../../shared/checkoutTimeSelection";
 import { verificationPickupInstants } from "../../../shared/rentalWindow";
 import { useCartStockCheck } from "@/components/cart/useCartStockCheck";
 import { CartStockNotice } from "@/components/cart/CartStockNotice";
@@ -148,6 +148,27 @@ export default function CheckoutPage() {
   const pickupClockHour = useRentalPickupClockHour();
   const rentalDay = londonDateKey(pickupClockHour);
   const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, prepareVersionedBasket, executeVersionedBasket, removeManyAsync } = useCart();
+  const [clockRepairCutoff, setClockRepairCutoff] = useState(() => Date.now());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function refresh() {
+      clearTimeout(timer);
+      const now = Date.now();
+      setClockRepairCutoff(now);
+      const next = nextBasketPickupExpiry(items, now);
+      if (next !== undefined) timer = setTimeout(refresh, next - now);
+    }
+    refresh();
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [items, rentalDay]);
   const account = useAccount();
   const promo = usePromo(eligibleSubtotal);
   const checkout = useCheckoutStatus();
@@ -196,8 +217,12 @@ export default function CheckoutPage() {
     previousOpenStep.current = openStep;
     document.querySelector<HTMLButtonElement>(`[data-testid="checkout-step-heading-${openStep}"]`)?.focus();
   }, [openStep]);
-  const firstItemNeedingTimes = items.findIndex(item => !item.pickupTime || !item.returnTime || needsClockRepair(item));
+  const firstClockRepairKey = items.find(item => needsClockRepair(item, clockRepairCutoff))?.key;
+  const firstItemNeedingTimes = items.findIndex(item => item.start < rentalDay ||
+    !item.pickupTime || !item.returnTime || needsClockRepair(item, clockRepairCutoff));
   const allItemTimes = items.length > 0 && firstItemNeedingTimes === -1;
+  const pickupScheduleExpired = items.some(item =>
+    item.start < rentalDay || validBasketClocks(item, clockRepairCutoff).pickupExpired);
   const sharedTimesMismatch = sharedRentalTimes && items.length > 1 && allItemTimes && items.some(item => item.pickupTime !== items[0].pickupTime || item.returnTime !== items[0].returnTime);
   const effectivePickupTime=allItemTimes?[...items].sort((a,b)=>(a.start+" "+a.pickupTime).localeCompare(b.start+" "+b.pickupTime))[0].pickupTime!:"";
   const effectiveReturnTime=allItemTimes?[...items].sort((a,b)=>(b.end+" "+b.returnTime).localeCompare(a.end+" "+a.returnTime))[0].returnTime!:"";
@@ -253,7 +278,7 @@ export default function CheckoutPage() {
   const agreementRequest = useRef<string | null>(null);
   const signatureLimit = useRef<number | null>(null);
   const signedContext = useRef<string | null>(null);
-  const resetRentalAcceptance = () => {
+  const resetRentalAcceptance = useCallback(() => {
     setDeliveryAgreed(false);
     setAgreed(false);
     setSignature("");
@@ -261,7 +286,14 @@ export default function CheckoutPage() {
     signedContext.current = null;
     agreementRequest.current = null;
     setRecovery(null);
-  };
+  }, []);
+  useEffect(() => {
+    if (!pickupScheduleExpired) return;
+    resetRentalAcceptance();
+    setAcceptedDeliveryKey(null);
+    setSecurityConsentContext(null);
+    setOpenStep(step => step === "03" ? "02" : step);
+  }, [pickupScheduleExpired, resetRentalAcceptance]);
   const changeDeliveryPostcode = (value: string) => {
     if (value !== deliveryPostcode) {
       setDq(null);
@@ -1114,7 +1146,7 @@ export default function CheckoutPage() {
                   const replacementIndex=replacementLeader?items.findIndex(candidate=>candidate.key===replacementLeader.key):-1;
                   const alternativesHref=replacementIndex>=0&&!canRecover?`#checkout-alternatives-${replacementIndex}`:needsScheduleAlternatives?"#checkout-schedule-alternatives":unavailableItems.length>0&&!canRecover?"#checkout-unavailable-alternatives":"/cart";
                   return <div className={styles.scheduleItem} key={`${item.listingId}|${item.start}|${index}`}>
-                    <CartItemTimes item={item} customerEmail={email} delivery={fulfilment==="delivery"} deliveryLegs={deliveryLegs} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} pickupClockHour={item.start <= rentalDay ? pickupClockHour : undefined} unavailable={!canRecover&&(commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false)} alternativesHref={alternativesHref} quoteEnabled={checkout.enabled}/>
+                    <CartItemTimes item={item} customerEmail={email} delivery={fulfilment==="delivery"} deliveryLegs={deliveryLegs} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} pickupClockHour={item.start <= rentalDay ? pickupClockHour : undefined} clockRepairCutoff={clockRepairCutoff} firstClockRepairKey={firstClockRepairKey} unavailable={!canRecover&&(commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false)} alternativesHref={alternativesHref} quoteEnabled={checkout.enabled}/>
                     <div className={styles.schedulePrice}><CartThirdDayOffer item={item} currentTotal={currentQuote?.items[index]?.total ?? item.total} customerEmail={email} quoteEnabled={checkout.enabled}/></div>
                     {replacementIndex===index&&!canRecover&&<div id={`checkout-alternatives-${index}`} data-testid="checkout-item-replacements" className="mt-3 scroll-mt-24"><ReplacementSets item={item} onReviewComponent={reviewComponent}/></div>}
                   </div>;

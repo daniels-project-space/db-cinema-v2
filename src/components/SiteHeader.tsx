@@ -186,7 +186,9 @@ export function SiteHeader() {
     <>
       <header
         className={`sticky top-0 z-40 transition-[background-color,border-color,box-shadow] duration-500 ${
-          scrolled
+          pathname === "/checkout"
+            ? "border-b border-white/[0.07] bg-[#060608]"
+            : scrolled
             ? "border-b border-white/[0.07] bg-[#060608]/95 shadow-[0_12px_40px_-20px_rgba(0,0,0,0.8)]"
             : "border-b border-transparent bg-transparent"
         }`}

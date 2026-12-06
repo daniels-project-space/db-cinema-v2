@@ -1,19 +1,41 @@
 import { dayMs, isCalendarDate } from "../src/lib/dates";
-import { isAllowedReturnTime } from "./rentalWindow";
+import { isAllowedReturnTime, londonRentalInstant } from "./rentalWindow";
 import { rentalPricingDays } from "./rentalDuration";
+import { londonDateKey } from "./sameDayRentalFee";
 
 export type SharedTimePair = { pickupTime: string; returnTime: string };
 type BasketClocks = { start: string; end: string; pickupTime?: string; returnTime?: string };
 
-export function validBasketClocks(item: BasketClocks) {
+export function nextBasketPickupExpiry(items: readonly BasketClocks[], now: number): number | undefined {
+  const today = londonDateKey(now);
+  let next: number | undefined;
+  for (const { start, pickupTime } of items) {
+    if (start !== today || !pickupTime || !isAllowedReturnTime(pickupTime)) continue;
+    const instant = londonRentalInstant(dayMs(start), pickupTime);
+    if (instant > now && (next === undefined || instant < next)) next = instant;
+  }
+  return next;
+}
+
+export function validBasketClocks(item: BasketClocks, cutoff?: number) {
   const pickupTime = item.pickupTime && isAllowedReturnTime(item.pickupTime) ? item.pickupTime : undefined;
   const returnTime = item.returnTime && isAllowedReturnTime(item.returnTime) ? item.returnTime : undefined;
   const invalidOrder = item.start === item.end && !!pickupTime && !!returnTime && returnTime <= pickupTime;
-  return { pickupTime, returnTime: invalidOrder ? undefined : returnTime, invalidOrder };
+  const sameDayCutoff = cutoff !== undefined && item.start === londonDateKey(cutoff) ? cutoff : undefined;
+  const pickupExpired = sameDayCutoff !== undefined && !!pickupTime &&
+    londonRentalInstant(dayMs(item.start), pickupTime) <= sameDayCutoff;
+  const returnExpired = sameDayCutoff !== undefined && pickupExpired && item.start === item.end && !!returnTime &&
+    londonRentalInstant(dayMs(item.end), returnTime) <= sameDayCutoff;
+  return {
+    pickupTime: pickupExpired ? undefined : pickupTime,
+    returnTime: invalidOrder || returnExpired ? undefined : returnTime,
+    invalidOrder,
+    pickupExpired,
+  };
 }
 
-export function needsClockRepair(item: BasketClocks) {
-  const clocks = validBasketClocks(item);
+export function needsClockRepair(item: BasketClocks, cutoff?: number) {
+  const clocks = validBasketClocks(item, cutoff);
   return clocks.pickupTime !== (item.pickupTime || undefined) || clocks.returnTime !== (item.returnTime || undefined);
 }
 

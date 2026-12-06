@@ -210,6 +210,33 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await client.evaluate(`window.releaseHeldQuote()`);
     await until(`document.body.innerText.includes('Schedule setting changed while checking the price')`);
     assert.equal(await client.evaluate(`localStorage.getItem('dbc_cart_v1')`),before,'A stale quote cannot mutate the basket after switching away and back');
-    console.log('PASS synthetic ready checkout: back-to-basket and checkout buttons preserve the contact draft across a cart edit; real cart, time picker, date editor, consent and signature checks. No payment or production gate changed.');
+    await client.evaluate(`localStorage.setItem('dbc_cart_v1',JSON.stringify([{key:'early',listingId:'fixture',title:'Fixture camera',start:'2030-11-06',end:'2030-11-07',pickupTime:'10:15',returnTime:'18:00',days:2,total:100,deposit:800}]))`);
+    await client.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`
+      if (location.search === '?expiry-on-agreements') {
+        let now=Date.parse('2030-11-06T10:14:17Z');
+        Date.now=()=>now;
+        const schedule=window.setTimeout.bind(window);
+        window.setTimeout=(callback,delay,...args)=>{
+          if (delay===43_000) window.runPickupExpiry=()=>{now+=43_000;callback(...args)};
+          return schedule(callback,delay,...args);
+        };
+      }
+    `});
+    await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?expiry-on-agreements`});
+    await until(`!!window.runPickupExpiry&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    await fill('co-email','fixture@example.invalid');await fill('co-name','Fixture Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London');await fill('co-billing-postcode','SW1A 1AA');
+    await until(`!document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
+    await until(`!!document.querySelector('[data-step="03"]:not([hidden])')&&document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    if (!await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`)) await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
+    await fill('co-sig','Fixture Renter');
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+    await client.evaluate(`window.runPickupExpiry()`);
+    await until(`!!document.querySelector('[data-step="02"]:not([hidden])')&&JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].pickupTime===undefined`);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false,'The expiry invalidates the signed agreement');
+    assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'','The expired schedule clears the signature');
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'No payment is possible before selecting another pickup');
+    assert.equal(await client.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].returnTime`),'18:00','The selected return stays intact');
+    console.log('PASS synthetic ready checkout: date edits and scope races preserve the basket correctly, fresh consent is required, and exact pickup expiry reopens Fulfilment from Agreements.');
   } finally {if(client)client.close();if(chrome.exitCode===null&&chrome.signalCode===null){process.kill(-chrome.pid,'SIGTERM');await new Promise(resolve=>chrome.once('exit',resolve))}server.close();await fs.promises.rm(temporary,{recursive:true,force:true,maxRetries:30,retryDelay:200})}
 })().catch(error=>{console.error(error);process.exitCode=1});

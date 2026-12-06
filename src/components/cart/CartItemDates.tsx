@@ -8,6 +8,8 @@ import type { Id } from "@cvx/_generated/dataModel";
 import { addDaysIso, rentalDayMs as dayMs, isCalendarDate } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { isRentalDayCount, rentalPricingDays } from "../../../shared/rentalDuration";
+import { validBasketClocks } from "../../../shared/checkoutTimeSelection";
+import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { type CartItem, useCart } from "./CartProvider";
 import { stockDisplayState } from "@/lib/stockDisplayState";
@@ -18,6 +20,36 @@ import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGa
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 import { accessoryOfferRecovery, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
 import { CheckoutAccessoryRecovery } from "../checkout/CheckoutAccessoryRecovery";
+import { useRentalPickupClockHour } from "./useLondonRentalDay";
+
+function dateEditQuoteLines(items: CartItem[], key: string, start: string, end: string, now: number) {
+  const today = londonDateKey(now);
+  return items.flatMap(line => {
+    const editing = line.key === key;
+    const { pickupExpired, pickupTime, returnTime } = validBasketClocks(line, now);
+    if (!editing && (line.start < today || pickupExpired)) return [];
+    const keepTimes = !editing || (start === line.start && end === line.end);
+    return [{
+      key: line.key,
+      listingId: line.listingId as Id<"listings">,
+      title: line.title,
+      start: dayMs(editing ? start : line.start),
+      end: dayMs(editing ? end : line.end),
+      pickupTime: keepTimes ? pickupTime : undefined,
+      returnTime: keepTimes ? returnTime : undefined,
+      siblingClocksNeedReview: !editing && (pickupTime !== line.pickupTime || returnTime !== line.returnTime),
+      qty: 1,
+      total: line.total,
+      deposit: line.deposit,
+      offerType: line.offerType,
+    }];
+  });
+}
+
+function dateEditStockLines(lines: ReturnType<typeof dateEditQuoteLines>) {
+  return lines.map(({ listingId, start, end, pickupTime, returnTime }) =>
+    ({ listingId, start, end, pickupTime, returnTime }));
+}
 
 export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; quoteEnabled?: boolean }) {
   const cart = useCart(), convex = useConvex(), priceQuote = useAction(api.checkout.priceQuote), refreshStock = useAction(api.sync.refreshCartStock);
@@ -28,7 +60,8 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
   const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [refreshing, setRefreshing] = useState(false), [refreshError, setRefreshError] = useState<string | null>(null);
   const [restartSubscription, setRestartSubscription] = useState(false);
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
+  const pickupClockHour = useRentalPickupClockHour();
+  const today = londonDateKey(pickupClockHour);
   const ukDate = (value: string) => isCalendarDate(value)
     ? new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }).format(new Date(`${value}T00:00:00Z`))
     : "Choose date";
@@ -38,18 +71,12 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
   const earliestReturn = (validMinimum && isCalendarDate(start)) ? addDaysIso(start, minimumDays - 1) : today;
   const rentalDays = valid ? rentalPricingDays(dayMs(start), dayMs(end)) : 0;
   const meetsMinimum = validMinimum && rentalDays >= minimumDays;
-  const itemIndex = cart.items.findIndex(line => line.key === item.key);
-  const keepChosenTimes = start === item.start && end === item.end;
-  const prospective = useMemo(() => cart.items.map(line => {
-    const editing = line.key === item.key;
-    return {
-      listingId: line.listingId as Id<"listings">,
-      start: dayMs(editing ? start : line.start),
-      end: dayMs(editing ? end : line.end),
-      pickupTime: editing && !keepChosenTimes ? undefined : line.pickupTime,
-      returnTime: editing && !keepChosenTimes ? undefined : line.returnTime,
-    };
-  }), [cart.items, item.key, start, end, keepChosenTimes]);
+  const quoteLines = useMemo(() => dateEditQuoteLines(cart.items, item.key, start, end, Date.now()),
+    [cart.items, item.key, start, end, pickupClockHour]);
+  const prospective = useMemo(() => dateEditStockLines(quoteLines), [quoteLines]);
+  const itemIndex = quoteLines.findIndex(line => line.key === item.key);
+  const remainingExpiredDates = quoteLines.length < cart.items.length;
+  const remainingInvalidTimes = quoteLines.some(line => line.siblingClocksNeedReview);
   const canCheck = RENTAL_DRAFT_RELEASE_READY && quoteEnabled && open && valid && meetsMinimum && itemIndex >= 0;
   const requests = useMemo((): RequestForQueries => {
     if (!canCheck || restartSubscription) return {};
@@ -93,18 +120,33 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       const expectedBasket = cartReplacementSnapshot(cart.items);
       if (!cart.checkoutScope) throw Error("Your account is still loading. Please try again.");
       const expectedPricing = checkoutPaymentFingerprint(cart.items, cart.membership, cart.promo, cart.checkoutScope);
-      const checked = await convex.query(api.availability.forCartLines, { items: prospective }).catch(() => null);
-      const checkedItem = checked?.lines[itemIndex];
+      const currentLines = dateEditQuoteLines(cart.items, item.key, start, end, Date.now());
+      const currentIndex = currentLines.findIndex(line => line.key === item.key);
+      if (currentIndex < 0) throw Error("This item is no longer in your basket.");
+      const needsMoreDates = currentLines.length !== cart.items.length;
+      const needsMoreTimes = currentLines.some(line => line.siblingClocksNeedReview);
+      const partialRepair = needsMoreDates || needsMoreTimes;
+      const checked = await convex.query(api.availability.forCartLines, { items: dateEditStockLines(currentLines) }).catch(() => null);
+      const checkedItem = checked?.lines[currentIndex];
       const checkedState = stockDisplayState(checkedItem);
       if (checkedState === "unknown" || checkedState === "checking") throw Error("Couldn’t confirm stock. Retry the availability check.");
       if (checkedState !== "available") throw Error("This item isn't available with your kit on those dates. Try another date range.");
-      const pickupTime = keepChosenTimes ? item.pickupTime : undefined;
-      const returnTime = keepChosenTimes ? item.returnTime : undefined;
-      const quotedLines = cart.items.map(line => ({ listingId: line.listingId as any, title: line.title, start: dayMs(line.key === item.key ? start : line.start), end: dayMs(line.key === item.key ? end : line.end), pickupTime: line.key === item.key ? pickupTime : line.pickupTime, returnTime: line.key === item.key ? returnTime : line.returnTime, qty: 1, total: line.total, deposit: line.deposit, offerType: line.offerType }));
-      const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabled, () => priceQuote({ items: quotedLines, customerEmail: account.me?.email ?? "", token: account.token && account.me ? account.token : undefined, selectedMembership: cart.membership ? { tier: cart.membership.tier, intro: cart.membership.intro } : undefined, promoCode: cart.promo ?? undefined, fulfilment: "pickup", protection: "verify" }));
-      const quotedItem = quote.items[itemIndex];
+      const { pickupTime, returnTime } = currentLines[currentIndex];
+      // Check the edited dates and get a base estimate while other expired rows still need repair.
+      // Keep every stored row and offer so the complete basket can be repriced once eligible.
+      const quotedLines = currentLines.map(({ key: _key, siblingClocksNeedReview: _review, ...line }) =>
+        partialRepair ? { ...line, offerType: undefined } : line);
+      const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabled, () => priceQuote({
+        items: quotedLines, customerEmail: account.me?.email ?? "", token: account.token && account.me ? account.token : undefined,
+        selectedMembership: !partialRepair && cart.membership ? { tier: cart.membership.tier, intro: cart.membership.intro } : undefined,
+        promoCode: partialRepair ? undefined : cart.promo ?? undefined, fulfilment: "pickup", protection: "verify",
+      }));
+      const quotedItem = quote.items[currentIndex];
       if (quote.items.length !== quotedLines.length || quote.items.some((line, index) => line.listingId !== String(quotedLines[index].listingId) || line.start !== quotedLines[index].start || line.end !== quotedLines[index].end || (line.pickupTime ?? "") !== (quotedLines[index].pickupTime ?? "") || (line.returnTime ?? "") !== (quotedLines[index].returnTime ?? "") || (line.offerType ?? "") !== (quotedLines[index].offerType ?? "")) || !quotedItem || !Number.isFinite(quotedItem.total) || quotedItem.total < 0) throw Error("The updated rental price could not be checked. Please try again.");
-      await cart.updateDatesAsync(item.key, start, end, quotedItem.total, pickupTime, returnTime, undefined, { expectedBasket, expectedPricing, preserveMembership: true });
+      const notice = needsMoreDates ? "Dates saved. Update the remaining expired rentals to get a new basket total."
+        : needsMoreTimes ? "Dates saved. Review the other saved rental times at checkout." : undefined;
+      await cart.updateDatesAsync(item.key, start, end, quotedItem.total, pickupTime, returnTime, notice,
+        { expectedBasket, expectedPricing, preserveMembership: true });
       setOpen(false);
     } catch (e) {
       setAccessoryRecovery(accessoryOfferRecovery(e, cart.items, cart.checkoutScope));
@@ -124,6 +166,10 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
         <label className="min-w-0 text-[10px] text-white/50"><span className="mb-1 flex items-center justify-between gap-1"><span>Return</span><span className="font-medium text-white/75">{ukDate(end)}</span></span><input aria-label={`Return date for ${rentalTitle(item.title)}`} type="date" min={earliestReturn} value={end} disabled={busy} onChange={e => { setEnd(e.target.value); setError(null); }} className="input w-full min-w-0 !px-2 !py-2 text-xs [color-scheme:dark]"/></label>
       </div>
       <p className="mt-2 text-[10px] leading-4 text-white/45" aria-live="polite">{!quoteEnabled ? "Checkout is paused. Your basket is saved." : !valid ? "Choose a valid date range from today onwards." : !validMinimum ? "The minimum rental period needs a fresh listing check." : !meetsMinimum ? `This item requires at least ${minimumDays} rental days. Choose a return on or after ${ukDate(earliestReturn)}.` : !canCheck ? "Availability checks are unavailable." : lookupFailed || stockState === "unknown" ? <>Couldn’t confirm stock yet. <button type="button" onClick={() => void retryAvailability()} disabled={refreshing || restartSubscription} className="underline text-accent-300 disabled:opacity-50">{refreshing || restartSubscription ? "Checking…" : "Retry"}</button></> : stockState === "checking" ? "Checking availability for your kit…" : stockState !== "available" ? "Unavailable with your kit. Try different dates." : `${rentalDays} rental day${rentalDays === 1 ? "" : "s"} · date availability checked. Choose exact times at checkout.`}</p>
+      {canCheck && (remainingExpiredDates || remainingInvalidTimes) && <p role="status" className="mt-1 text-xs text-amber-200">
+        {remainingExpiredDates ? "You can save these dates now. Update the other expired rentals to get a new basket total."
+          : "You can save these dates now and review the other saved rental times at checkout."}
+      </p>}
       {refreshError && <p role="alert" className="mt-1 text-[10px] text-amber-200">{refreshError}</p>}
       {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
       {error && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={cart.items} scope={cart.checkoutScope} removeMany={cart.removeManyAsync} onRemoved={() => { setError(null); setAccessoryRecovery(null); }} />}

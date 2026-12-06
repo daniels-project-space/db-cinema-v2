@@ -18,6 +18,60 @@ async function until(check, label, timeout = 30_000) {
   throw Error(label);
 }
 
+async function checkLayout(browser, { origin, name, anchor, controls, label, widths }) {
+  const screenshotDirectory = process.env.DBC_CHECKOUT_SCREENSHOT_DIR;
+  for (const width of widths) {
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+    const layout = await browser.evaluate(`(async () => {
+      await document.fonts.ready;
+      const label = document.querySelector(${JSON.stringify(label)});
+      const amount = document.querySelector('[data-testid="checkout-due"]');
+      const cookies = document.getElementById("cookie-consent-title");
+      const checkoutContent = amount?.closest("main");
+      const header = document.querySelector("header");
+      const selectors = ${JSON.stringify(controls)};
+      const bounds = Object.fromEntries(selectors.map(selector => {
+        const element = document.querySelector(selector);
+        const rect = element?.getBoundingClientRect();
+        return [selector, rect ? { left: rect.left, right: rect.right, width: rect.width } : null];
+      }));
+      return {
+        location: location.origin + location.pathname,
+        width: innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        bounds,
+        labelFont: label && getComputedStyle(label).fontFamily,
+        amountFont: amount && getComputedStyle(amount).fontFamily,
+        cookiePanelFollowsCheckout: cookies && checkoutContent && cookies.getBoundingClientRect().top >= checkoutContent.getBoundingClientRect().bottom,
+        headerBackground: header && getComputedStyle(header).backgroundColor,
+        fonts: Array.from(document.fonts).filter(face => face.status === "loaded").map(face => face.family),
+      };
+    })()`);
+    const description = `${name} at ${width}px`;
+    assert.equal(layout.location, origin + "/checkout", description);
+    assert.equal(layout.width, width, description);
+    assert(layout.scrollWidth <= width, `${description} page overflows: ${layout.scrollWidth}px`);
+    for (const [selector, rect] of Object.entries(layout.bounds)) {
+      assert(rect && rect.width > 0 && rect.left >= -1 && rect.right <= width + 1,
+        `${description} has an offscreen control ${selector}: ${JSON.stringify(rect)}`);
+    }
+    assert.match(layout.labelFont ?? "", /\bInter\b/, description);
+    assert.match(layout.amountFont ?? "", /JetBrains Mono/, description);
+    assert(layout.fonts.includes("Inter") && layout.fonts.includes("JetBrains Mono"), `${description} is missing the actual font faces`);
+    assert.equal(layout.cookiePanelFollowsCheckout, true, `${description} puts the cookie choices below the checkout form`);
+    assert.equal(layout.headerBackground, "rgb(6, 6, 8)", `${description} keeps the sticky header opaque`);
+    if (screenshotDirectory && (width === 320 || width === 1440)) {
+      await browser.evaluate(`(() => {
+        const heading = document.querySelector(${JSON.stringify(anchor)});
+        scrollTo({top:scrollY + heading.getBoundingClientRect().top - 90,behavior:"instant"});
+      })()`);
+      const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.mkdirSync(screenshotDirectory, { recursive: true });
+      fs.writeFileSync(path.join(screenshotDirectory, `${name}-${width}.png`), Buffer.from(screenshot.data, "base64"));
+    }
+  }
+}
+
 module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, listingId, start, expectedTotal }) {
   assert.equal(new URL(endpoint).hostname, "127.0.0.1", "Browser integration accepts an isolated local backend only");
   const profile = path.join(workspace, "checkout-chrome");
@@ -87,6 +141,10 @@ globalThis.fetch = async (input, init) => {
       }`});
     await browser.cmd("Page.navigate", {url:base + "/cart"});
     await until(() => browser.evaluate(`document.querySelector('[data-cart-dates] > button')?.disabled===false`), "Real cart date editor did not become available", 75_000);
+    await until(() => browser.evaluate(`(() => {
+      const dialog = document.querySelector('[role="dialog"][aria-labelledby="cookie-consent-title"]');
+      return dialog && getComputedStyle(dialog.parentElement).position === "fixed";
+    })()`), "The cart should retain its existing cookie prompt");
     await browser.evaluate(`document.querySelector('[data-cart-dates] > button').click()`);
     await until(() => browser.evaluate(`!!document.querySelector('input[type=date][aria-label^="Return date for"]')`), "Return date control did not open");
     await browser.evaluate(`(()=>{const input=document.querySelector('input[type=date][aria-label^="Return date for"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(end)});input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -103,6 +161,11 @@ globalThis.fetch = async (input, init) => {
     assert(checkout.dates?.includes(formattedEnd), "Checkout shows the edited return date " + formattedEnd);
     assert.equal(checkout.paid, false, "Without payment details or consent the payment button must stay disabled");
     console.log("PASS real browser and local Convex: changed cart dates carried into checkout with the authoritative three-day total of " + formattedTotal + ".");
+    const widths = [320, 390, 768, 1024, 1440];
+    await checkLayout(browser, {
+      origin, name: "checkout-details", widths, anchor: '[data-testid="checkout-step-heading-01"]', label: 'label[for="co-email"]',
+      controls: ["#co-email", "#co-billing-address", '[data-testid="checkout-summary"]'],
+    });
 
     const photo = path.join(workspace, "checkout-fixture.png");
     fs.writeFileSync(photo, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64"));
@@ -166,6 +229,18 @@ globalThis.fetch = async (input, init) => {
     await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
     assert.equal(await browser.evaluate(`document.getElementById('co-billing-address').value`), contact["co-billing-address"], "Lookup must preserve the separate billing address");
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true, "Selecting an address does not accept terms or enable payment");
+    await checkLayout(browser, {
+      origin, name: "checkout-delivery", widths, anchor: '[data-testid="checkout-step-heading-02"]', label: 'label[for="co-delivery-address"]',
+      controls: ['[data-testid="fulfilment-pickup"]', '[data-testid="fulfilment-delivery"]', "#co-delivery-address-choice", "#co-delivery-address", '[data-testid="checkout-delivery-terms"]'],
+    });
+    console.log("PASS real checkout layout and loaded fonts at 320, 390, 768, 1024 and 1440 CSS pixels.");
+    await browser.evaluate(`(() => {
+      const panel = document.querySelector('[aria-labelledby="cookie-consent-title"]');
+      [...panel.querySelectorAll('button')].find(button => button.textContent.trim() === 'Reject').click();
+    })()`);
+    await until(() => browser.evaluate(`!document.getElementById('cookie-consent-title') && localStorage.getItem('dbc_ga_consent') === 'denied'`), "Cookie refusal did not persist");
+    await browser.evaluate(`[...document.querySelectorAll('footer button')].find(button => button.textContent.trim() === 'Cookie settings').click()`);
+    await until(() => browser.evaluate(`document.activeElement?.getAttribute('aria-labelledby') === 'cookie-consent-title'`), "The footer did not reopen and focus the inline cookie settings");
     const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
     assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
     console.log("PASS real browser, Next address route and local Convex limiter: exact-postcode selection fills delivery, preserves billing and requires consent. OS Places response is synthetic.");

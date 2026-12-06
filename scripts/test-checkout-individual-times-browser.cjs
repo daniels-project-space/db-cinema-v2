@@ -17,12 +17,17 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     import{createRoot}from'react-dom/client';
     import{CartItemTimes}from'./src/components/cart/CartItemTimes';
     import{assertReplacementSnapshot}from'./shared/cartReplacementSet';
+    import{needsClockRepair,nextBasketPickupExpiry}from'./shared/checkoutTimeSelection';
     const sameDay=location.search.includes('same-day');
     const mixed=location.search.includes('shared-mixed');
     const shared=mixed||location.search.includes('shared-overnight');
     const forward=location.search.includes('forward');
     const accessoryCase=location.search.includes('with-accessory');
     const oldClocks=location.search.includes('old-clocks');
+    const elapsedClocks=location.search.includes('elapsed-clocks');
+    const lateTab=location.search.includes('open-tab');
+    const pastDates=location.search.includes('past-dates');
+    const cutoff=Date.parse('2030-11-06T10:15:00Z');
     const deliveryLegs=new URLSearchParams(location.search).get('delivery');
     const initial={key:'camera',listingId:'camera',title:'Camera | Search tags: FX 3, cinema',start:'2030-11-06',end:sameDay?'2030-11-06':'2030-11-07',days:sameDay?1:2,total:200,deposit:0,...(sameDay||shared||accessoryCase?{pickupTime:'11:00',returnTime:forward?'12:00':'13:00'}:{})};
     const accessory={...initial,key:'cage',listingId:'cage',title:'Discounted cage',offerType:'checkout-accessory-v1'};
@@ -36,13 +41,21 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       ...(!mixed?[{pickupTime:'11:00',returnTime:'09:00'}]:[]),
     ];
     function OldClockFixture() {
-      const [items,setItems]=useState([
+      const [items,setItems]=useState(pastDates ? [
+        {...initial,start:'2030-11-05',end:'2030-11-05',pickupTime:'09:00',returnTime:'12:00'},
+      ] : elapsedClocks ? [
+        {...initial,end:initial.start,pickupTime:'09:00',returnTime:'13:00'},
+        {...initial,key:'lens',listingId:'lens',title:'Lens',end:initial.start,pickupTime:'10:15',returnTime:'12:00'},
+      ] : [
         {...initial,pickupTime:'08:00',returnTime:'12:00'},
         {...initial,key:'lens',listingId:'lens',title:'Lens',end:'2030-11-08',pickupTime:'11:00',returnTime:'23:00'},
       ]);
+      const [clock, setClock]=useState(lateTab ? cutoff-60_000 : cutoff);
+      window.advanceClock=()=>setClock(cutoff);
+      window.nextPickupExpiry=nextBasketPickupExpiry(items,clock);
       const currentItems=useRef(items);
       window.cart={items,membership:null,promo:null,checkoutScope:'guest',async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice,options){
-        if (notice?.includes('outside our London hours')) {
+        if (notice?.includes('outside our London hours') || notice?.includes('pickup time has passed')) {
           (window.clockRepairs??=[]).push(key);
           await new Promise(resolve=>setTimeout(resolve,80));
         }
@@ -50,7 +63,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
         currentItems.current=currentItems.current.map(line=>line.key===key?{...line,start,end,total,pickupTime,returnTime}:line);
         setItems(currentItems.current);
       }};
-      return items.map(item=><CartItemTimes key={item.key} item={item} initiallyExpanded quoteEnabled />);
+      const clockRepairCutoff=elapsedClocks||pastDates?clock:undefined;
+      const firstClockRepairKey=items.find(item=>needsClockRepair(item,clockRepairCutoff))?.key;
+      return items.map(item=><CartItemTimes key={item.key} item={item} initiallyExpanded quoteEnabled clockRepairCutoff={clockRepairCutoff} firstClockRepairKey={firstClockRepairKey} />);
     }
     function Fixture() {
       const[item,setItem]=useState(initial);
@@ -70,11 +85,28 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       };
       return <CartItemTimes item={item} customerEmail={email} delivery={Boolean(deliveryLegs)} deliveryLegs={deliveryLegs??undefined} initiallyExpanded quoteEnabled useSharedTimes={shared} commonSlots={shared?{stockStatus:'fresh',validPairs,pickupBoundarySlots:slots,returnBoundarySlots:slots}:undefined}/>;
     }
-    createRoot(document.getElementById('root')).render(oldClocks?<OldClockFixture/>:<Fixture/>);
+    createRoot(document.getElementById('root')).render(oldClocks||elapsedClocks||pastDates?<OldClockFixture/>:<Fixture/>);
   `;
   const modules = {
     'next/link': `import React from 'react';export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
-    'convex/react': `export const useQuery=()=>({stockStatus:'fresh',available:1,pickupSlots:['09:00','10:00','11:00','12:00'],returnSlots:['10:00','11:00','12:00','13:00'],validPairs:[{pickupTime:'09:00',returnTime:'10:00'},{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'},{pickupTime:'12:00',returnTime:'13:00'}]});export const useConvex=()=>({query:async()=>null});export const useAction=()=>async args=>{window.quotes=(window.quotes||0)+1;window.lastQuote=args;if(window.delayQuote)await new Promise(resolve=>window.resolveQuote=resolve);const accessory=args.items.findIndex(item=>item.offerType==='checkout-accessory-v1');if(accessory>=0&&args.items[0].returnTime!==args.items[accessory].returnTime)throw Object.assign(Error('Server Error'),{data:{code:'ACCESSORY_OFFER_CHANGED',message:'A selected accessory no longer matches the equipment or rental times.',lineIndices:[accessory]}});return{items:args.items.map(item=>({...item,total:180}))}}`,
+    'convex/react': `import{assertNewRentalPickups}from'./shared/newRentalDates';
+      export const useQuery=(_query,args)=>{
+        if(location.search.includes('no-more-slots'))return{stockStatus:'fresh',available:0,pickupSlots:[],returnSlots:[],validPairs:[]};
+        if(location.search.includes('elapsed-clocks')){
+          const pickupTime=args?.listingId==='camera'?'12:00':'11:00',returnTime=args?.listingId==='camera'?'13:00':'12:00';
+          return{stockStatus:'fresh',available:1,pickupSlots:[pickupTime],returnSlots:[returnTime],validPairs:[{pickupTime,returnTime}]};
+        }
+        return {stockStatus:'fresh',available:1,pickupSlots:['09:00','10:00','11:00','12:00'],returnSlots:['10:00','11:00','12:00','13:00'],validPairs:[{pickupTime:'09:00',returnTime:'10:00'},{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'},{pickupTime:'12:00',returnTime:'13:00'}]};
+      };
+      export const useConvex=()=>({query:async()=>null});
+      export const useAction=()=>async args=>{
+        window.quotes=(window.quotes||0)+1;window.lastQuote=args;
+        if(location.search.includes('elapsed-clocks'))assertNewRentalPickups(args.items, Date.parse('2030-11-06T10:15:00Z'));
+        if(window.delayQuote)await new Promise(resolve=>window.resolveQuote=resolve);
+        const accessory=args.items.findIndex(item=>item.offerType==='checkout-accessory-v1');
+        if(accessory>=0&&args.items[0].returnTime!==args.items[accessory].returnTime)throw Object.assign(Error('Server Error'),{data:{code:'ACCESSORY_OFFER_CHANGED',message:'A selected accessory no longer matches the equipment or rental times.',lineIndices:[accessory]}});
+        return{items:args.items.map(item=>({...item,total:180}))};
+      }`,
     '@cvx/_generated/api': `export const api={checkout:{priceQuote:'quote'},availability:{forTimeSlots:'slots'}}`,
     './CartProvider': `export const useCart=()=>window.cart`,
     '@/components/account/AccountProvider': `export const useAccount=()=>({token:null,me:null})`,
@@ -170,7 +202,31 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await select(3,'13:00');
     await until(`window.cart.items[1].returnTime==='13:00'`);
     assert.deepEqual(await browser.evaluate(`window.lastQuote.items.map(({pickupTime,returnTime})=>({pickupTime,returnTime}))`),[{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'}],'Both lines can be repriced once one valid clock replaces each old time');
-    console.log('PASS individual checkout times: fulfilment labels, partial choices, same-day return guards in both schedule modes, mixed kits, overnight returns, stale quotes, and old-clock repair.');
+    for (const scenario of ['elapsed-clocks','elapsed-clocks-open-tab']) {
+      await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?${scenario}`});
+      if (scenario.endsWith('open-tab')) {
+        await until(`window.cart?.items[0]?.pickupTime===undefined&&window.cart?.items[1]?.pickupTime==='10:15'`);
+        assert.equal(await browser.evaluate('window.nextPickupExpiry'),Date.parse('2030-11-06T10:15:00Z'),'The pending minute-level pickup is the next recovery deadline');
+        await browser.evaluate('window.advanceClock()');
+      }
+      await until(`window.cart?.items.length===2&&window.cart.items.every(line=>line.pickupTime===undefined)`);
+      assert.deepEqual(await browser.evaluate('window.clockRepairs'),['camera','lens'],'Elapsed pickups are cleared in basket order');
+      assert.deepEqual(await browser.evaluate('window.cart.items.map(line=>line.returnTime)'),['13:00','12:00'],'Future returns remain selected');
+      assert.equal(await browser.evaluate('window.quotes||0'),0,'Automatic repair never quotes the elapsed schedule');
+      await select(0,'12:00');
+      await until(`window.cart.items[0].pickupTime==='12:00'`);
+      await select(2,'11:00');
+      await until(`window.cart.items[1].pickupTime==='11:00'`);
+      assert.equal(await browser.evaluate('window.quotes'),2,'Individual quotes now succeed without any shared pair');
+    }
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?elapsed-clocks-no-more-slots`});
+    await until(`window.cart?.items.every(line=>line.pickupTime===undefined)&&document.body.innerText.includes('No pickup time is available on these dates')`);
+    assert.equal(await browser.evaluate(`[...document.querySelectorAll('a[href="/cart"]')].some(link=>link.textContent==='Change dates in your basket')`),true);
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?past-dates`});
+    await until(`document.body.innerText.includes('This pickup date has passed')`);
+    assert.equal(await browser.evaluate('window.cart.items[0].pickupTime'),'09:00','The elapsed date remains explicit for manual rescheduling');
+    assert.equal(await browser.evaluate('window.clockRepairs'),undefined,'An elapsed date does not get rewritten automatically');
+    console.log('PASS individual checkout times: fulfilment labels, same-day return guards, overnight returns, stale quotes, old-clock repair, and recovery from elapsed pickups with disjoint times.');
   } finally {
     if(browser)browser.close();if(chrome.exitCode===null){const stopped=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await stopped}await new Promise(resolve=>server.close(resolve));await fs.promises.rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }
