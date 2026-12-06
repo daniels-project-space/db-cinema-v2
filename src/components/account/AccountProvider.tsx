@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Fragment,
   createContext,
   useContext,
   useEffect,
@@ -77,13 +78,22 @@ const Ctx = createContext<AccountCtx | null>(null);
 const KEY = "dbc_acct";
 
 export function AccountProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(null);
+  const [{ token, sessionGeneration }, setSession] = useState<{ token: string | null; sessionGeneration: number }>({
+    token: null,
+    sessionGeneration: 0,
+  });
+  const setToken = useCallback((next: string | null) => {
+    setSession(current => current.token === next ? current : {
+      token: next,
+      sessionGeneration: current.sessionGeneration + 1,
+    });
+  }, []);
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
     setToken(localStorage.getItem(KEY));
     setHydrated(true);
-  }, []);
+  }, [setToken]);
 
   const meRes = useQuery(api.accounts.me, token ? { token } : "skip");
   const verificationFresh=useFreshVerification(meRes?.verificationValidUntil);
@@ -185,8 +195,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
-      {token && meRes && <PendingCheckoutPhoto key={token} token={token} />}
-      {token && meRes && <PrivatePortraitOnboarding key={token} token={token} />}
+      {token && meRes && <Fragment key={sessionGeneration}>
+        <PendingCheckoutPhoto token={token} />
+        <PrivatePortraitOnboarding token={token} />
+      </Fragment>}
       {token && meRes?.loyaltyCompleted != null && meRes.loyaltyCompleted > 0 && !meRes.loyaltyCelebrated && <LoyaltyCelebration level={meRes.loyaltyCompleted} subscriptionActive={meRes.membershipActive} onAcknowledge={()=>acknowledgeLoyalty({token,level:meRes.loyaltyCompleted!})}/> }
     </Ctx.Provider>
   );

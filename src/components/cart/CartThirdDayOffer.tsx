@@ -181,12 +181,11 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
         {Array.from({ length: Math.min(activePreview.days, 7) }, (_, dayIndex) => <span key={dayIndex} className="h-[3px] flex-1 rounded-full bg-gradient-to-r from-[#c28d5c] to-[#f3d09d] shadow-[0_0_8px_rgba(243,208,157,.2)]"/>)}
       </div>
       <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[.08] bg-black/20 px-3 py-2">
-        <div><span className="block text-xs text-white/65">Equipment total</span><strong className="mt-0.5 block text-base font-bold tabular-nums text-amber-50">{formatGbp(activePreview.total)}</strong></div>
+        <div><span className="block text-xs text-white/65">Item rental total</span><strong className="mt-0.5 block text-base font-bold tabular-nums text-amber-50">{formatGbp(activePreview.total)}</strong></div>
         <span className={`shrink-0 rounded-full border px-2 py-1 text-[10px] font-bold tabular-nums ${activePreview.extra > 0 ? "border-amber-100/20 bg-amber-100/[.06] text-amber-100" : activePreview.extra < 0 ? "border-emerald-200/20 bg-emerald-200/[.07] text-emerald-100" : "border-white/10 bg-white/[.04] text-white/70"}`}>{activePreview.extra > 0 ? `+${formatGbp(activePreview.extra)}` : activePreview.extra < 0 ? `−${formatGbp(-activePreview.extra)}` : "Same price"}</span>
       </div>
       {activePreview.days !== item.days + activePreview.change && <p className="mt-2 text-xs leading-relaxed text-white/70">Return {new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(dayMs(activePreview.end)))} <span className="text-[#d8b27f]">·</span> {activePreview.days} billable {activePreview.days === 1 ? "day" : "days"} based on your times.</p>}
       {activePreview.saving > 0 && <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-emerald-200"><span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-emerald-200/10">↘</span>Save {formatGbp(activePreview.saving)} compared with daily pricing</p>}
-      <p className="mt-1 text-xs leading-relaxed text-white/60">Final total shown at checkout.</p>
       {!activePreview.available && <div className="mt-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] p-2.5" data-testid="cart-duration-unavailable" role="status">
         <p className="text-xs font-medium text-amber-100">Some items aren’t available for the extended dates{activePreview.unavailableTitles.length ? `: ${activePreview.unavailableTitles.join(", ")}` : ""}.</p>
         <p className="mt-1 text-xs leading-5 text-white/65">Your current dates are unchanged. Gaffer can check for compatible alternatives.</p>
