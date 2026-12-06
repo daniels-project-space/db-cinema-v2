@@ -5,21 +5,27 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
+const { randomUUID } = require("node:crypto");
 const { ConvexHttpClient } = require("convex/browser");
 const { makeFunctionReference } = require("convex/server");
 const { copySourceSnapshot, digestEntries, sourceEntries } = require("./lib/stockHarnessProvenance.cjs");
 const fixturePostcodeLookup = require("./lib/fixturePostcodeLookup.cjs");
+const { installHostedProviderFixtures, startHostedStripe } = require("./lib/localHostedStripeCheckout.cjs");
 
 const root = path.resolve(__dirname, "..");
 const run = promisify(execFile);
+const expectConfigurationRejection = process.argv.includes("--stripe-sandbox-guard");
+const hosted = process.argv.includes("--stripe-hosted") || expectConfigurationRejection;
 const fixture = `
 import { mutation, query } from "./_generated/server";
+import { v } from "convex/values";
 export const seed = mutation({
   args: {},
   handler: async (ctx) => {
     await ctx.db.insert("settings", { acceptingOrders: true, deliveryMarginPct: 0 });
     const inventoryUnitId = await ctx.db.insert("inventory_units", {
       sku: "synthetic-camera", name: "Synthetic camera", active: true, quantityOwned: 3, replacementCost: 800
+      ${hosted ? ', rmv2ItemId: "synthetic-camera"' : ''}
     });
     const listing = {
       slug: "synthetic-camera", title: "Synthetic camera", category: "Cameras", active: true,
@@ -42,6 +48,25 @@ export const effects = query({
     accounts: (await ctx.db.query("accounts").take(2)).length,
     stagedPhotos: (await ctx.db.query("checkout_profile_photos").take(3)).length,
   }),
+});
+export const hostedPayment = query({
+  args: { sessionId: v.string() },
+  handler: async (ctx, { sessionId }) => {
+    const bookings = await ctx.db.query("bookings").take(3);
+    const booking = bookings.find(row => row.stripeCheckoutSessionId === sessionId);
+    if (!booking) return null;
+    const holds = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", booking._id)).take(20);
+    const paidEmails = await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q => q.eq("bookingId", booking._id).eq("kind", "paid_verification")).take(3);
+    return {
+      status: booking.status,
+      checkoutPaid: !!booking.checkoutPaidAt,
+      hasHeldStock: holds.some(hold => hold.status === "hold" && hold.holdExpiresAt === undefined),
+      savedCard: booking.savedCardStatus === "saved",
+      bookingCount: bookings.length,
+      reservationIds: holds.map(hold => hold._id),
+      paidEmailIds: paidEmails.map(email => email._id),
+    };
+  },
 });
 export const seedStockSnapshot = mutation({
   args: {},
@@ -73,6 +98,7 @@ export const seedCheckoutAccount = mutation({
 async function main() {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-checkout-convex-"));
   let localBackend;
+  let hostedStripe;
   const stop = async () => {
     if (localBackend?.pid && localBackend.exitCode === null && localBackend.signalCode === null) {
       try { process.kill(-localBackend.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
@@ -81,7 +107,7 @@ async function main() {
         try { process.kill(-localBackend.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
       }
     }
-    fs.rmSync(workspace, { recursive: true, force: true });
+    fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   };
   for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
     process.once(signal, () => { stop().finally(() => process.exit(code)); });
@@ -92,6 +118,7 @@ async function main() {
     fs.rmSync(path.join(workspace, "convex", "crons.ts"));
     fs.writeFileSync(path.join(workspace, "convex", "checkout_runtime_fixture.ts"), fixture);
     fixturePostcodeLookup(workspace, ["SW1A2AA"]);
+    if (hosted) installHostedProviderFixtures(workspace);
     console.log("CHECKOUT FIXTURE", digestEntries(workspace, sourceEntries));
     const env = {
       PATH: process.env.PATH,
@@ -109,6 +136,15 @@ async function main() {
     assert(endpoint && output.includes("Convex functions ready!") && fs.existsSync(path.join(workspace, ".convex", "local", "default", "config.json")), output.slice(-3000));
     const client = new ConvexHttpClient(endpoint);
     const set = (key, value) => run(cli, ["env", "set", key, value], { cwd: workspace, env, timeout: 15000 });
+    const setSecret = async (key, value) => {
+      const file = path.join(workspace, "provider-secret");
+      try {
+        fs.writeFileSync(file, value, { mode: 0o600, flag: "wx" });
+        await run(cli, ["env", "set", key, "--from-file", file], { cwd: workspace, env, timeout: 15000 });
+      } catch {
+        throw Error(`Could not configure ${key} on the isolated Convex fixture`);
+      } finally { fs.rmSync(file, { force: true }); }
+    };
     const fixtureRef = operation => makeFunctionReference(`checkout_runtime_fixture:${operation}`);
     const { standardId: listingId, minimumId, accessoryId } = await client.mutation(fixtureRef("seed"), {});
     await set("RENTAL_CHECKOUT_ENABLED", "true");
@@ -243,7 +279,7 @@ async function main() {
     await assert.rejects(pay(payment), error => error?.data?.code === "VERIFICATION_UNAVAILABLE" &&
       /automatic identity and address verification is being configured/i.test(error.data.message));
     assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0, stagedPhotos: 0 });
-    if (process.argv.includes("--browser")) {
+    if (process.argv.includes("--browser") || hosted) {
       await set("SETUP_INTENT_SECURITY_POLICY_ENABLED", "true");
       assert.equal((await settings()).setupIntentSecurityEnabled, true);
       const config = JSON.parse(fs.readFileSync(path.join(workspace, ".convex", "local", "default", "config.json"), "utf8"));
@@ -256,15 +292,72 @@ async function main() {
       await assert.rejects(quote({ ...pickup, token: signedIn.token, customerEmail: "other-renter@example.invalid" }), /use your signed-in account email/i);
       const signedInQuote = await quote({ ...pickup, token: signedIn.token, customerEmail: signedIn.email });
       assert.equal(signedInQuote.combinedTotalDue, 50, "The existing account can receive its own authoritative quote");
-      await require("./lib/localCheckoutDateBrowser.cjs")({
-        root, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue, signedIn,
-        allowBrowserOrigin: origin => set("APP_URL", origin),
-      });
-      assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 1, stagedPhotos: 2 });
+      if (hosted) {
+        hostedStripe = await startHostedStripe(site, setSecret, set, { expectConfigurationRejection });
+        await set("APP_URL", hostedStripe.origin);
+        const { load } = require("./lib/rentalTestHarness.cjs");
+        const { agreementsForSecurityPolicy } = load("src/lib/legal.ts");
+        const { DELIVERY_TERMS_VERSION } = load("shared/rentalAgreement.ts");
+        const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64");
+        const address = "10 Test Street, London SW1A 2AA";
+        const checkouts = [
+          { label: "Guest one-way delivery", customer: { ...payment.customer, billingPostcode: "SW1A 2AA" },
+            quoteInput: { ...deliveryArgs, address, deliveryLegs: "one_way" } },
+          { label: "Signed-in pickup", token: signedIn.token,
+            customer: { email: signedIn.email, name: signedIn.name, phone: signedIn.phone, billingAddress: signedIn.address, billingPostcode: "SW1A 2AA" },
+            quoteInput: { ...pickup, items: [{ ...item, start: start + 2 * dayMs, end: start + 2 * dayMs }] } },
+        ];
+        for (const { label, customer, token, quoteInput } of checkouts) {
+          const checkoutTimes = { pickupTime: item.pickupTime, returnTime: item.returnTime };
+          const current = await quote({ ...quoteInput, ...checkoutTimes, customerEmail: customer.email, token, protection: "verify" });
+          assert.equal(typeof current.quoteProof, "string", "The actual quote must have signed payment proof");
+          const upload = await fetch(site + "/checkout-profile-photo", {
+            method: "POST",
+            headers: { origin: hostedStripe.origin, "content-type": "image/png", "x-checkout-email": customer.email },
+            body: photo,
+          });
+          assert.equal(upload.status, 200);
+          const { capability } = await upload.json();
+          const delivery = quoteInput.fulfilment === "delivery";
+          const documents = agreementsForSecurityPolicy(current.securityPolicyVersion).map(({ kind, version }) => ({ kind, version }));
+          if (delivery) documents.push({ kind: "delivery-disclaimer", version: DELIVERY_TERMS_VERSION });
+          const checkout = {
+            items: quoteInput.items, ...checkoutTimes, token, customer, fulfilment: quoteInput.fulfilment,
+            address: quoteInput.address, deliveryLegs: quoteInput.deliveryLegs, deliveryPostcode: quoteInput.deliveryPostcode,
+            protection: "verify", deliveryFee: current.quotedDeliveryFee, expectedTotalDue: current.combinedTotalDue,
+            expectedSavedCardLimit: current.savedCardLimit, expectedQuoteProof: current.quoteProof, checkoutPhotoCapability: capability,
+            agreement: { name: customer.name, requestId: randomUUID(), securityHoldConsent: true,
+              laterChargeConsent: true, deliveryAccepted: delivery, documents },
+          };
+          if (expectConfigurationRejection) {
+            await assert.rejects(() => pay(checkout), /payment configuration must use a reusable card/i);
+            const effects = await client.query(fixtureRef("effects"), {});
+            assert.equal(effects.bookings, 0);
+            assert.equal(effects.reservations, 0);
+            await hostedStripe.assertNoSessions();
+            console.log("PASS exact checkout action rejected the disposable sandbox configuration before any booking, stock reservation or Stripe session was created.");
+            break;
+          }
+          const result = await pay(checkout);
+          console.log(`PASS ${label}: local Convex created a real Stripe test-mode Checkout session for the accepted quote.`);
+          await hostedStripe.pay(result.url, result.sessionId);
+          await hostedStripe.assertPaid(result.sessionId, Math.round(current.combinedTotalDue * 100),
+            () => client.query(fixtureRef("hostedPayment"), { sessionId: result.sessionId }));
+        }
+        if (!expectConfigurationRejection)
+          assert.equal((await client.query(fixtureRef("effects"), {})).bookings, checkouts.length);
+      } else {
+        await require("./lib/localCheckoutDateBrowser.cjs")({
+          root, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue, signedIn,
+          allowBrowserOrigin: origin => set("APP_URL", origin),
+        });
+        assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 1, stagedPhotos: 2 });
+      }
     }
-    console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed payment with no booking or reservation created.");
+    console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed provider preflight.");
   } finally {
-    await stop();
+    try { await hostedStripe?.close(); }
+    finally { await stop(); }
   }
 }
 

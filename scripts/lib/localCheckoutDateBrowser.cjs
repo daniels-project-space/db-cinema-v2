@@ -133,6 +133,13 @@ globalThis.fetch = async (input, init) => {
     const basket = [{key: listingId + ":date-browser",listingId,slug:"synthetic-camera",title:"Synthetic camera",heroImage:null,start:first,end:first,days:1,perDay:50,total:50,deposit:800}];
     browser = await connect();
     await browser.cmd("Page.enable");
+    await browser.cmd("Runtime.enable");
+    let duplicateKeyWarnings = 0;
+    browser.on(event => {
+      if (event.method === "Runtime.consoleAPICalled" && event.params.args.some(
+        arg => typeof arg.value === "string" && arg.value.includes("Encountered two children with the same key"),
+      )) duplicateKeyWarnings += 1;
+    });
     await browser.cmd("Page.setBypassCSP", {enabled:true});
     await browser.cmd("Emulation.setEmulatedMedia", {features:[{name:"prefers-reduced-motion",value:"reduce"}]});
     await browser.cmd("Network.enable");
@@ -221,7 +228,7 @@ globalThis.fetch = async (input, init) => {
       await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.getAttribute('aria-expanded')==='true'`), "Fulfilment did not open");
     }
 
-    async function signAndSubmit(signature, label) {
+    async function signAndSubmit(signature, label, checkPaymentLayout) {
       const continueButton = 'document.querySelector(\'[data-testid="checkout-step-continue-02"]\')';
       const terms = 'document.querySelector(\'[data-testid="rental-agreement-checkbox"]\')';
       const pay = 'document.querySelector(\'[data-testid="checkout-pay-button"]\')';
@@ -232,7 +239,34 @@ globalThis.fetch = async (input, init) => {
       assert.equal(await browser.evaluate(`${pay}.disabled`), true, `${label} cannot pay with unsigned terms`);
       await fillFields({ "co-sig": signature });
       await until(() => browser.evaluate(`${pay}?.disabled === false`), `${label} did not qualify for payment submission`);
-      await browser.evaluate(`${pay}.click()`);
+      if (checkPaymentLayout) {
+        await browser.cmd("Page.bringToFront");
+        await browser.cmd("Emulation.setTouchEmulationEnabled", { enabled: true });
+        const point = await checkPaymentLayout();
+        await browser.evaluate(`(() => {
+          window.checkoutInputEvents = [];
+          for (const type of ["pointerdown", "pointerup", "touchstart", "touchend", "click"]) {
+            document.addEventListener(type, event => {
+              window.checkoutInputEvents.push({ type, isTrusted: event.isTrusted, testId: event.target.closest("[data-testid]")?.dataset.testid });
+            }, { capture: true, once: true });
+          }
+        })()`);
+        await browser.cmd("Input.synthesizeTapGesture", { ...point, gestureSourceType: "touch", duration: 75 });
+        await delay(350);
+        const events = await browser.evaluate("window.checkoutInputEvents");
+        const reachedPayment = type => events.some(event => event.type === type && event.isTrusted && event.testId === "checkout-pay-button");
+        assert(reachedPayment("touchstart") && reachedPayment("touchend"),
+          `Native touch must reach the payment control at ${JSON.stringify(point)}. Events: ${JSON.stringify(events)}`);
+        if (!reachedPayment("click")) {
+          // Headless Chromium can emit trusted touch events without the compatibility click.
+          await browser.cmd("Input.dispatchMouseEvent", { type: "mousePressed", ...point, button: "left", clickCount: 1 });
+          await browser.cmd("Input.dispatchMouseEvent", { type: "mouseReleased", ...point, button: "left", clickCount: 1 });
+          await until(() => browser.evaluate(`window.checkoutInputEvents.some(event => event.type === "click" && event.isTrusted && event.testId === "checkout-pay-button")`),
+            "The native input fallback did not activate payment", 4_000);
+        }
+      } else {
+        await browser.evaluate(`${pay}.click()`);
+      }
       await until(() => browser.evaluate(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => /automatic identity and address verification is being configured/i.test(alert.textContent))`),
         `${label} did not reach the local Convex provider gate`);
       assert.equal(await browser.evaluate("location.pathname"), "/checkout", `${label} must stay on checkout after a provider failure`);
@@ -312,10 +346,69 @@ globalThis.fetch = async (input, init) => {
       "Formatting the same delivery postcode preserves the current fare, address and consent");
     await signAndSubmit(contact["co-name"], "Guest delivery");
     if (signedIn) {
-      await openSchedule([{ ...overnight, returnTime: "09:00" }], signedIn);
+      const shortWindowBasket = Array.from({ length: 8 }, (_, index) => {
+        const date = day(start + index * 86_400_000);
+        return { ...basket[0], key: listingId + ":short-window:" + index, start: date, end: date, pickupTime: "10:00", returnTime: "12:00" };
+      });
+      await openSchedule(shortWindowBasket, signedIn);
       await browser.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
-      await signAndSubmit(signedIn.name, "Signed-in pickup");
+      await signAndSubmit(signedIn.name, "Signed-in pickup", async () => {
+        const screenshotDirectory = process.env.DBC_CHECKOUT_SCREENSHOT_DIR;
+        let lastPoint;
+        for (const [width, height] of [[1280, 480], [1024, 600], [390, 500], [320, 560]]) {
+          await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+          await browser.evaluate(`(async () => {
+            document.activeElement?.blur();
+            scrollTo({ top: 0, behavior: "instant" });
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          })()`);
+          for (const testId of ["checkout-due", "checkout-pay-button"]) {
+            const description = `${testId} with ${shortWindowBasket.length} items at ${width}×${height}`;
+            let target;
+            await until(async () => {
+              target = await browser.evaluate(`(async () => {
+                await document.fonts.ready;
+                const element = document.querySelector('[data-testid="${testId}"]');
+                element.scrollIntoView({ block: "center", behavior: "instant" });
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                const bounds = element.getBoundingClientRect();
+                const x = bounds.left + bounds.width / 2;
+                const y = bounds.top + bounds.height / 2;
+                const hit = document.elementFromPoint(x, y);
+                return {
+                  x, y,
+                  width: innerWidth,
+                  height: innerHeight,
+                  scrollWidth: document.documentElement.scrollWidth,
+                  buttonEnabled: document.querySelector('[data-testid="checkout-pay-button"]').disabled === false,
+                  fullyVisible: bounds.width > 0 && bounds.height > 0 && bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.top >= 0 && bounds.bottom <= innerHeight,
+                  unobstructed: element.contains(hit),
+                  itemCount: document.querySelectorAll('[data-testid="checkout-summary-item"]').length,
+                  visualViewport: visualViewport && { left: visualViewport.offsetLeft, top: visualViewport.offsetTop, scale: visualViewport.scale },
+                };
+              })()`);
+              return target.fullyVisible && target.unobstructed;
+            }, `${description} could not be reached by scrolling`, 4_000);
+            assert.equal(target.width, width, description);
+            assert.equal(target.height, height, description);
+            assert.equal(target.itemCount, shortWindowBasket.length, description);
+            assert(target.scrollWidth <= width, `${description} page overflows: ${target.scrollWidth}px`);
+            assert(target.buttonEnabled, `${description} must keep the signed quote payable`);
+            const visual = target.visualViewport;
+            lastPoint = visual
+              ? { x: (target.x - visual.left) * visual.scale, y: (target.y - visual.top) * visual.scale }
+              : { x: target.x, y: target.y };
+          }
+          if (screenshotDirectory) {
+            const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+            fs.writeFileSync(path.join(screenshotDirectory, `checkout-eight-item-payment-${width}x${height}.png`), Buffer.from(screenshot.data, "base64"));
+          }
+        }
+        console.log("PASS real browser: the eight-item total and enabled payment button can be scrolled into view and hit on short desktop and phone screens.");
+        return lastPoint;
+      });
     }
+    assert.equal(duplicateKeyWarnings, 0, "Signed-in checkout must not reuse React keys across account prompt siblings");
     console.log(`PASS real browser and local Convex: guest delivery${signedIn ? " and signed-in pickup" : ""} reached the payment action with a staged photo and signed agreement. The missing provider blocked payment.`);
   } catch (error) {
     console.error(serverOutput);
@@ -327,6 +420,11 @@ globalThis.fetch = async (input, init) => {
     else process.env.DBC_CDP_URL = oldCdp;
     for (const child of [chrome, server]) if (child.pid) {
       try { process.kill(-child.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+    const activeChildren = () => [chrome, server].filter(child => child.pid && child.exitCode === null && child.signalCode === null);
+    for (let attempt = 0; attempt < 30 && activeChildren().length; attempt += 1) await delay(100);
+    for (const child of activeChildren()) {
+      try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
     }
   }
 };
