@@ -535,7 +535,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(summary.subscriptionCredit!==null,paid.membershipCreditApplied>0,'Subscription credit appears only when the authoritative quote actually applies it');
   if(paid.membershipCreditApplied>0)assert.equal(summary.subscriptionCredit.green,true,'Applied subscription credit is green');
   if(paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION)assert.equal(summary.hasCardLimit,false,'Current assessments never show a fixed future-payment ceiling');
-  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.match(await c.evaluate(`document.querySelector('[data-testid="saved-card-security-summary"]').innerText`),/No upfront charge/,'Saved-card checkout clearly distinguishes the permission from a charge');
+  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.match(await c.evaluate(`document.querySelector('[data-testid="saved-card-security-summary"]').innerText`),/No security deposit or card hold/,'Saved-card checkout clearly distinguishes card permission from security charges');
   await c.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center'})`);
   await shot("checkout-summary-mobile");
   await shot("selected-checkout-mobile");

@@ -298,6 +298,10 @@ globalThis.fetch = async (input, init) => {
     assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
     console.log("PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, preserves the selected premise through fare changes, and requires delivery consent. OS Places response is synthetic.");
     await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
+    await fillFields({ "co-delivery-postcode": "SW1A 2AA" });
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked &&
+      document.getElementById('co-delivery-address-choice') === window.checkoutAddressList`), true,
+      "Formatting the same delivery postcode preserves the current fare, address and consent");
     await signAndSubmit(contact["co-name"], "Guest delivery");
     if (signedIn) {
       await openSchedule([{ ...overnight, returnTime: "09:00" }], signedIn);

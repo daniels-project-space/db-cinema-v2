@@ -296,7 +296,7 @@ export default function CheckoutPage() {
     setOpenStep(step => step === "03" ? "02" : step);
   }, [pickupScheduleExpired, resetRentalAcceptance]);
   const changeDeliveryPostcode = (value: string) => {
-    if (value !== deliveryPostcode) {
+    if (normalizeDeliveryPostcode(value) !== normalizeDeliveryPostcode(deliveryPostcode)) {
       setDq(null);
       setAcceptedDeliveryKey(null);
       resetRentalAcceptance();
@@ -447,6 +447,7 @@ export default function CheckoutPage() {
   const detailsDone = checkoutPhotoPolicyReady && emailValid && phoneValid && name.trim().length >= 3 && billingAddress.trim().length > 0 && isCheckoutBillingPostcode(billingPostcode) && billing.address.length >= 10 && !billing.conflict && (!checkoutPhotoNeeded || !!setupPhoto);
   const detailsGuidance = [!emailValid && "a valid email", name.trim().length < 3 && "your full name", !phoneValid && "a valid phone number", (billingAddress.trim().length === 0 || billing.address.length < 10) && "your full billing address", !isCheckoutBillingPostcode(billingPostcode) && "a valid billing postcode", billing.conflict && "matching billing postcodes", checkoutPhotoNeeded && !setupPhoto && "a profile photo"].filter((value): value is string => !!value);
   const quotedPostcode = normalizeDeliveryPostcode(deliveryPostcode);
+  const formattedDeliveryPostcode = formatDeliveryPostcode(deliveryPostcode);
   const deliveryAddressMatches = !!matchedDeliveryAddress;
   const addressPostcode = postcodeFromAddress(address);
   const suggestedDeliveryPostcode = addressPostcode && addressPostcode !== quotedPostcode ? formatDeliveryPostcode(addressPostcode) : "";
@@ -481,7 +482,7 @@ export default function CheckoutPage() {
     deliveryLegs: fulfilment === "delivery" ? deliveryLegs : undefined,
     deliveryPricingVersion: (fulfilment === "delivery" ? deliveryPricingVersion : undefined) as typeof deliveryPricingVersion,
     address: fulfilment === "delivery" ? matchedDeliveryAddress : undefined,
-    deliveryPostcode: fulfilment === "delivery" ? deliveryPostcode : undefined,
+    deliveryPostcode: fulfilment === "delivery" && formattedDeliveryPostcode ? formattedDeliveryPostcode : undefined,
     deliveryFee: deliveryQuoteCurrent ? dq.fee : undefined,
     promoCode: promo.applied ?? undefined,
     protection,useAccountCredit,
@@ -833,7 +834,7 @@ export default function CheckoutPage() {
         address: priceArgs.address,
         deliveryLegs: fulfilment === "delivery" ? deliveryLegs : undefined,
         deliveryPricingVersion: priceArgs.deliveryPricingVersion,
-        deliveryPostcode: fulfilment === "delivery" ? deliveryPostcode : undefined,
+        deliveryPostcode: priceArgs.deliveryPostcode,
         deliveryFee: replacementCheckout ? replacementSummary!.funding!.quotedDeliveryPence / 100 : currentQuote!.quotedDeliveryFee,
         expectedTotalDue: replacementCheckout ? replacementSummary!.amounts.totalDuePence / 100 : currentQuote!.combinedTotalDue,
         expectedSavedCardLimit:futureChargeLimit,
@@ -1097,7 +1098,7 @@ export default function CheckoutPage() {
                     ))}
                   </div>
                   <p data-testid="checkout-delivery-postcode-help" className="pt-1 text-xs leading-relaxed text-white/70">
-                    {quotedPostcode ? <>Using {deliveryPostcode.trim()} for delivery pricing. Change it above to refresh prices.</> : "Add a UK postcode above to see delivery prices."}
+                    {formattedDeliveryPostcode ? <>Using {formattedDeliveryPostcode} for delivery pricing. Change it above to refresh prices.</> : "Add a UK postcode above to see delivery prices."}
                     {quotedPostcode && !deliveryScheduleReady && " Choose item times for a final delivery price."}
                     {deliveryPricesAreTimed && (deliveryLegs === "one_way" ? " Items delivered together share one trip charge." : " Items share a trip charge when delivered or collected at the same time.")}
                   </p>
@@ -1250,7 +1251,7 @@ export default function CheckoutPage() {
                 {!!membership && <Row label={membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"} value={currentQuote?.membershipFee ?? 0} muted />}
                 <section data-testid="refundable-security" data-quote-current={currentQuote ? "true" : "false"} className="mt-3 rounded-xl border border-white/10 bg-white/[.015] p-3">
                   <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{!checkout.enabled?"Checkout paused":savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':currentQuote?"Checkout unavailable":"Rental security"}</h3>
-                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No deposit, payment or card hold is taken now. Your card is saved only for a documented claim allowed by the rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:currentQuote?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Checkout isn’t available for this quote yet. Payment remains disabled; please contact the team if this continues.</p>:<p role="status" data-testid="checkout-security-quote-status" className="text-xs leading-relaxed text-white/55">{quoteUnavailable ? "Price unavailable" : quoteNeedsPostcode ? "Enter a delivery postcode" : "Updating price…"}</p>}
+                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No security deposit or card hold. Your card is saved only for documented claims allowed by the rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:currentQuote?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Checkout isn’t available for this quote yet. Payment remains disabled; please contact the team if this continues.</p>:<p role="status" data-testid="checkout-security-quote-status" className="text-xs leading-relaxed text-white/55">{quoteUnavailable ? "Price unavailable" : quoteNeedsPostcode ? "Enter a delivery postcode" : "Updating price…"}</p>}
                 </section>
               </div>
               <hr className="receipt-sep" />

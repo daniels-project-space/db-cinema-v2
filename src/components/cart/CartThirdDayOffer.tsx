@@ -60,9 +60,10 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
   latestContext.current = context;
   const activePreview = quoteEnabled && preview?.context === context ? preview : null;
   const canShorten = item.days > 1 && adjustedRentalDays(item, addDaysIso(item.end, -1)) !== null;
-  const canExtend = adjustedRentalDays(item, addDaysIso(item.end, 1)) !== null;
-  const upsellDays = canExtend ? checkoutDurationUpsellDays(item.days) : null;
-  const nudgeDays = canExtend ? checkoutDurationNudgeDays(item.days, quoteEnabled, !!activePreview, busy, !!error) : null;
+  const extendedDays = adjustedRentalDays(item, addDaysIso(item.end, 1));
+  const canExtend = extendedDays !== null;
+  const upsellDays = checkoutDurationUpsellDays(item.days, extendedDays);
+  const nudgeDays = checkoutDurationNudgeDays(upsellDays, quoteEnabled, !!activePreview, busy, !!error);
   const appliedContext = (line: CartItem, total: number) => JSON.stringify({
     listingId: line.listingId, start: line.start, end: line.end, pickupTime: line.pickupTime,
     returnTime: line.returnTime, days: line.days, total, membership: cart.membership,

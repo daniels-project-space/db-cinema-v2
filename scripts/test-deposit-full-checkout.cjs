@@ -1,6 +1,7 @@
 const captured=[];
 const {createHash}=require('node:crypto');const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');const {stagePhoto}=require('./lib/checkoutPhotoFixture.cjs');
 const sessions=new Map(),trace=[];let creates=0,retrieves=0,sourceOk=true,sessionStatus='open',sessionMismatch=false,transportError=false;
+let upstreamWindows = [];
 const webhooks = new (require('stripe'))('sk_test_fixture').webhooks;
 const receivedPayments = new Map();
 class StripeFixture {
@@ -19,7 +20,7 @@ const {toPence}=h.load('convex/lib/pricing.ts'),{initialInvoiceSnapshot}=h.load(
 Object.assign(process.env,{SHARED_STOCK_AUTHORITY_READY:'disabled',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-private-read',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'test',DIDIT_WORKFLOW_ID:'test',DIDIT_WEBHOOK_SECRET:'test',DIDIT_APPLICATION_ID:'test',DIDIT_ENVIRONMENT:'sandbox',STRIPE_WEBHOOK_SECRET:'test',STRIPE_SECRET_KEY:'test',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'test',INVOICE_SECRET:'test',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture supplier',BUSINESS_INVOICE_ADDRESS:'Fixture address',RESEND_API_KEY:'test',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>'});
 const unit=h.put('inventory_units',{name:'Source camera',sku:'mi-body',rmv2ItemId:'body',quantityOwned:1,active:true,replacementCost:1000}),listing=h.put('listings',{title:'Source camera',slug:'source-camera',category:'Cameras',itemType:'camera-body',active:true,stockMappingStatus:'complete',components:[{inventoryUnitId:unit._id,qty:1}],pricing:{daily:50},depositAmount:1000});
 const start=Date.UTC(2030,0,1),end=start+86400000,realFetch=global.fetch;
-global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:unit.quantityOwned,windows:[]}]}]})}};
+global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:unit.quantityOwned,windows:upstreamWindows}]}]})}};
 const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,rentalCheckoutEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
 const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:1000}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
 
@@ -76,6 +77,45 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
     assert.equal((await promo.validate.handler(ctx,{code:'db10off',token,eligibleSubtotal:100})).valid,false,'Refund/cancellation cannot restore the first-order voucher');
   }
  }
+ const staleStockAttempt = structuredClone(args);
+ staleStockAttempt.items[0].start = start + 24 * 86400000;
+ staleStockAttempt.items[0].end = staleStockAttempt.items[0].start + 86400000;
+ staleStockAttempt.checkoutPhotoCapability = stagePhoto(h, staleStockAttempt.customer.email).capability;
+ staleStockAttempt.agreement.documents = legal.agreementsForSecurityPolicy(policy.REFUNDABLE_DEPOSIT_POLICY_VERSION);
+ staleStockAttempt.agreement.requestId = 'fixture-stock-changed-before-payment';
+ const stockRequest = { items: staleStockAttempt.items, pickupTime: staleStockAttempt.pickupTime, returnTime: staleStockAttempt.returnTime };
+ const initialStock = await availability.forCart.handler(ctx, stockRequest);
+ assert.equal(initialStock[listing._id].ok, true, 'Stock is available while the renter reviews their quote');
+ const staleStockQuote = await checkout.priceQuote.handler(ctx, { ...stockRequest, customerEmail: staleStockAttempt.customer.email, fulfilment: 'pickup' });
+ staleStockAttempt.expectedTotalDue = staleStockQuote.combinedTotalDue;
+ staleStockAttempt.expectedSavedCardLimit = staleStockQuote.savedCardLimit;
+ staleStockAttempt.expectedQuoteProof = staleStockQuote.quoteProof;
+ upstreamWindows = [{ start: staleStockAttempt.items[0].start, end: staleStockAttempt.items[0].end + 86400000, qty: unit.quantityOwned }];
+ const attemptsBeforeStockLoss = creates;
+ const bookingsBeforeStockLoss = h.tables.get('bookings').length;
+ try {
+  await assert.rejects(checkout.start.handler(ctx, staleStockAttempt), error =>
+    error.data?.code === 'CHECKOUT_STOCK_REJECTED' && error.data.freshAcceptanceRequired === true && error.data.message.includes('Source camera'));
+  const updatedStock = await availability.forCart.handler(ctx, stockRequest);
+  assert.equal(updatedStock[listing._id].ok, false, 'Payment used the newly occupied upstream reservation');
+  assert.equal(h.tables.get('bookings').length, bookingsBeforeStockLoss, 'No pending booking is created for lost stock');
+  assert.equal(creates, attemptsBeforeStockLoss, 'No Stripe session is created for lost stock');
+ } finally {
+  upstreamWindows = [];
+ }
+ console.log('PASS payment-time upstream stock loss clears acceptance before creating any booking or Stripe session.');
+ for (const [field, expectedMessage] of [
+  ['expectedSavedCardLimit', /saved-card limit changed/i],
+  ['expectedTotalDue', /rental total has changed/i],
+ ]) {
+  const staleTermsAttempt = { ...staleStockAttempt, [field]: staleStockAttempt[field] + 1 };
+  await assert.rejects(checkout.start.handler(ctx, staleTermsAttempt), error =>
+    error.data?.code === 'CHECKOUT_TERMS_CHANGED' && error.data.freshAcceptanceRequired === true && expectedMessage.test(error.data.message));
+ }
+ assert.equal(h.tables.get('bookings').length, bookingsBeforeStockLoss, 'Changed terms do not create a pending booking');
+ assert.equal(creates, attemptsBeforeStockLoss, 'Changed terms do not open Stripe before fresh acceptance');
+ console.log('PASS stale displayed card limit and total both require fresh acceptance before booking or Stripe creation.');
+
  listing.pricing={daily:22.22,day3:19.37,day7:16.09};
  const centsStart=start+30*86400000,centsEnd=centsStart,centsAccount=h.put('accounts',{email:'cents@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_fixture'}),centsToken='token-cents';
  h.put('sessions',{token:centsToken,accountId:centsAccount._id,expiresAt:Date.now()+86400000});

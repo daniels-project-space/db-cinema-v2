@@ -621,9 +621,9 @@ export const start = action({
     }
     assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
     if (!replacement && !priorAttempt?.sessionId && !checkoutQuoteProofMatches(a.expectedQuoteProof, price, a, process.env.INVOICE_SECRET))
-      throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:"Your quote expired or changed. Refresh checkout, review the updated prices and sign again.",freshAcceptanceRequired:true});
+      throw checkoutTermsChanged("Your quote expired or changed. Refresh checkout, review the updated prices and sign again.");
     if (a.expectedSavedCardLimit !== price.savedCardLimit)
-      throw new Error("The equipment value or saved-card limit changed. Review it and explicitly consent again before paying.");
+      throw checkoutTermsChanged("The equipment value or saved-card limit changed. Review it and explicitly consent again before paying.");
     a.items = price.items;
 
 
@@ -631,8 +631,13 @@ export const start = action({
     // Separate listings can share kit components; disjoint dates do not add.
     if (!replacement) {
       const availability=await ctx.runQuery(api.availability.forCart,{items:a.items.map(i=>({listingId:i.listingId,start:i.start,end:i.end,qty:i.qty,pickupTime:i.pickupTime??a.pickupTime,returnTime:i.returnTime??a.returnTime}))});
-      const unavailable=a.items.find(i=>!availability[i.listingId]?.ok);
-      if(unavailable)throw Error(`"${unavailable.title}" isn't available in that quantity for those dates`);
+      const unavailable = a.items.find(item => availability[item.listingId]?.ok === false);
+      if (unavailable) {
+        throw checkoutStockRejected(`"${unavailable.title}" is no longer available for that quantity and rental period. Review your basket and accept the updated terms before paying.`);
+      }
+      if (a.items.some(item => availability[item.listingId]?.ok !== true)) {
+        throw new ConvexError({ code: "STOCK_CHECK_UNAVAILABLE", message: "We couldn't check equipment availability. Please try again before paying." });
+      }
     }
 
     const {
@@ -641,7 +646,7 @@ export const start = action({
     } = price;
     if (!Number.isSafeInteger(Math.round(a.expectedTotalDue * 100)) ||
         Math.round(a.expectedTotalDue * 100) !== Math.round(price.combinedTotalDue * 100))
-      throw new Error("Your rental total has changed. Review the updated order summary before paying.");
+      throw checkoutTermsChanged("Your rental total has changed. Review the updated order summary and sign again before paying.");
     let acct = pricedAccount;
     let membershipCheckout: any = null;
     if (a.selectedMembership) {
@@ -792,8 +797,7 @@ export const start = action({
       // the unbound pending order/credit rather than trapping it until cron.
       // The mutation refuses to close a bound or paid checkout.
       const closed = await ctx.runMutation(internal.bookings.expireUnpaidPending, { bookingId });
-      if (closed) throw new ConvexError({ code: "CHECKOUT_STOCK_REJECTED", freshAcceptanceRequired: true,
-        message: `${error instanceof Error ? error.message : "The requested equipment could not be reserved."} Review your basket, then review and accept the rental terms again.` });
+      if (closed) throw checkoutStockRejected(`${error instanceof Error ? error.message : "The requested equipment could not be reserved."} Review your basket, then review and accept the rental terms again.`);
       throw error;
     }
 
@@ -915,6 +919,14 @@ async function expireUnpaidCheckout(ctx:any,sb:Stripe,bookingId:any,session:Stri
   return {paidSession:result.state==="paid"?result.session:null,expired:result.bookingExpired,session:result.session};
 }
 
+function checkoutStockRejected(message: string) {
+  return new ConvexError({ code: "CHECKOUT_STOCK_REJECTED", freshAcceptanceRequired: true, message });
+}
+
+function checkoutTermsChanged(message: string) {
+  return new ConvexError({ code: "CHECKOUT_TERMS_CHANGED", freshAcceptanceRequired: true, message });
+}
+
 async function assertSavedCheckoutReservation(ctx:any,sb:Stripe,bookingId:any,session:Stripe.Checkout.Session){
   try{
     await ctx.runQuery(internal.bookings.assertCheckoutReservation,{bookingId});
@@ -927,7 +939,7 @@ async function assertSavedCheckoutReservation(ctx:any,sb:Stripe,bookingId:any,se
       return {bookingId:String(bookingId),alreadyPaid:true as const,sessionId:expired.paidSession.id};
     }
     if(!expired.expired)throw new ConvexError({code:"CHECKOUT_RECONCILIATION_REQUIRED",message:"This checkout is still being reconciled. Please do not pay again while we check equipment availability.",freshAcceptanceRequired:false});
-    throw new ConvexError({code:"CHECKOUT_STOCK_REJECTED",message:"The saved equipment reservation is no longer available. This checkout has been closed; review your basket and accept the current terms again to continue.",freshAcceptanceRequired:true});
+    throw checkoutStockRejected("The saved equipment reservation is no longer available. This checkout has been closed; review your basket and accept the current terms again to continue.");
   }
 }
 

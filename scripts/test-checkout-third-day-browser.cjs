@@ -80,9 +80,13 @@ source = source.slice(0, index) + `
   assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-third-day-applied"]')?.textContent??''\`),/3-day price applied.*save £30.00 compared with daily pricing/i,'The exact saving remains visible after the real cart rekeys the changed line');
   await browser.evaluate(\`window.__mutateBasketWithoutRender();window.__refreshBasket()\`);
   await until(\`!document.querySelector('[data-testid="cart-third-day-applied"]')\`,'A changed basket clears the old saving rather than claiming a stale quote');
-  await browser.evaluate(\`(()=>{window.__sameBillableDays=true;window.__cartLines[0].days=2;window.__cartLines[0].start='2027-03-26';window.__cartLines[0].end='2027-03-27';window.__cartLines[0].pickupTime='10:00';window.__cartLines[0].returnTime='11:00';window.__refreshBasket()})()\`);
-  await until(\`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('28 Mar 2027 · 2 billable days')\`,'An extension that remains two billable days explains the new return date');
-  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply new return date')).click()\`);
+  await browser.evaluate(\`(()=>{window.__sameBillableDays=true;window.__mutateBasketWithoutRender();window.__cartLines[0]={...window.__cartLines[0],days:2,start:'2027-03-26',end:'2027-03-27',pickupTime:'10:00',returnTime:'11:00'};window.__refreshBasket()})()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-control"] [aria-label="Rental duration, 2 days"]')\`,'The checkout displays the spring clock-change rental');
+  await wait(1000);
+  assert.equal(await browser.evaluate(\`!!document.querySelector('[data-testid="cart-duration-control"]').querySelector('[data-testid="cart-duration-nudge"],[data-testid="cart-duration-preview"]')\`),false,'An extension that remains two billable days does not offer a three-day rate automatically');
+  await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"]')?.innerText.includes('28 Mar 2027 · 2 billable days')\`,'A manually requested extension explains the later return date and unchanged billable duration');
+  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply new return date')).click()\`);
   await until(\`window.__cartLines[0].end==='2027-03-28'\`,'An unchanged billable-day count still extends, rather than shortens, the rental');
   await browser.evaluate(\`(()=>{window.__sameBillableDays=false;window.__cartLines[0]={...window.__cartLines[0],start:'2030-11-06',end:'2030-11-11',days:6,total:500};window.__refreshBasket()})()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='7-day rental quote'&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£560.00')\`,'A six-day checkout line surfaces its authoritative seven-day quote');
