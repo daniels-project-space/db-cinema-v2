@@ -1769,6 +1769,7 @@ export convex/lib/rentalPaymentSources.ts:rentalCreditSources
 export convex/lib/rentalPaymentSources.ts:rentalPaymentSources
 export convex/lib/rentalPrice.ts:RentalPrice
 export convex/lib/rentalPrice.ts:RentalPriceInput
+export convex/lib/rentalPrice.ts:RentalPriceOptions
 export convex/lib/rentalPrice.ts:assertCheckoutRentalTimeWindow
 export convex/lib/rentalPrice.ts:calculateRentalPrice
 export convex/lib/rentalPrice.ts:hasCompleteCheckoutSchedule

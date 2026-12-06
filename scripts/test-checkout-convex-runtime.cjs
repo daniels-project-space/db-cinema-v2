@@ -38,7 +38,8 @@ export const effects = query({
   handler: async (ctx) => ({
     bookings: (await ctx.db.query("bookings").take(1)).length,
     reservations: (await ctx.db.query("reservations").take(1)).length,
-    accounts: (await ctx.db.query("accounts").take(1)).length,
+    accounts: (await ctx.db.query("accounts").take(2)).length,
+    stagedPhotos: (await ctx.db.query("checkout_profile_photos").take(3)).length,
   }),
 });
 export const seedStockSnapshot = mutation({
@@ -46,6 +47,24 @@ export const seedStockSnapshot = mutation({
   handler: async (ctx) => {
     const checkedAt = Date.now();
     return ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: checkedAt, cursor: JSON.stringify({ checkedAt }) });
+  },
+});
+export const seedCheckoutAccount = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const now = Date.now();
+    const profile = {
+      email: "signed-in@example.invalid",
+      name: "Signed-In Renter",
+      phone: "+442079460001",
+      address: "3 Fixture Street, London SW1A 2AA",
+    };
+    const accountId = await ctx.db.insert("accounts", {
+      ...profile, createdAt: now, emailVerifiedAt: now, referralCode: "DBC-LOCALCHECKOUT",
+    });
+    const token = "local-checkout-fixture-session";
+    await ctx.db.insert("sessions", { token, accountId, createdAt: now, expiresAt: now + 86_400_000 });
+    return { ...profile, token };
   },
 });
 `;
@@ -222,15 +241,29 @@ async function main() {
       await assert.rejects(quote({ ...pickup, items }), actionable);
       await assert.rejects(quote({ ...deliveryArgs, items }), actionable);
     }
-    await assert.rejects(pay(payment), /automatic identity and address verification is being configured/i);
+    await assert.rejects(pay(payment), error => error?.data?.code === "VERIFICATION_UNAVAILABLE" &&
+      /automatic identity and address verification is being configured/i.test(error.data.message));
+    assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0, stagedPhotos: 0 });
     if (process.argv.includes("--browser")) {
+      await set("SETUP_INTENT_SECURITY_POLICY_ENABLED", "true");
+      assert.equal((await settings()).setupIntentSecurityEnabled, true);
+      const config = JSON.parse(fs.readFileSync(path.join(workspace, ".convex", "local", "default", "config.json"), "utf8"));
+      assert(Number.isInteger(config.ports?.site) && config.ports.site > 0, "Convex exposes a separate local HTTP actions port");
+      const site = "http://127.0.0.1:" + config.ports.site;
       await client.mutation(fixtureRef("seedStockSnapshot"), {});
       const extendedQuote = await quote({ ...pickup, items: [{ ...item, end: start + 2 * dayMs, pickupTime: undefined, returnTime: undefined }] });
       assert.equal(extendedQuote.items[0].total, 135);
-      await require("./lib/localCheckoutDateBrowser.cjs")({ root, workspace, endpoint, listingId, start, expectedTotal: extendedQuote.combinedTotalDue });
+      const signedIn = await client.mutation(fixtureRef("seedCheckoutAccount"), {});
+      await assert.rejects(quote({ ...pickup, token: signedIn.token, customerEmail: "other-renter@example.invalid" }), /use your signed-in account email/i);
+      const signedInQuote = await quote({ ...pickup, token: signedIn.token, customerEmail: signedIn.email });
+      assert.equal(signedInQuote.combinedTotalDue, 50, "The existing account can receive its own authoritative quote");
+      await require("./lib/localCheckoutDateBrowser.cjs")({
+        root, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue, signedIn,
+        allowBrowserOrigin: origin => set("APP_URL", origin),
+      });
+      assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 1, stagedPhotos: 2 });
     }
-    assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0 });
-    console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed payment with no records created.");
+    console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed payment with no booking or reservation created.");
   } finally {
     await stop();
   }

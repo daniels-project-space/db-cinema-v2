@@ -170,7 +170,7 @@ const plugin = {
       const real=actualAliases.get(args.path);
       return real ? {path:real} : {path:"stubs",namespace:"synthetic"};
     });
-    build.onResolve({filter:/^@\/lib\//},args=>["@/lib/chatSwitchGuard", "@/lib/chatImageCopy"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
+    build.onResolve({filter:/^@\/lib\//},args=>["@/lib/chatSwitchGuard", "@/lib/chatImageCopy", "@/lib/convexHttpSite"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
     build.onResolve({filter:/^\.\.\/\.\.\/(?:\.\.\/)?shared\/chatAttachmentPolicy$/},()=>({path:path.join(root,"shared/chatAttachmentPolicy.ts")}));
     build.onResolve({filter:/^@cvx\/_generated\/|^convex\/react$|^convex-helpers\/react$|^next\/link$|^next\/image$|^next\/navigation$|^\.\.\/\.\.\/shared\/|^\.\.\/\.\.\/\.\.\/shared\//},()=>({path:"stubs",namespace:"synthetic"}));
     build.onLoad({filter:/^stubs$/,namespace:"synthetic"},()=>({loader:"jsx",resolveDir:root,contents:stubs}));
@@ -181,7 +181,7 @@ const plugin = {
   const bundle=await esbuild.build({
     stdin:{contents:`import React from 'react';import{createRoot}from'react-dom/client';import AccountPage from './src/app/account/page';createRoot(document.getElementById('root')).render(<AccountPage/>);`,resolveDir:root,loader:"tsx"},
     bundle:true,write:false,outdir:"/fixture",platform:"browser",format:"iife",jsx:"automatic",tsconfig:path.join(root,"tsconfig.json"),plugins:[plugin],
-    define:{"process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID":'"synthetic-client-id"',"process.env.NEXT_PUBLIC_CONVEX_URL":'"https://synthetic.invalid"'},
+    define:{"process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID":'"synthetic-client-id"',"process.env.NEXT_PUBLIC_CONVEX_SITE_URL":JSON.stringify(""),"process.env.NEXT_PUBLIC_CONVEX_URL":'"https://synthetic.invalid"'},
   });
   const js=bundle.outputFiles.find(file=>file.path.endsWith(".js"))?.text;
   const moduleCss=bundle.outputFiles.filter(file=>file.path.endsWith(".css")).map(file=>file.text).join("\n");

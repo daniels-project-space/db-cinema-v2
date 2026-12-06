@@ -28,6 +28,7 @@ import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../share
 import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
 import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
 import { HOURS_LABEL, isAllowedReturnTime } from "../../src/lib/site";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 
 export type RentalPriceInput = {
@@ -158,8 +159,34 @@ function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalN
   });
 }
 
+type LiveDeliveryQuote = FunctionReturnType<typeof api.delivery.quote>;
+
+export type RentalPriceOptions = {
+  allowIncompleteDeliveryAddress?: boolean;
+  preserveLegacyDeliveryFare?: boolean;
+  deliveryQuotes?: Map<string, Promise<LiveDeliveryQuote>>;
+};
+
+function liveDeliveryQuote(
+  ctx: ActionCtx,
+  args: FunctionArgs<typeof api.delivery.quote>,
+  overrides: FunctionArgs<typeof internal.delivery.quoteResolved>["overrides"],
+  quotes: RentalPriceOptions["deliveryQuotes"],
+): Promise<LiveDeliveryQuote> {
+  const fetchQuote = () => overrides.length
+    ? ctx.runAction(internal.delivery.quoteResolved, { ...args, overrides })
+    : ctx.runAction(api.delivery.quote, args);
+  if (!quotes) return fetchQuote();
+  const key = JSON.stringify([args, overrides]);
+  const existing = quotes.get(key);
+  if (existing) return existing;
+  const pending = fetchQuote();
+  quotes.set(key, pending);
+  return pending;
+}
+
 /** One authoritative calculation for the on-page quote and Stripe checkout. */
-export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?:DeliveryPreview, options: {allowIncompleteDeliveryAddress?:boolean; preserveLegacyDeliveryFare?:boolean} = {}): Promise<RentalPrice> {
+export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?: DeliveryPreview, options: RentalPriceOptions = {}): Promise<RentalPrice> {
   assertCheckoutLineLimit(a.items);
   a = normalizeCheckoutRentalTimes(a);
   assertCheckoutRentalTimeWindow(a);
@@ -315,9 +342,10 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     const itemIndex = replacementLine ? items.slice(0, index).filter(item => item.start === replacementLine.start && item.end === replacementLine.end).length : -1;
     if (replacementDeliverySpec && (groupIndex < 0 || itemIndex < 0)) throw Error("The replacement delivery group changed. Review it again.");
     if (preview && (replacementIndexes.length || preview.postcode !== postcode || JSON.stringify(preview.groups)!==JSON.stringify(groups))) throw Error("Delivery preview changed. Refresh it before continuing.");
-    const quote = preview ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined} : replacementDeliverySpec
-      ? await ctx.runAction(internal.delivery.quoteResolved, { postcode, groups, deliveryLegs, overrides: [{ groupIndex, itemIndex, ...replacementDeliverySpec }] })
-      : await ctx.runAction(api.delivery.quote, { postcode, groups, deliveryLegs });
+    const overrides = replacementDeliverySpec ? [{ groupIndex, itemIndex, ...replacementDeliverySpec }] : [];
+    const quote = preview
+      ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined}
+      : await liveDeliveryQuote(ctx, { postcode, groups, deliveryLegs }, overrides, options.deliveryQuotes);
     if (!quote.ok) throw new ConvexError({ code: DELIVERY_QUOTE_UNAVAILABLE, message: quote.reason });
     if (!Number.isSafeInteger(quote.fee) || quote.fee < 0)
       throw new Error("Delivery pricing returned an invalid charge.");

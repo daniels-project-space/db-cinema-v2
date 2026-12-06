@@ -6,6 +6,7 @@ import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
 import { createCleanChatImage } from "@/lib/chatImageCopy";
+import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 import { CHAT_PHONE_IMAGE_SOURCE_LIMIT, isConvertiblePhoneImage } from "../../../shared/chatAttachmentPolicy";
 
 function initials(name?: string | null, email?: string) {
@@ -57,7 +58,7 @@ export function AvatarUpload() {
         try { upload = await createCleanChatImage(file, "profile", 5 * 1024 * 1024); }
         catch { throw new Error("This browser could not prepare that photo. Save it as a JPG or PNG under 5 MB and try again."); }
       }
-      const origin = process.env.NEXT_PUBLIC_CONVEX_URL?.replace(".convex.cloud", ".convex.site");
+      const origin = convexHttpSiteUrl();
       if (!origin) throw new Error("Photo upload is unavailable.");
       const res = await fetch(`${origin}/renter-avatar`, { method: "POST", headers: { "Content-Type": upload.type, Authorization: `Bearer ${account.token!}` }, body: upload });
       if (!res.ok) throw new Error("Upload failed");

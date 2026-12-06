@@ -44,7 +44,7 @@ import { checkoutAccessoryLineAllocation } from "../shared/checkoutAccessoryAllo
 import { CHECKOUT_ACCESSORY_OFFER } from "../shared/checkoutAccessoryOffer";
 import { cancellationSettlement } from "../src/lib/cancellationPolicy";
 import { MEMBERSHIP_BASKET_MINIMUM } from "../shared/checkoutMembershipCredit";
-import { assertCheckoutRentalTimeWindow, calculateRentalPrice, hasCompleteCheckoutSchedule, normalizeCheckoutRentalTimes } from "./lib/rentalPrice";
+import { assertCheckoutRentalTimeWindow, calculateRentalPrice, hasCompleteCheckoutSchedule, normalizeCheckoutRentalTimes, type RentalPriceOptions } from "./lib/rentalPrice";
 import { verifyDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
 import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../shared/deliveryGroups";
 import { checkoutSessionState, expireUnpaidCheckoutSession } from "./lib/checkoutSessionRecovery";
@@ -160,7 +160,10 @@ export const priceQuote = action({
     if (checkoutSettings.rentalCheckoutEnabled !== true)
       throw new ConvexError({ code: "CHECKOUT_PAUSED", message: RENTAL_CHECKOUT_PAUSED_MESSAGE });
     const deliveryAddressGate = checkoutDeliveryQuoteAddressGate(a.fulfilment, a.address, a.deliveryPostcode);
-    const priceOptions = { allowIncompleteDeliveryAddress: deliveryAddressGate.allowIncompleteAddressEstimate };
+    const priceOptions: RentalPriceOptions = {
+      allowIncompleteDeliveryAddress: deliveryAddressGate.allowIncompleteAddressEstimate,
+      deliveryQuotes: new Map(),
+    };
     const priceInput = {
       ...a,
       items: a.items.map(item => ({ ...item, title: item.title ?? "Rental item", total: item.total ?? 0, deposit: item.deposit ?? 0 })),
@@ -363,7 +366,10 @@ export const start = action({
       throw new Error("Rental receipt tax configuration needs updating before checkout can continue.");
     if (!process.env.DIDIT_API_KEY || !process.env.DIDIT_WORKFLOW_ID || !process.env.DIDIT_WEBHOOK_SECRET ||
         !process.env.DIDIT_APPLICATION_ID || !["sandbox", "live"].includes(process.env.DIDIT_ENVIRONMENT ?? ""))
-      throw new Error("Automatic identity and address verification is being configured. Please contact us before paying.");
+      throw new ConvexError({
+        code: "VERIFICATION_UNAVAILABLE",
+        message: "Automatic identity and address verification is being configured. Please contact us before paying.",
+      });
     if ((/^(sk|rk|rkcs)_live_/.test(process.env.STRIPE_SECRET_KEY??"") && process.env.DIDIT_ENVIRONMENT !== "live") ||
         (/^(sk|rk|rkcs)_test_/.test(process.env.STRIPE_SECRET_KEY??"") && process.env.DIDIT_ENVIRONMENT !== "sandbox"))
       throw new Error("Payment and identity verification environments do not match.");

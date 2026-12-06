@@ -72,8 +72,10 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
   }
 }
 
-module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, listingId, start, expectedTotal }) {
-  assert.equal(new URL(endpoint).hostname, "127.0.0.1", "Browser integration accepts an isolated local backend only");
+module.exports = async function localCheckoutDateBrowser({ root, workspace, endpoint, site, allowBrowserOrigin, signedIn, listingId, start, expectedTotal }) {
+  for (const url of [endpoint, site]) {
+    assert.equal(new URL(url).hostname, "127.0.0.1", "Browser integration accepts isolated local backend URLs only");
+  }
   const profile = path.join(workspace, "checkout-chrome");
   const scripts = fs.readFileSync(path.join(root, "scripts", "test-membership-browser.cjs"), "utf8");
   const connect = new Function("require", scripts.slice(0, scripts.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
@@ -100,7 +102,7 @@ globalThis.fetch = async (input, init) => {
 `);
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: root, detached: true,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: "", NEXT_PUBLIC_GA_MEASUREMENT_ID: "", DBC_OS_PLACES_API_KEY: "local-address-fixture", NODE_OPTIONS: `--require=${placesFixture}` },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", DBC_OS_PLACES_API_KEY: "local-address-fixture", NODE_OPTIONS: `--require=${placesFixture}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let serverOutput = "";
@@ -124,6 +126,7 @@ globalThis.fetch = async (input, init) => {
     await until(() => fs.existsSync(portFile), "Chromium did not start");
     process.env.DBC_CDP_URL = "http://127.0.0.1:" + fs.readFileSync(portFile, "utf8").split("\n")[0];
     const origin = new URL(base).origin;
+    await allowBrowserOrigin(origin);
     const day = value => new Date(value).toISOString().slice(0, 10);
     const first = day(start);
     const end = day(start + 2 * 86_400_000);
@@ -176,12 +179,37 @@ globalThis.fetch = async (input, init) => {
       "co-billing-address": "1 Test Street, London SW1A 2AA",
       "co-billing-postcode": "SW1A 2AA",
     };
-    async function openSchedule(lines) {
-      await browser.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(lines))});sessionStorage.clear()`);
+    async function fillFields(fields) {
+      await browser.evaluate(`(() => {
+        for (const [id, value] of Object.entries(${JSON.stringify(fields)})) {
+          const field = document.getElementById(id);
+          Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set.call(field, value);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      })()`);
+    }
+
+    async function openSchedule(lines, account) {
+      await browser.evaluate(`(() => {
+        localStorage.setItem('dbc_cart_v1', ${JSON.stringify(JSON.stringify(lines))});
+        ${account ? `localStorage.setItem('dbc_acct', ${JSON.stringify(account.token)});` : ""}
+        sessionStorage.clear();
+      })()`);
       const previousDocument = await browser.evaluate("performance.timeOrigin");
       await browser.cmd("Page.reload");
       await until(() => browser.evaluate(`performance.timeOrigin!==${previousDocument}&&!!document.getElementById('co-checkout-photo')`), "Checkout Details did not reload");
-      await browser.evaluate(`(()=>{for(const [id,value] of Object.entries(${JSON.stringify(contact)})){const field=document.getElementById(id);Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,value);field.dispatchEvent(new Event('input',{bubbles:true}));}})()`);
+      if (account) {
+        const profile = {
+          "co-email": account.email,
+          "co-name": account.name,
+          "co-phone": account.phone,
+          "co-billing-address": account.address,
+        };
+        await until(() => browser.evaluate(`Object.entries(${JSON.stringify(profile)}).every(([id,value]) => document.getElementById(id)?.value === value)`),
+          "Checkout did not prefill the authenticated profile");
+      } else {
+        await fillFields(contact);
+      }
       await browser.cmd("DOM.enable");
       const documentNode = await browser.cmd("DOM.getDocument");
       const upload = await browser.cmd("DOM.querySelector", {nodeId: documentNode.root.nodeId, selector:"#co-checkout-photo"});
@@ -191,6 +219,23 @@ globalThis.fetch = async (input, init) => {
       await until(() => browser.evaluate(`${continueButton}?.disabled===false`), "Valid synthetic contact details did not unlock fulfilment");
       await browser.evaluate(`${continueButton}.click()`);
       await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.getAttribute('aria-expanded')==='true'`), "Fulfilment did not open");
+    }
+
+    async function signAndSubmit(signature, label) {
+      const continueButton = 'document.querySelector(\'[data-testid="checkout-step-continue-02"]\')';
+      const terms = 'document.querySelector(\'[data-testid="rental-agreement-checkbox"]\')';
+      const pay = 'document.querySelector(\'[data-testid="checkout-pay-button"]\')';
+      await until(() => browser.evaluate(`${continueButton}?.disabled === false`), `${label} fulfilment did not unlock agreements`);
+      await browser.evaluate(`${continueButton}.click()`);
+      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]')?.getAttribute('aria-expanded') === 'true' && ${terms}?.disabled === false`), `${label} did not receive signable terms`);
+      await browser.evaluate(`${terms}.click()`);
+      assert.equal(await browser.evaluate(`${pay}.disabled`), true, `${label} cannot pay with unsigned terms`);
+      await fillFields({ "co-sig": signature });
+      await until(() => browser.evaluate(`${pay}?.disabled === false`), `${label} did not qualify for payment submission`);
+      await browser.evaluate(`${pay}.click()`);
+      await until(() => browser.evaluate(`Array.from(document.querySelectorAll('[role="alert"]')).some(alert => /automatic identity and address verification is being configured/i.test(alert.textContent))`),
+        `${label} did not reach the local Convex provider gate`);
+      assert.equal(await browser.evaluate("location.pathname"), "/checkout", `${label} must stay on checkout after a provider failure`);
     }
 
     async function returnOptions(lineIndex) {
@@ -244,6 +289,14 @@ globalThis.fetch = async (input, init) => {
     const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
     assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
     console.log("PASS real browser, Next address route and local Convex limiter: exact-postcode selection fills delivery, preserves billing and requires consent. OS Places response is synthetic.");
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
+    await signAndSubmit(contact["co-name"], "Guest delivery");
+    if (signedIn) {
+      await openSchedule([{ ...overnight, returnTime: "09:00" }], signedIn);
+      await browser.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
+      await signAndSubmit(signedIn.name, "Signed-in pickup");
+    }
+    console.log(`PASS real browser and local Convex: guest delivery${signedIn ? " and signed-in pickup" : ""} reached the payment action with a staged photo and signed agreement. The missing provider blocked payment.`);
   } catch (error) {
     console.error(serverOutput);
     if (browser) console.error(await browser.evaluate("document.body.innerText.slice(-2200)").catch(() => ""));

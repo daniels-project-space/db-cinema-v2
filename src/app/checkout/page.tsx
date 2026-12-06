@@ -6,6 +6,7 @@ import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { getSessionId } from "@/lib/session";
 import { prepareAuthoritativeCheckout } from "@/lib/authoritativeCheckout";
+import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { CheckoutMembership } from "@/components/CheckoutMembership";
@@ -811,7 +812,7 @@ export default function CheckoutPage() {
         const normalizedEmail = email.trim().toLowerCase();
         if (!photo) throw Error("Upload a profile photo before continuing to payment.");
         if (!canReuseCheckoutPhotoStage(checkoutPhotoStage.current, photo, normalizedEmail, acceptanceAttempt)) {
-          const origin = process.env.NEXT_PUBLIC_CONVEX_URL?.replace(".convex.cloud", ".convex.site");
+          const origin = convexHttpSiteUrl();
           if (!origin) throw Error("Photo upload is unavailable. Please try again later.");
           const response = await fetch(`${origin}/checkout-profile-photo`, { method: "POST", headers: { "Content-Type": photo.type, "X-Checkout-Email": normalizedEmail }, body: photo });
           if (!response.ok) throw Error("We couldn’t upload your photo. Please try again.");

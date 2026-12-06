@@ -127,6 +127,45 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
      : ref.startsWith('savedCardState.') ? savedCardState[ref.split('.')[1]].handler(deliveryCtx, params)
      : ctx.runMutation(ref, params),
  };
+ const deliveryPreviewListing = h.put('listings', {
+   ...listing, _id: undefined, title: 'Membership comparison camera', slug: 'membership-comparison-camera',
+   pricing: { daily: 400 },
+ });
+ const deliveryPreviewDay = centsStart + 70 * 86400000;
+ const deliveryPreviewInput = {
+   ...args,
+   items: [{
+     ...args.items[0], listingId: deliveryPreviewListing._id, title: deliveryPreviewListing.title,
+     start: deliveryPreviewDay, end: deliveryPreviewDay, pickupTime: '10:00', returnTime: '18:00',
+   }],
+   customerEmail: 'delivery-comparison@example.invalid', fulfilment: 'delivery', deliveryLegs: 'one_way',
+   deliveryPostcode: 'SW1A 1AA', address: '1 Test Delivery Street, London SW1A 1AA',
+   deliveryPricingVersion: TIMED_DELIVERY_PRICING_VERSION, deliveryFee: undefined,
+ };
+ const normalDeliveryFetch = global.fetch;
+ let postcodeLookupCount = 0;
+ global.fetch = async (target, options) => {
+   if (target !== 'https://api.postcodes.io/postcodes/SW1A1AA') return normalDeliveryFetch(target, options);
+   if (++postcodeLookupCount > 1) return { ok: false, status: 503 };
+   return normalDeliveryFetch(target, options);
+ };
+ try {
+   for (const joining of [undefined, { tier: 'pro', intro: 'none' }]) {
+     postcodeLookupCount = 0;
+     const deliveryPreviewQuote = await checkout.priceQuote.handler(deliveryCtx, {
+       ...deliveryPreviewInput, selectedMembership: joining,
+     });
+     assert.equal(postcodeLookupCount, 1, 'The same courier inputs use one live lookup across plan comparisons');
+     assert.equal(typeof deliveryPreviewQuote.quoteProof, 'string', 'Optional comparisons do not lose the payable quote');
+     assert.deepEqual(deliveryPreviewQuote.recommendations.map(plan => plan.tier).sort(), ['plus', 'pro', 'studio']);
+     assert(deliveryPreviewQuote.recommendations.every(plan => plan.deliverySaving === 0), 'Every plan compares the same gross courier fare');
+     assert.equal(deliveryPreviewQuote.membershipOffer?.state, joining ? 'selected' : 'join');
+     await assert.rejects(checkout.priceQuote.handler(deliveryCtx, deliveryPreviewInput), error =>
+       error.data?.code === 'DELIVERY_QUOTE_UNAVAILABLE', 'A later request checks live courier data independently');
+     assert.equal(postcodeLookupCount, 2);
+   }
+ } finally { global.fetch = normalDeliveryFetch; }
+ console.log('PASS delivery membership comparisons share one live courier quote per request, and the next request fails closed when the provider is unavailable.');
  let oneWayFee;
  for (const [index, deliveryLegs] of ['one_way', 'round_trip'].entries()) {
    const day = centsStart + (index + 1) * 5 * 86400000;
