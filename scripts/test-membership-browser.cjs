@@ -595,12 +595,13 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await shot("checkout-offer-mobile");
   const rentalHook = `Subscribe to save £${potential.toFixed(2)}`;
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
-  await until(`!!document.querySelector('textarea[placeholder^="Full delivery address"]')||[...document.querySelectorAll('main button')].some(b=>b.innerText.includes('Get quote'))`);
+  await until(`!!document.getElementById('co-delivery-address')`);
   await wait(700);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText`),rentalHook,'Incomplete delivery details must not hide a genuine rental saving');
-  assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('Calculating')`),true,'A rental-only preview must never become the final delivery payment quote');
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled&&
+    !document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('£')`),true,'A rental-only preview must never become the final delivery payment quote');
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
-  await until(`!document.querySelector('textarea[placeholder^="Full delivery address"]')`);
+  await until(`!document.getElementById('co-delivery-address')`);
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('£')`);
   await c.cmd("Emulation.setEmulatedMedia", {features: [{name:"prefers-reduced-motion",value:"no-preference"}]});
   await c.evaluate(`document.querySelector('[data-testid="add-membership"]').click()`);
