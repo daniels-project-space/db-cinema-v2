@@ -12,7 +12,7 @@ if (!source.includes(ready)) throw Error('Checkout render fixture changed.');
 source = source.replace(ready, ready + `
   await until(\`!!document.querySelector('[data-testid="checkout-shared-times"]')\`,'Time mode renders');
   await wait(200);
-  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-shared-times"]').checked\`),false,'A saved partial schedule resumes in individual mode');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-shared-times"]').checked\`),true,'A saved partial schedule keeps the shared default for its missing times');
   assert.deepEqual(await browser.evaluate(\`window.__cartLines.map(line=>[line.pickupTime||null,line.returnTime||null])\`),[['09:00',null],[null,null]],'Resuming never overwrites an existing partial selection');
   console.log('PASS checkout preserves partial per-item schedules when resuming');
   return;

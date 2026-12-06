@@ -15,13 +15,8 @@ const marker = "  await browser.evaluate(`(()=>{const query=window.__query;windo
 const index = source.indexOf(marker);
 if (index < 0 || source.indexOf(marker, index + marker.length) !== -1) throw Error('Shared-time browser fixture changed.');
 source = source.slice(0, index) + `
-  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-shared-times"]').checked\`),true,'Shared mode remains on until both clocks were explicitly chosen');
-  await browser.evaluate(\`(()=>{const row=document.querySelector('[data-checkout-item-times]');if(row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')!=='true')row.querySelector('button[aria-expanded]').click()})()\`);
-  await until(\`document.querySelectorAll('[data-checkout-item-times] [role="combobox"]').length>=2\`,'Return picker remains discoverable after first selection');
-  await browser.evaluate(\`document.querySelectorAll('[data-checkout-item-times] [role="combobox"]')[1].click()\`);
-  await until(\`!!document.querySelector('[role="listbox"]')\`,'Shared return picker opens');
-  await browser.evaluate(\`[...document.querySelectorAll('[role="option"]')].find(option=>option.textContent.trim()==='12:00').click()\`);
-  await until(\`!document.querySelector('[data-testid="checkout-shared-times"]').checked\`,'Both explicit choices switch to individual editing');
+  await until(\`!document.querySelector('[data-testid="checkout-shared-times"]').checked\`,'An applied shared pair switches to individual editing');
+  assert.match(await browser.evaluate(\`document.body.innerText\`),/Times applied to all items.*adjust each item separately/i,'Checkout explains that the shared times were applied and can be edited per item');
   await browser.evaluate(\`(()=>{const query=window.__query;window.__independentQuery=query;window.__query=(ref,args)=>{const result=query(ref,args);return ref==='availability.forTimeSlots'?{...result,stockStatus:'fresh'}:result};const row=document.querySelector('[data-checkout-item-times]');if(row.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')!=='true')row.querySelector('button[aria-expanded]').click()})()\`);
   await until(\`!!document.querySelector('[data-checkout-item-times] [role="combobox"]:not([disabled])')\`,'Individual time stock is ready');
   await browser.evaluate(\`document.querySelector('[data-checkout-item-times] [role="combobox"]').click()\`);

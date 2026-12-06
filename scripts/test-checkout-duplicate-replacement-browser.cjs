@@ -13,14 +13,26 @@ replace('lineAvailability:items.map(()=>({ok:!unavailable}))', 'lineAvailability
 replace("window.__query=(ref,args)=>ref==='settings.get'?", "window.__query=(ref,args)=>ref==='cartReplacements.sets'?{status:'ready',keys:window.__cartLines.map(line=>line.key),requested:2,originalTotal:400,options:[{id:'alternative',total:410,items:[{listingId:'alternative',slug:'alternative',title:'Replacement camera',heroImage:null,days:2,perDay:205,total:410,deposit:0}]}],singles:[]}:ref==='settings.get'?");
 const ready = "  await until(`!!document.querySelector('[data-testid=\"checkout-pay-button\"]')`,'Checkout page renders');";
 replace(ready, `  await browser.cmd('Page.navigate',{url:\`http://127.0.0.1:\${server.address().port}/checkout\`});\n` + ready + `
-  await until(\`!!document.querySelector('#checkout-unavailable-alternatives button.btn-primary')\`,'A later unavailable duplicate still renders the group leader replacement');
-  assert.equal(await browser.evaluate(\`document.querySelectorAll('#checkout-unavailable-alternatives section[aria-busy]').length\`),1,'One quantity-aware panel covers the duplicate group');
+  await browser.evaluate(\`(() => {
+    for (const [id, value] of Object.entries({
+      'co-email':'renter@example.invalid', 'co-name':'Test Renter', 'co-phone':'07123456789',
+      'co-billing-address':'123 Fixture Street, London', 'co-billing-postcode':'SW1A 1AA',
+    })) {
+      const field=document.getElementById(id);
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,value);
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+  })()\`);
+  await until(\`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled\`,'Valid details enable Fulfilment');
+  await browser.evaluate(\`document.querySelector('[data-testid="checkout-step-continue-01"]').click()\`);
+  await until(\`!!document.querySelector('[data-testid="checkout-item-replacements"] button.btn-primary')\`,'A later unavailable duplicate still renders the group leader replacement');
+  assert.equal(await browser.evaluate(\`document.querySelectorAll('[data-testid="checkout-item-replacements"] section[aria-busy]').length\`),1,'One quantity-aware panel covers the duplicate group');
   assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'The unconfirmed replacement does not bypass checkout stock validation');
   for (const device of [{name:'mobile',width:390,height:844,mobile:true},{name:'desktop',width:1440,height:1000,mobile:false}]) {
     await browser.cmd('Emulation.setDeviceMetricsOverride',{...device,deviceScaleFactor:1});
-    await browser.evaluate(\`document.querySelector('#checkout-unavailable-alternatives').scrollIntoView({block:'start',behavior:'instant'})\`);await wait(200);
-    const view=await browser.evaluate(\`(()=>{const panel=document.querySelector('#checkout-unavailable-alternatives'),r=panel.getBoundingClientRect();return {path:location.pathname,title:document.title,heading:panel.textContent,rect:r.toJSON(),display:getComputedStyle(panel).display,visibility:getComputedStyle(panel).visibility,font:getComputedStyle(panel).fontFamily,width:innerWidth,scrollWidth:document.documentElement.scrollWidth}})()\`);
-    assert.equal(view.path,'/checkout');assert.match(view.heading,/Alternatives for/);assert.notEqual(view.display,'none');assert.equal(view.visibility,'visible');assert.match(view.font,/Arial/i,'Synthetic fixture font is present, not the production font');assert(view.rect.width>0&&view.rect.height>0&&view.rect.top<device.height&&view.rect.bottom>0,JSON.stringify(view));assert(view.scrollWidth<=view.width,JSON.stringify(view));
+    await browser.evaluate(\`document.querySelector('[data-testid="checkout-item-replacements"]').scrollIntoView({block:'start',behavior:'instant'})\`);await wait(200);
+    const view=await browser.evaluate(\`(()=>{const panel=document.querySelector('[data-testid="checkout-item-replacements"]'),r=panel.getBoundingClientRect();return {path:location.pathname,title:document.title,heading:panel.textContent,rect:r.toJSON(),display:getComputedStyle(panel).display,visibility:getComputedStyle(panel).visibility,font:getComputedStyle(panel).fontFamily,width:innerWidth,scrollWidth:document.documentElement.scrollWidth}})()\`);
+    assert.equal(view.path,'/checkout');assert.match(view.heading,/Alternatives for/);assert.notEqual(view.display,'none');assert.equal(view.visibility,'visible');assert.match(view.font,/ui-sans-serif, system-ui/i,'Checkout fixture uses the expected sans-serif family');assert(view.rect.width>0&&view.rect.height>0&&view.rect.top<device.height&&view.rect.bottom>0,JSON.stringify(view));assert(view.scrollWidth<=view.width,JSON.stringify(view));
     const duplicateShot=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync('/tmp/dbc-checkout-duplicate-replacement-'+device.name+'.png',Buffer.from(duplicateShot.data,'base64'));
   }
   console.log('PASS checkout renders replacement choices when only a later duplicate line is unavailable');
