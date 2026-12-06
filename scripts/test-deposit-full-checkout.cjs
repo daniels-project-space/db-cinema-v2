@@ -24,6 +24,8 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{
 const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:1000}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
 
 const promo=h.load('convex/promo.ts');
+const {CHECKOUT_PROMO_UNAVAILABLE,CHECKOUT_PROMO_UNAVAILABLE_MESSAGE}=h.load('shared/checkoutQuoteError.ts');
+const isUnavailableCheckoutCode = error => error.data?.code === CHECKOUT_PROMO_UNAVAILABLE && error.data?.message === CHECKOUT_PROMO_UNAVAILABLE_MESSAGE;
 const accounts=h.load('convex/accounts.ts'),referrals=h.load('convex/referrals.ts'),policy=h.load('shared/rentalSecurity.ts'),legal=h.load('src/lib/legal.ts');
 Object.assign(process.env,{REFUNDABLE_DEPOSIT_POLICY_ENABLED:'true'});
 StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve:async id=>({id,deleted:false})};
@@ -64,6 +66,12 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
     assert.equal(b.discount,10);assert.equal(quote.membershipSignupOfferSaving??0,0);
     assert.equal(quote.weekendSaving??0,0);assert.equal(quote.loyaltySaving??0,0);assert.equal(quote.earnedCreditApplied??0,0);
     assert.equal((await promo.validate.handler(ctx,{code:'db10off',token,eligibleSubtotal:100})).valid,false,'Paid first order permanently consumes eligibility');
+    const staleQuote = {items:a.items,customerEmail:account.email,fulfilment:'pickup',pickupTime:a.pickupTime,returnTime:a.returnTime,promoCode:'DB10OFF'};
+    await assert.rejects(checkout.priceQuote.handler(ctx, staleQuote), isUnavailableCheckoutCode, 'Guessing any email without a session gives the same safe code error');
+    await assert.rejects(checkout.priceQuote.handler(ctx, {...staleQuote,token}), isUnavailableCheckoutCode, 'A stale authenticated voucher is recoverable');
+    await assert.rejects(h.load('convex/lib/firstOrderVoucher.ts').assertFirstOrderReservation(ctx,account,'db10off'),isUnavailableCheckoutCode,'The transaction gate returns the same recovery error if eligibility changes only after pricing');
+    const repaired = await checkout.priceQuote.handler(ctx, {...staleQuote,token,promoCode:undefined});
+    assert.equal(repaired.benefitKind,'none','Removing the invalid voucher produces a fresh normal quote');
     await h.db.patch(b._id,{status:'cancelled'});
     assert.equal((await promo.validate.handler(ctx,{code:'db10off',token,eligibleSubtotal:100})).valid,false,'Refund/cancellation cannot restore the first-order voucher');
   }

@@ -15,6 +15,8 @@ import { assertCheckoutTimeMode, checkoutSameDayPickupBoundary, selectSharedTime
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { accessoryOfferRecovery, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
+import { CheckoutAccessoryRecovery } from "../checkout/CheckoutAccessoryRecovery";
 
 type CommonTimeSlots = {
   pickupSlots?: string[];
@@ -35,6 +37,7 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
   const quoteEnabledRef = useRef(quoteEnabled);
   quoteEnabledRef.current = quoteEnabled;
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [timeNotice, setTimeNotice] = useState<string | null>(null);
   const [retryDefault, setRetryDefault] = useState(0);
   const attemptedDefault = useRef("");
@@ -87,6 +90,7 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
     const modeVersion = timeMode.current.version;
     setBusy(true);
     setError(null);
+    setAccessoryRecovery(null);
     void (async () => {
       try {
         const availability = await convex.query(api.availability.forTimeSlots, {
@@ -110,7 +114,10 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
         assertCheckoutTimeMode(modeVersion, timeMode.current.version);
         await cart.updateDatesAsync(item.key, item.start, item.end, quote.items[index].total, pickup, returned, "Default times applied to the new item.", { expectedBasket: defaultSnapshot });
       } catch (reason) {
-        if (quoteEnabledRef.current) setError(checkoutQuoteError(reason, "Could not check the default times. Choose another time or retry."));
+        if (quoteEnabledRef.current) {
+          setAccessoryRecovery(accessoryOfferRecovery(reason, lines, cart.checkoutScope));
+          setError(checkoutQuoteError(reason, "Could not check the default times. Choose another time or retry."));
+        }
       } finally { setBusy(false); }
     })();
   }, [defaultSnapshot, defaultTimes?.pickupTime, defaultTimes?.returnTime, item.key, item.pickupTime, item.returnTime, useSharedTimes, retryDefault, busy, pricingContext, quoteEnabled, pickupClockHour]);
@@ -119,6 +126,7 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
     if (!quoteEnabled || busy) return;
     setBusy(true);
     setError(null);
+    setAccessoryRecovery(null);
     setTimeNotice(null);
     onNotice?.(null);
     const modeVersion = timeMode.current.version;
@@ -186,7 +194,10 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
       }
       if (notice) onNotice?.(notice);
     } catch (e) {
-      if (quoteEnabledRef.current) setError(checkoutQuoteError(e, "Could not update this rental time."));
+      if (quoteEnabledRef.current) {
+        setAccessoryRecovery(accessoryOfferRecovery(e, cart.items, cart.checkoutScope));
+        setError(checkoutQuoteError(e, "Could not update this rental time."));
+      }
     } finally {
       setBusy(false);
     }
@@ -288,6 +299,7 @@ export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyE
       {timeNotice && <p className="mt-2 text-xs text-amber-200" role="status">{timeNotice}</p>}
       {noLaterSameDayReturn && <p className="mt-2 text-xs text-amber-200" role="status">No return time is available later that day. Change the return date.</p>}
       {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
+      {error && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={cart.items} scope={cart.checkoutScope} removeMany={cart.removeManyAsync} onRemoved={() => { setError(null); setAccessoryRecovery(null); }} />}
       {error && defaultTimes && !pickupTime && !returnTime && <button type="button" onClick={() => setRetryDefault(value => value + 1)} className="mt-2 text-xs text-accent-200 underline">Retry default times</button>}
     </div>}
     {!expanded && error && <p role="alert" className="ml-2 mt-1 text-xs text-red-300">{error}</p>}

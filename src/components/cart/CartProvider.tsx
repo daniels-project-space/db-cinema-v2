@@ -66,6 +66,7 @@ export type CartItem = {
 };
 
 type DateUpdateOptions = { preserveMembership?: boolean; expectedBasket?: string; expectedPricing?: string; isCurrent?: () => boolean };
+type ScopedCartSnapshot = { basket: string; scope: string };
 
 type CartCtx = {
   guestTransferRequired: boolean;
@@ -114,7 +115,7 @@ type CartCtx = {
   resolveRecoveryConflict: () => void;
   remove: (key: string) => void;
   removeAsync: (key: string) => Promise<void>;
-  removeManyAsync: (keys: string[]) => Promise<void>;
+  removeManyAsync: (keys: string[], expected?: ScopedCartSnapshot) => Promise<void>;
   clear: () => void;
   clearAsync: () => Promise<void>;
   loadVersionedBasket: (capability: string, options?: { restoreMembership?: boolean }) => Promise<{ basket: VersionedBasket; items: CartItem[] }>;
@@ -805,15 +806,24 @@ export function CartProvider({ children }: { children: ReactNode }) {
     latestItems.current = next;
     setItems(next);
   }, []);
-  const removeManyAsync = useCallback((keys: string[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
-    const removed = new Set(keys), next = items.filter(item => !removed.has(item.key));
-    return { items: next, result: undefined, unchanged: next.length === items.length };
-  }) : mutationQueue.current!(() => {
-    const removed = new Set(keys);
-    const next = latestItems.current.filter(item => !removed.has(item.key));
-    latestItems.current = next;
-    setItems(next);
-  }), [prepareVersionedBasket, executeVersionedBasket]);
+  const removeManyAsync = useCallback((keys: string[], expected?: ScopedCartSnapshot) => {
+    const removeKeys = (items: CartItem[]) => {
+      if (expected) {
+        if (latestCheckoutScope.current !== expected.scope) throw Error("Your checkout session changed. Review your basket and try again.");
+        assertReplacementSnapshot(items, expected.basket);
+      }
+      const removed = new Set(keys);
+      return items.filter(item => !removed.has(item.key));
+    };
+    return AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
+      const next = removeKeys(items);
+      return { items: next, result: undefined, unchanged: next.length === items.length };
+    }) : mutationQueue.current!(() => {
+      const next = removeKeys(latestItems.current);
+      latestItems.current = next;
+      setItems(next);
+    });
+  }, [prepareVersionedBasket, executeVersionedBasket]);
   const removeAsync = useCallback((key: string) => removeManyAsync([key]), [removeManyAsync]);
   const updateDates = useCallback((key: string, start: string, end: string, total: number, pickupTime?: string, returnTime?: string, notice?: string, options?: DateUpdateOptions) => {
     const current = latestItems.current;

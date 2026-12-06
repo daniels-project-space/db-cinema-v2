@@ -15,6 +15,8 @@ import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useCart, type CartItem } from "./CartProvider";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { accessoryOfferRecovery, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
+import { CheckoutAccessoryRecovery } from "../checkout/CheckoutAccessoryRecovery";
 
 type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number; days: number; available: boolean; unavailableTitles: string[] };
 type AppliedDuration = { context: string; saving: number };
@@ -38,6 +40,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
   const [applied, setApplied] = useState<AppliedDuration | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [failedChange, setFailedChange] = useState<-1 | 1 | null>(null);
   const autoOfferKey = useRef<string | null>(null);
   const mounted = useRef(true);
@@ -69,7 +72,7 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
 
   const checkDuration = useCallback(async (change: -1 | 1, confirmed?: Preview, silent = false) => {
     if (!quoteEnabledRef.current || busy || !Number.isFinite(currentTotal)) return;
-    setBusy(true); setError(null); setFailedChange(null); setPreview(null);
+    setBusy(true); setError(null); setAccessoryRecovery(null); setFailedChange(null); setPreview(null);
     try {
       const expectedBasket = cartReplacementSnapshot(cart.items);
       if (!cart.checkoutScope) throw new Error("Your account is still loading. Please try again.");
@@ -126,7 +129,9 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
     } catch (reason) {
       if (mounted.current && quoteEnabledRef.current && !silent) {
         setError(checkoutQuoteError(reason, "Could not check this rental duration."));
-        setFailedChange(change);
+        const recovery = accessoryOfferRecovery(reason, cart.items, cart.checkoutScope);
+        setAccessoryRecovery(recovery);
+        setFailedChange(recovery ? null : change);
       }
     } finally {
       if (mounted.current) setBusy(false);
@@ -193,5 +198,6 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
     </div>}
     {applied?.context === appliedContext(item, currentTotal) && <p className="mt-1.5 text-right text-xs font-medium text-emerald-200" role="status" data-testid="cart-third-day-applied">{item.days}-day price applied{applied.saving > 0 ? ` · save ${formatGbp(applied.saving)} compared with daily pricing` : ""}</p>}
     {error && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] px-3 py-2 text-left text-xs leading-5 text-amber-100" role="alert"><span className="min-w-0 flex-1">{error}</span>{failedChange !== null && <button type="button" onClick={() => void checkDuration(failedChange)} disabled={busy} className="min-h-11 rounded-lg px-2 font-semibold text-amber-100 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-40">Try again</button>}</div>}
+    {error && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={cart.items} scope={cart.checkoutScope} removeMany={cart.removeManyAsync} onRemoved={() => { setError(null); setAccessoryRecovery(null); }} />}
   </div>;
 }

@@ -16,12 +16,15 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     import React,{useState} from 'react';
     import{createRoot}from'react-dom/client';
     import{CartItemTimes}from'./src/components/cart/CartItemTimes';
+    import{assertReplacementSnapshot}from'./shared/cartReplacementSet';
     const sameDay=location.search.includes('same-day');
     const mixed=location.search.includes('shared-mixed');
     const shared=mixed||location.search.includes('shared-overnight');
     const forward=location.search.includes('forward');
+    const accessoryCase=location.search.includes('with-accessory');
     const deliveryLegs=new URLSearchParams(location.search).get('delivery');
-    const initial={key:'camera',listingId:'camera',title:'Camera | Search tags: FX 3, cinema',start:'2030-11-06',end:sameDay?'2030-11-06':'2030-11-07',days:sameDay?1:2,total:200,deposit:0,...(sameDay||shared?{pickupTime:'11:00',returnTime:forward?'12:00':'13:00'}:{})};
+    const initial={key:'camera',listingId:'camera',title:'Camera | Search tags: FX 3, cinema',start:'2030-11-06',end:sameDay?'2030-11-06':'2030-11-07',days:sameDay?1:2,total:200,deposit:0,...(sameDay||shared||accessoryCase?{pickupTime:'11:00',returnTime:forward?'12:00':'13:00'}:{})};
+    const accessory={...initial,key:'cage',listingId:'cage',title:'Discounted cage',offerType:'checkout-accessory-v1'};
     const slots=['09:00','10:00','11:00','12:00','13:00'];
     const validPairs=[
       {pickupTime:'09:00',returnTime:'10:00'},
@@ -33,6 +36,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     ];
     function Fixture() {
       const[item,setItem]=useState(initial);
+      const[hasAccessory,setHasAccessory]=useState(accessoryCase);
       const[email,setEmail]=useState('guest@example.com');
       window.changeEmail=setEmail;
       const save=(start,end,total,pickupTime,returnTime,notice)=>{
@@ -40,8 +44,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
         window.saved={pickupTime,returnTime,total,notice};
       };
       window.cart={
-        items:shared?[item,{...item,key:'lens',listingId:'lens',end:mixed?item.start:item.end}]:[item],
-        membership:null,promo:null,
+        items:shared?[item,{...item,key:'lens',listingId:'lens',end:mixed?item.start:item.end}]:hasAccessory?[item,accessory]:[item],
+        membership:null,promo:null,checkoutScope:'guest',
+        async removeManyAsync(keys,expected){assertReplacementSnapshot(window.cart.items,expected.basket);if(expected.scope!=='guest'||keys.join(',')!=='cage')throw Error('wrong recovery basket');setHasAccessory(false)},
         async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice){save(start,end,total,pickupTime,returnTime,notice)},
         async updateAllTimesAsync(pickupTime,returnTime,totals,notice){save(item.start,item.end,totals[0],pickupTime,returnTime,notice)},
       };
@@ -51,7 +56,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   `;
   const modules = {
     'next/link': `import React from 'react';export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
-    'convex/react': `export const useQuery=()=>({stockStatus:'fresh',available:1,pickupSlots:['09:00','10:00','11:00','12:00'],returnSlots:['10:00','11:00','12:00','13:00'],validPairs:[{pickupTime:'09:00',returnTime:'10:00'},{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'},{pickupTime:'12:00',returnTime:'13:00'}]});export const useConvex=()=>({query:async()=>null});export const useAction=()=>async args=>{window.quotes=(window.quotes||0)+1;window.lastQuote=args;if(window.delayQuote)await new Promise(resolve=>window.resolveQuote=resolve);return{items:args.items.map(item=>({...item,total:180}))}}`,
+    'convex/react': `export const useQuery=()=>({stockStatus:'fresh',available:1,pickupSlots:['09:00','10:00','11:00','12:00'],returnSlots:['10:00','11:00','12:00','13:00'],validPairs:[{pickupTime:'09:00',returnTime:'10:00'},{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'},{pickupTime:'12:00',returnTime:'13:00'}]});export const useConvex=()=>({query:async()=>null});export const useAction=()=>async args=>{window.quotes=(window.quotes||0)+1;window.lastQuote=args;if(window.delayQuote)await new Promise(resolve=>window.resolveQuote=resolve);const accessory=args.items.findIndex(item=>item.offerType==='checkout-accessory-v1');if(accessory>=0&&args.items[0].returnTime!==args.items[accessory].returnTime)throw Object.assign(Error('Server Error'),{data:{code:'ACCESSORY_OFFER_CHANGED',message:'A selected accessory no longer matches the equipment or rental times.',lineIndices:[accessory]}});return{items:args.items.map(item=>({...item,total:180}))}}`,
     '@cvx/_generated/api': `export const api={checkout:{priceQuote:'quote'},availability:{forTimeSlots:'slots'}}`,
     './CartProvider': `export const useCart=()=>window.cart`,
     '@/components/account/AccountProvider': `export const useAccount=()=>({token:null,me:null})`,
@@ -122,6 +127,16 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       await until(`window.saved?.pickupTime==='12:00'&&window.saved?.returnTime==='13:00'`);
       assert.equal(await browser.evaluate('window.quotes'),1,'Moving pickup forward still finds and prices a later return');
     }
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?with-accessory`});
+    await until(`document.querySelectorAll('[role=combobox]').length===2`);
+    await select(1,'12:00');
+    await until(`document.querySelector('[data-testid="checkout-accessory-recovery"]')?.innerText.includes('Discounted cage')`);
+    assert.equal(await browser.evaluate(`window.cart.items[0].returnTime`),'13:00','A rejected proposed time keeps the current valid basket');
+    assert.equal(await browser.evaluate(`window.cart.items.length`),2,'The incompatible edit cannot remove an accessory');
+    await browser.evaluate(`document.querySelector('[data-testid="checkout-accessory-recovery"] button').click()`);
+    await until(`window.cart.items.length===1&&window.cart.items[0].key==='camera'`);
+    await select(1,'12:00');
+    await until(`window.saved?.returnTime==='12:00'&&window.saved.total===180`);
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?race`});await until(`document.querySelectorAll('[role=combobox]').length===2`);
     await select(0,'10:00');await until(`window.saved?.pickupTime==='10:00'`);
     await browser.evaluate('window.delayQuote=true');await select(1,'12:00');await until('!!window.resolveQuote');

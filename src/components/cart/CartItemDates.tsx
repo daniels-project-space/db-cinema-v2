@@ -16,6 +16,8 @@ import { useAccount } from "@/components/account/AccountProvider";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { accessoryOfferRecovery, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
+import { CheckoutAccessoryRecovery } from "../checkout/CheckoutAccessoryRecovery";
 
 export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; quoteEnabled?: boolean }) {
   const cart = useCart(), convex = useConvex(), priceQuote = useAction(api.checkout.priceQuote), refreshStock = useAction(api.sync.refreshCartStock);
@@ -23,6 +25,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
   const id = useId();
   const [open, setOpen] = useState(false), [start, setStart] = useState(item.start), [end, setEnd] = useState(item.end);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [refreshing, setRefreshing] = useState(false), [refreshError, setRefreshError] = useState<string | null>(null);
   const [restartSubscription, setRestartSubscription] = useState(false);
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date());
@@ -84,7 +87,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       return;
     }
     if (!canCheck || busy || stockState !== "available") return;
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setAccessoryRecovery(null);
     try {
       if (itemIndex < 0) throw Error("This item is no longer in your basket.");
       const expectedBasket = cartReplacementSnapshot(cart.items);
@@ -103,7 +106,10 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       if (quote.items.length !== quotedLines.length || quote.items.some((line, index) => line.listingId !== String(quotedLines[index].listingId) || line.start !== quotedLines[index].start || line.end !== quotedLines[index].end || (line.pickupTime ?? "") !== (quotedLines[index].pickupTime ?? "") || (line.returnTime ?? "") !== (quotedLines[index].returnTime ?? "") || (line.offerType ?? "") !== (quotedLines[index].offerType ?? "")) || !quotedItem || !Number.isFinite(quotedItem.total) || quotedItem.total < 0) throw Error("The updated rental price could not be checked. Please try again.");
       await cart.updateDatesAsync(item.key, start, end, quotedItem.total, pickupTime, returnTime, undefined, { expectedBasket, expectedPricing, preserveMembership: true });
       setOpen(false);
-    } catch (e) { setError(checkoutQuoteError(e, "Couldn't update dates. Please try again.")); }
+    } catch (e) {
+      setAccessoryRecovery(accessoryOfferRecovery(e, cart.items, cart.checkoutScope));
+      setError(checkoutQuoteError(e, "Couldn't update dates. Please try again."));
+    }
     finally { setBusy(false); }
   }
 
@@ -120,6 +126,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       <p className="mt-2 text-[10px] leading-4 text-white/45" aria-live="polite">{!quoteEnabled ? "Checkout is paused. Your basket is saved." : !valid ? "Choose a valid date range from today onwards." : !validMinimum ? "The minimum rental period needs a fresh listing check." : !meetsMinimum ? `This item requires at least ${minimumDays} rental days. Choose a return on or after ${ukDate(earliestReturn)}.` : !canCheck ? "Availability checks are unavailable." : lookupFailed || stockState === "unknown" ? <>Couldn’t confirm stock yet. <button type="button" onClick={() => void retryAvailability()} disabled={refreshing || restartSubscription} className="underline text-accent-300 disabled:opacity-50">{refreshing || restartSubscription ? "Checking…" : "Retry"}</button></> : stockState === "checking" ? "Checking availability for your kit…" : stockState !== "available" ? "Unavailable with your kit. Try different dates." : `${rentalDays} rental day${rentalDays === 1 ? "" : "s"} · date availability checked. Choose exact times at checkout.`}</p>
       {refreshError && <p role="alert" className="mt-1 text-[10px] text-amber-200">{refreshError}</p>}
       {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
+      {error && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={cart.items} scope={cart.checkoutScope} removeMany={cart.removeManyAsync} onRemoved={() => { setError(null); setAccessoryRecovery(null); }} />}
       <button type="button" data-cart-date-save onClick={save} disabled={!canCheck || stockState !== "available" || busy} className="btn-ghost mt-3 min-h-9 w-full !px-3 !py-2 text-xs">{busy ? "Updating…" : "Save dates"}</button>
     </div>}
   </div>;

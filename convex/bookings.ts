@@ -32,6 +32,7 @@ import {depositRefundProjection,depositRefundState,depositRefundStatementFields}
 import {assertValidActualReturnTime,returnSecurityPlan} from "../shared/returnSettlement";
 import { depositReturnReceipt } from "./lib/depositReturnReceipt";
 import { assertFirstOrderReservation, FIRST_ORDER_VOUCHER_CODE } from "./lib/firstOrderVoucher";
+import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE } from "../shared/checkoutQuoteError";
 import { securityReturnPlan } from "./lib/rentalPaymentPlan";
 import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
 import { queueRentalEmail } from "./lib/rentalEmailQueue";
@@ -398,7 +399,8 @@ export const createPending = fencedInternalMutation({
         const normalHold=cardHoldPolicy&&value!==undefined?(a.securityWaiverReason?0:cardHoldFor(value)):undefined;
         if((a.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION&&!cardHoldPolicy&&a.securityWaiverReason)||a.depositAmount!==normalDeposit||(normalHold!==undefined&&a.depositHoldAmount!==normalHold))throw Error("Referral offers require normal upfront security.");
         if(a.benefitKind==="referral_friend"){
-          friend=await referralEligibility(ctx,account,a.referralCode??"");if(!friend.valid)throw Error(friend.reason);
+          friend=await referralEligibility(ctx,account,a.referralCode??"");
+          if(!friend.valid)throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
           if(Math.round(((a.discount??0)-(a.membershipSignupOfferSaving??0))*100)!==Math.round(Math.min(10,discountEligibleSubtotal)*100))throw Error("Referral price changed.");
         }else{
           reward=await availableReferralReward(ctx,account);
@@ -416,7 +418,7 @@ export const createPending = fencedInternalMutation({
     const customerAccount = await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", customerEmail)).first();
     if (customerAccount?.blockedAt != null) throw Error("This account is blocked. Contact DB Cinema Rentals.");
     if (a.promoCode?.toLowerCase() === FIRST_ORDER_VOUCHER_CODE && (!a.accountId || a.accountId !== customerAccount?._id))
-      throw Error("Sign in to use your first-order voucher.");
+      throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
     await assertFirstOrderReservation(ctx, customerAccount, a.promoCode);
     if (a.promoCode?.toLowerCase() === FIRST_ORDER_VOUCHER_CODE &&
       ((a.membershipSignupOfferSaving ?? 0) !== 0 || (!creditFunding && ((a.membershipCreditApplied ?? 0) !== 0 || (a.earnedCreditApplied ?? 0) !== 0)) ||

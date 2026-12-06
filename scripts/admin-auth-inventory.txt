@@ -16,7 +16,7 @@ call convex/gafferSelection.ts:sync.refreshCartStock
 call convex/googleAuth.ts:settings.get
 call convex/http.ts:privateVerificationPortrait.selected
 call convex/invoice.ts:bookings.invoiceData
-call convex/lib/rentalPrice.ts:availability.forCart
+call convex/lib/rentalPrice.ts:availability.forCartLines
 call convex/lib/rentalPrice.ts:catalog.compatibilityKits
 call convex/lib/rentalPrice.ts:delivery.quote
 call convex/lib/rentalPrice.ts:promo.validate

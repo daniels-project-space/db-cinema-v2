@@ -47,6 +47,10 @@ jobs:
         run: |
           node scripts/test-checkout-shared-times.cjs
           node scripts/test-checkout-pickup-future.cjs
+          node scripts/test-cart-replacement-snapshot.cjs
+      - name: Exercise checkout quote transport on isolated Convex
+        timeout-minutes: 5
+        run: node scripts/test-checkout-convex-runtime.cjs
       - name: Verify guarded basket and verification lifecycle contracts
         run: |
           node scripts/test-guest-basket-ingress.cjs

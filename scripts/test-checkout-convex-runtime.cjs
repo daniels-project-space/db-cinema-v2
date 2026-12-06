@@ -27,7 +27,10 @@ export const seed = mutation({
     };
     const standardId = await ctx.db.insert("listings", listing);
     const minimumId = await ctx.db.insert("listings", { ...listing, slug: "synthetic-three-day-camera", minimumRentalDays: 3 });
-    return { standardId, minimumId };
+    const accessoryId = await ctx.db.insert("listings", {
+      ...listing, slug: "synthetic-accessory", title: "Synthetic camera accessory", itemType: "accessory", pricing: { daily: 10 },
+    });
+    return { standardId, minimumId, accessoryId };
   },
 });
 export const effects = query({
@@ -92,7 +95,7 @@ async function main() {
     const client = new ConvexHttpClient(endpoint);
     const set = (key, value) => run(cli, ["env", "set", key, value], { cwd: workspace, env, timeout: 15000 });
     const fixtureRef = operation => makeFunctionReference(`checkout_runtime_fixture:${operation}`);
-    const { standardId: listingId, minimumId } = await client.mutation(fixtureRef("seed"), {});
+    const { standardId: listingId, minimumId, accessoryId } = await client.mutation(fixtureRef("seed"), {});
     await set("RENTAL_CHECKOUT_ENABLED", "true");
     const dayMs = 86_400_000;
     const start = (Math.floor(Date.now() / dayMs) + 30) * dayMs;
@@ -118,6 +121,16 @@ async function main() {
     const baseline = await quote(pickup);
     assert.equal(baseline.subtotal, 50, "Quote reprices the zero-price browser line from stored inventory");
     assert.equal(typeof baseline.quoteProof, "string", "Pickup receives a signed proof");
+    const staleAccessory = { ...item, listingId: accessoryId, offerType: "checkout-accessory-v1" };
+    await assert.rejects(quote({ ...pickup, items: [item, staleAccessory] }), error =>
+      error?.data?.code === "ACCESSORY_OFFER_CHANGED" && JSON.stringify(error.data.lineIndices) === "[1]",
+    "The production-shaped Convex client receives the exact stale offer index after the basket loses eligibility");
+    assert.equal((await quote(pickup)).subtotal, 50, "An explicit removal restores the regular equipment quote");
+    for (const promoCode of ["db10off", "DBC-INVALID"]) {
+      await assert.rejects(quote({ ...pickup, promoCode }), error =>
+        error?.data?.code === "CHECKOUT_PROMO_UNAVAILABLE" && error.data.message === "This code can’t be applied to this checkout.");
+    }
+    assert.equal((await quote(pickup)).subtotal, 50, "Clearing the stale code leaves the regular item and price intact");
     const minimumItem = { ...item, listingId: minimumId, end: start + 2 * dayMs, returnTime: item.pickupTime };
     await assert.rejects(quote({ ...pickup, items: [minimumItem] }), error =>
       error?.data?.code === "MINIMUM_RENTAL_DAYS" && /at least 3 rental days/i.test(error.data.message));

@@ -6,6 +6,8 @@ const {threeMonthsAfter,bestBenefit}=load('shared/rentalBenefits.ts');
 const referral=load('convex/referrals.ts'),ledger=load('convex/lib/referrals.ts');
 const bookings=load('convex/bookings.ts'),catalog=load('convex/catalog.ts'),accounts=load('convex/accounts.ts');
 const {calculateRentalPrice}=load('convex/lib/rentalPrice.ts');
+const {CHECKOUT_PROMO_UNAVAILABLE,CHECKOUT_PROMO_UNAVAILABLE_MESSAGE}=load('shared/checkoutQuoteError.ts');
+const isUnavailableCheckoutCode = error => error.data?.code === CHECKOUT_PROMO_UNAVAILABLE && error.data?.message === CHECKOUT_PROMO_UNAVAILABLE_MESSAGE;
 const now=Date.now(),DAY=86400000;
 const jobs=[];const ctx={db,storage:{getUrl:async()=>null},scheduler:{runAfter:async(_delay,ref,args)=>jobs.push({ref,args})}};
 function approveDidit(booking,paymentIntentId){booking.idVerifyStatus='verified';booking.idVerifiedAt=now;booking.diditDecisionAt=now;booking.pickupTime='10:00';booking.idVerificationSource='didit';booking.verificationChecks={identity:'approved',selfie:'approved',address:'approved'};booking.verificationExpiresAt=now+90*DAY;booking.documentExpiresAt=now+90*DAY;booking.stripeCheckoutSessionId??=`cs-${booking._id}`;booking.stripePaymentIntentId=paymentIntentId;booking.checkoutPaidAt=now;booking.checkoutPaymentAmountPence=Math.round((booking.total??0)*100);booking.checkoutPaymentCurrency=booking.currency??'GBP';booking.checkoutPaymentStatus='paid';}
@@ -34,9 +36,10 @@ const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPh
  await assert.rejects(referral.ensureMine.handler(ctx,{token:'bad'}),/Sign in/);
  assert.equal((await ledger.referralEligibility(ctx,owner,owner.referralCode)).valid,false);
  const freeHistory=await account('prior-free@example.invalid','prior-free@example.invalid');put('bookings',{guestEmail:freeHistory.email,status:'cancelled',accountCreatedAtCheckout:true});assert.equal((await ledger.referralEligibility(ctx,freeHistory,owner.referralCode)).valid,false,'a previously settled free/setup rental still counts as the first rental');
- await assert.rejects(calculateRentalPrice(pricing,{...input(friend),token:undefined,promoCode:owner.referralCode}),/Sign in/);
+ await assert.rejects(calculateRentalPrice(pricing,{...input(friend),token:undefined,promoCode:owner.referralCode}),isUnavailableCheckoutCode);
+ await assert.rejects(calculateRentalPrice(pricing,{...input(friend),promoCode:'DBC-NOT-A-REFERRAL'}),isUnavailableCheckoutCode);
  camera.depositAmount=150;
- const small=await calculateRentalPrice(pricing,{...input(friend),promoCode:owner.referralCode});
+ const small=await calculateRentalPrice(pricing,{...input(friend),promoCode:` ${owner.referralCode.toLowerCase()} `});
  assert.equal(small.depositAmount,0);assert.equal(small.depositHoldAmount,0);assert.equal(small.savedCardLimit,15);
  const smallArgs=pendingArgs(small,friend);
  await assert.rejects(createPending({...smallArgs,depositAmount:1}),/normal upfront security/);
@@ -46,7 +49,7 @@ const createPending=args=>bookings.createPending.handler(ctx,{...args,checkoutPh
  let p=await calculateRentalPrice(pricing,{...input(friend),promoCode:owner.referralCode});assert.equal(p.benefitKind,'referral_friend');assert.equal(p.totalReduction,10);assert.equal(p.depositAmount,0);
  const args=pendingArgs(p,friend),created=await createPending(args),b=await db.get(created.bookingId);
  assert.match(b.lineItems[0].lineInstanceId,/^[0-9a-f-]{36}$/,'checkout assigns a fresh booking-line identity');
- await assert.rejects(createPending(args),/first rental|claimed/,'a second serializable reservation is rejected');
+ await assert.rejects(createPending(args),isUnavailableCheckoutCode,'a second serializable reservation is rejected without disclosing eligibility history');
  assert.equal(await referral.qualify.handler(ctx,{bookingId:b._id}),null,'unpaid cannot earn');
  await bookings.expireUnpaidPending.handler(ctx,{bookingId:b._id});assert.equal((await ledger.referralEligibility(ctx,friend,owner.referralCode)).valid,true,'terminal unpaid claim can retry');
  const second=await createPending(args),paid=await db.get(second.bookingId);

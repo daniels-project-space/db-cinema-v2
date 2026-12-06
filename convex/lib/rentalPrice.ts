@@ -13,7 +13,7 @@ import { londonMonth } from "./memberDelivery";
 import { tierByKey } from "./membership";
 import { groupDeliveryItems } from "../../shared/deliveryGroups";
 import type { DeliveryPreview } from "../../shared/deliveryPreviewProof";
-import { CHECKOUT_ACCESSORY_OFFER, checkoutAccessoryTotals, validateCheckoutAccessoryOfferSet } from "../../shared/checkoutAccessoryOffer";
+import { ACCESSORY_OFFER_CHANGED, CHECKOUT_ACCESSORY_OFFER, CheckoutAccessoryOfferChangedError, checkoutAccessoryTotals, validateCheckoutAccessoryOfferSet } from "../../shared/checkoutAccessoryOffer";
 import { assertCheckoutLineLimit, assertCheckoutLineShape } from "../../shared/checkoutLineLimit";
 import { checkoutLineAllocation, PICKUP_ORDER_DISCOUNT_VERSION } from "../../shared/checkoutLineAllocation";
 import { checkoutAccessoryLineAllocation } from "../../shared/checkoutAccessoryAllocation";
@@ -25,7 +25,7 @@ import { replacementMembershipFingerprint } from "../../shared/componentReplacem
 import { InvalidRentalTimeOrderError, normalizeRentalLineTimes, type RentalLineTimes } from "../../shared/rentalLineTimes";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
-import { DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
+import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
 import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
 import { ConvexError } from "convex/values";
 
@@ -164,6 +164,12 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const raw: any[] = await ctx.runQuery(internal.catalog.repriceLines, {
     items: a.items.map(i => ({ listingId: i.listingId, start: i.start, end: i.end, pickupTime: i.pickupTime, returnTime: i.returnTime, offerType: i.offerType })),
   });
+  const unavailableOffers = a.items.flatMap((item, index) => {
+    const listing = raw[index];
+    return item.offerType === CHECKOUT_ACCESSORY_OFFER && (!listing || listing.marketingOnly || listing.displayOnly) ? [index] : [];
+  });
+  if (unavailableOffers.length)
+    throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: "A checkout accessory is no longer offered for hire.", lineIndices: unavailableOffers });
   const canonical=raw.map((row:any,index:number)=>{
     if(!row)throw Error(`"${a.items[index].title}" is no longer available.`);
     if(row.marketingOnly || row.displayOnly)throw Error(`"${row.title}" is not available to rent. Remove or replace it before payment.`);
@@ -194,11 +200,21 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   }
   const offerIndexes=a.items.flatMap((item,index)=>item.offerType===CHECKOUT_ACCESSORY_OFFER?[index]:[]);
   const compatibilityEvidence=offerIndexes.length?await ctx.runQuery(api.catalog.compatibilityKits,{}):[];
-  const accessoryOffer=validateCheckoutAccessoryOfferSet(a.items,canonical,compatibilityEvidence);
+  let accessoryOffer: ReturnType<typeof validateCheckoutAccessoryOfferSet>;
+  try {
+    accessoryOffer = validateCheckoutAccessoryOfferSet(a.items, canonical, compatibilityEvidence);
+  } catch (error) {
+    if (error instanceof CheckoutAccessoryOfferChangedError)
+      throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: error.message, lineIndices: error.lineIndices });
+    throw error;
+  }
   if (offerIndexes.length) {
-    const availability=await ctx.runQuery(api.availability.forCart,{items:a.items.map(item=>({listingId:item.listingId,start:item.start,end:item.end,qty:item.qty,pickupTime:item.pickupTime,returnTime:item.returnTime}))});
-    if (offerIndexes.some(index=>availability[String(a.items[index].listingId)]?.ok!==true))
-      throw Error("A checkout accessory offer is no longer available. Refresh your basket or remove it to continue.");
+    const availability=await ctx.runQuery(api.availability.forCartLines,{items:a.items.map(item=>({listingId:item.listingId,start:item.start,end:item.end,qty:item.qty,pickupTime:item.pickupTime,returnTime:item.returnTime}))});
+    const unavailableIndices = offerIndexes.filter(index => availability.lines[index]?.ok === false);
+    if (unavailableIndices.length)
+      throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: "A checkout accessory offer is no longer available for these dates.", lineIndices: unavailableIndices });
+    if (offerIndexes.some(index => availability.lines[index]?.ok !== true))
+      throw new ConvexError({ code: "STOCK_CHECK_UNAVAILABLE", message: "We couldn’t verify accessory stock yet. Check availability again before paying." });
   }
   const items: PricedItem[] = a.items.map((it,idx)=>{
     const r=canonical[idx],saving=accessoryOffer.savings.get(idx)??0;
@@ -240,17 +256,20 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const discountable = discountableSubtotal;
   let promoDiscount = 0, promoCode: string | undefined;
   let referral: any = null;
-  if (a.promoCode?.trim().toUpperCase().startsWith("DBC-") || acct?.referralRewardGrantedAt)
-    referral = await ctx.runQuery(internal.referrals.offers, {accountId:acct?._id, code:a.promoCode?.trim().toUpperCase().startsWith("DBC-") ? a.promoCode : undefined});
-  if (a.promoCode?.trim().toUpperCase().startsWith("DBC-") && !referral?.friend?.valid)
-    throw Error(referral?.friend?.reason ?? "Sign in or create an account to use a referral code.");
-  if (a.promoCode && !a.promoCode.trim().toUpperCase().startsWith("DBC-")) {
+  const requestedCode = a.promoCode?.trim().toLowerCase();
+  const referralRequested = requestedCode?.startsWith("dbc-") ?? false;
+  if (referralRequested || acct?.referralRewardGrantedAt)
+    referral = await ctx.runQuery(internal.referrals.offers, {accountId:acct?._id, code:referralRequested ? requestedCode : undefined});
+  if (referralRequested && !referral?.friend?.valid)
+    throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
+  if (a.promoCode && !referralRequested) {
     const res: any = await ctx.runQuery(api.promo.validate, {
       code:a.promoCode,eligibleSubtotal:discountable,rentalSubtotal:discountableSubtotal,
       tier:membershipTierFor(acct),membershipActive:membershipActiveNow(acct),email:customerEmail,token:a.token,
     });
     if (res?.valid) {promoDiscount=res.discount;promoCode=res.code;}
-    else if (a.promoCode.trim().toLowerCase() === FIRST_ORDER_VOUCHER_CODE) throw Error(res?.reason ?? "Your first-order voucher is not available.");
+    else if (requestedCode === FIRST_ORDER_VOUCHER_CODE)
+      throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
   }
   let quotedDeliveryFee = 0;
   let isLondon = false;

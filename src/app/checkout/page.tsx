@@ -11,7 +11,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
-import { checkoutQuoteError, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
+import { checkoutQuoteError, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
@@ -40,7 +40,8 @@ import { isFreshCheckoutDeliveryQuote } from "@/lib/checkoutDeliveryFreshness";
 import { CartItemTimes } from "@/components/cart/CartItemTimes";
 import { CartThirdDayOffer } from "@/components/cart/CartThirdDayOffer";
 import { CheckoutAccessoryOffers } from "@/components/checkout/CheckoutAccessoryOffers";
-import { CHECKOUT_ACCESSORY_OFFER } from "../../../shared/checkoutAccessoryOffer";
+import { accessoryOfferRecovery, CHECKOUT_ACCESSORY_OFFER, type AccessoryOfferRecovery } from "../../../shared/checkoutAccessoryOffer";
+import { CheckoutAccessoryRecovery } from "@/components/checkout/CheckoutAccessoryRecovery";
 import { DeliveryPostcodeSelector } from "@/components/checkout/DeliveryPostcodeSelector";
 import { DeliveryAddressLookup } from "@/components/checkout/DeliveryAddressLookup";
 import { NextAvailableRentalOptions } from "@/components/checkout/NextAvailableRentalOptions";
@@ -146,7 +147,7 @@ function StepCard({
 export default function CheckoutPage() {
   const pickupClockHour = useRentalPickupClockHour();
   const rentalDay = londonDateKey(pickupClockHour);
-  const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, prepareVersionedBasket, executeVersionedBasket } = useCart();
+  const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, prepareVersionedBasket, executeVersionedBasket, removeManyAsync } = useCart();
   const account = useAccount();
   const promo = usePromo(eligibleSubtotal);
   const checkout = useCheckoutStatus();
@@ -295,6 +296,8 @@ export default function CheckoutPage() {
   const [err, setErr] = useState<string | null>(null);
   const [recovery,setRecovery]=useState<{key:string;acceptance:string}|null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  const promoUnavailable = !!promo.applied && quoteError === CHECKOUT_PROMO_UNAVAILABLE_MESSAGE;
+  const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [quoteRefreshRevision, setQuoteRefreshRevision] = useState(0);
   const [quoted, setQuoted] = useState<{
     key: string;
@@ -487,6 +490,8 @@ export default function CheckoutPage() {
   const currentQuote = checkout.enabled && quoted?.key === quoteKey ? quoted.value : null;
   const unsignedDeliveryEstimate = !!currentQuote && !currentQuote.quoteProof && fulfilment === "delivery" && !deliveryAddressMatches;
   const quoteProofUnavailable = !!currentQuote && !currentQuote.quoteProof && !unsignedDeliveryEstimate;
+  const quoteUnavailable = !!quoteError || fulfilment === "delivery" && dq?.ok === false && dq.key === deliveryKey;
+  const quoteNeedsPostcode = fulfilment === "delivery" && !quotedPostcode && !quoteUnavailable;
   // Keep the last quote only as a labelled display reference while a changed
   // basket is being requoted. It never participates in payment eligibility.
   // Delivery details are not needed to quote the rental-only joining saving.
@@ -513,6 +518,7 @@ export default function CheckoutPage() {
     const timer = setTimeout(() => {
       void quoteWhileRentalCheckoutEnabled(checkoutEnabledRef.current, () => getPriceQuote(priceArgs)).then((value) => {
         if (!cancelled) {
+          setAccessoryRecovery(null);
           if (!membership && value.recommendations?.length) membershipRecommendationCache.current={offerContext,recommendations:value.recommendations};
           setQuoted({ key: quoteKey, offerContext, value });
           if (shouldResetMembershipPreference(membership, value)) {
@@ -523,6 +529,7 @@ export default function CheckoutPage() {
         }
       }).catch((e: any) => {
         if (!cancelled) {
+          setAccessoryRecovery(accessoryOfferRecovery(e, items, draftScope));
           if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_CHANGED) {
             setDq(null);
             resetRentalAcceptance();
@@ -803,7 +810,21 @@ export default function CheckoutPage() {
       window.location.href = checkoutStartDestination(result);
     } catch (e: any) {
       void track({type:"checkout_failure",sessionId:getSessionId()}).catch(()=>{});
-      if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_CHANGED && agreementRequest.current === acceptanceAttempt) {
+      if (e?.data?.code === CHECKOUT_PROMO_UNAVAILABLE) {
+        if (agreementRequest.current === acceptanceAttempt) {
+          resetRentalAcceptance();
+          setQuoted(null);
+          setQuoteError(CHECKOUT_PROMO_UNAVAILABLE_MESSAGE);
+        }
+        setBusy(false);
+        return;
+      }
+      const accessoryIssue = accessoryOfferRecovery(e, items, draftScope);
+      if (accessoryIssue && agreementRequest.current === acceptanceAttempt) {
+        setAccessoryRecovery(accessoryIssue);
+        setQuoted(null);
+        setRecovery(null);
+      } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_CHANGED && agreementRequest.current === acceptanceAttempt) {
         resetRentalAcceptance();
         setDq(null);
         setQuoted(null);
@@ -1130,7 +1151,7 @@ export default function CheckoutPage() {
               </div>
             </StepCard>
             <div hidden={openStep !== "03"} data-testid="checkout-agreement-options" className={styles.agreementOptions}>
-              <CheckoutCode benefitKind={currentQuote?.benefitKind}/>
+              {!promoUnavailable && <CheckoutCode benefitKind={currentQuote?.benefitKind}/>}
               {(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))&&<CancellationProtection version={checkoutLegalVersion} showV16RenterPolicy={Boolean(assessmentPolicy&&currentQuote?.cancellationProtectionEnabled)}/>}
               <CheckoutMembership variant="checkout" loading={checkout.enabled && rentalPreview.loading && !quoteError} appliedSavings={membershipDisplayQuote ?? undefined} suggestions={displayedRecommendations} selected={membership} onChange={value=>{setMembership(value); membershipRequest.current=null;}} />
             </div>
@@ -1182,25 +1203,37 @@ export default function CheckoutPage() {
                 {!!membership && <Row label={membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"} value={currentQuote?.membershipFee ?? 0} muted />}
                 <section data-testid="refundable-security" data-quote-current={currentQuote ? "true" : "false"} className="mt-3 rounded-xl border border-white/10 bg-white/[.015] p-3">
                   <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{!checkout.enabled?"Checkout paused":savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':currentQuote?"Checkout unavailable":"Rental security"}</h3>
-                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No deposit, payment or card hold is taken now. Your card is saved only for a documented claim allowed by the rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:currentQuote?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Checkout isn’t available for this quote yet. Payment remains disabled; please contact the team if this continues.</p>:<p role="status" data-testid="checkout-security-quote-status" className="text-xs leading-relaxed text-white/55">Updating price…</p>}
+                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No deposit, payment or card hold is taken now. Your card is saved only for a documented claim allowed by the rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:currentQuote?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Checkout isn’t available for this quote yet. Payment remains disabled; please contact the team if this continues.</p>:<p role="status" data-testid="checkout-security-quote-status" className="text-xs leading-relaxed text-white/55">{quoteUnavailable ? "Price unavailable" : quoteNeedsPostcode ? "Enter a delivery postcode" : "Updating price…"}</p>}
                 </section>
               </div>
               <hr className="receipt-sep" />
               <CancellationProtectionSummary enabled={Boolean(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))} version={checkoutLegalVersion} testId="checkout-free-cancellation" />
               <div className={styles.summaryTotal}>
                 <span className={styles.summaryTotalLabel}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Total due</span>
-                <span data-testid="checkout-due" className="font-mono">{!checkout.enabled ? "Checkout paused" : componentSelection ? "See replacement quote" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : "Calculating…"}</span>
+                <span data-testid="checkout-due" className="font-mono">{!checkout.enabled ? "Checkout paused" : componentSelection ? "See replacement quote" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : quoteUnavailable || quoteNeedsPostcode ? "—" : "Calculating…"}</span>
               </div>
               {!!membership && currentQuote && <p className="mt-2 text-[11px] leading-5 text-white/50">Includes the rental with credits applied, {currentQuote.membershipFee > 0 ? "your first subscription month and " : ""}any delivery charge.</p>}
             </div>
             </>}
             {componentSelection && (replacementSummary ? <div data-testid="replacement-summary-accepted" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70"><div className="flex justify-between gap-3"><span>Accepted kit change · total due</span><strong className="text-white">{formatGbp(replacementSummary.amounts.totalDuePence / 100)}</strong></div><p className="mt-1 text-xs">Equipment value {formatGbp(replacementSummary.security.equipmentValuePence / 100)} · saved-card limit {formatGbp(replacementSummary.security.savedCardLimitPence / 100)} · card hold {formatGbp(replacementSummary.security.holdPence / 100)}</p><p className="mt-1 text-xs">{replacementCheckout ? "This quote does not reserve equipment. Availability is checked again before payment." : "This quote does not reserve equipment. Signing and payment are not available for this change yet."}</p></div> : <p data-testid="replacement-summary-pending" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70">Your original prices and security terms no longer apply. Review the updated quote below.</p>)}
-            {checkout.enabled && !componentSelection && quoteError && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{quoteError}</div>}
+            {checkout.enabled && promoUnavailable && <div data-testid="checkout-promo-recovery" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] p-3">
+              <p role="alert" className="text-xs leading-relaxed text-amber-100">{CHECKOUT_PROMO_UNAVAILABLE_MESSAGE}</p>
+              {previousPaymentSession ? <Link href={`/checkout/success?session_id=${encodeURIComponent(previousPaymentSession)}`} className="inline-flex min-h-11 items-center rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Check existing payment</Link> : <button type="button" disabled={promo.pending || busy} onClick={() => {
+                const savedSession = draftScope ? checkoutBoundPaymentSession(browserCheckoutStorage(), items, membership, promo.applied, draftScope) : null;
+                if (savedSession) { setPreviousPaymentSession(savedSession); return; }
+                resetRentalAcceptance();
+                membershipRequest.current = null;
+                void promo.remove();
+              }} className="min-h-11 rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 transition hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 disabled:opacity-60">{promo.pending ? "Removing code…" : "Remove code"}</button>}
+              {promo.error && <p role="alert" className="w-full text-xs leading-relaxed text-amber-100">{promo.error}</p>}
+            </div>}
+            {checkout.enabled && !componentSelection && quoteError && !promoUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{quoteError}</div>}
             {!componentSelection && unsignedDeliveryEstimate && <p role="status" className="mt-3 text-xs text-white/65">Add your delivery address to continue.</p>}
             {!componentSelection && quoteProofUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">We can’t secure this quote right now. Please try again later or contact the team.</div>}
             {err && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
+            {checkout.enabled && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={items} scope={draftScope} removeMany={removeManyAsync} onRemoved={() => { setAccessoryRecovery(null); setQuoteError(null); setErr(null); }} />}
             {!!items.length&&!stock.needsTimes&&!stock.invalidTimeOrder&&<div className="mt-4"><CartStockNotice ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} onRetry={()=>void stock.recheck()}/></div>}
-            {((checkout.enabled && quoteError) || err || stock.error || quoteProofUnavailable) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
+            {((checkout.enabled && quoteError && !promoUnavailable) || err || stock.error || quoteProofUnavailable) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
             {invalidTimeOrder&&<p role="status" className="mt-4 text-sm text-amber-200">Choose a return time later than pickup, or a later return date in your basket.</p>}
             {availabilityBlocked&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">{hasUnavailableListings ? "Some gear in your kit can’t be rented. Choose an available replacement or remove it before payment." : "Some gear is unavailable for these dates. Choose a checked replacement below or shift it to the next available time; the rest of your basket stays in place."}</p>}
             {unavailableItems.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Other available rental times">

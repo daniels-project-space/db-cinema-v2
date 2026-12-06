@@ -72,6 +72,7 @@ const ctx={db,stockFresh:true,scheduler:{runAfter:async()=>{}},runQuery:async(re
   if(ref==='catalog.repriceLines')return catalog.repriceLines.handler({db},args);
   if(ref==='catalog.compatibilityKits')return catalog.compatibilityKits.handler({db},args);
   if(ref==='availability.forCart')return Object.fromEntries(args.items.map(line=>[String(line.listingId),{ok:ctx.accessoryUnavailable!==String(line.listingId)}]));
+  if(ref==='availability.forCartLines')return {lines:args.items.map(line=>({ok:ctx.accessoryUnavailable!==String(line.listingId)}))};
   if(ref==='accounts._byEmail'||ref==='accounts._byToken')return null;
   if(ref==='promo.validate')return {valid:true,discount:20,code:'PROMO'};
   if(ref==='bookings.availableCheckoutCredit')return 0;
@@ -120,14 +121,14 @@ const priceInput={items:[
   assert.equal(pricedAt350.items[2].accessoryOffer.percent,50,'server applies 50% at the £350 tier before any ordinary promotion');
   const funded=allocation.checkoutAccessoryLineAllocation(priced.items.map(item=>item.total),[1],[],priced.totalReduction,priced.membershipCreditApplied,priced.creditApplied-priced.membershipCreditApplied);
   assert.equal(Math.round(funded.reduce((sum,line)=>sum+line.card,0)*100),Math.round((priced.totalDue-priced.depositAmount)*100),'checkout allocations equal the amount that Stripe charges for rental lines');
-  await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:priceInput.items.map((item,index)=>index===1?{...item,start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,2)}:item)}),/does not match the equipment or rental times/);
+  await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:priceInput.items.map((item,index)=>index===1?{...item,start:Date.UTC(2027,0,2),end:Date.UTC(2027,0,2)}:item)}),error=>error?.data?.code===policy.ACCESSORY_OFFER_CHANGED&&error.data.lineIndices?.[0]===1);
   await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:priceInput.items.map((item,index)=>index===1?{...item,listingId:camera._id}:item)}),/no longer qualifies/);
   const unknownType = put('listings',{active:true,title:'Unknown type FX3 accessory bundle',category:'Accessories',pricing:{daily:30},depositAmount:0,
     components:[{inventoryUnitId:'unit-unknown',qty:1}],stockMappingStatus:'complete',inventoryFacts:{owned:true,reviewRequired:false},sourceImages:['https://images.example.test/unknown.jpg'],demandScore:99});
   await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],{...priceInput.items[1],listingId:unknownType._id}]}),/no longer qualifies/);
   const verifiedNamedPrice=await calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],{...priceInput.items[1],listingId:namedAccessory._id}]});
   assert.equal(verifiedNamedPrice.items[1].accessoryOffer.percent,30,'checkout applies the correct £200 basket tier to a verified physical pairing');
-  await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],{...priceInput.items[1],listingId:unverifiedAccessory._id}]}),/does not match the equipment/);
+  await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],{...priceInput.items[1],listingId:unverifiedAccessory._id}]}),error=>error?.data?.code===policy.ACCESSORY_OFFER_CHANGED&&error.data.lineIndices?.[0]===1);
   await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],...addOns.slice(0,4).map(item=>({listingId:item._id,title:item.title,start,end,pickupTime:'09:00',returnTime:'18:00',qty:1,total:0,deposit:0,offerType:policy.CHECKOUT_ACCESSORY_OFFER}))]}),/up to three/);
   await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],{...priceInput.items[1],qty:4}]}),/Each rental line must be one item/,'a forged quantity cannot bypass the three-accessory offer limit');
   ctx.accessoryUnavailable=String(addOns[0]._id);
