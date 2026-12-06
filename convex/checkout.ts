@@ -1,6 +1,5 @@
 "use node";
 import {depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
-import {isAllowedReturnTime} from "../src/lib/site";
 import { isBusinessSender } from "../shared/businessEmail";
 import { normalizeRentalLineTimes } from "../shared/rentalLineTimes";
 import { bookingVerificationProvenance } from "../shared/renterRentalActionGate";
@@ -45,9 +44,9 @@ import { checkoutAccessoryLineAllocation } from "../shared/checkoutAccessoryAllo
 import { CHECKOUT_ACCESSORY_OFFER } from "../shared/checkoutAccessoryOffer";
 import { cancellationSettlement } from "../src/lib/cancellationPolicy";
 import { MEMBERSHIP_BASKET_MINIMUM } from "../shared/checkoutMembershipCredit";
-import { calculateRentalPrice, normalizeCheckoutRentalTimes } from "./lib/rentalPrice";
+import { assertCheckoutRentalTimeWindow, calculateRentalPrice, hasCompleteCheckoutSchedule, normalizeCheckoutRentalTimes } from "./lib/rentalPrice";
 import { verifyDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
-import { groupDeliveryItems } from "../shared/deliveryGroups";
+import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../shared/deliveryGroups";
 import { checkoutSessionState, expireUnpaidCheckoutSession } from "./lib/checkoutSessionRecovery";
 import { issueCheckoutQuoteProof, checkoutQuoteProofMatches, checkoutQuoteSemantic } from "./lib/checkoutQuoteProof";
 import { paidRecurringMembership } from "./lib/membershipBilling";
@@ -57,6 +56,7 @@ import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION, guestMembershipA
 import { assertOwnerReturnClaimToken } from "./lib/ownerReturnClaim";
 import { toPence as pence } from "./lib/pricing";
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "../shared/checkoutQuoteGate";
+import { DELIVERY_QUOTE_CHANGED } from "../shared/checkoutQuoteError";
 import { deliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
 
 const subActive = (status: string) => status === "active" || status === "trialing";
@@ -143,6 +143,7 @@ const priceQuoteArgs = {
     pickupTime: v.optional(v.string()),
     returnTime: v.optional(v.string()),
     deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
+    deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)),
     address: v.optional(v.string()),
     deliveryPostcode: v.optional(v.string()),
     deliveryFee: v.optional(v.number()),
@@ -165,7 +166,19 @@ export const priceQuote = action({
       items: a.items.map(item => ({ ...item, title: item.title ?? "Rental item", total: item.total ?? 0, deposit: item.deposit ?? 0 })),
       customer: { email: a.customerEmail, ...(a.token ? a.securityCustomer : undefined) },
     };
-    const price = await calculateRentalPrice(ctx, priceInput, undefined, priceOptions);
+    const deliveryScheduleReady = a.fulfilment !== "delivery" || hasCompleteCheckoutSchedule(a.items);
+    const price = await calculateRentalPrice(ctx, priceInput, undefined, priceOptions).catch(error => {
+      // An older page can only refresh its date-based estimate until it reloads.
+      if (a.fulfilment === "delivery" && deliveryScheduleReady && !a.deliveryPricingVersion &&
+          error instanceof ConvexError && error.data && typeof error.data === "object" &&
+          "code" in error.data && error.data.code === DELIVERY_QUOTE_CHANGED) {
+        throw new ConvexError({
+          code: "DELIVERY_PRICING_REFRESH",
+          message: "Reload checkout to see the current delivery price for your selected times.",
+        });
+      }
+      throw error;
+    });
     assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
     const base = a.selectedMembership ? await calculateRentalPrice(ctx, {...priceInput, selectedMembership:undefined}, undefined, priceOptions) : price;
     const netSaving = (preview: typeof price) => Math.round(((base.totalDue-base.depositAmount) - (preview.totalDue-preview.depositAmount+preview.membershipFee))*100)/100;
@@ -192,7 +205,7 @@ export const priceQuote = action({
         ? {tier:activeTier.key,netSaving:membershipNetSaving,state:"current"}
         : recommended ? {tier:recommended.tier,netSaving:recommended.netSaving,state:"join"} : null;
     return {
-      ...(deliveryAddressGate.issueQuoteProof ? { quoteProof: issueCheckoutQuoteProof(price, a, process.env.INVOICE_SECRET) } : {}),
+      ...(deliveryAddressGate.issueQuoteProof && deliveryScheduleReady ? { quoteProof: issueCheckoutQuoteProof(price, a, process.env.INVOICE_SECRET) } : {}),
       quoteSemantic: checkoutQuoteSemantic(price, a),
       recommendations,
       membershipOffer,
@@ -238,7 +251,8 @@ export const deliveryBenefitPreview = action({
     const account=await ctx.runQuery(internal.accounts._byToken,{token:args.token});
     if (!account || !(await ctx.runMutation((internal as any).delivery.allowBenefitPreview,{token:args.token}))) throw Error("Delivery preview unavailable.");
     const postcode=normalizeDeliveryPostcode(args.deliveryPostcode??"");
-    const groups=groupDeliveryItems(args.items.map(item=>({listingId:String(item.listingId),start:item.start,end:item.end})));
+    const scheduled = normalizeCheckoutRentalTimes(args);
+    const groups=groupDeliveryItems(scheduled.items.map(item=>({...item,listingId:String(item.listingId)})), args.deliveryPricingVersion === TIMED_DELIVERY_PRICING_VERSION);
     const proof=await verifyDeliveryPreviewProof(process.env.DELIVERY_PREVIEW_SECRET,args.previewProof,{postcode,groups},Date.now());
     if (!proof) throw Error("Delivery preview expired. Refresh it before continuing.");
     const input={...args,items:args.items.map(item=>({...item,title:item.title??"Rental item",total:item.total??0,deposit:item.deposit??0})),fulfilment:"delivery" as const,deliveryPostcode:postcode,deliveryFee:undefined,customer:{email:args.customerEmail}};
@@ -279,6 +293,7 @@ export const start = action({
     }),
     fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
     deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
+    deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)),
     address: v.optional(v.string()),
     deliveryPostcode: v.optional(v.string()),
     deliveryFee: v.number(),
@@ -371,9 +386,6 @@ export const start = action({
       throw new Error("Please sign the rental agreement to continue.");
     if (a.customer.billingAddress.trim().length < 10 || (a.customer.name ?? "").trim().length < 3)
       throw new Error("Enter your full name and billing address for the rental statement.");
-    const slot = /^([01]\d|2[0-3]):[0-5]\d$/;
-    if (!a.pickupTime || !slot.test(a.pickupTime) || !a.returnTime || !slot.test(a.returnTime) || !isAllowedReturnTime(a.pickupTime) || !isAllowedReturnTime(a.returnTime) || a.items.some(i=>i.pickupTime!==undefined&&!isAllowedReturnTime(i.pickupTime)||i.returnTime!==undefined&&!isAllowedReturnTime(i.returnTime)))
-      throw new Error("Choose the agreed pickup and return times before paying.");
     if (!a.agreement?.requestId||!/^[a-zA-Z0-9-]{16,80}$/.test(a.agreement.requestId)) throw Error("Review and sign this booking before paying.");
 
     let currentAgreementAccepted = true;
@@ -399,7 +411,9 @@ export const start = action({
     };
     const existingUnpaidTimingIssue = () => {
       try {
-        assertNewRentalPickups(normalizeCheckoutRentalTimes(input).items);
+        const scheduled = normalizeCheckoutRentalTimes(input);
+        assertCheckoutRentalTimeWindow(scheduled, { requireBookingTimes: true });
+        assertNewRentalPickups(scheduled.items);
       } catch (error) {
         if (error instanceof PickupTimePassedError) return "The pickup time has passed. Choose a future date or time and sign again before paying.";
         return "Choose valid pickup and return times and sign again before paying.";
@@ -453,6 +467,8 @@ export const start = action({
       }
     }
     if(priorAttempt&&!priorAttempt.sessionId&&!priorAttempt.membershipCheckoutId)throw Error("This checkout is still pending reconciliation. Do not submit a second acceptance or payment.");
+
+    assertCheckoutRentalTimeWindow(normalizeCheckoutRentalTimes(input), { requireBookingTimes: true });
 
     if (!priorAttempt) {
       const postcode = a.customer.billingPostcode?.trim() ?? "";
@@ -586,7 +602,17 @@ export const start = action({
         throw error;
       }
     }
-    const price: Awaited<ReturnType<typeof calculateRentalPrice>> = replacement ? replacement.price : await calculateRentalPrice(ctx, a);
+    let price: Awaited<ReturnType<typeof calculateRentalPrice>>;
+    try {
+      price = replacement ? replacement.price : await calculateRentalPrice(ctx, a);
+    } catch (error) {
+      // A matching open Stripe session can retain the fare already accepted by the renter.
+      // A fresh checkout always prices the physical trips chosen for the rental.
+      if (replacement || a.deliveryPricingVersion || !priorAttempt?.sessionId || !priorAttempt.fingerprintMatches ||
+          !(error instanceof ConvexError) || !error.data || typeof error.data !== "object" ||
+          !("code" in error.data) || error.data.code !== DELIVERY_QUOTE_CHANGED) throw error;
+      price = await calculateRentalPrice(ctx, a, undefined, { preserveLegacyDeliveryFare: true });
+    }
     assertStripeCheckoutLineLimit(price, !!a.selectedMembership);
     if (!replacement && !priorAttempt?.sessionId && !checkoutQuoteProofMatches(a.expectedQuoteProof, price, a, process.env.INVOICE_SECRET))
       throw new ConvexError({code:"CHECKOUT_TERMS_CHANGED",message:"Your quote expired or changed. Refresh checkout, review the updated prices and sign again.",freshAcceptanceRequired:true});

@@ -12,6 +12,7 @@ import { replacementCustomerOffer } from "./lib/componentReplacementQuoteFields"
 import { ASSESSMENT_SECURITY_POLICY_VERSION } from "../shared/rentalSecurity";
 import { isCheckoutPhone } from "../shared/checkoutPhone";
 import { assertCheckoutLineShape } from "../shared/checkoutLineLimit";
+import { TIMED_DELIVERY_PRICING_VERSION } from "../shared/deliveryGroups";
 import { replacementReview } from "../shared/componentReplacementReview";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -23,6 +24,7 @@ const clientInput = v.object({
   customer: v.object({ email: v.string(), name: v.string(), phone: v.string(), billingAddress: v.string() }),
   fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
   deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
+  deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)),
   address: v.optional(v.string()), deliveryPostcode: v.optional(v.string()),
   pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()),
   promoCode: v.optional(v.string()), protection: v.optional(v.union(v.literal("verify"), v.literal("deposit"))),

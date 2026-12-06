@@ -22,6 +22,7 @@ function configFrom(d: any) {
   return {
     deliveryMarginPct: delivery.marginPct,
     deliveryMaxKm: delivery.maxKm,
+    deliveryTimedTripPricing: true,
     openingHours: d?.openingHours ?? DEFAULTS.openingHours,
     acceptingOrders: d?.acceptingOrders ?? DEFAULTS.acceptingOrders,
     refundableDepositEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true"||process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED==="true",

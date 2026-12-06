@@ -22,7 +22,7 @@ import { useBasketPrice } from "@/components/cart/useBasketPrice";
 import { useRentalPickupClockHour } from "@/components/cart/useLondonRentalDay";
 import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
-import { shouldStartSharedCheckoutTimes } from "../../../shared/checkoutTimeSelection";
+import { needsClockRepair, shouldStartSharedCheckoutTimes } from "../../../shared/checkoutTimeSelection";
 import { verificationPickupInstants } from "../../../shared/rentalWindow";
 import { useCartStockCheck } from "@/components/cart/useCartStockCheck";
 import { CartStockNotice } from "@/components/cart/CartStockNotice";
@@ -51,7 +51,7 @@ import { rentalDayMs as ms } from "@/lib/dates";
 import { checkoutStartDestination } from "@/lib/checkoutStartResult";
 import { bindCheckoutPayment, checkoutBoundPaymentSession } from "@/lib/checkoutResume";
 import { HOURS_SENTENCE } from "@/lib/site";
-import { groupDeliveryItems } from "../../../shared/deliveryGroups";
+import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../../../shared/deliveryGroups";
 import { ANALYTICS_CONSENT_EVENT, trackBeginCheckout } from "@/lib/analytics";
 import { checkoutDeliveryAddress, deliveryAddressHasConflictingPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode, postcodeFromAddress } from "../../../shared/deliveryPostcode";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
@@ -196,9 +196,9 @@ export default function CheckoutPage() {
     previousOpenStep.current = openStep;
     document.querySelector<HTMLButtonElement>(`[data-testid="checkout-step-heading-${openStep}"]`)?.focus();
   }, [openStep]);
-  const allItemTimes=!!items.length&&items.every(i=>i.pickupTime&&i.returnTime);
+  const firstItemNeedingTimes = items.findIndex(item => !item.pickupTime || !item.returnTime || needsClockRepair(item));
+  const allItemTimes = items.length > 0 && firstItemNeedingTimes === -1;
   const sharedTimesMismatch = sharedRentalTimes && items.length > 1 && allItemTimes && items.some(item => item.pickupTime !== items[0].pickupTime || item.returnTime !== items[0].returnTime);
-  const firstItemNeedingTimes=items.findIndex(i=>!i.pickupTime||!i.returnTime||(i.start===i.end&&!!i.pickupTime&&!!i.returnTime&&i.returnTime<=i.pickupTime));
   const effectivePickupTime=allItemTimes?[...items].sort((a,b)=>(a.start+" "+a.pickupTime).localeCompare(b.start+" "+b.pickupTime))[0].pickupTime!:"";
   const effectiveReturnTime=allItemTimes?[...items].sort((a,b)=>(b.end+" "+b.returnTime).localeCompare(a.end+" "+a.returnTime))[0].returnTime!:"";
   const stock=useCartStockCheck(items);
@@ -233,13 +233,13 @@ export default function CheckoutPage() {
     sharedDefaultsInitialized.current = true;
     if (items.some(item => item.pickupTime || item.returnTime)) {
       const first = items[0];
-      if (first.pickupTime && first.returnTime && items.every(item => item.pickupTime === first.pickupTime && item.returnTime === first.returnTime))
+      if (allItemTimes && first.pickupTime && first.returnTime && items.every(item => item.pickupTime === first.pickupTime && item.returnTime === first.returnTime))
         setDefaultRentalTimes({ pickupTime: first.pickupTime!, returnTime: first.returnTime! });
       const shouldShareTimes = shouldStartSharedCheckoutTimes(items);
       automaticSharedTimes.current = shouldShareTimes;
       setSharedRentalTimes(shouldShareTimes);
     }
-  }, [hydrated, items]);
+  }, [allItemTimes, hydrated, items]);
   const sharedTimeSelected = (_field: "pickup" | "return", times: { pickupTime: string; returnTime: string }) => {
     setDefaultRentalTimes(times);
     if (!automaticSharedTimes.current) return;
@@ -367,23 +367,29 @@ export default function CheckoutPage() {
     setBillingPostcode(v => v || postcodeFromAddress(profile.address ?? ""));
     setAddress(v => v || profile.address || "");
   }, [account.me?.email]);
-  const deliveryGroups = useMemo(() => groupDeliveryItems(items.map(i => ({
-    listingId: i.listingId as string, start: ms(i.start), end: ms(i.end),
-  }))), [items]);
+  const timedDeliveryPricing = checkoutSettings?.deliveryTimedTripPricing === true;
+  const deliveryPricingVersion = timedDeliveryPricing ? TIMED_DELIVERY_PRICING_VERSION : undefined;
+  const deliveryScheduleReady = allItemTimes && !invalidTimeOrder;
+  const deliveryGroups = useMemo(() => groupDeliveryItems(items.map(item => ({
+    listingId: item.listingId, start: ms(item.start), end: ms(item.end),
+    pickupTime: item.pickupTime, returnTime: item.returnTime,
+  })), timedDeliveryPricing), [items, timedDeliveryPricing]);
   const selectedComponentIndex = componentSelection ? items.findIndex(item => item.key === componentSelection.key) : -1;
   const deliveryReplacementItems = componentSelection ? items.map((item, index) => ({
     listingId: item.listingId as any, start: ms(item.start), end: ms(item.end),
-    pickupTime: item.pickupTime ?? effectivePickupTime, returnTime: item.returnTime ?? effectiveReturnTime,
+    pickupTime: item.pickupTime, returnTime: item.returnTime,
     ...(index === selectedComponentIndex ? { componentReplacementOptionId: componentSelection.optionId } : {}),
   })) : null;
   const deliveryKey = JSON.stringify({
     deliveryPostcode: normalizeDeliveryPostcode(deliveryPostcode),
     groups: deliveryGroups,
     deliveryLegs,
+    deliveryPricingVersion,
+    itemTimes: items.map(item => [item.key, item.pickupTime, item.returnTime]),
     replacementItems: deliveryReplacementItems,
   });
   const matchedDeliveryAddress = checkoutDeliveryAddress(address, deliveryPostcode);
-  const deliveryAcceptanceKey = JSON.stringify({deliveryKey,address:matchedDeliveryAddress,times:items.map(item=>({key:item.key,pickupTime:item.pickupTime??effectivePickupTime,returnTime:item.returnTime??effectiveReturnTime}))});
+  const deliveryAcceptanceKey = JSON.stringify({deliveryKey,address:matchedDeliveryAddress});
   const previousDeliveryKey = useRef<string | null>(null);
   useEffect(() => {
     if (!draftReady) return;
@@ -394,6 +400,8 @@ export default function CheckoutPage() {
   const quoting = quotingKey === deliveryKey;
   const freshDeliveryQuote = isFreshCheckoutDeliveryQuote(dq, deliveryKey);
   const deliveryQuoteCurrent = fulfilment === "delivery" && freshDeliveryQuote;
+  const deliveryPricesAreTimed = freshDeliveryQuote && dq.pricingVersion === TIMED_DELIVERY_PRICING_VERSION;
+  const deliveryQuoteMatchesSchedule = deliveryQuoteCurrent && deliveryScheduleReady && (!timedDeliveryPricing || deliveryPricesAreTimed);
   const deliveryDateLabel = (value: number) => new Date(value).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
   const deliveryPeriodLabel = (start: number, end: number) => start === end ? deliveryDateLabel(start) : `${deliveryDateLabel(start)}–${deliveryDateLabel(end)}`;
 
@@ -416,8 +424,8 @@ export default function CheckoutPage() {
       : "Enter the full delivery address with the building and street.";
   const fulfilmentDone =
     allItemTimes && !invalidTimeOrder && !sharedTimesMismatch && (fulfilment === "pickup" ||
-      (deliveryQuoteCurrent && deliveryAddressMatches && deliveryConsent));
-  const fulfilmentGuidance = [!allItemTimes && "pickup and return times", invalidTimeOrder && "a return time after pickup", sharedTimesMismatch && "matching times for all items", fulfilment === "delivery" && !deliveryQuoteCurrent && "a delivery quote", fulfilment === "delivery" && !deliveryAddressMatches && "the delivery address", fulfilment === "delivery" && !deliveryConsent && "acceptance of the delivery terms"].filter((value): value is string => !!value);
+      (deliveryQuoteMatchesSchedule && deliveryAddressMatches && deliveryConsent));
+  const fulfilmentGuidance = [!allItemTimes && "pickup and return times", invalidTimeOrder && "a return time after pickup", sharedTimesMismatch && "matching times for all items", fulfilment === "delivery" && deliveryScheduleReady && !deliveryQuoteMatchesSchedule && "a delivery quote", fulfilment === "delivery" && !deliveryAddressMatches && "the delivery address", fulfilment === "delivery" && deliveryQuoteMatchesSchedule && !deliveryConsent && "acceptance of the delivery terms"].filter((value): value is string => !!value);
   useEffect(() => {
     if (!draftReady || hydrated === false || pendingResumeStep.current === null) return;
     const requested = pendingResumeStep.current;
@@ -438,19 +446,20 @@ export default function CheckoutPage() {
       : undefined,
     fulfilment,
     deliveryLegs: fulfilment === "delivery" ? deliveryLegs : undefined,
+    deliveryPricingVersion: (fulfilment === "delivery" ? deliveryPricingVersion : undefined) as typeof deliveryPricingVersion,
     address: fulfilment === "delivery" ? matchedDeliveryAddress : undefined,
     deliveryPostcode: fulfilment === "delivery" ? deliveryPostcode : undefined,
     deliveryFee: deliveryQuoteCurrent ? dq.fee : undefined,
     promoCode: promo.applied ?? undefined,
     protection,useAccountCredit,
   };
-  const deliveryBenefitKey=JSON.stringify({proof:dq?.ok?dq.previewProof:null,items:priceArgs.items,token:priceArgs.token,account:account.me,email:priceArgs.customerEmail,membership:priceArgs.selectedMembership,promo:priceArgs.promoCode,protection,useAccountCredit});
+  const deliveryBenefitKey=JSON.stringify({proof:dq?.ok?dq.previewProof:null,items:priceArgs.items,token:priceArgs.token,account:account.me,email:priceArgs.customerEmail,membership:priceArgs.selectedMembership,promo:priceArgs.promoCode,protection,useAccountCredit,deliveryPricingVersion});
   const [deliveryBenefitPreview,setDeliveryBenefitPreview]=useState<{key:string;oneWay:number;roundTrip:number}|null>(null);
   useEffect(()=>{
     if (!draftReady || !account.token || !account.me || componentSelection || !dq?.ok || dq.key!==deliveryKey || !dq.previewProof || !dq.expiresAt || dq.expiresAt<=Date.now()) {setDeliveryBenefitPreview(null);return;}
     let current=true;
     const {deliveryFee:_deliveryFee,securityCustomer:_securityCustomer,...input}=priceArgs;
-    void getDeliveryBenefitPreview({...input,fulfilment:"delivery",deliveryPostcode:quotedPostcode,previewProof:dq.previewProof}).then(result=>{
+    void getDeliveryBenefitPreview({...input,fulfilment:"delivery",deliveryPricingVersion,deliveryPostcode:quotedPostcode,previewProof:dq.previewProof}).then(result=>{
       if(current && Number.isFinite(result.oneWay) && result.oneWay>=0 && Number.isFinite(result.roundTrip) && result.roundTrip>=0) setDeliveryBenefitPreview({key:deliveryBenefitKey,oneWay:result.oneWay,roundTrip:result.roundTrip});
     }).catch(()=>{if(current)setDeliveryBenefitPreview(null)});
     return ()=>{current=false};
@@ -460,7 +469,7 @@ export default function CheckoutPage() {
     items: priceArgs.items.map((item, index) => ({ ...item, ...(index === selectedComponentIndex ? { componentReplacementOptionId: componentSelection!.optionId } : {}) })),
     token: priceArgs.token, selectedMembership: priceArgs.selectedMembership, useAccountCredit,
     customer: { email: email.trim(), name: name.trim(), phone: phone.trim(), billingAddress: billing.address },
-    fulfilment, deliveryLegs: priceArgs.deliveryLegs, address: priceArgs.address, deliveryPostcode: priceArgs.deliveryPostcode,
+    fulfilment, deliveryLegs: priceArgs.deliveryLegs, deliveryPricingVersion: priceArgs.deliveryPricingVersion, address: priceArgs.address, deliveryPostcode: priceArgs.deliveryPostcode,
     pickupTime: effectivePickupTime, returnTime: effectiveReturnTime, promoCode: priceArgs.promoCode, protection,
   };
   const replacementInputKey = replacementInput ? JSON.stringify(replacementInput) : null;
@@ -488,8 +497,11 @@ export default function CheckoutPage() {
   const quoteKey = JSON.stringify({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, creditReservation:creditAvailability?.available??null, policy:{setupIntent:checkoutSettings?.setupIntentSecurityEnabled,cardHold:checkoutSettings?.cardHoldSecurityEnabled,assessment:checkoutSettings?.assessmentSecurityEnabled,deposit:checkoutSettings?.refundableDepositEnabled,cancellation:checkoutSettings?.cancellationProtectionEnabled}, account: accountPricingContext(account.me), rentalDay, pickupClockHour:basketPickupClockHour, refresh:quoteRefreshRevision });
   const offerContext = membershipOfferContext({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, account: accountPricingContext(account.me) });
   const currentQuote = checkout.enabled && quoted?.key === quoteKey ? quoted.value : null;
-  const unsignedDeliveryEstimate = !!currentQuote && !currentQuote.quoteProof && fulfilment === "delivery" && !deliveryAddressMatches;
-  const quoteProofUnavailable = !!currentQuote && !currentQuote.quoteProof && !unsignedDeliveryEstimate;
+  const unsignedQuote = !!currentQuote && !currentQuote.quoteProof;
+  const deliveryEstimateNeedsAddress = unsignedQuote && fulfilment === "delivery" && !deliveryAddressMatches;
+  const deliveryEstimateNeedsTimes = unsignedQuote && fulfilment === "delivery" && timedDeliveryPricing && !deliveryScheduleReady;
+  const unsignedDeliveryEstimate = deliveryEstimateNeedsAddress || deliveryEstimateNeedsTimes;
+  const quoteProofUnavailable = unsignedQuote && !unsignedDeliveryEstimate;
   const quoteUnavailable = !!quoteError || fulfilment === "delivery" && dq?.ok === false && dq.key === deliveryKey;
   const quoteNeedsPostcode = fulfilment === "delivery" && !quotedPostcode && !quoteUnavailable;
   // Keep the last quote only as a labelled display reference while a changed
@@ -669,11 +681,11 @@ export default function CheckoutPage() {
     try {
       if (componentSelection && (selectedComponentIndex < 0 || !deliveryReplacementItems)) throw Error("The kit selection changed.");
       const r = componentSelection
-        ? await getReplacementDeliveryQuote({ postcode: deliveryPostcode.trim(), items: deliveryReplacementItems!, deliveryLegs })
+        ? await getReplacementDeliveryQuote({ postcode: deliveryPostcode.trim(), items: deliveryReplacementItems!, deliveryLegs, deliveryPricingVersion })
         : await getQuote({ postcode: deliveryPostcode.trim(), groups: deliveryGroups.map(group => ({ ...group, listingIds: group.listingIds as any })), deliveryLegs });
       if (current()) {
         if (r.ok) {
-          const value = JSON.stringify({ fee: r.fee, groups: r.groups.map((group: { start: number; end: number; oneWayFee: number; roundTripFee: number }) => [group.start, group.end, group.oneWayFee, group.roundTripFee]) });
+          const value = JSON.stringify({ fee: r.fee, version: r.pricingVersion, groups: r.groups.map((group: { start: number; end: number; oneWayFee: number; roundTripFee: number }) => [group.start, group.end, group.oneWayFee, group.roundTripFee]) });
           if (lastDeliveryPrice.current?.key === key && lastDeliveryPrice.current.value !== value) setDeliveryAgreed(false);
           lastDeliveryPrice.current = { key, value };
         }
@@ -684,7 +696,7 @@ export default function CheckoutPage() {
     } finally {
       if (deliveryRequest.current === request) setQuotingKey(null);
     }
-  }, [deliveryGroups, deliveryKey, deliveryLegs, getQuote, getReplacementDeliveryQuote, deliveryPostcode]);
+  }, [deliveryGroups, deliveryKey, deliveryLegs, getQuote, getReplacementDeliveryQuote, deliveryPostcode, deliveryPricingVersion]);
   const quoteDeliveryRef = useRef(quoteDelivery);
   quoteDeliveryRef.current = quoteDelivery;
   useEffect(() => {
@@ -787,6 +799,7 @@ export default function CheckoutPage() {
         fulfilment,
         address: priceArgs.address,
         deliveryLegs: fulfilment === "delivery" ? deliveryLegs : undefined,
+        deliveryPricingVersion: priceArgs.deliveryPricingVersion,
         deliveryPostcode: fulfilment === "delivery" ? deliveryPostcode : undefined,
         deliveryFee: replacementCheckout ? replacementSummary!.funding!.quotedDeliveryPence / 100 : currentQuote!.quotedDeliveryFee,
         expectedTotalDue: replacementCheckout ? replacementSummary!.amounts.totalDuePence / 100 : currentQuote!.combinedTotalDue,
@@ -1052,7 +1065,8 @@ export default function CheckoutPage() {
                   </div>
                   <p data-testid="checkout-delivery-postcode-help" className="pt-1 text-xs leading-relaxed text-white/70">
                     {quotedPostcode ? <>Using {deliveryPostcode.trim()} for delivery pricing. Change it above to refresh prices.</> : "Add a UK postcode above to see delivery prices."}
-                    {deliveryGroups.length > 1 && " Separate rental periods are priced individually."}
+                    {quotedPostcode && !deliveryScheduleReady && " Choose item times for a final delivery price."}
+                    {deliveryPricesAreTimed && (deliveryLegs === "one_way" ? " Items delivered together share one trip charge." : " Items share a trip charge when delivered or collected at the same time.")}
                   </p>
                   {quoting && <p role="status" aria-live="polite" className="text-xs text-white/60">Checking delivery prices…</p>}
                   {componentSelection && <p data-testid="replacement-delivery-estimate" role="status" className="text-xs text-white/70">{replacementSummary?.funding ? `Delivery for your changed kit: ${formatGbp(replacementSummary.funding.quotedDeliveryPence / 100)} before eligible savings.` : "Delivery for your changed kit is priced in its updated quote."}</p>}
@@ -1061,7 +1075,7 @@ export default function CheckoutPage() {
                       <svg aria-hidden="true" className="mt-0.5 h-6 w-6 shrink-0 text-[#e9bd91]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17M8 14h3M8 17h6"/></svg>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><strong className="text-white">{deliveryLegs === "one_way" ? "One-way delivery" : "Delivery + collection"}</strong><strong className="text-sm text-white">{formatGbp(dq.fee)}</strong></div>
-                        <div className="mt-1 text-white/70">Before any eligible member saving</div>
+                        <div className="mt-1 text-white/70">{deliveryScheduleReady ? "Before any eligible member saving" : "Estimate before item times and member savings"}</div>
                         {dq.groups.length > 1 && <div className="mt-2 space-y-1 border-t border-white/10 pt-2">{dq.groups.map((group: {start:number;end:number;fee:number}, index:number) => <div key={`${group.start}-${group.end}-${index}`} className="flex flex-wrap justify-between gap-x-3"><span>{deliveryPeriodLabel(group.start, group.end)}</span><span>{formatGbp(group.fee)}</span></div>)}</div>}
                       </div>
                     </div>
@@ -1081,7 +1095,7 @@ export default function CheckoutPage() {
                   {suggestedDeliveryPostcode && <button type="button" className="min-h-11 self-start text-sm font-medium text-[#edc7a1] underline underline-offset-4" onClick={() => changeDeliveryPostcode(suggestedDeliveryPostcode)}>Use {suggestedDeliveryPostcode} for delivery</button>}
                   <details className={`${styles.deliveryDetails} text-xs leading-relaxed text-white/65`}><summary>Delivery details <span aria-hidden="true">+</span></summary><p className="mt-2">{deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT, deliveryLegs)}</p></details>
                   <div className={styles.deliveryConsent}>
-                    <label><input data-testid="checkout-delivery-terms" aria-label="I accept the delivery terms" type="checkbox" checked={deliveryConsent} disabled={!deliveryQuoteCurrent || !deliveryAddressMatches} onChange={(e) => { setDeliveryAgreed(e.target.checked); setAcceptedDeliveryKey(e.target.checked ? deliveryAcceptanceKey : null); }} />I accept the</label>
+                    <label><input data-testid="checkout-delivery-terms" aria-label="I accept the delivery terms" type="checkbox" checked={deliveryConsent} disabled={!deliveryQuoteMatchesSchedule || !deliveryAddressMatches} onChange={(e) => { setDeliveryAgreed(e.target.checked); setAcceptedDeliveryKey(e.target.checked ? deliveryAcceptanceKey : null); }} />I accept the</label>
                     <span><Link href={`/legal/delivery-disclaimer?version=${encodeURIComponent(DELIVERY_TERMS_VERSION)}`} target="_blank" rel="noopener noreferrer" className="font-medium text-[#edc7a1] underline underline-offset-4">delivery terms</Link>.</span>
                   </div>
                 </div>
@@ -1209,7 +1223,7 @@ export default function CheckoutPage() {
               <hr className="receipt-sep" />
               <CancellationProtectionSummary enabled={Boolean(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))} version={checkoutLegalVersion} testId="checkout-free-cancellation" />
               <div className={styles.summaryTotal}>
-                <span className={styles.summaryTotalLabel}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>Total due</span>
+                <span className={styles.summaryTotalLabel}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>{unsignedDeliveryEstimate ? "Estimated total" : "Total due"}</span>
                 <span data-testid="checkout-due" className="font-mono">{!checkout.enabled ? "Checkout paused" : componentSelection ? "See replacement quote" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : quoteUnavailable || quoteNeedsPostcode ? "—" : "Calculating…"}</span>
               </div>
               {!!membership && currentQuote && <p className="mt-2 text-[11px] leading-5 text-white/50">Includes the rental with credits applied, {currentQuote.membershipFee > 0 ? "your first subscription month and " : ""}any delivery charge.</p>}
@@ -1228,7 +1242,8 @@ export default function CheckoutPage() {
               {promo.error && <p role="alert" className="w-full text-xs leading-relaxed text-amber-100">{promo.error}</p>}
             </div>}
             {checkout.enabled && !componentSelection && quoteError && !promoUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{quoteError}</div>}
-            {!componentSelection && unsignedDeliveryEstimate && <p role="status" className="mt-3 text-xs text-white/65">Add your delivery address to continue.</p>}
+            {!componentSelection && deliveryEstimateNeedsAddress && <p role="status" className="mt-3 text-xs text-white/65">Add your delivery address to continue.</p>}
+            {!componentSelection && deliveryEstimateNeedsTimes && <p role="status" data-testid="checkout-delivery-estimate-times" className="mt-3 text-xs text-white/65">Choose your pickup and return times to confirm the delivery price.</p>}
             {!componentSelection && quoteProofUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">We can’t secure this quote right now. Please try again later or contact the team.</div>}
             {err && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
             {checkout.enabled && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={items} scope={draftScope} removeMany={removeManyAsync} onRemoved={() => { setAccessoryRecovery(null); setQuoteError(null); setErr(null); }} />}

@@ -13,7 +13,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 (async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-individual-times-'));
   const entry = `
-    import React,{useState} from 'react';
+    import React,{useRef,useState} from 'react';
     import{createRoot}from'react-dom/client';
     import{CartItemTimes}from'./src/components/cart/CartItemTimes';
     import{assertReplacementSnapshot}from'./shared/cartReplacementSet';
@@ -22,6 +22,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     const shared=mixed||location.search.includes('shared-overnight');
     const forward=location.search.includes('forward');
     const accessoryCase=location.search.includes('with-accessory');
+    const oldClocks=location.search.includes('old-clocks');
     const deliveryLegs=new URLSearchParams(location.search).get('delivery');
     const initial={key:'camera',listingId:'camera',title:'Camera | Search tags: FX 3, cinema',start:'2030-11-06',end:sameDay?'2030-11-06':'2030-11-07',days:sameDay?1:2,total:200,deposit:0,...(sameDay||shared||accessoryCase?{pickupTime:'11:00',returnTime:forward?'12:00':'13:00'}:{})};
     const accessory={...initial,key:'cage',listingId:'cage',title:'Discounted cage',offerType:'checkout-accessory-v1'};
@@ -34,6 +35,23 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       {pickupTime:'12:00',returnTime:'13:00'},
       ...(!mixed?[{pickupTime:'11:00',returnTime:'09:00'}]:[]),
     ];
+    function OldClockFixture() {
+      const [items,setItems]=useState([
+        {...initial,pickupTime:'08:00',returnTime:'12:00'},
+        {...initial,key:'lens',listingId:'lens',title:'Lens',end:'2030-11-08',pickupTime:'11:00',returnTime:'23:00'},
+      ]);
+      const currentItems=useRef(items);
+      window.cart={items,membership:null,promo:null,checkoutScope:'guest',async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice,options){
+        if (notice?.includes('outside our London hours')) {
+          (window.clockRepairs??=[]).push(key);
+          await new Promise(resolve=>setTimeout(resolve,80));
+        }
+        assertReplacementSnapshot(currentItems.current,options.expectedBasket);
+        currentItems.current=currentItems.current.map(line=>line.key===key?{...line,start,end,total,pickupTime,returnTime}:line);
+        setItems(currentItems.current);
+      }};
+      return items.map(item=><CartItemTimes key={item.key} item={item} initiallyExpanded quoteEnabled />);
+    }
     function Fixture() {
       const[item,setItem]=useState(initial);
       const[hasAccessory,setHasAccessory]=useState(accessoryCase);
@@ -52,7 +70,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
       };
       return <CartItemTimes item={item} customerEmail={email} delivery={Boolean(deliveryLegs)} deliveryLegs={deliveryLegs??undefined} initiallyExpanded quoteEnabled useSharedTimes={shared} commonSlots={shared?{stockStatus:'fresh',validPairs,pickupBoundarySlots:slots,returnBoundarySlots:slots}:undefined}/>;
     }
-    createRoot(document.getElementById('root')).render(<Fixture/>);
+    createRoot(document.getElementById('root')).render(oldClocks?<OldClockFixture/>:<Fixture/>);
   `;
   const modules = {
     'next/link': `import React from 'react';export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
@@ -143,7 +161,16 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await browser.evaluate(`window.changeEmail('other@example.com')`);await wait(100);await browser.evaluate('window.resolveQuote()');
     await until(`document.body.innerText.includes('Your checkout details changed')`);
     assert.notEqual(await browser.evaluate('window.saved?.total'),180,'An old email quote cannot overwrite the basket');
-    console.log('PASS checkout times: fulfilment labels, partial choices, same-day return guards in both schedule modes, mixed kits, overnight returns, and stale quotes.');
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?old-clocks`});
+    await until(`window.cart?.items[0]?.pickupTime===undefined&&window.cart?.items[0]?.returnTime==='12:00'&&window.cart?.items[1]?.pickupTime==='11:00'&&window.cart?.items[1]?.returnTime===undefined`);
+    assert.deepEqual(await browser.evaluate('window.clockRepairs'),['camera','lens'],'Old clocks are cleared sequentially using a fresh basket snapshot');
+    assert.equal(await browser.evaluate('window.quotes||0'),0,'Clearing old times does not claim an updated price');
+    await select(0,'10:00');
+    await until(`window.cart.items[0].pickupTime==='10:00'`);
+    await select(3,'13:00');
+    await until(`window.cart.items[1].returnTime==='13:00'`);
+    assert.deepEqual(await browser.evaluate(`window.lastQuote.items.map(({pickupTime,returnTime})=>({pickupTime,returnTime}))`),[{pickupTime:'10:00',returnTime:'12:00'},{pickupTime:'11:00',returnTime:'13:00'}],'Both lines can be repriced once one valid clock replaces each old time');
+    console.log('PASS individual checkout times: fulfilment labels, partial choices, same-day return guards in both schedule modes, mixed kits, overnight returns, stale quotes, and old-clock repair.');
   } finally {
     if(browser)browser.close();if(chrome.exitCode===null){const stopped=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await stopped}await new Promise(resolve=>server.close(resolve));await fs.promises.rm(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }

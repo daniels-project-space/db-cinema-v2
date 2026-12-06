@@ -41,7 +41,7 @@ assert.match(quoteSource, /checkoutDeliveryQuoteAddressGate\(a\.fulfilment, a\.a
 assert.match(quoteSource, /allowIncompleteDeliveryAddress:\s*deliveryAddressGate\.allowIncompleteAddressEstimate/);
 assert.equal((quoteSource.match(/undefined, priceOptions/g) || []).length, 3,
   "the main, base and membership quote calculations share the same restricted preview option");
-assert.match(quoteSource, /deliveryAddressGate\.issueQuoteProof\s*\?\s*\{\s*quoteProof:\s*issueCheckoutQuoteProof/,
+assert.match(quoteSource, /deliveryAddressGate\.issueQuoteProof\s*&&\s*deliveryScheduleReady\s*\?\s*\{\s*quoteProof:\s*issueCheckoutQuoteProof/,
   "an incomplete or mismatched delivery address must not receive payment-authorizing quote proof");
 
 const startSource = checkoutSource.slice(checkoutSource.indexOf("export const start = action({"));

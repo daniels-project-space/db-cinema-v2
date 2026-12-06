@@ -42,6 +42,8 @@ jobs:
         run: |
           node scripts/test-checkout-delivery-address-gate.cjs
           node scripts/test-checkout-delivery-address-lookup.cjs
+          node scripts/test-delivery-trip-pricing.cjs
+          node scripts/test-delivery-preview-proof.cjs
           node scripts/test-public-rate-limit-boundary.cjs
       - name: Verify checkout rental-time boundaries
         run: |

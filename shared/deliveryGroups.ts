@@ -1,19 +1,31 @@
+export const TIMED_DELIVERY_PRICING_VERSION = "timed-trips-v1";
+type DeliveryItemClocks = { pickupTime?: string; returnTime?: string };
+
 export type DeliveryDateGroup<TListingId extends string = string, TDate extends string | number = string | number> = {
   start: TDate;
   end: TDate;
   listingIds: TListingId[];
+  itemClocks?: DeliveryItemClocks[];
 };
 
-/** Items sharing the same rental window travel together for delivery pricing. */
+/** Keep the reporting periods and listing order, including for timed trip pricing. */
 export function groupDeliveryItems<TListingId extends string, TDate extends string | number>(
-  items: readonly { listingId: TListingId; start: TDate; end: TDate }[],
+  items: readonly ({ listingId: TListingId; start: TDate; end: TDate } & DeliveryItemClocks)[],
+  includeItemClocks = false,
 ): DeliveryDateGroup<TListingId, TDate>[] {
   const groups = new Map<string, DeliveryDateGroup<TListingId, TDate>>();
   for (const item of items) {
     const key = JSON.stringify([item.start, item.end]);
-    const group = groups.get(key);
-    if (group) group.listingIds.push(item.listingId);
-    else groups.set(key, { start: item.start, end: item.end, listingIds: [item.listingId] });
+    let group = groups.get(key);
+    if (!group) {
+      group = { start: item.start, end: item.end, listingIds: [], ...(includeItemClocks ? { itemClocks: [] } : {}) };
+      groups.set(key, group);
+    }
+    group.listingIds.push(item.listingId);
+    group.itemClocks?.push({
+      ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}),
+      ...(item.returnTime ? { returnTime: item.returnTime } : {}),
+    });
   }
   const order = (date: string | number) => typeof date === "number" ? date : Date.parse(`${date}T00:00:00Z`);
   return [...groups.values()].sort((a, b) => order(a.start) - order(b.start) || order(a.end) - order(b.end));

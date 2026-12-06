@@ -19,7 +19,7 @@ const {toPence}=h.load('convex/lib/pricing.ts'),{initialInvoiceSnapshot}=h.load(
 Object.assign(process.env,{SHARED_STOCK_AUTHORITY_READY:'disabled',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-private-read',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'test',DIDIT_WORKFLOW_ID:'test',DIDIT_WEBHOOK_SECRET:'test',DIDIT_APPLICATION_ID:'test',DIDIT_ENVIRONMENT:'sandbox',STRIPE_WEBHOOK_SECRET:'test',STRIPE_SECRET_KEY:'test',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'test',INVOICE_SECRET:'test',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture supplier',BUSINESS_INVOICE_ADDRESS:'Fixture address',RESEND_API_KEY:'test',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>'});
 const unit=h.put('inventory_units',{name:'Source camera',sku:'mi-body',rmv2ItemId:'body',quantityOwned:1,active:true,replacementCost:1000}),listing=h.put('listings',{title:'Source camera',slug:'source-camera',category:'Cameras',itemType:'camera-body',active:true,stockMappingStatus:'complete',components:[{inventoryUnitId:unit._id,qty:1}],pricing:{daily:50},depositAmount:1000});
 const start=Date.UTC(2030,0,1),end=start+86400000,realFetch=global.fetch;
-global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:1,windows:[]}]}]})}};
+global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:unit.quantityOwned,windows:[]}]}]})}};
 const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,rentalCheckoutEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
 const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:1000}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
 
@@ -98,6 +98,7 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
  assert.equal(centsBooking.invoiceSnapshot.total,73,'Issued invoice snapshot total reconciles exactly with Stripe');
  process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED = 'true';
  const delivery = h.load('convex/delivery.ts');
+ const { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } = h.load('shared/deliveryGroups.ts');
  const savedCardState = h.load('convex/savedCardState.ts');
  const bookingStockClaims = h.load('convex/bookingStockClaims.ts');
  const { DELIVERY_TERMS_VERSION } = h.load('shared/rentalAgreement.ts');
@@ -134,6 +135,7 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
    order.items[0].end = day;
    order.fulfilment = 'delivery';
    order.deliveryLegs = deliveryLegs;
+   order.deliveryPricingVersion = TIMED_DELIVERY_PRICING_VERSION;
    order.address = '1 Test Delivery Street, London SW1A  1AA';
    order.deliveryPostcode = 'SW1A 1AA';
    order.customer.email = index === 0 ? 'guest-courier@example.invalid' : centsAccount.email;
@@ -148,6 +150,7 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
    const quoteInput = {
      items: order.items, token: order.token, customerEmail: order.customer.email, fulfilment: order.fulfilment,
      pickupTime: order.pickupTime, returnTime: order.returnTime, deliveryLegs, deliveryPostcode: order.deliveryPostcode,
+     deliveryPricingVersion: order.deliveryPricingVersion,
    };
    const quote = await checkout.priceQuote.handler(deliveryCtx, { ...quoteInput, address: order.address });
    assert.equal(typeof quote.quoteProof, 'string', 'Matching delivery address authorizes a signed quote');
@@ -231,6 +234,117 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
    assert.deepEqual(readHolds(), holds, 'A duplicate paid webhook cannot duplicate or shorten a stock hold');
    assert.deepEqual(readVerificationNotices(), notices, 'A duplicate paid webhook cannot create new verification notices');
  }
+ const sharedPickup = centsStart + 20 * 86400000;
+ await h.db.patch(unit._id, { quantityOwned: 2 });
+ const timedOrder = structuredClone(args);
+ timedOrder.customer.email = 'timed-courier@example.invalid';
+ timedOrder.checkoutPhotoCapability = stagePhoto(h, timedOrder.customer.email).capability;
+ timedOrder.fulfilment = 'delivery';
+ timedOrder.deliveryLegs = 'one_way';
+ timedOrder.deliveryPricingVersion = TIMED_DELIVERY_PRICING_VERSION;
+ timedOrder.address = '1 Test Delivery Street, London SW1A 1AA';
+ timedOrder.deliveryPostcode = 'SW1A 1AA';
+ timedOrder.items = [sharedPickup, sharedPickup + 86400000].map(returnDate => ({
+   ...args.items[0], start: sharedPickup, end: returnDate,
+   pickupTime: timedOrder.pickupTime, returnTime: timedOrder.returnTime,
+ }));
+ timedOrder.agreement = {
+   ...args.agreement,
+   requestId: 'fixture-courier-checkout-timed',
+   deliveryAccepted: true,
+   documents: [
+     ...legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION),
+     { kind: 'delivery-disclaimer', version: DELIVERY_TERMS_VERSION },
+   ],
+ };
+ const timedInput = {
+   items: timedOrder.items, customerEmail: timedOrder.customer.email, fulfilment: timedOrder.fulfilment,
+   deliveryLegs: timedOrder.deliveryLegs, deliveryPostcode: timedOrder.deliveryPostcode, address: timedOrder.address,
+ };
+ const periodQuote = await delivery.quote.handler(deliveryCtx, {
+   postcode: timedInput.deliveryPostcode, deliveryLegs: timedInput.deliveryLegs,
+   groups: groupDeliveryItems(timedInput.items),
+ });
+ const timedQuote = await checkout.priceQuote.handler(deliveryCtx, {
+   ...timedInput, deliveryPricingVersion: timedOrder.deliveryPricingVersion,
+ });
+ const versionlessQuote = await checkout.priceQuote.handler(deliveryCtx, timedInput);
+ assert.equal(periodQuote.fee, 32, 'Two independent date-only estimates would total £32');
+ assert.equal(timedQuote.quotedDeliveryFee, 19, 'One motorcycle fare covers both items in the same trip');
+ assert.equal(versionlessQuote.quotedDeliveryFee, timedQuote.quotedDeliveryFee, 'Omitting the version on a timed checkout cannot select older pricing');
+ assert.equal(typeof timedQuote.quoteProof, 'string', 'An exact timed delivery quote can be accepted');
+ timedOrder.deliveryFee = timedQuote.quotedDeliveryFee;
+ timedOrder.expectedTotalDue = timedQuote.combinedTotalDue;
+ timedOrder.expectedSavedCardLimit = timedQuote.savedCardLimit;
+ timedOrder.expectedQuoteProof = timedQuote.quoteProof;
+ const timedSessionCount = captured.length;
+ const timedBookingCount = h.tables.get('bookings').length;
+ const splitDelivery = {
+   ...timedInput,
+   items: [
+     timedInput.items[0],
+     { ...timedInput.items[1], end: sharedPickup, pickupTime: '11:00' },
+   ],
+ };
+ const splitEstimate = await delivery.quote.handler(deliveryCtx, {
+   postcode: splitDelivery.deliveryPostcode, deliveryLegs: splitDelivery.deliveryLegs,
+   groups: groupDeliveryItems(splitDelivery.items),
+ });
+ const splitQuote = await checkout.priceQuote.handler(deliveryCtx, splitDelivery);
+ assert.equal(splitEstimate.fee, 19, 'The estimate sees both items grouped by their common date range');
+ assert.equal(splitQuote.quotedDeliveryFee, 32, 'Exact clocks require two motorcycle trips even with no client pricing version');
+ for (const deliveryPricingVersion of [undefined, TIMED_DELIVERY_PRICING_VERSION]) {
+   await assert.rejects(checkout.start.handler(deliveryCtx, {
+     ...timedOrder, deliveryPricingVersion, items: splitDelivery.items, deliveryFee: splitEstimate.fee,
+     expectedTotalDue: splitQuote.combinedTotalDue, expectedSavedCardLimit: splitQuote.savedCardLimit, expectedQuoteProof: splitQuote.quoteProof,
+   }), error => error?.data?.code === 'DELIVERY_QUOTE_CHANGED');
+ }
+ assert.equal(captured.length, timedSessionCount, 'A smaller date-only estimate cannot create a Stripe session');
+ assert.equal(h.tables.get('bookings').length, timedBookingCount, 'A smaller date-only estimate cannot create a booking');
+ const timedResult = await checkout.start.handler(deliveryCtx, timedOrder);
+ assert.equal(captured.length, timedSessionCount + 1);
+ const timedSession = captured.at(-1);
+ const timedBooking = h.tables.get('bookings').find(row => row.stripeCheckoutSessionId === timedResult.sessionId);
+ assert.equal(timedBooking?.deliveryFee, timedQuote.deliveryFee);
+ const penceFor = lines => lines.reduce((sum, line) => sum + line.quantity * line.price_data.unit_amount, 0);
+ assert.equal(penceFor(timedSession.line_items.filter(line => line.price_data.product_data.name.startsWith('One-way delivery · '))), 1900);
+ assert.equal(penceFor(timedSession.line_items), Math.round(timedQuote.combinedTotalDue * 100));
+ console.log('PASS timed mixed-period delivery: one shared courier charge in the signed quote, booking and Stripe Checkout Session.');
+ const legacyDeliveryCtx = {
+   ...deliveryCtx,
+   runAction: (ref, params) => ref === 'delivery.quote'
+     ? delivery.quote.handler(deliveryCtx, {
+       ...params, groups: params.groups.map(({ itemClocks, ...group }) => group),
+     })
+     : deliveryCtx.runAction(ref, params),
+ };
+ const legacyOrder = {
+   ...structuredClone(timedOrder), deliveryPricingVersion: undefined,
+   checkoutPhotoCapability: stagePhoto(h, timedOrder.customer.email).capability,
+   items: splitDelivery.items.map(item => ({
+     ...item, start: item.start + 10 * 86400000, end: item.end + 10 * 86400000,
+   })),
+   agreement: { ...timedOrder.agreement, requestId: 'fixture-courier-checkout-legacy-retry' },
+ };
+ const legacyInput = { ...splitDelivery, items: legacyOrder.items };
+ const oldQuote = await checkout.priceQuote.handler(legacyDeliveryCtx, legacyInput);
+ const newQuote = await checkout.priceQuote.handler(deliveryCtx, legacyInput);
+ assert.equal(oldQuote.quotedDeliveryFee, 19);
+ assert.equal(newQuote.quotedDeliveryFee, 32);
+ legacyOrder.deliveryFee = oldQuote.quotedDeliveryFee;
+ legacyOrder.expectedTotalDue = oldQuote.combinedTotalDue;
+ legacyOrder.expectedSavedCardLimit = oldQuote.savedCardLimit;
+ legacyOrder.expectedQuoteProof = oldQuote.quoteProof;
+ const legacyResult = await checkout.start.handler(legacyDeliveryCtx, legacyOrder);
+ sessions.get(legacyResult.sessionId).payment_status = 'unpaid';
+ const legacyPayment = captured.at(-1);
+ const replayCounts = { sessions: captured.length, bookings: h.tables.get('bookings').length };
+ const replay = await checkout.start.handler(deliveryCtx, legacyOrder);
+ assert.deepEqual(replay, legacyResult, 'The same acceptance reopens the existing pre-cutover Stripe session');
+ assert.equal(captured.length, replayCounts.sessions);
+ assert.equal(h.tables.get('bookings').length, replayCounts.bookings);
+ assert.equal(penceFor(legacyPayment.line_items), Math.round(oldQuote.combinedTotalDue * 100), 'The previously accepted total is unchanged');
+ console.log('PASS matching pre-cutover Stripe session recovery: existing accepted fare, no new booking or session.');
  console.log('PASS actual new-policy quote → checkout → paid pending-verification state: plain, refund credit, paid member and referral; exact v14 acceptance, £50 cash always protected, saved-card reuse, truthful Stripe text and physical allocation. Synthetic transport/data only.');
  console.log('PASS guest one-way and signed-in round-trip delivery: matching address proof, exact courier charge and label, signed terms and dates, paid pending-verification booking and held stock, with Stripe HMAC verification and safe duplicate webhook replay. Synthetic transport/data only.');
 }finally{global.fetch=realFetch}})().catch(e=>{console.error(e);process.exitCode=1});

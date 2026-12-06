@@ -35,6 +35,11 @@ function assertPaidStockReconciled() {
   assert.deepEqual(paid,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'});
   assert(!trace.includes('componentReplacementQuote.checkoutPricing'),'Paid receipt must reconcile without revalidating an expired quote');
   assertPaidStockReconciled();
+  trace.length=0;
+  const paidOffHours=await checkout.start.handler(ctx,{...structuredClone(args),pickupTime:'07:00'});
+  assert.deepEqual(paidOffHours,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'},'An existing paid receipt retains its agreed hours');
+  assert(!trace.includes('stripe.expire'),'Replaying an off-hours paid receipt must not expire it');
+  assertPaidStockReconciled();
   trace.length=0;sessionStatus='expired';
   await assert.rejects(checkout.start.handler(ctx,structuredClone(args)),error=>error?.data?.code==='CHECKOUT_CLOSED');
   assert(!trace.includes('componentReplacementQuote.checkoutPricing'),'Expired Stripe session closes before quote validation');

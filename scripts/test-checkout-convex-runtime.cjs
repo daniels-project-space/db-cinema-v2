@@ -121,6 +121,17 @@ async function main() {
     const baseline = await quote(pickup);
     assert.equal(baseline.subtotal, 50, "Quote reprices the zero-price browser line from stored inventory");
     assert.equal(typeof baseline.quoteProof, "string", "Pickup receives a signed proof");
+    for (const [pickupTime, returnTime] of [["07:00", "08:00"], ["10:00", "23:00"]]) {
+      await assert.rejects(quote({ ...pickup, items: [{ ...item, pickupTime, returnTime }] }), error =>
+        error?.data?.code === "RENTAL_TIME_OUTSIDE_HOURS" && /09:00–22:00/.test(error.data.message),
+      "An off-hours basket returns a recovery message instead of signing a quote");
+    }
+    await assert.rejects(quote({ ...pickup, pickupTime: "07:00", items: [{ ...item, pickupTime: undefined }] }), error =>
+      error?.data?.code === "RENTAL_TIME_OUTSIDE_HOURS", "Inherited booking times obey the same hours");
+    const unscheduled = await quote({ ...pickup, items: [{ ...item, pickupTime: undefined, returnTime: undefined }] });
+    assert.equal(unscheduled.subtotal, 50, "An incomplete basket can still preview its price");
+    const quarterHour = await quote({ ...pickup, items: [{ ...item, pickupTime: "10:15" }] });
+    assert.equal(typeof quarterHour.quoteProof, "string", "An in-hours historic quarter-hour preference remains quotable");
     const staleAccessory = { ...item, listingId: accessoryId, offerType: "checkout-accessory-v1" };
     await assert.rejects(quote({ ...pickup, items: [item, staleAccessory] }), error =>
       error?.data?.code === "ACCESSORY_OFFER_CHANGED" && JSON.stringify(error.data.lineIndices) === "[1]",
@@ -152,8 +163,47 @@ async function main() {
     assert.equal(wrong.quoteProof, undefined);
     assert.equal(typeof matched.quoteProof, "string");
     assert.equal(matched.deliveryFee, oneWay.deliveryFee * 2);
+    const mixedItems = [item, { ...item, end: start + dayMs }];
+    const mixedDelivery = {
+      ...deliveryArgs, items: mixedItems, deliveryLegs: "one_way", address: "10 Test Street, London SW1A 2AA",
+    };
+    const dateOnlyDelivery = groups => client.action(makeFunctionReference("delivery:quote"), {
+      postcode: mixedDelivery.deliveryPostcode, deliveryLegs: mixedDelivery.deliveryLegs, groups,
+    });
+    const byPeriod = await dateOnlyDelivery(mixedItems.map(line => ({
+      start: line.start, end: line.end, listingIds: [line.listingId],
+    })));
+    assert.equal(byPeriod.ok, true);
+    const timedInput = { ...mixedDelivery, deliveryPricingVersion: "timed-trips-v1" };
+    const timed = await quote(timedInput);
+    const versionless = await quote(mixedDelivery);
+    assert(timed.quotedDeliveryFee < byPeriod.fee, "Timed quotes price one shared outward trip across two rental periods");
+    assert.equal(versionless.quotedDeliveryFee, timed.quotedDeliveryFee, "Exact delivery pricing is independent of the client version");
+    assert.equal(typeof timed.quoteProof, "string", "The actual timed fare can be signed for checkout");
+    await assert.rejects(quote({ ...timedInput, deliveryFee: byPeriod.fee }), error => error?.data?.code === "DELIVERY_QUOTE_CHANGED");
+    const changedPickup = await quote({ ...timedInput, items: [item, { ...mixedItems[1], pickupTime: "11:00" }] });
+    assert.equal(changedPickup.quotedDeliveryFee, byPeriod.fee, "A different exact pickup requires a separate outbound trip");
+    const incompleteTimed = await quote({ ...timedInput, items: [item, { ...mixedItems[1], returnTime: undefined }] });
+    assert.equal(incompleteTimed.quotedDeliveryFee, byPeriod.fee);
+    assert.equal(incompleteTimed.quoteProof, undefined, "A provisional timed estimate cannot authorize payment");
+    const unversionedEstimate = await quote({ ...mixedDelivery, items: [item, { ...mixedItems[1], returnTime: undefined }] });
+    assert.equal(unversionedEstimate.quoteProof, undefined, "Omitting a client version cannot turn an estimate into an accepted fare");
+    await assert.rejects(
+      quote({ ...mixedDelivery, items: [item, { ...mixedItems[1], returnTime: undefined }], deliveryFee: byPeriod.fee + 1 }),
+      error => error?.data?.code === "DELIVERY_QUOTE_CHANGED",
+      "An incomplete estimate does not need a page reload to refresh"
+    );
+    const splitPickup = { ...mixedDelivery, items: [item, { ...item, pickupTime: "11:00" }] };
+    const groupedEstimate = await dateOnlyDelivery([{ start: item.start, end: item.end, listingIds: [item.listingId, item.listingId] }]);
+    assert.equal(groupedEstimate.ok, true);
+    assert((await quote(splitPickup)).quotedDeliveryFee > groupedEstimate.fee, "Different times on one date require separate trips");
+    await assert.rejects(
+      quote({ ...splitPickup, deliveryFee: groupedEstimate.fee }),
+      error => error?.data?.code === "DELIVERY_PRICING_REFRESH" && /reload checkout/i.test(error.data.message),
+      "An old checkout page with a stale date-only fare is prompted to reload"
+    );
     for (const [deliveryLegs, current] of [["one_way", oneWay], ["round_trip", matched]]) {
-      const request = { ...deliveryArgs, deliveryLegs, address: "10 Test Street, London SW1A 2AA" };
+      const request = { ...deliveryArgs, deliveryLegs, deliveryPricingVersion: "timed-trips-v1", address: "10 Test Street, London SW1A 2AA" };
       await assert.rejects(
         quote({ ...request, deliveryFee: current.quotedDeliveryFee + 1 }),
         error => error?.data?.code === "DELIVERY_QUOTE_CHANGED" && /refresh/i.test(error.data.message),

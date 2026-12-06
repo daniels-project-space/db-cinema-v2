@@ -52,6 +52,18 @@ const { currentRentalSecurityPolicy } = harness.load('shared/rentalSecurity.ts')
       const paymentInput = { items: [invalidSameDayLine], customer: quoteCustomer, fulfilment: 'pickup', pickupTime: '11:00', returnTime: '10:00', agreement };
       await assert.rejects(checkout.start.handler(checkoutReadContext, paymentInput), error => error.data?.code === 'RENTAL_TIME_ORDER_INVALID', 'a new checkout rejects invalid time order after checking for an existing payment and before stock or Stripe');
       assert.deepEqual(readRefs, ['settings.get', 'bookings.checkoutAttempt']);
+      const validSameDayLine = { ...invalidSameDayLine, pickupTime: '10:00', returnTime: '18:00' };
+      const newPayment = { ...paymentInput, items: [validSameDayLine], pickupTime: '10:00', returnTime: '18:00' };
+      for (const invalidPayment of [
+        { ...newPayment, pickupTime: '07:00' },
+        { ...newPayment, items: [{ ...validSameDayLine, returnTime: '23:00' }] },
+      ]) {
+        readRefs.length = 0;
+        await assert.rejects(checkout.start.handler(checkoutReadContext, invalidPayment), error =>
+          error.data?.code === 'RENTAL_TIME_OUTSIDE_HOURS' && /09:00–22:00/.test(error.data.message),
+        'a new payment rejects the same off-hours clocks as pricing');
+        assert.deepEqual(readRefs, ['settings.get', 'bookings.checkoutAttempt']);
+      }
     } finally {
       for (const key of envKeys) {
         if (previousEnv[key] === undefined) delete process.env[key];

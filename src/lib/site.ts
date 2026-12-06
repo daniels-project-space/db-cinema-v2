@@ -10,22 +10,7 @@ export const AREA = "London, United Kingdom";
 /** Public customer contact address. */
 export const CONTACT_EMAIL = BUSINESS_CONTACT_EMAIL;
 
-/** Pickup/return/delivery windows. Slots are derived from the windows. */
-export const HOURS_WINDOWS: readonly { opens: string; closes: string }[] = [
-  { opens: "09:00", closes: "22:00" },
-];
-/** Used by both the form and the server; all agreed slots use London local time. */
-export function isAllowedReturnTime(time: string) {
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(time) && HOURS_WINDOWS.some(w => time >= w.opens && time <= w.closes);
-}
-export const HOURS_LABEL = "09:00–22:00, daily";
-export const HOURS_SENTENCE = "09:00–22:00, every day";
-export const PICKUP_SLOTS = HOURS_WINDOWS.flatMap(({ opens, closes }) => {
-  const out: string[] = [];
-  for (let h = Number(opens.slice(0, 2)); h <= Number(closes.slice(0, 2)); h++)
-    out.push(`${String(h).padStart(2, "0")}:00`);
-  return out;
-});
+export { HOURS_LABEL, HOURS_SENTENCE, HOURS_WINDOWS, isAllowedReturnTime, RENTAL_TIME_SLOTS as PICKUP_SLOTS } from "../../shared/rentalWindow";
 
 export const BRANDS = [
   "SONY", "CANON", "RED", "BLACKMAGIC", "SIGMA",

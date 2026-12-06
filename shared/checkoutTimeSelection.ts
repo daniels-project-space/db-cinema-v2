@@ -1,7 +1,22 @@
 import { dayMs, isCalendarDate } from "../src/lib/dates";
+import { isAllowedReturnTime } from "./rentalWindow";
 import { rentalPricingDays } from "./rentalDuration";
 
 export type SharedTimePair = { pickupTime: string; returnTime: string };
+type BasketClocks = { start: string; end: string; pickupTime?: string; returnTime?: string };
+
+export function validBasketClocks(item: BasketClocks) {
+  const pickupTime = item.pickupTime && isAllowedReturnTime(item.pickupTime) ? item.pickupTime : undefined;
+  const returnTime = item.returnTime && isAllowedReturnTime(item.returnTime) ? item.returnTime : undefined;
+  const invalidOrder = item.start === item.end && !!pickupTime && !!returnTime && returnTime <= pickupTime;
+  return { pickupTime, returnTime: invalidOrder ? undefined : returnTime, invalidOrder };
+}
+
+export function needsClockRepair(item: BasketClocks) {
+  const clocks = validBasketClocks(item);
+  return clocks.pickupTime !== (item.pickupTime || undefined) || clocks.returnTime !== (item.returnTime || undefined);
+}
+
 export function shouldStartSharedCheckoutTimes(items: ReadonlyArray<{ pickupTime?: string | null; returnTime?: string | null }>): boolean {
   return items.some(item => !item.pickupTime || !item.returnTime);
 }
