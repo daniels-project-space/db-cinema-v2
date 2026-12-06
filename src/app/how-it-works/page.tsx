@@ -6,6 +6,7 @@ import { Reveal } from "@/components/Reveal";
 import { IconArrowRight, IconClock, IconBolt } from "@/components/icons";
 import { BadgeBrowse, BadgeCalendar, BadgeLock, BadgeTruck } from "@/components/AnimatedIcons";
 import { HOURS_WINDOWS } from "@/lib/site";
+import { HolidayHoursNote } from "@/components/HolidayHours";
 import { currentLegalVersion } from "@/lib/currentLegalVersion";
 import { CancellationPolicyQuickGuide } from "@/components/CancellationPolicyQuickGuide";
 
@@ -195,6 +196,7 @@ export default async function HowItWorksPage() {
               <div className="mt-4 flex flex-wrap gap-2">
                 {HOURS_WINDOWS.map(window => <span key={window.opens} className="rounded-full border border-white/10 bg-black/20 px-3 py-1.5 font-mono text-[11px] text-white/75">{window.opens}–{window.closes}</span>)}
               </div>
+              <HolidayHoursNote className="mt-3" />
             </article>
           </Reveal>
           <Reveal delay={110}>
