@@ -11,9 +11,8 @@ import { TimeSlotPicker } from "../checkout/TimeSlotPicker";
 import { useCart, type CartItem } from "./CartProvider";
 import { SmartImage } from "@/components/SmartImage";
 import { useAccount } from "@/components/account/AccountProvider";
-import { assertCheckoutTimeMode, selectSharedTimePair } from "../../../shared/checkoutTimeSelection";
+import { assertCheckoutTimeMode, checkoutSameDayPickupBoundary, selectSharedTimePair } from "../../../shared/checkoutTimeSelection";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
-import { useAsyncCartAction } from "./useAsyncCartAction";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 
@@ -27,7 +26,7 @@ type CommonTimeSlots = {
 };
 
 /** Checkout can set one stock-checked pickup/return pair for the full kit. */
-export function CartItemTimes({ item, delivery = false, initiallyExpanded = false, onNotice, useSharedTimes = false, commonSlots, onSharedTimeSelected, defaultTimes, unavailable = false, alternativesHref = "/cart", customerEmail, quoteEnabled = false }: { item: CartItem; delivery?: boolean; initiallyExpanded?: boolean; onNotice?: (notice: string | null) => void; useSharedTimes?: boolean; commonSlots?: CommonTimeSlots; onSharedTimeSelected?: (field: "pickup" | "return", pair: { pickupTime: string; returnTime: string }) => void; defaultTimes?: { pickupTime: string; returnTime: string } | null; unavailable?: boolean; alternativesHref?: string; customerEmail?: string; quoteEnabled?: boolean }) {
+export function CartItemTimes({ item, delivery = false, deliveryLegs, initiallyExpanded = false, onNotice, useSharedTimes = false, commonSlots, pickupClockHour, onSharedTimeSelected, defaultTimes, unavailable = false, alternativesHref = "/cart", customerEmail, quoteEnabled = false }: { item: CartItem; delivery?: boolean; deliveryLegs?: "one_way" | "round_trip"; initiallyExpanded?: boolean; onNotice?: (notice: string | null) => void; useSharedTimes?: boolean; commonSlots?: CommonTimeSlots; pickupClockHour?: number; onSharedTimeSelected?: (field: "pickup" | "return", pair: { pickupTime: string; returnTime: string }) => void; defaultTimes?: { pickupTime: string; returnTime: string } | null; unavailable?: boolean; alternativesHref?: string; customerEmail?: string; quoteEnabled?: boolean }) {
   const cart = useCart(), account = useAccount(), id = useId(), priceQuote = useAction(api.checkout.priceQuote), convex = useConvex();
   const pricingEmail = customerEmail || account.me?.email || "";
   const pricingContext = JSON.stringify([pricingEmail, account.token && account.me ? account.token : null, cart.membership?.tier, cart.membership?.intro, cart.promo]);
@@ -35,10 +34,11 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
   latestPricingContext.current = pricingContext;
   const quoteEnabledRef = useRef(quoteEnabled);
   quoteEnabledRef.current = quoteEnabled;
-  const removeAction = useAsyncCartAction();
   const [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [timeNotice, setTimeNotice] = useState<string | null>(null);
   const [retryDefault, setRetryDefault] = useState(0);
   const attemptedDefault = useRef("");
+  const attemptedInvalidOrderRepair = useRef("");
   const latestDefault = useRef({ defaultTimes, useSharedTimes });
   latestDefault.current = { defaultTimes, useSharedTimes };
   const timeMode = useRef({ shared: useSharedTimes, version: 0 });
@@ -48,8 +48,11 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
   const returnTime = item.returnTime || "";
   const isFirstBasketItem = cart.items[0]?.key === item.key;
   const sameDay = item.start === item.end;
+  const sameDayPickupBoundary = checkoutSameDayPickupBoundary(useSharedTimes ? cart.items : [item], pickupTime);
   const invalidOrder = sameDay && !!pickupTime && !!returnTime && returnTime <= pickupTime;
   const billableDays = invalidOrder ? daysInclusive(item.start, item.end) : rentalPricingDays(dayMs(item.start), dayMs(item.end), pickupTime, returnTime);
+  const minimumDays = item.minimumRentalDays ?? 1;
+  const beneathMinimum = Number.isSafeInteger(minimumDays) && minimumDays > billableDays;
 
   useEffect(() => { if (invalidOrder) setExpanded(true); }, [invalidOrder]);
   useEffect(() => { if (initiallyExpanded) setExpanded(true); }, [initiallyExpanded]);
@@ -60,6 +63,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
     end: dayMs(item.end),
     pickupTime: pickupTime || undefined,
     returnTime: returnTime || undefined,
+    pickupClockHour,
     items: cart.items.filter(i => i.key !== item.key).map(i => ({
       listingId: i.listingId as any,
       start: dayMs(i.start),
@@ -86,7 +90,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
     void (async () => {
       try {
         const availability = await convex.query(api.availability.forTimeSlots, {
-          listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), pickupTime: pickup, returnTime: returned,
+          listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), pickupTime: pickup, returnTime: returned, pickupClockHour,
           items: lines.filter(line => line.key !== item.key).map(line => ({ listingId: line.listingId as any, start: dayMs(line.start), end: dayMs(line.end), pickupTime: line.pickupTime || undefined, returnTime: line.returnTime || undefined })),
         });
         if (!quoteEnabledRef.current) return;
@@ -109,12 +113,13 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         if (quoteEnabledRef.current) setError(checkoutQuoteError(reason, "Could not check the default times. Choose another time or retry."));
       } finally { setBusy(false); }
     })();
-  }, [defaultSnapshot, defaultTimes?.pickupTime, defaultTimes?.returnTime, item.key, item.pickupTime, item.returnTime, useSharedTimes, retryDefault, busy, pricingContext, quoteEnabled]);
+  }, [defaultSnapshot, defaultTimes?.pickupTime, defaultTimes?.returnTime, item.key, item.pickupTime, item.returnTime, useSharedTimes, retryDefault, busy, pricingContext, quoteEnabled, pickupClockHour]);
 
   async function choose(first: string, last: string, notice?: string, prefer: "pickup" | "return" = "pickup") {
     if (!quoteEnabled || busy) return;
     setBusy(true);
     setError(null);
+    setTimeNotice(null);
     onNotice?.(null);
     const modeVersion = timeMode.current.version;
     try {
@@ -130,8 +135,18 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         returned = pair.returnTime;
       }
       const invalidSameDayOrder = item.start === item.end && !!pickup && !!returned && returned <= pickup;
-      if (!pickup || !returned || invalidSameDayOrder) {
+      if (invalidSameDayOrder) {
+        const message = "Return must be later than pickup on the same day. Choose a later return time or change the return date.";
+        setTimeNotice(message);
+        onNotice?.(message);
+        return;
+      }
+      if (!pickup || !returned) {
         await cart.updateDatesAsync(item.key, item.start, item.end, item.total, pickup || undefined, returned || undefined, "Choose both valid times to update your price.", { expectedBasket: cartReplacementSnapshot(cart.items) });
+        if (notice) {
+          setTimeNotice(notice);
+          onNotice?.(notice);
+        }
         return;
       }
       const pricedIndex = cart.items.findIndex(entry => entry.key === item.key);
@@ -185,26 +200,56 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
         void choose(time, next, `Pickup saved at ${time}. Return moved to ${next} so it is later than pickup.`);
         return;
       }
+      if (!useSharedTimes) {
+        void choose(time, "", `Pickup saved at ${time}. No return time is available later that day; change the return date.`);
+        return;
+      }
     }
     void choose(time, returnTime);
   }
 
   function chooseReturn(time: string) {
-    if (!useSharedTimes && sameDay && pickupTime && time <= pickupTime) {
-      const previous = slots?.validPairs?.filter(pair => pair.returnTime === time && pair.pickupTime < time).map(pair => pair.pickupTime).sort().at(-1);
-      if (previous) {
-        void choose(previous, time, `Return saved at ${time}. Pickup moved to ${previous} so it is earlier than return.`, "return");
-        return;
-      }
+    if (sameDayPickupBoundary && time <= sameDayPickupBoundary) {
+      const message = "Choose a return time later than pickup. Your current times were kept.";
+      setError(null);
+      setTimeNotice(message);
+      onNotice?.(message);
+      return;
     }
     void choose(pickupTime, time, undefined, "return");
   }
 
+  useEffect(() => {
+    if (!invalidOrder) {
+      attemptedInvalidOrderRepair.current = "";
+      return;
+    }
+    if (busy) return;
+    const repairKey = JSON.stringify([item.key, item.start, item.end, pickupTime, returnTime]);
+    if (attemptedInvalidOrderRepair.current === repairKey) return;
+    attemptedInvalidOrderRepair.current = repairKey;
+    const message = "An earlier return time was cleared. Choose a return time later than pickup or change the return date.";
+    setTimeNotice(message);
+    setError(null);
+    onNotice?.(message);
+    setBusy(true);
+    void cart.updateDatesAsync(item.key, item.start, item.end, item.total, pickupTime || undefined, undefined, message, { expectedBasket: cartReplacementSnapshot(cart.items) })
+      .catch(reason => setError(checkoutQuoteError(reason, "Could not clear the invalid return time.")))
+      .finally(() => setBusy(false));
+  }, [invalidOrder, busy, item.key, item.start, item.end, item.total, pickupTime, returnTime, cart.items, cart.updateDatesAsync, onNotice]);
+
   const dateLabel = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
-  const status = invalidOrder ? "Fix return time" : pickupTime && returnTime ? `${pickupTime} → ${returnTime}` : "Times needed";
+  const status = invalidOrder ? "Fix return time" : beneathMinimum ? `${minimumDays}-day minimum` : pickupTime && returnTime ? `${pickupTime} → ${returnTime}` : "Times needed";
+  const returnBoundarySlots = useSharedTimes
+    ? commonSlots?.returnBoundarySlots ?? commonSlots?.returnSlots ?? []
+    : slots?.returnBoundarySlots ?? slots?.returnSlots ?? [];
+  const allowedReturnSlots = sameDayPickupBoundary
+    ? returnBoundarySlots.filter(time => time > sameDayPickupBoundary)
+    : returnBoundarySlots;
+  const noLaterSameDayReturn = !beneathMinimum && !!sameDayPickupBoundary && (useSharedTimes ? commonSlots?.stockStatus : slots?.stockStatus) === "fresh" && !allowedReturnSlots.length;
 
   return <div className="py-2.5" data-checkout-item-times={item.key}>
-    {(item.marketingOnly || unavailable) && <div role="status" className="mb-2 rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100"><p>This item can’t be booked for these dates.</p><div className="mt-2 flex flex-wrap gap-2"><Link href={alternativesHref} className="inline-flex min-h-12 items-center justify-center rounded-lg border border-amber-200/30 bg-amber-100/[.08] px-3 font-semibold text-amber-100 transition hover:bg-amber-100/[.14] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Review alternatives</Link><button type="button" disabled={removeAction.pending} onClick={() => void removeAction.run(() => cart.removeAsync(item.key))} className="inline-flex min-h-12 items-center justify-center rounded-lg border border-white/15 px-3 text-white/80 transition hover:bg-white/[.06] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{removeAction.pending ? "Removing…" : "Remove item"}</button></div>{removeAction.error && <p role="alert" className="mt-2 text-xs text-amber-200">{removeAction.error}</p>}</div>}
+      {(item.marketingOnly || unavailable) && <div role="status" className="mb-2 rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-xs leading-5 text-amber-100"><p>{item.marketingOnly ? "This item isn’t available to rent. Your basket is saved." : "This item isn’t available for your selected dates. Your basket is saved."}</p><p className="mt-1 text-white/65">Choose a checked replacement below or change your dates. You don’t need to remove and re-add anything.</p><Link href={alternativesHref} className="mt-2 inline-flex min-h-[46px] items-center justify-center rounded-lg border border-amber-200/30 bg-amber-100/[.08] px-3 font-semibold text-amber-100 transition hover:bg-amber-100/[.14] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">See available options</Link></div>}
     <button
       type="button"
       className="flex min-h-10 w-full items-center justify-between gap-3 rounded-lg px-2 text-left transition-colors hover:bg-white/[.035]"
@@ -220,7 +265,7 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
           <span title={rentalTitle(item.title)} className="block text-xs font-medium leading-snug text-white/85 sm:text-sm" style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden" }}>{rentalTitle(item.title)}</span>
           <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-[11px]">
             <span className="text-white/45">{dateLabel(item.start)}{item.start !== item.end ? ` – ${dateLabel(item.end)}` : ""}</span>
-            <span className={`${pickupTime && returnTime && !invalidOrder ? "text-accent-200/80" : "text-amber-200/75"}`}>{status}</span>
+            <span className={`${pickupTime && returnTime && !invalidOrder && !beneathMinimum ? "text-accent-200/80" : "text-amber-200/75"}`}>{status}</span>
           </span>
         </span>
       </span>
@@ -231,14 +276,17 @@ export function CartItemTimes({ item, delivery = false, initiallyExpanded = fals
     {expanded && <div id={`${id}-controls`} className="mt-2 rounded-lg border border-white/10 bg-white/[.02] p-2.5">
       <div className="grid grid-cols-2 gap-2 sm:gap-3">
         <TimeSlotPicker id={`${id}-pickup`} label={`${delivery ? "Delivery" : "Pickup"} · ${dateLabel(item.start)}`} value={pickupTime} onChange={choosePickup} disabled={!quoteEnabled || (useSharedTimes ? commonSlots?.stockStatus !== "fresh" || !commonSlots.validPairs?.length || busy : slots?.stockStatus !== "fresh" || busy)} allowedSlots={useSharedTimes ? commonSlots?.pickupBoundarySlots ?? commonSlots?.pickupSlots : slots?.pickupBoundarySlots ?? slots?.pickupSlots ?? []} />
-        <TimeSlotPicker id={`${id}-return`} label={`${delivery ? "Collection" : "Return"} · ${dateLabel(item.end)}`} value={returnTime} onChange={chooseReturn} disabled={!quoteEnabled || (useSharedTimes ? commonSlots?.stockStatus !== "fresh" || !commonSlots.validPairs?.length || busy : slots?.stockStatus !== "fresh" || busy)} allowedSlots={useSharedTimes ? commonSlots?.returnBoundarySlots ?? commonSlots?.returnSlots : slots?.returnBoundarySlots ?? slots?.returnSlots ?? []} />
+        <TimeSlotPicker id={`${id}-return`} label={`${delivery && deliveryLegs !== "one_way" ? "Collection" : "Return"} · ${dateLabel(item.end)}`} value={invalidOrder ? "" : returnTime} onChange={chooseReturn} disabled={!quoteEnabled || (useSharedTimes ? commonSlots?.stockStatus !== "fresh" || !commonSlots.validPairs?.length || busy : slots?.stockStatus !== "fresh" || busy || !allowedReturnSlots.length)} allowedSlots={allowedReturnSlots} />
       </div>
       {(useSharedTimes ? commonSlots?.stockStatus === "refresh_required" : slots?.stockStatus === "refresh_required") && <p className="mt-2 text-xs text-white/60" role="status">Refreshing shared stock before showing times…</p>}
-      {useSharedTimes && commonSlots?.stockStatus === "fresh" && !commonSlots.validPairs?.length && <p className="mt-2 text-xs text-amber-200" role="status">No pickup and return pair fits every item. Change a date or turn off shared times.</p>}
-      {pickupTime && returnTime && !invalidOrder && <p className="mt-2 text-[11px] leading-relaxed text-accent-200/75" aria-live="polite">{billableDays} rental day{billableDays === 1 ? "" : "s"}{isFirstBasketItem ? " · Each started 24 hours adds a day. Your total updates with your times." : ""}</p>}
+      {!beneathMinimum && useSharedTimes && commonSlots?.stockStatus === "fresh" && !commonSlots.validPairs?.length && <p className="mt-2 text-xs text-amber-200" role="status">No pickup and return pair fits every item. Change a date or turn off shared times.</p>}
+      {beneathMinimum && <p className="mt-2 text-xs text-amber-200" role="status">Choose a rental of at least {minimumDays} days. Adjust the times or <Link href="/cart" className="underline underline-offset-4">change dates in your basket</Link>.</p>}
+      {pickupTime && returnTime && !invalidOrder && !beneathMinimum && <p className="mt-2 text-[11px] leading-relaxed text-accent-200/75" aria-live="polite">{billableDays} rental day{billableDays === 1 ? "" : "s"}{isFirstBasketItem ? " · Each started 24 hours adds a day. Your total updates with your times." : ""}</p>}
       {invalidOrder && <p role="alert" className="mt-2 text-xs text-amber-200">Return must be later than pickup on the same day. Choose a later return time or change the return date.</p>}
-      {!useSharedTimes && pickupTime && returnTime && slots?.stockStatus === "fresh" && !slots.available && !invalidOrder && <p className="mt-2 text-xs text-amber-200">Unavailable for this full rental period. Adjust a time or date, or choose a replacement in your basket.</p>}
+      {!beneathMinimum && !useSharedTimes && pickupTime && returnTime && slots?.stockStatus === "fresh" && !slots.available && !invalidOrder && <p className="mt-2 text-xs text-amber-200">No time is available for this item on these dates. Your basket is saved; change the date above or choose a replacement below.</p>}
       {busy && <p className="mt-2 text-xs text-white/55" role="status">Updating rental duration and price…</p>}
+      {timeNotice && <p className="mt-2 text-xs text-amber-200" role="status">{timeNotice}</p>}
+      {noLaterSameDayReturn && <p className="mt-2 text-xs text-amber-200" role="status">No return time is available later that day. Change the return date.</p>}
       {error && <p role="alert" className="mt-2 text-xs text-red-300">{error}</p>}
       {error && defaultTimes && !pickupTime && !returnTime && <button type="button" onClick={() => setRetryDefault(value => value + 1)} className="mt-2 text-xs text-accent-200 underline">Retry default times</button>}
     </div>}

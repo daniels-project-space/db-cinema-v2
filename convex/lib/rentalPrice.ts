@@ -22,9 +22,10 @@ import type { EffectiveComponentAllocation } from "../../shared/componentReplace
 import { agreementRequestFingerprint } from "../../shared/rentalAgreement";
 import { replacementCatalogFingerprint } from "../../shared/componentReplacementStockFingerprint";
 import { replacementMembershipFingerprint } from "../../shared/componentReplacementMembership";
-import { normalizeRentalLineTimes } from "../../shared/rentalLineTimes";
+import { InvalidRentalTimeOrderError, normalizeRentalLineTimes, type RentalLineTimes } from "../../shared/rentalLineTimes";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
+import { DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
 import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
 import { ConvexError } from "convex/values";
 
@@ -57,8 +58,14 @@ export type RentalPriceInput = {
   protection?: "verify" | "deposit";
 };
 
-export function normalizeReplacementRentalTimes<T extends RentalPriceInput>(input: T): T {
-  return { ...input, items: normalizeRentalLineTimes(input.items, input) };
+export function normalizeCheckoutRentalTimes<T extends { items: RentalLineTimes[]; pickupTime?: string; returnTime?: string }>(input: T): T {
+  try {
+    return { ...input, items: normalizeRentalLineTimes(input.items, input) };
+  } catch (error) {
+    if (error instanceof InvalidRentalTimeOrderError)
+      throw new ConvexError({ code: "RENTAL_TIME_ORDER_INVALID", message: error.message });
+    throw error;
+  }
 }
 
 type PricedItem = RentalPriceInput["items"][number] & { dailyRate: number; resolvedComponentAllocation?: EffectiveComponentAllocation; resolvedComponentNames?: {original:string;replacement:string}; resolvedDeliverySpec?: {sizeScore:number;weightKg:number;itemType:string} | null; resolvedPhysicalDemands?: { inventoryUnitId: Id<"inventory_units">; start: number; end: number; pickupTime?: string; returnTime?: string; qty: number }[]; accessoryOffer?: { percent: number; originalTotal: number; saving: number } };
@@ -130,7 +137,7 @@ function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalN
 /** One authoritative calculation for the on-page quote and Stripe checkout. */
 export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?:DeliveryPreview, options: {allowIncompleteDeliveryAddress?:boolean} = {}): Promise<RentalPrice> {
   assertCheckoutLineLimit(a.items);
-  a = normalizeReplacementRentalTimes(a);
+  a = normalizeCheckoutRentalTimes(a);
   assertCheckoutLineShape(a.items);
   if (!a.items.length || a.items.some((item) => !validNewRentalDateRange(item.start, item.end)))
     throw new Error("Each rental line must be one item with valid dates. Please refresh your basket.");
@@ -252,7 +259,7 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   if (a.fulfilment === "delivery") {
     const postcode = postcodeFromAddress(a.deliveryPostcode ?? "");
     if (!preview && !options.allowIncompleteDeliveryAddress && !deliveryAddressMatchesPostcode(a.address ?? "", a.deliveryPostcode ?? ""))
-      throw new Error("Enter the full delivery address with the same postcode used for the quote.");
+      throw new ConvexError({ code: DELIVERY_ADDRESS_MISMATCH, message: "Enter the full delivery address with the same postcode used for the quote." });
     const groups=groupDeliveryItems(items);
     const deliveryLegs = a.deliveryLegs ?? "round_trip";
     const index = replacementIndexes[0];
@@ -264,14 +271,15 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     const quote = preview ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined} : replacementDeliverySpec
       ? await ctx.runAction(internal.delivery.quoteResolved, { postcode, groups, deliveryLegs, overrides: [{ groupIndex, itemIndex, ...replacementDeliverySpec }] })
       : await ctx.runAction(api.delivery.quote, { postcode, groups, deliveryLegs });
-    if (!quote.ok || !Number.isSafeInteger(quote.fee) || quote.fee < 0)
-      throw new Error(quote.ok ? "Delivery is unavailable for this address." : quote.reason);
+    if (!quote.ok) throw new ConvexError({ code: DELIVERY_QUOTE_UNAVAILABLE, message: quote.reason });
+    if (!Number.isSafeInteger(quote.fee) || quote.fee < 0)
+      throw new Error("Delivery pricing returned an invalid charge.");
     quotedDeliveryFee = quote.fee;
     if (replacementIndexes.length) replacementDeliverySettings = quote.pricingSettings;
     isLondon = quote.isLondon === true;
     deliveryGroups=quote.groups.map(group=>({...group,quotedFee:group.fee}));
     if (a.deliveryFee !== undefined && Math.round(a.deliveryFee * 100) !== Math.round(quotedDeliveryFee * 100))
-      throw new Error("Your delivery quote has changed. Please refresh it before paying.");
+      throw new ConvexError({ code: DELIVERY_QUOTE_CHANGED, message: "Your delivery quote has changed. Please refresh it before paying." });
   }
   const pence = (n:number)=>Math.max(0,Math.round(n*100));
   const studioAvailable = member?.key === "studio" && isLondon && quotedDeliveryFee > 0 && acct

@@ -18,11 +18,10 @@ const item = { listingId: 'fixture', title: 'Camera', start: 1900000000000, end:
   const old = process.env.RENTAL_CHECKOUT_ENABLED;
   try {
     process.env.RENTAL_CHECKOUT_ENABLED = 'false';
-    const normalized={ items: [item], customer: { phone: '  +44 7700 900123  ' }, agreement:{requestId:'existing-checkout-retry'} };
-    await assert.rejects(checkout.start.handler(ctx, normalized), error => error?.data?.code === 'CHECKOUT_PAUSED');
-    assert.equal(normalized.customer.phone,'+44 7700 900123','phone is normalized before any checkout or retry processing');
-    normalized.customer.phone='invalid';
-    await assert.rejects(checkout.start.handler(ctx,normalized),/valid phone/i,'an existing request ID cannot bypass phone validation on retry');
+    const request = { items: [item], customer: { phone: '  +44 7700 900123  ' }, agreement: { requestId: 'existing-checkout-retry' } };
+    await assert.rejects(checkout.start.handler(ctx, request), error => error?.data?.code === 'CHECKOUT_PAUSED');
+    assert.equal(request.customer.phone, '  +44 7700 900123  ', 'validation must not rewrite the caller’s phone');
+    await assert.rejects(checkout.start.handler(ctx, { ...request, customer: { phone: 'invalid' } }), /valid phone/i, 'an existing request ID cannot bypass phone validation on retry');
   } finally { if (old === undefined) delete process.env.RENTAL_CHECKOUT_ENABLED; else process.env.RENTAL_CHECKOUT_ENABLED = old; }
   console.log('PASS checkout phone: shared format, action and booking boundaries reject invalid input before side effects');
 })().catch(error => { console.error(error); process.exitCode = 1; });

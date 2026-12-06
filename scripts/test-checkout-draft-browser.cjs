@@ -19,15 +19,22 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  const output=process.env.DBC_CHECKOUT_SCREENSHOTS||'/root/dbc-checkout-draft-review';fs.mkdirSync(output,{recursive:true});
  async function until(expression,label){for(let n=0;n<160;n++){if(await c.evaluate(expression))return;await delay(200)}throw Error(label)}
  async function fill(id,value){await c.evaluate(`(()=>{const e=document.getElementById(${JSON.stringify(id)});if(!e)throw Error('Missing field');const p=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,${JSON.stringify(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);await delay(50)}
+ async function selectDeliveryPostcode(query,postcode){await fill('co-delivery-postcode',query);await until(`[...document.querySelectorAll('[role="option"] button')].some(e=>e.innerText===${JSON.stringify(postcode)})`,'Postcode suggestions render');await c.evaluate(`[...document.querySelectorAll('[role="option"] button')].find(e=>e.innerText===${JSON.stringify(postcode)}).click()`);await until(`document.getElementById('co-delivery-postcode')?.value===${JSON.stringify(postcode)}`,'Suggested delivery postcode is selected');}
  async function ready(){await until(`!!document.getElementById('co-sig')&&!document.getElementById('co-sig').disabled`,'Fresh quote must enable signature');await until(`document.querySelector('[data-testid="refundable-security"]')?.dataset.quoteCurrent==='true'`,'The displayed security state must belong to the current quote');await delay(350);await until(`document.querySelector('[data-testid="refundable-security"]')?.dataset.quoteCurrent==='true'`,'The current quote must remain settled before consent');}
  async function assertSecurityQuoteState(){
-  const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="refundable-security"]');return {text:e?.innerText??'',heading:e?.querySelector('h3')?.innerText??'',claimDetails:!!document.querySelector('[data-testid="claim-consent-details"]'),payDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled}})()`);
-  if(state.text.toLowerCase().includes('quote updating')){assert.equal(state.payDisabled,true,'An unreleased security quote keeps payment disabled');assert.equal(state.claimDetails,false,'Unreleased claim details are not presented as accepted terms')}
-  else {
-   assert.equal(state.heading.toLowerCase(),'saved card','The current quote identifies the saved-card policy');
-   assert(state.text.toLowerCase().includes('no upfront charge'),'The current quote explains there is no upfront charge');
-   assert.equal(state.claimDetails,true,'The renter can inspect the claim terms for the current quote');
-  }
+  const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="refundable-security"]');return {quoteCurrent:e?.dataset.quoteCurrent==='true',text:e?.innerText??'',heading:e?.querySelector('h3')?.innerText??'',claimDetails:!!document.querySelector('[data-testid="claim-consent-details"]'),payDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled}})()`);
+  assert.equal(state.quoteCurrent,true,'Security terms must belong to the current quote');
+  assert.equal(state.heading.toLowerCase(),'saved card','The current quote identifies the saved-card policy');
+  assert(state.text.toLowerCase().includes('no upfront charge'),'The current quote explains there is no upfront charge');
+  assert.equal(state.claimDetails,true,'The renter can inspect the claim terms for the current quote');
+ }
+ async function assertPendingSecurityQuoteState(){
+  const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="refundable-security"]');return {quoteCurrent:e?.dataset.quoteCurrent==='true',text:e?.textContent??'',status:e?.querySelector('[role="status"][data-testid="checkout-security-quote-status"]')?.textContent??'',payDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled,consentDisabled:document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled}})()`);
+  assert.equal(state.quoteCurrent,false,'A changed rental time must invalidate the previous quote immediately');
+  assert.equal(state.status,'Updating price…','The price update is announced through a concise live region');
+  assert.doesNotMatch(state.text,/quote updating|payment remains disabled|previous (?:refundable deposit|card authorisation)/i);
+  assert.equal(state.payDisabled,true,'An unresolved quote keeps payment disabled');
+  assert.equal(state.consentDisabled,true,'An unresolved quote cannot be accepted');
  }
  async function ensureTimePickers(){
   await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]').click()`);
@@ -44,6 +51,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await c.evaluate(`([...document.querySelectorAll('[role=option]')].find(e=>e.innerText===${JSON.stringify(time)})??(()=>{throw Error('Missing time option')})()).click()`);
   const field=index===0?'pickupTime':'returnTime';
   await until(`JSON.parse(localStorage.getItem('dbc_cart_v1'))?.some(item=>item.${field}===${JSON.stringify(time)})`,'Selected rental time saves to the basket');
+  await assertPendingSecurityQuoteState();
   await until(`![...document.querySelectorAll('[data-checkout-item-times]')].some(e=>e.innerText.includes('Updating rental duration and price…'))`,'Rental time price update settles');
   await ready();
  }
@@ -54,6 +62,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await until(`(document.body?.innerText.length??0)>100`,'Application must render');
   await c.evaluate(`sessionStorage.clear()`);
   await c.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin===${JSON.stringify(new URL(base).origin)}&&location.pathname==='/checkout'&&!sessionStorage.getItem('draft-browser-seeded')){localStorage.removeItem('dbc_acct');localStorage.removeItem('dbc_membership_selection_v1');localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(cart))});sessionStorage.setItem('draft-browser-seeded','1')}`});
+  await c.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`if(location.origin===${JSON.stringify(new URL(base).origin)}&&location.pathname==='/checkout'&&!window.__postcodeFetchMocked){window.__postcodeFetchMocked=true;const originalFetch=window.fetch.bind(window);window.fetch=(input,init)=>String(input).startsWith('https://api.postcodes.io/postcodes?')?Promise.resolve(new Response(JSON.stringify({result:[{postcode:'SW1A 1AA'},{postcode:'W1A 1AA'}]}),{status:200,headers:{'content-type':'application/json'}})):originalFetch(input,init)}`});
   await navigate('/checkout');
   if(!RENTAL_DRAFT_RELEASE_READY){
    await until(`document.querySelector('[data-testid="refundable-security"]')?.dataset.quoteCurrent==='true'`,'Closed gate is checked against the current quote');
@@ -62,7 +71,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled`),true,'Closed rental release gate disables payment');
    console.log('PASS real checkout fails closed with current quote; ready-state browser coverage runs in test-checkout-ready-consent-browser.cjs. No payment submitted.');return;
   }
-  await fill('co-email','draft-review@example.invalid');await fill('co-name','Draft Review Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London SW1A 1AA');await ready();
+  await fill('co-email','draft-review@example.invalid');await fill('co-name','Draft Review Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London SW1A 1AA');await fill('co-billing-postcode','SW1A 1AA');await ready();
   await ensureTimePickers();
   for(const [index,time] of [[0,'10:00'],[1,'18:00']]){
    const id=await timePickerId(index);assert(id,`Rental time picker ${index+1} must have a stable DOM id`);
@@ -71,7 +80,26 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
    await until(`!!document.querySelector('[role=listbox]')`,'Custom time options must open');
    await c.evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.innerText===${JSON.stringify(time)}).click()`);
   }
-  await ready();await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]').click()`);await until(`document.querySelector('[data-testid=rental-agreement-checkbox]')?.disabled===false`,'Current quote consent context');await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').click()`);await fill('co-sig','Draft Review Renter');await delay(400);
+  await ready();
+  await until(`document.getElementById('co-delivery-postcode')?.value==='SW1A 1AA'`,'Billing postcode prefills the optional delivery estimate');
+  await c.evaluate(`document.querySelector('[data-testid=fulfilment-delivery]').click()`);
+  await selectDeliveryPostcode('SW','SW1A 1AA');
+  assert.equal(await c.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','Delivery postcode selection does not replace billing postcode');
+  await fill('co-delivery-address','12 Fixture Road, London W1A 1AA');
+  await until(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid')==='true'`,'A delivery address with a different postcode fails validation');
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid=checkout-step-continue-02]').disabled`),true,'Mismatched delivery address blocks fulfilment');
+  await fill('co-delivery-address','12 Fixture Road, London SW1A 1AA');
+  await until(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid')==='false'&&document.querySelector('[data-testid=checkout-delivery-quote]')?.dataset.postcode==='SW1A1AA'&&!document.querySelector('[data-testid=checkout-delivery-terms]')?.disabled`,'A matching delivery address receives a current postcode quote');
+  await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-terms]').click()`);
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-terms]').checked`),true,'Current delivery terms can be accepted');
+  await selectDeliveryPostcode('W1','W1A 1AA');
+  await until(`!document.querySelector('[data-testid=checkout-delivery-quote]')&&document.querySelector('[data-testid=checkout-delivery-terms]')?.disabled===true&&!document.querySelector('[data-testid=checkout-delivery-terms]')?.checked`,'Changing delivery postcode expires the previous quote and terms');
+  await fill('co-delivery-address','12 Fixture Road, London W1A 1AA');
+  await until(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid')==='false'&&document.querySelector('[data-testid=checkout-delivery-quote]')?.dataset.postcode==='W1A1AA'&&!document.querySelector('[data-testid=checkout-delivery-terms]')?.disabled`,'Changed postcode receives a fresh quote after the address matches');
+  assert.match(await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-postcode-help]').innerText`),/W1A 1AA/,'The selected delivery postcode is shown separately for pricing');
+  assert.equal(await c.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','Delivery postcode changes preserve the billing postcode');
+  await c.evaluate(`document.querySelector('[data-testid=fulfilment-pickup]').click()`);await ready();
+  await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]').click()`);await until(`document.querySelector('[data-testid=rental-agreement-checkbox]')?.disabled===false`,'Current quote consent context');await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').click()`);await fill('co-sig','Draft Review Renter');await delay(400);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),true,'Typing signature must not uncheck terms');
   assert.equal(await c.evaluate(`document.getElementById('co-sig').value`),'Draft Review Renter');
   await fill('co-phone','07111111111');await delay(300);
@@ -94,6 +122,11 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await until(`JSON.parse(localStorage.getItem('dbc_cart_v1'))?.[0]?.end===${JSON.stringify(extendedEnd)}&&!JSON.parse(localStorage.getItem('dbc_cart_v1'))?.[0]?.pickupTime&&!JSON.parse(localStorage.getItem('dbc_cart_v1'))?.[0]?.returnTime`,'Changing dates clears the now-unverified time selections');
   await navigate('/checkout');await ensureTimePickers();
   assert.deepEqual(await c.evaluate(`['co-email','co-name','co-phone','co-billing-address','co-sig'].map(id=>document.getElementById(id).value)`),['draft-review@example.invalid','Draft Review Renter','07111111111','123 Fixture Street, London SW1A 1AA','']);
+  assert.equal(await c.evaluate(`document.getElementById('co-delivery-postcode').value`),'W1A 1AA','A split delivery postcode draft restores independently');
+  assert.equal(await c.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','The billing postcode draft remains independent on restore');
+  const dateLabel=value=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'}).format(new Date(`${value}T12:00:00Z`));
+  const updatedSummary=await c.evaluate(`document.querySelector('[data-testid=checkout-summary-item]')?.innerText??''`);
+  assert(updatedSummary.includes(dateLabel(cart[0].start))&&updatedSummary.includes(dateLabel(extendedEnd)),'Checkout summary reflects the changed basket rental dates');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),false,'Consent for the previous quote is not reused after a basket change');
   assert.equal(await c.evaluate(`document.querySelector('[data-checkout-item-times]').innerText.includes('Times needed')`),true,'Changing rental dates requires fresh pickup and return times');
   await chooseTime(0,'10:00');await chooseTime(1,'18:00');

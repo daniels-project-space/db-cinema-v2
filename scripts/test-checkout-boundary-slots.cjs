@@ -66,6 +66,30 @@ const has=(s,pickupTime,returnTime)=>s.validPairs.some(p=>p.pickupTime===pickupT
  const invalidNeighbour=await availability.forTimeSlots.handler(ctx,{...line(),items:[line(date,date,{listingId:invalidListing._id,pickupTime:'09:00',returnTime:'22:00'})]});
  assert.deepEqual(invalidNeighbour.validPairs,[],'An invalid neighbour must not cancel a real stock reservation');
  row.status='cancelled';
+ listing.minimumRentalDays=3;
+ for (const precision of [true,false]) {
+  state.cursor=JSON.stringify(precision ? {version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()} : {version:1,checkedAt:Date.now()});
+  const multiDay=line(date,date+2*day);
+  for(const read of [args=>slots([multiDay],args),args=>availability.forTimeSlots.handler(ctx,{...multiDay,...args,items:[]})]){
+   const minimum=await read({pickupTime:'18:00',returnTime:'18:00'});
+   assert(!has(minimum,'18:00','18:00'),'Exactly 48 hours bills two days, below the three-day minimum');
+   assert(has(minimum,'18:00','19:00'),'A 49-hour period qualifies for the three-day minimum');
+   assert(!minimum.pickupBoundarySlots.includes('18:00') && minimum.pickupBoundarySlots.includes('17:00'));
+   assert(!minimum.returnBoundarySlots.includes('18:00') && minimum.returnBoundarySlots.includes('19:00'));
+  }
+  assert.deepEqual((await slots([line(date,date+day)])).validPairs,[],'A two-date window cannot satisfy the three-day minimum');
+  assert.deepEqual((await availability.forTimeSlots.handler(ctx,{...line(),items:[]})).pickupBoundarySlots,[],'Same-day fallback probes never bypass the minimum');
+ }
+ listing.minimumRentalDays=2;
+ state.cursor=JSON.stringify({version:2,turnaroundBufferMinutes:60,checkedAt:Date.now()});
+ const autumn=Date.UTC(2030,9,26),spring=Date.UTC(2031,2,29);
+ for(const [sample,qualifies] of [[autumn,true],[spring,false]]){
+  const period=line(sample,sample+day);
+  const shared=await slots([period]),individual=await availability.forTimeSlots.handler(ctx,{...period,items:[]});
+  assert.equal(has(shared,'10:00','10:00'),qualifies,'Shared options bill real elapsed hours across London clock changes');
+  assert.equal(has(individual,'10:00','10:00'),qualifies,'Individual options use the same elapsed-hour rule');
+ }
+ delete listing.minimumRentalDays;
  state.cursor=JSON.stringify({version:1,checkedAt:Date.now()});row.status='confirmed';s=await slots([line()]);assert.deepEqual(s.validPairs,[],'Unknown/legacy precision keeps full-day occupancy conservative');
  console.log('PASS actual checkout boundary handlers: independent endpoint masks, separate ordering, full continuous periods, buffered previous/next hires, interior conflicts, shared qty/BOM/other cart and conservative gates. No live writes.');
 })().catch(e=>{console.error(e);process.exitCode=1});

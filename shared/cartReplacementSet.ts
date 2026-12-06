@@ -1,6 +1,9 @@
-/** Catalogue image refreshes do not alter the rental a customer accepted. */
+/** Ignore catalogue display fields. The live quote enforces the minimum rental period. */
 export function cartReplacementSnapshot(items: object[]): string {
-  return JSON.stringify(items.map(item=>{const {heroImage,imageSources,marketingOnly,...rental}=item as Record<string,unknown>;return {...rental,marketingOnly:marketingOnly??false};}));
+  return JSON.stringify(items.map(item => {
+    const { heroImage, imageSources, minimumRentalDays, marketingOnly, ...rental } = item as Record<string, unknown>;
+    return { ...rental, marketingOnly: marketingOnly ?? false };
+  }));
 }
 export function assertReplacementSnapshot(items: object[], expected: string, message = "Your basket changed. Check the alternatives again."): void {
   if (!unchanged(items, expected)) throw Error(message);

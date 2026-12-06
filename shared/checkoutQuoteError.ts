@@ -1,5 +1,9 @@
 import { RENTAL_CHECKOUT_PAUSED_MESSAGE } from "./checkoutQuoteGate";
 
+export const DELIVERY_QUOTE_CHANGED = "DELIVERY_QUOTE_CHANGED";
+export const DELIVERY_QUOTE_UNAVAILABLE = "DELIVERY_QUOTE_UNAVAILABLE";
+export const DELIVERY_ADDRESS_MISMATCH = "DELIVERY_ADDRESS_MISMATCH";
+
 export function checkoutQuoteError(error: unknown, fallback: string): string {
   if (typeof error === "object" && error !== null && "data" in error) {
     const data = error.data;

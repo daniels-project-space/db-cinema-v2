@@ -198,6 +198,7 @@ export function BookingPanel({
         total: q.total,
         deposit: listing.depositAmount,
         marketingOnly: listing.marketingOnly,
+        minimumRentalDays: listing.minimumRentalDays,
       });
     } catch {
       setAddError("Couldn’t confirm the update. Check your kit before trying again.");
@@ -289,7 +290,7 @@ export function BookingPanel({
                       ? "Checking the extra day…"
                       : canExtendDuration
                         ? <>Add one day for <span className="font-medium text-white">£{formatRate(thirdDayCost)} more</span> and save <span className="font-medium text-emerald-200">£{formatRate(threeDayQuote.saved)}</span> on the 3-day rate.</>
-                        : "The extra day is not available with this kit."}
+                        : "The full kit can’t be extended by one day on these dates. Try another date or adjust your kit."}
                   </p>
                 )}
               </div>

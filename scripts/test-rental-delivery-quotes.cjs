@@ -54,6 +54,10 @@ setMock("./lib/rentalChat", {
 setMock("./lib/rmv2SyncQueue", { queueRmv2Sync: async (_ctx, bookingId) => { queuedRentalSyncs.push(bookingId); } });
 
 const quoteMath = load("shared/rentalDeliveryQuote.ts");
+assert.equal(quoteMath.deliveryLineItemLabel("one_way"), "One-way delivery", "Stripe describes one-way quotes without claiming a courier collection");
+assert.equal(quoteMath.deliveryLineItemLabel("round_trip"), "Delivery & collection", "Stripe describes two-leg quotes accurately");
+assert.equal(quoteMath.deliveryLineItemLabel(undefined), "Delivery & collection", "an omitted leg selection keeps the round-trip default");
+assert.match(source("convex/checkout.ts"), /deliveryLineItemLabel\(a\.deliveryLegs\)/, "Stripe delivery line items use the selected leg label");
 quoteMath.supportsDeliveryQuoteTerms = load("convex/lib/legacyDeliveryTerms.ts").supportsDeliveryQuoteTerms;
 const agreement = load("shared/rentalAgreement.ts");
 const memberDelivery = load("convex/lib/memberDelivery.ts");
@@ -89,6 +93,21 @@ async function testCheckoutDeliveryQuoteLegs() {
     assert.equal(oneWayQuote.groups[0].fee, oneWayQuote.groups[0].oneWayFee, "one-way checkout quotes charge only one courier leg");
     assert.equal(defaultQuote.groups[0].fee, defaultQuote.groups[0].roundTripFee, "round-trip checkout quotes preserve both courier legs");
     assert(oneWayQuote.fee < defaultQuote.fee, "a one-way checkout quote is lower than the same round-trip quote");
+
+    global.fetch = async (_url, { signal }) => {
+      assert(signal instanceof AbortSignal, "Every postcode request has a bounded timeout");
+      return new Response(null, { status: 404 });
+    };
+    const missing = await deliveryModule.quote.handler(checkoutDeliveryContext, { postcode: "SW1A 1AA", groups });
+    assert.deepEqual(missing, { ok: false, reason: "We couldn't find that postcode" });
+    for (const status of [429, 503]) {
+      global.fetch = async () => new Response(null, { status });
+      const unavailable = await deliveryModule.quote.handler(checkoutDeliveryContext, { postcode: "SW1A 1AA", groups });
+      assert.deepEqual(unavailable, { ok: false, reason: "Postcode lookup is temporarily unavailable. Try again or choose pickup." });
+    }
+    global.fetch = async () => { throw new DOMException("Provider timed out", "TimeoutError"); };
+    const timeout = await deliveryModule.quote.handler(checkoutDeliveryContext, { postcode: "SW1A 1AA", groups });
+    assert.deepEqual(timeout, { ok: false, reason: "Postcode lookup is temporarily unavailable. Try again or choose pickup." });
   } finally {
     global.fetch = previousFetch;
   }
@@ -232,6 +251,8 @@ async function assertPendingSwapBlocksQuoteAction() {
   const addressRules = load('shared/deliveryPostcode.ts');
   for (const postcode of ['wc2n5ej', 'WC2N 5EJ', 'wc2n 5ej']) assert(addressRules.deliveryAddressMatchesPostcode('10 Example Street London WC2N 5EJ', postcode));
   assert(addressRules.deliveryAddressMatchesPostcode('10 Example Street WC2N 5EJ, London WC2N5EJ', 'wc2n 5ej'));
+  assert(addressRules.deliveryAddressMatchesPostcode('10 Example Street, London WC2N\u00a0 5EJ', 'wc2n  5ej'), 'Pasted postcode spacing is normalized consistently');
+  assert(!addressRules.deliveryAddressMatchesPostcode('10 Example Street WC2N  5EJ, London SW1A 1AA', 'WC2N 5EJ'), 'Conflicting postcodes still block the delivery address');
   const invalidOldBooking = makeBooking();
   const invalidOldQuote = await prepare(invalidOldBooking, 'legacy-invalid-unaccepted');
   invalidOldQuote.deliveryAddress = '10 Example Street WC2N 5EJ or SW1A 1AA';

@@ -100,6 +100,52 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  cleanPriorRental(staleSubscriptionAccount,96);
  h.put('membership_credit_grants',{accountId:staleSubscriptionAccount._id,subscriptionId:'sub_previous',invoiceId:'in-previous',paidMembershipPence:1900,creditPence:1900,earnedCreditPence:1900,bonusPence:0,revokedPence:0,membershipRefundedPence:0,periodEnd:staleSubscriptionAccount.membershipPaidThrough,createdAt:Date.now()});
  assert.equal(await waiverChecker.strictDepositWaiverReason(ctx,staleSubscriptionAccount,99900),undefined,'A successful payment from an old subscription cannot qualify a different current subscription.');
+ const editedIdentityAccount = attachVerifiedDidit(h.put('accounts', {
+  email: 'member-edited-booking-details@example.invalid', stripeCustomerId: 'cus_edited',
+  stripeSubscriptionId: 'sub_edited', membershipActive: true, membershipStatus: 'active',
+  membershipPaidThrough: Date.now() + 30 * 86400000,
+ }));
+ paidMembership(editedIdentityAccount);
+ cleanPriorRental(editedIdentityAccount, 95);
+ const editedIdentityToken = 'token-edited-booking-details';
+ h.put('sessions', { token: editedIdentityToken, accountId: editedIdentityAccount._id, expiresAt: Date.now() + 86400000 });
+ const editedIdentityOffsets = [-28, -24];
+ for (const [index, securityPolicyVersion] of [policy.ASSESSMENT_SECURITY_POLICY_VERSION, policy.CARD_HOLD_SECURITY_POLICY_VERSION].entries()) {
+  const isHold = index === 1;
+  if (isHold) process.env.CARD_HOLD_SECURITY_POLICY_ENABLED = 'true';
+  try {
+   const order = structuredClone(args);
+   order.token = editedIdentityToken;
+   order.customer = { ...order.customer, email: editedIdentityAccount.email, name: 'Updated Renter', billingAddress: '30 Updated Street, London SW1A 1AA' };
+   order.items[0].start = start + editedIdentityOffsets[index] * 86400000;
+   order.items[0].end = order.items[0].start + 86400000;
+   order.agreement = { ...order.agreement, name: order.customer.name, requestId: `fixture-edited-security-identity-${index}`, laterChargeConsent: !isHold, documents: legal.agreementsForSecurityPolicy(securityPolicyVersion) };
+   const quoteInput = {
+    items: order.items, token: order.token, customerEmail: order.customer.email, fulfilment: order.fulfilment,
+    pickupTime: order.pickupTime, returnTime: order.returnTime,
+   };
+   const accountDetailsQuote = await checkout.priceQuote.handler(ctx, quoteInput);
+   assert.equal(accountDetailsQuote.securityWaiverReason, 'active_membership');
+   const quote = await checkout.priceQuote.handler(ctx, { ...quoteInput, securityCustomer: { name: order.customer.name, billingAddress: order.customer.billingAddress } });
+   assert.equal(quote.securityWaiverReason, undefined, 'Use the edited checkout details when deciding the waiver');
+   assert.equal(quote.depositAmount, isHold ? 0 : 20);
+   assert.equal(quote.depositHoldAmount, isHold ? 50 : 0);
+   order.expectedTotalDue = quote.combinedTotalDue;
+   order.expectedSavedCardLimit = quote.savedCardLimit;
+   order.expectedQuoteProof = quote.quoteProof;
+   const stripeCount = captured.length;
+   await assert.rejects(startWithPhoto(ctx, { ...order, expectedQuoteProof: accountDetailsQuote.quoteProof }), error => error.data?.code === 'CHECKOUT_TERMS_CHANGED');
+   await assert.rejects(startWithPhoto(ctx, { ...order, agreement: { ...order.agreement, name: editedIdentityAccount.name } }), error => error.data?.code === 'CHECKOUT_SIGNER_MISMATCH');
+   assert.equal(captured.length, stripeCount, 'Rejected identities cannot create a Stripe session');
+   const accepted = await startWithPhoto(ctx, order);
+   const booking = h.tables.get('bookings').find(row => row.stripeCheckoutSessionId === accepted.sessionId);
+   assert.equal(booking?.depositAmount, quote.depositAmount);
+   assert.equal(booking?.depositHoldAmount, quote.depositHoldAmount);
+   assert.equal(booking?.securityWaiverReason, undefined);
+  } finally {
+   if (isHold) delete process.env.CARD_HOLD_SECURITY_POLICY_ENABLED;
+  }
+ }
  for(const [value,deposit] of [[999,20],[1000,50],[4000,100]]){
   listing.depositAmount=value;
   const quote=await checkout.priceQuote.handler(ctx,{items:args.items,customerEmail:'guest-threshold@example.invalid',fulfilment:'pickup',selectedMembership:{tier:'plus',intro:'none'}});
@@ -152,7 +198,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   const token='token-'+kind;h.put('sessions',{token,accountId:account._id,expiresAt:Date.now()+86400000});
   if(kind==='credit')h.put('credits',{accountId:account._id,amount:1000,remaining:1000,kind:'refund',createdAt:0,expiresAt:Date.now()+86400000,status:'active'});
   const a=structuredClone(args);a.token=token;a.customer.email=account.email;a.items[0].start+=index*5*86400000;a.items[0].end+=index*5*86400000;
-  if(kind==='member'){const reserved=[...Array.from({length:11},(_,other)=>other*5).filter(other=>other!==index*5),55,58,70,75,100].map(offset=>start+offset*86400000);const day=Array.from({length:80},(_,offset)=>start+(offset-25)*86400000).find(candidate=>new Date(candidate).getUTCDay()===5&&reserved.every(other=>Math.abs(candidate-other)>2*86400000));assert(day,'Fixture needs a Friday outside every rental and its conservative turnaround window');a.items[0].start=day;a.items[0].end=day+86400000;}
+  if(kind==='member'){const reserved=[...editedIdentityOffsets,...Array.from({length:11},(_,other)=>other*5).filter(other=>other!==index*5),55,58,70,75,100].map(offset=>start+offset*86400000);const day=Array.from({length:80},(_,offset)=>start+(offset-25)*86400000).find(candidate=>new Date(candidate).getUTCDay()===5&&reserved.every(other=>Math.abs(candidate-other)>2*86400000));assert(day,'Fixture needs a Friday outside every rental and its conservative turnaround window');a.items[0].start=day;a.items[0].end=day+86400000;}
   a.agreement.documents=legal.agreementsForSecurityPolicy(policy.ASSESSMENT_SECURITY_POLICY_VERSION);a.agreement.requestId='fixture-deposit-full-'+kind;
   if(kind==='referral')a.promoCode=owner.referralCode;
   if(kind==='voucher')a.promoCode='DB10OFF';

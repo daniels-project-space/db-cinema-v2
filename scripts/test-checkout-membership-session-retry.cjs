@@ -125,7 +125,15 @@ async function runCase() {
     selectedMembership: { requestId, intro: "none", tier: "pro", termsVersion: MEMBERSHIP_TERMS_VERSION },
   };
   if(scenario.includes("pickup-")){args.items[0].start=Date.UTC(2020,0,1);args.items[0].end=Date.UTC(2020,0,2);}
-  if(scenario === "prior-attempt-legacy-postcode") delete args.customer.billingPostcode;
+  if (scenario.includes("pickup-invalid-order")) {
+    args.items[0].start = args.items[0].end = Date.UTC(2035,0,1);
+    args.returnTime = "09:00";
+  }
+  if (scenario === "prior-attempt-legacy-postcode") {
+    delete args.customer.billingPostcode;
+    args.items[0].start += 12 * 60 * 60 * 1000;
+    args.items[0].end += 12 * 60 * 60 * 1000;
+  }
   if(scenario.includes("stale-terms")||scenario.includes("terms-race-paid")||expiryThrowsPaid) args.agreement.documents[0].version="expired-version";
   if(scenario.includes("stale-membership")) args.selectedMembership.termsVersion="expired-membership-version";
   const ctx = {
@@ -136,7 +144,7 @@ async function runCase() {
         if (scenario.startsWith("prior-attempt-legacy")) {
           const { billingPostcode, ...oldCustomer } = args.customer;
           const oldFingerprint = require('node:crypto').createHash('sha256').update(harness.load('shared/rentalAgreement.ts').agreementRequestFingerprint({ ...args, customer: oldCustomer, token: undefined })).digest('hex');
-          assert.equal(queryArgs.checkoutInputFingerprint, oldFingerprint, "A new postcode field cannot change an existing signed-checkout fingerprint");
+          assert.equal(queryArgs.checkoutInputFingerprint, oldFingerprint, "Billing postcode and operational time normalization must not change an existing signed-checkout fingerprint");
         }
         return scenario === "unlinked-session" || scenario.includes("stale-quote-session") ? null : { ...priorAttempt, sessionId: bookingSessionId };
       }
@@ -199,10 +207,11 @@ async function runCase() {
       assert(trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
       assert(trace.includes("mutation:bookingStockClaims.prepare"), "Paid replay keeps the Rental Manager reservation before final confirmation.");
     } else {
-      await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED"&&/pickup time has passed/i.test(error.data.message));
+      const message = scenario.includes("pickup-invalid-order") ? /valid pickup and return/i : /pickup time has passed/i;
+      await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED"&&message.test(error.data.message));
       assert(trace.includes("stripe.expire"));assert(trace.includes("mutation:bookings.expireUnpaidPending"));assert(!trace.includes("reservation.assert"));
     }
-    console.log("PASS past pickup closes open unpaid checkout without disrupting paid reconciliation.");return;
+    console.log("PASS past or invalid timing closes open unpaid checkout while preserving paid reconciliation.");return;
   }
   if (scenario === "unlinked-session") {
     await assert.rejects(checkout.start.handler(ctx, args), /not attached to a rental/i);
@@ -344,6 +353,8 @@ async function runCase() {
 async function runSuite() {
   const cases = [
     "prior-attempt-pickup-passed",
+    "prior-attempt-pickup-invalid-order-paid",
+    "prior-attempt-pickup-invalid-order",
     "session-pickup-passed",
     "params-pickup-passed",
     "session-pickup-race-paid",

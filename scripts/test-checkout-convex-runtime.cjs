@@ -1,0 +1,176 @@
+const assert = require("node:assert/strict");
+const { spawn, execFile } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
+const { promisify } = require("node:util");
+const { ConvexHttpClient } = require("convex/browser");
+const { makeFunctionReference } = require("convex/server");
+const { copySourceSnapshot, digestEntries, sourceEntries } = require("./lib/stockHarnessProvenance.cjs");
+
+const root = path.resolve(__dirname, "..");
+const run = promisify(execFile);
+const fixture = `
+import { mutation, query } from "./_generated/server";
+export const seed = mutation({
+  args: {},
+  handler: async (ctx) => {
+    await ctx.db.insert("settings", { acceptingOrders: true, deliveryMarginPct: 0 });
+    const inventoryUnitId = await ctx.db.insert("inventory_units", {
+      sku: "synthetic-camera", name: "Synthetic camera", active: true, quantityOwned: 3, replacementCost: 800
+    });
+    const listing = {
+      slug: "synthetic-camera", title: "Synthetic camera", category: "Cameras", active: true,
+      pricing: { daily: 50 }, depositAmount: 800, components: [{ inventoryUnitId, qty: 1 }],
+      sizeScore: 2, weightKg: 1
+    };
+    const standardId = await ctx.db.insert("listings", listing);
+    const minimumId = await ctx.db.insert("listings", { ...listing, slug: "synthetic-three-day-camera", minimumRentalDays: 3 });
+    return { standardId, minimumId };
+  },
+});
+export const effects = query({
+  args: {},
+  handler: async (ctx) => ({
+    bookings: (await ctx.db.query("bookings").take(1)).length,
+    reservations: (await ctx.db.query("reservations").take(1)).length,
+    accounts: (await ctx.db.query("accounts").take(1)).length,
+  }),
+});
+export const seedStockSnapshot = mutation({
+  args: {},
+  handler: async (ctx) => {
+    const checkedAt = Date.now();
+    return ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: checkedAt, cursor: JSON.stringify({ checkedAt }) });
+  },
+});
+`;
+
+async function main() {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-checkout-convex-"));
+  let localBackend;
+  const stop = async () => {
+    if (localBackend?.pid && localBackend.exitCode === null && localBackend.signalCode === null) {
+      try { process.kill(-localBackend.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      for (let attempt = 0; attempt < 30 && localBackend.exitCode === null && localBackend.signalCode === null; attempt++) await delay(100);
+      if (localBackend.exitCode === null && localBackend.signalCode === null) {
+        try { process.kill(-localBackend.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+    }
+    fs.rmSync(workspace, { recursive: true, force: true });
+  };
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) {
+    process.once(signal, () => { stop().finally(() => process.exit(code)); });
+  }
+  try {
+    console.log("CHECKOUT SOURCE", copySourceSnapshot(root, workspace));
+    fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
+    fs.rmSync(path.join(workspace, "convex", "crons.ts"));
+    fs.writeFileSync(path.join(workspace, "convex", "checkout_runtime_fixture.ts"), fixture);
+    const deliveryFile = path.join(workspace, "convex", "delivery.ts");
+    const delivery = fs.readFileSync(deliveryFile, "utf8");
+    const geocoderFetch = 'await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`, { signal: AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS) })';
+    assert.equal(delivery.split(geocoderFetch).length, 2, "Fixture must replace only the external geocoder call");
+    fs.writeFileSync(deliveryFile, delivery.replace(geocoderFetch,
+      '(AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS), new Response(JSON.stringify({ result: pc === "SW1A2AA" ? { latitude: 51.5034, longitude: -0.1276, region: "London" } : null })))'));
+    console.log("CHECKOUT FIXTURE", digestEntries(workspace, sourceEntries));
+    const env = {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      XDG_CONFIG_HOME: path.join(workspace, "config"),
+      CONVEX_AGENT_MODE: "anonymous",
+    };
+    const cli = path.join(root, "node_modules", ".bin", "convex");
+    const args = ["dev", "--typecheck", "disable", "--codegen", "disable", "--tail-logs", "disable"];
+    localBackend = spawn(cli, args, { cwd: workspace, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    for (const stream of [localBackend.stdout, localBackend.stderr]) stream.on("data", data => { output += data; });
+    for (let attempt = 0; attempt < 180 && !output.includes("Convex functions ready!") && !output.includes("✘ [ERROR]") && localBackend.exitCode === null; attempt++) await delay(1000);
+    const endpoint = output.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+    assert(endpoint && output.includes("Convex functions ready!") && fs.existsSync(path.join(workspace, ".convex", "local", "default", "config.json")), output.slice(-3000));
+    const client = new ConvexHttpClient(endpoint);
+    const set = (key, value) => run(cli, ["env", "set", key, value], { cwd: workspace, env, timeout: 15000 });
+    const fixtureRef = operation => makeFunctionReference(`checkout_runtime_fixture:${operation}`);
+    const { standardId: listingId, minimumId } = await client.mutation(fixtureRef("seed"), {});
+    await set("RENTAL_CHECKOUT_ENABLED", "true");
+    const dayMs = 86_400_000;
+    const start = (Math.floor(Date.now() / dayMs) + 30) * dayMs;
+    const item = { listingId, title: "Synthetic camera", start, end: start, qty: 1, total: 0, deposit: 0, pickupTime: "10:00", returnTime: "18:00" };
+    const pickup = { items: [item], customerEmail: "", fulfilment: "pickup" };
+    const payment = {
+      items: [item], fulfilment: "pickup", deliveryFee: 0, expectedTotalDue: 50,
+      customer: { email: "renter@example.invalid", name: "Synthetic Renter", phone: "+442079460000", billingAddress: "1 Test Street, London SW1A 2AA" },
+    };
+    const settings = () => client.query(makeFunctionReference("settings:get"), {});
+    const quote = args => client.action(makeFunctionReference("checkout:priceQuote"), args);
+    const pay = args => client.action(makeFunctionReference("checkout:start"), args);
+    assert.equal((await settings()).rentalCheckoutEnabled, false);
+    await assert.rejects(quote(pickup), /temporarily paused/i);
+    await assert.rejects(pay(payment), /stock coordination is unavailable/i);
+
+    await set("SHARED_STOCK_CHECKOUT_AUTHORITY_READY", "enabled");
+    await set("SHARED_STOCK_BRIDGE_EXPERIMENTAL", "true");
+    await set("RMV2_WEBHOOK_URL", "https://checkout-fixture.convex.site/dbcinema/booking-sync");
+    await set("SHARED_STOCK_WEBSITE_SECRET", "synthetic-stock-secret-12345678901234567890");
+    await set("INVOICE_SECRET", "synthetic-invoice-secret-12345678901234567890");
+    assert.equal((await settings()).rentalCheckoutEnabled, true);
+    const baseline = await quote(pickup);
+    assert.equal(baseline.subtotal, 50, "Quote reprices the zero-price browser line from stored inventory");
+    assert.equal(typeof baseline.quoteProof, "string", "Pickup receives a signed proof");
+    const minimumItem = { ...item, listingId: minimumId, end: start + 2 * dayMs, returnTime: item.pickupTime };
+    await assert.rejects(quote({ ...pickup, items: [minimumItem] }), error =>
+      error?.data?.code === "MINIMUM_RENTAL_DAYS" && /at least 3 rental days/i.test(error.data.message));
+    const qualifiedMinimum = await quote({ ...pickup, items: [{ ...minimumItem, returnTime: "11:00" }] });
+    assert.equal(qualifiedMinimum.subtotal, 135, "The started third day qualifies for the listing minimum and rate");
+    const deliveryParams = { fulfilment: "delivery", deliveryPostcode: "SW1A 2AA", deliveryLegs: "round_trip" };
+    const deliveryArgs = { ...pickup, ...deliveryParams };
+    const missing = await quote(deliveryArgs);
+    const postcodeOnly = await quote({ ...deliveryArgs, address: "SW1A     2AA" });
+    const wrong = await quote({ ...deliveryArgs, address: "10 Test Street, London W1A 1AA" });
+    const matched = await quote({ ...deliveryArgs, address: "10 Test Street, London SW1A  2AA" });
+    const oneWay = await quote({ ...deliveryArgs, deliveryLegs: "one_way", address: "10 Test Street, London SW1A 2AA" });
+    assert(matched.deliveryFee > 0);
+    assert.equal(missing.deliveryFee, matched.deliveryFee);
+    assert.equal(postcodeOnly.deliveryFee, matched.deliveryFee);
+    assert.equal(wrong.deliveryFee, matched.deliveryFee);
+    assert.equal(missing.quoteProof, undefined);
+    assert.equal(postcodeOnly.quoteProof, undefined, "A padded postcode receives an estimate but no payment proof");
+    assert.equal(wrong.quoteProof, undefined);
+    assert.equal(typeof matched.quoteProof, "string");
+    assert.equal(matched.deliveryFee, oneWay.deliveryFee * 2);
+    for (const [deliveryLegs, current] of [["one_way", oneWay], ["round_trip", matched]]) {
+      const request = { ...deliveryArgs, deliveryLegs, address: "10 Test Street, London SW1A 2AA" };
+      await assert.rejects(
+        quote({ ...request, deliveryFee: current.quotedDeliveryFee + 1 }),
+        error => error?.data?.code === "DELIVERY_QUOTE_CHANGED" && /refresh/i.test(error.data.message),
+        "The Convex client receives the structured stale-fee error"
+      );
+      const refreshed = await quote({ ...request, deliveryFee: current.quotedDeliveryFee });
+      assert.equal(typeof refreshed.quoteProof, "string");
+    }
+    await assert.rejects(quote({
+      ...deliveryArgs, deliveryPostcode: "W1A 1AA", address: "10 Test Street, London W1A 1AA",
+    }), error => error?.data?.code === "DELIVERY_QUOTE_UNAVAILABLE" && /find that postcode/i.test(error.data.message));
+
+    for (const returnTime of ["10:00", "09:00"]) {
+      const items = [{ ...item, returnTime }];
+      const actionable = error => error?.data?.code === "RENTAL_TIME_ORDER_INVALID" && /return time must be later/i.test(error.data.message);
+      await assert.rejects(quote({ ...pickup, items }), actionable);
+      await assert.rejects(quote({ ...deliveryArgs, items }), actionable);
+    }
+    await assert.rejects(pay(payment), /automatic identity and address verification is being configured/i);
+    if (process.argv.includes("--browser")) {
+      await client.mutation(fixtureRef("seedStockSnapshot"), {});
+      const extendedQuote = await quote({ ...pickup, items: [{ ...item, end: start + 2 * dayMs, pickupTime: undefined, returnTime: undefined }] });
+      assert.equal(extendedQuote.items[0].total, 135);
+      await require("./lib/localCheckoutDateBrowser.cjs")({ root, workspace, endpoint, listingId, start, expectedTotal: extendedQuote.combinedTotalDue });
+    }
+    assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0 });
+    console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed payment with no records created.");
+  } finally {
+    await stop();
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

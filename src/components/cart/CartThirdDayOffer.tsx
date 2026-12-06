@@ -7,16 +7,28 @@ import { rentalDayMs as dayMs, addDaysIso } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { useAccount } from "@/components/account/AccountProvider";
 import { formatGbp } from "@/lib/pricing";
-import { rentalPricingDays } from "../../../shared/rentalDuration";
-import { checkoutDurationUpsellDays } from "../../../shared/checkoutDurationOffers";
+import { isRentalDayCount, rentalPricingDays } from "../../../shared/rentalDuration";
+import { validNewRentalDateRange } from "../../../shared/newRentalDates";
+import { checkoutDurationNudgeDays, checkoutDurationUpsellDays } from "../../../shared/checkoutDurationOffers";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { useCart, type CartItem } from "./CartProvider";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
 
-type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number; days: number };
+type Preview = { context: string; end: string; change: -1 | 1; total: number; dailyRate: number; saving: number; extra: number; days: number; available: boolean; unavailableTitles: string[] };
 type AppliedDuration = { context: string; saving: number };
+
+function adjustedRentalDays(item: CartItem, end: string): number | null {
+  const startDay = dayMs(item.start), endDay = dayMs(end), minimum = item.minimumRentalDays ?? 1;
+  if (!isRentalDayCount(minimum) || !validNewRentalDateRange(startDay, endDay)) return null;
+  try {
+    const days = rentalPricingDays(startDay, endDay, item.pickupTime, item.returnTime);
+    return days >= minimum ? days : null;
+  } catch {
+    return null;
+  }
+}
 
 export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnabled = false }: { item: CartItem; currentTotal: number; customerEmail?: string; quoteEnabled?: boolean }) {
   const cart = useCart(), account = useAccount();
@@ -44,7 +56,10 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
   const latestContext = useRef(context);
   latestContext.current = context;
   const activePreview = quoteEnabled && preview?.context === context ? preview : null;
-  const upsellDays = checkoutDurationUpsellDays(item.days);
+  const canShorten = item.days > 1 && adjustedRentalDays(item, addDaysIso(item.end, -1)) !== null;
+  const canExtend = adjustedRentalDays(item, addDaysIso(item.end, 1)) !== null;
+  const upsellDays = canExtend ? checkoutDurationUpsellDays(item.days) : null;
+  const nudgeDays = canExtend ? checkoutDurationNudgeDays(item.days, quoteEnabled, !!activePreview, busy, !!error) : null;
   const appliedContext = (line: CartItem, total: number) => JSON.stringify({
     listingId: line.listingId, start: line.start, end: line.end, pickupTime: line.pickupTime,
     returnTime: line.returnTime, days: line.days, total, membership: cart.membership,
@@ -60,7 +75,8 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
       if (!cart.checkoutScope) throw new Error("Your account is still loading. Please try again.");
       const expectedPricing = checkoutPaymentFingerprint(cart.items, cart.membership, cart.promo, cart.checkoutScope);
       const nextEnd = addDaysIso(item.end, change);
-      if (nextEnd < item.start) throw new Error("A rental needs at least one day.");
+      const billableDays = adjustedRentalDays(item, nextEnd);
+      if (billableDays === null) throw new Error("Choose a date range that meets this item's minimum rental period.");
       const nextItems = cart.items.map(line => ({
         listingId: line.listingId as any,
         title: line.title,
@@ -73,10 +89,6 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
         deposit: line.deposit,
         offerType: line.offerType,
       }));
-      const stock = await refreshStock({ items: nextItems.map(({ listingId, start, end, pickupTime, returnTime, qty }) => ({ listingId, start, end, pickupTime, returnTime, qty })) });
-      if (!quoteEnabledRef.current) return;
-      if (!Number.isSafeInteger(stock?.checkedAt) || stock.checkedAt < 1 || !Array.isArray(stock.lines) || stock.lines.length !== nextItems.length || stock.lines.some(line => typeof line.ok !== "boolean")) throw new Error("Availability could not be checked. Please try again.");
-      if (stock.lines.some(line => !line.ok)) throw new Error("That duration does not fit the available stock for your whole kit.");
       const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabledRef.current, () => priceQuote({
         items: nextItems,
         customerEmail: pricingEmail,
@@ -90,14 +102,20 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
       const lineIndex = cart.items.findIndex(line => line.key === item.key);
       const pricedLine = quote.items[lineIndex];
       if (!pricedLine || quote.items.length !== nextItems.length || quote.items.some((line, index) => line.listingId !== String(nextItems[index].listingId) || line.start !== nextItems[index].start || line.end !== nextItems[index].end || (line.pickupTime ?? "") !== (nextItems[index].pickupTime ?? "") || (line.returnTime ?? "") !== (nextItems[index].returnTime ?? "") || (line.offerType ?? "") !== (nextItems[index].offerType ?? "")) || !Number.isFinite(pricedLine.total) || pricedLine.total < 0 || !Number.isFinite(pricedLine.dailyRate) || pricedLine.dailyRate < 0) throw new Error("The updated rental price could not be checked. Please try again.");
-      const billableDays = rentalPricingDays(dayMs(item.start), dayMs(nextEnd), item.pickupTime, item.returnTime);
+      const stock = await refreshStock({ items: nextItems.map(({ listingId, start, end, pickupTime, returnTime, qty }) => ({ listingId, start, end, pickupTime, returnTime, qty })) });
+      if (!quoteEnabledRef.current) return;
+      if (!Number.isSafeInteger(stock?.checkedAt) || stock.checkedAt < 1 || !Array.isArray(stock.lines) || stock.lines.length !== nextItems.length || stock.lines.some(line => typeof line.ok !== "boolean")) throw new Error("Availability could not be checked. Please try again.");
+      const unavailableTitles = [...new Set(stock.lines.flatMap((line, index) => !line.ok ? [rentalTitle(nextItems[index].title || "Rental item")] : []))];
+      const available = unavailableTitles.length === 0;
       const total = Math.round(pricedLine.total * 100) / 100;
       const extra = Math.round((total - currentTotal) * 100) / 100;
       const saving = Math.max(0, Math.round((pricedLine.dailyRate * billableDays - total) * 100) / 100);
       if (!mounted.current) return;
       if (latestContext.current !== context) throw new Error("Your basket changed. Review the refreshed offer and try again.");
-      const nextPreview = { context, end: nextEnd, change, total, dailyRate: pricedLine.dailyRate, saving, extra, days: billableDays };
-      if (confirmed && confirmed.context === context && confirmed.end === nextEnd && confirmed.change === change && confirmed.days === billableDays && confirmed.total === total && confirmed.extra === extra) {
+      const nextPreview = { context, end: nextEnd, change, total, dailyRate: pricedLine.dailyRate, saving, extra, days: billableDays, available, unavailableTitles };
+      if (confirmed && !available) {
+        setPreview(nextPreview);
+      } else if (confirmed && confirmed.context === context && confirmed.end === nextEnd && confirmed.change === change && confirmed.days === billableDays && confirmed.total === total && confirmed.extra === extra) {
         await cart.updateDatesAsync(item.key, item.start, nextEnd, total, item.pickupTime, item.returnTime,
           `${billableDays} rental day${billableDays === 1 ? "" : "s"} · ${formatGbp(total)} updated in your basket.`, { preserveMembership: true, expectedBasket, expectedPricing, isCurrent: () => mounted.current && latestContext.current === context });
         setApplied({ context: appliedContext({ ...item, end: nextEnd, days: billableDays }, total), saving });
@@ -129,34 +147,51 @@ export function CartThirdDayOffer({ item, currentTotal, customerEmail, quoteEnab
   }
 
   return <div className="min-w-0" data-testid="cart-duration-control">
-    <div className="flex items-center justify-end gap-2">
+    <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
       <span className="cart-duration-price whitespace-nowrap font-display text-lg font-bold text-accent-400" data-testid="cart-item-price">{formatGbp(currentTotal)}</span>
-      <div className="inline-flex shrink-0 items-center rounded-full border border-white/10 bg-white/[.035] p-0.5" aria-label={`Rental duration, ${item.days} ${item.days === 1 ? "day" : "days"}`}>
-        <button type="button" aria-label={`Remove one rental day from ${rentalTitle(item.title)}`} onClick={() => void checkDuration(-1)} disabled={!quoteEnabled || busy || item.days <= 1} style={{ minWidth: 44, minHeight: 44 }} className="grid h-11 w-11 place-items-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:cursor-not-allowed disabled:opacity-30">
+      <div className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-100/20 bg-gradient-to-br from-white/[.07] to-white/[.02] p-0.5 shadow-lg shadow-black/15" aria-label={`Rental duration, ${item.days} ${item.days === 1 ? "day" : "days"}`}>
+        <button type="button" aria-label={`Remove one rental day from ${rentalTitle(item.title)}`} onClick={() => void checkDuration(-1)} disabled={!quoteEnabled || busy || !canShorten} className="grid h-11 w-11 min-h-11 min-w-11 place-items-center rounded-full text-white/65 transition hover:bg-amber-100/10 hover:text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:cursor-not-allowed disabled:opacity-30">
           <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M4 10h12"/></svg>
         </button>
-        <span className="min-w-[2.8rem] px-1 text-center text-[10px] font-medium tabular-nums text-white/70">{item.days}d</span>
-        <button type="button" aria-label={`Add one rental day to ${rentalTitle(item.title)}`} onClick={() => void checkDuration(1)} disabled={!quoteEnabled || busy} style={{ minWidth: 44, minHeight: 44 }} className="grid h-11 w-11 place-items-center rounded-full text-white/65 transition hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:cursor-wait disabled:opacity-40">
+        <span className="min-w-[2.4rem] px-1 text-center text-sm font-bold tabular-nums text-amber-50">{item.days}<small className="ml-0.5 text-[10px] font-medium text-white/55">d</small></span>
+        <button type="button" aria-label={`Add one rental day to ${rentalTitle(item.title)}`} onClick={() => void checkDuration(1)} disabled={!quoteEnabled || busy || !canExtend} className="grid h-11 w-11 min-h-11 min-w-11 place-items-center rounded-full text-white/65 transition hover:bg-amber-100/10 hover:text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:cursor-not-allowed disabled:opacity-40">
           <svg aria-hidden="true" viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round"><path d="M10 4v12M4 10h12"/></svg>
         </button>
       </div>
     </div>
-    {upsellDays !== null && !activePreview && !busy && !error && <p className="mt-1 text-right text-xs leading-4 text-white/60">Use + to check the {upsellDays}-day offer</p>}
-    {busy && <p className="mt-1 text-right text-xs text-white/60" role="status">Checking stock and price…</p>}
-    {activePreview && <div className="mt-2 rounded-xl border border-emerald-200/15 bg-emerald-200/[.055] p-2.5 text-left" data-testid="cart-duration-preview" aria-live="polite">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs">
-        <span className="font-medium text-white/80">{activePreview.days} {activePreview.days === 1 ? "day" : "days"} · {formatGbp(activePreview.total)}</span>
-        {activePreview.extra > 0 ? <span className="text-white/55">+{formatGbp(activePreview.extra)}</span> : activePreview.extra < 0 ? <span className="text-emerald-200">−{formatGbp(-activePreview.extra)}</span> : <span className="text-emerald-200">Same price</span>}
+    {nudgeDays !== null && <div className="mt-2 flex items-center gap-2 rounded-xl border border-amber-100/15 bg-gradient-to-r from-amber-200/[.08] to-white/[.02] px-2.5 py-2 text-left text-amber-50" data-testid="cart-duration-nudge">
+      <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-amber-100/20 bg-amber-100/[.07] text-amber-200" aria-hidden="true"><svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 17.5 9.1 12l3.2 3.2L20 7.5"/><path d="M14.8 7.5H20v5.2"/></svg></span>
+      <span><strong className="block text-xs font-semibold leading-tight">{nudgeDays}-day rate</strong><small className="mt-0.5 block text-xs leading-snug text-white/65">Use + to check the price for one extra day.</small></span>
+    </div>}
+    {busy && <p className="mt-2 flex items-center justify-end gap-2 text-xs text-white/60" role="status"><span aria-hidden="true" className="h-2 w-2 animate-pulse rounded-full bg-amber-200"/><span>Checking availability and price…</span></p>}
+    {activePreview && <div className="relative isolate mt-2 overflow-hidden rounded-2xl border border-amber-100/25 bg-[radial-gradient(ellipse_at_0%_0%,rgba(240,195,137,.12),transparent_58%),linear-gradient(145deg,rgba(37,34,31,.97),rgba(22,23,25,.96)_62%,rgba(34,30,27,.97))] p-3 text-left text-white shadow-xl shadow-black/25 before:pointer-events-none before:absolute before:inset-0 before:-z-10 before:bg-[linear-gradient(112deg,transparent_12%,rgba(255,255,255,.035)_43%,transparent_62%)]" data-testid="cart-duration-preview" aria-live="polite">
+      <div className="flex min-w-0 items-center gap-2">
+        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-amber-100/25 bg-amber-100/[.08] text-amber-200 shadow-[0_0_18px_rgba(240,195,137,.1)]" aria-hidden="true"><svg className="h-6 w-6 animate-[spin_18s_linear_infinite] motion-reduce:animate-none" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.35"><path d="M16 3.5v5M16 23.5v5M3.5 16h5M23.5 16h5M7.16 7.16l3.54 3.54m10.6 10.6 3.54 3.54m0-17.68-3.54 3.54m-10.6 10.6-3.54 3.54"/><circle cx="16" cy="16" r="8.5"/><circle cx="16" cy="16" r="2"/></svg></span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-bold leading-snug text-amber-50" data-testid="cart-duration-offer-title">{activePreview.days}-day rental quote</p>
+        </div>
       </div>
-      {activePreview.days !== item.days + activePreview.change && <p className="mt-1 text-xs leading-5 text-white/75">Return {new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(dayMs(activePreview.end)))} · {activePreview.days} billable {activePreview.days === 1 ? "day" : "days"} based on your times.</p>}
-      <p className="mt-1 text-xs leading-5 text-white/65">Gear estimate · discounts and fees confirmed at checkout</p>
-      {activePreview.saving > 0 && <p className="mt-1 text-xs leading-5 text-emerald-200">{upsellDays === activePreview.days ? "Add one day · " : ""}save {formatGbp(activePreview.saving)} vs the daily rate</p>}
-      <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-        <button type="button" onClick={() => setPreview(null)} style={{ minHeight: 44 }} className="rounded-full px-3 text-xs text-white/65 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Dismiss preview</button>
-        <button type="button" onClick={apply} style={{ minHeight: 44 }} className="rounded-full bg-emerald-200 px-3.5 text-xs font-semibold text-emerald-950 transition hover:bg-emerald-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{activePreview.days !== item.days + activePreview.change ? "Apply new return date" : `Apply ${activePreview.days} ${activePreview.days === 1 ? "day" : "days"}`}</button>
+      <div className="my-3 flex gap-1" aria-hidden="true">
+        {Array.from({ length: Math.min(activePreview.days, 7) }, (_, dayIndex) => <span key={dayIndex} className="h-[3px] flex-1 rounded-full bg-gradient-to-r from-[#c28d5c] to-[#f3d09d] shadow-[0_0_8px_rgba(243,208,157,.2)]"/>)}
+      </div>
+      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[.08] bg-black/20 px-3 py-2">
+        <div><span className="block text-xs text-white/65">Equipment total</span><strong className="mt-0.5 block text-base font-bold tabular-nums text-amber-50">{formatGbp(activePreview.total)}</strong></div>
+        <span className={`shrink-0 rounded-full border px-2 py-1 text-[10px] font-bold tabular-nums ${activePreview.extra > 0 ? "border-amber-100/20 bg-amber-100/[.06] text-amber-100" : activePreview.extra < 0 ? "border-emerald-200/20 bg-emerald-200/[.07] text-emerald-100" : "border-white/10 bg-white/[.04] text-white/70"}`}>{activePreview.extra > 0 ? `+${formatGbp(activePreview.extra)}` : activePreview.extra < 0 ? `−${formatGbp(-activePreview.extra)}` : "Same price"}</span>
+      </div>
+      {activePreview.days !== item.days + activePreview.change && <p className="mt-2 text-xs leading-relaxed text-white/70">Return {new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(dayMs(activePreview.end)))} <span className="text-[#d8b27f]">·</span> {activePreview.days} billable {activePreview.days === 1 ? "day" : "days"} based on your times.</p>}
+      {activePreview.saving > 0 && <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-emerald-200"><span aria-hidden="true" className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-emerald-200/10">↘</span>Save {formatGbp(activePreview.saving)} compared with daily pricing</p>}
+      <p className="mt-1 text-xs leading-relaxed text-white/60">Final total shown at checkout.</p>
+      {!activePreview.available && <div className="mt-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] p-2.5" data-testid="cart-duration-unavailable" role="status">
+        <p className="text-xs font-medium text-amber-100">Some items aren’t available for the extended dates{activePreview.unavailableTitles.length ? `: ${activePreview.unavailableTitles.join(", ")}` : ""}.</p>
+        <p className="mt-1 text-xs leading-5 text-white/65">Your current dates are unchanged. Gaffer can check for compatible alternatives.</p>
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { prompt: `Check whether I can add one day to ${rentalTitle(item.title)} in my current kit, and suggest compatible items that are available for the full rental dates.` } }))} className="mt-2 min-h-11 rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 transition hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Ask Gaffer for alternatives</button>
+      </div>}
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <button type="button" onClick={() => setPreview(null)} className="min-h-11 rounded-xl border border-white/10 bg-white/[.03] px-3 text-xs font-medium text-white/70 transition hover:border-white/20 hover:bg-white/[.07] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Keep current dates</button>
+        {activePreview.available && <button type="button" onClick={apply} className="min-h-11 rounded-xl border border-[#f9dcb4]/80 bg-gradient-to-br from-[#f2d09e] to-[#c89460] px-3.5 text-xs font-bold text-[#21180f] shadow-lg shadow-[#aa7039]/20 transition hover:-translate-y-px hover:from-[#f8deb4] hover:to-[#d6a572] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 motion-reduce:transform-none">{activePreview.days !== item.days + activePreview.change ? "Apply new return date" : `Apply ${activePreview.days} ${activePreview.days === 1 ? "day" : "days"}`}</button>}
       </div>
     </div>}
-    {applied?.context === appliedContext(item, currentTotal) && <p className="mt-1 text-right text-xs font-medium text-emerald-200" role="status" data-testid="cart-third-day-applied">{item.days}-day price applied{applied.saving > 0 ? ` · save ${formatGbp(applied.saving)} vs daily rate` : ""}</p>}
+    {applied?.context === appliedContext(item, currentTotal) && <p className="mt-1.5 text-right text-xs font-medium text-emerald-200" role="status" data-testid="cart-third-day-applied">{item.days}-day price applied{applied.saving > 0 ? ` · save ${formatGbp(applied.saving)} compared with daily pricing` : ""}</p>}
     {error && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] px-3 py-2 text-left text-xs leading-5 text-amber-100" role="alert"><span className="min-w-0 flex-1">{error}</span>{failedChange !== null && <button type="button" onClick={() => void checkDuration(failedChange)} disabled={busy} className="min-h-11 rounded-lg px-2 font-semibold text-amber-100 underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-40">Try again</button>}</div>}
   </div>;
 }

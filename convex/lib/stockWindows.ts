@@ -1,4 +1,5 @@
 import { rentalWindow, dateLabel, STOCK_DAY, RENTAL_TIME_SLOTS, londonRentalInstant, type RentalWindowInput } from "../../shared/rentalWindow";
+import { billableRentalDays, isRentalDayCount } from "../../shared/rentalDuration";
 import { hasFreshSharedStock, readSharedStockState } from "./shared_stock_sync";
 import { stockQuarantineEnabled } from "./sharedStockQuarantine";
 export type StockInterval={start:number;end:number;qty:number;endExclusive?:boolean;turnaroundBufferMinutes?:number};
@@ -37,10 +38,15 @@ export function windowCapacity(bands:CapacityBand[],start:number,end:number):num
  for(const band of bands){if(band.end<=cursor)continue;if(band.start>cursor)return 0;available=Math.min(available,band.available);cursor=Math.min(end,band.end);if(cursor===end)return available;}
  return 0;
 }
-export function rentalSlots(bands:CapacityBand[],input:RentalWindowInput) {
- const starts=RENTAL_TIME_SLOTS.map(time=>({time,at:londonRentalInstant(input.start,time)})),ends=RENTAL_TIME_SLOTS.map(time=>({time,at:londonRentalInstant(input.end,time)}));
+export function rentalSlots(bands:CapacityBand[],input:RentalWindowInput,options:{pickupAfter?:number;minimumRentalDays?:number} = {}) {
+ const pickupAfter=options.pickupAfter ?? -Infinity;
+ const minimumDays=options.minimumRentalDays ?? 1;
+ const validMinimum=isRentalDayCount(minimumDays);
+ const durationFits=(first:number,last:number)=>last>first&&validMinimum&&(minimumDays===1||billableRentalDays(last-first)>=minimumDays);
+ const starts=RENTAL_TIME_SLOTS.map(time=>({time,at:londonRentalInstant(input.start,time)})).filter(slot=>slot.at>pickupAfter);
+ const ends=RENTAL_TIME_SLOTS.map(time=>({time,at:londonRentalInstant(input.end,time)}));
  const pickup=new Set<string>(),returns=new Set<string>(),allPickup=new Set<string>(),allReturns=new Set<string>();let available=0;const validPairs:Array<{pickupTime:string;returnTime:string}>=[];
- for(const first of starts)for(const last of ends){if(last.at<=first.at)continue;const count=windowCapacity(bands,first.at,last.at+3600000);if(!count)continue;validPairs.push({pickupTime:first.time,returnTime:last.time});allPickup.add(first.time);allReturns.add(last.time);if(!input.returnTime||input.returnTime===last.time)pickup.add(first.time);if(!input.pickupTime||input.pickupTime===first.time)returns.add(last.time);if((!input.pickupTime||input.pickupTime===first.time)&&(!input.returnTime||input.returnTime===last.time))available=Math.max(available,count);}
+ for(const first of starts)for(const last of ends){if(!durationFits(first.at,last.at))continue;const count=windowCapacity(bands,first.at,last.at+3600000);if(!count)continue;validPairs.push({pickupTime:first.time,returnTime:last.time});allPickup.add(first.time);allReturns.add(last.time);if(!input.returnTime||input.returnTime===last.time)pickup.add(first.time);if(!input.pickupTime||input.pickupTime===first.time)returns.add(last.time);if((!input.pickupTime||input.pickupTime===first.time)&&(!input.returnTime||input.returnTime===last.time))available=Math.max(available,count);}
  // A menu candidate must fit the full period with the opposite selected clock.
  // Same-day clock ordering is a separate validation: probe a positive minimal
  // rental only when that candidate would put return before/equal to pickup.
@@ -50,14 +56,14 @@ export function rentalSlots(bands:CapacityBand[],input:RentalWindowInput) {
  for(const first of starts){
   if(selectedReturn){
    const until=selectedReturn.at>first.at?selectedReturn.at:input.start===input.end?first.at+60_000:null;
-   if(until!==null&&windowCapacity(bands,first.at,until+3600000))pickupBoundary.add(first.time);
-  }else if(allPickup.has(first.time)||(input.start===input.end&&windowCapacity(bands,first.at,first.at+60_000+3600000)))pickupBoundary.add(first.time);
+   if(until!==null&&durationFits(first.at,until)&&windowCapacity(bands,first.at,until+3600000))pickupBoundary.add(first.time);
+  }else if(allPickup.has(first.time)||(minimumDays===1&&input.start===input.end&&windowCapacity(bands,first.at,first.at+60_000+3600000)))pickupBoundary.add(first.time);
  }
  for(const last of ends){
   if(selectedPickup){
    const from=selectedPickup.at<last.at?selectedPickup.at:input.start===input.end?last.at-60_000:null;
-   if(from!==null&&windowCapacity(bands,from,last.at+3600000))returnBoundary.add(last.time);
-  }else if(allReturns.has(last.time)||(input.start===input.end&&windowCapacity(bands,last.at-60_000,last.at+3600000)))returnBoundary.add(last.time);
+   if(from!==null&&from>pickupAfter&&durationFits(from,last.at)&&windowCapacity(bands,from,last.at+3600000))returnBoundary.add(last.time);
+  }else if(!input.pickupTime&&(allReturns.has(last.time)||(minimumDays===1&&input.start===input.end&&last.at-60_000>pickupAfter&&windowCapacity(bands,last.at-60_000,last.at+3600000))))returnBoundary.add(last.time);
  }
  return {pickup:[...(pickup.size?pickup:allPickup)],return:[...(returns.size?returns:allReturns)],available,pickupBoundarySlots:RENTAL_TIME_SLOTS.filter(t=>pickupBoundary.has(t)),returnBoundarySlots:RENTAL_TIME_SLOTS.filter(t=>returnBoundary.has(t)),validPairs};
 }

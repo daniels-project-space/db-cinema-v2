@@ -12,7 +12,7 @@ const catalogRow = { title: "Kit", total: 10, deposit: 100, dailyRate: 10, weeke
 setMock("./lib/catalogPricing", { repriceRentalLines: async (_ctx, items) => items.map(() => catalogRow) });
 const state = load("convex/componentReplacementQuoteState.ts");
 let lastPricingInput, checkoutPriceFixture, lastIssueArgs;
-setMock("./lib/rentalPrice", { calculateRentalPrice: async (_ctx, input) => { lastPricingInput = input; return input.price ?? checkoutPriceFixture; }, normalizeReplacementRentalTimes: input=>input });
+setMock("./lib/rentalPrice", { calculateRentalPrice: async (_ctx, input) => { lastPricingInput = input; return input.price ?? checkoutPriceFixture; }, normalizeCheckoutRentalTimes: input=>input });
 const action = load("convex/componentReplacementQuote.ts");
 const { createPending } = load("convex/bookings.ts");
 const ctx = { runMutation: async (ref, args) => {

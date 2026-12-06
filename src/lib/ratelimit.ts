@@ -10,17 +10,18 @@ export function clientIp(req: Request): string {
 
 export type RateResult = { allowed: boolean; retryAfterSec: number };
 
-/** Fixed-window, IP-keyed rate limit backed by Convex. Fails OPEN on any error so a limiter
- *  hiccup never blocks real customers. */
+/** Fixed-window, IP-keyed rate limit backed by Convex. Optional billable features can fail closed. */
 export async function rateLimit(
   req: Request,
   bucket: string,
   limit: number,
   windowMs: number,
+  { failOpen = true }: { failOpen?: boolean } = {},
 ): Promise<RateResult> {
+  const unavailable = { allowed: failOpen, retryAfterSec: failOpen ? 0 : Math.ceil(windowMs / 1000) };
   try {
     const url = process.env.NEXT_PUBLIC_CONVEX_URL;
-    if (!url) return { allowed: true, retryAfterSec: 0 };
+    if (!url) return unavailable;
     const c = new ConvexHttpClient(url);
     const r: any = await c.mutation(api.rateLimit.hit, {
       key: `${bucket}:${clientIp(req)}`,
@@ -29,6 +30,6 @@ export async function rateLimit(
     });
     return { allowed: !!r.allowed, retryAfterSec: Math.ceil((r.retryAfterMs ?? 0) / 1000) };
   } catch {
-    return { allowed: true, retryAfterSec: 0 };
+    return unavailable;
   }
 }

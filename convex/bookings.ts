@@ -534,8 +534,11 @@ export const createPending = fencedInternalMutation({
       return {bookingId:previousAttempt._id,creditApplied:previousAttempt.creditApplied??0,reused:true,sessionId:previousAttempt.stripeCheckoutSessionId};
     }
     if(checkoutProfilePhotoRequired() && !authenticatedExistingAccount && !a.checkoutPhotoCapabilityHash) throw Error("Upload a profile photo before continuing to payment. If you cannot see the upload, refresh checkout.");
-    if(waiverPolicy&&a.securityWaiverReason!==expectedWaiverReason)
+    if (waiverPolicy && a.securityWaiverReason !== expectedWaiverReason) {
+      if (verificationDetail(a.customerName) !== verificationDetail(a.agreementName))
+        throw new ConvexError({ code: "CHECKOUT_SIGNER_MISMATCH", message: "Use the same full name in your booking details and signature to confirm the security amount." });
       throw Error("Your deposit eligibility changed; review checkout before paying.");
+    }
     const waiverValid=!!expectedWaiverReason;
     const requiredDeposit=setupIntentPolicy||cardHoldPolicy?0:assessmentPolicy?(waiverValid?0:assessmentDepositFor(equipmentValue)):refundablePolicy?refundableDepositFor(equipmentValue):0;
     const requiredHold=cardHoldPolicy?(waiverValid?0:cardHoldFor(equipmentValue)):undefined;

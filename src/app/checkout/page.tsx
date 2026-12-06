@@ -11,7 +11,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
-import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { checkoutQuoteError, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
@@ -19,7 +19,7 @@ import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary, 
 import { CheckoutCode } from "@/components/cart/CheckoutCode";
 import { usePromo } from "@/components/cart/usePromo";
 import { useBasketPrice } from "@/components/cart/useBasketPrice";
-import { useLondonRentalDay } from "@/components/cart/useLondonRentalDay";
+import { useRentalPickupClockHour } from "@/components/cart/useLondonRentalDay";
 import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
 import { shouldStartSharedCheckoutTimes } from "../../../shared/checkoutTimeSelection";
@@ -33,7 +33,7 @@ import { AGREEMENTS, agreementsForSecurityPolicy, COMPANY_CANCELLATION_GUARANTEE
 import { DELIVERY_TERMS_VERSION, DELIVERY_ACCEPTANCE_TEXT } from "../../../shared/rentalAgreement";
 import { deliveryQuoteTerms } from "../../../shared/rentalDeliveryQuote";
 import { smallDamageHold, formatGbp, type Protection } from "@/lib/pricing";
-import { browserCheckoutStorage, readCheckoutDraft, saveCheckoutDraft } from "@/lib/checkoutDraft";
+import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft } from "@/lib/checkoutDraft";
 import { checkoutBillingAddress } from "@/lib/billingAddress";
 import { isCheckoutBillingPostcode } from "../../../shared/checkoutBillingPostcode";
 import { isFreshCheckoutDeliveryQuote } from "@/lib/checkoutDeliveryFreshness";
@@ -41,6 +41,8 @@ import { CartItemTimes } from "@/components/cart/CartItemTimes";
 import { CartThirdDayOffer } from "@/components/cart/CartThirdDayOffer";
 import { CheckoutAccessoryOffers } from "@/components/checkout/CheckoutAccessoryOffers";
 import { CHECKOUT_ACCESSORY_OFFER } from "../../../shared/checkoutAccessoryOffer";
+import { DeliveryPostcodeSelector } from "@/components/checkout/DeliveryPostcodeSelector";
+import { DeliveryAddressLookup } from "@/components/checkout/DeliveryAddressLookup";
 import { NextAvailableRentalOptions } from "@/components/checkout/NextAvailableRentalOptions";
 import { ReplacementSets } from "@/components/cart/ReplacementSets";
 import { ComponentReplacementReview, type AcceptedReplacementQuote } from "@/components/checkout/ComponentReplacementReview";
@@ -50,7 +52,7 @@ import { bindCheckoutPayment, checkoutBoundPaymentSession } from "@/lib/checkout
 import { HOURS_SENTENCE } from "@/lib/site";
 import { groupDeliveryItems } from "../../../shared/deliveryGroups";
 import { ANALYTICS_CONSENT_EVENT, trackBeginCheckout } from "@/lib/analytics";
-import { deliveryAddressMatchesPostcode, normalizeDeliveryPostcode, postcodeFromAddress } from "../../../shared/deliveryPostcode";
+import { checkoutDeliveryAddress, deliveryAddressHasConflictingPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode, postcodeFromAddress } from "../../../shared/deliveryPostcode";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 import { validAccountEmail } from "../../../shared/accountAuth";
@@ -113,16 +115,17 @@ function StepCard({
     <section
       hidden={!open}
       className={`${styles.stepCard} ${n === "01" ? styles.stepDetails : ""} relative min-w-0`}
+      data-step={n}
       style={{ animation: `card-in 0.55s var(--ease-out-expo) ${delay}ms both` }}
     >
-      <button type="button" onClick={onOpen} aria-expanded={open} aria-controls={`checkout-step-${n}`} data-testid={`checkout-step-heading-${n}`} className="relative flex w-full items-center gap-3 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-300">
+      <button type="button" onClick={onOpen} aria-expanded={open} aria-controls={`checkout-step-${n}`} data-testid={`checkout-step-heading-${n}`} className="relative flex w-full items-center gap-3 text-left">
         <span
           className={`${styles.stepNumber} ${open ? styles.stepNumberActive : ""}`}
         >
           {done && !open ? <IconCheck className="h-3.5 w-3.5" /> : n}
         </span>
         <span className="min-w-0 flex-1">
-          <span className={`${styles.stepTitle} block font-display text-2xl font-semibold text-white/90`}>{title}</span>
+          <span className={`${styles.stepTitle} block font-display text-2xl font-semibold text-white/90`}>Step {Number(n)}: {title}</span>
           {open && sub && <span className={`${styles.stepSubtitle} mt-1 block text-xs leading-relaxed text-white/55`}>{sub}</span>}
         </span>
         <svg data-testid={`checkout-step-glyph-${n}`} className={`${styles.stepGlyph} ${open ? styles.stepGlyphActive : ""}`} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
@@ -141,7 +144,8 @@ function StepCard({
 }
 
 export default function CheckoutPage() {
-  const rentalDay = useLondonRentalDay();
+  const pickupClockHour = useRentalPickupClockHour();
+  const rentalDay = londonDateKey(pickupClockHour);
   const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, prepareVersionedBasket, executeVersionedBasket } = useCart();
   const account = useAccount();
   const promo = usePromo(eligibleSubtotal);
@@ -162,8 +166,6 @@ export default function CheckoutPage() {
   const membershipRecommendationCache = useRef<{offerContext:string;recommendations:any[]}|null>(null);
 
   useEffect(() => { membershipRequest.current = null; }, [membership?.tier, membership?.intro]);
-  const acctPostcode = postcodeFromAddress(account.me?.address ?? "");
-
   const [useAccountCredit,setUseAccountCredit]=useState(false);
   const [componentSelection, setComponentSelection] = useState<{ key: string; optionId: string } | null>(null);
   const [acceptedReplacement, setAcceptedReplacement] = useState<{ inputKey: string; quote: AcceptedReplacementQuote } | null>(null);
@@ -176,9 +178,8 @@ export default function CheckoutPage() {
   const [fulfilment, setFulfilment] = useState<"pickup" | "delivery">("pickup");
   const [deliveryLegs, setDeliveryLegs] = useState<"one_way" | "round_trip">("round_trip");
   const [address, setAddress] = useState(account.me?.address ?? "");
-  const [postcode, setPostcode] = useState(acctPostcode);
-  const deliveryPostcodeEdited = useRef(false);
-  const [postcodeTouched, setPostcodeTouched] = useState(false);
+  const [deliveryPostcodeOverride, setDeliveryPostcodeOverride] = useState<string>();
+  const deliveryPostcode = deliveryPostcodeOverride ?? (billingPostcode.trim() || postcodeFromAddress(billingAddress));
   const [dq, setDq] = useState<any>(null);
   const [quotingKey, setQuotingKey] = useState<string | null>(null);
   const [protection, setProtection] = useState<Protection>("verify");
@@ -200,7 +201,9 @@ export default function CheckoutPage() {
   const effectivePickupTime=allItemTimes?[...items].sort((a,b)=>(a.start+" "+a.pickupTime).localeCompare(b.start+" "+b.pickupTime))[0].pickupTime!:"";
   const effectiveReturnTime=allItemTimes?[...items].sort((a,b)=>(b.end+" "+b.returnTime).localeCompare(a.end+" "+a.returnTime))[0].returnTime!:"";
   const stock=useCartStockCheck(items);
-  const commonTimeSlots=useQuery(api.availability.forCheckoutTimeSlots,RENTAL_DRAFT_RELEASE_READY&&items.length?{items:items.map(item=>({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1}))}:"skip");
+  const hasUnavailableListings=items.some(item=>item.marketingOnly===true);
+  const basketPickupClockHour = items.some(item => item.start <= rentalDay) ? pickupClockHour : undefined;
+  const commonTimeSlots=useQuery(api.availability.forCheckoutTimeSlots,RENTAL_DRAFT_RELEASE_READY&&items.length?{items:items.map(item=>({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1})),pickupClockHour:basketPickupClockHour}:"skip");
   const invalidTimeOrder = items.some(i => i.start===i.end && !!i.pickupTime && !!i.returnTime && i.returnTime<=i.pickupTime);
   const availabilityBlocked = !!items.length && (!stock.ready || !stock.lineAvailability || items.some((_, index) => !stock.lineAvailability?.[index]?.ok));
   const unavailableItems = items.filter((_, index) => stock.lineAvailability?.[index]?.ok === false);
@@ -210,7 +213,7 @@ export default function CheckoutPage() {
   const scheduleAlternativeGroups = items.filter((item, index) => items.findIndex(other =>
     other.listingId === item.listingId && other.start === item.start && other.end === item.end &&
     other.pickupTime === item.pickupTime && other.returnTime === item.returnTime
-  ) === index);
+  ) === index && !unavailableGroups.some(leader => leader.listingId === item.listingId && leader.start === item.start && leader.end === item.end && leader.pickupTime === item.pickupTime && leader.returnTime === item.returnTime));
   const [deliveryAgreed, setDeliveryAgreed] = useState(false);
   const [acceptedDeliveryKey, setAcceptedDeliveryKey] = useState<string | null>(null);
   const [timeAdjustmentNotice, setTimeAdjustmentNotice] = useState<string | null>(null);
@@ -259,12 +262,19 @@ export default function CheckoutPage() {
     setRecovery(null);
   };
   const changeDeliveryPostcode = (value: string) => {
-    deliveryPostcodeEdited.current = true;
-    if (value.replace(/\s+/g, "").toUpperCase() !== postcode.replace(/\s+/g, "").toUpperCase()) {
+    if (value !== deliveryPostcode) {
       setDq(null);
+      setAcceptedDeliveryKey(null);
       resetRentalAcceptance();
     }
-    setPostcode(value);
+    setDeliveryPostcodeOverride(value);
+  };
+  const changeDeliveryAddress = (value: string) => {
+    if (value !== address) {
+      setAcceptedDeliveryKey(null);
+      resetRentalAcceptance();
+    }
+    setAddress(value);
   };
   const draftScope = account.loading || (account.token && !account.me) ? null : account.me ? `account:${account.me._id}` : "guest";
   const [restoredScope, setRestoredScope] = useState<string | null>(null);
@@ -315,15 +325,12 @@ export default function CheckoutPage() {
     setName(draft?.name ?? profile?.name ?? "");
     setPhone(draft?.phone ?? profile?.phone ?? "");
     setBillingAddress(draft?.billingAddress ?? profile?.address ?? "");
-    setBillingPostcode(draft?.billingPostcode || postcodeFromAddress(draft?.billingAddress ?? profile?.address ?? ""));
+    setBillingPostcode(draft?.billingPostcode ?? postcodeFromAddress(draft?.billingAddress ?? profile?.address ?? ""));
     setBillingPostcodeTouched(false);
     setFulfilment(draft?.fulfilment ?? "pickup");
     setDeliveryLegs(draft?.deliveryLegs ?? "round_trip");
     setAddress(draft?.address ?? profile?.address ?? "");
-    const initialBillingPostcode = normalizeDeliveryPostcode(draft?.billingPostcode ?? "") || postcodeFromAddress(draft?.billingAddress ?? profile?.address ?? "");
-    deliveryPostcodeEdited.current = !!draft?.postcode && normalizeDeliveryPostcode(draft.postcode) !== initialBillingPostcode;
-    setPostcode(draft?.postcode ?? postcodeFromAddress(profile?.address ?? ""));
-    setPostcodeTouched(false);
+    setDeliveryPostcodeOverride(draft?.deliveryPostcode);
     setProtection(draft?.protection ?? "verify");
     setUseAccountCredit(draft?.useAccountCredit??false);
     setAgreed(draft?.agreed ?? false);
@@ -341,11 +348,11 @@ export default function CheckoutPage() {
   useEffect(() => {
     if (!draftReady || pendingResumeStep.current !== null) return;
     saveCheckoutDraft(browserCheckoutStorage(), draftScope!, DRAFT_TERMS, {
-      email, name, phone, billingAddress, billingPostcode, fulfilment, deliveryLegs, address, postcode, protection,
+      email, name, phone, billingAddress, billingPostcode, fulfilment, deliveryLegs, address, deliveryPostcode: deliveryPostcodeOverride, protection,
       agreed, deliveryAgreed, useAccountCredit, securityConsentContext, stage: openStep === "02" || openStep === "03" ? openStep : "01",
     });
   }, [draftReady, draftScope, email, name, phone, billingAddress, billingPostcode, fulfilment, address,
-    postcode, protection, agreed, deliveryAgreed, useAccountCredit, securityConsentContext, deliveryLegs, openStep]);
+    deliveryPostcodeOverride, protection, agreed, deliveryAgreed, useAccountCredit, securityConsentContext, deliveryLegs, openStep]);
 
   useEffect(() => {
     const profile = account.me;
@@ -356,17 +363,7 @@ export default function CheckoutPage() {
     setBillingAddress(v => v || profile.address || "");
     setBillingPostcode(v => v || postcodeFromAddress(profile.address ?? ""));
     setAddress(v => v || profile.address || "");
-    setPostcode(v => v || postcodeFromAddress(profile.address ?? ""));
   }, [account.me?.email]);
-  useEffect(() => {
-    if (!draftReady || deliveryPostcodeEdited.current) return;
-    const billingCode = billingPostcode.trim() ? normalizeDeliveryPostcode(billingPostcode) : postcodeFromAddress(billingAddress);
-    if (billingCode !== normalizeDeliveryPostcode(postcode)) {
-      setPostcode(billingCode);
-      setDq(null);
-      resetRentalAcceptance();
-    }
-  }, [draftReady, billingPostcode, billingAddress]);
   const deliveryGroups = useMemo(() => groupDeliveryItems(items.map(i => ({
     listingId: i.listingId as string, start: ms(i.start), end: ms(i.end),
   }))), [items]);
@@ -377,12 +374,13 @@ export default function CheckoutPage() {
     ...(index === selectedComponentIndex ? { componentReplacementOptionId: componentSelection.optionId } : {}),
   })) : null;
   const deliveryKey = JSON.stringify({
-    postcode: postcode.trim().replace(/\s+/g, "").toUpperCase(),
+    deliveryPostcode: normalizeDeliveryPostcode(deliveryPostcode),
     groups: deliveryGroups,
     deliveryLegs,
     replacementItems: deliveryReplacementItems,
   });
-  const deliveryAcceptanceKey = JSON.stringify({deliveryKey,address:address.trim().replace(/\s+/g," "),times:items.map(item=>({key:item.key,pickupTime:item.pickupTime??effectivePickupTime,returnTime:item.returnTime??effectiveReturnTime}))});
+  const matchedDeliveryAddress = checkoutDeliveryAddress(address, deliveryPostcode);
+  const deliveryAcceptanceKey = JSON.stringify({deliveryKey,address:matchedDeliveryAddress,times:items.map(item=>({key:item.key,pickupTime:item.pickupTime??effectivePickupTime,returnTime:item.returnTime??effectiveReturnTime}))});
   const previousDeliveryKey = useRef<string | null>(null);
   useEffect(() => {
     if (!draftReady) return;
@@ -404,9 +402,15 @@ export default function CheckoutPage() {
   const checkoutPhotoNeeded = checkoutSettings?.checkoutProfilePhotoRequired === true && !account.me?.canReuseCheckoutPhoto;
   const detailsDone = checkoutPhotoPolicyReady && emailValid && phoneValid && name.trim().length >= 3 && billingAddress.trim().length > 0 && isCheckoutBillingPostcode(billingPostcode) && billing.address.length >= 10 && !billing.conflict && (!checkoutPhotoNeeded || !!setupPhoto);
   const detailsGuidance = [!emailValid && "a valid email", name.trim().length < 3 && "your full name", !phoneValid && "a valid phone number", (billingAddress.trim().length === 0 || billing.address.length < 10) && "your full billing address", !isCheckoutBillingPostcode(billingPostcode) && "a valid billing postcode", billing.conflict && "matching billing postcodes", checkoutPhotoNeeded && !setupPhoto && "a profile photo"].filter((value): value is string => !!value);
-  const quotedPostcode = normalizeDeliveryPostcode(postcode);
-  const deliveryAddressMatches = deliveryAddressMatchesPostcode(address, postcode);
-  const deliveryAddressError = address.trim().length === 0 || deliveryAddressMatches ? null : address.trim().length < 10 ? "Enter the full delivery address, including the quoted postcode." : "Use one postcode matching your delivery quote.";
+  const quotedPostcode = normalizeDeliveryPostcode(deliveryPostcode);
+  const deliveryAddressMatches = !!matchedDeliveryAddress;
+  const addressPostcode = postcodeFromAddress(address);
+  const suggestedDeliveryPostcode = addressPostcode && addressPostcode !== quotedPostcode ? formatDeliveryPostcode(addressPostcode) : "";
+  const deliveryAddressError = !address.trim() || deliveryAddressMatches ? null : !quotedPostcode
+    ? "Choose a delivery postcode above."
+    : deliveryAddressHasConflictingPostcode(address, deliveryPostcode)
+      ? "Use one postcode matching your delivery quote."
+      : "Enter the full delivery address with the building and street.";
   const fulfilmentDone =
     allItemTimes && !invalidTimeOrder && !sharedTimesMismatch && (fulfilment === "pickup" ||
       (deliveryQuoteCurrent && deliveryAddressMatches && deliveryConsent));
@@ -425,10 +429,14 @@ export default function CheckoutPage() {
     token: account.token && account.me ? account.token : undefined,
     selectedMembership: membership ? {tier:membership.tier,intro:membership.intro} : undefined,
     customerEmail: email || account.me?.email || "",
+    securityCustomer: account.token && account.me && checkoutSettings?.setupIntentSecurityEnabled === false &&
+      (checkoutSettings.cardHoldSecurityEnabled || checkoutSettings.assessmentSecurityEnabled)
+      ? { name, billingAddress: billing.address }
+      : undefined,
     fulfilment,
     deliveryLegs: fulfilment === "delivery" ? deliveryLegs : undefined,
-    address: fulfilment === "delivery" ? address : undefined,
-    deliveryPostcode: fulfilment === "delivery" ? postcode : undefined,
+    address: fulfilment === "delivery" ? matchedDeliveryAddress : undefined,
+    deliveryPostcode: fulfilment === "delivery" ? deliveryPostcode : undefined,
     deliveryFee: deliveryQuoteCurrent ? dq.fee : undefined,
     promoCode: promo.applied ?? undefined,
     protection,useAccountCredit,
@@ -438,7 +446,7 @@ export default function CheckoutPage() {
   useEffect(()=>{
     if (!draftReady || !account.token || !account.me || componentSelection || !dq?.ok || dq.key!==deliveryKey || !dq.previewProof || !dq.expiresAt || dq.expiresAt<=Date.now()) {setDeliveryBenefitPreview(null);return;}
     let current=true;
-    const {deliveryFee:_deliveryFee,...input}=priceArgs;
+    const {deliveryFee:_deliveryFee,securityCustomer:_securityCustomer,...input}=priceArgs;
     void getDeliveryBenefitPreview({...input,fulfilment:"delivery",deliveryPostcode:quotedPostcode,previewProof:dq.previewProof}).then(result=>{
       if(current && Number.isFinite(result.oneWay) && result.oneWay>=0 && Number.isFinite(result.roundTrip) && result.roundTrip>=0) setDeliveryBenefitPreview({key:deliveryBenefitKey,oneWay:result.oneWay,roundTrip:result.roundTrip});
     }).catch(()=>{if(current)setDeliveryBenefitPreview(null)});
@@ -474,14 +482,13 @@ export default function CheckoutPage() {
   const reuseVerification=useQuery(api.accounts.checkoutVerification,account.token && account.me && signature.trim() && billing.address && !billing.conflict && reuseStarts.length && reuseStarts.every(Number.isFinite)
     ? {token:account.token,name:signature,address:billing.address,starts:reuseStarts} : "skip");
   const reuseVerificationFresh=useFreshVerification(reuseVerification?.proofExpiresAt);
-  const quoteKey = JSON.stringify({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, creditReservation:creditAvailability?.available??null, policy:{setupIntent:checkoutSettings?.setupIntentSecurityEnabled,cardHold:checkoutSettings?.cardHoldSecurityEnabled,assessment:checkoutSettings?.assessmentSecurityEnabled,deposit:checkoutSettings?.refundableDepositEnabled,cancellation:checkoutSettings?.cancellationProtectionEnabled}, account: accountPricingContext(account.me), rentalDay, refresh:quoteRefreshRevision });
+  const quoteKey = JSON.stringify({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, creditReservation:creditAvailability?.available??null, policy:{setupIntent:checkoutSettings?.setupIntentSecurityEnabled,cardHold:checkoutSettings?.cardHoldSecurityEnabled,assessment:checkoutSettings?.assessmentSecurityEnabled,deposit:checkoutSettings?.refundableDepositEnabled,cancellation:checkoutSettings?.cancellationProtectionEnabled}, account: accountPricingContext(account.me), rentalDay, pickupClockHour:basketPickupClockHour, refresh:quoteRefreshRevision });
   const offerContext = membershipOfferContext({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, account: accountPricingContext(account.me) });
   const currentQuote = checkout.enabled && quoted?.key === quoteKey ? quoted.value : null;
+  const unsignedDeliveryEstimate = !!currentQuote && !currentQuote.quoteProof && fulfilment === "delivery" && !deliveryAddressMatches;
+  const quoteProofUnavailable = !!currentQuote && !currentQuote.quoteProof && !unsignedDeliveryEstimate;
   // Keep the last quote only as a labelled display reference while a changed
   // basket is being requoted. It never participates in payment eligibility.
-  const previousSecurityQuote = checkout.enabled ? currentQuote ?? quoted?.value ?? null : null;
-  const previousDepositAmount = previousSecurityQuote?.depositAmount ?? 0;
-  const previousCardHoldAmount = previousSecurityQuote?.depositHoldAmount ?? 0;
   // Delivery details are not needed to quote the rental-only joining saving.
   // This preview never becomes the billing quote or enables payment.
   const rentalPreview = useBasketPrice(checkout.enabled, false, effectivePickupTime, effectiveReturnTime);
@@ -516,9 +523,14 @@ export default function CheckoutPage() {
         }
       }).catch((e: any) => {
         if (!cancelled) {
-          if (fulfilment === "delivery" && String(e?.message ?? "").includes("Your delivery quote has changed")) {
+          if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_CHANGED) {
             setDq(null);
             resetRentalAcceptance();
+            setOpenStep(step => step === "03" ? "02" : step);
+          } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_UNAVAILABLE) {
+            setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey });
+            resetRentalAcceptance();
+            setOpenStep(step => step === "03" ? "02" : step);
           } else setQuoteError(checkoutQuoteError(e, "Could not calculate this rental total."));
         }
       });
@@ -642,7 +654,7 @@ export default function CheckoutPage() {
   }, [deliveryKey]);
 
   const quoteDelivery = useCallback(async () => {
-    if (!normalizeDeliveryPostcode(postcode) || !deliveryGroups.length) return;
+    if (!normalizeDeliveryPostcode(deliveryPostcode) || !deliveryGroups.length) return;
     const request = ++deliveryRequest.current, key = deliveryKey;
     const current = () => deliveryRequest.current === request && currentDeliveryKey.current === key;
     setQuotingKey(key);
@@ -650,8 +662,8 @@ export default function CheckoutPage() {
     try {
       if (componentSelection && (selectedComponentIndex < 0 || !deliveryReplacementItems)) throw Error("The kit selection changed.");
       const r = componentSelection
-        ? await getReplacementDeliveryQuote({ postcode: postcode.trim(), items: deliveryReplacementItems!, deliveryLegs })
-        : await getQuote({ postcode: postcode.trim(), groups: deliveryGroups.map(group => ({ ...group, listingIds: group.listingIds as any })), deliveryLegs });
+        ? await getReplacementDeliveryQuote({ postcode: deliveryPostcode.trim(), items: deliveryReplacementItems!, deliveryLegs })
+        : await getQuote({ postcode: deliveryPostcode.trim(), groups: deliveryGroups.map(group => ({ ...group, listingIds: group.listingIds as any })), deliveryLegs });
       if (current()) {
         if (r.ok) {
           const value = JSON.stringify({ fee: r.fee, groups: r.groups.map((group: { start: number; end: number; oneWayFee: number; roundTripFee: number }) => [group.start, group.end, group.oneWayFee, group.roundTripFee]) });
@@ -665,7 +677,7 @@ export default function CheckoutPage() {
     } finally {
       if (deliveryRequest.current === request) setQuotingKey(null);
     }
-  }, [deliveryGroups, deliveryKey, deliveryLegs, getQuote, getReplacementDeliveryQuote, postcode]);
+  }, [deliveryGroups, deliveryKey, deliveryLegs, getQuote, getReplacementDeliveryQuote, deliveryPostcode]);
   const quoteDeliveryRef = useRef(quoteDelivery);
   quoteDeliveryRef.current = quoteDelivery;
   useEffect(() => {
@@ -761,25 +773,14 @@ export default function CheckoutPage() {
       }
       const result = await start({
         ...(basketLease ? { basketLease } : {}),
-        items: items.map((i) => ({
-          listingId: i.listingId as any,
-          title: i.title,
-          start: ms(i.start),
-          end: ms(i.end),
-          qty: 1,
-          total: i.total,
-          deposit: i.deposit,
-          offerType: i.offerType,
-          pickupTime: i.pickupTime,
-          returnTime: i.returnTime,
-        })),
+        items: checkoutPaymentItems(items, ms),
         token: account.token ?? undefined, // Server verifies account ownership and current member benefits.
         checkoutPhotoCapability,
         customer: { email, name: name || undefined, phone: phone.trim(), billingAddress: billing.address, billingPostcode: billingPostcode.trim() },
         fulfilment,
-        address: fulfilment === "delivery" ? address : undefined,
+        address: priceArgs.address,
         deliveryLegs: fulfilment === "delivery" ? deliveryLegs : undefined,
-        deliveryPostcode: fulfilment === "delivery" ? postcode : undefined,
+        deliveryPostcode: fulfilment === "delivery" ? deliveryPostcode : undefined,
         deliveryFee: replacementCheckout ? replacementSummary!.funding!.quotedDeliveryPence / 100 : currentQuote!.quotedDeliveryFee,
         expectedTotalDue: replacementCheckout ? replacementSummary!.amounts.totalDuePence / 100 : currentQuote!.combinedTotalDue,
         expectedSavedCardLimit:futureChargeLimit,
@@ -802,10 +803,18 @@ export default function CheckoutPage() {
       window.location.href = checkoutStartDestination(result);
     } catch (e: any) {
       void track({type:"checkout_failure",sessionId:getSessionId()}).catch(()=>{});
-      if (fulfilment === "delivery" && String(e?.data?.message ?? e?.message ?? "").includes("Your delivery quote has changed") && agreementRequest.current === acceptanceAttempt) {
+      if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_CHANGED && agreementRequest.current === acceptanceAttempt) {
         resetRentalAcceptance();
         setDq(null);
         setQuoted(null);
+        setOpenStep("02");
+      } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_UNAVAILABLE && agreementRequest.current === acceptanceAttempt) {
+        resetRentalAcceptance();
+        setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey });
+        setQuoted(null);
+        setOpenStep("02");
+      } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_ADDRESS_MISMATCH && agreementRequest.current === acceptanceAttempt) {
+        resetRentalAcceptance();
         setOpenStep("02");
       } else if (e?.data?.code === "CHECKOUT_MEMBERSHIP_SESSION_RETIRED" && e?.data?.freshAcceptanceRequired === false && agreementRequest.current === acceptanceAttempt) {
         if (membershipRequest.current === membershipAttempt) membershipRequest.current = null;
@@ -822,7 +831,7 @@ export default function CheckoutPage() {
       } else if(agreementRequest.current===acceptanceAttempt) {
         setRecovery({key:recoveryKey,acceptance:acceptanceAttempt});
       }
-      setErr(checkoutQuoteError(e, "Checkout couldn't start. Please try again."));
+      if (e?.data?.code !== DELIVERY_QUOTE_UNAVAILABLE) setErr(checkoutQuoteError(e, "Checkout couldn't start. Please try again."));
       setBusy(false);
     }
   }
@@ -909,12 +918,12 @@ export default function CheckoutPage() {
                   <input id="co-billing-postcode" value={billingPostcode} onChange={(e) => setBillingPostcode(e.target.value)} onBlur={() => setBillingPostcodeTouched(true)} maxLength={40} autoComplete="billing postal-code" placeholder="Postcode or postal code" required aria-invalid={!!billingPostcodeError} aria-describedby={billingPostcodeError ? "co-billing-postcode-error" : undefined} className="input w-full" />
                   {billingPostcodeError && <p id="co-billing-postcode-error" className="mt-1 text-xs text-amber-200">{billingPostcodeError}</p>}
                   </div>
-                  <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used on your rental statement. If needed, you will submit proof of address through the verification provider.</p>
+                  <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used for your statement and address checks. Enter a separate delivery postcode in Fulfilment if you choose delivery.</p>
                   </fieldset>
-                  {draftReady && !account.token && !account.me && <p data-testid="checkout-account-benefits" className="mt-3 text-xs leading-relaxed text-white/65">After payment, verify your email to access your rental account, chat with us and request rental changes.</p>}
+                  {draftReady && !account.token && !account.me && <p data-testid="checkout-account-benefits" className="mt-3 text-xs leading-relaxed text-white/65">We’ll create your renter account automatically after successful checkout using these details. Verify your email to open chat and manage your rental; no separate sign-up is needed.</p>}
                   {checkoutPhotoNeeded && draftReady && <div className={`${styles.optionalAccount} mt-3`}>
                     <label htmlFor="co-checkout-photo" className="block text-sm font-semibold text-white/90">Profile photo *</label>
-                    <p className="mt-2 text-xs leading-relaxed text-white/65">{account.me ? "Your photo appears in your account and chat after payment." : "We’ll create your account after payment. Verify your email to use your photo in chat."} Reviews show it only with your permission.</p>
+                    <p className="mt-2 text-xs leading-relaxed text-white/65">Choose your renter profile photo. It is separate from ID verification and never uses your verification selfie. Required before payment; it appears on your account after email verification.</p>
                     <input ref={checkoutPhotoElement} id="co-checkout-photo" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif" required disabled={busy} aria-describedby={checkoutPhotoError ? "co-checkout-photo-error" : undefined} className={styles.photoInput} onChange={event=>void chooseCheckoutPhoto(event.currentTarget.files?.[0], event.currentTarget)} />
                     <p className="mt-2 text-xs leading-relaxed text-white/55">Phone photos may be resized or converted to upload.</p>
                     {checkoutPhotoPreparing && <p role="status" className="mt-2 text-xs text-white/65">Preparing your phone photo…</p>}
@@ -975,10 +984,14 @@ export default function CheckoutPage() {
                   </button>
                 ))}
               </div>
+              <div className="mt-4">
+                <DeliveryPostcodeSelector value={deliveryPostcode} onChange={changeDeliveryPostcode} required={fulfilment === "delivery"} />
+              </div>
               {fulfilment === "pickup" && quoting && <p role="status" className="mt-3 text-xs text-white/60">Checking delivery prices…</p>}
               {fulfilment === "pickup" && dq && !dq.ok && dq.key === deliveryKey && <p role="status" className="mt-3 text-xs text-amber-200">{dq.reason} <button type="button" className="underline" onClick={() => void quoteDelivery()}>Try again</button></p>}
               {fulfilment === "pickup" && freshDeliveryQuote && dq.groups.every((group: {oneWayFee?:number;roundTripFee?:number}) => Number.isSafeInteger(group.oneWayFee) && Number.isSafeInteger(group.roundTripFee)) && (
                 <div data-testid="checkout-delivery-auto-preview" className="mt-3 grid grid-cols-2 gap-2" aria-label="Delivery estimates for your postcode">
+                  <p data-testid="checkout-delivery-optional-label" className={`${styles.optionalDeliveryCaption} col-span-2`}>Optional delivery estimates</p>
                   {([['one_way', 'One-way delivery', 'oneWayFee'], ['round_trip', 'Delivery + collection', 'roundTripFee']] as const).map(([legs, label, field]) => (
                     <button type="button" key={legs} className={`${styles.previewOption} rounded-xl px-3 py-3 text-left`} onClick={() => { resetRentalAcceptance(); setDeliveryLegs(legs); setFulfilment('delivery'); }}>
                       <span className="block text-xs text-white/70">{label}</span>
@@ -1010,41 +1023,20 @@ export default function CheckoutPage() {
                         className={`${styles.deliveryLeg} flex min-w-0 items-start gap-2.5 rounded-xl p-3 text-left sm:p-4`}
                       >
                         <span className={styles.choiceRadio} aria-hidden="true" />
-                        <span className="flex min-w-0 flex-1 flex-wrap items-start justify-between gap-x-2 gap-y-1"><span className="min-w-0"><span className="block text-[13px] font-semibold leading-snug text-white/90 sm:text-sm">{title}</span>
+                        <span className={styles.deliveryLegContent}><span className="min-w-0"><span className="block text-[13px] font-semibold leading-snug text-white/90 sm:text-sm">{title}</span>
                         <span className="mt-1 block text-xs leading-relaxed text-white/70">{detail}</span></span>
-                        {freshDeliveryQuote && dq.groups.every((group: {oneWayFee?:number;roundTripFee?:number}) => Number.isSafeInteger(group.oneWayFee) && Number.isSafeInteger(group.roundTripFee)) && <span className="shrink-0 text-right"><strong className="block text-sm text-white">{formatGbp(currentDeliveryBenefit ? (legs === "one_way" ? currentDeliveryBenefit.oneWay : currentDeliveryBenefit.roundTrip) : dq.groups.reduce((total: number, group: {oneWayFee:number;roundTripFee:number}) => total + (legs === "one_way" ? group.oneWayFee : group.roundTripFee), 0))}</strong><span className="block text-xs text-white/60">{currentDeliveryBenefit ? "Your estimate" : "Before member savings"}</span></span>}</span>
+                        {freshDeliveryQuote && dq.groups.every((group: {oneWayFee?:number;roundTripFee?:number}) => Number.isSafeInteger(group.oneWayFee) && Number.isSafeInteger(group.roundTripFee)) && <span className={styles.deliveryLegPrice}><strong className="block text-sm tabular-nums text-white">{formatGbp(currentDeliveryBenefit ? (legs === "one_way" ? currentDeliveryBenefit.oneWay : currentDeliveryBenefit.roundTrip) : dq.groups.reduce((total: number, group: {oneWayFee:number;roundTripFee:number}) => total + (legs === "one_way" ? group.oneWayFee : group.roundTripFee), 0))}</strong><span className="block text-xs text-white/60">{currentDeliveryBenefit ? "Your estimate" : "Before savings"}</span></span>}</span>
                       </button>
                     ))}
                   </div>
-                  <section aria-labelledby="co-delivery-postcode-heading" className="pt-1">
-                    <h3 id="co-delivery-postcode-heading" className="mb-2 text-xs font-medium text-white/75">Delivery postcode *</h3>
-                    <div className="flex gap-2">
-                      <label htmlFor="co-delivery-postcode" className="sr-only">Delivery postcode *</label>
-                      <input
-                        id="co-delivery-postcode"
-                        value={postcode}
-                        onChange={(e) => changeDeliveryPostcode(e.target.value)}
-                        onBlur={() => setPostcodeTouched(true)}
-                        type="text"
-                        autoComplete="shipping postal-code"
-                        required
-                        aria-required="true"
-                        aria-invalid={postcodeTouched && postcode.trim().length > 0 && !quotedPostcode}
-                        aria-describedby={postcodeTouched && postcode.trim().length > 0 && !quotedPostcode ? "co-delivery-postcode-error" : undefined}
-                        placeholder="e.g. SW1A 1AA"
-                        className="input min-w-0 flex-1 font-mono uppercase placeholder:normal-case placeholder:font-sans"
-                      />
-                      <button type="button" onClick={() => void quoteDelivery()} disabled={quoting || !quotedPostcode} className={`${styles.continueButton} shrink-0 px-4 text-sm`}>
-                        {quoting ? "Checking…" : "Get quote"}
-                      </button>
-                    </div>
-                    {postcodeTouched && postcode.trim().length > 0 && !quotedPostcode && <p id="co-delivery-postcode-error" className="mt-2 text-xs text-amber-200">Enter a UK postcode, e.g. SW1A 1AA.</p>}
-                    <p data-testid="checkout-delivery-postcode-help" className="mt-2 text-xs leading-relaxed text-white/70">One postcode for your whole kit. Separate rental periods are priced individually.</p>
-                  </section>
+                  <p data-testid="checkout-delivery-postcode-help" className="pt-1 text-xs leading-relaxed text-white/70">
+                    {quotedPostcode ? <>Using {deliveryPostcode.trim()} for delivery pricing. Change it above to refresh prices.</> : "Add a UK postcode above to see delivery prices."}
+                    {deliveryGroups.length > 1 && " Separate rental periods are priced individually."}
+                  </p>
                   {quoting && <p role="status" aria-live="polite" className="text-xs text-white/60">Checking delivery prices…</p>}
                   {componentSelection && <p data-testid="replacement-delivery-estimate" role="status" className="text-xs text-white/70">{replacementSummary?.funding ? `Delivery for your changed kit: ${formatGbp(replacementSummary.funding.quotedDeliveryPence / 100)} before eligible savings.` : "Delivery for your changed kit is priced in its updated quote."}</p>}
                   {dq && dq.key === deliveryKey && (!componentSelection || !dq.ok) && (dq.ok ? freshDeliveryQuote && (
-                    <div data-testid="checkout-delivery-quote" className={`${styles.deliveryQuote} flex gap-3 rounded-xl px-3 py-3 text-xs text-white/75`}>
+                      <div data-testid="checkout-delivery-quote" data-postcode={quotedPostcode} className={`${styles.deliveryQuote} flex gap-3 rounded-xl px-3 py-3 text-xs text-white/75`}>
                       <svg aria-hidden="true" className="mt-0.5 h-6 w-6 shrink-0 text-[#e9bd91]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17M8 14h3M8 17h6"/></svg>
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><strong className="text-white">{deliveryLegs === "one_way" ? "One-way delivery" : "Delivery + collection"}</strong><strong className="text-sm text-white">{formatGbp(dq.fee)}</strong></div>
@@ -1053,16 +1045,22 @@ export default function CheckoutPage() {
                       </div>
                     </div>
                   ) : (
-                    <div role="alert" className="rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{dq.reason}</div>
+                    <div role="alert" className="flex flex-wrap items-center gap-x-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">
+                      <span>{dq.reason}</span>
+                      <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => void quoteDelivery()}>Try again</button>
+                    </div>
                   ))}
+                  {deliveryQuoteCurrent && <DeliveryAddressLookup postcode={deliveryPostcode} value={address} onSelect={changeDeliveryAddress} />}
                   <div>
                     <label htmlFor="co-delivery-address" className="mb-2 block text-xs font-medium text-white/75">Delivery address *</label>
-                    <textarea id="co-delivery-address" value={address} onChange={(e) => { setAddress(e.target.value); resetRentalAcceptance(); }} placeholder="Full delivery address, including postcode" autoComplete="shipping street-address" required aria-invalid={!!deliveryAddressError} aria-describedby={deliveryAddressError ? "co-delivery-address-error" : undefined} rows={2} className="input w-full" />
+                    <textarea id="co-delivery-address" value={address} onChange={(e) => changeDeliveryAddress(e.target.value)} placeholder="Building, street and town" autoComplete="shipping street-address" required aria-invalid={!!deliveryAddressError} aria-describedby={deliveryAddressError ? "co-delivery-address-error" : "co-delivery-address-help"} rows={2} className="input w-full" />
+                    {!deliveryAddressError && <p id="co-delivery-address-help" role="status" className="mt-1 text-xs text-white/65">{deliveryAddressMatches ? "Address postcode matches your delivery quote." : "We’ll use the delivery postcode selected above."}</p>}
                   </div>
                   {deliveryAddressError && <p id="co-delivery-address-error" className="text-xs text-amber-200">{deliveryAddressError}</p>}
+                  {suggestedDeliveryPostcode && <button type="button" className="min-h-11 self-start text-sm font-medium text-[#edc7a1] underline underline-offset-4" onClick={() => changeDeliveryPostcode(suggestedDeliveryPostcode)}>Use {suggestedDeliveryPostcode} for delivery</button>}
                   <details className={`${styles.deliveryDetails} text-xs leading-relaxed text-white/65`}><summary>Delivery details <span aria-hidden="true">+</span></summary><p className="mt-2">{deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT, deliveryLegs)}</p></details>
                   <div className={styles.deliveryConsent}>
-                    <label><input data-testid="checkout-delivery-terms" aria-label="I accept the delivery terms" type="checkbox" checked={deliveryConsent} disabled={!deliveryQuoteCurrent} onChange={(e) => { setDeliveryAgreed(e.target.checked); setAcceptedDeliveryKey(e.target.checked ? deliveryAcceptanceKey : null); }} />I accept the</label>
+                    <label><input data-testid="checkout-delivery-terms" aria-label="I accept the delivery terms" type="checkbox" checked={deliveryConsent} disabled={!deliveryQuoteCurrent || !deliveryAddressMatches} onChange={(e) => { setDeliveryAgreed(e.target.checked); setAcceptedDeliveryKey(e.target.checked ? deliveryAcceptanceKey : null); }} />I accept the</label>
                     <span><Link href={`/legal/delivery-disclaimer?version=${encodeURIComponent(DELIVERY_TERMS_VERSION)}`} target="_blank" rel="noopener noreferrer" className="font-medium text-[#edc7a1] underline underline-offset-4">delivery terms</Link>.</span>
                   </div>
                 </div>
@@ -1076,7 +1074,16 @@ export default function CheckoutPage() {
               {sharedTimesMismatch && <p role="alert" data-testid="checkout-shared-times-mismatch" className="mt-2 rounded-lg border border-amber-300/20 bg-amber-300/[.05] px-3 py-2 text-xs leading-relaxed text-amber-200">Items currently have different times. Choose a shared time below, or turn this option off to keep individual times.</p>}
               <section className={styles.scheduleSection} aria-labelledby="checkout-schedule-heading">
                 <div className={styles.scheduleHeading}><h3 id="checkout-schedule-heading">Your rental schedule</h3><span>Pickup, return &amp; delivery: {HOURS_SENTENCE} · London time</span></div>
-                <div className={styles.scheduleList}>{items.map((item,index)=><div className={styles.scheduleItem} key={`${item.listingId}|${item.start}|${index}`}><CartItemTimes item={item} customerEmail={email} delivery={fulfilment==="delivery"} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} unavailable={commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false} alternativesHref={needsScheduleAlternatives ? "#checkout-schedule-alternatives" : unavailableItems.length > 0 && !canRecover ? "#checkout-unavailable-alternatives" : "/cart"} quoteEnabled={checkout.enabled}/><div className={styles.schedulePrice}><CartThirdDayOffer item={item} currentTotal={currentQuote?.items[index]?.total ?? item.total} customerEmail={email} quoteEnabled={checkout.enabled}/></div></div>)}</div>
+                <div className={styles.scheduleList}>{items.map((item,index)=>{
+                  const replacementLeader=unavailableGroups.find(leader=>leader.listingId===item.listingId&&leader.start===item.start&&leader.end===item.end&&leader.pickupTime===item.pickupTime&&leader.returnTime===item.returnTime);
+                  const replacementIndex=replacementLeader?items.findIndex(candidate=>candidate.key===replacementLeader.key):-1;
+                  const alternativesHref=replacementIndex>=0&&!canRecover?`#checkout-alternatives-${replacementIndex}`:needsScheduleAlternatives?"#checkout-schedule-alternatives":unavailableItems.length>0&&!canRecover?"#checkout-unavailable-alternatives":"/cart";
+                  return <div className={styles.scheduleItem} key={`${item.listingId}|${item.start}|${index}`}>
+                    <CartItemTimes item={item} customerEmail={email} delivery={fulfilment==="delivery"} deliveryLegs={deliveryLegs} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} pickupClockHour={item.start <= rentalDay ? pickupClockHour : undefined} unavailable={!canRecover&&(commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false)} alternativesHref={alternativesHref} quoteEnabled={checkout.enabled}/>
+                    <div className={styles.schedulePrice}><CartThirdDayOffer item={item} currentTotal={currentQuote?.items[index]?.total ?? item.total} customerEmail={email} quoteEnabled={checkout.enabled}/></div>
+                    {replacementIndex===index&&!canRecover&&<div id={`checkout-alternatives-${index}`} data-testid="checkout-item-replacements" className="mt-3 scroll-mt-24"><ReplacementSets item={item} onReviewComponent={reviewComponent}/></div>}
+                  </div>;
+                })}</div>
               </section>
               {needsScheduleAlternatives && <section id="checkout-schedule-alternatives" aria-label="Schedule alternatives" className="mt-3 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4">
                 <h3 className="text-sm font-semibold text-amber-100">{sharedRentalTimes ? "No shared time fits this kit" : "Some items need a change"}</h3>
@@ -1095,7 +1102,7 @@ export default function CheckoutPage() {
                 </nav>
                 <label className="mt-4 flex items-start gap-2.5 text-sm leading-6 text-white/80">
                   <input data-testid="rental-agreement-checkbox" type="checkbox" checked={agreedToCurrentQuote} disabled={!agreementQuoteReady} onChange={e=>{const accepted=e.target.checked;setAgreed(accepted);agreementRequest.current=null;if(membership&&!account.me)setMembership({...membership,accountTermsAcceptedVersion:accepted?currentAccountTermsVersion:undefined,privacyNoticeAcceptedVersion:accepted?CURRENT_PRIVACY_NOTICE_VERSION:undefined});}} className={styles.agreementCheckbox}/>
-                  <span data-testid="saved-card-consent-text">{componentSelection && !replacementCheckout?"Your updated security terms are in the replacement quote. This agreement cannot yet be signed for a kit change.":!replacementCheckout && !savedCardQuoteReady?"I agree to the linked rental documents and Privacy Notice. Security terms are updating; checkout stays disabled until the current quote is ready.":setupIntentPolicy?`I agree to the linked rental terms and Privacy Notice${membership && !account.me ? ", including the current account Terms and Privacy Notice for membership setup" : ""}. I permit evidenced post-return claims up to ${formatGbp(futureChargeLimit)}. No funds are held upfront.`:cardHoldPolicy?`I agree to the linked rental terms${membership && !account.me ? ", including the current account Terms and Privacy Notice for membership setup" : ""} and a temporary card hold. This does not authorize later charges.`:`I have read the linked rental documents and Privacy Notice${membership && !account.me ? ", including the current account Terms and Privacy Notice for membership setup" : ""}, and agree to them and authorize my card for future damage, loss and late-fee payments.`}</span>
+                  <span data-testid="saved-card-consent-text">{componentSelection && !replacementCheckout?"Your updated security terms are in the replacement quote. This agreement cannot yet be signed for a kit change.":!replacementCheckout && !savedCardQuoteReady?currentQuote?"Checkout isn’t available for this quote yet. You cannot accept these terms or pay; contact the team if this continues.":"Review the linked rental documents and Privacy Notice. Your rental total and security terms are still being confirmed; you can agree once the current quote is ready.":setupIntentPolicy?`I agree to the linked rental terms and Privacy Notice${membership && !account.me ? ", including the current account Terms and Privacy Notice for membership setup" : ""}. I permit evidenced post-return claims up to ${formatGbp(futureChargeLimit)}. No funds are held upfront.`:cardHoldPolicy?`I agree to the linked rental terms${membership && !account.me ? ", including the current account Terms and Privacy Notice for membership setup" : ""} and a temporary card hold. This does not authorize later charges.`:`I have read the linked rental documents and Privacy Notice${membership && !account.me ? ", including the current account Terms and Privacy Notice for membership setup" : ""}, and agree to them and authorize my card for future damage, loss and late-fee payments.`}</span>
                 </label>
                 {!componentSelection && savedCardQuoteReady && setupIntentPolicy && <details data-testid="claim-consent-details" className={`${styles.agreementDetail} group ml-7 mt-2 rounded-lg border border-white/10 bg-white/[.025] px-3 py-2 text-xs text-white/55`}>
                   <summary className="flex cursor-pointer list-none select-none items-center justify-between gap-3 text-accent-300 [&::-webkit-details-marker]:hidden"><span className="inline-flex min-w-0 items-center gap-2"><svg data-testid="claim-consent-glyph" className={styles.detailGlyph} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.35" aria-hidden="true"><circle className={styles.glyphOrbit} cx="12" cy="12" r="10" strokeDasharray="4 6"/><path d="M8 6.5h8v11l-4-2.2-4 2.2v-11Z"/><path className={styles.glyphMark} d="M10 10h4M10 12.8h4" strokeLinecap="round"/></svg><span>Claim timing & details</span></span><svg data-testid="agreement-disclosure-chevron" className="h-4 w-4 shrink-0 transition-transform duration-300 ease-out group-open:rotate-180 motion-reduce:transition-none" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m5 7.5 5 5 5-5"/></svg></summary>
@@ -1174,8 +1181,8 @@ export default function CheckoutPage() {
               <div data-testid="checkout-secondary-charges" className="space-y-2">
                 {!!membership && <Row label={membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"} value={currentQuote?.membershipFee ?? 0} muted />}
                 <section data-testid="refundable-security" data-quote-current={currentQuote ? "true" : "false"} className="mt-3 rounded-xl border border-white/10 bg-white/[.015] p-3">
-                  <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{!checkout.enabled?"Checkout paused":savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':'Quote updating'}</h3>
-                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No upfront charge. Later claims follow your rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:<>{previousDepositAmount>0&&<Row label="Previous refundable deposit" value={previousDepositAmount} muted/>}{previousCardHoldAmount>0&&<Row label="Previous card authorisation" value={previousCardHoldAmount} muted/>}<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">{previousSecurityQuote?"Security terms are updating. Payment stays disabled until the new quote is ready.":"Calculating security terms. Payment stays disabled until the quote is ready."}</p></>}
+                  <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{!checkout.enabled?"Checkout paused":savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':currentQuote?"Checkout unavailable":"Rental security"}</h3>
+                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No deposit, payment or card hold is taken now. Your card is saved only for a documented claim allowed by the rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:currentQuote?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Checkout isn’t available for this quote yet. Payment remains disabled; please contact the team if this continues.</p>:<p role="status" data-testid="checkout-security-quote-status" className="text-xs leading-relaxed text-white/55">Updating price…</p>}
                 </section>
               </div>
               <hr className="receipt-sep" />
@@ -1189,17 +1196,17 @@ export default function CheckoutPage() {
             </>}
             {componentSelection && (replacementSummary ? <div data-testid="replacement-summary-accepted" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70"><div className="flex justify-between gap-3"><span>Accepted kit change · total due</span><strong className="text-white">{formatGbp(replacementSummary.amounts.totalDuePence / 100)}</strong></div><p className="mt-1 text-xs">Equipment value {formatGbp(replacementSummary.security.equipmentValuePence / 100)} · saved-card limit {formatGbp(replacementSummary.security.savedCardLimitPence / 100)} · card hold {formatGbp(replacementSummary.security.holdPence / 100)}</p><p className="mt-1 text-xs">{replacementCheckout ? "This quote does not reserve equipment. Availability is checked again before payment." : "This quote does not reserve equipment. Signing and payment are not available for this change yet."}</p></div> : <p data-testid="replacement-summary-pending" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70">Your original prices and security terms no longer apply. Review the updated quote below.</p>)}
             {checkout.enabled && !componentSelection && quoteError && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{quoteError}</div>}
-            {!componentSelection && currentQuote && !currentQuote.quoteProof && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">We can’t secure this quote right now. Please try again later or contact the team.</div>}
+            {!componentSelection && unsignedDeliveryEstimate && <p role="status" className="mt-3 text-xs text-white/65">Add your delivery address to continue.</p>}
+            {!componentSelection && quoteProofUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">We can’t secure this quote right now. Please try again later or contact the team.</div>}
             {err && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
-            {!!items.length&&!stock.needsTimes&&!stock.invalidTimeOrder&&<div className="mt-4"><CartStockNotice ready={stock.ready} checking={stock.checking} error={stock.error} onRetry={()=>void stock.recheck()}/></div>}
-            {((checkout.enabled && quoteError) || err || stock.error || (currentQuote && !currentQuote.quoteProof)) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
+            {!!items.length&&!stock.needsTimes&&!stock.invalidTimeOrder&&<div className="mt-4"><CartStockNotice ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} onRetry={()=>void stock.recheck()}/></div>}
+            {((checkout.enabled && quoteError) || err || stock.error || quoteProofUnavailable) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
             {invalidTimeOrder&&<p role="status" className="mt-4 text-sm text-amber-200">Choose a return time later than pickup, or a later return date in your basket.</p>}
-            {availabilityBlocked&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">Some gear is unavailable. <Link href="/cart" className="underline">Review your basket and switch to an available alternative</Link>.</p>}
-            {unavailableItems.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Unavailable items and replacement sets">
-              <h3 className="text-sm font-semibold text-amber-100">Unavailable for these rental dates</h3>
+            {availabilityBlocked&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">{hasUnavailableListings ? "Some gear in your kit can’t be rented. Choose an available replacement or remove it before payment." : "Some gear is unavailable for these dates. Choose a checked replacement below or shift it to the next available time; the rest of your basket stays in place."}</p>}
+            {unavailableItems.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Other available rental times">
+              <h3 className="text-sm font-semibold text-amber-100">Try another rental time</h3>
               <NextAvailableRentalOptions lineIndices={unavailableLineIndices} quoteEnabled={checkout.enabled} />
-              <p className="mt-2 text-xs leading-5 text-white/55">You can shift one item to its next checked time above, or choose a checked replacement set below. The rest of your basket stays in place.</p>
-              <div className="mt-3 grid gap-3">{unavailableGroups.map(item => <ReplacementSets key={item.key} item={item} onReviewComponent={reviewComponent} />)}</div>
+              <p className="mt-2 text-xs leading-5 text-white/55">Any replacement suggestions appear directly under the affected item above. Your other basket items stay in place.</p>
             </section>}
             {reviewComponent && replacementInput && replacementInputKey && <ComponentReplacementReview key={replacementInputKey} input={replacementInput} onAccepted={quote => { if (activeReplacementInputKey.current === replacementInputKey) setAcceptedReplacement(quote ? { inputKey: replacementInputKey, quote } : null); }} onClose={() => { setAcceptedReplacement(null); setComponentSelection(null); }} />}
             {componentSelection && (!reviewComponent || !replacementInput) && <p role="status" className="mt-3 text-xs text-amber-200">Your kit change needs updated details. <button type="button" onClick={() => setComponentSelection(null)} className="underline">Remove kit change</button></p>}

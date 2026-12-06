@@ -4,7 +4,7 @@ import { normalizeRentalDateTimestamp } from "../../shared/rentalLineTimes";
 import type { CartItem } from "@/components/cart/CartProvider";
 
 type BasketLine = { key: string; listingId: string; start: string; end: string; pickupTime?: string; returnTime?: string; offerType?: string };
-type PublicListing = { _id: string; slug: string; title: string; heroImage: string | null; imageSources?: string[]; depositAmount?: number; marketingOnly?: boolean };
+type PublicListing = { _id: string; slug: string; title: string; heroImage: string | null; imageSources?: string[]; depositAmount?: number; marketingOnly?: boolean; minimumRentalDays?: number };
 type QuotedLine = { listingId: string; start: number; end: number; pickupTime?: string; returnTime?: string; offerType?: string; total: number };
 
 function identity(line: { listingId: string; start: number; end: number; pickupTime?: string; returnTime?: string; offerType?: string }) {
@@ -33,7 +33,7 @@ export function hydrateVersionedBasket(lines: BasketLine[], listings: PublicList
     const days = rentalPricingDays(start, end, line.pickupTime, line.returnTime);
     const deposit = listing.depositAmount;
     if (typeof deposit !== "number" || !Number.isFinite(deposit) || deposit < 0 || !Number.isSafeInteger(Math.round(deposit * 100))) throw Error("Your basket needs a fresh value check.");
-    return { ...line, start: new Date(start).toISOString().slice(0, 10), end: new Date(end).toISOString().slice(0, 10), slug: listing.slug, title: listing.title, heroImage: listing.heroImage, imageSources: listing.imageSources, marketingOnly: listing.marketingOnly, days, total: price.total, perDay: Math.round(price.total / days * 100) / 100, deposit };
+    return { ...line, start: new Date(start).toISOString().slice(0, 10), end: new Date(end).toISOString().slice(0, 10), slug: listing.slug, title: listing.title, heroImage: listing.heroImage, imageSources: listing.imageSources, marketingOnly: listing.marketingOnly, minimumRentalDays: listing.minimumRentalDays, days, total: price.total, perDay: Math.round(price.total / days * 100) / 100, deposit };
   });
   if (priced.size) throw Error("Your basket needs a fresh price check.");
   return items;

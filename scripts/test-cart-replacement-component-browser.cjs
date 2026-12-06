@@ -127,7 +127,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.equal(preview.buttons,0,'read-only component preview cannot imply acceptance or payment');
       assert.equal(await browser.evaluate("window.__queryArgs.args.scope"), 'single', 'The preview checks the same single row that checkout will review');
       fs.writeFileSync(`/tmp/dbc-component-preview-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
-      assert.equal(before.button, "Switch to this");
+      assert.equal(before.button, "Replace this item");
       await browser.evaluate(`document.querySelector('button.btn-primary').click()`);
       for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[role=alert]')"); attempt++) await wait(50);
       const stale = await browser.evaluate(`({copy:document.querySelector('[role=alert]')?.innerText,items:window.__cartSnapshot})`);
@@ -179,7 +179,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     }
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?multi` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('button.btn-primary')"); attempt++) await wait(50);
-    assert.equal(await browser.evaluate("document.querySelector('button.btn-primary').innerText"), "Replace with 2 items", "the control names its actual replacement action");
+    assert.equal(await browser.evaluate("document.querySelector('button.btn-primary').innerText"), "Replace with 2-item kit", "the control names its actual replacement action");
     fs.writeFileSync("/tmp/dbc-cart-multi-replacement-390.png", Buffer.from((await browser.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
     await browser.evaluate("document.querySelector('button.btn-primary').click()");
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.__cartSnapshot?.length===3"); attempt++) await wait(50);

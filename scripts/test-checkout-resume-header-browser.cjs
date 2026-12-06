@@ -22,9 +22,16 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
  const photoRequests={};const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=','base64');
  const server=http.createServer((req,res)=>{if(req.url?.startsWith('/avatar-')){photoRequests[req.url]=(photoRequests[req.url]??0)+1;res.setHeader('Cache-Control','no-store');if(req.url==='/avatar-fail.png'||(req.url==='/avatar-retry.png'&&photoRequests[req.url]===1)){res.statusCode=503;return res.end()}res.setHeader('Content-Type','image/png');return res.end(png)}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles.find(file=>file.path.endsWith('.js')).text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css+'\n'+(bundle.outputFiles.find(file=>file.path.endsWith('.css'))?.text??''))}res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:white;font-family:Arial}</style><div id="root"></div><script src="/bundle.js"></script>')});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
- const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-resume-header-'));const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-resume-header-'));
+ const browserPath=process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||'/usr/bin/google-chrome';
+ const chrome=spawn(browserPath,['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+ let browser, launchError;
+ chrome.on('error',error=>{launchError=error});
+ const browserClosed=new Promise(resolve=>chrome.once('close',resolve));
  try{
-  let port;for(let attempt=0;attempt<100&&!port;attempt++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]}catch{await wait(100)}}assert(port);
+  let port;for(let attempt=0;attempt<100&&!port;attempt++){if(launchError||chrome.exitCode!==null||chrome.signalCode!==null)break;try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]}catch{await wait(100)}}
+  if(launchError)throw launchError;
+  assert(port,`Browser did not start: ${browserPath} (${chrome.exitCode??chrome.signalCode??'timed out'})`);
   process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect('about:blank');await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}`});
   for(let attempt=0;attempt<100&&!await browser.evaluate('!!window.renderFixture');attempt++)await wait(50);
   const run=async expression=>{await browser.evaluate(expression);await wait(100)};
@@ -38,13 +45,30 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   assert.equal(await browser.evaluate(`sessionStorage.getItem('dbc_checkout_resume_v1')===window.resumeBeforePending`),true,'an unresolved token cannot rewrite the guest marker');
   await run(`fixture.pendingToken=false;fixture.path='/gear';renderFixture()`);
   assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),true,'the correct guest resume returns after the token clears');
-  for(const width of [320,390,1440]){
+  for(const width of [320,390,768,1024,1440]){
    await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await wait(200);
-   const geometry=await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="continue-checkout"]'),kit=document.querySelector('[aria-label="Open kit"]'),menu=document.querySelector('[aria-label="Open menu"]'),logo=document.querySelector('header a');const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}};return {button:rect(button),kit:rect(kit),menu:rect(menu),logo:rect(logo),scroll:document.documentElement.scrollWidth}})()`);
-   assert(geometry.button.left>=0&&geometry.button.right<=width&&geometry.button.top>=geometry.kit.bottom&&geometry.kit.right<=geometry.menu.left&&geometry.scroll<=width,JSON.stringify({width,geometry}));
+   if(width>=768){
+    const geometry=await browser.evaluate(`(()=>{const button=document.querySelector('[data-resume-placement="desktop-nav"]'),gear=document.querySelector('a[href="/gear"]'),brand=document.querySelector('header a[href="/"]'),partner=document.querySelector('header .f7-lockup'),rect=e=>e.getBoundingClientRect();return{adjacent:gear?.nextElementSibling===button,sameRow:!!button&&!!gear&&Math.abs((rect(button).top+rect(button).bottom-rect(gear).top-rect(gear).bottom)/2)<3,visible:!!button&&button.getClientRects().length>0,brandFits:Math.max(rect(brand).right,rect(partner).right)+4<=rect(gear).left,left:rect(button).left,right:rect(button).right,scroll:document.documentElement.scrollWidth}})()`);
+    assert(geometry.adjacent&&geometry.sameRow&&geometry.visible&&geometry.brandFits&&geometry.left>=0&&geometry.right<=width&&geometry.scroll<=width,JSON.stringify({width,geometry}));
+   }else{
+    assert.equal(await browser.evaluate(`document.querySelector('[data-resume-placement="desktop-nav"]')?.getClientRects().length??0`),0,'The desktop resume link stays out of the phone header');
+    await run(`document.querySelector('[aria-label="Open menu"]').click()`);
+    for(let attempt=0;attempt<30&&!await browser.evaluate(`!!document.querySelector('[data-resume-placement="mobile-menu"]')`);attempt++)await wait(50);
+    await wait(650);
+    const geometry=await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),button=menu?.querySelector('[data-resume-placement="mobile-menu"]'),gear=menu?.querySelector('a[href="/gear"]'),rect=e=>e.getBoundingClientRect();return{adjacent:gear?.nextElementSibling===button,afterGear:!!button&&!!gear&&rect(button).top>=rect(gear).bottom,left:rect(button).left,right:rect(button).right,height:rect(button).height,scroll:document.documentElement.scrollWidth}})()`);
+    assert(geometry.adjacent&&geometry.afterGear&&geometry.left>=0&&geometry.right<=width&&geometry.height>=56&&geometry.scroll<=width,JSON.stringify({width,geometry}));
+   }
    const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-header-${width}.png`,Buffer.from(image.data,'base64'));
+   if(width<768) {
+    await browser.evaluate(`document.querySelector('[data-mobile-menu-close]').click()`);
+    await wait(350);
+   }
   }
+  await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]});
+  const resumeMotion=`(()=>{const link=document.querySelector('[data-testid="continue-checkout"]');const text=getComputedStyle(link);return {opacity:text.opacity,textAnimation:text.animationName,highlightAnimation:getComputedStyle(link,'::before').animationName}})()`;
+  assert.deepEqual(await browser.evaluate(resumeMotion),{opacity:'1',textAnimation:'none',highlightAnimation:'pulse'},'Only the highlight pulses while the link text stays at full contrast');
   await browser.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+  assert.deepEqual(await browser.evaluate(resumeMotion),{opacity:'1',textAnimation:'none',highlightAnimation:'none'});
   assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('[data-testid="continue-checkout"]')).animationName`),'none');
   await run(`document.querySelector('[data-testid="continue-checkout"]').focus()`);assert.equal(await browser.evaluate(`document.activeElement?.dataset.testid`),'continue-checkout');
   await run(`window.originalNow=Date.now;const initial=Date.now();Date.now=()=>initial+86400001;document.dispatchEvent(new Event('visibilitychange'))`);
@@ -69,5 +93,5 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   await run(`fixture.path='/admin';fixture.role='admin';fixture.avatar='/avatar-private.png';renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'admin management never exposes renter resume');assert.equal(photoRequests['/avatar-private.png'],undefined,'The admin shell never fetches the supplied renter image');
   await run(`fixture.role=null;renderFixture()`);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'admin login using the public header also hides renter resume');
   console.log('PASS real SiteHeader fixture: resume visibility, changed and empty cart, geometry, focus and reduced motion.');
- }finally{try{browser?.close()}catch{}chrome.kill();await new Promise(resolve=>chrome.exitCode!==null?resolve():chrome.once('exit',resolve));server.close();await wait(1000);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200})}
+ }finally{try{browser?.close()}catch{}if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();await browserClosed;server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:200})}
 })().catch(error=>{console.error(error);process.exitCode=1});

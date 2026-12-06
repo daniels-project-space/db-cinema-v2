@@ -12,6 +12,8 @@ import { bump } from "./rateLimit";
 // These coordinates are a pricing origin, not a promise of a precise meeting pin.
 const ORIGIN = { lat: 51.5095, lng: -0.1281 };
 const MAX_KM = 30;
+const POSTCODE_LOOKUP_TIMEOUT_MS = 4_000;
+const POSTCODE_LOOKUP_UNAVAILABLE = "Postcode lookup is temporarily unavailable. Try again or choose pickup.";
 
 // v1 zone × vehicle ONE-WAY bands (£ min/max).
 const PRICING: Record<string, [number, number][]> = {
@@ -94,11 +96,12 @@ async function quoteDelivery(
     if (!pc) return { ok: false, reason: "Enter a full UK postcode" };
     let res: any;
     try {
-      const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`);
-      if (!r.ok) return { ok: false, reason: "We couldn't find that postcode" };
+      const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`, { signal: AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS) });
+      if (r.status === 404) return { ok: false, reason: "We couldn't find that postcode" };
+      if (!r.ok) return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE };
       res = (await r.json())?.result;
     } catch {
-      return { ok: false, reason: "Postcode lookup failed, try again" };
+      return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE };
     }
     if (typeof res?.latitude !== "number" || !Number.isFinite(res.latitude) || Math.abs(res.latitude) > 90 ||
         typeof res?.longitude !== "number" || !Number.isFinite(res.longitude) || Math.abs(res.longitude) > 180)

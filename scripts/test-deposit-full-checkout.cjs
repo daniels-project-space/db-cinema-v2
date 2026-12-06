@@ -1,10 +1,13 @@
 const captured=[];
 const {createHash}=require('node:crypto');const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');const {stagePhoto}=require('./lib/checkoutPhotoFixture.cjs');
 const sessions=new Map(),trace=[];let creates=0,retrieves=0,sourceOk=true,sessionStatus='open',sessionMismatch=false,transportError=false;
+const webhooks = new (require('stripe'))('sk_test_fixture').webhooks;
+const receivedPayments = new Map();
 class StripeFixture {
+ webhooks = webhooks;
  static errors={StripeInvalidRequestError:class extends Error{}};
  paymentMethodConfigurations={retrieve:async()=>({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
- paymentIntents={retrieve:async id=>({id,status:'succeeded',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture'})};
+ paymentIntents={retrieve:async id=>({id,status:'succeeded',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture',...receivedPayments.get(id)})};
  paymentMethods={retrieve:async id=>({id,type:'card',customer:'cus_fixture'})};
  checkout={sessions:{create:async params=>{creates++;captured.push(params);const s={id:'cs-fixture-'+creates,status:'open',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata};sessions.set(s.id,s);return s},retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}}}};
 }
@@ -85,5 +88,141 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
  await bookings.saveInitialInvoiceSnapshot.handler(ctx,{bookingId:centsBooking._id,snapshot});
  assert.equal(centsBooking.invoiceSnapshot.lineItems[0].lineTotal,23,'Issued invoice snapshot preserves the rounded-up rental price');
  assert.equal(centsBooking.invoiceSnapshot.total,73,'Issued invoice snapshot total reconciles exactly with Stripe');
+ process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED = 'true';
+ const delivery = h.load('convex/delivery.ts');
+ const savedCardState = h.load('convex/savedCardState.ts');
+ const bookingStockClaims = h.load('convex/bookingStockClaims.ts');
+ const { DELIVERY_TERMS_VERSION } = h.load('shared/rentalAgreement.ts');
+ const stockFetch = global.fetch;
+ global.fetch = async (target, options) => target === 'https://api.postcodes.io/postcodes/SW1A1AA'
+   ? { ok: true, json: async () => ({ result: { latitude: 51.5034, longitude: -0.1276, region: 'London' } }) }
+   : stockFetch(target, options);
+ const deliveryCtx = {
+   ...ctx,
+   runAction: async (ref, params) => {
+     if (ref === 'delivery.quote') return delivery.quote.handler(deliveryCtx, params);
+     if (ref === 'checkout.prepareSavedCard') return checkout.prepareSavedCard.handler(deliveryCtx, params);
+     if (ref === 'rmv2_webhook.push') {
+       const pending = await h.db.get(params.bookingId);
+       assert.equal(pending.status, 'pending_verification');
+       assert(h.tables.get('reservations').some(row => row.bookingId === params.bookingId && row.status === 'hold'));
+       return { ok: true };
+     }
+     return ctx.runAction(ref, params);
+   },
+   runQuery: (ref, params) => ref === 'delivery.specsFor' ? delivery.specsFor.handler(deliveryCtx, params)
+     : ref === 'savedCardState.context' ? savedCardState.context.handler(deliveryCtx, params)
+     : ref === 'settings.get' ? { acceptingOrders: true, rentalCheckoutEnabled: true, deliveryMarginPct: 0 }
+     : ctx.runQuery(ref, params),
+   runMutation: (ref, params) => ref === 'bookingStockClaims.prepare' ? bookingStockClaims.prepare.handler(deliveryCtx, params)
+     : ref.startsWith('savedCardState.') ? savedCardState[ref.split('.')[1]].handler(deliveryCtx, params)
+     : ctx.runMutation(ref, params),
+ };
+ let oneWayFee;
+ for (const [index, deliveryLegs] of ['one_way', 'round_trip'].entries()) {
+   const day = centsStart + (index + 1) * 5 * 86400000;
+   const order = structuredClone(args);
+   order.items[0].start = day;
+   order.items[0].end = day;
+   order.fulfilment = 'delivery';
+   order.deliveryLegs = deliveryLegs;
+   order.address = '1 Test Delivery Street, London SW1A  1AA';
+   order.deliveryPostcode = 'SW1A 1AA';
+   order.customer.email = index === 0 ? 'guest-courier@example.invalid' : centsAccount.email;
+   if (index === 1) order.token = centsToken;
+   order.checkoutPhotoCapability = stagePhoto(h, order.customer.email).capability;
+   order.agreement.requestId = 'fixture-courier-checkout-' + deliveryLegs.replace('_', '-');
+   order.agreement.deliveryAccepted = true;
+   order.agreement.documents = [
+     ...legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION),
+     { kind: 'delivery-disclaimer', version: DELIVERY_TERMS_VERSION },
+   ];
+   const quoteInput = {
+     items: order.items, token: order.token, customerEmail: order.customer.email, fulfilment: order.fulfilment,
+     pickupTime: order.pickupTime, returnTime: order.returnTime, deliveryLegs, deliveryPostcode: order.deliveryPostcode,
+   };
+   const quote = await checkout.priceQuote.handler(deliveryCtx, { ...quoteInput, address: order.address });
+   assert.equal(typeof quote.quoteProof, 'string', 'Matching delivery address authorizes a signed quote');
+   assert.equal(quote.securityPolicyVersion, policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
+   assert.equal(quote.depositAmount, 0);
+   assert.equal(quote.depositHoldAmount, 0);
+   assert(quote.deliveryFee > 0);
+   if (index === 0) oneWayFee = quote.deliveryFee;
+   else assert.equal(quote.deliveryFee, oneWayFee * 2, 'The same courier load and postcode cost twice as much for two legs');
+   order.deliveryFee = quote.quotedDeliveryFee;
+   order.expectedTotalDue = quote.combinedTotalDue;
+   order.expectedSavedCardLimit = quote.savedCardLimit;
+   order.expectedQuoteProof = quote.quoteProof;
+   const previousCount = captured.length;
+   const previousBookings = h.tables.get('bookings').length;
+   const estimate = await checkout.priceQuote.handler(deliveryCtx, quoteInput);
+   assert.equal(estimate.deliveryFee, quote.deliveryFee);
+   assert.equal(estimate.quoteProof, undefined, 'Addressless estimate cannot authorize payment');
+   await assert.rejects(checkout.start.handler(deliveryCtx, {
+     ...order, items: order.items.map(item => ({ ...item, pickupTime: "18:00", returnTime: "17:00" })),
+   }), error => error?.data?.code === "RENTAL_TIME_ORDER_INVALID");
+   await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, address: '1 Test Delivery Street, London WC2N 5DU' }), error => error?.data?.code === 'DELIVERY_ADDRESS_MISMATCH' && /same postcode/i.test(error.data.message));
+   await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, deliveryFee: order.deliveryFee + 1 }), error => error?.data?.code === 'DELIVERY_QUOTE_CHANGED');
+   await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, expectedQuoteProof: estimate.quoteProof }), error => error?.data?.code === 'CHECKOUT_TERMS_CHANGED');
+   assert.equal(captured.length, previousCount, 'Rejected delivery requests never create a Stripe session');
+   assert.equal(h.tables.get('bookings').length, previousBookings, 'Rejected delivery requests never create a booking');
+
+   const result = await checkout.start.handler(deliveryCtx, order);
+   assert(result.url);
+   const payment = captured.at(-1);
+   const booking = h.tables.get('bookings').find(row => row.stripeCheckoutSessionId === result.sessionId);
+   assert(booking);
+   assert.equal(booking.fulfilment, 'delivery');
+   assert.equal(booking.deliveryLegs, deliveryLegs);
+   assert.equal(booking.accountId, index === 0 ? undefined : centsAccount._id);
+   assert.equal(booking.deliveryFee, quote.deliveryFee);
+   const agreed = JSON.parse(booking.agreementSnapshot).particulars;
+   assert.equal(agreed.deliveryTermsAccepted, true);
+   assert.equal(agreed.deliveryLegs, deliveryLegs);
+   assert.equal(agreed.address, order.address);
+   assert.deepEqual(booking.lineItems.map(line => [line.start, line.end, line.pickupTime, line.returnTime]), [[day, day, order.pickupTime, order.returnTime]]);
+   const deliveryLabel = index === 0 ? 'One-way delivery · ' : 'Delivery & collection · ';
+   const courierLines = payment.line_items.filter(line => line.price_data.product_data.name.startsWith(deliveryLabel));
+   assert.equal(courierLines.length, 1, 'Single rental period gets one correctly labelled courier line');
+   assert.equal(courierLines[0].price_data.unit_amount, quote.deliveryFee * 100);
+   const totalPence = Math.round(quote.combinedTotalDue * 100);
+   assert.equal(payment.line_items.reduce((sum, line) => sum + line.price_data.unit_amount * line.quantity, 0), totalPence);
+   const paymentIntentId = 'pi-delivery-' + deliveryLegs;
+   receivedPayments.set(paymentIntentId, { amount_received: totalPence, currency: 'gbp' });
+   const body = JSON.stringify({
+     id: 'evt-delivery-' + deliveryLegs, type: 'checkout.session.completed',
+     data: { object: {
+       id: result.sessionId, metadata: payment.metadata, status: 'complete', mode: 'payment',
+       payment_status: 'paid', amount_total: totalPence, currency: 'gbp',
+       customer: 'cus_fixture', customer_details: { email: order.customer.email }, payment_intent: paymentIntentId,
+     } },
+   });
+   const sig = webhooks.generateTestHeaderString({ payload: body, secret: process.env.STRIPE_WEBHOOK_SECRET });
+   assert.equal(await checkout.stripeWebhook.handler(deliveryCtx, { body: body + ' ', sig }), false, 'Tampering invalidates the Stripe HMAC');
+   assert.equal(booking.status, 'pending_payment');
+   assert.equal(booking.checkoutPaidAt, undefined, 'An invalid webhook never records a receipt');
+   assert.equal(await checkout.stripeWebhook.handler(deliveryCtx, { body, sig }), true);
+   assert.equal(booking.status, 'pending_verification');
+   assert.equal(booking.checkoutPaymentAmountPence, totalPence);
+   assert.equal(booking.stripePaymentIntentId, paymentIntentId);
+   assert.equal(booking.savedCardStatus, 'saved');
+   const readHolds = () => h.tables.get('reservations').filter(row => row.bookingId === booking._id && row.status === 'hold');
+   const readVerificationNotices = () => (h.tables.get('rental_email_deliveries') ?? [])
+     .filter(row => row.bookingId === booking._id && ['paid_verification', 'verification_reminder'].includes(row.kind));
+   const holds = structuredClone(readHolds());
+   assert.equal(holds.length, 1, 'A paid delivery booking retains its stock hold');
+   assert.equal(holds[0].holdExpiresAt, undefined, 'A paid stock hold no longer has the unpaid expiry');
+   const notices = structuredClone(readVerificationNotices());
+   assert.equal(notices.length, 2, 'Payment records one notice and one verification reminder');
+   const checkoutPaidAt = booking.checkoutPaidAt;
+   assert.equal(await checkout.stripeWebhook.handler(deliveryCtx, { body, sig }), true, 'Stripe redelivery is acknowledged');
+   assert.equal(booking.status, 'pending_verification');
+   assert.equal(booking.checkoutPaidAt, checkoutPaidAt);
+   assert.equal(h.tables.get('bookings').length, previousBookings + 1);
+   assert.equal(captured.length, previousCount + 1);
+   assert.deepEqual(readHolds(), holds, 'A duplicate paid webhook cannot duplicate or shorten a stock hold');
+   assert.deepEqual(readVerificationNotices(), notices, 'A duplicate paid webhook cannot create new verification notices');
+ }
  console.log('PASS actual new-policy quote → checkout → paid pending-verification state: plain, refund credit, paid member and referral; exact v14 acceptance, £50 cash always protected, saved-card reuse, truthful Stripe text and physical allocation. Synthetic transport/data only.');
+ console.log('PASS guest one-way and signed-in round-trip delivery: matching address proof, exact courier charge and label, signed terms and dates, paid pending-verification booking and held stock, with Stripe HMAC verification and safe duplicate webhook replay. Synthetic transport/data only.');
 }finally{global.fetch=realFetch}})().catch(e=>{console.error(e);process.exitCode=1});

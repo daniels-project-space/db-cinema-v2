@@ -4,12 +4,14 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useState,
   useRef,
   useCallback,
   ReactNode, SetStateAction,
 } from "react";
-import { useAction, useConvex, useMutation, useQuery } from "convex/react";
+import { useAction, useConvex, useMutation, useQueries, useQuery, type RequestForQueries } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useCheckoutStatus } from "./CheckoutStatus";
@@ -51,6 +53,7 @@ export type CartItem = {
   heroImage: string | null;
   imageSources?: string[];
   marketingOnly?: boolean;
+  minimumRentalDays?: number;
   start: string;
   end: string;
   pickupTime?: string;
@@ -180,7 +183,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const listing = media.get(item.listingId);
     const sources = listing?.imageSources ?? [];
     const refreshed = refreshMissingCartValue(item, listing);
-    return listing ? { ...refreshed, ...(sources.length ? { heroImage: sources[0], imageSources: sources } : {}), marketingOnly: listing.marketingOnly } : refreshed;
+    return listing ? { ...refreshed, ...(sources.length ? { heroImage: sources[0], imageSources: sources } : {}), marketingOnly: listing.marketingOnly, minimumRentalDays: listing.minimumRentalDays } : refreshed;
   });
   const latestItems = useRef(items);
   latestItems.current = items;
@@ -430,7 +433,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const renderedRecoveryBasket=useRef("");
   renderedRecoveryBasket.current=recoveryBasketKey(JSON.parse(recoveryLines));
   const syncRecovery = useMutation(api.checkoutRecovery.sync);
-  const currentRecovery = useQuery(api.checkoutRecovery.mine, account.token && account.me ? { token: account.token } : "skip");
+  const recoveryToken = account.me ? account.token : null;
+  const recoveryQueries = useMemo((): RequestForQueries => {
+    if (!recoveryToken) return {};
+    return { recovery: { query: api.checkoutRecovery.mine, args: { token: recoveryToken } } };
+  }, [recoveryToken]);
+  const { recovery } = useQueries(recoveryQueries);
+  const currentRecovery = recovery instanceof Error ? undefined : recovery as FunctionReturnType<typeof api.checkoutRecovery.mine> | undefined;
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoveryConflict,setRecoveryConflict] = useState(false);
   const [recoveryNeedsConsent,setRecoveryNeedsConsent] = useState(false);

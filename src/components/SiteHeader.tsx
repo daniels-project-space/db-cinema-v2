@@ -8,7 +8,7 @@ import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useCart } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
@@ -217,7 +217,7 @@ export function SiteHeader() {
                 Rentals
               </span>
             </Link>
-            <span aria-hidden className="site-collab-separator select-none text-lg font-light text-white/25">
+            <span aria-hidden className="site-collab-separator hidden select-none text-lg font-light text-white/25 lg:inline">
               ×
             </span>
             {/* The coin doesn't sit alone any more: hovering slides it right to
@@ -225,7 +225,7 @@ export function SiteHeader() {
                 arrives just behind. The whole lockup is the target, so the
                 words are clickable rather than only the coin. */}
             <button
-              className="f7-lockup"
+              className="f7-lockup max-lg:hidden!"
               data-open={hover === "f7" || intro}
               // Hovering hands control back immediately — a pointer should never
               // wait on the intro's leisurely timing.
@@ -277,15 +277,17 @@ export function SiteHeader() {
               {DESKTOP_NAV.map((n) => {
                 const active = pathname === n.href || pathname.startsWith(n.href + "/");
                 return (
-                  <Link
-                    key={n.href}
-                    href={n.href}
-                    className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${
-                      active ? "active text-white" : "text-white/55 hover:text-white"
-                    }`}
-                  >
-                    {n.label}
-                  </Link>
+                  <Fragment key={n.href}>
+                    <Link
+                      href={n.href}
+                      className={`nav-link px-1 py-2 text-[15px] font-medium transition-colors ${
+                        active ? "active text-white" : "text-white/55 hover:text-white"
+                      }`}
+                    >
+                      {n.label}
+                    </Link>
+                    {n.href === "/gear" && <CheckoutResumeControl placement="desktop-nav" />}
+                  </Fragment>
                 );
               })}
             </div>
@@ -311,7 +313,7 @@ export function SiteHeader() {
                     {messageBadge}
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <AccountFrame tier={memberTier?.key}><ChatAvatar sender="renter" photo={avatar} name={me.name || me.email} className="!h-7 !w-7" /></AccountFrame>
-                    <span className="max-w-[90px] truncate text-sm text-white/80" title={me.name || me.email}>
+                    <span className="hidden max-w-[90px] truncate text-sm text-white/80 lg:inline" title={me.name || me.email}>
                       {me.name || me.email.split("@")[0]}
                     </span>
                   </button>
@@ -461,7 +463,6 @@ export function SiteHeader() {
             </button>
           </nav>
         </div>
-        <CheckoutResumeControl />
       </header>
 
       {/* mobile menu — full-screen sheet with staggered links */}
@@ -529,15 +530,17 @@ export function SiteHeader() {
               );
             }
             return (
-              <Link
-                key={n.href + n.label}
-                href={n.href}
-                onClick={() => closeMobileMenu()}
-                className={`group flex min-h-14 items-center justify-between gap-4 border-b border-white/[0.08] py-3${enterClass}`}
-                style={style}
-              >
-                {content}
-              </Link>
+              <Fragment key={n.href + n.label}>
+                <Link
+                  href={n.href}
+                  onClick={() => closeMobileMenu()}
+                  className={`group flex min-h-14 items-center justify-between gap-4 border-b border-white/[0.08] py-3${enterClass}`}
+                  style={style}
+                >
+                  {content}
+                </Link>
+                {mobile && n.href === "/gear" && <CheckoutResumeControl placement="mobile-menu" />}
+              </Fragment>
             );
           })}
         </nav>

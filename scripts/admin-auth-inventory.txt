@@ -398,6 +398,7 @@ call src/components/booking/BookingPanel.tsx:waitlist.add
 call src/components/booking/GearDetailAlternatives.tsx:cartReplacements.sets
 call src/components/booking/useCalendarStock.ts:availability.forCalendar
 call src/components/booking/useCalendarStock.ts:sync.refreshCalendarStock
+call src/components/cart/BasketRecoveryConsent.tsx:checkoutRecovery.mineGuest
 call src/components/cart/CartItemDates.tsx:availability.forCartLines
 call src/components/cart/CartItemDates.tsx:checkout.priceQuote
 call src/components/cart/CartItemDates.tsx:sync.refreshCartStock
@@ -1769,7 +1770,7 @@ export convex/lib/rentalPaymentSources.ts:rentalPaymentSources
 export convex/lib/rentalPrice.ts:RentalPrice
 export convex/lib/rentalPrice.ts:RentalPriceInput
 export convex/lib/rentalPrice.ts:calculateRentalPrice
-export convex/lib/rentalPrice.ts:normalizeReplacementRentalTimes
+export convex/lib/rentalPrice.ts:normalizeCheckoutRentalTimes
 export convex/lib/rentalRefundBalance.ts:addMembershipRefund
 export convex/lib/rentalRefundBalance.ts:rentalRefundBalance
 export convex/lib/rentalRefundFence.ts:rentalRefundBlocksNewOperation
@@ -2687,6 +2688,7 @@ export src/app/api/booking-ics/[id]/route.ts:dynamic
 export src/app/api/booking-ics/[id]/route.ts:runtime
 export src/app/api/bot/route.ts:POST
 export src/app/api/bot/route.ts:maxDuration
+export src/app/api/checkout-delivery-addresses/route.ts:GET
 export src/app/api/checkout-recovery/guest/route.ts:POST
 export src/app/api/checkout-recovery/guest/route.ts:dynamic
 export src/app/api/checkout-recovery/guest/route.ts:runtime
@@ -2721,6 +2723,7 @@ route src/app/api/admin/session-attestation/route.ts
 route src/app/api/assemble/route.ts
 route src/app/api/booking-ics/[id]/route.ts
 route src/app/api/bot/route.ts
+route src/app/api/checkout-delivery-addresses/route.ts
 route src/app/api/checkout-recovery/guest/route.ts
 route src/app/api/compat/route.ts
 route src/app/api/credits/statement/route.ts

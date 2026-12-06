@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const { load, setMock } = require("./lib/rentalTestHarness.cjs");
 let priceQuoteCalculations = 0;
 setMock("./lib/rentalPrice", {
+  normalizeCheckoutRentalTimes: load("convex/lib/rentalPrice.ts").normalizeCheckoutRentalTimes,
   calculateRentalPrice: async () => {
     priceQuoteCalculations++;
     throw Error("A paused quote must not calculate prices");

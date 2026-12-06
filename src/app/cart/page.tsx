@@ -45,8 +45,9 @@ export default function CartPage() {
   const promo = usePromo(eligibleSubtotal);
 
   const stock=useCartStockCheck(items),avail=stock.availability,router=useRouter();
-  const canReviewAtCheckout = (lines: { ok: boolean | null }[] | undefined) => !!lines && lines.length === items.length && items.every((item, index) => lines[index]?.ok === true || (item.marketingOnly === true && lines[index]?.ok === false));
-  const blocked = !!items.length && !stock.needsTimes && !stock.invalidTimeOrder && (!stock.ready || !avail || !canReviewAtCheckout(stock.lineAvailability));
+  const hasUnavailableListings = items.some(item => item.marketingOnly === true);
+  const canReviewAtCheckout = (lines: { ok: boolean | null }[] | undefined) => !hasUnavailableListings && !!lines && lines.length === items.length && lines.every(line => line.ok === true);
+  const blocked = !!items.length && (hasUnavailableListings || !stock.needsTimes && !stock.invalidTimeOrder && (!stock.ready || !avail || !canReviewAtCheckout(stock.lineAvailability)));
   const checkoutActionRef = useRef<HTMLDivElement | null>(null);
   const [showCheckoutDock, setShowCheckoutDock] = useState(true);
   const basketDue = quote
@@ -64,7 +65,7 @@ export default function CartPage() {
     return () => observer.disconnect();
   }, [items.length]);
   async function continueCheckout(){
-    if (!checkoutAvailable) return;
+    if (!checkoutAvailable || hasUnavailableListings) return;
     if (stock.needsTimes||stock.invalidTimeOrder) { router.push("/checkout"); return; }
     const receipt=await stock.recheck();
     if(receipt&&canReviewAtCheckout(receipt.lines))router.push("/checkout");
@@ -75,7 +76,7 @@ export default function CartPage() {
     </button>
   ) : blocked ? (
     <button type="button" disabled className={`${className} cursor-not-allowed bg-white/10 text-center text-white/40`}>
-      {stock.error ? (compact ? "Check availability" : "Check availability to checkout") : stock.checking ? "Checking availability…" : (compact ? "Resolve availability" : "Resolve availability to checkout")}
+      {hasUnavailableListings ? (compact ? "Resolve unavailable gear" : "Replace or remove unavailable gear to continue") : stock.error ? (compact ? "Check availability" : "Check availability to checkout") : stock.checking ? "Checking availability…" : (compact ? "Resolve availability" : "Resolve availability to checkout")}
     </button>
   ) : (
     <button type="button" onClick={() => void continueCheckout()} className={className}>
@@ -117,7 +118,7 @@ export default function CartPage() {
           </div>
         ) : (
           <>
-            <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} marketingReview={items.some(item => item.marketingOnly === true)} onRetry={()=>void stock.recheck()}/>
+            <CartStockNotice needsTimes={stock.needsTimes} missingItems={stock.missingTimeItems} invalidTimeOrder={stock.invalidTimeOrder} ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} onRetry={()=>void stock.recheck()}/>
             <CheckoutMembership
               compact
               loading={loading}
@@ -131,7 +132,7 @@ export default function CartPage() {
                 {items.map((it, idx) => {
                   const a = stock.lineAvailability?.[idx];
                   const state = stockDisplayState(a);
-                  const unavailable = state === "unavailable" && !it.marketingOnly;
+                  const unavailable = it.marketingOnly === true || state === "unavailable";
                   const over = state === "kit-limit" && !it.marketingOnly;
                   const dim = unavailable || over;
                   return (
@@ -158,11 +159,9 @@ export default function CartPage() {
                         <div data-testid="cart-item-date-range" className="mt-1.5 font-mono text-xs text-white/40">
                           {dateRangeLabel(it.start, it.end)} · {it.days}d
                         </div>
-                        {it.marketingOnly ? (
-                          <div className="mt-1.5 text-xs text-white/55">Availability checked at checkout.</div>
-                        ) : unavailable ? (
+                        {unavailable ? (
                           <div className="mt-1.5 text-xs text-red-300">
-                            Unavailable for your selected dates — choose an alternative below
+                            {it.marketingOnly === true ? "Not available to rent — choose an available alternative below" : "Unavailable for these dates — choose an available alternative below"}
                           </div>
                         ) : over ? (
                           <div className="mt-1.5 text-xs text-red-300">
@@ -170,7 +169,7 @@ export default function CartPage() {
                           </div>
                         ) : null}
                       </div>
-                      <div className="col-start-2 row-start-2 flex flex-row items-center justify-end gap-3 sm:col-start-auto sm:row-start-auto sm:flex-col sm:items-end sm:justify-between">
+                      <div className="col-span-2 col-start-1 row-start-2 mt-2 flex flex-row items-center justify-end gap-3 sm:col-span-1 sm:col-start-auto sm:row-start-auto sm:mt-0 sm:flex-col sm:items-end sm:justify-between">
                         <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total} quoteEnabled={checkoutAvailable}/></div>
                         <button
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}

@@ -6,6 +6,15 @@ export function shouldStartSharedCheckoutTimes(items: ReadonlyArray<{ pickupTime
   return items.some(item => !item.pickupTime || !item.returnTime);
 }
 
+export function checkoutSameDayPickupBoundary(
+  items: ReadonlyArray<{ start: string; end: string; pickupTime?: string | null }>,
+  selectedPickup: string,
+): string {
+  if (!items.some(item => item.start === item.end)) return "";
+  if (selectedPickup) return selectedPickup;
+  return items.reduce((latest, item) => item.pickupTime && item.pickupTime > latest ? item.pickupTime : latest, "");
+}
+
 export function assertCheckoutTimeMode(expectedVersion: number, currentVersion: number): void {
   if (expectedVersion !== currentVersion) throw new Error("Schedule setting changed while checking the price. Choose your times again.");
 }
