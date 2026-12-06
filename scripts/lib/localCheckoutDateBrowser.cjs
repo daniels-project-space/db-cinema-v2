@@ -81,28 +81,54 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   const connect = new Function("require", scripts.slice(0, scripts.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
   const chromeExe = process.env.DBC_CHROME_PATH || ["/usr/bin/google-chrome", "/opt/google/chrome/chrome"].find(file => fs.existsSync(file));
   assert(chromeExe, "Set DBC_CHROME_PATH to an installed Chromium browser");
-  const placesFixture = path.join(workspace, "os-places-fixture.cjs");
+  const providerName = process.env.DBC_TEST_ADDRESS_PROVIDER || "os";
+  assert(["os", "addressconnect"].includes(providerName), "Choose os or addressconnect for the isolated address fixture");
+  const useAddressConnect = providerName === "addressconnect";
+  const placesFixture = path.join(workspace, "address-provider-fixture.cjs");
   const syntheticAddress = "2 FIXTURE ROAD, LONDON, SW1A 2AA";
+  const provider = useAddressConnect ? {
+    origin: "https://api.addressconnect.co.uk",
+    path: "/v1/postcode/",
+    header: "X-API-Key",
+    env: "DBC_ADDRESSCONNECT_API_KEY",
+    results: [
+      { label: syntheticAddress, postcode: "SW1A 2AA", building_number: "2", thoroughfare: "FIXTURE ROAD" },
+      { label: "9 FIXTURE STREET, LONDON, W1A 1AA", postcode: "W1A 1AA", building_number: "9", thoroughfare: "FIXTURE STREET" },
+      { label: "FIXTURE ROAD, LONDON, SW1A 2AA", postcode: "SW1A 2AA", thoroughfare: "FIXTURE ROAD" },
+    ],
+  } : {
+    origin: "https://api.os.uk",
+    path: "/search/places/v1/postcode",
+    header: "key",
+    env: "DBC_OS_PLACES_API_KEY",
+    results: [
+      { DPA: { ADDRESS: syntheticAddress, POSTCODE: "SW1A 2AA" } },
+      { DPA: { ADDRESS: "9 FIXTURE STREET, LONDON, W1A 1AA", POSTCODE: "W1A 1AA" } },
+    ],
+  };
   fs.writeFileSync(placesFixture, `
+const provider = ${JSON.stringify(provider)};
+const useAddressConnect = ${JSON.stringify(useAddressConnect)};
 const localFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
   if (url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]")
     return localFetch(input, init);
-  if (url.origin !== "https://api.os.uk" || url.pathname !== "/search/places/v1/postcode")
+  const validPath = useAddressConnect ? url.pathname.startsWith(provider.path) : url.pathname === provider.path;
+  if (url.origin !== provider.origin || !validPath)
     throw new Error("Unstubbed provider request in isolated checkout");
-  if (new Headers(init?.headers).get("key") !== "local-address-fixture")
+  if (new Headers(init?.headers).get(provider.header) !== "local-address-fixture")
     throw new Error("Unexpected address lookup credential");
-  if (url.searchParams.get("postcode") !== "SW1A 2AA") return new Response(null, { status: 404 });
-  return Response.json({ results: [
-    { DPA: { ADDRESS: ${JSON.stringify(syntheticAddress)}, POSTCODE: "SW1A 2AA" } },
-    { DPA: { ADDRESS: "9 FIXTURE STREET, LONDON, W1A 1AA", POSTCODE: "W1A 1AA" } },
-  ] });
+  const expectedPostcode = useAddressConnect ? url.pathname === provider.path + "SW1A2AA" : url.searchParams.get("postcode") === "SW1A 2AA";
+  if (!expectedPostcode) return new Response(null, { status: 404 });
+  return Response.json(useAddressConnect
+    ? { postcode: "SW1A2AA", results: provider.results, count: provider.results.length, total: provider.results.length }
+    : { results: provider.results });
 };
 `);
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: root, detached: true,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", DBC_OS_PLACES_API_KEY: "local-address-fixture", NODE_OPTIONS: `--require=${placesFixture}` },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", [provider.env]: "local-address-fixture", NODE_OPTIONS: `--require=${placesFixture}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let serverOutput = "";
@@ -305,6 +331,14 @@ globalThis.fetch = async (input, init) => {
     await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "Typing the full postcode did not automatically show exact address matches");
     const addresses = await browser.evaluate(`Array.from(document.getElementById('co-delivery-address-choice').options).map(option => option.value).filter(Boolean)`);
     assert.deepEqual(addresses, [syntheticAddress], "The delivery route only accepts premises on the requested postcode");
+    const attribution = await browser.evaluate(`(() => {
+      const link = document.querySelector('a[href="https://addressconnect.co.uk/"]');
+      return {
+        os: document.body.innerText.includes('Contains OS data'),
+        addressConnect: link?.textContent === 'AddressConnect' && link.parentElement.textContent.includes('Address suggestions by AddressConnect.'),
+      };
+    })()`);
+    assert.deepEqual(attribution, { os: !useAddressConnect, addressConnect: useAddressConnect }, "The address selector credits the configured provider only");
     for (const fragment of ["A, SW1A 2AA", "London"]) {
       await fillFields({ "co-delivery-address": fragment });
       await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'true' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled`),
@@ -338,7 +372,7 @@ globalThis.fetch = async (input, init) => {
     await until(() => browser.evaluate(`document.activeElement?.getAttribute('aria-labelledby') === 'cookie-consent-title'`), "The footer did not reopen and focus the inline cookie settings");
     const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
     assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
-    console.log("PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, preserves the selected premise through fare changes, and requires delivery consent. OS Places response is synthetic.");
+    console.log(`PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, credits the provider, preserves the selected premise through fare changes, and requires delivery consent. ${useAddressConnect ? "AddressConnect" : "OS Places"} response is synthetic.`);
     await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
     await fillFields({ "co-delivery-postcode": "SW1A 2AA" });
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked &&

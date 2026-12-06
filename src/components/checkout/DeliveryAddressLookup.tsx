@@ -12,7 +12,7 @@ export function DeliveryAddressLookupProvider({ enabled, children }: { enabled: 
 
 type LookupState =
   | { status: "idle" | "loading" | "empty" | "unavailable" }
-  | { status: "ready"; addresses: string[] };
+  | { status: "ready"; addresses: string[]; provider: "os-places" | "addressconnect" };
 
 export function DeliveryAddressLookup({ postcode, value, onSelect }: { postcode: string; value: string; onSelect: (address: string) => void }) {
   const enabled = useContext(DeliveryAddressLookupAvailability);
@@ -36,9 +36,10 @@ function PostcodeAddresses({ postcode, value, onSelect }: { postcode: string; va
     try {
       const response = await fetch(`/api/checkout-delivery-addresses?postcode=${encodeURIComponent(postcode)}`, { signal: request.signal });
       if (!response.ok) throw new Error("Address lookup unavailable");
-      const data = await response.json() as { addresses?: unknown };
+      const data = await response.json() as { addresses?: unknown; provider?: unknown };
+      const provider = data.provider === "addressconnect" ? "addressconnect" : "os-places";
       const addresses = Array.isArray(data.addresses) ? data.addresses.filter((address): address is string => typeof address === "string") : [];
-      if (!request.signal.aborted) setLookup(addresses.length ? { status: "ready", addresses } : { status: "empty" });
+      if (!request.signal.aborted) setLookup(addresses.length ? { status: "ready", addresses, provider } : { status: "empty" });
     } catch {
       if (!request.signal.aborted) setLookup({ status: "unavailable" });
     } finally {
@@ -66,7 +67,11 @@ function PostcodeAddresses({ postcode, value, onSelect }: { postcode: string; va
           {lookup.addresses.map((address) => <option key={address} value={address}>{address}</option>)}
         </select>
         <p id="co-delivery-address-manual" className="text-[11px] leading-relaxed text-white/65">If your address is missing, enter it below.</p>
-        <p className="text-[11px] leading-relaxed text-white/65">Contains OS data © Crown copyright and database right {new Date().getFullYear()}. Contains Royal Mail data © Royal Mail copyright and database right {new Date().getFullYear()}.</p>
+        {lookup.provider === "addressconnect" ? (
+          <p className="text-[11px] leading-relaxed text-white/65">Address suggestions by <a className="underline underline-offset-2" href="https://addressconnect.co.uk/">AddressConnect</a>.</p>
+        ) : (
+          <p className="text-[11px] leading-relaxed text-white/65">Contains OS data © Crown copyright and database right {new Date().getFullYear()}. Contains Royal Mail data © Royal Mail copyright and database right {new Date().getFullYear()}.</p>
+        )}
       </div>
     );
   }
