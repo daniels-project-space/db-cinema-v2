@@ -148,7 +148,7 @@ function StepCard({
 export default function CheckoutPage() {
   const pickupClockHour = useRentalPickupClockHour();
   const rentalDay = londonDateKey(pickupClockHour);
-  const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, prepareVersionedBasket, executeVersionedBasket, removeManyAsync } = useCart();
+  const { items, subtotal, eligibleSubtotal, membership, setMembership, depositTotal, hydrated, storageRecoveryWarning, acknowledgeStorageRecovery, checkoutBasketIsCurrent, prepareVersionedBasket, executeVersionedBasket, removeManyAsync } = useCart();
   const [clockRepairCutoff, setClockRepairCutoff] = useState(() => Date.now());
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -782,6 +782,10 @@ export default function CheckoutPage() {
     }
   }
   async function pay() {
+    if (!checkoutBasketIsCurrent(items)) {
+      setErr("Your basket changed in another tab. Review your dates and try again.");
+      return;
+    }
     if (rentalDay !== londonDateKey(Date.now())) { setQuoteRefreshRevision(revision => revision + 1); setErr("The rental price is updating for today. Please review it before paying."); return; }
     if (!checkout.enabled) { setErr(CHECKOUT_PAUSED_MESSAGE); return; }
     if (fulfilment === "delivery" && !isFreshCheckoutDeliveryQuote(dq, deliveryKey)) { setDq(null); setErr("Your delivery price needs refreshing. Please review the new quote."); return; }
@@ -826,6 +830,11 @@ export default function CheckoutPage() {
           checkoutPhotoStage.current = { photo, email: normalizedEmail, attempt: acceptanceAttempt, capability: result.capability };
         }
         checkoutPhotoCapability = checkoutPhotoStage.current.capability;
+      }
+      if (!checkoutBasketIsCurrent(items)) {
+        setErr("Your basket changed in another tab. Review your dates and try again.");
+        setBusy(false);
+        return;
       }
       const result = await start({
         ...(basketLease ? { basketLease } : {}),

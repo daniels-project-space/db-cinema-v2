@@ -198,7 +198,51 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const promoFailure=await browser.evaluate(`(()=>{Storage.prototype.setItem=function(key,value){if(key==='dbc_promo_v1')throw new DOMException('Storage is unavailable','QuotaExceededError');return window.originalStorageSet.call(this,key,value)};try{window.cart.setPromo('TEST');return null}catch(error){return error.message}finally{Storage.prototype.setItem=window.originalStorageSet}})()`);assert.equal(promoFailure,null,'a blocked promo write does not throw into the checkout UI');for(let attempt=0;attempt<100&&!await browser.evaluate(`window.cart.recoveryError?.includes('promo code')`);attempt++)await wait(30);assert.match(await browser.evaluate('window.cart.recoveryError'),/promo code.*could not be saved/i);
     const replaceFailure=await browser.evaluate(`(()=>{const original=Storage.prototype.removeItem;Storage.prototype.removeItem=function(key){if(key==='dbc_promo_v1')throw new DOMException('Storage is unavailable','SecurityError');return original.call(this,key)};try{window.cart.replace(window.cart.items);return null}catch(error){return error.message}finally{Storage.prototype.removeItem=original}})()`);assert.equal(replaceFailure,null,'replacing a basket must not throw after partially applying it when promo storage is blocked');
     await browser.evaluate(`window.cart.setPromo('RESTORED')`);for(let attempt=0;attempt<100&&await browser.evaluate(`window.promo.draft`)!=='RESTORED';attempt++)await wait(30);assert.equal(await browser.evaluate(`window.promo.draft`),'RESTORED','the basket promo field follows a restored or externally changed applied code');
-    console.log("PASS real CartProvider: same-tick same-size replacement rejects stale shared and individual time quotes.");
+    await browser.evaluate(`(()=>{${setup}window.cart.replace([item('shared-dates','camera')])})()`);
+    const checkoutTab=await connect();
+    try {
+      await checkoutTab.cmd("Page.enable");
+      await checkoutTab.cmd("Runtime.enable");
+      await checkoutTab.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+      for(let attempt=0;attempt<100&&!await checkoutTab.evaluate("window.cart?.hydrated");attempt++)await wait(30);
+      assert.equal(await checkoutTab.evaluate("window.cart.items[0]?.end"),"2030-11-08");
+      await checkoutTab.evaluate(`(() => {
+        window.displayedKit = window.cart.items;
+        window.sharedBasketWrites = 0;
+        const setItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = function(key, value) {
+          if (key === 'dbc_cart_v1') window.sharedBasketWrites++;
+          return setItem.call(this, key, value);
+        };
+      })()`);
+      await browser.evaluate(`window.cart.updateDatesAsync('shared-dates','2030-11-06','2030-11-10',350)`);
+      for(let attempt=0;attempt<30&&await checkoutTab.evaluate("window.cart.items[0]?.end")!=="2030-11-10";attempt++)await wait(30);
+      assert.equal(await checkoutTab.evaluate("window.cart.items[0]?.end"),"2030-11-10","An already-open checkout tab sees a changed rental period");
+      assert.equal(await checkoutTab.evaluate("window.sharedBasketWrites"),0,"Incoming storage changes never echo a basket write");
+      assert.equal(await checkoutTab.evaluate("window.cart.checkoutBasketIsCurrent(window.displayedKit)"),false,"A payment handler holding the old dates cannot submit");
+      assert.equal(await checkoutTab.evaluate("window.cart.checkoutBasketIsCurrent(window.cart.items)"),true,"The refreshed dates can be reviewed and submitted");
+      const lateEvent = await checkoutTab.evaluate(`(async () => {
+        const key = 'dbc_cart_v1';
+        const earlier = localStorage.getItem(key);
+        await window.cart.updateDatesAsync(window.cart.items[0].key,'2030-11-06','2030-11-11',400);
+        window.dispatchEvent(new StorageEvent('storage',{key, newValue:earlier, storageArea:localStorage}));
+        return JSON.parse(localStorage.getItem(key))[0].end;
+      })()`);
+      assert.equal(lateEvent,"2030-11-11","An older queued event cannot undo the latest same-tab edit");
+      for(let attempt=0;attempt<30&&await browser.evaluate("window.cart.items[0]?.end")!=="2030-11-11";attempt++)await wait(30);
+      assert.equal(await browser.evaluate("window.cart.items[0]?.end"),"2030-11-11","Date synchronization works in both directions");
+      const paidReturn = await browser.evaluate(`(async () => {
+        const key = 'dbc_cart_v1';
+        const oldCheckout = window.paymentFingerprint();
+        const laterBasket = JSON.parse(localStorage.getItem(key));
+        laterBasket[0].end = '2030-11-12';
+        localStorage.setItem(key,JSON.stringify(laterBasket));
+        const cleared = await window.cart.clearIfCheckoutFingerprintAsync(oldCheckout,()=>true,'cs_older');
+        return {cleared, end:JSON.parse(localStorage.getItem(key))[0]?.end};
+      })()`);
+      assert.deepEqual(paidReturn,{cleared:false,end:"2030-11-12"},"A delayed old payment return cannot clear a newer basket before its storage event arrives");
+    } finally { checkoutTab.close(); }
+    console.log("PASS real CartProvider: same-tick same-size replacement rejects stale shared and individual time quotes, and remote date edits reach an open tab.");
   } finally {
     if (secondBrowser) secondBrowser.close(); if (browser) browser.close(); await new Promise(resolve => server.close(resolve));
     if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await done; }
