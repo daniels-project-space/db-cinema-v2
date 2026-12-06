@@ -25,9 +25,28 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   const connect = new Function("require", scripts.slice(0, scripts.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
   const chromeExe = process.env.DBC_CHROME_PATH || ["/usr/bin/google-chrome", "/opt/google/chrome/chrome"].find(file => fs.existsSync(file));
   assert(chromeExe, "Set DBC_CHROME_PATH to an installed Chromium browser");
+  const placesFixture = path.join(workspace, "os-places-fixture.cjs");
+  const syntheticAddress = "2 FIXTURE ROAD, LONDON, SW1A 2AA";
+  fs.writeFileSync(placesFixture, `
+const localFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]")
+    return localFetch(input, init);
+  if (url.origin !== "https://api.os.uk" || url.pathname !== "/search/places/v1/postcode")
+    throw new Error("Unstubbed provider request in isolated checkout");
+  if (new Headers(init?.headers).get("key") !== "local-address-fixture")
+    throw new Error("Unexpected address lookup credential");
+  if (url.searchParams.get("postcode") !== "SW1A 2AA") return new Response(null, { status: 404 });
+  return Response.json({ results: [
+    { DPA: { ADDRESS: ${JSON.stringify(syntheticAddress)}, POSTCODE: "SW1A 2AA" } },
+    { DPA: { ADDRESS: "9 FIXTURE STREET, LONDON, W1A 1AA", POSTCODE: "W1A 1AA" } },
+  ] });
+};
+`);
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: root, detached: true,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: "", NEXT_PUBLIC_GA_MEASUREMENT_ID: "" },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: "", NEXT_PUBLIC_GA_MEASUREMENT_ID: "", DBC_OS_PLACES_API_KEY: "local-address-fixture", NODE_OPTIONS: `--require=${placesFixture}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let serverOutput = "";
@@ -134,6 +153,22 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
     const overnightReturns = await returnOptions(0);
     assert.equal(overnightReturns["09:00"], true, "A later-day morning return remains available after an evening pickup");
     console.log("PASS real browser and local Convex: shared same-day returns follow pickup, while an overnight rental can return in the morning.");
+
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await openSchedule([{ ...overnight, returnTime: "09:00" }]);
+    await browser.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
+    await until(() => browser.evaluate(`[...document.querySelectorAll('button')].some(button => button.textContent.includes('Find addresses for SW1A 2AA'))`), "Address lookup did not become available after delivery quoting");
+    await browser.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.includes('Find addresses for SW1A 2AA')).click()`);
+    await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "The actual address route did not return postcode matches");
+    const addresses = await browser.evaluate(`Array.from(document.getElementById('co-delivery-address-choice').options).map(option => option.value).filter(Boolean)`);
+    assert.deepEqual(addresses, [syntheticAddress], "The delivery route only accepts premises on the requested postcode");
+    await browser.evaluate(`(()=>{const selector=document.getElementById('co-delivery-address-choice');selector.value=${JSON.stringify(syntheticAddress)};selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
+    assert.equal(await browser.evaluate(`document.getElementById('co-billing-address').value`), contact["co-billing-address"], "Lookup must preserve the separate billing address");
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true, "Selecting an address does not accept terms or enable payment");
+    const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
+    assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
+    console.log("PASS real browser, Next address route and local Convex limiter: exact-postcode selection fills delivery, preserves billing and requires consent. OS Places response is synthetic.");
   } catch (error) {
     console.error(serverOutput);
     if (browser) console.error(await browser.evaluate("document.body.innerText.slice(-2200)").catch(() => ""));

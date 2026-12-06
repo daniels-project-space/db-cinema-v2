@@ -48,9 +48,6 @@ jobs:
           node scripts/test-checkout-shared-times.cjs
           node scripts/test-checkout-pickup-future.cjs
           node scripts/test-cart-replacement-snapshot.cjs
-      - name: Exercise checkout quote transport on isolated Convex
-        timeout-minutes: 5
-        run: node scripts/test-checkout-convex-runtime.cjs
       - name: Verify guarded basket and verification lifecycle contracts
         run: |
           node scripts/test-guest-basket-ingress.cjs
@@ -265,3 +262,6 @@ jobs:
         run: node scripts/test-membership-atomic-runtime.cjs
       - name: Run isolated full membership browser regression
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs
+      - name: Exercise checkout and address selection on isolated Convex
+        timeout-minutes: 5
+        run: node scripts/test-checkout-convex-runtime.cjs --browser
