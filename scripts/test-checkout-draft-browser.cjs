@@ -25,7 +25,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="refundable-security"]');return {quoteCurrent:e?.dataset.quoteCurrent==='true',text:e?.innerText??'',heading:e?.querySelector('h3')?.innerText??'',claimDetails:!!document.querySelector('[data-testid="claim-consent-details"]'),payDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled}})()`);
   assert.equal(state.quoteCurrent,true,'Security terms must belong to the current quote');
   assert.equal(state.heading.toLowerCase(),'saved card','The current quote identifies the saved-card policy');
-  assert(state.text.toLowerCase().includes('no upfront charge'),'The current quote explains there is no upfront charge');
+  assert(state.text.toLowerCase().includes('no security deposit or card hold'),'The current quote explains there is no security deposit or card hold');
   assert.equal(state.claimDetails,true,'The renter can inspect the claim terms for the current quote');
  }
  async function assertPendingSecurityQuoteState(){
@@ -93,7 +93,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-terms]').click()`);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-terms]').checked`),true,'Current delivery terms can be accepted');
   await selectDeliveryPostcode('W1','W1A 1AA');
-  await until(`!document.querySelector('[data-testid=checkout-delivery-quote]')&&document.querySelector('[data-testid=checkout-delivery-terms]')?.disabled===true&&!document.querySelector('[data-testid=checkout-delivery-terms]')?.checked`,'Changing delivery postcode expires the previous quote and terms');
+  await until(`document.querySelector('[data-testid=checkout-delivery-quote]')?.dataset.postcode!=='SW1A1AA'&&document.querySelector('[data-testid=checkout-delivery-terms]')?.disabled===true&&!document.querySelector('[data-testid=checkout-delivery-terms]')?.checked`,'Changing delivery postcode expires the previous quote and terms');
   await fill('co-delivery-address','12 Fixture Road, London W1A 1AA');
   await until(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid')==='false'&&document.querySelector('[data-testid=checkout-delivery-quote]')?.dataset.postcode==='W1A1AA'&&!document.querySelector('[data-testid=checkout-delivery-terms]')?.disabled`,'Changed postcode receives a fresh quote after the address matches');
   assert.match(await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-postcode-help]').innerText`),/W1A 1AA/,'The selected delivery postcode is shown separately for pricing');

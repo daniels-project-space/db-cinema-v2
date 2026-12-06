@@ -8,6 +8,7 @@ const { promisify } = require("node:util");
 const { ConvexHttpClient } = require("convex/browser");
 const { makeFunctionReference } = require("convex/server");
 const { copySourceSnapshot, digestEntries, sourceEntries } = require("./lib/stockHarnessProvenance.cjs");
+const fixturePostcodeLookup = require("./lib/fixturePostcodeLookup.cjs");
 
 const root = path.resolve(__dirname, "..");
 const run = promisify(execFile);
@@ -90,12 +91,7 @@ async function main() {
     fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
     fs.rmSync(path.join(workspace, "convex", "crons.ts"));
     fs.writeFileSync(path.join(workspace, "convex", "checkout_runtime_fixture.ts"), fixture);
-    const deliveryFile = path.join(workspace, "convex", "delivery.ts");
-    const delivery = fs.readFileSync(deliveryFile, "utf8");
-    const geocoderFetch = 'await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`, { signal: AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS) })';
-    assert.equal(delivery.split(geocoderFetch).length, 2, "Fixture must replace only the external geocoder call");
-    fs.writeFileSync(deliveryFile, delivery.replace(geocoderFetch,
-      '(AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS), new Response(JSON.stringify({ result: pc === "SW1A2AA" ? { latitude: 51.5034, longitude: -0.1276, region: "London" } : null })))'));
+    fixturePostcodeLookup(workspace, ["SW1A2AA"]);
     console.log("CHECKOUT FIXTURE", digestEntries(workspace, sourceEntries));
     const env = {
       PATH: process.env.PATH,
