@@ -1118,7 +1118,7 @@ export default function CheckoutPage() {
                       <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => void quoteDelivery()}>Try again</button>
                     </div>
                   ))}
-                  {deliveryQuoteCurrent && <DeliveryAddressLookup postcode={deliveryPostcode} value={address} onSelect={changeDeliveryAddress} />}
+                  <DeliveryAddressLookup postcode={deliveryPostcode} value={address} onSelect={changeDeliveryAddress} />
                   <div>
                     <label htmlFor="co-delivery-address" className="mb-2 block text-xs font-medium text-white/75">Delivery address *</label>
                     <textarea id="co-delivery-address" value={address} onChange={(e) => changeDeliveryAddress(e.target.value)} placeholder="Building, street and town" autoComplete="shipping street-address" required aria-invalid={!!deliveryAddressError} aria-describedby={deliveryAddressError ? "co-delivery-address-error" : "co-delivery-address-help"} rows={2} className="input w-full" />

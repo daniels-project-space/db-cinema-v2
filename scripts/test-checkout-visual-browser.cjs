@@ -543,20 +543,45 @@ await browser.evaluate(`document.querySelector('[data-testid="saved-card-consent
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${JSON.stringify(address)});
     input.dispatchEvent(new Event('input',{bubbles:true}));
   })()`);
+  const fillDeliveryPostcode=async postcode=>browser.evaluate(`(()=>{
+    const input=document.getElementById('co-delivery-postcode');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(postcode)});
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
   const fixtureAddress='Flat 4, 25 Fixture Road, London, SW1A 1AA';
   await browser.evaluate(`(()=>{
     const fetchPrevious=window.fetch.bind(window);
     window.__addressLookups=[];
     window.fetch=(url,options)=>{
       if(!String(url).startsWith('/api/checkout-delivery-addresses?')) return fetchPrevious(url,options);
-      window.__addressLookups.push(new URL(url,location.origin).searchParams.get('postcode'));
+      const postcode=new URL(url,location.origin).searchParams.get('postcode');
+      window.__addressLookups.push(postcode);
+      if(postcode==='E1 1AA') return new Promise(resolve=>{
+        options.signal.addEventListener('abort',()=>{window.__oldLookupAborted=true},{once:true});
+        window.__resolveOldAddressLookup=()=>resolve(new Response(JSON.stringify({addresses:['Old address, E1 1AA']})));
+      });
+      if(postcode==='SW1A 1AA'&&window.__addressLookups.filter(value=>value===postcode).length===1) return Promise.resolve(new Response(null,{status:503}));
       return Promise.resolve(new Response(JSON.stringify({addresses:[${JSON.stringify(fixtureAddress)}]})));
     };
   })()`);
-  assert.deepEqual(await browser.evaluate('window.__addressLookups'),[],'Address provider is only called on request');
-  await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Find addresses for SW1A 1AA')).click()`);
+  await fillDeliveryPostcode('SW1A');
+  await wait(550);
+  assert.deepEqual(await browser.evaluate('window.__addressLookups'),[],'An incomplete postcode does not call the address route');
+  await fillDeliveryPostcode('SE1 1AA');
+  await fillDeliveryPostcode('E1 1AA');
+  await until(`typeof window.__resolveOldAddressLookup==='function'`,'A complete postcode automatically starts the address lookup');
+  assert.deepEqual(await browser.evaluate('window.__addressLookups'),['E1 1AA'],'Typing through another postcode only queries the settled value');
+  await fillDeliveryPostcode('sw1a1aa');
+  await until(`window.__oldLookupAborted&&document.body.innerText.includes('Address lookup is unavailable')`,'Editing aborts an in-flight lookup and a provider failure leaves manual entry available');
+  await fillDeliveryPostcode('SW1A 1AA');
+  await wait(550);
+  assert.deepEqual(await browser.evaluate('window.__addressLookups'),['E1 1AA','SW1A 1AA'],'Formatting changes and provider errors do not automatically retry the same postcode');
+  await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry address lookup').click()`);
   await until(`document.getElementById('co-delivery-address-choice')?.options.length===2`,'The address list shows a response for the quoted postcode');
-  assert.deepEqual(await browser.evaluate('window.__addressLookups'),['SW1A 1AA'],'Only the current quoted postcode is looked up');
+  await browser.evaluate('window.__resolveOldAddressLookup()');
+  await wait(100);
+  assert.deepEqual(await browser.evaluate(`[...document.getElementById('co-delivery-address-choice').options].map(option=>option.value)`),['',fixtureAddress],'Late results cannot overwrite suggestions for the current postcode');
+  assert.deepEqual(await browser.evaluate('window.__addressLookups'),['E1 1AA','SW1A 1AA','SW1A 1AA'],'Explicit retry looks up the current postcode once');
   assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address').value`),'123 Fixture Street, London','Loading suggestions preserves the typed address');
   await browser.evaluate(`document.getElementById('co-delivery-address-choice').scrollIntoView({block:'center',behavior:'instant'})`);
   assert.equal(await browser.evaluate('document.documentElement.scrollWidth<=innerWidth'),true,'Address suggestions fit at 320px');

@@ -1,9 +1,10 @@
 "use client";
 
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { formatDeliveryPostcode } from "../../../shared/deliveryPostcode";
 
 const DeliveryAddressLookupAvailability = createContext(false);
+const ADDRESS_LOOKUP_DELAY_MS = 450;
 
 export function DeliveryAddressLookupProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
   return <DeliveryAddressLookupAvailability.Provider value={enabled}>{children}</DeliveryAddressLookupAvailability.Provider>;
@@ -24,10 +25,11 @@ export function DeliveryAddressLookup({ postcode, value, onSelect }: { postcode:
 function PostcodeAddresses({ postcode, value, onSelect }: { postcode: string; value: string; onSelect: (address: string) => void }) {
   const [lookup, setLookup] = useState<LookupState>({ status: "idle" });
   const activeRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  const started = useRef(false);
 
-  async function findAddress() {
-    if (activeRequest.current || lookup.status !== "idle") return;
+  const findAddress = useCallback(async () => {
+    if (activeRequest.current) return;
+    started.current = true;
     const request = new AbortController();
     activeRequest.current = request;
     setLookup({ status: "loading" });
@@ -40,31 +42,45 @@ function PostcodeAddresses({ postcode, value, onSelect }: { postcode: string; va
     } catch {
       if (!request.signal.aborted) setLookup({ status: "unavailable" });
     } finally {
-      activeRequest.current = null;
+      if (activeRequest.current === request) activeRequest.current = null;
     }
-  }
+  }, [postcode]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      if (!started.current) void findAddress();
+    }, ADDRESS_LOOKUP_DELAY_MS);
+    return () => {
+      window.clearTimeout(timer);
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
+  }, [findAddress]);
 
   if (lookup.status === "ready") {
     return (
       <div className="space-y-1.5">
         <label htmlFor="co-delivery-address-choice" className="block text-xs font-medium text-white/75">Choose an address for {postcode}</label>
-        <select id="co-delivery-address-choice" value={lookup.addresses.includes(value) ? value : ""} onChange={(event) => { if (event.target.value) onSelect(event.target.value); }} className="input w-full min-w-0">
+        <select id="co-delivery-address-choice" aria-describedby="co-delivery-address-manual" value={lookup.addresses.includes(value) ? value : ""} onChange={(event) => { if (event.target.value) onSelect(event.target.value); }} className="input w-full min-w-0">
           <option value="">Select an address</option>
           {lookup.addresses.map((address) => <option key={address} value={address}>{address}</option>)}
         </select>
+        <p id="co-delivery-address-manual" className="text-[11px] leading-relaxed text-white/65">If your address is missing, enter it below.</p>
         <p className="text-[11px] leading-relaxed text-white/65">Contains OS data © Crown copyright and database right {new Date().getFullYear()}. Contains Royal Mail data © Royal Mail copyright and database right {new Date().getFullYear()}.</p>
       </div>
     );
   }
 
-  if (lookup.status === "empty" || lookup.status === "unavailable") {
-    return <p role="status" className="text-xs leading-relaxed text-white/70">{lookup.status === "empty" ? "No matching addresses found. Enter yours below." : "Address lookup is unavailable. Enter your address below."}</p>;
-  }
-
+  const message = lookup.status === "empty" ? "No matching addresses found. Enter yours below."
+    : lookup.status === "unavailable" ? "Address lookup is unavailable. Enter your address below."
+    : undefined;
   return (
-    <button type="button" disabled={lookup.status === "loading"} aria-busy={lookup.status === "loading"} onClick={() => void findAddress()} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#e9bd91]/25 bg-[#e9bd91]/10 px-3 text-xs font-medium text-[#edc7a1] transition hover:bg-[#e9bd91]/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#edc7a1] disabled:opacity-70">
-      <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-      {lookup.status === "loading" ? "Finding addresses…" : `Find addresses for ${postcode}`}
-    </button>
+    <div className="space-y-1.5">
+      {message && <p role="status" className="text-xs leading-relaxed text-white/70">{message}</p>}
+      <button type="button" disabled={lookup.status === "loading"} aria-busy={lookup.status === "loading"} onClick={() => void findAddress()} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[#e9bd91]/25 bg-[#e9bd91]/10 px-3 text-xs font-medium text-[#edc7a1] transition hover:bg-[#e9bd91]/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#edc7a1] disabled:opacity-70">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+        {lookup.status === "loading" ? "Finding addresses…" : message ? "Retry address lookup" : `Find addresses for ${postcode}`}
+      </button>
+    </div>
   );
 }

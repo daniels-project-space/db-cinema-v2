@@ -264,14 +264,22 @@ globalThis.fetch = async (input, init) => {
 
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await openSchedule([{ ...overnight, returnTime: "09:00" }]);
+    await fillFields({ "co-delivery-postcode": "S" });
     await browser.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
-    await until(() => browser.evaluate(`[...document.querySelectorAll('button')].some(button => button.textContent.includes('Find addresses for SW1A 2AA'))`), "Address lookup did not become available after delivery quoting");
-    await browser.evaluate(`[...document.querySelectorAll('button')].find(button => button.textContent.includes('Find addresses for SW1A 2AA')).click()`);
-    await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "The actual address route did not return postcode matches");
+    assert.equal(await browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), false, "An incomplete postcode should not return address matches");
+    await fillFields({ "co-delivery-postcode": "sw1a2aa" });
+    await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "Typing the full postcode did not automatically show exact address matches");
     const addresses = await browser.evaluate(`Array.from(document.getElementById('co-delivery-address-choice').options).map(option => option.value).filter(Boolean)`);
     assert.deepEqual(addresses, [syntheticAddress], "The delivery route only accepts premises on the requested postcode");
     await browser.evaluate(`(()=>{const selector=document.getElementById('co-delivery-address-choice');selector.value=${JSON.stringify(syntheticAddress)};selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
+    await browser.evaluate(`(() => {
+      window.checkoutAddressList = document.getElementById('co-delivery-address-choice');
+      document.querySelector('[data-testid="delivery-legs-one_way"]').click();
+    })()`);
+    await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-quote"]')?.textContent.includes('One-way delivery')`), "One-way fare did not refresh");
+    assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address-choice') === window.checkoutAddressList &&
+      window.checkoutAddressList.value === ${JSON.stringify(syntheticAddress)}`), true, "Changing the courier fare must preserve the address selector and selected premise");
     assert.equal(await browser.evaluate(`document.getElementById('co-billing-address').value`), contact["co-billing-address"], "Lookup must preserve the separate billing address");
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true, "Selecting an address does not accept terms or enable payment");
     await checkLayout(browser, {
@@ -288,7 +296,7 @@ globalThis.fetch = async (input, init) => {
     await until(() => browser.evaluate(`document.activeElement?.getAttribute('aria-labelledby') === 'cookie-consent-title'`), "The footer did not reopen and focus the inline cookie settings");
     const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
     assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
-    console.log("PASS real browser, Next address route and local Convex limiter: exact-postcode selection fills delivery, preserves billing and requires consent. OS Places response is synthetic.");
+    console.log("PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, preserves the selected premise through fare changes, and requires delivery consent. OS Places response is synthetic.");
     await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
     await signAndSubmit(contact["co-name"], "Guest delivery");
     if (signedIn) {
