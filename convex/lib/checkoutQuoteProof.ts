@@ -1,8 +1,7 @@
 "use node";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ASSESSMENT_SECURITY_POLICY_VERSION } from "../../shared/rentalSecurity";
-
-const LIFETIME_MS = 15 * 60 * 1000;
+import { CHECKOUT_QUOTE_PROOF_LIFETIME_MS } from "../../shared/checkoutQuoteGate";
 
 function payload(price: any, input: any, privateDetails = true) {
   return JSON.stringify({
@@ -30,14 +29,14 @@ export function checkoutQuoteSemantic(price:any, input:any) {
 
 export function issueCheckoutQuoteProof(price:any, input:any, secret:string | undefined, now=Date.now()) {
   if (!secret) return undefined;
-  const expiresAt=now+LIFETIME_MS;
+  const expiresAt=now+CHECKOUT_QUOTE_PROOF_LIFETIME_MS;
   return `${expiresAt}.${signature(price,input,expiresAt,secret)}`;
 }
 
 export function checkoutQuoteProofMatches(proof:string | undefined, price:any, input:any, secret:string | undefined, now=Date.now()) {
   if (!secret || typeof proof !== "string" || !/^\d{13}\.[a-f0-9]{64}$/.test(proof)) return false;
   const [timestamp, mac]=proof.split("."), expiresAt=Number(timestamp);
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > now+LIFETIME_MS) return false;
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= now || expiresAt > now+CHECKOUT_QUOTE_PROOF_LIFETIME_MS) return false;
   const expected=Buffer.from(signature(price,input,expiresAt,secret),"hex"), supplied=Buffer.from(mac,"hex");
   return timingSafeEqual(expected,supplied);
 }

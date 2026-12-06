@@ -13,7 +13,7 @@ import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
 import { checkoutQuoteError, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
-import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
+import { CHECKOUT_QUOTE_PROOF_LIFETIME_MS, quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
 import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary, CHECKOUT_PAUSED_MESSAGE } from "@/components/cart/CheckoutStatus";
@@ -143,6 +143,15 @@ function StepCard({
       </div>
     </section>
   );
+}
+
+type QuoteRequestTime = { wall: number; monotonic: number };
+
+function quoteProofRefreshDelay(requestedAt: QuoteRequestTime) {
+  // Measure from request start rather than comparing the server timestamp to
+  // the browser clock. Allow for transport and for tabs suspended during sleep.
+  const elapsed = Math.max(Date.now() - requestedAt.wall, performance.now() - requestedAt.monotonic);
+  return CHECKOUT_QUOTE_PROOF_LIFETIME_MS - 60_000 - elapsed;
 }
 
 export default function CheckoutPage() {
@@ -328,12 +337,15 @@ export default function CheckoutPage() {
   checkoutPhotoInput.current = { photo: setupPhoto, email, scope: draftScope };
   const [err, setErr] = useState<string | null>(null);
   const [recovery,setRecovery]=useState<{key:string;acceptance:string}|null>(null);
-  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [quoteFailure, setQuoteFailure] = useState<{ message: string; retryable: boolean } | null>(null);
+  const quoteError = quoteFailure?.message ?? null;
   const promoUnavailable = !!promo.applied && quoteError === CHECKOUT_PROMO_UNAVAILABLE_MESSAGE;
   const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [quoteRefreshRevision, setQuoteRefreshRevision] = useState(0);
   const [quoted, setQuoted] = useState<{
     key: string;
+    signingScope: string;
+    requestedAt: QuoteRequestTime;
     offerContext: string;
     value: Awaited<ReturnType<typeof getPriceQuote>>;
   } | null>(null);
@@ -531,15 +543,59 @@ export default function CheckoutPage() {
   const reuseVerification=useQuery(api.accounts.checkoutVerification,account.token && account.me && signature.trim() && billing.address && !billing.conflict && reuseStarts.length && reuseStarts.every(Number.isFinite)
     ? {token:account.token,name:signature,address:billing.address,starts:reuseStarts} : "skip");
   const reuseVerificationFresh=useFreshVerification(reuseVerification?.proofExpiresAt);
-  const quoteKey = JSON.stringify({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, creditReservation:creditAvailability?.available??null, policy:{setupIntent:checkoutSettings?.setupIntentSecurityEnabled,cardHold:checkoutSettings?.cardHoldSecurityEnabled,assessment:checkoutSettings?.assessmentSecurityEnabled,deposit:checkoutSettings?.refundableDepositEnabled,cancellation:checkoutSettings?.cancellationProtectionEnabled}, account: accountPricingContext(account.me), rentalDay, pickupClockHour:basketPickupClockHour, refresh:quoteRefreshRevision });
+  const quoteContext = {
+    creditReservation: creditAvailability?.available ?? null,
+    policy: {
+      setupIntent: checkoutSettings?.setupIntentSecurityEnabled,
+      cardHold: checkoutSettings?.cardHoldSecurityEnabled,
+      assessment: checkoutSettings?.assessmentSecurityEnabled,
+      deposit: checkoutSettings?.refundableDepositEnabled,
+      cancellation: checkoutSettings?.cancellationProtectionEnabled,
+    },
+    account: accountPricingContext(account.me),
+    rentalDay,
+    pickupClockHour: basketPickupClockHour,
+  };
+  const quoteKey = JSON.stringify({ ...priceArgs, ...quoteContext, refresh: quoteRefreshRevision });
+  const quoteSigningScope = JSON.stringify({ ...priceArgs, deliveryFee: undefined, ...quoteContext });
   const offerContext = membershipOfferContext({ ...priceArgs, quotedDeliveryFee: deliveryQuoteCurrent ? dq.fee : null, account: accountPricingContext(account.me) });
-  const currentQuote = checkout.enabled && quoted?.key === quoteKey ? quoted.value : null;
+  const matchingQuote = checkout.enabled && !quoteFailure && quoted?.key === quoteKey ? quoted : null;
+  const currentQuote = matchingQuote && (!matchingQuote.value.quoteProof || quoteProofRefreshDelay(matchingQuote.requestedAt) > 0)
+    ? matchingQuote.value
+    : null;
+  const lastRenewedQuote = useRef<typeof quoted>(null);
+  const refreshExpiredQuote = useCallback((quote: typeof quoted) => {
+    if (!quote?.value.quoteProof || quoteProofRefreshDelay(quote.requestedAt) > 0) return false;
+    if (lastRenewedQuote.current !== quote) {
+      lastRenewedQuote.current = quote;
+      setQuoteRefreshRevision(revision => revision + 1);
+    }
+    return true;
+  }, []);
+  useEffect(() => {
+    if (!matchingQuote?.value.quoteProof) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      clearTimeout(timer);
+      if (!refreshExpiredQuote(matchingQuote))
+        timer = setTimeout(check, Math.ceil(quoteProofRefreshDelay(matchingQuote.requestedAt)));
+    };
+    check();
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [matchingQuote, refreshExpiredQuote]);
   const unsignedQuote = !!currentQuote && !currentQuote.quoteProof;
   const deliveryEstimateNeedsAddress = unsignedQuote && fulfilment === "delivery" && !deliveryAddressMatches;
   const deliveryEstimateNeedsTimes = unsignedQuote && fulfilment === "delivery" && timedDeliveryPricing && !deliveryScheduleReady;
   const unsignedDeliveryEstimate = deliveryEstimateNeedsAddress || deliveryEstimateNeedsTimes;
   const quoteProofUnavailable = unsignedQuote && !unsignedDeliveryEstimate;
-  const quoteUnavailable = !!quoteError || fulfilment === "delivery" && dq?.ok === false && dq.key === deliveryKey;
+  const deliveryQuoteFailed = fulfilment === "delivery" && dq?.ok === false && dq.key === deliveryKey;
+  const quoteUnavailable = !!quoteFailure || deliveryQuoteFailed;
   const quoteNeedsPostcode = fulfilment === "delivery" && !quotedPostcode && !quoteUnavailable;
   // Keep the last quote only as a labelled display reference while a changed
   // basket is being requoted. It never participates in payment eligibility.
@@ -557,19 +613,20 @@ export default function CheckoutPage() {
 
   useEffect(() => {
     if (!checkout.enabled) {
-      setQuoteError(null);
+      setQuoteFailure(null);
       setQuoted(null);
       return;
     }
-    setQuoteError(null);
+    setQuoteFailure(null);
     if (!draftReady || !priceArgs.items.length || (fulfilment === "delivery" && (!deliveryQuoteCurrent || !quotedPostcode))) return;
     let cancelled = false;
     const timer = setTimeout(() => {
+      const requestedAt = { wall: Date.now(), monotonic: performance.now() };
       void quoteWhileRentalCheckoutEnabled(checkoutEnabledRef.current, () => getPriceQuote(priceArgs)).then((value) => {
         if (!cancelled) {
           setAccessoryRecovery(null);
           if (!membership && value.recommendations?.length) membershipRecommendationCache.current={offerContext,recommendations:value.recommendations};
-          setQuoted({ key: quoteKey, offerContext, value });
+          setQuoted({ key: quoteKey, signingScope: quoteSigningScope, requestedAt, offerContext, value });
           if (shouldResetMembershipPreference(membership, value)) {
             setMembership(null);
             membershipRequest.current = null;
@@ -587,7 +644,12 @@ export default function CheckoutPage() {
             setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey });
             resetRentalAcceptance();
             setOpenStep(step => step === "03" ? "02" : step);
-          } else setQuoteError(checkoutQuoteError(e, "Could not calculate this rental total."));
+          } else {
+            setQuoteFailure({
+              message: checkoutQuoteError(e, "Could not calculate this rental total."),
+              retryable: e?.data == null || e.data.code === "STOCK_CHECK_UNAVAILABLE",
+            });
+          }
         }
       });
     }, 250);
@@ -617,8 +679,12 @@ export default function CheckoutPage() {
   // Reading the documents and signing the current order are separate. Changes
   // to the order invalidate the signature/attempt. Consent is bound to the
   // current quote and resets whenever its price or security terms change.
-  const signingContext = JSON.stringify({ quoteKey, componentSelection, replacementQuote: replacementSummary && acceptedReplacement ? { id: acceptedReplacement.quote.quoteId, expiresAt: acceptedReplacement.quote.expiresAt, review: replacementSummary } : null, name, phone, billingAddress:billing.address, billingPostcode, pickupTime:effectivePickupTime, returnTime:effectiveReturnTime,
-    deliveryAgreed: deliveryConsent, due: currentQuote?.combinedTotalDue, quoteSemantic:currentQuote?.quoteSemantic, useAccountCredit,policy: currentQuote?.securityPolicyVersion, cancellationProtection:currentQuote?.cancellationProtectionEnabled, deposit: currentQuote?.depositAmount, hold: currentQuote?.depositHoldAmount });
+  // Refreshes can briefly remove the current quote without changing the order.
+  // Retain the last terms only for signature comparison, never to enable Pay.
+  const signingQuote = checkout.enabled && !deliveryQuoteFailed && (!quoteFailure || quoteFailure.retryable) &&
+    quoted?.signingScope === quoteSigningScope && quoted.value.quoteProof ? quoted.value : null;
+  const signingContext = JSON.stringify({ quoteScope: quoteSigningScope, componentSelection, replacementQuote: replacementSummary && acceptedReplacement ? { id: acceptedReplacement.quote.quoteId, expiresAt: acceptedReplacement.quote.expiresAt, review: replacementSummary } : null, name, phone, billingAddress:billing.address, billingPostcode, pickupTime:effectivePickupTime, returnTime:effectiveReturnTime,
+    deliveryAgreed: deliveryConsent, deliveryFee: signingQuote?.quotedDeliveryFee, due: signingQuote?.combinedTotalDue, quoteSemantic:signingQuote?.quoteSemantic, useAccountCredit,policy: signingQuote?.securityPolicyVersion, cancellationProtection:signingQuote?.cancellationProtectionEnabled, savedCardLimit: signingQuote?.savedCardLimit, deposit: signingQuote?.depositAmount, hold: signingQuote?.depositHoldAmount });
   const authoritativeContext = JSON.stringify([signingContext,currentQuote?.quoteProof,account.token,membership?.termsAccepted]);
   const latestAuthoritativeContext = useRef(authoritativeContext);
   useEffect(() => { latestAuthoritativeContext.current = authoritativeContext; }, [authoritativeContext]);
@@ -788,6 +854,7 @@ export default function CheckoutPage() {
     }
     if (rentalDay !== londonDateKey(Date.now())) { setQuoteRefreshRevision(revision => revision + 1); setErr("The rental price is updating for today. Please review it before paying."); return; }
     if (!checkout.enabled) { setErr(CHECKOUT_PAUSED_MESSAGE); return; }
+    if (!replacementCheckout && refreshExpiredQuote(matchingQuote)) return;
     if (fulfilment === "delivery" && !isFreshCheckoutDeliveryQuote(dq, deliveryKey)) { setDq(null); setErr("Your delivery price needs refreshing. Please review the new quote."); return; }
     if (availabilityBlocked&&!canRecover&&!replacementCheckout) { setErr("Review your basket and choose available alternatives before checkout."); return; }
     if (replacementCheckout && (!acceptedReplacement || acceptedReplacement.quote.expiresAt <= Date.now())) { setErr("This kit-change quote has expired. Please request a new quote."); return; }
@@ -836,6 +903,10 @@ export default function CheckoutPage() {
         setBusy(false);
         return;
       }
+      if (!replacementCheckout && refreshExpiredQuote(matchingQuote)) {
+        setBusy(false);
+        return;
+      }
       const result = await start({
         ...(basketLease ? { basketLease } : {}),
         items: checkoutPaymentItems(items, ms),
@@ -873,7 +944,7 @@ export default function CheckoutPage() {
         if (agreementRequest.current === acceptanceAttempt) {
           resetRentalAcceptance();
           setQuoted(null);
-          setQuoteError(CHECKOUT_PROMO_UNAVAILABLE_MESSAGE);
+          setQuoteFailure({ message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, retryable: false });
         }
         setBusy(false);
         return;
@@ -1292,12 +1363,16 @@ export default function CheckoutPage() {
               }} className="min-h-11 rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 transition hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 disabled:opacity-60">{promo.pending ? "Removing code…" : "Remove code"}</button>}
               {promo.error && <p role="alert" className="w-full text-xs leading-relaxed text-amber-100">{promo.error}</p>}
             </div>}
-            {checkout.enabled && !componentSelection && quoteError && !promoUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{quoteError}</div>}
+            {checkout.enabled && !componentSelection && !promoUnavailable && (quoteError || quoteProofUnavailable) && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">
+                <p role="alert">{quoteError ?? "We can’t secure this quote right now."}</p>
+                {(quoteFailure?.retryable || quoteProofUnavailable) && <button type="button" className="min-h-11 rounded-lg border border-white/25 px-3 text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" onClick={() => setQuoteRefreshRevision(revision => revision + 1)}>Retry rental price</button>}
+              </div>
+            )}
             {!componentSelection && deliveryEstimateNeedsAddress && <p role="status" className="mt-3 text-xs text-white/65">Add your delivery address to continue.</p>}
             {!componentSelection && deliveryEstimateNeedsTimes && <p role="status" data-testid="checkout-delivery-estimate-times" className="mt-3 text-xs text-white/65">Choose your pickup and return times to confirm the delivery price.</p>}
-            {!componentSelection && quoteProofUnavailable && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">We can’t secure this quote right now. Please try again later or contact the team.</div>}
             {err && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
-            {checkout.enabled && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={items} scope={draftScope} removeMany={removeManyAsync} onRemoved={() => { setAccessoryRecovery(null); setQuoteError(null); setErr(null); }} />}
+            {checkout.enabled && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={items} scope={draftScope} removeMany={removeManyAsync} onRemoved={() => { setAccessoryRecovery(null); setQuoteFailure(null); setErr(null); }} />}
             {!!items.length&&!stock.needsTimes&&!stock.invalidTimeOrder&&<div className="mt-4"><CartStockNotice ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} onRetry={()=>void stock.recheck()}/></div>}
             {((checkout.enabled && quoteError && !promoUnavailable) || err || stock.error || quoteProofUnavailable) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
             {invalidTimeOrder&&<p role="status" className="mt-4 text-sm text-amber-200">Choose a return time later than pickup, or a later return date in your basket.</p>}

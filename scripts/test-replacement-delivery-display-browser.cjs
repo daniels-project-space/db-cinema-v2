@@ -10,7 +10,7 @@ function replace(before, after) {
 }
 replace("'process.env.NEXT_PUBLIC_COMPONENT_REPLACEMENT_REVIEW':'\"true\"'", "'process.env.NEXT_PUBLIC_COMPONENT_REPLACEMENT_REVIEW':'\"true\"','process.env.NEXT_PUBLIC_COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT':'\"true\"'");
 replace("delivery:{quote:'delivery'}", "delivery:{quote:'delivery',quoteReplacement:'delivery-replacement'}");
-replace("export const useAction=key=>key==='checkout.priceQuote'?quote:", "export const useAction=key=>key==='delivery-replacement'?async args=>{window.lastReplacementDeliveryArgs=args;const one=window.replacementOneWay??45;return {ok:true,fee:args.deliveryLegs==='one_way'?one:one*2,groups:[{start:Date.UTC(2030,10,6),end:Date.UTC(2030,10,7),fee:args.deliveryLegs==='one_way'?one:one*2,oneWayFee:one,roundTripFee:one*2}]}}:key==='checkout.priceQuote'?quote:");
+replace("export const useAction=key=>key==='checkout.priceQuote'?quote:", "export const useAction=key=>key==='delivery-replacement'?async args=>{window.lastReplacementDeliveryArgs=args;window.replacementQuoteRequests=(window.replacementQuoteRequests??0)+1;const one=window.replacementOneWay??45;return {ok:true,fee:args.deliveryLegs==='one_way'?one:one*2,groups:[{start:Date.UTC(2030,10,6),end:Date.UTC(2030,10,7),fee:args.deliveryLegs==='one_way'?one:one*2,oneWayFee:one,roundTripFee:one*2}]}}:key==='checkout.priceQuote'?quote:");
 replace("key==='checkout.priceQuote'?quote:", "key==='delivery'?async args=>({ok:true,fee:args.deliveryLegs==='one_way'?10:20,groups:[{start:Date.UTC(2030,10,6),end:Date.UTC(2030,10,7),fee:args.deliveryLegs==='one_way'?10:20,oneWayFee:10,roundTripFee:20}]}):key==='checkout.priceQuote'?quote:");
 replace("window.changeKit=()=>save(items.map(x=>({...x,total:120})));", "window.changeKit=()=>save(items.map(x=>({...x,total:120})));window.changeDates=()=>save(items.map(x=>({...x,end:'2030-11-08'})));window.changeTimes=()=>save(items.map(x=>({...x,pickupTime:'11:00'})));");
 replace('export const ComponentReplacementReview=({onClose})=><button data-testid="fixture-close-replacement" onClick={()=>{onClose();window.markAvailable()}}>Close replacement</button>;', `export const ComponentReplacementReview=({onAccepted,onClose})=><><button data-testid="fixture-accept-replacement" onClick={()=>{const accept=()=>onAccepted({quoteId:'accepted-quote',guestCapability:'ab'.repeat(32),expiresAt:Date.now()+(window.quoteTtl??60000),review:{replacement:{item:'Camera',original:'A',replacement:'B',adjustmentPence:500},items:[],amounts:{totalDuePence:15000,securityPaymentPence:0},security:{policy:'2026-11-setup-intent-v1',equipmentValuePence:500000,savedCardLimitPence:30000,holdPence:0},funding:{quotedDeliveryPence:4500},cancellationProtectionEnabled:true,documents:[]}});window.acceptDelay?setTimeout(accept,window.acceptDelay):accept()}}>Accept quote</button><button data-testid="fixture-close-replacement" onClick={()=>{onClose();window.markAvailable()}}>Close replacement</button></>;`);
@@ -36,20 +36,35 @@ replace(anchor, `    await fill('co-billing-postcode','SW1A 1AA');
     await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').click()\`);
     await client.evaluate(\`window.changeTimes()\`);
     assert.equal(await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),false,'Changing the pickup time requires fresh acceptance even when the delivery fare is unchanged');
+    await until(\`!!document.querySelector('[data-testid="checkout-delivery-terms"]:not(:disabled)')\`);
     await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').click()\`);
     await client.evaluate(\`window.markUnavailable()\`);await until(\`!!document.querySelector('[data-testid="fixture-replacement"]')\`);
     await client.evaluate(\`document.querySelector('[data-testid="fixture-replacement"]').click()\`);
     await until(\`document.querySelector('[data-testid="delivery-legs-one_way"]')?.textContent.includes('£45.00')\`);
     assert.equal(await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),false,'Changing the kit requires fresh acceptance of the delivery quote');
     await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').click()\`);
-    await client.evaluate(\`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Get quote').click()\`);
-    await until(\`document.querySelector('[data-testid="delivery-legs-one_way"]')?.textContent.includes('£45.00')\`);
-    assert.equal(await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),true,'An identical refreshed quote preserves acceptance');
-    await client.evaluate(\`window.replacementOneWay=50;Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Get quote').click()\`);
-    await until(\`document.querySelector('[data-testid="delivery-legs-one_way"]')?.textContent.includes('£50.00')\`);
+    const refreshDeliveryQuote = async (oneWayPrice) => {
+      const requests = await client.evaluate(\`window.replacementQuoteRequests\`);
+      await client.evaluate(\`(() => {
+        if (!window.advanceDeliveryClock) {
+          const wallClock = Date.now.bind(Date);
+          let elapsed = 0;
+          Date.now = () => wallClock() + elapsed;
+          window.advanceDeliveryClock = () => { elapsed += 60001; };
+        }
+        window.replacementOneWay = \${oneWayPrice};
+        window.advanceDeliveryClock();
+        window.dispatchEvent(new Event('focus'));
+      })()\`);
+      await until(\`window.replacementQuoteRequests > \${requests} &&
+        document.querySelector('[data-testid="delivery-legs-one_way"]')?.textContent.includes('£\${oneWayPrice}.00') &&
+        !!document.querySelector('[data-testid="checkout-delivery-terms"]:not(:disabled)')\`);
+    };
+    await refreshDeliveryQuote(45);
+    assert.equal(await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),true,'An identical automatically refreshed quote preserves acceptance');
+    await refreshDeliveryQuote(50);
     assert.equal(await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),false,'A changed price for the same inputs requires fresh acceptance');
-    await client.evaluate(\`window.replacementOneWay=45;Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Get quote').click()\`);
-    await until(\`document.querySelector('[data-testid="delivery-legs-one_way"]')?.textContent.includes('£45.00')\`);
+    await refreshDeliveryQuote(45);
     await client.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').click()\`);
     assert.equal(await client.evaluate(\`document.querySelector('[data-testid="delivery-legs-round_trip"]').textContent.includes('£90.00')\`),true,'Both changed-kit delivery options show the server estimate');
     assert.equal(await client.evaluate(\`window.lastReplacementDeliveryArgs.items[0].componentReplacementOptionId\`),'alternative');

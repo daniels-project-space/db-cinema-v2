@@ -242,6 +242,8 @@ jobs:
           node scripts/test-active-exchange-browser.cjs
           node scripts/test-checkout-accessory-isolation-browser.cjs
           node scripts/test-checkout-ready-consent-browser.cjs
+          node scripts/test-checkout-third-day-browser.cjs
+          node scripts/test-replacement-delivery-display-browser.cjs
           node scripts/test-camera-hire-layout-browser.cjs
           node scripts/test-hero-video-startup-browser.cjs
           node scripts/test-verification-admin-delivery-browser.cjs
