@@ -252,6 +252,7 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
      ...order, items: order.items.map(item => ({ ...item, pickupTime: "18:00", returnTime: "17:00" })),
    }), error => error?.data?.code === "RENTAL_TIME_ORDER_INVALID");
    await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, address: '1 Test Delivery Street, London WC2N 5DU' }), error => error?.data?.code === 'DELIVERY_ADDRESS_MISMATCH' && /same postcode/i.test(error.data.message));
+   await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, address: `A, ${order.deliveryPostcode}` }), error => error?.data?.code === 'DELIVERY_ADDRESS_MISMATCH', 'A matching postcode cannot make a delivery fragment payable');
    await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, deliveryFee: order.deliveryFee + 1 }), error => error?.data?.code === 'DELIVERY_QUOTE_CHANGED');
    await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, expectedQuoteProof: estimate.quoteProof }), error => error?.data?.code === 'CHECKOUT_TERMS_CHANGED');
    assert.equal(captured.length, previousCount, 'Rejected delivery requests never create a Stripe session');

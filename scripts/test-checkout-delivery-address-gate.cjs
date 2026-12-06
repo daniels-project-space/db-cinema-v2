@@ -7,10 +7,12 @@ const { checkoutDeliveryAddress, checkoutDeliveryQuoteAddressGate } = load("shar
 assert.equal(checkoutDeliveryAddress("1 Trafalgar Square, London", "sw1a2aa"), "1 Trafalgar Square, London, SW1A 2AA");
 assert.equal(checkoutDeliveryAddress("1 Trafalgar Square, London, sw1a 2aa", "SW1A 2AA"), "1 Trafalgar Square, London, sw1a 2aa");
 assert.equal(checkoutDeliveryAddress("Harrods SW1X 7XL", "SW1X 7XL"), "Harrods SW1X 7XL", "An address with a named premise retains the legacy accepted spelling");
+assert.equal(checkoutDeliveryAddress("1 A St", "SW1A 2AA"), "1 A St, SW1A 2AA", "A short numbered street can use the selected postcode");
+assert.equal(checkoutDeliveryAddress("London", "SW1A 2AA"), undefined, "An unqualified place name cannot inherit the selected postcode");
 assert.equal(checkoutDeliveryAddress("1 Carlton Street, London W1A 1AA", "SW1A 2AA"), undefined);
 assert.equal(checkoutDeliveryAddress("1 Carlton Street, London W1A 1AA SW1A 2AA", "SW1A 2AA"), undefined);
-for (const address of ["SW1A     2AA", "sw1a\n\n\n2aa", " , SW1A  2AA"]) {
-  assert.equal(checkoutDeliveryAddress(address, "SW1A 2AA"), undefined, "A postcode without address details cannot complete checkout");
+for (const address of ["SW1A     2AA", "sw1a\n\n\n2aa", " , SW1A  2AA", "A", "A, SW1A 2AA", "12 A, SW1A 2AA", "12, SW1A 2AA"]) {
+  assert.equal(checkoutDeliveryAddress(address, "SW1A 2AA"), undefined, "An incomplete address cannot complete checkout");
   assert.equal(checkoutDeliveryQuoteAddressGate("delivery", address, "SW1A 2AA").issueQuoteProof, false, "Direct quote calls cannot sign an incomplete address");
 }
 const complete = checkoutDeliveryQuoteAddressGate("delivery", "1 Trafalgar Square, London, SW1A 2AA", "SW1A 2AA");

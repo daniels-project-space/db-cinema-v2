@@ -271,6 +271,14 @@ globalThis.fetch = async (input, init) => {
     await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "Typing the full postcode did not automatically show exact address matches");
     const addresses = await browser.evaluate(`Array.from(document.getElementById('co-delivery-address-choice').options).map(option => option.value).filter(Boolean)`);
     assert.deepEqual(addresses, [syntheticAddress], "The delivery route only accepts premises on the requested postcode");
+    for (const fragment of ["A, SW1A 2AA", "London"]) {
+      await fillFields({ "co-delivery-address": fragment });
+      await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'true' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled`),
+        "An incomplete delivery address must keep terms disabled");
+    }
+    await fillFields({ "co-delivery-address": "1 A St" });
+    await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'false' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled === false`),
+      "A short numbered street should accept the selected postcode");
     await browser.evaluate(`(()=>{const selector=document.getElementById('co-delivery-address-choice');selector.value=${JSON.stringify(syntheticAddress)};selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
     await browser.evaluate(`(() => {

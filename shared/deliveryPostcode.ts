@@ -29,17 +29,21 @@ export function formatDeliveryPostcode(postcode: string) {
 
 export function deliveryAddressMatchesPostcode(address: string, postcode: string) {
   const normalizedPostcode = normalizeDeliveryPostcode(postcode);
-  const street = address.replace(addressPostcodes, " ");
-  return address.trim().length >= 10 && /\p{L}/u.test(street) &&
+  const premises = address.replace(addressPostcodes, " ");
+  const letterCount = premises.match(/\p{L}/gu)?.length ?? 0;
+  const hasPremises = letterCount >= 3 || (letterCount >= 2 && /\p{N}/u.test(premises));
+  return address.trim().length >= 10 && hasPremises &&
     !!normalizedPostcode && normalizedPostcode === postcodeFromAddress(address);
 }
 
 export function checkoutDeliveryAddress(address: string, postcode: string): string | undefined {
   const formattedPostcode = formatDeliveryPostcode(postcode);
   if (!formattedPostcode || !address.trim()) return undefined;
-  const candidate = postcodesFromAddress(address).size === 0
-    ? `${address.trim()}, ${formattedPostcode}`
-    : address;
+  const hasPostcode = postcodesFromAddress(address).size > 0;
+  // A single word could be a named property or just a locality. Let the renter
+  // include the postcode explicitly for a named property instead of guessing.
+  if (!hasPostcode && (address.match(/[\p{L}\p{N}]+/gu)?.length ?? 0) < 2) return undefined;
+  const candidate = hasPostcode ? address : `${address.trim()}, ${formattedPostcode}`;
   return deliveryAddressMatchesPostcode(candidate, formattedPostcode) ? candidate : undefined;
 }
 

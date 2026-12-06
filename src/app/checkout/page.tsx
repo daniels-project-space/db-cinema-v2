@@ -435,6 +435,9 @@ export default function CheckoutPage() {
   const deliveryQuoteCurrent = fulfilment === "delivery" && freshDeliveryQuote;
   const deliveryPricesAreTimed = freshDeliveryQuote && dq.pricingVersion === TIMED_DELIVERY_PRICING_VERSION;
   const deliveryQuoteMatchesSchedule = deliveryQuoteCurrent && deliveryScheduleReady && (!timedDeliveryPricing || deliveryPricesAreTimed);
+  const deliveryIsEstimate = !deliveryScheduleReady || (timedDeliveryPricing && !deliveryPricesAreTimed);
+  const deliveryOptionPricesReady = freshDeliveryQuote && dq.groups.every((group: { oneWayFee?: number; roundTripFee?: number }) =>
+    Number.isSafeInteger(group.oneWayFee) && Number.isSafeInteger(group.roundTripFee));
   const deliveryDateLabel = (value: number) => new Date(value).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
   const deliveryPeriodLabel = (start: number, end: number) => start === end ? deliveryDateLabel(start) : `${deliveryDateLabel(start)}–${deliveryDateLabel(end)}`;
 
@@ -455,7 +458,7 @@ export default function CheckoutPage() {
     ? "Choose a delivery postcode above."
     : deliveryAddressHasConflictingPostcode(address, deliveryPostcode)
       ? "Use one postcode matching your delivery quote."
-      : "Enter the full delivery address with the building and street.";
+      : "Enter the full delivery address, or include the postcode with a named property.";
   const fulfilmentDone =
     allItemTimes && !invalidTimeOrder && !sharedTimesMismatch && (fulfilment === "pickup" ||
       (deliveryQuoteMatchesSchedule && deliveryAddressMatches && deliveryConsent));
@@ -1093,7 +1096,10 @@ export default function CheckoutPage() {
                         <span className={styles.choiceRadio} aria-hidden="true" />
                         <span className={styles.deliveryLegContent}><span className="min-w-0"><span className="block text-[13px] font-semibold leading-snug text-white/90 sm:text-sm">{title}</span>
                         <span className="mt-1 block text-xs leading-relaxed text-white/70">{detail}</span></span>
-                        {freshDeliveryQuote && dq.groups.every((group: {oneWayFee?:number;roundTripFee?:number}) => Number.isSafeInteger(group.oneWayFee) && Number.isSafeInteger(group.roundTripFee)) && <span className={styles.deliveryLegPrice}><strong className="block text-sm tabular-nums text-white">{formatGbp(currentDeliveryBenefit ? (legs === "one_way" ? currentDeliveryBenefit.oneWay : currentDeliveryBenefit.roundTrip) : dq.groups.reduce((total: number, group: {oneWayFee:number;roundTripFee:number}) => total + (legs === "one_way" ? group.oneWayFee : group.roundTripFee), 0))}</strong><span className="block text-xs text-white/60">{currentDeliveryBenefit ? "Your estimate" : "Before savings"}</span></span>}</span>
+                        {deliveryOptionPricesReady && <span className={styles.deliveryLegPrice}>
+                          <strong className="block text-sm tabular-nums text-white">{formatGbp(currentDeliveryBenefit ? (legs === "one_way" ? currentDeliveryBenefit.oneWay : currentDeliveryBenefit.roundTrip) : dq.groups.reduce((total: number, group: {oneWayFee:number;roundTripFee:number}) => total + (legs === "one_way" ? group.oneWayFee : group.roundTripFee), 0))}</strong>
+                          <span className="block max-w-24 text-xs text-white/60">{deliveryIsEstimate ? "Estimate before item times" : currentDeliveryBenefit ? "Your estimate" : "Before savings"}</span>
+                        </span>}</span>
                       </button>
                     ))}
                   </div>
@@ -1108,9 +1114,11 @@ export default function CheckoutPage() {
                       <div data-testid="checkout-delivery-quote" data-postcode={quotedPostcode} className={`${styles.deliveryQuote} flex gap-3 rounded-xl px-3 py-3 text-xs text-white/75`}>
                       <svg aria-hidden="true" className="mt-0.5 h-6 w-6 shrink-0 text-[#e9bd91]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17M8 14h3M8 17h6"/></svg>
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><strong className="text-white">{deliveryLegs === "one_way" ? "One-way delivery" : "Delivery + collection"}</strong><strong className="text-sm text-white">{formatGbp(dq.fee)}</strong></div>
-                        <div className="mt-1 text-white/70">{deliveryScheduleReady ? "Before any eligible member saving" : "Estimate before item times and member savings"}</div>
-                        {dq.groups.length > 1 && <div className="mt-2 space-y-1 border-t border-white/10 pt-2">{dq.groups.map((group: {start:number;end:number;fee:number}, index:number) => <div key={`${group.start}-${group.end}-${index}`} className="flex flex-wrap justify-between gap-x-3"><span>{deliveryPeriodLabel(group.start, group.end)}</span><span>{formatGbp(group.fee)}</span></div>)}</div>}
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                          <strong className="text-white">{deliveryLegs === "one_way" ? "One-way delivery" : "Delivery + collection"}</strong>
+                          {!deliveryOptionPricesReady && <strong className="text-sm text-white">{formatGbp(dq.fee)}</strong>}
+                        </div>
+                        <div className="mt-1 text-white/70">{deliveryIsEstimate ? "Choose item times for a final fare." : "Your order summary includes any eligible member savings."}</div>
                       </div>
                     </div>
                   ) : (

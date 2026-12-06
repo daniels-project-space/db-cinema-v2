@@ -166,6 +166,7 @@ async function main() {
     const deliveryArgs = { ...pickup, ...deliveryParams };
     const missing = await quote(deliveryArgs);
     const postcodeOnly = await quote({ ...deliveryArgs, address: "SW1A     2AA" });
+    const fragment = await quote({ ...deliveryArgs, address: "A, SW1A 2AA" });
     const wrong = await quote({ ...deliveryArgs, address: "10 Test Street, London W1A 1AA" });
     const matched = await quote({ ...deliveryArgs, address: "10 Test Street, London SW1A  2AA" });
     const oneWay = await quote({ ...deliveryArgs, deliveryLegs: "one_way", address: "10 Test Street, London SW1A 2AA" });
@@ -175,6 +176,8 @@ async function main() {
     assert.equal(wrong.deliveryFee, matched.deliveryFee);
     assert.equal(missing.quoteProof, undefined);
     assert.equal(postcodeOnly.quoteProof, undefined, "A padded postcode receives an estimate but no payment proof");
+    assert.equal(fragment.deliveryFee, matched.deliveryFee, "An incomplete street can still receive a delivery estimate");
+    assert.equal(fragment.quoteProof, undefined, "A matching postcode does not make an incomplete street eligible for payment proof");
     assert.equal(wrong.quoteProof, undefined);
     assert.equal(typeof matched.quoteProof, "string");
     assert.equal(matched.deliveryFee, oneWay.deliveryFee * 2);
