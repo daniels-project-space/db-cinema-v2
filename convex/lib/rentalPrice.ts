@@ -346,7 +346,11 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     const quote = preview
       ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined}
       : await liveDeliveryQuote(ctx, { postcode, groups, deliveryLegs }, overrides, options.deliveryQuotes);
-    if (!quote.ok) throw new ConvexError({ code: DELIVERY_QUOTE_UNAVAILABLE, message: quote.reason });
+    if (!quote.ok) throw new ConvexError({
+      code: DELIVERY_QUOTE_UNAVAILABLE,
+      message: quote.reason,
+      ...(quote.retryable ? { retryable: true } : {}),
+    });
     if (!Number.isSafeInteger(quote.fee) || quote.fee < 0)
       throw new Error("Delivery pricing returned an invalid charge.");
     quotedDeliveryFee = quote.fee;

@@ -595,6 +595,7 @@ export default function CheckoutPage() {
   const unsignedDeliveryEstimate = deliveryEstimateNeedsAddress || deliveryEstimateNeedsTimes;
   const quoteProofUnavailable = unsignedQuote && !unsignedDeliveryEstimate;
   const deliveryQuoteFailed = fulfilment === "delivery" && dq?.ok === false && dq.key === deliveryKey;
+  const deliveryQuoteRetryable = deliveryQuoteFailed && dq.retryable === true;
   const quoteUnavailable = !!quoteFailure || deliveryQuoteFailed;
   const quoteNeedsPostcode = fulfilment === "delivery" && !quotedPostcode && !quoteUnavailable;
   // Keep the last quote only as a labelled display reference while a changed
@@ -641,9 +642,12 @@ export default function CheckoutPage() {
             resetRentalAcceptance();
             setOpenStep(step => step === "03" ? "02" : step);
           } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_UNAVAILABLE) {
-            setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey });
-            resetRentalAcceptance();
-            setOpenStep(step => step === "03" ? "02" : step);
+            const retryable = e.data.retryable === true;
+            setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey, retryable });
+            if (!retryable) {
+              resetRentalAcceptance();
+              setOpenStep(step => step === "03" ? "02" : step);
+            }
           } else {
             setQuoteFailure({
               message: checkoutQuoteError(e, "Could not calculate this rental total."),
@@ -681,7 +685,7 @@ export default function CheckoutPage() {
   // current quote and resets whenever its price or security terms change.
   // Refreshes can briefly remove the current quote without changing the order.
   // Retain the last terms only for signature comparison, never to enable Pay.
-  const signingQuote = checkout.enabled && !deliveryQuoteFailed && (!quoteFailure || quoteFailure.retryable) &&
+  const signingQuote = checkout.enabled && (!deliveryQuoteFailed || deliveryQuoteRetryable) && (!quoteFailure || quoteFailure.retryable) &&
     quoted?.signingScope === quoteSigningScope && quoted.value.quoteProof ? quoted.value : null;
   const signingContext = JSON.stringify({ quoteScope: quoteSigningScope, componentSelection, replacementQuote: replacementSummary && acceptedReplacement ? { id: acceptedReplacement.quote.quoteId, expiresAt: acceptedReplacement.quote.expiresAt, review: replacementSummary } : null, name, phone, billingAddress:billing.address, billingPostcode, pickupTime:effectivePickupTime, returnTime:effectiveReturnTime,
     deliveryAgreed: deliveryConsent, deliveryFee: signingQuote?.quotedDeliveryFee, due: signingQuote?.combinedTotalDue, quoteSemantic:signingQuote?.quoteSemantic, useAccountCredit,policy: signingQuote?.securityPolicyVersion, cancellationProtection:signingQuote?.cancellationProtectionEnabled, savedCardLimit: signingQuote?.savedCardLimit, deposit: signingQuote?.depositAmount, hold: signingQuote?.depositHoldAmount });
@@ -780,6 +784,7 @@ export default function CheckoutPage() {
     const request = ++deliveryRequest.current, key = deliveryKey;
     const current = () => deliveryRequest.current === request && currentDeliveryKey.current === key;
     setQuotingKey(key);
+    if (fulfilment === "delivery") setQuoteRefreshRevision(revision => revision + 1);
     setDq(null);
     try {
       if (componentSelection && (selectedComponentIndex < 0 || !deliveryReplacementItems)) throw Error("The kit selection changed.");
@@ -795,11 +800,11 @@ export default function CheckoutPage() {
         setDq({ ...r, key, expiresAt: Date.now() + 60_000 });
       }
     } catch {
-      if (current()) setDq({ ok: false, reason: "We couldn’t check delivery prices. Please try again.", key });
+      if (current()) setDq({ ok: false, reason: "We couldn’t check delivery prices. Please try again.", key, retryable: true });
     } finally {
       if (deliveryRequest.current === request) setQuotingKey(null);
     }
-  }, [deliveryGroups, deliveryKey, deliveryLegs, getQuote, getReplacementDeliveryQuote, deliveryPostcode, deliveryPricingVersion]);
+  }, [deliveryGroups, deliveryKey, deliveryLegs, fulfilment, getQuote, getReplacementDeliveryQuote, deliveryPostcode, deliveryPricingVersion]);
   const quoteDeliveryRef = useRef(quoteDelivery);
   quoteDeliveryRef.current = quoteDelivery;
   useEffect(() => {
@@ -960,10 +965,13 @@ export default function CheckoutPage() {
         setQuoted(null);
         setOpenStep("02");
       } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_UNAVAILABLE && agreementRequest.current === acceptanceAttempt) {
-        resetRentalAcceptance();
-        setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey });
-        setQuoted(null);
-        setOpenStep("02");
+        const retryable = e.data.retryable === true;
+        setDq({ ok: false, reason: checkoutQuoteError(e, "We couldn’t check delivery prices. Please try again."), key: deliveryKey, retryable });
+        if (!retryable) {
+          resetRentalAcceptance();
+          setQuoted(null);
+          setOpenStep("02");
+        }
       } else if (fulfilment === "delivery" && e?.data?.code === DELIVERY_ADDRESS_MISMATCH && agreementRequest.current === acceptanceAttempt) {
         resetRentalAcceptance();
         setOpenStep("02");
@@ -1367,6 +1375,12 @@ export default function CheckoutPage() {
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">
                 <p role="alert">{quoteError ?? "We can’t secure this quote right now."}</p>
                 {(quoteFailure?.retryable || quoteProofUnavailable) && <button type="button" className="min-h-11 rounded-lg border border-white/25 px-3 text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" onClick={() => setQuoteRefreshRevision(revision => revision + 1)}>Retry rental price</button>}
+              </div>
+            )}
+            {checkout.enabled && deliveryQuoteRetryable && openStep !== "02" && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">
+                <p role="alert">{dq.reason}</p>
+                <button type="button" className="min-h-11 rounded-lg border border-white/25 px-3 text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" onClick={() => void quoteDelivery()}>Retry delivery price</button>
               </div>
             )}
             {!componentSelection && deliveryEstimateNeedsAddress && <p role="status" className="mt-3 text-xs text-white/65">Add your delivery address to continue.</p>}

@@ -21,13 +21,19 @@ export const useCheckoutStatus=()=>({enabled:true,loading:false,cancellationProt
 export const useBasketPrice=()=>({quote:null,recommendations:[]});
 export const useCartStockCheck=()=>({ready:true,needsTimes:items.some(item=>!item.pickupTime||!item.returnTime),availability:{fixture:{ok:true}},lineAvailability:items.map(item=>({ok:!item.fixtureUnavailable})),recheck:async()=>({availability:{fixture:{ok:true}}})});
 export const useFreshVerification=()=>false;export const getSessionId=()=>null;export const getCheckoutRecoverySessionId=()=>"synthetic-checkout-session";
-const slots=Array.from({length:14},(_,i)=>String(i+9).padStart(2,'0')+':00');const pairs=slots.flatMap(pickupTime=>slots.map(returnTime=>({pickupTime,returnTime})));const availability={fixture:{ok:true,available:1}};const availabilityLines=args=>{window.lastDateAvailability=args.items;return {grouped:{fixture:{ok:args.items.length===1,available:0}},lines:args.items.map((item,index)=>({ok:index===0,available:index===0?1:0}))}};export const useQuery=(key,args)=>key==='settings'?{checkoutProfilePhotoRequired:false}:key==='slots'||key==='single-slots'?{stockStatus:'fresh',available:true,validPairs:pairs,pickupSlots:slots,returnSlots:slots}:key==='cart-stock'?availability:key==='cart-stock-lines'&&args!=='skip'?availabilityLines(args):undefined;export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([name,{query,args}])=>[name,useQuery(query,args)]));export const useConvex=()=>({query:async(key,args)=>key==='cart-stock-lines'?availabilityLines(args):availability});const quote=async args=>{window.priceQuoteCalls=(window.priceQuoteCalls??0)+1;if(window.holdNextPriceQuote&&args.items.every(item=>item.pickupTime==='11:00')){window.holdNextPriceQuote=false;window.heldQuoteArgs=args;await new Promise(resolve=>window.releaseHeldQuote=resolve)}if(window.holdProofRenewal)await new Promise(resolve=>window.releaseProofRenewal=resolve);if(window.failProofRenewal){window.failProofRenewal=false;throw Error('Network failed during quote renewal')}return {items:args.items,quoteProof:location.search==='?pickup-renewal'?String(Date.now()+15*60*1000)+'.'+'a'.repeat(64):'fixture-proof',quoteSemantic:sessionStorage.getItem('quote-semantic')||'fixture-a',combinedTotalDue:args.items[0].total+(args.deliveryFee??0),subtotal:args.items[0].total,quotedDeliveryFee:args.deliveryFee,replacementValue:800,securityPolicyVersion:'2026-11-setup-intent-v1',savedCardLimit:50,depositAmount:0,depositHoldAmount:0,recommendations:[],cancellationProtectionEnabled:true}};
+const slots=Array.from({length:14},(_,i)=>String(i+9).padStart(2,'0')+':00');const pairs=slots.flatMap(pickupTime=>slots.map(returnTime=>({pickupTime,returnTime})));const availability={fixture:{ok:true,available:1}};const availabilityLines=args=>{window.lastDateAvailability=args.items;return {grouped:{fixture:{ok:args.items.length===1,available:0}},lines:args.items.map((item,index)=>({ok:index===0,available:index===0?1:0}))}};export const useQuery=(key,args)=>key==='settings'?{checkoutProfilePhotoRequired:false}:key==='slots'||key==='single-slots'?{stockStatus:'fresh',available:true,validPairs:pairs,pickupSlots:slots,returnSlots:slots}:key==='cart-stock'?availability:key==='cart-stock-lines'&&args!=='skip'?availabilityLines(args):undefined;export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([name,{query,args}])=>[name,useQuery(query,args)]));export const useConvex=()=>({query:async(key,args)=>key==='cart-stock-lines'?availabilityLines(args):availability});const quote=async args=>{window.priceQuoteCalls=(window.priceQuoteCalls??0)+1;if(window.failCourierOrderQuote){window.failCourierOrderQuote=false;throw courierUnavailable()}if(window.holdNextPriceQuote&&args.items.every(item=>item.pickupTime==='11:00')){window.holdNextPriceQuote=false;window.heldQuoteArgs=args;await new Promise(resolve=>window.releaseHeldQuote=resolve)}if(window.holdProofRenewal)await new Promise(resolve=>window.releaseProofRenewal=resolve);if(window.failProofRenewal){window.failProofRenewal=false;throw Error('Network failed during quote renewal')}return {items:args.items,quoteProof:location.search==='?pickup-renewal'?String(Date.now()+15*60*1000)+'.'+'a'.repeat(64):'fixture-proof',quoteSemantic:sessionStorage.getItem('quote-semantic')||'fixture-a',combinedTotalDue:args.items[0].total+(args.deliveryFee??0),subtotal:args.items[0].total,quotedDeliveryFee:args.deliveryFee,replacementValue:800,securityPolicyVersion:'2026-11-setup-intent-v1',savedCardLimit:50,depositAmount:0,depositHoldAmount:0,recommendations:[],cancellationProtectionEnabled:true}};
+const courierUnavailable=()=>{const error=Error('Courier temporarily unreachable');error.data={code:'DELIVERY_QUOTE_UNAVAILABLE',message:error.message,retryable:true};return error};
 const deliveryQuote=async args=>{
   if(window.holdDeliveryRefresh)await new Promise(resolve=>window.releaseDeliveryRefresh=resolve);
+  const failure=window.courierRenewalFailure;
+  window.courierRenewalFailure=undefined;
+  if(failure==='transport')throw Error('Courier network request failed');
+  if(failure==='provider')return {ok:false,reason:'Courier temporarily unreachable',retryable:true};
+  if(failure==='postcode')return {ok:false,reason:'This postcode is outside the delivery area'};
   const fee=window.deliveryFare??12;
   return {ok:true,fee,groups:args.groups.map(group=>({...group,oneWayFee:fee/2,roundTripFee:fee,fee}))};
 };
-export const useAction=key=>key==='checkout.priceQuote'?quote:key==='start'?async args=>{window.checkoutAttempt=args;if(Number(args.expectedQuoteProof?.split('.')[0])<=Date.now()){const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}if(window.rejectNextStock){window.rejectNextStock=false;const error=Error('Equipment no longer available');error.data={code:'CHECKOUT_STOCK_REJECTED',freshAcceptanceRequired:true,message:'Equipment no longer available. Review your basket.'};throw error}if(window.expireNextQuote){window.expireNextQuote=false;const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}throw Error('Synthetic payment stopped')}:key==='delivery'?deliveryQuote:async()=>{throw Error('Unexpected synthetic action: '+key)};const mutate=async()=>{};export const useMutation=()=>mutate;
+export const useAction=key=>key==='checkout.priceQuote'?quote:key==='start'?async args=>{window.checkoutAttempt=args;if(window.failCourierPayment){window.failCourierPayment=false;throw courierUnavailable()}if(Number(args.expectedQuoteProof?.split('.')[0])<=Date.now()){const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}if(window.rejectNextStock){window.rejectNextStock=false;const error=Error('Equipment no longer available');error.data={code:'CHECKOUT_STOCK_REJECTED',freshAcceptanceRequired:true,message:'Equipment no longer available. Review your basket.'};throw error}if(window.expireNextQuote){window.expireNextQuote=false;const error=Error('Quote expired');error.data={code:'CHECKOUT_TERMS_CHANGED',freshAcceptanceRequired:true,message:'Review the updated quote'};throw error}throw Error('Synthetic payment stopped')}:key==='delivery'?deliveryQuote:async()=>{throw Error('Unexpected synthetic action: '+key)};const mutate=async()=>{};export const useMutation=()=>mutate;
 export const api={settings:{get:'settings'},checkout:{start:'start',priceQuote:'checkout.priceQuote'},accountBasketSnapshot:{acceptMembership:'accept-membership'},accountCodes:{request:'request'},delivery:{quote:'delivery'},analytics:{track:'track'},availability:{forCheckoutTimeSlots:'slots',forTimeSlots:'single-slots',forCart:'cart-stock',forCartLines:'cart-stock-lines'},sync:{refreshCartStock:'refresh-stock'},accounts:{checkoutVerification:'verification'},bookings:{recoveryStock:'recovery'}};
 export const RENTAL_DRAFT_RELEASE_READY=true;
 export const IconLock=()=>null,IconCheck=()=>null,IconArrowRight=()=>null,IconX=()=>null,SiteHeader=()=>null,CheckoutMembership=()=>null,CheckoutLoopBanner=()=>null,GearLoopBanner=()=>null,CartPlanning=()=>null,KitCompatibility=()=>null,Recommendations=()=>null,CartThirdDayOffer=()=>null,BasketRecoveryStatus=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutCode=()=>null,CartStockNotice=()=>null,AvatarUpload=()=>null,SmartImage=()=>null,CheckoutAccessoryOffers=()=>null,NextAvailableRentalOptions=()=>null,CancellationPolicyQuickGuide=()=>null;
@@ -292,6 +298,32 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
     assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'Fixture Renter','An unchanged delivery fare preserves the signature and enables payment again');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-due"]').textContent`),'£112.00');
+
+    const retryDelivery = `[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry delivery price')`;
+    const resumeCourierQuote = async () => {
+      await until(`!!(${retryDelivery})?.getClientRects().length`);
+      assert.equal(await client.evaluate(`!!document.querySelector('[data-step="03"]:not([hidden])')`),true,'Courier retry is available without leaving Agreements');
+      assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'Fixture Renter','A transient courier outage preserves the signature');
+      assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Pay remains disabled without a current delivery and rental quote');
+      await client.evaluate(`window.checkoutAttempt=null;window.holdProofRenewal=true;window.releaseProofRenewal=undefined;(${retryDelivery}).click()`);
+      await until(`!!window.releaseProofRenewal`);
+      assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'An identical courier fee does not restore an old rental proof while a fresh quote is pending');
+      await client.evaluate(`window.holdProofRenewal=false;window.releaseProofRenewal()`);
+      await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+      assert.equal(await client.evaluate(`document.getElementById('co-sig').value`),'Fixture Renter','The identical courier retry restores readiness without re-signing');
+      assert.equal(await client.evaluate(`window.checkoutAttempt`),null,'Retry delivery price does not start payment');
+    };
+    for (const failure of ['transport','provider','order']) {
+      await client.evaluate(`window.renewDeliveryFare();window.courierRenewalFailure=${JSON.stringify(failure)};window.failCourierOrderQuote=${failure==='order'}`);
+      await until(`!!window.releaseDeliveryRefresh`);
+      await client.evaluate(`window.holdDeliveryRefresh=false;window.releaseDeliveryRefresh()`);
+      await resumeCourierQuote();
+    }
+    await client.evaluate(`window.failCourierPayment=true;document.querySelector('[data-testid="checkout-pay-button"]').click()`);
+    await until(`!!window.checkoutAttempt`);
+    await resumeCourierQuote();
+    console.log('PASS delivery courier retry retains the signature and blocks stale payment through transport, courier, order-price and payment-preflight failures.');
+
     await client.evaluate(`window.renewDeliveryFare()`);
     await until(`!!window.releaseDeliveryRefresh&&document.querySelector('[data-testid="checkout-pay-button"]').disabled`);
     await client.evaluate(`window.deliveryFare=16;window.holdDeliveryRefresh=false;window.releaseDeliveryRefresh()`);
@@ -299,6 +331,21 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked`),false,'A changed delivery fare requires fresh delivery consent');
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'The changed fare cannot be paid before review and signature');
     console.log('PASS delivery quote renewal preserves unchanged consent and signature, and invalidates a changed fare.');
+    await client.evaluate(`document.querySelector('[data-testid="checkout-progress-02"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
+    await until(`document.querySelector('[data-testid="checkout-step-continue-02"]')?.disabled===false`);
+    await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-02"]').click()`);
+    await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
+    await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
+    await fill('co-sig','Fixture Renter');
+    await until(`document.querySelector('[data-testid="checkout-pay-button"]')?.disabled===false`);
+    await client.evaluate(`window.renewDeliveryFare();window.courierRenewalFailure='postcode'`);
+    await until(`!!window.releaseDeliveryRefresh`);
+    await client.evaluate(`window.holdDeliveryRefresh=false;window.releaseDeliveryRefresh()`);
+    await until(`document.getElementById('co-sig').value===''&&document.querySelector('[data-testid="checkout-pay-button"]').disabled`);
+    assert.equal(await client.evaluate(`!!(${retryDelivery})`),false,'A hard courier rejection does not offer a same-scope Agreements retry');
+
     await client.evaluate(`sessionStorage.clear()`);
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/checkout?pickup-renewal`});
     await until(`!!document.getElementById('co-email')`);

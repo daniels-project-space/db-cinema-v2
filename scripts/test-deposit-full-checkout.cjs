@@ -201,7 +201,7 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
      assert(deliveryPreviewQuote.recommendations.every(plan => plan.deliverySaving === 0), 'Every plan compares the same gross courier fare');
      assert.equal(deliveryPreviewQuote.membershipOffer?.state, joining ? 'selected' : 'join');
      await assert.rejects(checkout.priceQuote.handler(deliveryCtx, deliveryPreviewInput), error =>
-       error.data?.code === 'DELIVERY_QUOTE_UNAVAILABLE', 'A later request checks live courier data independently');
+       error.data?.code === 'DELIVERY_QUOTE_UNAVAILABLE' && error.data.retryable === true, 'A later request checks live courier data independently and exposes temporary lookup failure as retryable');
      assert.equal(postcodeLookupCount, 2);
    }
  } finally { global.fetch = normalDeliveryFetch; }
@@ -257,6 +257,19 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
    await assert.rejects(checkout.start.handler(deliveryCtx, { ...order, expectedQuoteProof: estimate.quoteProof }), error => error?.data?.code === 'CHECKOUT_TERMS_CHANGED');
    assert.equal(captured.length, previousCount, 'Rejected delivery requests never create a Stripe session');
    assert.equal(h.tables.get('bookings').length, previousBookings, 'Rejected delivery requests never create a booking');
+   const workingFetch = global.fetch;
+   try {
+     global.fetch = async (target, options) => target === 'https://api.postcodes.io/postcodes/SW1A1AA'
+       ? { ok: false, status: 503 }
+       : workingFetch(target, options);
+     await assert.rejects(checkout.start.handler(deliveryCtx, order), error =>
+       error.data?.code === 'DELIVERY_QUOTE_UNAVAILABLE' && error.data.retryable === true,
+     'A temporary courier failure at Pay can be retried without changing the order');
+     assert.equal(captured.length, previousCount, 'A temporary courier failure creates no Stripe session');
+     assert.equal(h.tables.get('bookings').length, previousBookings, 'A temporary courier failure creates no booking');
+   } finally {
+     global.fetch = workingFetch;
+   }
 
    const result = await checkout.start.handler(deliveryCtx, order);
    assert(result.url);

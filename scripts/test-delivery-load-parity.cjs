@@ -44,6 +44,23 @@ const previousFetch = global.fetch;
     }
   }
   assert.equal(invalidFetches, 0, "both quote entry points reject invalid inputs before the external postcode lookup");
+  const deliveryInput = { postcode: "SW1A 1AA", groups: [{ start: 1, end: 2, listingIds: ["camera"] }], overrides: [] };
+  for (const handler of [delivery.quote.handler, delivery.quoteResolved.handler]) {
+    for (const lookup of [
+      async () => ({ ok: false, status: 429 }),
+      async () => ({ ok: false, status: 503 }),
+      async () => { throw Error("Postcode connection closed"); },
+    ]) {
+      global.fetch = lookup;
+      const result = await handler(ctx, deliveryInput);
+      assert.equal(result.ok, false, "A temporary lookup failure cannot issue a delivery quote");
+      assert.equal(result.retryable, true, "Temporary lookup failures carry a retryable result at both delivery quote entry points");
+    }
+    global.fetch = async () => ({ ok: false, status: 404 });
+    const missing = await handler(ctx, deliveryInput);
+    assert.equal(missing.ok, false, "A postcode missing from the provider cannot be quoted");
+    assert.notEqual(missing.retryable, true, "A missing postcode requires another selection");
+  }
   for (const coordinates of [
     { latitude: 51.5095, longitude: null },
     { latitude: "51.5095", longitude: -0.1281 },

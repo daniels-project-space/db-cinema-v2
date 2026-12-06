@@ -98,7 +98,7 @@ async function quoteDelivery(
     overrides: {groupIndex:number;itemIndex:number;sizeScore:number;weightKg:number;itemType:string}[] = [],
   ): Promise<
     | { ok: true; fee: number; deliveryLegs: "one_way" | "round_trip"; pricingVersion?: typeof TIMED_DELIVERY_PRICING_VERSION; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number; isLondon: boolean; pricingSettings: {marginPct:number;maxKm:number}; groups: Array<{ start: number; end: number; fee: number; oneWayFee: number; roundTripFee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number }> }
-    | { ok: false; reason: string }
+    | { ok: false; reason: string; retryable?: true }
   > {
     if (!groups.length || groups.length > 100 || groups.reduce((total,group)=>total+group.listingIds.length,0)>100 || groups.some(group => !group.listingIds.length || !Number.isSafeInteger(group.start) || !Number.isSafeInteger(group.end) || group.end < group.start || (group.itemClocks && group.itemClocks.length !== group.listingIds.length)))
       return { ok: false, reason: "Add valid rental dates and equipment before quoting delivery." };
@@ -108,10 +108,10 @@ async function quoteDelivery(
     try {
       const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`, { signal: AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS) });
       if (r.status === 404) return { ok: false, reason: "We couldn't find that postcode" };
-      if (!r.ok) return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE };
+      if (!r.ok) return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE, retryable: true };
       res = (await r.json())?.result;
     } catch {
-      return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE };
+      return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE, retryable: true };
     }
     if (typeof res?.latitude !== "number" || !Number.isFinite(res.latitude) || Math.abs(res.latitude) > 90 ||
         typeof res?.longitude !== "number" || !Number.isFinite(res.longitude) || Math.abs(res.longitude) > 180)
