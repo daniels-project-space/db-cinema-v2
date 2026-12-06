@@ -9,6 +9,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { PageHero } from "@/components/PageHero";
 import { IconCheck, IconClock, IconPin, IconSend } from "@/components/icons";
 import { HOURS_WINDOWS } from "@/lib/site";
+import { HolidayHoursNote } from "@/components/HolidayHours";
 import { EmailLink } from "@/components/EmailLink";
 import { AskGaffer } from "@/components/gaffer/AskGaffer";
 import { OpenGafferChat } from "@/components/gaffer/OpenGafferChat";
@@ -182,6 +183,7 @@ export default function ContactPage() {
                 ))}
                 <span className="text-white/35">every day</span>
               </p>
+              <HolidayHoursNote className="mt-2" />
             </div>
             <div className="spot rounded-2xl p-5">
               <div className="flex items-center gap-2.5">

@@ -24,6 +24,7 @@ import { BotBubble } from "@/components/BotBubble";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
 import { CONTACT_EMAIL, SITE_URL } from "@/lib/site";
+import { HolidayHoursBanner } from "@/components/HolidayHours";
 
 // Flip NEXT_PUBLIC_SITE_LIVE=true on Vercel at launch → site becomes indexable.
 const LIVE = process.env.NEXT_PUBLIC_SITE_LIVE === "true";
@@ -154,6 +155,7 @@ export default function RootLayout({
                 <GafferSessionProvider>
                   <HomeApertureTransitionProvider>
                     <div id="main-content" tabIndex={-1} className="relative z-10">
+                      <HolidayHoursBanner />
                       {children}
                       <Footer />
                     </div>
