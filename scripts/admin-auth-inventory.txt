@@ -1524,6 +1524,7 @@ export convex/lib/checkoutRecovery.ts:recoveryBookingsForAccount
 export convex/lib/checkoutRecovery.ts:stopMatchingRecovery
 export convex/lib/checkoutSessionRecovery.ts:checkoutSessionState
 export convex/lib/checkoutSessionRecovery.ts:expireUnpaidCheckoutSession
+export convex/lib/checkoutSessionRecovery.ts:isZeroDueCheckoutSetup
 export convex/lib/cleanCompletedRental.ts:checkoutCreditFullyCoversDue
 export convex/lib/cleanCompletedRental.ts:cleanCompletedRental
 export convex/lib/cleanCompletedRental.ts:expectedCheckoutPaymentPence
@@ -1804,6 +1805,8 @@ export convex/lib/rentalRevenue.ts:rentalRefundAccounting
 export convex/lib/rentalRevenueSync.ts:queueChangedRentalRevenue
 export convex/lib/rentalRevenueSync.ts:rentalRevenueSnapshot
 export convex/lib/rentalStripeBalance.ts:remainingRentalPayment
+export convex/lib/rentalStripePaymentMethods.ts:isCardOnlyRentalSession
+export convex/lib/rentalStripePaymentMethods.ts:rentalCardMethodExclusions
 export convex/lib/rentalSwapAuthority.ts:assertSwapAuthorityAvailable
 export convex/lib/rentalSwapAuthority.ts:checkoutStockAuthorityAvailable
 export convex/lib/rentalSwapAuthority.ts:isCheckoutStockRequest
