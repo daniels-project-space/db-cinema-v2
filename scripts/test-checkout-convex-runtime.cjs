@@ -43,7 +43,7 @@ export const seed = mutation({
 export const effects = query({
   args: {},
   handler: async (ctx) => ({
-    bookings: (await ctx.db.query("bookings").take(1)).length,
+    bookings: (await ctx.db.query("bookings").take(3)).length,
     reservations: (await ctx.db.query("reservations").take(1)).length,
     accounts: (await ctx.db.query("accounts").take(2)).length,
     stagedPhotos: (await ctx.db.query("checkout_profile_photos").take(3)).length,
