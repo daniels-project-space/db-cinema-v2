@@ -51,7 +51,7 @@ class StripeStub {
   static lastCheckout;
   customers = {retrieve:async id=>({id,deleted:false,metadata:{}})};
   paymentMethodConfigurations = { retrieve: async () => ({ active: true, card: { display_preference: { value: 'on' } }, apple_pay: { display_preference: { value: 'off' } }, google_pay: { display_preference: { value: 'off' } }, link: { display_preference: { value: 'off' } } }) };
-  checkout = { sessions: { create: async (params) => { StripeStub.lastCheckout=params; return {id:'cs_test_booking',url:'https://checkout.stripe.test/session'}; } } };
+  checkout = { sessions: { create: async (params) => { StripeStub.lastCheckout=params; return {id:'cs_test_booking',url:'https://checkout.stripe.test/session',status:'open',payment_status:'unpaid',payment_method_types:['card'],metadata:params.metadata}; } } };
 }
 const serverMocks = { './_generated/server': registered, './_generated/api': { api: refs, internal: refs }, '../_generated/api': { api: refs, internal: refs }, './adminAuth': {}, stripe: StripeStub };
 const { validate } = load('convex/promo.ts', serverMocks);
@@ -65,6 +65,7 @@ const { start, priceQuote } = load('convex/checkout.ts', {
 });
 const { createPending } = load('convex/bookings.ts', serverMocks);
 const { AGREEMENTS } = load('src/lib/legal.ts');
+const { TIMED_DELIVERY_PRICING_VERSION } = load('shared/deliveryGroups.ts');
 const { gafferDiscount } = load('convex/lib/gafferDiscount.ts');
 const { asksForBetterPrice } = load('src/components/gaffer/priceRequest.ts');
 const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
@@ -81,7 +82,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 
   // Exercise the real checkout action up to createPending. Repricing is supplied by
   // the authoritative query boundary; reject before any booking/Stripe side effect.
-  async function checkout(prices, {code, submittedTotal=99999, deliveryFee=0, quotedFee=0, fulfilment='pickup', address, deliveryPostcode, deliveryLegs, qty=1, submittedTitle, token, customerEmail='test@example.invalid', availableCredit=0, expectedTotalOverride, expectedError} = {}) {
+  async function checkout(prices, {code, submittedTotal=99999, deliveryFee=0, quotedFee=0, fulfilment='pickup', address, deliveryPostcode, deliveryLegs, qty=1, submittedTitle, token, customerEmail='test@example.invalid', availableCredit=0, expectedTotalOverride, expectedError, expectDeliveryRefresh=false} = {}) {
     let pending;
     const stop = new Error('captured booking boundary');
     const ctx = {
@@ -101,13 +102,16 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
       runAction: async (ref,args) => { if(ref==='sync:syncHyggloReservations')return {mirrored:0,rows:0,checkedAt:123}; assert.equal(ref,'delivery:quote'); assert.equal(args.postcode,deliveryPostcode.replace(/\s/g,'').toUpperCase()); assert.equal(args.groups.flatMap(group=>group.listingIds).length,prices.length); return {ok:true,fee:quotedFee,oneWay:quotedFee/2,vehicle:'car',vehicleLabel:'Small car courier',km:1,load:1,isLondon:true,groups:args.groups.map(group=>({...group,fee:quotedFee,oneWay:quotedFee/2,vehicle:'car',vehicleLabel:'Small car courier',km:1,load:1}))}; },
       runMutation: async (ref,args) => { assert.equal(ref,'bookings:createPending'); pending=args; throw stop; },
     };
-    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
-    if (fulfilment === 'delivery' && expectedError?.test('Your delivery quote has changed. Please refresh it before paying.')) {
-      await assert.rejects(priceQuote.handler(ctx,{items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,deliveryLegs,deliveryFee,pickupTime:args.pickupTime,returnTime:args.returnTime}), /delivery quote has changed/);
+    const deliveryPricingVersion = fulfilment === 'delivery' ? TIMED_DELIVERY_PRICING_VERSION : undefined;
+    const args={expectedSavedCardLimit:prices.length*100*qty,items:prices.map((_,i)=>({listingId:`listing${i}`,title:submittedTitle??`Item ${i}`,start:rentalDay,end:rentalDay,qty,total:submittedTotal,deposit:0,...(i?{offerType:'tripod50'}:{})})),token,customer:{email:customerEmail,name:'Test Renter',phone:'07123456789',billingAddress:'123 Test Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment,address,deliveryPostcode,deliveryLegs,deliveryPricingVersion,deliveryFee,promoCode:code,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Test Renter',requestId:'test-acceptance-attempt-0001',securityHoldConsent:true,laterChargeConsent:true,deliveryAccepted:fulfilment==='delivery',documents:fulfilment==='delivery'?[...AGREEMENTS,{kind:'delivery-disclaimer',version:'2026-10-delivery-v2'}]:AGREEMENTS}};
+    const quoteArgs = {items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,deliveryLegs,promoCode:code,pickupTime:args.pickupTime,returnTime:args.returnTime};
+    if (expectDeliveryRefresh) {
+      await assert.rejects(priceQuote.handler(ctx,{...quoteArgs,deliveryFee}), error => error.data?.code === 'DELIVERY_PRICING_REFRESH');
+      await assert.rejects(priceQuote.handler(ctx,{...quoteArgs,deliveryFee,deliveryPricingVersion}), error => error.data?.code === 'DELIVERY_QUOTE_CHANGED');
     }
     if (!expectedError || expectedTotalOverride !== undefined) {
-      const quote = await priceQuote.handler(ctx,{items:args.items,token,customerEmail,fulfilment,address,deliveryPostcode,promoCode:code,pickupTime:args.pickupTime,returnTime:args.returnTime});
-      args.expectedTotalDue = expectedTotalOverride ?? quote.totalDue;args.expectedSavedCardLimit=quote.savedCardLimit;args.expectedQuoteProof=quote.quoteProof;
+      const quote = await priceQuote.handler(ctx,{...quoteArgs,deliveryPricingVersion});
+      args.expectedTotalDue = expectedTotalOverride ?? quote.combinedTotalDue;args.expectedSavedCardLimit=quote.savedCardLimit;args.expectedQuoteProof=quote.quoteProof;
     }
     if (expectedError) {
       await assert.rejects(start.handler(ctx,args),expectedError);
@@ -124,8 +128,9 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   order=await checkout([401],{code:'gaffer10'});assert.equal(order.discount,40.1);
   order=await checkout([350],{code:'gaffer10'});assert.equal(order.discount,0,'discount is removed after basket shrinks');
   order=await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:75,quotedFee:75});assert.equal(order.deliveryFee,75,'delivery fee comes from server quote');
-  await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:0,quotedFee:75,expectedError:/delivery quote has changed/});
-  for (const deliveryLegs of ['one_way','round_trip']) await checkout([400],{fulfilment:'delivery',deliveryLegs,address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:10,quotedFee:20,expectedError:/delivery quote has changed/});
+  const deliveryMismatch = error => error.data?.code === 'DELIVERY_QUOTE_CHANGED';
+  await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:0,quotedFee:75,expectedError:deliveryMismatch,expectDeliveryRefresh:true});
+  for (const deliveryLegs of ['one_way','round_trip']) await checkout([400],{fulfilment:'delivery',deliveryLegs,address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 2AA',deliveryFee:10,quotedFee:20,expectedError:deliveryMismatch,expectDeliveryRefresh:true});
   await checkout([400],{fulfilment:'delivery',address:'10 Downing Street, London SW1A 2AA',deliveryPostcode:'SW1A 1AA',deliveryFee:75,quotedFee:75,expectedError:/same postcode/});
   await checkout([400],{qty:2,expectedError:/one item with valid dates/});
   await checkout([400],{token:'signed-in-session',customerEmail:'other@example.invalid',expectedError:/signed-in account email/});

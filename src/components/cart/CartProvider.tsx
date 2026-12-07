@@ -4,12 +4,14 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useState,
   useRef,
   useCallback,
   ReactNode, SetStateAction,
 } from "react";
-import { useAction, useConvex, useMutation, useQuery } from "convex/react";
+import { useAction, useConvex, useMutation, useQueries, useQuery, type RequestForQueries } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useCheckoutStatus } from "./CheckoutStatus";
@@ -30,7 +32,7 @@ import { CHECKOUT_ACCESSORY_OFFER } from "../../../shared/checkoutAccessoryOffer
 import { applySharedTimePair, repairDuplicateCartKeys, uniqueCheckoutTimeKey } from "../../../shared/checkoutTimeSelection";
 import { recoveryConsentVersion } from "../../../shared/recoveryConsentVersion";
 import { recoveryBasketSnapshot, recoveryBasketVersion } from "../../../shared/recoveryBasketVersion";
-import { assertCheckoutPricingSnapshot, checkoutPaymentFingerprint } from "@/lib/checkoutResume";
+import { assertCheckoutPricingSnapshot, checkoutBasketFingerprint, checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { createCartMutationQueue } from "@/lib/cartMutationQueue";
 import { createAuthoritativeCartMutations } from "@/lib/authoritativeCartMutations";
 import { hydrateVersionedBasket } from "@/lib/hydrateVersionedBasket";
@@ -51,6 +53,7 @@ export type CartItem = {
   heroImage: string | null;
   imageSources?: string[];
   marketingOnly?: boolean;
+  minimumRentalDays?: number;
   start: string;
   end: string;
   pickupTime?: string;
@@ -63,6 +66,7 @@ export type CartItem = {
 };
 
 type DateUpdateOptions = { preserveMembership?: boolean; expectedBasket?: string; expectedPricing?: string; isCurrent?: () => boolean };
+type ScopedCartSnapshot = { basket: string; scope: string };
 
 type CartCtx = {
   guestTransferRequired: boolean;
@@ -75,6 +79,7 @@ type CartCtx = {
   hydrated: boolean;
   storageRecoveryWarning: boolean;
   acknowledgeStorageRecovery: () => void;
+  checkoutBasketIsCurrent: (items: CartItem[]) => boolean;
   checkoutScope: string | null;
   membership: MembershipSelection | null;
   setMembership: (selection: MembershipSelection | null) => void;
@@ -111,7 +116,7 @@ type CartCtx = {
   resolveRecoveryConflict: () => void;
   remove: (key: string) => void;
   removeAsync: (key: string) => Promise<void>;
-  removeManyAsync: (keys: string[]) => Promise<void>;
+  removeManyAsync: (keys: string[], expected?: ScopedCartSnapshot) => Promise<void>;
   clear: () => void;
   clearAsync: () => Promise<void>;
   loadVersionedBasket: (capability: string, options?: { restoreMembership?: boolean }) => Promise<{ basket: VersionedBasket; items: CartItem[] }>;
@@ -156,6 +161,34 @@ function daysForCartSelection(start: string, end: string, pickupTime?: string, r
   return rentalPricingDays(dayMs(start), dayMs(end), pickupTime, returnTime);
 }
 
+function restoreStoredBasket(raw: string | null) {
+  const saved: unknown = raw === null ? [] : JSON.parse(raw);
+  if (!Array.isArray(saved)) throw Error("Invalid saved basket.");
+  const valid = saved.filter((item: unknown): item is CartItem => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const row = item as Record<string, unknown>;
+    return [row.listingId, row.slug, row.title, row.start, row.end].every(value => typeof value === "string" && value.trim().length > 0) &&
+      typeof row.start === "string" && typeof row.end === "string" && dayMs(row.start) > 0 && dayMs(row.end) >= dayMs(row.start) && dayMs(row.end) - dayMs(row.start) <= 365 * 86400000 &&
+      typeof row.days === "number" && Number.isSafeInteger(row.days) && row.days > 0 && row.days <= 366 &&
+      [row.perDay, row.total].every(value => typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isSafeInteger(Math.round(value * 100))) &&
+      (row.deposit === undefined || typeof row.deposit === "number" && Number.isFinite(row.deposit) && row.deposit >= 0 && Number.isSafeInteger(Math.round(row.deposit * 100))) &&
+      (row.qty === undefined || typeof row.qty === "number" && Number.isSafeInteger(row.qty) && row.qty > 0 && row.qty <= 100);
+  });
+  const reservedKeys = new Set(valid.flatMap(item => typeof item.key === "string" && item.key.trim() ? [item.key] : []));
+  const items = repairDuplicateCartKeys(valid.map((storedItem: CartItem, index: number) => {
+    const key = typeof storedItem.key === "string" && storedItem.key.trim() ? storedItem.key : uniqueCheckoutTimeKey(`restored|${storedItem.listingId}|${storedItem.start}|${index}`, reservedKeys);
+    reservedKeys.add(key);
+    const item = { ...storedItem, key, start: new Date(dayMs(storedItem.start)).toISOString().slice(0, 10), end: new Date(dayMs(storedItem.end)).toISOString().slice(0, 10) };
+    const start = dayMs(item.start), end = dayMs(item.end);
+    if (!start || !end || end < start) return item;
+    try {
+      const days = daysForCartSelection(item.start, item.end, item.pickupTime, item.returnTime);
+      return { ...item, days, perDay: Math.round(item.total / days * 100) / 100 };
+    } catch { return item; }
+  }));
+  return { items, incomplete: valid.length !== saved.length };
+}
+
 export function CartProvider({ children }: { children: ReactNode }) {
   const mutationQueue = useRef<ReturnType<typeof createCartMutationQueue> | null>(null);
   if (!mutationQueue.current) mutationQueue.current = createCartMutationQueue();
@@ -173,6 +206,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, []);
   const [items, setItemsState] = useState<CartItem[]>([]);
   const storageRestoreFailed = useRef(false);
+  const storedBasketRaw = useRef<string | null>(null);
+  const unsavedBasket = useRef(false);
   const listingIds = [...new Set(items.map(item => item.listingId))].filter(id => typeof id === "string" && /^[a-z0-9]{32}$/.test(id)).sort().slice(0, 100);
   const listings = useQuery(api.catalog.listingsByIds, listingIds.length ? { ids: listingIds as any } : "skip");
   const media = new Map((listings ?? []).map(listing => [listing._id, listing]));
@@ -180,10 +215,9 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const listing = media.get(item.listingId);
     const sources = listing?.imageSources ?? [];
     const refreshed = refreshMissingCartValue(item, listing);
-    return listing ? { ...refreshed, ...(sources.length ? { heroImage: sources[0], imageSources: sources } : {}), marketingOnly: listing.marketingOnly } : refreshed;
+    return listing ? { ...refreshed, ...(sources.length ? { heroImage: sources[0], imageSources: sources } : {}), marketingOnly: listing.marketingOnly, minimumRentalDays: listing.minimumRentalDays } : refreshed;
   });
   const latestItems = useRef(items);
-  latestItems.current = items;
   const [promo, setPromoState] = useState<string | null>(null);
   const latestPromo = useRef<string | null>(promo);
   latestPromo.current = promo;
@@ -430,7 +464,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const renderedRecoveryBasket=useRef("");
   renderedRecoveryBasket.current=recoveryBasketKey(JSON.parse(recoveryLines));
   const syncRecovery = useMutation(api.checkoutRecovery.sync);
-  const currentRecovery = useQuery(api.checkoutRecovery.mine, account.token && account.me ? { token: account.token } : "skip");
+  const recoveryToken = account.me ? account.token : null;
+  const recoveryQueries = useMemo((): RequestForQueries => {
+    if (!recoveryToken) return {};
+    return { recovery: { query: api.checkoutRecovery.mine, args: { token: recoveryToken } } };
+  }, [recoveryToken]);
+  const { recovery } = useQueries(recoveryQueries);
+  const currentRecovery = recovery instanceof Error ? undefined : recovery as FunctionReturnType<typeof api.checkoutRecovery.mine> | undefined;
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoveryConflict,setRecoveryConflict] = useState(false);
   const [recoveryNeedsConsent,setRecoveryNeedsConsent] = useState(false);
@@ -462,6 +502,21 @@ export function CartProvider({ children }: { children: ReactNode }) {
       if (snapshot.lines===previous) recoveryBaseline.current=snapshot.version;
       else {setRecoveryConflict(true);setRecoveryError("Your saved basket is different. Review before updating it.");}
     }
+    if (!AUTHORITATIVE_CART_MUTATION_CUTOVER) {
+      unsavedBasket.current = true;
+      try {
+        if (!storageRestoreFailed.current) {
+          const raw = JSON.stringify(next);
+          localStorage.setItem(KEY, raw);
+          storedBasketRaw.current = raw;
+          unsavedBasket.current = false;
+        }
+      } catch {
+        setRecoveryError("Your basket could not be saved on this device.");
+        setToast("Your basket could not be saved on this device.");
+      }
+    }
+    latestItems.current = next;
     setItemsState(next);
   };
   const resolveRecoveryConflict = () => {
@@ -571,7 +626,32 @@ export function CartProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("keydown", activity);
     };
   }, [hydrated, account.token, account.me, recoveryLines, syncRecovery, currentRecovery, recoveryFollowupConsent, recoveryConsentOverride,recoveryConflict,recoveryResolution]);
+  const refreshStoredBasket = useCallback(() => {
+    if (AUTHORITATIVE_CART_MUTATION_CUTOVER) return true;
+    let raw: string | null;
+    // A browser that disables local storage can still use its in-memory basket.
+    try { raw = localStorage.getItem(KEY); } catch { return true; }
+    try {
+      // The event payload may precede a write already made in this tab.
+      if (raw === storedBasketRaw.current) return true;
+      if (unsavedBasket.current) {
+        setRecoveryError("This tab has unsaved basket edits and another tab changed the saved basket. Review both before continuing.");
+        return false;
+      }
+      const restored = restoreStoredBasket(raw);
+      if (restored.incomplete) throw Error("Incomplete saved basket.");
+      storedBasketRaw.current = raw;
+      latestItems.current = restored.items;
+      setItemsState(restored.items);
+      return true;
+    } catch {
+      setRecoveryError("Your saved basket could not be safely refreshed. It has not been overwritten.");
+      return false;
+    }
+  }, []);
+
   const replace = useCallback((next: CartItem[]) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
     latestItems.current = next;
     setItems(next);
     latestPromo.current = null;
@@ -581,47 +661,32 @@ export function CartProvider({ children }: { children: ReactNode }) {
       catch { setRecoveryError("Your promo code could not be saved on this device."); setToast("Your promo code could not be saved on this device."); return; }
     }
     setToast("Your whole kit is ready to review");
-  }, []);
+  }, [refreshStoredBasket]);
 
   useEffect(() => {
     try {
       const raw = localStorage.getItem(KEY);
+      storedBasketRaw.current = raw;
       if (localStorage.getItem(RECOVERY_KEY)) setStorageRecoveryWarning(true);
       if (raw) {
-        const saved = JSON.parse(raw);
-        if (Array.isArray(saved)) {
-          const valid = saved.filter((item: unknown): item is CartItem => {
-            if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-            const row = item as Record<string, unknown>;
-            return [row.listingId, row.slug, row.title, row.start, row.end].every(value => typeof value === "string" && value.trim().length > 0) &&
-              typeof row.start === "string" && typeof row.end === "string" && dayMs(row.start) > 0 && dayMs(row.end) >= dayMs(row.start) && dayMs(row.end) - dayMs(row.start) <= 365 * 86400000 &&
-              typeof row.days === "number" && Number.isSafeInteger(row.days) && row.days > 0 && row.days <= 366 &&
-              [row.perDay, row.total].every(value => typeof value === "number" && Number.isFinite(value) && value >= 0 && Number.isSafeInteger(Math.round(value * 100))) &&
-              (row.deposit === undefined || typeof row.deposit === "number" && Number.isFinite(row.deposit) && row.deposit >= 0 && Number.isSafeInteger(Math.round(row.deposit * 100))) &&
-              (row.qty === undefined || typeof row.qty === "number" && Number.isSafeInteger(row.qty) && row.qty > 0 && row.qty <= 100);
-          });
-          if (valid.length !== saved.length) {
-            setStorageRecoveryWarning(true);
-            try {
-              const existingBackup = localStorage.getItem(RECOVERY_KEY);
-              if (!existingBackup) localStorage.setItem(RECOVERY_KEY, raw);
-              else if (existingBackup !== raw) storageRestoreFailed.current = true;
-            }
-            catch { storageRestoreFailed.current = true; }
+        const restored = restoreStoredBasket(raw);
+        if (restored.incomplete) {
+          setStorageRecoveryWarning(true);
+          try {
+            const existingBackup = localStorage.getItem(RECOVERY_KEY);
+            if (!existingBackup) localStorage.setItem(RECOVERY_KEY, raw);
+            else if (existingBackup !== raw) storageRestoreFailed.current = true;
+          } catch { storageRestoreFailed.current = true; }
+        }
+        latestItems.current = restored.items;
+        setItemsState(restored.items);
+        if (!AUTHORITATIVE_CART_MUTATION_CUTOVER && !storageRestoreFailed.current) {
+          const repaired = JSON.stringify(restored.items);
+          if (repaired !== raw && localStorage.getItem(KEY) === raw) {
+            localStorage.setItem(KEY, repaired);
+            storedBasketRaw.current = repaired;
           }
-          const reservedKeys = new Set(valid.flatMap(item => typeof item.key === "string" && item.key.trim() ? [item.key] : []));
-          setItemsState(repairDuplicateCartKeys(valid.map((storedItem: CartItem, index: number) => {
-            const key = typeof storedItem.key === "string" && storedItem.key.trim() ? storedItem.key : uniqueCheckoutTimeKey(`restored|${storedItem.listingId}|${storedItem.start}|${index}`, reservedKeys);
-            reservedKeys.add(key);
-            const item = { ...storedItem, key, start: new Date(dayMs(storedItem.start)).toISOString().slice(0, 10), end: new Date(dayMs(storedItem.end)).toISOString().slice(0, 10) };
-            const start = dayMs(item.start), end = dayMs(item.end);
-            if (!start || !end || end < start) return item;
-            try {
-              const days = daysForCartSelection(item.start, item.end, item.pickupTime, item.returnTime);
-              return { ...item, days, perDay: Math.round(item.total / days * 100) / 100 };
-            } catch { return item; }
-          })));
-        } else { storageRestoreFailed.current = true; setStorageRecoveryWarning(true); }
+        }
       }
     } catch { storageRestoreFailed.current = true; setStorageRecoveryWarning(true); }
     try {
@@ -645,12 +710,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!AUTHORITATIVE_CART_MUTATION_CUTOVER && hydrated && !storageRestoreFailed.current) {
-      try { localStorage.setItem(KEY, JSON.stringify(items)); }
-      catch { setRecoveryError("Your basket could not be saved on this device."); setToast("Your basket could not be saved on this device."); }
+    if (AUTHORITATIVE_CART_MUTATION_CUTOVER) return;
+    function handleStorage(event: StorageEvent) {
+      if (event.storageArea === localStorage && (event.key === KEY || event.key === null)) refreshStoredBasket();
     }
-  }, [items, hydrated]);
-
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [refreshStoredBasket]);
+  const checkoutBasketIsCurrent = useCallback((visibleItems: CartItem[]) =>
+    refreshStoredBasket() && checkoutBasketFingerprint(visibleItems) === checkoutBasketFingerprint(latestItems.current),
+  [refreshStoredBasket]);
   useEffect(() => {
     if (hydrated && !items.length) setMembership(null);
   }, [hydrated, items.length]);
@@ -709,6 +778,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const addMany = useCallback(
     (incoming: Omit<CartItem, "key">[]) => {
+      if (!refreshStoredBasket()) return false;
       const current = latestItems.current;
       const plan = planCartAdditions(current, incoming);
       if (!plan.ok) { if (plan.reason === "limit") setToast("Your basket can contain up to 100 items. Remove items and try again."); else if (plan.reason === "duplicate") setToast("An item is already in your basket for these dates."); return false; }
@@ -730,7 +800,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       }
       return true;
     },
-    [track],
+    [track, refreshStoredBasket],
   );
   const add = useCallback((item: Omit<CartItem, "key">) => addMany([item]), [addMany]);
   const addManyAsync = useCallback((incoming: Omit<CartItem, "key">[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
@@ -741,6 +811,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const addAsync = useCallback((item: Omit<CartItem, "key">) => addManyAsync([item]), [addManyAsync]);
 
   const switchItem = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
     if (expected !== undefined) assertReplacementSnapshot(latestItems.current, expected);
     const original = latestItems.current.find(i => i.key === key);
     if (!original || original.start !== replacement.start || original.end !== replacement.end || original.pickupTime!==replacement.pickupTime || original.returnTime!==replacement.returnTime)
@@ -753,15 +824,16 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setItems(next);
     setMembership(null);
     setToast("Gear switched — your rental dates are unchanged");
-  }, []);
+  }, [refreshStoredBasket]);
 
   const switchSet = useCallback((expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
     const next = switchCartSet(latestItems.current, expected, keys, replacements.map(i => ({ ...i, key: `${i.listingId}|${i.start}|${i.days}|${crypto.randomUUID()}` })));
     latestItems.current = next;
     setItems(next);
     setMembership(null);
     setToast("Replacement set added — your rental dates are unchanged");
-  }, []);
+  }, [refreshStoredBasket]);
   const switchItemAsync = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
     if (expected !== undefined) assertReplacementSnapshot(items, expected);
     const original = items.find(item => item.key === key);
@@ -772,12 +844,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }) : mutationQueue.current!(() => switchItem(key,replacement,expected)), [switchItem, prepareVersionedBasket, executeVersionedBasket]);
   const switchSetAsync = useCallback((expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({items:switchCartSet(items,expected,keys,replacements.map(item=>({...item,key:`${item.listingId}|${item.start}|${item.days}|${crypto.randomUUID()}`}))),result:undefined,clearMembership:true})) : mutationQueue.current!(() => switchSet(expected,keys,replacements)), [switchSet, prepareVersionedBasket, executeVersionedBasket]);
   const duplicateItem = useCallback((key: string) => {
+    if (!refreshStoredBasket()) return;
     const original = latestItems.current.find(i => i.key === key);
     if (!original || latestItems.current.length >= 100) return;
     const next = [...latestItems.current, { ...original, key: `${original.listingId}|${original.start}|${original.days}|${crypto.randomUUID()}` }];
     latestItems.current = next; setItems(next);
     setToast("Quantity increased — availability will be checked for the whole kit");
-  }, []);
+  }, [refreshStoredBasket]);
   const duplicateItemAsync = useCallback((key: string) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
     const original = items.find(item => item.key === key);
     if (!original || items.length >= 100) throw Error("This item can’t be added again. Review your basket.");
@@ -785,28 +858,41 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }) : mutationQueue.current!(() => duplicateItem(key)), [duplicateItem, prepareVersionedBasket, executeVersionedBasket]);
 
   const addReplacement = useCallback((expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
     const next = addCartReplacement(latestItems.current, expected, sourceKey, { ...replacement, key: `${replacement.listingId}|${replacement.start}|${replacement.days}|${crypto.randomUUID()}` });
     latestItems.current = next; setItems(next);
     setToast("Alternative added — remove the unavailable request when you have chosen your kit");
-  }, []);
+  }, [refreshStoredBasket]);
   const addReplacementAsync = useCallback((expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({items:addCartReplacement(items,expected,sourceKey,{...replacement,key:`${replacement.listingId}|${replacement.start}|${replacement.days}|${crypto.randomUUID()}`}),result:undefined})) : mutationQueue.current!(() => addReplacement(expected,sourceKey,replacement)), [addReplacement, prepareVersionedBasket, executeVersionedBasket]);
 
   const remove = useCallback((key: string) => {
+    if (!refreshStoredBasket()) return;
     const next = latestItems.current.filter(item => item.key !== key);
     latestItems.current = next;
     setItems(next);
-  }, []);
-  const removeManyAsync = useCallback((keys: string[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
-    const removed = new Set(keys), next = items.filter(item => !removed.has(item.key));
-    return { items: next, result: undefined, unchanged: next.length === items.length };
-  }) : mutationQueue.current!(() => {
-    const removed = new Set(keys);
-    const next = latestItems.current.filter(item => !removed.has(item.key));
-    latestItems.current = next;
-    setItems(next);
-  }), [prepareVersionedBasket, executeVersionedBasket]);
+  }, [refreshStoredBasket]);
+  const removeManyAsync = useCallback((keys: string[], expected?: ScopedCartSnapshot) => {
+    const removeKeys = (items: CartItem[]) => {
+      if (expected) {
+        if (latestCheckoutScope.current !== expected.scope) throw Error("Your checkout session changed. Review your basket and try again.");
+        assertReplacementSnapshot(items, expected.basket);
+      }
+      const removed = new Set(keys);
+      return items.filter(item => !removed.has(item.key));
+    };
+    return AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
+      const next = removeKeys(items);
+      return { items: next, result: undefined, unchanged: next.length === items.length };
+    }) : mutationQueue.current!(() => {
+      if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
+      const next = removeKeys(latestItems.current);
+      latestItems.current = next;
+      setItems(next);
+    });
+  }, [prepareVersionedBasket, executeVersionedBasket, refreshStoredBasket]);
   const removeAsync = useCallback((key: string) => removeManyAsync([key]), [removeManyAsync]);
   const updateDates = useCallback((key: string, start: string, end: string, total: number, pickupTime?: string, returnTime?: string, notice?: string, options?: DateUpdateOptions) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Check the dates again.");
     const current = latestItems.current;
     if (options?.isCurrent && !options.isCurrent()) throw Error("Your pricing options changed. Check the dates again.");
     if (options?.expectedBasket !== undefined) assertReplacementSnapshot(current, options.expectedBasket, "Your basket changed. Check the times again.");
@@ -822,16 +908,18 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setItems(next);
     if((start!==item.start||end!==item.end)&&!options?.preserveMembership)setMembership(null);
     setToast(notice ?? (start===item.start&&end===item.end?"Collection times saved":"Rental dates and price updated"));
-  }, []);
+  }, [refreshStoredBasket]);
   const updateAllTimes = useCallback((pickupTime: string, returnTime: string, totals: number[], notice: string | undefined, expectedBasket: string) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
     const current = latestItems.current;
     assertReplacementSnapshot(current, expectedBasket, "Your basket changed. Check the times again.");
     const next = applySharedTimePair(current, totals, pickupTime, returnTime);
     latestItems.current = next;
     setItems(next);
     setToast(notice ?? `All items set to ${pickupTime} pickup and ${returnTime} return`);
-  }, []);
+  }, [refreshStoredBasket]);
   const shiftItemDates = useCallback((key: string, expectedBasket: string, expected: { start: string; end: string; pickupTime?: string; returnTime?: string }, start: string, end: string, total: number, pickupTime: string, returnTime: string, notice: string) => {
+    if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
     const current = latestItems.current;
     assertReplacementSnapshot(current, expectedBasket, "Your basket changed while checking this time. Review the refreshed availability and try again.");
     const item = current.find((candidate) => candidate.key === key);
@@ -848,7 +936,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setItems(next);
     if (start !== item.start || end !== item.end) setMembership(null);
     setToast(notice);
-  }, []);
+  }, [refreshStoredBasket]);
   const updateDatesAsync = useCallback((key: string, start: string, end: string, total: number, pickupTime?: string, returnTime?: string, notice?: string, options?: DateUpdateOptions) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation((items, snapshot) => {
     if (options?.isCurrent && !options.isCurrent()) throw Error("Your pricing options changed. Check the dates again.");
     if (options?.expectedBasket !== undefined) assertReplacementSnapshot(items, options.expectedBasket, "Your basket changed. Check the times again.");
@@ -883,10 +971,10 @@ export function CartProvider({ children }: { children: ReactNode }) {
   }, [setPromo]);
   const clearAsync = useCallback(() => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(() => ({ items: [], result: undefined, clearBasket: true })) : mutationQueue.current!(() => clear()), [clear, prepareVersionedBasket, executeVersionedBasket]);
   const clearIfCheckoutFingerprint = useCallback((expectedBasket: string) => {
-    if (!checkoutScope || checkoutPaymentFingerprint(latestItems.current, latestMembership.current, latestPromo.current, checkoutScope) !== expectedBasket) return false;
+    if (!refreshStoredBasket() || !checkoutScope || checkoutPaymentFingerprint(latestItems.current, latestMembership.current, latestPromo.current, checkoutScope) !== expectedBasket) return false;
     clear();
     return true;
-  }, [clear, checkoutScope]);
+  }, [clear, checkoutScope, refreshStoredBasket]);
   const clearIfCheckoutFingerprintAsync = useCallback((expectedBasket: string, isCurrent: () => boolean, sessionId: string) => {
     const generation = accountGeneration.current;
     return mutationQueue.current!(async () => {
@@ -929,6 +1017,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
         hydrated,
         storageRecoveryWarning,
         acknowledgeStorageRecovery: () => setStorageRecoveryWarning(false),
+        checkoutBasketIsCurrent,
         checkoutScope,
         membership,
         setMembership,

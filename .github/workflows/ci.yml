@@ -39,7 +39,17 @@ jobs:
       - name: Verify rental checkout release readiness
         run: node scripts/test-checkout-release-readiness.cjs
       - name: Verify delivery quote previews remain payment-gated
-        run: node scripts/test-checkout-delivery-address-gate.cjs
+        run: |
+          node scripts/test-checkout-delivery-address-gate.cjs
+          node scripts/test-checkout-delivery-address-lookup.cjs
+          node scripts/test-delivery-trip-pricing.cjs
+          node scripts/test-delivery-preview-proof.cjs
+          node scripts/test-public-rate-limit-boundary.cjs
+      - name: Verify checkout rental-time boundaries
+        run: |
+          node scripts/test-checkout-shared-times.cjs
+          node scripts/test-checkout-pickup-future.cjs
+          node scripts/test-cart-replacement-snapshot.cjs
       - name: Verify guarded basket and verification lifecycle contracts
         run: |
           node scripts/test-guest-basket-ingress.cjs
@@ -219,6 +229,7 @@ jobs:
           node scripts/test-verification-refresh-scope-browser.cjs
           node scripts/test-later-handover-ui-browser.cjs
           node scripts/test-cart-mobile-visual-browser.cjs
+          node scripts/test-checkout-resume-header-browser.cjs
           node scripts/test-checkout-visual-browser.cjs
           DBC_TEST_PHOTO_FLAG=true node scripts/test-checkout-visual-browser.cjs
           node scripts/test-home-review-showcase-browser.cjs
@@ -231,6 +242,8 @@ jobs:
           node scripts/test-active-exchange-browser.cjs
           node scripts/test-checkout-accessory-isolation-browser.cjs
           node scripts/test-checkout-ready-consent-browser.cjs
+          node scripts/test-checkout-third-day-browser.cjs
+          node scripts/test-replacement-delivery-display-browser.cjs
           node scripts/test-camera-hire-layout-browser.cjs
           node scripts/test-hero-video-startup-browser.cjs
           node scripts/test-verification-admin-delivery-browser.cjs
@@ -253,3 +266,6 @@ jobs:
         run: node scripts/test-membership-atomic-runtime.cjs
       - name: Run isolated full membership browser regression
         run: sudo -E env "PATH=$PATH" "HOME=$HOME" node scripts/test-membership-browser-local.cjs
+      - name: Exercise checkout and address selection on isolated Convex
+        timeout-minutes: 5
+        run: node scripts/test-checkout-convex-runtime.cjs --browser

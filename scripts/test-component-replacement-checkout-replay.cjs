@@ -19,14 +19,27 @@ const documents = load('src/lib/legal.ts').agreementsForSecurityPolicy(security.
 const args = {items:[{listingId:'listings-fixture',title:'Kit',start:Date.UTC(2040,0,1),end:Date.UTC(2040,0,2),qty:1,total:100,deposit:50}],customer:{email:'renter@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'replacement-replay-request-01',securityHoldConsent:true,laterChargeConsent:true,documents},replacementQuote:{quoteId:'quote-fixture',guestCapability:'ab'.repeat(32)}};
 const ctx = {
   runQuery:async ref=>{trace.push(ref);if(ref==='settings.get')return {acceptingOrders:true};if(ref==='bookings.checkoutAttempt')return {bookingId:'bookings-saved',sessionId:'cs-saved',fingerprintMatches:true};throw Error('Unexpected query '+ref)},
-  runMutation:async ref=>{trace.push(ref);if(ref==='bookings.recordPaidCheckoutReceipt')return {requiresSavedCard:false,awaitingVerification:true};if(ref==='bookings.confirm')return {awaitingVerification:true};if(ref==='bookings.expireUnpaidPending')return true;throw Error('Unexpected mutation '+ref)},
-  runAction:async ref=>{trace.push(ref);if(ref==='sync.syncHyggloReservations')return {checkedAt:Date.now()};if(ref==='componentReplacementQuote.checkoutPricing')throw Error('quote expired');if(ref==='rmv2_webhook.push')return {ok:true};throw Error('Unexpected action '+ref)},
+  runMutation:async ref=>{trace.push(ref);if(ref==='bookings.recordPaidCheckoutReceipt')return {requiresSavedCard:false,awaitingVerification:true};if(ref==='bookingStockClaims.prepare')return {ready:true,id:'claim-fixture'};if(ref==='bookings.confirm')return {awaitingVerification:true};if(ref==='bookings.expireUnpaidPending')return true;throw Error('Unexpected mutation '+ref)},
+  runAction:async ref=>{trace.push(ref);if(ref==='sync.syncHyggloReservations')return {checkedAt:Date.now()};if(ref==='componentReplacementQuote.checkoutPricing')throw Error('quote expired');if(ref==='rmv2_webhook.push')return {ok:true};if(ref==='bookingStockClaims.advance')return {status:'executed'};throw Error('Unexpected action '+ref)},
 };
+function assertPaidStockReconciled() {
+  const steps = ['bookings.recordPaidCheckoutReceipt', 'rmv2_webhook.push', 'sync.syncHyggloReservations', 'bookingStockClaims.prepare', 'bookingStockClaims.advance', 'bookings.confirm'];
+  let position = -1;
+  for (const step of steps) {
+    position = trace.indexOf(step, position + 1);
+    assert.notEqual(position, -1, `Missing or out-of-order paid checkout step: ${step}`);
+  }
+}
 (async()=>{
   const paid=await checkout.start.handler(ctx,structuredClone(args));
   assert.deepEqual(paid,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'});
   assert(!trace.includes('componentReplacementQuote.checkoutPricing'),'Paid receipt must reconcile without revalidating an expired quote');
-  assert(trace.includes('bookings.recordPaidCheckoutReceipt'));
+  assertPaidStockReconciled();
+  trace.length=0;
+  const paidOffHours=await checkout.start.handler(ctx,{...structuredClone(args),pickupTime:'07:00'});
+  assert.deepEqual(paidOffHours,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'},'An existing paid receipt retains its agreed hours');
+  assert(!trace.includes('stripe.expire'),'Replaying an off-hours paid receipt must not expire it');
+  assertPaidStockReconciled();
   trace.length=0;sessionStatus='expired';
   await assert.rejects(checkout.start.handler(ctx,structuredClone(args)),error=>error?.data?.code==='CHECKOUT_CLOSED');
   assert(!trace.includes('componentReplacementQuote.checkoutPricing'),'Expired Stripe session closes before quote validation');
@@ -37,7 +50,7 @@ const ctx = {
   trace.length=0;paidDuringExpire=true;
   const raced=await checkout.start.handler(ctx,structuredClone(args));
   assert.deepEqual(raced,{bookingId:'bookings-saved',alreadyPaid:true,sessionId:'cs-saved'},'A payment racing quote invalidation is reconciled, not expired');
-  assert(trace.includes('bookings.recordPaidCheckoutReceipt'));
+  assertPaidStockReconciled();
   assert.equal(creates,0);
   console.log('PASS replacement checkout paid, expired and open session replay ordering');
 })().catch(error=>{console.error(error);process.exitCode=1});

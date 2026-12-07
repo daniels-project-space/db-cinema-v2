@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
+import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 
 export function PendingCheckoutPhoto({ token }: { token: string }) {
   const pending = useQuery((api as any).checkoutPhotoAdoption.pending, { token });
@@ -14,7 +15,7 @@ export function PendingCheckoutPhoto({ token }: { token: string }) {
     if (!pending) return;
     const controller = new AbortController();
     let objectUrl: string | undefined;
-    const origin = process.env.NEXT_PUBLIC_CONVEX_URL?.replace(".convex.cloud", ".convex.site");
+    const origin = convexHttpSiteUrl();
     if (!origin) { setError("Your photo is temporarily unavailable."); return; }
     void fetch(`${origin}/checkout-profile-photo-preview`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "X-Checkout-Booking": pending.bookingId }, signal: controller.signal })
       .then(response => { if (!response.ok) throw Error("Preview unavailable"); return response.blob(); })

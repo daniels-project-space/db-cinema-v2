@@ -3,10 +3,11 @@ import { selectHomeFeaturedListings } from "../shared/homeFeaturedListings";
 import { verifiedKitEvidence } from "./lib/compatibilityEvidence";
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { quote } from "./lib/pricing";
 import { repriceRentalLines } from "./lib/catalogPricing";
+import { MinimumRentalDaysError } from "../shared/rentalDuration";
 import { listingImages } from "./lib/catalogImages";
 import { isMarketingOnly, rentalUnavailable } from "./lib/marketingInventory";
 import { isPubliclyBookable } from "./lib/bookability";
@@ -38,7 +39,15 @@ export const repriceLines = internalQuery({
       }),
     ),
   },
-  handler: (ctx, { items }) => repriceRentalLines(ctx, items),
+  handler: async (ctx, { items }) => {
+    try {
+      return await repriceRentalLines(ctx, items);
+    } catch (error) {
+      if (error instanceof MinimumRentalDaysError)
+        throw new ConvexError({ code: "MINIMUM_RENTAL_DAYS", message: error.message });
+      throw error;
+    }
+  },
 });
 
 /** Public catalog reads. heroImage/gallery prefer migrated R2 over source. */

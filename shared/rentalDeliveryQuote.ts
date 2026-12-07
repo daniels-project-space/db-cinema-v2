@@ -1,6 +1,10 @@
 export type DeliveryQuoteLeg = { oneWayFee: number; roundTripFee: number };
 export const CHAT_DELIVERY_TERMS_VERSION = "2026-11-chat-delivery-v3";
 
+export function deliveryLineItemLabel(deliveryLegs: "one_way" | "round_trip" | undefined) {
+  return deliveryLegs === "one_way" ? "One-way delivery" : "Delivery & collection";
+}
+
 export function deliveryQuoteTermsVersion(baseVersion: string) {
   return `${baseVersion}+${CHAT_DELIVERY_TERMS_VERSION}`;
 }

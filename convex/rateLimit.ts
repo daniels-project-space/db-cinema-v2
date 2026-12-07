@@ -18,12 +18,12 @@ export async function bump(ctx: MutationCtx, key: string, limit: number, windowM
   return { allowed: true, remaining: limit - row.count - 1, retryAfterMs: 0 };
 }
 
-/** Public limiter used by the API routes (bot / assemble / compat / voice), keyed by client IP. */
+/** Public limiter for selected API routes, keyed by client IP. */
 export const hit = mutation({
   args: { key: v.string(), limit: v.number(), windowMs: v.number() },
   handler: async (ctx, { key, limit, windowMs }) => {
     const separator = key.indexOf(":");
-    const limits = new Map([["voice", 40], ["bot", 30], ["compat", 60], ["assemble", 15]]);
+    const limits = new Map([["voice", 40], ["bot", 30], ["compat", 60], ["assemble", 15], ["delivery-addresses", 5]]);
     const expected = limits.get(key.slice(0, separator));
     if (key.length > 256 || separator < 1 || separator === key.length - 1 || expected === undefined || limit !== expected || windowMs !== 60_000)
       throw new Error("Reserved rate-limit key. Invalid API rate-limit request.");

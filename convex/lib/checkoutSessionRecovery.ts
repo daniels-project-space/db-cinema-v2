@@ -1,8 +1,15 @@
+/** Stripe setup-only Checkout creates a SetupIntent and carries no charge. */
+export function isZeroDueCheckoutSetup(session: any): boolean {
+  return session?.mode === "setup" && session.payment_status === "no_payment_required" &&
+    (session.amount_total === null || session.amount_total === 0) && !session.payment_intent;
+}
+
 /** State guard for retrying a previously accepted Stripe Checkout Session. */
 export function checkoutSessionState(session:any):"paid"|"open_unpaid"|"expired_unpaid"|"indeterminate"{
   if(session?.status==="complete"&&(session?.payment_status==="paid"||session?.payment_status==="no_payment_required"))return "paid";
-  if(session?.status==="open"&&session?.payment_status==="unpaid")return "open_unpaid";
-  if(session?.status==="expired"&&session?.payment_status==="unpaid")return "expired_unpaid";
+  const unpaid = session?.payment_status === "unpaid" || isZeroDueCheckoutSetup(session);
+  if(session?.status==="open"&&unpaid)return "open_unpaid";
+  if(session?.status==="expired"&&unpaid)return "expired_unpaid";
   return "indeterminate";
 }
 

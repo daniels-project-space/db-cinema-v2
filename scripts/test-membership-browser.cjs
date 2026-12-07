@@ -535,7 +535,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(summary.subscriptionCredit!==null,paid.membershipCreditApplied>0,'Subscription credit appears only when the authoritative quote actually applies it');
   if(paid.membershipCreditApplied>0)assert.equal(summary.subscriptionCredit.green,true,'Applied subscription credit is green');
   if(paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION)assert.equal(summary.hasCardLimit,false,'Current assessments never show a fixed future-payment ceiling');
-  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.match(await c.evaluate(`document.querySelector('[data-testid="saved-card-security-summary"]').innerText`),/No upfront charge/,'Saved-card checkout clearly distinguishes the permission from a charge');
+  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.match(await c.evaluate(`document.querySelector('[data-testid="saved-card-security-summary"]').innerText`),/No security deposit or card hold/,'Saved-card checkout clearly distinguishes card permission from security charges');
   await c.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center'})`);
   await shot("checkout-summary-mobile");
   await shot("selected-checkout-mobile");
@@ -595,12 +595,16 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await shot("checkout-offer-mobile");
   const rentalHook = `Subscribe to save £${potential.toFixed(2)}`;
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
-  await until(`!!document.querySelector('textarea[placeholder^="Full delivery address"]')||[...document.querySelectorAll('main button')].some(b=>b.innerText.includes('Get quote'))`);
+  await until(`!!document.getElementById('co-delivery-address')`);
   await wait(700);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText`),rentalHook,'Incomplete delivery details must not hide a genuine rental saving');
-  assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('Calculating')`),true,'A rental-only preview must never become the final delivery payment quote');
+  assert.equal(await c.evaluate(`(() => {
+    const due = document.querySelector('[data-testid="checkout-due"]');
+    return document.querySelector('[data-testid="checkout-pay-button"]')?.disabled &&
+      (!due?.textContent.includes('£') || due.parentElement.textContent.includes('Estimated total'));
+  })()`),true,'Incomplete delivery details may show an estimate but must keep payment disabled');
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);
-  await until(`!document.querySelector('textarea[placeholder^="Full delivery address"]')`);
+  await until(`!document.getElementById('co-delivery-address')`);
   await until(`document.querySelector('[data-testid="checkout-due"]')?.textContent.includes('£')`);
   await c.cmd("Emulation.setEmulatedMedia", {features: [{name:"prefers-reduced-motion",value:"no-preference"}]});
   await c.evaluate(`document.querySelector('[data-testid="add-membership"]').click()`);

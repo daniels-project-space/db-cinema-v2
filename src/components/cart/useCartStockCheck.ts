@@ -1,6 +1,8 @@
 "use client";
-import {useCallback,useEffect,useRef,useState} from "react";
-import {useAction,useQuery,useMutation} from "convex/react";
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
+import {useAction,useQueries,useMutation} from "convex/react";
+import type { RequestForQueries } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import {api} from "@cvx/_generated/api";
 import {dayMs} from "@/lib/dates";
 import { recordUnavailableDemand } from "@/lib/demandTracking";
@@ -19,7 +21,14 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
   const blockedForTimes=needsTimes||invalidTimeOrder;
   const track=useMutation(api.analytics.track);
   const refresh=useAction(api.sync.refreshCartStock);
-  const live=useQuery(api.availability.forCartLines,RENTAL_DRAFT_RELEASE_READY&&items.length&&!blockedForTimes?{items:JSON.parse(key)}:"skip");
+  const [restartSubscription, setRestartSubscription] = useState(false);
+  const subscriptions = useMemo((): RequestForQueries => {
+    if (!RENTAL_DRAFT_RELEASE_READY || key === "[]" || blockedForTimes || restartSubscription) return {};
+    return { stock: { query: api.availability.forCartLines, args: { items: JSON.parse(key) } } };
+  }, [key, blockedForTimes, restartSubscription]);
+  const liveResult: FunctionReturnType<typeof api.availability.forCartLines> | Error | undefined = useQueries(subscriptions).stock;
+  const liveQueryFailed = liveResult instanceof Error;
+  const live = liveResult instanceof Error ? undefined : liveResult;
   const [state,setState]=useState<State|null>(null);
   const scope=useRef({key,request:0});
   const flight=useRef<{key:string;request:number;promise:Promise<Receipt|null>}|null>(null);
@@ -42,9 +51,20 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
     })();
     flight.current={key,request,promise};return promise;
   },[key,refresh,blockedForTimes,items.length]);
+  const liveAvailabilityKey=live?JSON.stringify(live.lines.map(item=>item.ok)):"";
+  const liveNeedsRefresh=!!live&&live.lines.some(item=>item.stockStatus==="refresh_required");
+  const previousLive=useRef<{key:string;statuses:(boolean|null)[]}|null>(null);
+  const failedLiveScope = useRef<string | null>(null);
+  useEffect(() => {
+    if (!liveQueryFailed) return;
+    failedLiveScope.current = key;
+    scope.current.request++;
+    flight.current = null;
+    setState({ key, phase: "error", receipt: null });
+  }, [key, liveQueryFailed]);
   useEffect(()=>{
     if(!RENTAL_DRAFT_RELEASE_READY||key==="[]"||blockedForTimes)return;
-    const check=()=>{if(!document.hidden)void recheck();};
+    const check=()=>{if(!document.hidden && failedLiveScope.current !== key)void recheck();};
     // Keep cart availability reasonably fresh without pulling the shared
     // Rental Manager stock snapshot every minute. Checkout still forces a
     // current source read before validating price and taking payment.
@@ -52,24 +72,42 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
     window.addEventListener("focus",check);document.addEventListener("visibilitychange",check);
     return()=>{clearInterval(timer);window.removeEventListener("focus",check);document.removeEventListener("visibilitychange",check);scope.current.request++;flight.current=null;};
   },[key,recheck,blockedForTimes]);
-  const liveAvailabilityKey=live?JSON.stringify(live.lines.map(item=>item.ok)):"";
-  const previousLive=useRef<{key:string;statuses:(boolean|null)[]}|null>(null);
+  useEffect(() => {
+    if (restartSubscription) setRestartSubscription(false);
+  }, [restartSubscription]);
+  const retry = useCallback(async () => {
+    if (liveQueryFailed || failedLiveScope.current === key) {
+      setRestartSubscription(true);
+      return null;
+    }
+    return recheck();
+  }, [key, liveQueryFailed, recheck]);
+  useEffect(()=>{
+    if(!liveNeedsRefresh||!RENTAL_DRAFT_RELEASE_READY||key==="[]"||blockedForTimes)return;
+    void recheck();
+  },[key,recheck,blockedForTimes,liveNeedsRefresh]);
   useEffect(()=>{
     if(!liveAvailabilityKey){previousLive.current=null;return;}
     const statuses=JSON.parse(liveAvailabilityKey) as (boolean|null)[];
     const previous=previousLive.current;
     previousLive.current={key,statuses};
-    if(!previous||previous.key!==key)return;
-    const recovered=statuses.flatMap((status,index)=>status===true&&previous.statuses[index]!==true?[index]:[]);
-    if(!recovered.length)return;
+    if (failedLiveScope.current === key) {
+      failedLiveScope.current = null;
+      void recheck();
+      return;
+    }
+    if(!previous||previous.key!==key||liveNeedsRefresh)return;
+    const changed=statuses.flatMap((status,index)=>typeof status==="boolean"&&status!==previous.statuses[index]?[index]:[]);
+    if(!changed.length)return;
+    const observed=statuses;
     const request=scope.current.request;
     const pending=flight.current?.promise;
     void (async()=>{
       if(pending)await pending;
-      if(scope.current.key!==key||scope.current.request!==request||previousLive.current?.key!==key||!recovered.some(index=>previousLive.current?.statuses[index]===true))return;
+      if(scope.current.key!==key||scope.current.request!==request||previousLive.current?.key!==key||!changed.some(index=>previousLive.current?.statuses[index]===observed[index]))return;
       await recheck();
     })();
-  },[key,liveAvailabilityKey,recheck]);
+  },[key,liveAvailabilityKey,liveNeedsRefresh,recheck]);
   const current=state?.key===key?state:null;
   const availability:Availability|undefined=!blockedForTimes&&current?.receipt&&live?Object.fromEntries(Object.entries(current.receipt.availability).map(([id,value])=>{
     const liveItem=live.grouped[id];
@@ -87,7 +125,7 @@ export function useCartStockCheck(items:Array<Pick<CartItem,"listingId"|"start"|
   },[current?.phase,availability,lineAvailability,items,track]);
   const completeAvailability=!!lineAvailability&&lineAvailability.every(item=>typeof item.ok==="boolean");
   const refreshRequired=!!live&&live.lines.some(item=>item.stockStatus==="refresh_required"||item.ok===null);
-  const liveMissing=current?.phase==="ready"&&!live;
+  const liveMissing=current?.phase==="ready"&&!live&&!liveQueryFailed;
   const invalidLive=current?.phase==="ready"&&!!live&&!completeAvailability;
-  return {availability,lineAvailability,recheck,needsTimes,missingTimeItems,invalidTimeOrder,ready:!items.length||RENTAL_DRAFT_RELEASE_READY&&!blockedForTimes&&(current?.phase==="ready"&&completeAvailability),checking:RENTAL_DRAFT_RELEASE_READY&&!!items.length&&!blockedForTimes&&(!current||current.phase==="checking"||liveMissing),error:RENTAL_DRAFT_RELEASE_READY&&!blockedForTimes&&(current?.phase==="error"||invalidLive),refreshRequired};
+  return {availability,lineAvailability,recheck:retry,needsTimes,missingTimeItems,invalidTimeOrder,ready:!items.length||RENTAL_DRAFT_RELEASE_READY&&!blockedForTimes&&!liveQueryFailed&&failedLiveScope.current!==key&&(current?.phase==="ready"&&completeAvailability),checking:RENTAL_DRAFT_RELEASE_READY&&!!items.length&&!blockedForTimes&&(current?.phase==="checking"||!liveQueryFailed&&(!current||liveMissing)),error:RENTAL_DRAFT_RELEASE_READY&&!blockedForTimes&&(liveQueryFailed||current?.phase==="error"||invalidLive),refreshRequired};
 }

@@ -1,4 +1,6 @@
 import { rentalsForAccount } from "./rentalAccount";
+import { ConvexError } from "convex/values";
+import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE } from "../../shared/checkoutQuoteError";
 export const FIRST_ORDER_VOUCHER_CODE = "db10off";
 
 /** Permanent account history, not browser storage or client-supplied email. */
@@ -20,7 +22,7 @@ export async function assertFirstOrderReservation(ctx: any, account: any, code?:
   const voucher = code?.trim().toLowerCase() === FIRST_ORDER_VOUCHER_CODE;
   if (voucher) {
     const reason = await firstOrderVoucherReason(ctx, account);
-    if (reason) throw Error(reason);
+    if (reason) throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
   } else if (account && account.firstRentalPaidAt == null) {
     const pending = await rentalsForAccount(ctx,account,101);
     if (pending.some((b: any) => b.status === "pending_payment" && b.promoCode === FIRST_ORDER_VOUCHER_CODE))

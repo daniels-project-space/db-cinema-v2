@@ -2,6 +2,7 @@ import { stockRequest, stockRequestFields, validateCartStockItems } from "./lib/
 import { stockTimePrecision, stockWindow, capacityBands, intersectCapacity, windowCapacity, rentalSlots, type CapacityBand } from "./lib/stockWindows";
 import { hasFreshSharedStock } from "./lib/shared_stock_sync";
 import { rentalWindow, RENTAL_TIME_SLOTS, londonRentalInstant } from "../shared/rentalWindow";
+import { billableRentalDays, isRentalDayCount } from "../shared/rentalDuration";
 import { query } from "./_generated/server";
 import { v } from "convex/values";
 import { reservationOccupancy } from "./lib/reservationOccupancy";
@@ -590,7 +591,8 @@ export const forCalendar = query({
 /** Exact paired times for one prospective line, after allocating the remaining
  * basket across the same physical pools. No provider calls or per-slot reads. */
 export const forTimeSlots=query({
-  args:{...stockRequestFields,items:v.array(stockRequest)},
+  // The client hour invalidates subscribed results. The actual cutoff uses the server clock.
+  args:{...stockRequestFields,items:v.array(stockRequest),pickupClockHour:v.optional(v.number())},
   handler:async(ctx,{listingId,start,end,pickupTime,returnTime,qty=1,items})=>{
     if(items.length>100||!Number.isSafeInteger(qty)||qty<1||qty>100)throw Error("Invalid time availability request");
     for(const item of items){
@@ -624,30 +626,40 @@ export const forTimeSlots=query({
       const capacity=capacityBands([...reservations,...cart],owned,required,window.start,window.end);
       bands=bands?intersectCapacity(bands,capacity):capacity;
     }
+    const slotPolicy={pickupAfter:Date.now(),minimumRentalDays:listing.minimumRentalDays};
     if(!precision){
       const available=windowCapacity(bands??[],window.start,window.end);
-      const slots=available?rentalSlots(bands??[],{start,end,pickupTime,returnTime}):{pickup:[],return:[],available:0,pickupBoundarySlots:[],returnBoundarySlots:[],validPairs:[]};
+      const slots=available?rentalSlots(bands??[],{start,end,pickupTime,returnTime},slotPolicy):{pickup:[],return:[],available:0,pickupBoundarySlots:[],returnBoundarySlots:[],validPairs:[]};
       return {precision,pickupSlots:slots.pickup,returnSlots:slots.return,available:slots.available,pickupBoundarySlots:slots.pickupBoundarySlots,returnBoundarySlots:slots.returnBoundarySlots,validPairs:slots.validPairs,unknownCartDemand,stockStatus:"fresh" as const};
     }
-    const slots=rentalSlots(bands??[],{start,end,pickupTime,returnTime});
+    const slots=rentalSlots(bands??[],{start,end,pickupTime,returnTime},slotPolicy);
     return {precision,pickupSlots:slots.pickup,returnSlots:slots.return,available:slots.available,pickupBoundarySlots:slots.pickupBoundarySlots,returnBoundarySlots:slots.returnBoundarySlots,validPairs:slots.validPairs,unknownCartDemand,stockStatus:"fresh" as const};
   },
 });
 
 /** Default collection clocks must fit the complete basket simultaneously. */
 export const forCheckoutTimeSlots=query({
- args:{items:v.array(stockRequest),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string())},
+ args:{items:v.array(stockRequest),pickupTime:v.optional(v.string()),returnTime:v.optional(v.string()),pickupClockHour:v.optional(v.number())},
  handler:async(ctx,{items,pickupTime,returnTime})=>{
   const empty={pickupSlots:[] as string[],returnSlots:[] as string[],pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,unavailableLineIndices:[] as number[],stockStatus:"fresh" as const};
   if(!items.length)return empty;
   if(items.length>100)throw Error("Invalid basket time request");
+  // Every pickup/return pair reuses the same London clocks for each date.
+  const clockInstants=new Map<string,number>();
+  const instant=(date:number,time:string)=>{
+   const key=`${date}|${time}`;
+   let at=clockInstants.get(key);
+   if(at===undefined){at=londonRentalInstant(date,time);clockInstants.set(key,at);}
+   return at;
+  };
+  const full=[];
   for(const item of items){
-   stockWindow({start:item.start,end:item.end},false);
+   full.push(stockWindow({start:item.start,end:item.end},false,instant));
    if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
   }
   if(!await hasFreshSharedStock(ctx))return {...empty,stockStatus:"refresh_required" as const};
   const precision=await stockTimePrecision(ctx),records=new Map<string,any>(),requirements=new Map<string,number>();
-  const full=items.map(i=>stockWindow({start:i.start,end:i.end},false)),lo=Math.min(...full.map(w=>w.start)),hi=Math.max(...full.map(w=>w.end));
+  const lo=Math.min(...full.map(w=>w.start)),hi=Math.max(...full.map(w=>w.end));
   const unavailableLineIndices:number[]=[];
   for(const [index,i] of items.entries()){
    const l=records.get(String(i.listingId))??await ctx.db.get(i.listingId);records.set(String(i.listingId),l);
@@ -659,6 +671,7 @@ export const forCheckoutTimeSlots=query({
   for(const uid of requirements.keys())pools.set(uid,{owned:inventoryCapacity(await ctx.db.get(uid as any) as any)??0,occupied:await unitReservations(ctx,uid,lo,hi)});
   const pickups=new Set<string>(),returns=new Set<string>(),allPickup=new Set<string>(),allReturn=new Set<string>();
   const windows=new Map<string,ReturnType<typeof stockWindow>>();
+  const pickupAfter=Date.now();
   const validPairs:Array<{pickupTime:string;returnTime:string}>=[];
   const fits=(first:string,last:string,boundary?:"pickup"|"return")=>{
    const demand=new Map<string,Iv[]>();let valid=true;
@@ -670,7 +683,12 @@ export const forCheckoutTimeSlots=query({
      if(boundary==="pickup"&&!i.returnTime)request.returnTime=clock(request.pickupTime,1);
      if(boundary==="return"&&!i.pickupTime)request.pickupTime=clock(request.returnTime,-1);
     }
-    const key=JSON.stringify([i.start,i.end,request.pickupTime,request.returnTime]);const window=windows.get(key)??stockWindow(request,precision);windows.set(key,window);for(const c of records.get(String(i.listingId)).components){const uid=String(c.inventoryUnitId);demand.set(uid,[...(demand.get(uid)??[]),{...window,qty:c.qty*(i.qty??1)}]);}}}catch{valid=false;}
+    const pickupAt=instant(i.start,request.pickupTime);
+    if(pickupAt<=pickupAfter)return false;
+    const listing=records.get(String(i.listingId));
+    const minimumDays=listing.minimumRentalDays??1;
+    if(!isRentalDayCount(minimumDays)||minimumDays>1&&billableRentalDays(instant(i.end,request.returnTime)-pickupAt)<minimumDays)return false;
+    const key=JSON.stringify([i.start,i.end,request.pickupTime,request.returnTime]);const window=windows.get(key)??stockWindow(request,precision,instant);windows.set(key,window);for(const c of listing.components){const uid=String(c.inventoryUnitId);demand.set(uid,[...(demand.get(uid)??[]),{...window,qty:c.qty*(i.qty??1)}]);}}}catch{valid=false;}
    if(!valid)return false;
    for(const [uid,lines]of demand){const pool=pools.get(uid)!;if(lines.some(line=>peak(overlappingIntervals([...pool.occupied,...lines],line.start,line.end,true))>pool.owned)){valid=false;break;}}
    return valid;

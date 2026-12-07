@@ -44,6 +44,23 @@ const previousFetch = global.fetch;
     }
   }
   assert.equal(invalidFetches, 0, "both quote entry points reject invalid inputs before the external postcode lookup");
+  const deliveryInput = { postcode: "SW1A 1AA", groups: [{ start: 1, end: 2, listingIds: ["camera"] }], overrides: [] };
+  for (const handler of [delivery.quote.handler, delivery.quoteResolved.handler]) {
+    for (const lookup of [
+      async () => ({ ok: false, status: 429 }),
+      async () => ({ ok: false, status: 503 }),
+      async () => { throw Error("Postcode connection closed"); },
+    ]) {
+      global.fetch = lookup;
+      const result = await handler(ctx, deliveryInput);
+      assert.equal(result.ok, false, "A temporary lookup failure cannot issue a delivery quote");
+      assert.equal(result.retryable, true, "Temporary lookup failures carry a retryable result at both delivery quote entry points");
+    }
+    global.fetch = async () => ({ ok: false, status: 404 });
+    const missing = await handler(ctx, deliveryInput);
+    assert.equal(missing.ok, false, "A postcode missing from the provider cannot be quoted");
+    assert.notEqual(missing.retryable, true, "A missing postcode requires another selection");
+  }
   for (const coordinates of [
     { latitude: 51.5095, longitude: null },
     { latitude: "51.5095", longitude: -0.1281 },
@@ -91,6 +108,29 @@ const previousFetch = global.fetch;
     assert.deepEqual(result.groups.map(group => group.fee), [first[fee], second[fee]], "each period uses its real combined equipment load");
     assert.equal(result.fee, first[fee] + second[fee], "the displayed total sums each period exactly once");
   }
+  const day = Date.UTC(2030, 0, 4);
+  const later = day + 86_400_000;
+  const separateReturns = [
+    { listingId: "camera", start: day, end: day, pickupTime: "10:00", returnTime: "18:00" },
+    { listingId: "light", start: day, end: later, pickupTime: "10:00", returnTime: "18:00" },
+  ];
+  const groups = groupDeliveryItems(separateReturns, true);
+  const legacy = await delivery.quote.handler(ctx, { postcode: "SW1A1AA", groups: groupDeliveryItems(separateReturns), deliveryLegs: "one_way" });
+  const outbound = delivery.priceDeliveryLoad(items, 0, 10).oneWayFee;
+  const returnFees = items.reduce((sum, item) => sum + delivery.priceDeliveryLoad([item], 0, 10).oneWayFee, 0);
+  const timed = await delivery.quote.handler(ctx, { postcode: "SW1A1AA", groups });
+  assert(timed.ok && timed.pricingVersion === "timed-trips-v1");
+  assert.equal(timed.fee, outbound + returnFees, "a shared outbound and two actual collections use three courier trips");
+  assert.equal(timed.groups.reduce((sum, group) => sum + group.oneWayFee, 0), outbound);
+  assert(timed.groups.reduce((sum, group) => sum + group.oneWayFee, 0) < legacy.fee, "shared courier is less than pricing two independent outbound legs");
+  const replacementSpec = { sizeScore: 4, weightKg: 8, itemType: "lens" };
+  const replacement = await delivery.quoteResolved.handler(ctx, {
+    postcode: "SW1A1AA", groups, deliveryLegs: "one_way", overrides: [{ groupIndex: 1, itemIndex: 0, ...replacementSpec }],
+  });
+  assert.equal(replacement.fee, delivery.priceDeliveryLoad([items[0], replacementSpec], 0, 10).oneWayFee, "a replacement changes only its own equipment contribution in the combined cargo");
+  const untimed = await delivery.quote.handler(ctx, { postcode: "SW1A1AA", groups: groupDeliveryItems([{ ...separateReturns[0], returnTime: undefined }, separateReturns[1]], true), deliveryLegs: "one_way" });
+  assert.equal(untimed.pricingVersion, undefined);
+  assert.equal(untimed.fee, legacy.fee, "missing clocks retain the previously disclosed estimate until schedule confirmation");
   assert.equal(delivery.priceDeliveryLoad([{ sizeScore: 2, weightKg: 2, itemType: "camera-body" }], 0, 10).vehicle, "motorcycle");
   assert.equal(delivery.priceDeliveryLoad([{ sizeScore: 2, weightKg: 21, itemType: "camera-body" }], 0, 10).vehicle, "van");
   assert.throws(() => delivery.priceDeliveryLoad([{ sizeScore: 2, weightKg: NaN, itemType: "lens" }], 0, 10), /fresh check/i);

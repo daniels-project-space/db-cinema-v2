@@ -5,25 +5,73 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('shared/rentalAgreementRelease.ts');
 (async()=>{
  const root=path.resolve(__dirname,'..');
- const entry=`import React from 'react';import{createRoot}from'react-dom/client';import{CartProvider,useCart}from'./src/components/cart/CartProvider';import{BasketRecoveryConsent}from'./src/components/cart/BasketRecoveryConsent';function Probe(){window.cart=useCart();return <BasketRecoveryConsent/>}createRoot(document.getElementById('root')).render(<CartProvider><Probe/></CartProvider>);`;
+ const entry=`import React from 'react';import{createRoot}from'react-dom/client';import{CartProvider,useCart}from'./src/components/cart/CartProvider';import{BasketRecoveryConsent}from'./src/components/cart/BasketRecoveryConsent';function Probe(){window.cart=useCart();return <main><a href="/checkout">Continue checkout</a><BasketRecoveryConsent/></main>}createRoot(document.getElementById('root')).render(<CartProvider><Probe/></CartProvider>);`;
  const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',banner:{js:"var process={env:{NODE_ENV:'development',NEXT_PUBLIC_CONVEX_URL:'https://fixture.convex.cloud',NEXT_PUBLIC_CONVEX_SITE_URL:'https://fixture.convex.site'}};"},plugins:[{name:'fixtures',setup(build){
   build.onResolve({filter:/^(convex\/react|next\/link|@cvx\/_generated\/api|@\/components\/account\/AccountProvider|@\/lib\/session|@\/lib\/dates)$/},args=>({path:args.path,namespace:'fixture'}));
   build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'jsx',resolveDir:root,contents:
-   args.path==='convex/react'?`import{useCallback,useSyncExternalStore}from'react';window.calls=[];window.queries=[];window.recovery=undefined;window.listeners=new Set();window.setRecovery=value=>{window.recovery=value;for(const fn of window.listeners)fn()};const empty=[];export const useQuery=(ref,args)=>{window.queries.push([String(ref),args]);const state=useSyncExternalStore(fn=>{window.listeners.add(fn);return()=>window.listeners.delete(fn)},()=>window.recovery,()=>undefined);return ref==='catalog.listingsByIds'?empty:state};export const useAction=()=>async()=>({});export const useConvex=()=>({query:async()=>[]});export function useMutation(){return useCallback(async args=>{window.calls.push(args);if(window.holdConsent&&args.emailFollowupConsent===true){window.holdConsent=false;await new Promise(resolve=>window.resolveConsent=resolve)}if(window.holdStop&&args.emailFollowupConsent===false){window.holdStop=false;await new Promise(resolve=>window.resolveStop=resolve)}if(window.rejectBasket){window.rejectBasket=false;throw Error('Your saved basket changed. Review it before saving again.')}if(window.rejectNext){window.rejectNext=false;throw Error('Basket reminder consent changed')}return{}},[])}`:
+   args.path==='convex/react'?`
+     import{useCallback,useRef,useSyncExternalStore}from'react';
+     window.calls=[];window.queries=[];window.recovery=undefined;window.listeners=new Set();
+     window.unstableRecoveryRequests=[];window.stableRecoveryRerenders=[];
+     window.setRecovery=value=>{window.recovery=value;for(const fn of window.listeners)fn()};
+     const empty=[];
+     const failedGuestLookup=new Error("Could not find public function checkoutRecovery:mineGuest");
+     const mode=new URLSearchParams(location.search).get('visitor');
+     const guestLookupFails=mode==='guest-failure';
+     const accountLookupFails=mode==='account-failure';
+     const expiredAccountLookup=new Error("Please sign in again");
+     const useRecoveryState=()=>useSyncExternalStore(fn=>{window.listeners.add(fn);return()=>window.listeners.delete(fn)},()=>window.recovery,()=>undefined);
+     export const useQuery=(ref,args)=>{
+       window.queries.push([String(ref),args]);
+       const state=useRecoveryState();
+       if(ref==='checkoutRecovery.mineGuest'&&args!=='skip'&&guestLookupFails)throw failedGuestLookup;
+       if(ref==='checkoutRecovery.mine'&&args!=='skip'&&accountLookupFails)throw expiredAccountLookup;
+       return ref==='catalog.listingsByIds'?empty:state;
+     };
+     export function useQueries(requests){
+       const state=useRecoveryState();
+       const previousRequest=useRef();
+       const entries=Object.entries(requests);
+       const requestKey=JSON.stringify(entries.map(([key,{query,args}])=>[key,String(query),args]));
+       if(previousRequest.current?.key===requestKey){
+         const names=entries.map(([,request])=>String(request.query));
+         const observations=previousRequest.current.requests===requests?window.stableRecoveryRerenders:window.unstableRecoveryRequests;
+         observations.push(names.length?names.join(', '):'empty request');
+       }
+       previousRequest.current={key:requestKey,requests};
+       return Object.fromEntries(entries.map(([key,{query,args}])=>{
+         window.queries.push([String(query),args]);
+         return[key,query==='checkoutRecovery.mine'?(accountLookupFails?expiredAccountLookup:state):(guestLookupFails?failedGuestLookup:null)];
+       }));
+     }
+     export const useAction=()=>async()=>({});export const useConvex=()=>({query:async()=>[]});
+     export function useMutation(){return useCallback(async args=>{window.calls.push(args);if(window.holdConsent&&args.emailFollowupConsent===true){window.holdConsent=false;await new Promise(resolve=>window.resolveConsent=resolve)}if(window.holdStop&&args.emailFollowupConsent===false){window.holdStop=false;await new Promise(resolve=>window.resolveStop=resolve)}if(window.rejectBasket){window.rejectBasket=false;throw Error('Your saved basket changed. Review it before saving again.')}if(window.rejectNext){window.rejectNext=false;throw Error('Basket reminder consent changed')}return{}},[])}
+   `:
    args.path==='next/link'?`import React from'react';export default function Link({children,...props}){return <a {...props}>{children}</a>}`:
    args.path==='@cvx/_generated/api'?`export const api=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,name)=>String(group)+'.'+String(name)})});`:
-   args.path==='@/components/account/AccountProvider'?`const account={token:'fixture',me:{_id:'account'}};export const useAccount=()=>account;`:
+   args.path==='@/components/account/AccountProvider'?`const mode=new URLSearchParams(location.search).get('visitor');const account=mode==='hydrating'?{token:'fixture',me:null,loading:true}:mode?.startsWith('guest-')?{token:null,me:null,loading:false}:{token:'fixture',me:{_id:'account'},loading:false};export const useAccount=()=>account;`:
    args.path==='@/lib/session'?`export const getSessionId=()=>'fixture';export const getCheckoutRecoverySessionId=()=>'fixture-checkout-session';`:
    `export const dayMs=v=>Date.parse(v+'T00:00:00Z');export const rentalDayMs=v=>Date.parse(String(v).slice(0,10)+'T00:00:00Z');export const daysInclusive=(a,b)=>Math.round((dayMs(b)-dayMs(a))/86400000)+1;`}));
  }}]});
- const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}res.setHeader('content-type','text/html');res.end('<div id="root"></div><script src="/bundle.js"></script>')});
- const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-consent-ui-')),chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
+ const guestPosts=[];
+ const server=http.createServer(async(req,res)=>{
+  if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}
+  if(req.url==='/api/checkout-recovery/guest'&&req.method==='POST'){
+   let body='';for await(const chunk of req)body+=chunk;
+   guestPosts.push(JSON.parse(body));return res.end('{}');
+  }
+  res.setHeader('content-type','text/html');res.end('<div id="root"></div><script src="/bundle.js"></script>');
+ });
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-consent-ui-')),chrome=spawn(process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||'/usr/bin/google-chrome',['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
+ let chromeError;chrome.on('error',error=>{chromeError=error});
+ const chromeClosed=new Promise(resolve=>chrome.once('close',resolve));
  try{
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){if(chromeError||chrome.exitCode!==null||chrome.signalCode!==null)break;try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}if(chromeError)throw chromeError;assert(port,'The isolated browser starts');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
   for(let attempt=0;attempt<100&&!await browser.evaluate('!!window.cart');attempt++)await wait(50);
   await browser.evaluate(`window.cart.replace([{key:'one',listingId:'listing',slug:'one',title:'Camera',heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0}])`);
   await wait(200);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="basket-reminder-consent"]')`),false,'The toggle waits for server consent state');
   assert.equal(await browser.evaluate(`window.queries.some(([query,args])=>query==='checkoutRecovery.mineGuest'&&args!=='skip')`),false,'Signed-in accounts never query guest basket recovery, even when release is enabled');
+  await browser.evaluate('window.unstableRecoveryRequests.length=0;window.stableRecoveryRerenders.length=0;');
   await browser.evaluate(`window.setRecovery({_id:'row',consentAt:10,consentRevision:2,state:'sent',followupStage:'complete',lines:[{listingId:'listing',start:Date.parse('2030-11-06T00:00Z'),end:Date.parse('2030-11-08T00:00Z'),qty:1}]})`);await wait(100);
   for(let attempt=0;attempt<60&&!await browser.evaluate(`!!document.querySelector('[data-testid="basket-reminder-consent"]')`);attempt++)await wait(50);
   assert.equal(await browser.evaluate(`document.querySelector('[data-testid="basket-reminder-consent"]')?.checked ?? null`),false,JSON.stringify(await browser.evaluate(`({items:window.cart?.items,recovery:window.recovery,html:document.body.innerHTML.slice(0,1500)})`)));
@@ -59,6 +107,45 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
   await browser.evaluate(`window.resolveStop();window.setRecovery({...window.recovery,state:'sent',followupStage:'complete',emailFollowupConsentAt:undefined})`);await wait(150);
   await browser.evaluate('window.resolveConsent()');await wait(900);
   assert.equal(await browser.evaluate(`document.querySelector('[data-testid="basket-reminder-consent"]').checked`),false,'A late opt-in response cannot opt the changed basket in');
+  assert.equal(await browser.evaluate(`window.stableRecoveryRerenders.includes('checkoutRecovery.mine')`),true,'The same signed-in recovery subscription survives a rerender');
+  assert.deepEqual(await browser.evaluate('window.unstableRecoveryRequests'),[],'Signed-in state and skipped guest subscriptions must reuse the same request objects');
+  async function visit(mode){
+   await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?visitor=${mode}`});
+   for(let attempt=0;attempt<100;attempt++){
+    if(await browser.evaluate(`location.search===${JSON.stringify('?visitor='+mode)}&&!!window.cart?.hydrated&&window.cart.items.length===1`))return;
+    await wait(50);
+   }
+   assert.fail(`${mode} basket and checkout link must render`);
+  }
+  const guestLookup=`window.queries.some(([query,args])=>query==='checkoutRecovery.mineGuest'&&args!=='skip')`;
+  await visit('account-failure');await wait(100);
+  assert.equal(await browser.evaluate(`window.queries.some(([query,args])=>query==='checkoutRecovery.mine'&&args!=='skip')`),true,'An account with a hydrated profile reaches the optional account lookup');
+  assert.equal(await browser.evaluate(`document.querySelector('main a[href="/checkout"]')?.textContent`),'Continue checkout','The expired account recovery query leaves checkout reachable');
+  assert.equal(await browser.evaluate(`!!document.querySelector('input[data-testid="basket-reminder-consent"]')`),false,'The rejected account lookup leaves reminder state unloaded');
+  assert.equal(await browser.evaluate(guestLookup),false,'The expired account lookup never falls back to guest recovery');
+  assert.equal(await browser.evaluate('window.calls.length'),0,'A failed account lookup cannot update reminder consent');
+  await visit('hydrating');await wait(100);
+  assert.equal(await browser.evaluate(guestLookup),false,'A signed-in session hydrating its profile never queries guest recovery');
+  await visit('guest-failure');
+  for(let attempt=0;attempt<100&&!await browser.evaluate(guestLookup);attempt++)await wait(50);
+  assert.equal(await browser.evaluate(guestLookup),true,'A guest with items actually reaches the optional lookup');
+  assert.equal(await browser.evaluate(`document.querySelector('main a[href="/checkout"]')?.textContent`),'Continue checkout','The failed optional lookup leaves checkout reachable');
+  assert.equal(await browser.evaluate(`!!document.querySelector('input[data-testid="guest-basket-reminder-consent"]')`),false,'No opt-in is offered when recovery status is unavailable');
+  assert.equal(guestPosts.length,0,'A failed lookup cannot opt a basket into emails');
+  await visit('guest-available');
+  const guestCheckbox='input[data-testid="guest-basket-reminder-consent"]';
+  for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector(${JSON.stringify(guestCheckbox)})`);attempt++)await wait(50);
+  assert.equal(await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)})?.checked`),false,'Working recovery remains explicitly opt-in');
+  assert.equal(guestPosts.length,0,'A successful empty lookup does not send an email request');
+  await browser.evaluate('window.unstableRecoveryRequests.length=0;window.stableRecoveryRerenders.length=0;');
+  await browser.evaluate(`(()=>{const input=document.querySelector('input[type="email"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'guest@example.invalid');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await browser.evaluate(`document.querySelector(${JSON.stringify(guestCheckbox)}).click()`);
+  for(let attempt=0;attempt<100&&!guestPosts.length;attempt++)await wait(50);
+  assert.equal(guestPosts[0]?.email,'guest@example.invalid');
+  assert.equal(guestPosts[0]?.emailFollowupConsent,true,'Only explicit guest opt-in posts consent');
+  assert.equal(await browser.evaluate(`window.stableRecoveryRerenders.includes('checkoutRecovery.mineGuest')`),true,'Typing a guest email and changing consent retain the same lookup');
+  assert.deepEqual(await browser.evaluate('window.unstableRecoveryRequests'),[],'Guest form state and skipped account subscriptions must reuse the same request objects');
   console.log('PASS isolated real CartProvider and consent checkbox: loading, completed-cycle opt-in version, stale error and rapid opt-out.');
- }finally{if(browser)browser.close();await new Promise(resolve=>server.close(resolve));if(chrome.exitCode===null){const done=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await done}await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
+  console.log('PASS optional guest and expired account recovery failures preserve checkout, signed-in hydration skips guest lookup, and guest reminders remain explicit opt-in.');
+ }finally{if(browser)browser.close();const closed=new Promise(resolve=>server.close(resolve));server.closeAllConnections();if(chrome.exitCode===null&&chrome.signalCode===null)chrome.kill();await Promise.all([closed,chromeClosed]);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
 })().catch(error=>{console.error(error.stack);process.exitCode=1});

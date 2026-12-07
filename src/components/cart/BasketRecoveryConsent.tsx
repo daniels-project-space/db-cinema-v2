@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useCart } from "./CartProvider";
-import { useQuery } from "convex/react";
+import { useQueries, type RequestForQueries } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { getCheckoutRecoverySessionId } from "@/lib/session";
 import { dayMs } from "@/lib/dates";
@@ -20,7 +20,14 @@ export function BasketRecoveryConsent({ showError = true }: { showError?: boolea
   const [guestError, setGuestError] = useState("");
   const [guestStatus, setGuestStatus] = useState("");
   const lastGuestSync = useRef("");
-  const savedGuestRecovery: any = useQuery((api as any).checkoutRecovery.mineGuest, RENTAL_DRAFT_RELEASE_READY && !account.me && guestSessionId ? { sessionId: guestSessionId } : "skip");
+  const canReadGuestRecovery = RENTAL_DRAFT_RELEASE_READY && !account.loading && !account.token && !account.me && !!guestSessionId && cart.items.length > 0;
+  const guestRecoveryQueries = useMemo((): RequestForQueries => {
+    if (!canReadGuestRecovery) return {};
+    return { guestRecovery: { query: api.checkoutRecovery.mineGuest, args: { sessionId: guestSessionId } } };
+  }, [canReadGuestRecovery, guestSessionId]);
+  const { guestRecovery } = useQueries(guestRecoveryQueries);
+  const guestRecoveryFailed = guestRecovery instanceof Error;
+  const savedGuestEmail: string | undefined = !guestRecoveryFailed && typeof guestRecovery?.guestEmail === "string" ? guestRecovery.guestEmail : undefined;
   const guestLinesPayload = JSON.stringify(cart.items.map((item) => ({
     listingId: item.listingId,
     qty: 1,
@@ -33,11 +40,11 @@ export function BasketRecoveryConsent({ showError = true }: { showError?: boolea
 
   useEffect(() => { setGuestSessionId(getCheckoutRecoverySessionId()); }, []);
   useEffect(() => {
-    if (savedGuestRecovery?.guestEmail) {
-      setGuestEmail(savedGuestRecovery.guestEmail);
+    if (savedGuestEmail) {
+      setGuestEmail(savedGuestEmail);
       setGuestConsent(true);
     }
-  }, [savedGuestRecovery?.guestEmail]);
+  }, [savedGuestEmail]);
 
   const syncGuest = useCallback(async (email: string, consent: boolean) => {
     const lines = consent ? JSON.parse(guestLinesPayload) : [];
@@ -54,15 +61,15 @@ export function BasketRecoveryConsent({ showError = true }: { showError?: boolea
   }, [guestLinesPayload, guestSessionId]);
 
   useEffect(() => {
-    if (account.me || !guestConsent || !guestSessionId || !guestEmail) return;
+    if (!canReadGuestRecovery || guestRecoveryFailed || !guestConsent || !guestEmail) return;
     const timer = window.setTimeout(() => {
       void syncGuest(guestEmail, true).catch(() => setGuestError("Could not update the saved basket. Reminders may use the previous basket."));
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [account.me, guestConsent, guestSessionId, guestEmail, syncGuest]);
+  }, [canReadGuestRecovery, guestRecoveryFailed, guestConsent, guestEmail, syncGuest]);
 
   async function changeGuestConsent(enabled: boolean) {
-    if (!guestSessionId) return;
+    if (!canReadGuestRecovery || (guestRecoveryFailed && enabled)) return;
     if (enabled && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim())) {
       setGuestError("Enter a valid email address first.");
       return;
@@ -80,6 +87,7 @@ export function BasketRecoveryConsent({ showError = true }: { showError?: boolea
   if (!cart.items.length) return null;
 
   if (!account.me || !account.token) {
+    if (!canReadGuestRecovery || (guestRecoveryFailed && !guestConsent)) return null;
     return (
       <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.025] px-3 py-2.5 text-xs text-white/65" data-testid="guest-basket-reminder-consent">
         <label className="block">

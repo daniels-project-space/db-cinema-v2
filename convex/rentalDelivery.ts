@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import type { Id } from "./_generated/dataModel";
 import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
@@ -49,11 +50,18 @@ export const createQuote = action({
       throw Error("The existing delivery needs checking before collection can be quoted.");
     if (!renterHandoverDetailsReady(booking) || (collectionOnly ? !collectionQuoteStatusEligible(booking) : booking.status !== "confirmed") || (collectionOnly ? booking.fulfilment !== "delivery" || booking.deliveryLegs !== "one_way" : booking.fulfilment !== "pickup" || booking.deliveryLegs) || hasBlockingRentalOperation(booking))
       throw Error("Only a paid, verified, confirmed rental with pickup selected can receive a delivery quote.");
-    const items = booking.lineItems.flatMap((line: any) => {
-      if (!Number.isSafeInteger(line.qty) || line.qty < 1 || line.qty > 20) throw Error("The rental item list needs review before delivery can be quoted.");
-      return Array.from({ length: line.qty }, () => ({ listingId: line.listingId, start: line.start, end: line.end, returnTime: line.returnTime ?? booking.returnTime }));
-    });
-    const groups = (collectionOnly ? groupReturnCollectionItems(items) : groupDeliveryItems(items)) as Array<{ start: number; end: number; listingIds: any[] }>;
+    const items: { listingId: Id<"listings">; start: number; end: number; pickupTime?: string; returnTime?: string }[] =
+      booking.lineItems.flatMap((line: any) => {
+        if (!Number.isSafeInteger(line.qty) || line.qty < 1 || line.qty > 20) throw Error("The rental item list needs review before delivery can be quoted.");
+        return Array.from({ length: line.qty }, () => ({
+          listingId: line.listingId,
+          start: line.start,
+          end: line.end,
+          pickupTime: line.pickupTime ?? booking.pickupTime,
+          returnTime: line.returnTime ?? booking.returnTime,
+        }));
+      });
+    const groups = collectionOnly ? groupReturnCollectionItems(items) : groupDeliveryItems(items, true);
     const quote: any = await ctx.runAction(api.delivery.quote, { postcode, groups });
     if (!quote.ok) throw Error(quote.reason);
     const baseAmountPence = deliveryAmountPence(quote.groups, args.deliveryLegs);

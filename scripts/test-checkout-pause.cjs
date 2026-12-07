@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const { load, setMock } = require("./lib/rentalTestHarness.cjs");
 let priceQuoteCalculations = 0;
 setMock("./lib/rentalPrice", {
+  normalizeCheckoutRentalTimes: load("convex/lib/rentalPrice.ts").normalizeCheckoutRentalTimes,
   calculateRentalPrice: async () => {
     priceQuoteCalculations++;
     throw Error("A paused quote must not calculate prices");
@@ -74,7 +75,7 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
       const source = fs.readFileSync(`${__dirname}/../${file}`, "utf8");
       assert.match(source, /checkoutQuoteError\(/, `${file} must sanitize quote action failures`);
     }
-    assert.match(checkoutPage, /checkout\.enabled && !componentSelection && quoteError/);
+    assert.match(checkoutPage, /checkout\.enabled && !componentSelection && !promoUnavailable && \(quoteError \|\| quoteProofUnavailable\)/);
     assert.match(checkoutPage, /setErr\(checkoutQuoteError\(e,/);
     assert.match(cartProvider, /checkoutQuoteError\(error, fallback\)/, "basket quote calls must sanitize internal Convex errors before exposing them to UI callers");
     assert.match(cartPage, /checkoutAvailable && quoteError &&/);

@@ -109,6 +109,7 @@ const mocks = {
       if (args.path === "next/image") return { loader: "jsx", resolveDir: root, contents: `import React from 'react';export default function Image(props){return <img {...props}/>} ` };
       if (args.path === "./account/AccountProvider") return { loader: "js", contents: `export const useAccount=()=>({token:'synthetic-renter'});` };
       if (args.path === "convex/react") return { loader: "jsx", resolveDir: root, contents: `
+        export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([key,{query,args}])=>[key,useQuery(query,args)]));
         export const useQuery=(ref,args)=>{
           if(args==='skip')return undefined;
           if(ref==='rentalChat.getSendAttempt')return null;

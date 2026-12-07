@@ -1,19 +1,29 @@
 const assert = require('node:assert/strict');
 const { load } = require('./lib/rentalTestHarness.cjs');
-const { readCheckoutDraft, saveCheckoutDraft, checkoutDraftKey } = load('src/lib/checkoutDraft.ts');
+const { readCheckoutDraft, saveCheckoutDraft, checkoutDraftKey, checkoutPaymentItems } = load('src/lib/checkoutDraft.ts');
 const { checkoutBillingAddress } = load('src/lib/billingAddress.ts');
 const values = new Map();
 const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
 const now = Date.UTC(2026, 9, 8);
 const draft = { email: 'renter@example.invalid', name: 'Fixture Renter', phone: '07000000000',
   billingAddress: '123 Fixture Street, London', fulfilment: 'delivery', deliveryLegs: 'one_way', address: '123 Fixture Street, London',
-  postcode: 'SW1A 1AA', protection: 'deposit', agreed: true, deliveryAgreed: true,
+  billingPostcode: 'SW1A 1AA', deliveryPostcode: 'W1A 1AA', protection: 'deposit', agreed: true, deliveryAgreed: true,
   securityConsentContext: '{"policy":"setup-intent","limit":100,"deposit":0,"hold":0,"cancellationProtection":true}' };
 saveCheckoutDraft(storage, 'guest', 'current-documents', { ...draft, signature: 'NEVER STORE ME', quote: 1,
   requestId: 'do-not-replay', accountToken: 'do-not-store', recovery: {} }, now);
 assert.deepEqual(readCheckoutDraft(storage, 'guest', 'current-documents', now + 100), draft);
-saveCheckoutDraft(storage, 'postcode', 'current-documents', { ...draft, billingPostcode: 'SW1A 1AA' }, now);
-assert.equal(readCheckoutDraft(storage, 'postcode', 'current-documents', now).billingPostcode, 'SW1A 1AA');
+saveCheckoutDraft(storage, 'postcodes', 'current-documents', draft, now);
+assert.equal(readCheckoutDraft(storage, 'postcodes', 'current-documents', now).billingPostcode, 'SW1A 1AA');
+assert.equal(readCheckoutDraft(storage, 'postcodes', 'current-documents', now).deliveryPostcode, 'W1A 1AA', 'Delivery postcode remains independent from billing postcode');
+saveCheckoutDraft(storage, 'automatic-postcode', 'current-documents', { ...draft, deliveryPostcode: undefined }, now);
+assert.equal(readCheckoutDraft(storage, 'automatic-postcode', 'current-documents', now).deliveryPostcode, undefined, 'An automatic postcode stays linked to billing after reload');
+saveCheckoutDraft(storage, 'cleared-postcode', 'current-documents', { ...draft, deliveryPostcode: '' }, now);
+assert.equal(readCheckoutDraft(storage, 'cleared-postcode', 'current-documents', now).deliveryPostcode, '', 'Clearing the delivery postcode remains an explicit override');
+values.set(checkoutDraftKey('legacy-postcode'), JSON.stringify({ version: 1, savedAt: now, terms: 'current-documents', fields: {
+  ...draft, billingPostcode: undefined, deliveryPostcode: undefined, postcode: 'EC1A 1BB',
+} }));
+assert.equal(readCheckoutDraft(storage, 'legacy-postcode', 'current-documents', now).billingPostcode, 'EC1A 1BB', 'Legacy drafts restore the shared postcode as billing convenience');
+assert.equal(readCheckoutDraft(storage, 'legacy-postcode', 'current-documents', now).deliveryPostcode, 'EC1A 1BB', 'Legacy drafts restore the shared postcode as delivery convenience');
 assert.deepEqual(checkoutBillingAddress('123 Fixture Street, London', 'SW1A 1AA'), { address: '123 Fixture Street, London, SW1A 1AA', conflict: false });
 assert.deepEqual(checkoutBillingAddress('123 Fixture Street, London, SW1A1AA', 'sw1a 1aa'), { address: '123 Fixture Street, London, SW1A1AA', conflict: false });
 assert.deepEqual(checkoutBillingAddress('123 Fixture Street, London, SW1A 1AA', 'EC1A 1BB'), { address: '123 Fixture Street, London, SW1A 1AA', conflict: true });
@@ -30,6 +40,8 @@ assert.equal(readCheckoutDraft(storage, 'account:first', 'current-documents', no
 assert.equal(readCheckoutDraft(storage, 'account:second', 'current-documents', now).email, 'second@example.invalid');
 assert.deepEqual(readCheckoutDraft(storage, 'guest', 'new-legal-version', now), { ...draft, agreed: false, deliveryAgreed: false });
 assert.equal(readCheckoutDraft(storage, 'guest', 'current-documents', now + 86400001), null);
+const paymentItems = checkoutPaymentItems([{ listingId: 'listing:fixture', title: 'Fixture kit', start: '2027-01-10', end: '2027-01-14', total: 40, deposit: 10, pickupTime: undefined, returnTime: undefined }], value => Date.parse(`${value}T00:00:00.000Z`));
+assert.deepEqual(paymentItems, [{ listingId: 'listing:fixture', title: 'Fixture kit', start: Date.UTC(2027, 0, 10), end: Date.UTC(2027, 0, 14), qty: 1, total: 40, deposit: 10, offerType: undefined, pickupTime: undefined, returnTime: undefined }], 'Payment-start items use the basket’s current dates');
 saveCheckoutDraft(storage, 'staged', 'current-documents', { ...draft, stage: '03' }, now);
 assert.equal(readCheckoutDraft(storage, 'staged', 'current-documents', now).stage, '03');
 saveCheckoutDraft(storage, 'staged', 'current-documents', { ...draft, stage: 'arbitrary' }, now);
@@ -46,4 +58,4 @@ assert.equal(readCheckoutDraft(denied, 'guest', 'terms', now), null);
 assert.doesNotThrow(() => saveCheckoutDraft(denied, 'guest', 'terms', draft, now));
 assert.equal(readCheckoutDraft(null, 'guest', 'terms', now), null);
 assert.doesNotThrow(() => saveCheckoutDraft(null, 'guest', 'terms', draft, now));
-console.log('PASS checkout draft: bounded tab/session storage, account isolation, legal version expiry, valid slots, corruption/storage recovery, and no saved signature/payment attempt/pricing.');
+console.log('PASS checkout data: independent and legacy postcode drafts, current basket dates in payment items, bounded storage, account isolation, legal expiry, and no saved signature/payment attempt/pricing.');

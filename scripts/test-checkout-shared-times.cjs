@@ -2,8 +2,9 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { load } = require("./lib/rentalTestHarness.cjs");
 
-const { applySharedTimePair, assertCheckoutTimeMode, selectSharedTimePair, shouldStartSharedCheckoutTimes, uniqueCheckoutTimeKey } = load("shared/checkoutTimeSelection.ts");
+const { applySharedTimePair, assertCheckoutTimeMode, checkoutSameDayPickupBoundary, selectSharedTimePair, shouldStartSharedCheckoutTimes, uniqueCheckoutTimeKey } = load("shared/checkoutTimeSelection.ts");
 const { checkoutDurationUpsellDays } = load("shared/checkoutDurationOffers.ts");
+const { rentalPricingDays } = load("shared/rentalDuration.ts");
 const { cartReplacementSnapshot, assertReplacementSnapshot } = load("shared/cartReplacementSet.ts");
 const pairs = [
   { pickupTime: "09:00", returnTime: "12:00" },
@@ -42,16 +43,34 @@ const items = [
   { key: "one", listingId: "same-listing", start, end, days: 3, perDay: 100, total: 300 },
   { key: "two", listingId: "same-listing", start, end, days: 3, perDay: 100, total: 300 },
 ];
+const mixedDates = [items[0], { ...items[1], end: start, pickupTime: "21:00" }];
+assert.equal(checkoutSameDayPickupBoundary(mixedDates, "20:00"), "20:00", "A mixed kit uses the displayed shared pickup even on its multi-day row");
+assert.equal(checkoutSameDayPickupBoundary(mixedDates, ""), "21:00", "An empty shared row cannot backdate a return past an existing pickup");
+assert.equal(checkoutSameDayPickupBoundary(items, "21:00"), "", "An entirely multi-day kit can return the following morning");
 const updated = applySharedTimePair(items, [270, 270], "10:00", "11:00");
 assert(updated.every(item => item.pickupTime === "10:00" && item.returnTime === "11:00"), "Every kit line receives the selected clocks");
 assert(updated.every(item => item.days === 3 && item.total === 270 && item.perDay === 90), "Each line receives its server-quoted total and exact duration days");
 assert.equal(new Set(updated.map(item => item.key)).size, 2, "Duplicate product lines retain unique cart keys after shared-time updates");
 assert.equal(uniqueCheckoutTimeKey("same", ["same", "same|1"]), "same|2", "An individual update can rejoin a duplicate quantity without colliding keys");
 assert.equal(uniqueCheckoutTimeKey("same", ["other"]), "same", "An unused key stays stable");
-assert.equal(checkoutDurationUpsellDays(2), 3, "Checkout surfaces the three-day duration offer at two billable days");
-assert.equal(checkoutDurationUpsellDays(6), 7, "Checkout surfaces the seven-day duration offer at six billable days");
-assert.equal(checkoutDurationUpsellDays(1), null, "Checkout does not suggest a duration offer outside an eligible boundary");
-assert.equal(checkoutDurationUpsellDays(3), null, "Checkout does not repeat the three-day offer after it is reached");
+assert.equal(checkoutDurationUpsellDays(2, 3), 3, "Checkout surfaces the three-day duration offer at two billable days");
+assert.equal(checkoutDurationUpsellDays(6, 7), 7, "Checkout surfaces the seven-day duration offer at six billable days");
+assert.equal(checkoutDurationUpsellDays(1, 2), null, "Checkout does not suggest a duration offer outside an eligible boundary");
+assert.equal(checkoutDurationUpsellDays(3, 4), null, "Checkout does not repeat the three-day offer after it is reached");
+assert.equal(checkoutDurationUpsellDays(2, null), null, "An invalid extension does not advertise an offer");
+for (const { startDate, endDate, nextDate, returnTime, expectedDays, expectedNextDays } of [
+  { startDate: "2027-03-26", endDate: "2027-03-27", nextDate: "2027-03-28", returnTime: "11:00", expectedDays: 2, expectedNextDays: 2 },
+  { startDate: "2027-10-28", endDate: "2027-10-30", nextDate: "2027-10-31", returnTime: "10:00", expectedDays: 2, expectedNextDays: 4 },
+  { startDate: "2027-03-22", endDate: "2027-03-27", nextDate: "2027-03-28", returnTime: "11:00", expectedDays: 6, expectedNextDays: 6 },
+  { startDate: "2027-10-24", endDate: "2027-10-30", nextDate: "2027-10-31", returnTime: "10:00", expectedDays: 6, expectedNextDays: 8 },
+]) {
+  const day = date => Date.parse(`${date}T00:00:00Z`);
+  const before = rentalPricingDays(day(startDate), day(endDate), "10:00", returnTime);
+  const after = rentalPricingDays(day(startDate), day(nextDate), "10:00", returnTime);
+  assert.equal(before, expectedDays);
+  assert.equal(after, expectedNextDays);
+  assert.equal(checkoutDurationUpsellDays(before, after), null, "A London clock change cannot advertise the wrong billable duration");
+}
 assert.throws(() => applySharedTimePair(items, [270], "10:00", "11:00"), /kit changed/i, "A stale partial quote cannot update only part of the kit");
 const snapshot = cartReplacementSnapshot(items);
 assert.throws(() => assertReplacementSnapshot([{ ...items[0], listingId: "different" }, items[1]], snapshot), /basket changed/i, "A same-size replacement invalidates the pending quote");
@@ -68,17 +87,17 @@ assert.match(checkout, /One schedule for the whole kit[\s\S]*checked=\{sharedRen
 assert.match(checkout, /useSharedTimes=\{sharedRentalTimes\}/, "the default shared choice reaches each item's availability-checked selector");
 const timeControl = fs.readFileSync("src/components/cart/CartItemTimes.tsx", "utf8");
 const cartProvider = fs.readFileSync("src/components/cart/CartProvider.tsx", "utf8");
-assert.match(timeControl, /cartReplacementSnapshot\(cart\.items\)[\s\S]*await priceQuote/, "Snapshot is captured before the asynchronous quote");
+assert.match(timeControl, /cartReplacementSnapshot\(cart\.items\)[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => priceQuote/, "Snapshot is captured before the checkout-gated asynchronous quote");
 assert.match(timeControl, /await cart\.updateAllTimesAsync\([^;]*expectedBasket\)/, "The quoted snapshot accompanies the shared time update");
 assert.match(timeControl, /await cart\.updateAllTimesAsync\([^;]*expectedBasket\);\s*onSharedTimeSelected\?\.\(prefer,/, "Only a successfully applied shared quote reports the explicitly selected clock");
 assert.match(checkout, /const sharedTimeSelected = \(_field:[\s\S]*?if \(!automaticSharedTimes\.current\) return;\s*automaticSharedTimes\.current = false;\s*setSharedRentalTimes\(false\)/, "A successfully applied shared pair immediately unlocks independent per-item overrides");
 assert.match(checkout, /const shouldShareTimes = shouldStartSharedCheckoutTimes\(items\);\s*automaticSharedTimes\.current = shouldShareTimes;\s*setSharedRentalTimes\(shouldShareTimes\)/, "Partially saved schedules retain shared defaults while complete schedules resume independent editing");
 assert.match(timeControl, /await cart\.updateDatesAsync\([^;]*\{ expectedBasket \}/, "The quoted snapshot also accompanies individual time updates");
-assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*cart\.updateDates/, "Default times reject a quote if the schedule mode changed");
-assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*if \(useSharedTimes\)/, "The current schedule mode is checked after the quote and before either update");
+assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*cart\.updateDates/, "Default times reject a quote if the schedule mode changed");
+assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*if \(useSharedTimes\)/, "The current schedule mode is checked after the quote and before either update");
 assert.match(cartProvider, /assertReplacementSnapshot\(current, expectedBasket,/, "The provider rejects a changed basket before applying all totals");
 const durationControl = fs.readFileSync("src/components/cart/CartThirdDayOffer.tsx", "utf8");
-assert.match(durationControl, /checkoutDurationUpsellDays\(item\.days\)/, "Checkout offer prompts use shared billable-day eligibility");
+assert.match(durationControl, /const extendedDays = adjustedRentalDays\(item, addDaysIso\(item\.end, 1\)\);[\s\S]*checkoutDurationUpsellDays\(item\.days, extendedDays\)/, "Checkout offers use the billable duration of the extended return date");
 assert.match(durationControl, /const expectedBasket = cartReplacementSnapshot\(cart\.items\)[\s\S]*await refreshStock/, "Duration quotes capture the basket before refreshing availability");
 assert.match(durationControl, /preserveMembership: true, expectedBasket/, "Applying a duration quote rejects a basket changed before React rerenders");
 assert.match(cartProvider, /uniqueCheckoutTimeKey\(baseKey, current\.filter\(i => i\.key !== key\)/, "Individual updates retain separate keys for duplicate quantities");

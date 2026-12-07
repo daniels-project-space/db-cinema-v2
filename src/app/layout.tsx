@@ -142,7 +142,6 @@ export default function RootLayout({
           <script id="ga4-bootstrap" dangerouslySetInnerHTML={{ __html: gaBootstrapScript() }} />
           <AnalyticsTracker />
           <GoogleAnalytics />
-          <CookieConsent />
           <AccountProvider>
             <CartProvider>
               {/* Outside the session provider on purpose: gear tiles subscribe
@@ -168,6 +167,7 @@ export default function RootLayout({
               </GafferFocusProvider>
             </CartProvider>
           </AccountProvider>
+          <CookieConsent />
         </ConvexClientProvider>
         <div className="film-grain" aria-hidden />
       </body>

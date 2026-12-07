@@ -3,7 +3,8 @@ import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
-import { groupDeliveryItems } from "../shared/deliveryGroups";
+import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION, type DeliveryDateGroup } from "../shared/deliveryGroups";
+import { priceScheduledDeliveryGroups } from "../shared/deliveryTripPricing";
 import { issueDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
 import { accountForToken } from "./lib/rentalChat";
 import { bump } from "./rateLimit";
@@ -12,6 +13,8 @@ import { bump } from "./rateLimit";
 // These coordinates are a pricing origin, not a promise of a precise meeting pin.
 const ORIGIN = { lat: 51.5095, lng: -0.1281 };
 const MAX_KM = 30;
+const POSTCODE_LOOKUP_TIMEOUT_MS = 4_000;
+const POSTCODE_LOOKUP_UNAVAILABLE = "Postcode lookup is temporarily unavailable. Try again or choose pickup.";
 
 // v1 zone × vehicle ONE-WAY bands (£ min/max).
 const PRICING: Record<string, [number, number][]> = {
@@ -78,27 +81,37 @@ export const specsFor = internalQuery({
   },
 });
 
-const deliveryArgs = { postcode: v.string(), groups: v.array(v.object({ start: v.number(), end: v.number(), listingIds: v.array(v.id("listings")) })), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))) };
+const deliveryArgs = {
+  postcode: v.string(),
+  groups: v.array(v.object({
+    start: v.number(),
+    end: v.number(),
+    listingIds: v.array(v.id("listings")),
+    itemClocks: v.optional(v.array(v.object({ pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()) }))),
+  })),
+  deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
+};
 
 async function quoteDelivery(
     ctx: any,
-    { postcode, groups, deliveryLegs = "round_trip" }: { postcode: string; groups: { start: number; end: number; listingIds: Id<"listings">[] }[]; deliveryLegs?: "one_way" | "round_trip" },
+    { postcode, groups, deliveryLegs = "round_trip" }: { postcode: string; groups: DeliveryDateGroup<Id<"listings">, number>[]; deliveryLegs?: "one_way" | "round_trip" },
     overrides: {groupIndex:number;itemIndex:number;sizeScore:number;weightKg:number;itemType:string}[] = [],
   ): Promise<
-    | { ok: true; fee: number; deliveryLegs: "one_way" | "round_trip"; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number; isLondon: boolean; pricingSettings: {marginPct:number;maxKm:number}; groups: Array<{ start: number; end: number; fee: number; oneWayFee: number; roundTripFee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number }> }
-    | { ok: false; reason: string }
+    | { ok: true; fee: number; deliveryLegs: "one_way" | "round_trip"; pricingVersion?: typeof TIMED_DELIVERY_PRICING_VERSION; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number; isLondon: boolean; pricingSettings: {marginPct:number;maxKm:number}; groups: Array<{ start: number; end: number; fee: number; oneWayFee: number; roundTripFee: number; oneWay: number; vehicle: string; vehicleLabel: string; km: number; load: number }> }
+    | { ok: false; reason: string; retryable?: true }
   > {
-    if (!groups.length || groups.length > 100 || groups.reduce((total,group)=>total+group.listingIds.length,0)>100 || groups.some(group => !group.listingIds.length || !Number.isSafeInteger(group.start) || !Number.isSafeInteger(group.end) || group.end < group.start))
+    if (!groups.length || groups.length > 100 || groups.reduce((total,group)=>total+group.listingIds.length,0)>100 || groups.some(group => !group.listingIds.length || !Number.isSafeInteger(group.start) || !Number.isSafeInteger(group.end) || group.end < group.start || (group.itemClocks && group.itemClocks.length !== group.listingIds.length)))
       return { ok: false, reason: "Add valid rental dates and equipment before quoting delivery." };
     const pc = normalizeDeliveryPostcode(postcode);
     if (!pc) return { ok: false, reason: "Enter a full UK postcode" };
     let res: any;
     try {
-      const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`);
-      if (!r.ok) return { ok: false, reason: "We couldn't find that postcode" };
+      const r = await fetch(`https://api.postcodes.io/postcodes/${encodeURIComponent(pc)}`, { signal: AbortSignal.timeout(POSTCODE_LOOKUP_TIMEOUT_MS) });
+      if (r.status === 404) return { ok: false, reason: "We couldn't find that postcode" };
+      if (!r.ok) return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE, retryable: true };
       res = (await r.json())?.result;
     } catch {
-      return { ok: false, reason: "Postcode lookup failed, try again" };
+      return { ok: false, reason: POSTCODE_LOOKUP_UNAVAILABLE, retryable: true };
     }
     if (typeof res?.latitude !== "number" || !Number.isFinite(res.latitude) || Math.abs(res.latitude) > 90 ||
         typeof res?.longitude !== "number" || !Number.isFinite(res.longitude) || Math.abs(res.longitude) > 180)
@@ -123,9 +136,19 @@ async function quoteDelivery(
     if (overrides.length > 100 || overrides.some(row => !Number.isSafeInteger(row.groupIndex) || !Number.isSafeInteger(row.itemIndex) || row.groupIndex < 0 || row.itemIndex < 0 || row.groupIndex >= groups.length || row.itemIndex >= groups[row.groupIndex].listingIds.length) ||
         new Set(overrides.map(row => `${row.groupIndex}:${row.itemIndex}`)).size !== overrides.length)
       return { ok: false, reason: "Delivery equipment details need a fresh check." };
+    const marginPct = cfg.deliveryMarginPct ?? 10;
+    const specsByPosition = groups.map((group, groupIndex) => group.listingIds.map((id, itemIndex) =>
+      overrides.find(row => row.groupIndex === groupIndex && row.itemIndex === itemIndex) ?? specsById.get(String(id))!));
+    let timedPrices: ReturnType<typeof priceScheduledDeliveryGroups<ReturnType<typeof priceDeliveryLoad>>>;
+    try {
+      timedPrices = priceScheduledDeliveryGroups(groups, cargo =>
+        priceDeliveryLoad(cargo.map(line => specsByPosition[line.groupIndex][line.itemIndex]), zoneIdx, marginPct));
+    } catch {
+      return { ok: false, reason: "Check the pickup and return times before quoting delivery." };
+    }
     const pricedGroups = groups.map((group, groupIndex) => {
-      const groupSpecs = group.listingIds.map((id, itemIndex) => overrides.find(row => row.groupIndex === groupIndex && row.itemIndex === itemIndex) ?? specsById.get(String(id))!);
-      const {oneWay, oneWayFee, roundTripFee, vehicle, vehicleLabel, load} = priceDeliveryLoad(groupSpecs, zoneIdx, cfg.deliveryMarginPct ?? 10);
+      const {oneWay, oneWayFee, roundTripFee, vehicle, vehicleLabel, load} = timedPrices?.[groupIndex] ??
+        priceDeliveryLoad(specsByPosition[groupIndex], zoneIdx, marginPct);
       const fee = deliveryLegs === "one_way" ? oneWayFee : roundTripFee;
       return { start: group.start, end: group.end, fee, oneWayFee, roundTripFee, oneWay, vehicle, vehicleLabel, km: Math.round(km * 10) / 10, load };
     });
@@ -134,11 +157,12 @@ async function quoteDelivery(
       ok: true,
       fee: pricedGroups.reduce((total, group) => total + group.fee, 0),
       deliveryLegs,
+      ...(timedPrices ? { pricingVersion: TIMED_DELIVERY_PRICING_VERSION } : {}),
       oneWay: first.oneWay,
       vehicle: first.vehicle,
       vehicleLabel: first.vehicleLabel,
       isLondon: res.region === "London",
-      pricingSettings: { marginPct: cfg.deliveryMarginPct ?? 10, maxKm },
+      pricingSettings: { marginPct, maxKm },
       km: first.km,
       load: first.load,
       groups: pricedGroups,
@@ -154,7 +178,13 @@ export const quote = action({
     const postcode = normalizeDeliveryPostcode(args.postcode);
     if (!postcode) return quote;
     try {
-      const previewProof = await issueDeliveryPreviewProof(secret, { postcode, groups:args.groups.map(group=>({start:group.start,end:group.end,listingIds:group.listingIds.map(String)})), pricedGroups:quote.groups.map(group=>({start:group.start,end:group.end,oneWayFee:group.oneWayFee,roundTripFee:group.roundTripFee})), isLondon:quote.isLondon, issuedAt:Date.now() });
+      const previewProof = await issueDeliveryPreviewProof(secret, { postcode, groups:args.groups.map(group=>({
+        start:group.start,end:group.end,listingIds:group.listingIds.map(String),
+        ...(group.itemClocks ? {itemClocks:group.itemClocks.map(clock=>({
+          ...(clock.pickupTime ? {pickupTime:clock.pickupTime} : {}),
+          ...(clock.returnTime ? {returnTime:clock.returnTime} : {}),
+        }))} : {}),
+      })), pricedGroups:quote.groups.map(group=>({start:group.start,end:group.end,oneWayFee:group.oneWayFee,roundTripFee:group.roundTripFee})), isLondon:quote.isLondon, issuedAt:Date.now() });
       return {...quote,previewProof};
     } catch { return quote; }
   },
@@ -169,8 +199,8 @@ export const allowBenefitPreview = internalMutation({
 });
 
 export const quoteReplacement = action({
-  args: { postcode: v.string(), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))), items: v.array(v.object({ listingId: v.id("listings"), start: v.number(), end: v.number(), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()), componentReplacementOptionId: v.optional(v.string()) })) },
-  handler: async (ctx, { postcode, deliveryLegs, items }) => {
+  args: { postcode: v.string(), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))), deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)), items: v.array(v.object({ listingId: v.id("listings"), start: v.number(), end: v.number(), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()), componentReplacementOptionId: v.optional(v.string()) })) },
+  handler: async (ctx, { postcode, deliveryLegs, deliveryPricingVersion, items }) => {
     if (process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED !== "true") throw Error("Replacement delivery quotes are unavailable.");
     if (!items.length || items.length > 100) throw Error("The basket needs a fresh check.");
     const indexes = items.flatMap((item, index) => item.componentReplacementOptionId ? [index] : []);
@@ -183,7 +213,7 @@ export const quoteReplacement = action({
       otherItems: items.filter((_, otherIndex) => otherIndex !== index).map(item => ({ listingId: item.listingId, start: item.start, end: item.end, qty: 1, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}) })),
     });
     if (!resolved?.kitStockAvailable || !resolved.providedBasketStockAvailable || !resolved.deliverySpec) throw Error("The changed kit needs a fresh delivery and stock check.");
-    const groups = groupDeliveryItems(items);
+    const groups = groupDeliveryItems(items, deliveryPricingVersion === TIMED_DELIVERY_PRICING_VERSION);
     const groupIndex = groups.findIndex(group => group.start === line.start && group.end === line.end);
     const itemIndex = items.slice(0, index).filter(item => item.start === line.start && item.end === line.end).length;
     if (groupIndex < 0) throw Error("The changed kit needs a fresh delivery check.");

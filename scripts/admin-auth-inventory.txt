@@ -16,7 +16,7 @@ call convex/gafferSelection.ts:sync.refreshCartStock
 call convex/googleAuth.ts:settings.get
 call convex/http.ts:privateVerificationPortrait.selected
 call convex/invoice.ts:bookings.invoiceData
-call convex/lib/rentalPrice.ts:availability.forCart
+call convex/lib/rentalPrice.ts:availability.forCartLines
 call convex/lib/rentalPrice.ts:catalog.compatibilityKits
 call convex/lib/rentalPrice.ts:delivery.quote
 call convex/lib/rentalPrice.ts:promo.validate
@@ -398,6 +398,7 @@ call src/components/booking/BookingPanel.tsx:waitlist.add
 call src/components/booking/GearDetailAlternatives.tsx:cartReplacements.sets
 call src/components/booking/useCalendarStock.ts:availability.forCalendar
 call src/components/booking/useCalendarStock.ts:sync.refreshCalendarStock
+call src/components/cart/BasketRecoveryConsent.tsx:checkoutRecovery.mineGuest
 call src/components/cart/CartItemDates.tsx:availability.forCartLines
 call src/components/cart/CartItemDates.tsx:checkout.priceQuote
 call src/components/cart/CartItemDates.tsx:sync.refreshCartStock
@@ -1523,6 +1524,7 @@ export convex/lib/checkoutRecovery.ts:recoveryBookingsForAccount
 export convex/lib/checkoutRecovery.ts:stopMatchingRecovery
 export convex/lib/checkoutSessionRecovery.ts:checkoutSessionState
 export convex/lib/checkoutSessionRecovery.ts:expireUnpaidCheckoutSession
+export convex/lib/checkoutSessionRecovery.ts:isZeroDueCheckoutSetup
 export convex/lib/cleanCompletedRental.ts:checkoutCreditFullyCoversDue
 export convex/lib/cleanCompletedRental.ts:cleanCompletedRental
 export convex/lib/cleanCompletedRental.ts:expectedCheckoutPaymentPence
@@ -1768,8 +1770,11 @@ export convex/lib/rentalPaymentSources.ts:rentalCreditSources
 export convex/lib/rentalPaymentSources.ts:rentalPaymentSources
 export convex/lib/rentalPrice.ts:RentalPrice
 export convex/lib/rentalPrice.ts:RentalPriceInput
+export convex/lib/rentalPrice.ts:RentalPriceOptions
+export convex/lib/rentalPrice.ts:assertCheckoutRentalTimeWindow
 export convex/lib/rentalPrice.ts:calculateRentalPrice
-export convex/lib/rentalPrice.ts:normalizeReplacementRentalTimes
+export convex/lib/rentalPrice.ts:hasCompleteCheckoutSchedule
+export convex/lib/rentalPrice.ts:normalizeCheckoutRentalTimes
 export convex/lib/rentalRefundBalance.ts:addMembershipRefund
 export convex/lib/rentalRefundBalance.ts:rentalRefundBalance
 export convex/lib/rentalRefundFence.ts:rentalRefundBlocksNewOperation
@@ -1800,6 +1805,8 @@ export convex/lib/rentalRevenue.ts:rentalRefundAccounting
 export convex/lib/rentalRevenueSync.ts:queueChangedRentalRevenue
 export convex/lib/rentalRevenueSync.ts:rentalRevenueSnapshot
 export convex/lib/rentalStripeBalance.ts:remainingRentalPayment
+export convex/lib/rentalStripePaymentMethods.ts:isCardOnlyRentalSession
+export convex/lib/rentalStripePaymentMethods.ts:rentalCardMethodExclusions
 export convex/lib/rentalSwapAuthority.ts:assertSwapAuthorityAvailable
 export convex/lib/rentalSwapAuthority.ts:checkoutStockAuthorityAvailable
 export convex/lib/rentalSwapAuthority.ts:isCheckoutStockRequest
@@ -2687,6 +2694,7 @@ export src/app/api/booking-ics/[id]/route.ts:dynamic
 export src/app/api/booking-ics/[id]/route.ts:runtime
 export src/app/api/bot/route.ts:POST
 export src/app/api/bot/route.ts:maxDuration
+export src/app/api/checkout-delivery-addresses/route.ts:GET
 export src/app/api/checkout-recovery/guest/route.ts:POST
 export src/app/api/checkout-recovery/guest/route.ts:dynamic
 export src/app/api/checkout-recovery/guest/route.ts:runtime
@@ -2721,6 +2729,7 @@ route src/app/api/admin/session-attestation/route.ts
 route src/app/api/assemble/route.ts
 route src/app/api/booking-ics/[id]/route.ts
 route src/app/api/bot/route.ts
+route src/app/api/checkout-delivery-addresses/route.ts
 route src/app/api/checkout-recovery/guest/route.ts
 route src/app/api/compat/route.ts
 route src/app/api/credits/statement/route.ts

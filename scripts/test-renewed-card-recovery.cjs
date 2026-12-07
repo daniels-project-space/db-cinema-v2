@@ -4,7 +4,7 @@ const intents=new Map(),sessions=new Map(),events=[];let cancelFailure=false;
 class StripeFixture {
  paymentIntents={retrieve:async id=>intents.get(id),cancel:async id=>{events.push(['cancel',id]);if(cancelFailure)throw Error('Controlled release failure');intents.get(id).status='canceled';return intents.get(id);}};
  paymentMethodConfigurations={retrieve:async()=>({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
- checkout={sessions:{create:async args=>{events.push(['setup',args]);const s={id:'cs_recovery_fixture',url:'https://checkout.example.invalid/card',...args};sessions.set(s.id,s);return s;}}};
+ checkout={sessions:{create:async args=>{events.push(['setup',args]);const s={id:'cs_recovery_fixture',url:'https://checkout.example.invalid/card',status:'open',payment_status:'no_payment_required',amount_total:null,payment_method_types:['card'],...args};sessions.set(s.id,s);return s;}}};
 }
 setMock('stripe',{default:StripeFixture});setMock('./lib/mailer',{sendMail:async()=>true});
 process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID='pmc_fixture';process.env.APP_URL='https://rental.example.invalid';

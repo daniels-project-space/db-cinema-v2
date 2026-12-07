@@ -12,10 +12,12 @@ async function runCase() {
   const expiryThrowsPaid = scenario.includes("terms-refetch-paid");
   const expirationRacesPaid = scenario === "params-no-stock-paid-race" || scenario.includes("terms-race-paid") || scenario.includes("pickup-race-paid");
   const providerPaid = scenario.includes("paid") && !expirationRacesPaid && !expiryThrowsPaid;
+  const nonCardCheckout = scenario.endsWith("non-card");
   const paymentSession = {
     id: "cs-membership-retry",
     status: providerPaid ? "complete" : scenario.includes("expired") ? "expired" : scenario.includes("pending") ? "complete" : "open",
     payment_status: providerPaid ? "paid" : "unpaid",
+    payment_method_types: nonCardCheckout ? ["card", "revolut_pay"] : ["card"],
     url: "https://checkout.stripe.test/membership-retry",
     metadata: { bookingId: scenario.includes("wrong-metadata") ? "bookings-someone-else" : bookingId },
     amount_total: 10000,
@@ -125,7 +127,15 @@ async function runCase() {
     selectedMembership: { requestId, intro: "none", tier: "pro", termsVersion: MEMBERSHIP_TERMS_VERSION },
   };
   if(scenario.includes("pickup-")){args.items[0].start=Date.UTC(2020,0,1);args.items[0].end=Date.UTC(2020,0,2);}
-  if(scenario === "prior-attempt-legacy-postcode") delete args.customer.billingPostcode;
+  if (scenario.includes("pickup-invalid-order")) {
+    args.items[0].start = args.items[0].end = Date.UTC(2035,0,1);
+    args.returnTime = "09:00";
+  }
+  if (scenario === "prior-attempt-legacy-postcode") {
+    delete args.customer.billingPostcode;
+    args.items[0].start += 12 * 60 * 60 * 1000;
+    args.items[0].end += 12 * 60 * 60 * 1000;
+  }
   if(scenario.includes("stale-terms")||scenario.includes("terms-race-paid")||expiryThrowsPaid) args.agreement.documents[0].version="expired-version";
   if(scenario.includes("stale-membership")) args.selectedMembership.termsVersion="expired-membership-version";
   const ctx = {
@@ -136,7 +146,7 @@ async function runCase() {
         if (scenario.startsWith("prior-attempt-legacy")) {
           const { billingPostcode, ...oldCustomer } = args.customer;
           const oldFingerprint = require('node:crypto').createHash('sha256').update(harness.load('shared/rentalAgreement.ts').agreementRequestFingerprint({ ...args, customer: oldCustomer, token: undefined })).digest('hex');
-          assert.equal(queryArgs.checkoutInputFingerprint, oldFingerprint, "A new postcode field cannot change an existing signed-checkout fingerprint");
+          assert.equal(queryArgs.checkoutInputFingerprint, oldFingerprint, "Billing postcode and operational time normalization must not change an existing signed-checkout fingerprint");
         }
         return scenario === "unlinked-session" || scenario.includes("stale-quote-session") ? null : { ...priorAttempt, sessionId: bookingSessionId };
       }
@@ -199,10 +209,11 @@ async function runCase() {
       assert(trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
       assert(trace.includes("mutation:bookingStockClaims.prepare"), "Paid replay keeps the Rental Manager reservation before final confirmation.");
     } else {
-      await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED"&&/pickup time has passed/i.test(error.data.message));
+      const message = scenario.includes("pickup-invalid-order") ? /valid pickup and return/i : /pickup time has passed/i;
+      await assert.rejects(checkout.start.handler(ctx,args),error=>error?.data?.code==="CHECKOUT_TERMS_CHANGED"&&message.test(error.data.message));
       assert(trace.includes("stripe.expire"));assert(trace.includes("mutation:bookings.expireUnpaidPending"));assert(!trace.includes("reservation.assert"));
     }
-    console.log("PASS past pickup closes open unpaid checkout without disrupting paid reconciliation.");return;
+    console.log("PASS past or invalid timing closes open unpaid checkout while preserving paid reconciliation.");return;
   }
   if (scenario === "unlinked-session") {
     await assert.rejects(checkout.start.handler(ctx, args), /not attached to a rental/i);
@@ -253,6 +264,20 @@ async function runCase() {
     assert.equal(bookingBindCount, 0, "A Stripe Session with foreign booking metadata is never bound or returned");
     assert(!trace.some(event => event === "mutation:bookings.bindCheckoutSession"));
     console.log("PASS membership retry rejects mismatched Stripe booking metadata before binding.");
+    return;
+  }
+
+  if (nonCardCheckout) {
+    await assert.rejects(checkout.start.handler(ctx, args), error =>
+      error?.data?.code === "CHECKOUT_TERMS_CHANGED" && error?.data?.freshAcceptanceRequired === true &&
+      /previous payment link was closed/i.test(error.data.message));
+    assert.equal(createCount, scenario.startsWith("params-") ? 1 : 0,
+      "Only a saved Stripe request may be replayed, and it retains its original parameters and idempotency key");
+    assert(trace.indexOf("stripe.expire") >= 0);
+    assert(trace.indexOf("mutation:bookings.expireUnpaidPending") > trace.indexOf("stripe.expire"));
+    assert(!trace.includes("reservation.assert"), "An unsafe previously issued link is never offered again");
+    assert(!trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
+    console.log("PASS an old unpaid rental session offering Revolut Pay is closed before payment and requires a fresh checkout.");
     return;
   }
 
@@ -344,6 +369,8 @@ async function runCase() {
 async function runSuite() {
   const cases = [
     "prior-attempt-pickup-passed",
+    "prior-attempt-pickup-invalid-order-paid",
+    "prior-attempt-pickup-invalid-order",
     "session-pickup-passed",
     "params-pickup-passed",
     "session-pickup-race-paid",
@@ -357,6 +384,9 @@ async function runSuite() {
     "params-paid",
     "params-pending",
     "params-wrong-metadata",
+    "params-non-card",
+    "session-non-card",
+    "prior-attempt-non-card",
     "session-no-stock",
     "prior-attempt-open",
     "prior-attempt-legacy-postcode",

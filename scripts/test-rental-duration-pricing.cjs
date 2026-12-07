@@ -123,6 +123,7 @@ try {
   const timeEditor = fs.readFileSync("src/components/cart/CartItemTimes.tsx", "utf8");
   const cartPage = fs.readFileSync("src/app/cart/page.tsx", "utf8");
   const cartDrawer = fs.readFileSync("src/components/cart/CartDrawer.tsx", "utf8");
+  const durationOffer = fs.readFileSync("src/components/cart/CartThirdDayOffer.tsx", "utf8");
   assert.match(catalog, /repriceRentalLines\(ctx,\s*items\)/, "catalogue repricing delegates to the shared authoritative helper");
   assert.match(catalogPricing, /rentalPricingDays\(item\.start,\s*item\.end,\s*item\.pickupTime,\s*item\.returnTime\)/, "the shared server repricer uses selected clocks");
   assert.match(pricing, /pickupTime:\s*i\.pickupTime,\s*returnTime:\s*i\.returnTime/, "checkout forwards selected clocks to authoritative repricing");
@@ -131,10 +132,20 @@ try {
   assert.doesNotMatch(cartPage, /<CartItemTimes\b/, "adding or editing basket dates does not prompt for exact times");
   assert.doesNotMatch(cartDrawer, /<CartItemTimes\b/, "the basket drawer does not prompt for exact times before checkout");
   assert.doesNotMatch(checkout, /pickupTime:\s*i\.pickupTime\s*\|\|\s*effectivePickupTime/, "checkout does not reuse a global clock across rental lines");
-  assert.match(dateEditor, /pickupTime:\s*line\.key === item\.key \? pickupTime : line\.pickupTime,\s*returnTime:\s*line\.key === item\.key \? returnTime : line\.returnTime,\s*qty:\s*1/, "cart date editor forwards every line's selected clocks when repricing");
+  assert.match(dateEditor, /const keepTimes = !editing \|\| \(start === line\.start && end === line\.end\)/, "cart date edits clear clocks only for the line with changed dates");
+  assert.match(dateEditor, /pickupTime:\s*keepTimes \? pickupTime : undefined,\s*returnTime:\s*keepTimes \? returnTime : undefined/, "cart repricing preserves valid clocks for unchanged lines");
+  assert.match(dateEditor, /priceQuote\(\{\s*items: quotedLines,/, "cart reprices the clock-checked rental lines");
   assert.match(timeEditor, /isFirstBasketItem\s*\?\s*"[^"\n]*Each started 24 hours adds a day\. Your total updates with your times\./, "checkout explains additional-day repricing once without repeating the warning per basket line");
   assert.match(cartPage, /<CartThirdDayOffer\s+item=\{it\}/, "full cart exposes the authoritative third-day offer");
   assert.match(cartDrawer, /<CartThirdDayOffer\s+item=\{it\}[^>]*currentTotal=\{quote\?\.items\[i\]\?\.total\s*\?\?\s*it\.total\}/, "cart drawer exposes the same authoritative third-day offer and current quote");
+  assert.match(durationOffer, /const saving = Math\.max\(0, Math\.round\(\(pricedLine\.dailyRate \* billableDays - total\) \* 100\) \/ 100\)/, "duration savings derive from the server-quoted total and daily baseline");
+  assert.match(durationOffer, /Save \{formatGbp\(activePreview\.saving\)\} compared with daily pricing/, "the duration preview presents the calculated saving with a clear comparison");
+  assert.match(durationOffer, /data-testid="cart-duration-offer-title">\{activePreview\.days\}-day rental quote/, "the quoted duration upsell names the server-priced period");
+  assert.match(durationOffer, /Some items aren’t available for the extended dates/, "stock failures identify unavailable rental dates instead of implying an extra day cannot be booked");
+  assert.doesNotMatch(durationOffer, /extra day is not available in this kit|full kit isn’t available for the extra day/i, "duration availability copy does not use misleading kit-level wording");
+  assert.match(durationOffer, /save \$\{formatGbp\(applied\.saving\)\} compared with daily pricing/, "the applied duration keeps its calculated saving visible");
+  const quotedThreeDay = sharedQuote({ daily: 100, day3Total: 270 }, 3);
+  assert.equal(Math.round((quotedThreeDay.dailyBaseline - quotedThreeDay.total) * 100) / 100, 30, "a real £270 three-day quote reports £30 saved versus three daily rentals");
   console.log("Rental duration pricing: PASS");
 } finally {
   fs.rmSync(output, { recursive: true, force: true });

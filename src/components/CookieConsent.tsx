@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { applyConsent, isAdminPath, readConsent, trackPageView, type ConsentChoice } from "@/lib/analytics";
@@ -21,6 +21,8 @@ export function CookieSettingsButton({ className = "" }: { className?: string })
 
 export function CookieConsent() {
   const path = usePathname() || "/";
+  const inline = path === "/checkout";
+  const panel = useRef<HTMLDivElement>(null);
   const [choice, setChoice] = useState<ConsentChoice | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
 
@@ -30,6 +32,10 @@ export function CookieConsent() {
     window.addEventListener(OPEN_COOKIE_SETTINGS_EVENT, show);
     return () => window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, show);
   }, []);
+
+  useEffect(() => {
+    if (open && inline) panel.current?.focus();
+  }, [open, inline]);
 
   if (isAdminPath(path) || choice === undefined || (choice !== null && !open)) return null;
 
@@ -41,9 +47,13 @@ export function CookieConsent() {
   }
 
   return (
-    <div className="pointer-events-none fixed bottom-3 left-3 z-[80] w-32 sm:bottom-4 sm:left-auto sm:right-4 sm:w-80">
+    <div className={inline
+      ? "relative z-10 mx-auto w-full max-w-xl px-4 py-4"
+      : "pointer-events-none fixed bottom-3 left-3 z-[80] w-32 sm:bottom-4 sm:left-auto sm:right-4 sm:w-80"}>
       <div
-        role="dialog"
+        ref={panel}
+        role={inline ? "region" : "dialog"}
+        tabIndex={inline ? -1 : undefined}
         aria-labelledby="cookie-consent-title"
         className="pointer-events-auto rounded-2xl border border-white/10 bg-charcoal-900 p-3 shadow-[0_20px_60px_-24px_rgba(0,0,0,0.85)]"
       >

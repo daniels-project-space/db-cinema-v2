@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { ConvexHttpClient } = require('convex/browser');
 const { makeFunctionReference } = require('convex/server');
+const fixturePostcodeLookup = require('./lib/fixturePostcodeLookup.cjs');
 
 if (process.env.DBC_LOCAL_NETWORK_ISOLATED !== '1') {
   const isolated = spawn('unshare', ['-n', 'sh', '-c', 'ip link set lo up && exec "$@"', 'sh', process.execPath, __filename], {env:{...process.env,DBC_LOCAL_NETWORK_ISOLATED:'1'},stdio:'inherit'});
@@ -22,6 +23,7 @@ async function main() {
   for (const name of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'dir');
   fs.rmSync(path.join(workspace, 'convex/crons.ts'), { force: true });
+  fixturePostcodeLookup(workspace, ['SW1A1AA', 'W1A1AA']);
   fs.copyFileSync(path.join(root, 'scripts/fixtures/membership-browser-local.ts.fixture'), path.join(workspace, 'convex/membership_browser_fixture.ts'));
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, CONVEX_AGENT_MODE: 'anonymous', XDG_CONFIG_HOME: path.join(workspace, 'config') };
   const cachedBackends=fs.readdirSync(path.join(os.homedir(),'.cache/convex/binaries')).filter(version=>fs.existsSync(path.join(os.homedir(),'.cache/convex/binaries',version,'convex-local-backend'))).sort();

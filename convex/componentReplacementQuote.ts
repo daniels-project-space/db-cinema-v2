@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { calculateRentalPrice, normalizeReplacementRentalTimes } from "./lib/rentalPrice";
+import { calculateRentalPrice, normalizeCheckoutRentalTimes } from "./lib/rentalPrice";
 import { replacementStockFingerprint } from "../shared/componentReplacementStockFingerprint";
 import { agreementsForSecurityPolicy } from "../src/lib/legal";
 import { agreementRequestFingerprint, DELIVERY_TERMS_VERSION } from "../shared/rentalAgreement";
@@ -12,6 +12,7 @@ import { replacementCustomerOffer } from "./lib/componentReplacementQuoteFields"
 import { ASSESSMENT_SECURITY_POLICY_VERSION } from "../shared/rentalSecurity";
 import { isCheckoutPhone } from "../shared/checkoutPhone";
 import { assertCheckoutLineShape } from "../shared/checkoutLineLimit";
+import { TIMED_DELIVERY_PRICING_VERSION } from "../shared/deliveryGroups";
 import { replacementReview } from "../shared/componentReplacementReview";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -23,6 +24,7 @@ const clientInput = v.object({
   customer: v.object({ email: v.string(), name: v.string(), phone: v.string(), billingAddress: v.string() }),
   fulfilment: v.union(v.literal("pickup"), v.literal("delivery")),
   deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))),
+  deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)),
   address: v.optional(v.string()), deliveryPostcode: v.optional(v.string()),
   pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()),
   promoCode: v.optional(v.string()), protection: v.optional(v.union(v.literal("verify"), v.literal("deposit"))),
@@ -78,7 +80,7 @@ export const issue = internalAction({
       return { ...line, componentReplacement };
     }));
     input = { ...input, items };
-    input = normalizeReplacementRentalTimes(input);
+    input = normalizeCheckoutRentalTimes(input);
     const pricedAt = Date.now();
     const price = await calculateRentalPrice(ctx, input);
     if (!price.componentReplacementPricingEvidence || !price.componentReplacementCatalogFingerprint || !price.componentReplacementCreditBalances || !price.componentReplacementMembershipFingerprint || input.token && !price.acct) throw Error("The replacement quote is unavailable.");
@@ -167,7 +169,7 @@ export const checkoutPricing = internalAction({
     if (!input || !Array.isArray(input.items) || input.items.length < 1 || input.items.length > 100 || input.token !== token || input.items.some((item: any) => Object.prototype.hasOwnProperty.call(item ?? {}, "componentReplacement")))
       throw Error("The replacement basket is invalid.");
     const checked = await ctx.runQuery((internal as any).componentReplacementQuoteState.checkoutPricingContext, { quoteId, ownerKey, requestId });
-    const normalized = normalizeReplacementRentalTimes(input);
+    const normalized = normalizeCheckoutRentalTimes(input);
     const catalogItems = normalized.items.map((item: any) => ({ listingId: item.listingId, start: item.start, end: item.end, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}) }));
     if (agreementRequestFingerprint(catalogItems) !== agreementRequestFingerprint(checked.catalogItems) ||
         !Number.isSafeInteger(checked.replacementIndex) || checked.replacementIndex < 0 || checked.replacementIndex >= catalogItems.length)

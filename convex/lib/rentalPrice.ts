@@ -11,9 +11,9 @@ import { depositFor, depositChargeFor } from "./pricing";
 import { ASSESSMENT_SECURITY_POLICY_VERSION, assessmentDepositFor, cardHoldFor, cardLimitForPolicy, CARD_HOLD_SECURITY_POLICY_VERSION, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, refundableDepositFor, savedCardChargeLimit, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy } from "../../shared/rentalSecurity";
 import { londonMonth } from "./memberDelivery";
 import { tierByKey } from "./membership";
-import { groupDeliveryItems } from "../../shared/deliveryGroups";
+import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../../shared/deliveryGroups";
 import type { DeliveryPreview } from "../../shared/deliveryPreviewProof";
-import { CHECKOUT_ACCESSORY_OFFER, checkoutAccessoryTotals, validateCheckoutAccessoryOfferSet } from "../../shared/checkoutAccessoryOffer";
+import { ACCESSORY_OFFER_CHANGED, CHECKOUT_ACCESSORY_OFFER, CheckoutAccessoryOfferChangedError, checkoutAccessoryTotals, validateCheckoutAccessoryOfferSet } from "../../shared/checkoutAccessoryOffer";
 import { assertCheckoutLineLimit, assertCheckoutLineShape } from "../../shared/checkoutLineLimit";
 import { checkoutLineAllocation, PICKUP_ORDER_DISCOUNT_VERSION } from "../../shared/checkoutLineAllocation";
 import { checkoutAccessoryLineAllocation } from "../../shared/checkoutAccessoryAllocation";
@@ -22,10 +22,13 @@ import type { EffectiveComponentAllocation } from "../../shared/componentReplace
 import { agreementRequestFingerprint } from "../../shared/rentalAgreement";
 import { replacementCatalogFingerprint } from "../../shared/componentReplacementStockFingerprint";
 import { replacementMembershipFingerprint } from "../../shared/componentReplacementMembership";
-import { normalizeRentalLineTimes } from "../../shared/rentalLineTimes";
+import { InvalidRentalTimeOrderError, normalizeRentalLineTimes, type RentalLineTimes } from "../../shared/rentalLineTimes";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
+import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
 import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
+import { HOURS_LABEL, isAllowedReturnTime } from "../../src/lib/site";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { ConvexError } from "convex/values";
 
 export type RentalPriceInput = {
@@ -48,6 +51,7 @@ export type RentalPriceInput = {
   customer: { email: string; name?: string; phone?: string; billingAddress?: string };
   fulfilment: "pickup" | "delivery";
   deliveryLegs?: "one_way" | "round_trip";
+  deliveryPricingVersion?: typeof TIMED_DELIVERY_PRICING_VERSION;
   address?: string;
   deliveryPostcode?: string;
   pickupTime?: string;
@@ -57,8 +61,36 @@ export type RentalPriceInput = {
   protection?: "verify" | "deposit";
 };
 
-export function normalizeReplacementRentalTimes<T extends RentalPriceInput>(input: T): T {
-  return { ...input, items: normalizeRentalLineTimes(input.items, input) };
+export function normalizeCheckoutRentalTimes<T extends { items: RentalLineTimes[]; pickupTime?: string; returnTime?: string }>(input: T): T {
+  try {
+    return { ...input, items: normalizeRentalLineTimes(input.items, input) };
+  } catch (error) {
+    if (error instanceof InvalidRentalTimeOrderError)
+      throw new ConvexError({ code: "RENTAL_TIME_ORDER_INVALID", message: error.message });
+    throw error;
+  }
+}
+
+export function hasCompleteCheckoutSchedule(items: RentalLineTimes[]): boolean {
+  return items.length > 0 && items.every(item => !!item.pickupTime && !!item.returnTime);
+}
+
+export function assertCheckoutRentalTimeWindow(
+  input: { items: RentalLineTimes[]; pickupTime?: string; returnTime?: string },
+  { requireBookingTimes = false }: { requireBookingTimes?: boolean } = {},
+): void {
+  if (requireBookingTimes && (!input.pickupTime || !input.returnTime)) {
+    throw new ConvexError({ code: "RENTAL_TIMES_REQUIRED", message: "Choose your pickup and return times before paying." });
+  }
+  const outsideHours = [input, ...input.items].some(({ pickupTime, returnTime }) =>
+    [pickupTime, returnTime].some(time => time !== undefined && !isAllowedReturnTime(time)),
+  );
+  if (outsideHours) {
+    throw new ConvexError({
+      code: "RENTAL_TIME_OUTSIDE_HOURS",
+      message: `Choose pickup and return times within our London hours (${HOURS_LABEL}).`,
+    });
+  }
 }
 
 type PricedItem = RentalPriceInput["items"][number] & { dailyRate: number; resolvedComponentAllocation?: EffectiveComponentAllocation; resolvedComponentNames?: {original:string;replacement:string}; resolvedDeliverySpec?: {sizeScore:number;weightKg:number;itemType:string} | null; resolvedPhysicalDemands?: { inventoryUnitId: Id<"inventory_units">; start: number; end: number; pickupTime?: string; returnTime?: string; qty: number }[]; accessoryOffer?: { percent: number; originalTotal: number; saving: number } };
@@ -127,10 +159,37 @@ function allocateDeliveryGroupFees(groups: RentalPrice["deliveryGroups"], totalN
   });
 }
 
+type LiveDeliveryQuote = FunctionReturnType<typeof api.delivery.quote>;
+
+export type RentalPriceOptions = {
+  allowIncompleteDeliveryAddress?: boolean;
+  preserveLegacyDeliveryFare?: boolean;
+  deliveryQuotes?: Map<string, Promise<LiveDeliveryQuote>>;
+};
+
+function liveDeliveryQuote(
+  ctx: ActionCtx,
+  args: FunctionArgs<typeof api.delivery.quote>,
+  overrides: FunctionArgs<typeof internal.delivery.quoteResolved>["overrides"],
+  quotes: RentalPriceOptions["deliveryQuotes"],
+): Promise<LiveDeliveryQuote> {
+  const fetchQuote = () => overrides.length
+    ? ctx.runAction(internal.delivery.quoteResolved, { ...args, overrides })
+    : ctx.runAction(api.delivery.quote, args);
+  if (!quotes) return fetchQuote();
+  const key = JSON.stringify([args, overrides]);
+  const existing = quotes.get(key);
+  if (existing) return existing;
+  const pending = fetchQuote();
+  quotes.set(key, pending);
+  return pending;
+}
+
 /** One authoritative calculation for the on-page quote and Stripe checkout. */
-export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?:DeliveryPreview, options: {allowIncompleteDeliveryAddress?:boolean} = {}): Promise<RentalPrice> {
+export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, preview?: DeliveryPreview, options: RentalPriceOptions = {}): Promise<RentalPrice> {
   assertCheckoutLineLimit(a.items);
-  a = normalizeReplacementRentalTimes(a);
+  a = normalizeCheckoutRentalTimes(a);
+  assertCheckoutRentalTimeWindow(a);
   assertCheckoutLineShape(a.items);
   if (!a.items.length || a.items.some((item) => !validNewRentalDateRange(item.start, item.end)))
     throw new Error("Each rental line must be one item with valid dates. Please refresh your basket.");
@@ -157,6 +216,12 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const raw: any[] = await ctx.runQuery(internal.catalog.repriceLines, {
     items: a.items.map(i => ({ listingId: i.listingId, start: i.start, end: i.end, pickupTime: i.pickupTime, returnTime: i.returnTime, offerType: i.offerType })),
   });
+  const unavailableOffers = a.items.flatMap((item, index) => {
+    const listing = raw[index];
+    return item.offerType === CHECKOUT_ACCESSORY_OFFER && (!listing || listing.marketingOnly || listing.displayOnly) ? [index] : [];
+  });
+  if (unavailableOffers.length)
+    throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: "A checkout accessory is no longer offered for hire.", lineIndices: unavailableOffers });
   const canonical=raw.map((row:any,index:number)=>{
     if(!row)throw Error(`"${a.items[index].title}" is no longer available.`);
     if(row.marketingOnly || row.displayOnly)throw Error(`"${row.title}" is not available to rent. Remove or replace it before payment.`);
@@ -187,11 +252,21 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   }
   const offerIndexes=a.items.flatMap((item,index)=>item.offerType===CHECKOUT_ACCESSORY_OFFER?[index]:[]);
   const compatibilityEvidence=offerIndexes.length?await ctx.runQuery(api.catalog.compatibilityKits,{}):[];
-  const accessoryOffer=validateCheckoutAccessoryOfferSet(a.items,canonical,compatibilityEvidence);
+  let accessoryOffer: ReturnType<typeof validateCheckoutAccessoryOfferSet>;
+  try {
+    accessoryOffer = validateCheckoutAccessoryOfferSet(a.items, canonical, compatibilityEvidence);
+  } catch (error) {
+    if (error instanceof CheckoutAccessoryOfferChangedError)
+      throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: error.message, lineIndices: error.lineIndices });
+    throw error;
+  }
   if (offerIndexes.length) {
-    const availability=await ctx.runQuery(api.availability.forCart,{items:a.items.map(item=>({listingId:item.listingId,start:item.start,end:item.end,qty:item.qty,pickupTime:item.pickupTime,returnTime:item.returnTime}))});
-    if (offerIndexes.some(index=>availability[String(a.items[index].listingId)]?.ok!==true))
-      throw Error("A checkout accessory offer is no longer available. Refresh your basket or remove it to continue.");
+    const availability=await ctx.runQuery(api.availability.forCartLines,{items:a.items.map(item=>({listingId:item.listingId,start:item.start,end:item.end,qty:item.qty,pickupTime:item.pickupTime,returnTime:item.returnTime}))});
+    const unavailableIndices = offerIndexes.filter(index => availability.lines[index]?.ok === false);
+    if (unavailableIndices.length)
+      throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: "A checkout accessory offer is no longer available for these dates.", lineIndices: unavailableIndices });
+    if (offerIndexes.some(index => availability.lines[index]?.ok !== true))
+      throw new ConvexError({ code: "STOCK_CHECK_UNAVAILABLE", message: "We couldn’t verify accessory stock yet. Check availability again before paying." });
   }
   const items: PricedItem[] = a.items.map((it,idx)=>{
     const r=canonical[idx],saving=accessoryOffer.savings.get(idx)??0;
@@ -233,17 +308,20 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const discountable = discountableSubtotal;
   let promoDiscount = 0, promoCode: string | undefined;
   let referral: any = null;
-  if (a.promoCode?.trim().toUpperCase().startsWith("DBC-") || acct?.referralRewardGrantedAt)
-    referral = await ctx.runQuery(internal.referrals.offers, {accountId:acct?._id, code:a.promoCode?.trim().toUpperCase().startsWith("DBC-") ? a.promoCode : undefined});
-  if (a.promoCode?.trim().toUpperCase().startsWith("DBC-") && !referral?.friend?.valid)
-    throw Error(referral?.friend?.reason ?? "Sign in or create an account to use a referral code.");
-  if (a.promoCode && !a.promoCode.trim().toUpperCase().startsWith("DBC-")) {
+  const requestedCode = a.promoCode?.trim().toLowerCase();
+  const referralRequested = requestedCode?.startsWith("dbc-") ?? false;
+  if (referralRequested || acct?.referralRewardGrantedAt)
+    referral = await ctx.runQuery(internal.referrals.offers, {accountId:acct?._id, code:referralRequested ? requestedCode : undefined});
+  if (referralRequested && !referral?.friend?.valid)
+    throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
+  if (a.promoCode && !referralRequested) {
     const res: any = await ctx.runQuery(api.promo.validate, {
       code:a.promoCode,eligibleSubtotal:discountable,rentalSubtotal:discountableSubtotal,
       tier:membershipTierFor(acct),membershipActive:membershipActiveNow(acct),email:customerEmail,token:a.token,
     });
     if (res?.valid) {promoDiscount=res.discount;promoCode=res.code;}
-    else if (a.promoCode.trim().toLowerCase() === FIRST_ORDER_VOUCHER_CODE) throw Error(res?.reason ?? "Your first-order voucher is not available.");
+    else if (requestedCode === FIRST_ORDER_VOUCHER_CODE)
+      throw new ConvexError({ code: CHECKOUT_PROMO_UNAVAILABLE, message: CHECKOUT_PROMO_UNAVAILABLE_MESSAGE });
   }
   let quotedDeliveryFee = 0;
   let isLondon = false;
@@ -252,8 +330,11 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   if (a.fulfilment === "delivery") {
     const postcode = postcodeFromAddress(a.deliveryPostcode ?? "");
     if (!preview && !options.allowIncompleteDeliveryAddress && !deliveryAddressMatchesPostcode(a.address ?? "", a.deliveryPostcode ?? ""))
-      throw new Error("Enter the full delivery address with the same postcode used for the quote.");
-    const groups=groupDeliveryItems(items);
+      throw new ConvexError({ code: DELIVERY_ADDRESS_MISMATCH, message: "Enter the full delivery address with the same postcode used for the quote." });
+    const useTripPricing = !options.preserveLegacyDeliveryFare && (preview
+      ? a.deliveryPricingVersion === TIMED_DELIVERY_PRICING_VERSION
+      : hasCompleteCheckoutSchedule(items));
+    const groups = groupDeliveryItems(items, useTripPricing);
     const deliveryLegs = a.deliveryLegs ?? "round_trip";
     const index = replacementIndexes[0];
     const replacementLine = index === undefined ? undefined : items[index];
@@ -261,17 +342,23 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     const itemIndex = replacementLine ? items.slice(0, index).filter(item => item.start === replacementLine.start && item.end === replacementLine.end).length : -1;
     if (replacementDeliverySpec && (groupIndex < 0 || itemIndex < 0)) throw Error("The replacement delivery group changed. Review it again.");
     if (preview && (replacementIndexes.length || preview.postcode !== postcode || JSON.stringify(preview.groups)!==JSON.stringify(groups))) throw Error("Delivery preview changed. Refresh it before continuing.");
-    const quote = preview ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined} : replacementDeliverySpec
-      ? await ctx.runAction(internal.delivery.quoteResolved, { postcode, groups, deliveryLegs, overrides: [{ groupIndex, itemIndex, ...replacementDeliverySpec }] })
-      : await ctx.runAction(api.delivery.quote, { postcode, groups, deliveryLegs });
-    if (!quote.ok || !Number.isSafeInteger(quote.fee) || quote.fee < 0)
-      throw new Error(quote.ok ? "Delivery is unavailable for this address." : quote.reason);
+    const overrides = replacementDeliverySpec ? [{ groupIndex, itemIndex, ...replacementDeliverySpec }] : [];
+    const quote = preview
+      ? {ok:true as const,isLondon:preview.isLondon,fee:preview.pricedGroups.reduce((total,group)=>total+(deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee),0),groups:preview.pricedGroups.map(group=>({...group,fee:deliveryLegs==="one_way"?group.oneWayFee:group.roundTripFee,oneWay:0,vehicle:"",vehicleLabel:"",km:0,load:0})),pricingSettings:undefined}
+      : await liveDeliveryQuote(ctx, { postcode, groups, deliveryLegs }, overrides, options.deliveryQuotes);
+    if (!quote.ok) throw new ConvexError({
+      code: DELIVERY_QUOTE_UNAVAILABLE,
+      message: quote.reason,
+      ...(quote.retryable ? { retryable: true } : {}),
+    });
+    if (!Number.isSafeInteger(quote.fee) || quote.fee < 0)
+      throw new Error("Delivery pricing returned an invalid charge.");
     quotedDeliveryFee = quote.fee;
     if (replacementIndexes.length) replacementDeliverySettings = quote.pricingSettings;
     isLondon = quote.isLondon === true;
     deliveryGroups=quote.groups.map(group=>({...group,quotedFee:group.fee}));
     if (a.deliveryFee !== undefined && Math.round(a.deliveryFee * 100) !== Math.round(quotedDeliveryFee * 100))
-      throw new Error("Your delivery quote has changed. Please refresh it before paying.");
+      throw new ConvexError({ code: DELIVERY_QUOTE_CHANGED, message: "Your delivery quote has changed. Please refresh it before paying." });
   }
   const pence = (n:number)=>Math.max(0,Math.round(n*100));
   const studioAvailable = member?.key === "studio" && isLondon && quotedDeliveryFee > 0 && acct

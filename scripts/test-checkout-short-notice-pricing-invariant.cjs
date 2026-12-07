@@ -217,7 +217,7 @@ function input(start, end = start, targetListing = listing) {
   const laterLine = { ...globalWindow, items: [{ ...globalWindow.items[0], returnTime: "11:00" }] };
   assert.equal((await checkout.priceQuote.handler(context, laterLine)).items[0].total, 200, "a per-line clock takes precedence over the global clock");
   const dateOnly = { ...globalWindow, pickupTime: undefined, returnTime: undefined };
-  assert.equal((await checkout.priceQuote.handler(context, dateOnly)).items[0].total, 200, "date-only preview remains inclusive until clocks are selected");
+  assert.equal((await checkout.priceQuote.handler(context, dateOnly)).items[0].total, 200, "a prior timed quote must not mutate the basket or change the later date-only preview");
   const minimumGlobal = { ...globalWindow, items: [{ ...globalWindow.items[0], listingId: minimumListing._id, title: minimumListing.title }] };
   await assert.rejects(checkout.priceQuote.handler(context, minimumGlobal), /requires at least 2 rental days/, "global clocks cannot bypass a listing minimum");
   const { rentalWindow } = harness.load("shared/rentalWindow.ts");

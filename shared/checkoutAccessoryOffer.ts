@@ -1,5 +1,6 @@
 import { equipmentModelTokens, equipmentModelsMatch } from "./equipmentIdentity";
 import { alreadySupplied, recommendationCompatible, rentableCandidate, type RecommendationItem } from "./recommendationPolicy";
+import { cartReplacementSnapshot } from "./cartReplacementSet";
 
 export const CHECKOUT_ACCESSORY_OFFER = "checkout-accessory-v1";
 export const CHECKOUT_ACCESSORY_OFFER_LIMIT = 3;
@@ -111,7 +112,8 @@ export function validateCheckoutAccessoryOfferSet(
   evidence: RecommendationItem[] = [],
 ) {
   const offerIndexes = items.flatMap((item, index) => item.offerType === CHECKOUT_ACCESSORY_OFFER ? [index] : []);
-  if (offerIndexes.length > CHECKOUT_ACCESSORY_OFFER_LIMIT) throw new Error("Choose up to three checkout accessories.");
+  if (offerIndexes.length > CHECKOUT_ACCESSORY_OFFER_LIMIT)
+    throw new CheckoutAccessoryOfferChangedError("Choose up to three checkout accessories.", offerIndexes.slice(CHECKOUT_ACCESSORY_OFFER_LIMIT));
   if (!offerIndexes.length) return { offerIndexes, baseSubtotal: canonical.reduce((sum, row) => sum + row.total, 0), percent: null, savings: new Map<number, number>() };
   if (canonical.length !== items.length) throw new Error("Refresh your basket before applying the accessory offer.");
 
@@ -120,7 +122,7 @@ export function validateCheckoutAccessoryOfferSet(
   const baseSubtotal = baseLines.reduce((sum, row) => sum + row.listing.total, 0);
   const percent = checkoutAccessoryPercent(baseSubtotal);
   if (!baseLines.length || percent === null)
-    throw new Error("Checkout accessories need at least £150 of compatible equipment in your basket.");
+    throw new CheckoutAccessoryOfferChangedError("Checkout accessories need at least £150 of compatible equipment in your basket.", offerIndexes);
 
   const seenListings = new Set<string>();
   const savings = new Map<number, number>();
@@ -132,13 +134,35 @@ export function validateCheckoutAccessoryOfferSet(
         candidate.marketingOnly || candidate.displayOnly ||
         (candidate.stockMappingStatus !== undefined && candidate.stockMappingStatus !== "complete") ||
         checkoutAccessoryAlreadySupplied(candidate, item, baseLines))
-      throw new Error("One of the selected accessories no longer qualifies. Remove it and choose a checked offer.");
+      throw new CheckoutAccessoryOfferChangedError("One of the selected accessories no longer qualifies. Remove it and choose a checked offer.", [index]);
     seenListings.add(listingId);
 
     const compatibleBaseLines = baseLines.filter(row => checkoutAccessoryCompatible(candidate, [row.listing], evidence));
     if (!checkoutAccessoryWindowMatches(item, compatibleBaseLines.map(row => row.item)))
-      throw new Error("A selected accessory does not match the equipment or rental times in your basket.");
+      throw new CheckoutAccessoryOfferChangedError("A selected accessory no longer matches the equipment or rental times.", [index]);
     savings.set(index, checkoutAccessoryTotals(candidate.total, percent).saving);
   }
   return { offerIndexes, baseSubtotal, percent, savings };
+}
+
+export const ACCESSORY_OFFER_CHANGED = "ACCESSORY_OFFER_CHANGED";
+
+export class CheckoutAccessoryOfferChangedError extends Error {
+  constructor(message: string, public readonly lineIndices: number[]) {
+    super(message);
+    this.name = "CheckoutAccessoryOfferChangedError";
+  }
+}
+export type AccessoryOfferRecovery = { basket: string; scope: string; lineKeys: string[] };
+
+export function accessoryOfferRecovery(error: unknown, items: ReadonlyArray<{key: string; offerType?: string}>, scope: string | null): AccessoryOfferRecovery | null {
+  const data = (error as {data?: {code?: unknown; lineIndices?: unknown}} | null)?.data;
+  if (!scope || data?.code !== ACCESSORY_OFFER_CHANGED || !Array.isArray(data.lineIndices) || !data.lineIndices.length || data.lineIndices.length > items.length)
+    return null;
+  const keys = new Set<string>();
+  for (const index of data.lineIndices) {
+    if (!Number.isSafeInteger(index) || index < 0 || items[index]?.offerType !== CHECKOUT_ACCESSORY_OFFER) return null;
+    keys.add(items[index].key);
+  }
+  return { basket: cartReplacementSnapshot([...items]), scope, lineKeys: [...keys] };
 }

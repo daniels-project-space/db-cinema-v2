@@ -12,7 +12,11 @@ const catalogRow = { title: "Kit", total: 10, deposit: 100, dailyRate: 10, weeke
 setMock("./lib/catalogPricing", { repriceRentalLines: async (_ctx, items) => items.map(() => catalogRow) });
 const state = load("convex/componentReplacementQuoteState.ts");
 let lastPricingInput, checkoutPriceFixture, lastIssueArgs;
-setMock("./lib/rentalPrice", { calculateRentalPrice: async (_ctx, input) => { lastPricingInput = input; return input.price ?? checkoutPriceFixture; }, normalizeReplacementRentalTimes: input=>input });
+setMock("./lib/rentalPrice", {
+  ...load("convex/lib/rentalPrice.ts"),
+  calculateRentalPrice: async (_ctx, input) => { lastPricingInput = input; return input.price ?? checkoutPriceFixture; },
+  normalizeCheckoutRentalTimes: (input) => input,
+});
 const action = load("convex/componentReplacementQuote.ts");
 const { createPending } = load("convex/bookings.ts");
 const ctx = { runMutation: async (ref, args) => {
@@ -565,7 +569,7 @@ input.price.componentReplacementCatalogFingerprint = load("shared/componentRepla
       paymentIntents = {retrieve: async id => ({id,status:'succeeded',amount_received:stripeSession?.amount_total ?? 1000,currency:'gbp',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture'})};
       paymentMethods = {retrieve: async id => ({id,type:'card',customer:'cus_fixture'})};
       paymentMethodConfigurations = {retrieve: async () => ({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
-      checkout = {sessions:{create:async params => {stripeCreates++; stripeParams=params; return stripeSession={id:'cs_replacement_fixture',url:'https://fixture.invalid/pay',status:'open',payment_status:'unpaid',metadata:params.metadata};},retrieve:async()=>stripeSession}};
+      checkout = {sessions:{create:async params => {stripeCreates++; stripeParams=params; return stripeSession={id:'cs_replacement_fixture',url:'https://fixture.invalid/pay',status:'open',payment_status:'unpaid',payment_method_types:['card'],metadata:params.metadata};},retrieve:async()=>stripeSession}};
     }
     setMock('stripe', {default:StripeFixture});
     setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});

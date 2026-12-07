@@ -12,14 +12,26 @@ replace('validPairs:[{pickupTime:\'10:00\',returnTime:\'12:00\'}]}:ref===\'avail
 replace('@/components/cart/ReplacementSets":`export function ReplacementSets({item}){return <div data-testid="replacement-group">{item.title}</div>}`', '@/components/cart/ReplacementSets":`export {ReplacementSets} from "@actual/replacement"`');
 replace("build.onResolve({filter:/^@actual\\/checkout-status$/}", "build.onResolve({filter:/^@actual\\/replacement$/},()=>({path:path.join(root,'src/components/cart/ReplacementSets.tsx')}));\n  build.onResolve({filter:/^@actual\\/checkout-status$/}");
 replace('query:async()=>null', 'query:async(ref,args)=>window.__query(ref,args)');
-replace("clear(){lines=[];notify()},updateDates", "clear(){lines=[];notify()},async switchSetAsync(expected,keys,replacements){if(JSON.stringify(lines)!==expected)throw Error('Basket changed');lines=[...lines.filter(line=>!keys.includes(line.key)),...replacements.map((line,index)=>({...line,key:'replacement-'+index}))];notify()},updateDates");
+replace("clear(){lines=[];notify()},async updateDatesAsync", "clear(){lines=[];notify()},async switchSetAsync(expected,keys,replacements){if(JSON.stringify(lines)!==expected)throw Error('Basket changed');lines=[...lines.filter(line=>!keys.includes(line.key)),...replacements.map((line,index)=>({...line,key:'replacement-'+index}))];notify()},async updateDatesAsync");
 replace("window.__query=(ref,args)=>ref==='settings.get'?", "window.__query=(ref,args)=>ref==='cartReplacements.sets'?(new URLSearchParams(location.search).get('state')==='missing'?null:new URLSearchParams(location.search).get('state')==='refresh'?{status:'refresh_required'}:{status:'ready',keys:[args.sourceKey],requested:1,originalTotal:200,options:[{id:'alternative',total:210,items:[{listingId:'alternative',slug:'alternative',title:'Replacement camera',heroImage:null,days:2,perDay:105,total:210,deposit:0}]}],singles:[]}):ref==='settings.get'?");
 const ready = "  await until(`!!document.querySelector('[data-testid=\"checkout-pay-button\"]')`,'Checkout page renders');";
 replace(ready, ready + `
+  await browser.evaluate(\`(() => {
+    for (const [id, value] of Object.entries({
+      'co-email':'renter@example.invalid', 'co-name':'Test Renter', 'co-phone':'07123456789',
+      'co-billing-address':'123 Fixture Street, London', 'co-billing-postcode':'SW1A 1AA',
+    })) {
+      const field=document.getElementById(id);
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,value);
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    }
+  })()\`);
+  await until(\`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled\`,'Valid details enable Fulfilment');
+  await browser.evaluate(\`document.querySelector('[data-testid="checkout-step-continue-01"]').click()\`);
   await until(\`!!document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary')\`,'Real replacement component renders');
   assert.equal(await browser.evaluate(\`document.querySelector('[data-checkout-item-times="fixture-camera"] a')?.getAttribute('href')\`),'#checkout-schedule-alternatives','The affected item links directly to available checkout alternatives');
   assert.equal(await browser.evaluate(\`document.querySelector('[data-checkout-item-times="fixture-lens"] [role="status"]')\`),null,'A different item is not incorrectly marked unavailable');
-  assert.equal(await browser.evaluate(\`document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary').textContent\`),'Switch to this');
+  assert.equal(await browser.evaluate(\`document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary').textContent\`),'Replace this item');
   assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'Payment remains disabled without times');
   await browser.evaluate(\`document.querySelector('[data-testid="checkout-shared-times"]').click()\`);
   await until(\`!document.querySelector('[data-testid="checkout-shared-times"]').checked\`,'Individual scheduling can be selected');

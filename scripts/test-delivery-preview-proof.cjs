@@ -12,5 +12,11 @@ const {issueDeliveryPreviewProof,verifyDeliveryPreviewProof}=load('shared/delive
  assert.equal(await verifyDeliveryPreviewProof(secret,proof,{...expected,groups:[{...groups[0],end:3}]},now),null,'dates are bound');
  const parts=proof.split('.');assert.equal(await verifyDeliveryPreviewProof(secret,parts[0]+'.'+(parts[1][0]==='A'?'B':'A')+parts[1].slice(1),expected,now),null,'forgery is rejected');
  assert.equal(await verifyDeliveryPreviewProof(secret,proof,expected,now-1),null,'future issuance is rejected');
+ const timedGroups=[{...groups[0],itemClocks:[{pickupTime:"10:00",returnTime:"18:00"},{pickupTime:"10:00",returnTime:"19:00"}]}];
+ const timedPreview={...preview,groups:timedGroups},timedProof=await issueDeliveryPreviewProof(secret,timedPreview);
+ assert.deepEqual(await verifyDeliveryPreviewProof(secret,timedProof,{...expected,groups:timedGroups},now),timedPreview);
+ assert.equal(await verifyDeliveryPreviewProof(secret,proof,{...expected,groups:timedGroups},now),null,'old period proofs cannot be reused for a timed quote');
+ assert.equal(await verifyDeliveryPreviewProof(secret,timedProof,expected,now),null,'timed proof cannot authorize an old period quote');
+ assert.equal(await verifyDeliveryPreviewProof(secret,timedProof,{...expected,groups:[{...timedGroups[0],itemClocks:[{pickupTime:"11:00",returnTime:"18:00"},timedGroups[0].itemClocks[1]]}]},now),null,'changing a single clock invalidates delivery benefit proof');
  console.log('PASS delivery preview proof: signed postcode, equipment, dates, expiry and forgery.');
 })().catch(error=>{console.error(error);process.exitCode=1});

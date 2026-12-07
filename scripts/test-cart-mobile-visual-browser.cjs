@@ -29,9 +29,9 @@ const modules = {
   "@/components/CheckoutMembership": `export function CheckoutMembership(){return <div className="rounded-xl border border-white/10 bg-white/[.02] p-3 text-xs text-white/55">Membership pricing is checked at checkout.</div>}`,
   "@/components/cart/useBasketPrice": `export function useBasketPrice(){const lines=window.__cartLines||${JSON.stringify(items)};return{loading:false,quote:{items:lines,combinedTotalDue:lines.reduce((sum,item)=>sum+item.total,0),depositAmount:0,totalReduction:0,creditApplied:0,earnedCreditApplied:0,refundCreditApplied:0,membershipCreditApplied:0,quotedDeliveryFee:0},recommendations:[]}}`,
   "@/lib/pricing": `export function formatGbp(value){return new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'}).format(Number(value)||0)}`,
-  "@/components/cart/CartProvider": `import React from 'react';let lines=${JSON.stringify(items)};const mode=new URLSearchParams(location.search).get('stock');if(mode==='mixed')lines[1]={...lines[1],listingId:lines[0].listingId,start:'2030-11-10',end:'2030-11-11'};if(mode?.startsWith('marketing'))lines[0]={...lines[0],marketingOnly:true};window.__cartLines=lines;let listeners=new Set();const notify=()=>{window.__cartLines=lines;listeners.forEach(fn=>fn())};export function useCart(){React.useSyncExternalStore(fn=>{listeners.add(fn);return()=>listeners.delete(fn)},()=>lines,()=>lines);const subtotal=lines.reduce((sum,i)=>sum+i.total,0);const remove=key=>{lines=lines.filter(i=>i.key!==key);notify()};const duplicateItem=key=>{const i=lines.find(x=>x.key===key);if(i){lines=[...lines,{...i,key:i.key+'-copy'}];notify()}};const clear=()=>{lines=[];notify()};const updateDates=(key,start,end,total,pickupTime,returnTime)=>{lines=lines.map(i=>{if(i.key!==key)return i;const days=Math.round((Date.parse(end+'T00:00:00Z')-Date.parse(start+'T00:00:00Z'))/86400000)+1;return{...i,key:i.listingId+'|'+start+'|'+days,start,end,days,total,perDay:total/days,pickupTime,returnTime}});notify()};return{items:lines,subtotal,eligibleSubtotal:subtotal,checkoutScope:'guest',membership:null,setMembership(){},promo:null,remove,removeAsync:async key=>remove(key),duplicateItem,duplicateItemAsync:async key=>duplicateItem(key),clear,clearAsync:async()=>clear(),updateDates,updateDatesAsync:async(...args)=>updateDates(...args)}}`,
+  "@/components/cart/CartProvider": `import React from 'react';let lines=${JSON.stringify(items)};const mode=new URLSearchParams(location.search).get('stock');if(mode==='mixed')lines[1]={...lines[1],listingId:lines[0].listingId,start:'2030-11-10',end:'2030-11-11'};if(mode?.startsWith('marketing'))lines[0]={...lines[0],marketingOnly:true};if(new URLSearchParams(location.search).has('minimum'))lines[0]={...lines[0],minimumRentalDays:2};window.__cartLines=lines;let listeners=new Set();const notify=()=>{window.__cartLines=lines;listeners.forEach(fn=>fn())};export function useCart(){React.useSyncExternalStore(fn=>{listeners.add(fn);return()=>listeners.delete(fn)},()=>lines,()=>lines);const subtotal=lines.reduce((sum,i)=>sum+i.total,0);const remove=key=>{lines=lines.filter(i=>i.key!==key);notify()};const duplicateItem=key=>{const i=lines.find(x=>x.key===key);if(i){lines=[...lines,{...i,key:i.key+'-copy'}];notify()}};const clear=()=>{lines=[];notify()};const updateDates=(key,start,end,total,pickupTime,returnTime)=>{lines=lines.map(i=>{if(i.key!==key)return i;const days=Math.round((Date.parse(end+'T00:00:00Z')-Date.parse(start+'T00:00:00Z'))/86400000)+1;return{...i,key:i.listingId+'|'+start+'|'+days,start,end,days,total,perDay:total/days,pickupTime,returnTime}});notify()};return{items:lines,subtotal,eligibleSubtotal:subtotal,checkoutScope:'guest',membership:null,setMembership(){},promo:null,remove,removeAsync:async key=>remove(key),duplicateItem,duplicateItemAsync:async key=>duplicateItem(key),clear,clearAsync:async()=>clear(),updateDates,updateDatesAsync:async(...args)=>updateDates(...args)}}`,
   "@/lib/dates": `export function isCalendarDate(value){return /^\\d{4}-\\d{2}-\\d{2}$/.test(value)&&!Number.isNaN(Date.parse(value+'T00:00:00Z'))};export function dayMs(value){return Date.parse(value+'T00:00:00.000Z')};export function rentalDayMs(value){return Date.parse(value.slice(0,10)+'T00:00:00.000Z')};export function addDaysIso(start,count){const date=new Date(Date.parse(start+'T00:00:00Z')+count*86400000);return date.toISOString().slice(0,10)}`,
-  "../../../shared/rentalDuration": `export function rentalPricingDays(start,end){return Math.max(1,Math.round((end-start)/86400000)+1)}`,
+  "../../../shared/rentalDuration": `export function rentalPricingDays(start,end){return Math.max(1,Math.round((end-start)/86400000)+1)}export const isRentalDayCount=days=>Number.isSafeInteger(days)&&days>0`,
   "@/components/cart/CheckoutCode": `export function CheckoutCode(){return null}`,
   "@/components/cart/CancellationProtection": `export function CancellationProtection(){return null}`,
   "@/components/account/AccountProvider": `export function useAccount(){return{token:null,me:null,loading:false}}`,
@@ -53,7 +53,7 @@ const modules = {
     build.onResolve({ filter: /^@\/components\/SmartImage$/ }, () => ({ path: path.join(root, "src/components/SmartImage.tsx") }));
     build.onResolve({ filter: /^\.\/CartProvider$/ }, () => ({ path: "@/components/cart/CartProvider", namespace: "fixture" }));
     build.onResolve({ filter: /^convex\/react$/ }, () => ({ path: "convex-react", namespace: "fixture" }));
-    build.onLoad({ filter: /^convex-react$/, namespace: "fixture" }, () => ({ loader: "js", contents: `export const useQuery=(ref,args)=>window.__query(ref,args);export const useAction=ref=>async args=>window.__action(ref)(args);export const useMutation=ref=>async args=>window.__action(ref)(args);export const useConvex=()=>({query:async(ref,args)=>window.__query(ref,args)});` }));
+    build.onLoad({ filter: /^convex-react$/, namespace: "fixture" }, () => ({ loader: "js", contents: `export const useQuery=(ref,args)=>window.__query(ref,args);export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([key,{query,args}])=>[key,window.__query(query,args)]));export const useAction=ref=>async args=>window.__action(ref)(args);export const useMutation=ref=>async args=>window.__action(ref)(args);export const useConvex=()=>({query:async(ref,args)=>window.__query(ref,args)});` }));
     build.onResolve({ filter: /^@cvx\/_generated\/api$/ }, () => ({ path: "generated-api", namespace: "fixture" }));
     build.onLoad({ filter: /^generated-api$/, namespace: "fixture" }, () => ({ loader: "js", contents: `export const api=new Proxy({}, {get:(_,namespace)=>new Proxy({}, {get:(_,name)=>String(namespace)+'.'+String(name)})});` }));
     for (const [specifier, contents] of Object.entries(modules)) {
@@ -74,11 +74,15 @@ const modules = {
   const server = http.createServer((req, res) => { if (req.url === "/bundle.js") { res.setHeader("content-type", "text/javascript"); res.end(js.text); return; } if (req.url?.startsWith("/fixtures/listings/")) imageRequests.push(req.url); if (req.url === "/fixtures/listings/missing-camera.webp") { res.statusCode = 404; res.end("missing synthetic primary image"); return; } if (req.url === "/fixtures/listings/sony-fx3.webp") { res.setHeader("content-type", "image/webp"); res.setHeader("cache-control", "public, max-age=3600"); res.end(cameraPhoto); return; } if (req.url === "/fixtures/listings/sony-24-70.webp") { res.setHeader("content-type", "image/webp"); res.setHeader("cache-control", "public, max-age=3600"); res.end(lensPhoto); return; } res.setHeader("content-type", "text/html"); res.end(fixturePage); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-cart-mobile-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = spawn(process.env.DBC_CHROME_PATH || process.env.CHROME_BIN || "/usr/bin/google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  let browserLaunchError;
+  chrome.on("error", error => { browserLaunchError = error; });
+  const browserClosed = new Promise(resolve => chrome.once("close", resolve));
   let browser;
   try {
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { if (browserLaunchError || chrome.exitCode !== null || chrome.signalCode !== null) break; try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    if (browserLaunchError) throw browserLaunchError;
     assert(port, "Synthetic browser starts");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect();
@@ -86,34 +90,29 @@ const modules = {
     for (const [mode, unavailable] of [['unknown',false],['unavailable',true],['available',false]]) {
       await browser.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?stock=${mode}` });
       for (let attempt=0; attempt<100 && !await browser.evaluate(`!!document.querySelector('[data-testid="basket-summary"]')`); attempt++) await wait(50);
-      assert.equal(await browser.evaluate(`document.body.textContent.includes('Unavailable for your selected dates')`), unavailable, `${mode} stock is not confused with a confirmed shortage`);
+      assert.equal(await browser.evaluate(`document.body.textContent.includes('Unavailable for these dates')`), unavailable, `${mode} stock is not confused with a confirmed shortage`);
       if (mode === 'unknown') assert.equal(await browser.evaluate(`(()=>[...document.querySelectorAll('button')].some(button=>button.disabled&&button.textContent.includes('Check availability')))()`),true,'unknown shared stock remains blocked at checkout');
     }
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-    for (const [mode, allowed] of [['marketing',true],['marketing-unavailable',false],['marketing-stale',false]]) {
+    for (const mode of ['marketing','marketing-unavailable','marketing-stale']) {
       await browser.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?stock=${mode}` });
       for (let attempt=0; attempt<100 && !await browser.evaluate(`!!document.querySelector('[data-testid="basket-summary"]')`); attempt++) await wait(50);
-      assert.equal(await browser.evaluate(`document.body.textContent.includes('Availability checked at checkout.')`),true,'Marketing item has neutral basket wording');
+      assert.equal(await browser.evaluate(`document.body.textContent.includes('Not available to rent')`),true,'The marketing-only item is clearly identified');
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="cart-stock-check"]')?.textContent.includes('Availability checked.')`),false,'The stock banner never implies the mixed basket is available');
-      if(mode==='marketing')assert.match(await browser.evaluate(`document.querySelector('[data-testid="cart-stock-check"]').textContent`),/Availability details are shown at checkout/);
-      if(mode==='marketing-stale')assert.match(await browser.evaluate(`document.querySelector('[data-testid="cart-stock-check"]').textContent`),/Availability could not be checked.*Try again/);
-      const ready = await browser.evaluate(`(()=>[...document.querySelectorAll('button')].some(button=>!button.disabled&&button.textContent.includes('Secure checkout')))()`);
-      assert.equal(ready,allowed,`${mode} permits navigation only when non-marketing stock is known and available`);
-      if (allowed) {
+      assert.match(await browser.evaluate(`document.querySelector('[data-testid="cart-stock-check"]').textContent`),/Replace or remove it to continue/);
+      assert.equal(await browser.evaluate(`[...document.querySelectorAll('button')].some(button=>button.disabled&&button.textContent.includes('Resolve unavailable gear'))`),true,`${mode} requires resolving marketing-only stock before checkout`);
+      if (mode === 'marketing') {
         assert.equal(await browser.evaluate(`location.pathname==='/'&&document.querySelector('header')?.textContent.includes('DB CINEMA')&&!!document.querySelector('[data-testid="basket-summary"]')`),true,'The explicit local fixture is the DB Cinema basket route');
         assert.equal(await browser.evaluate(`window.__cartLines.length===2&&window.__cartLines[0].marketingOnly===true&&window.__cartLines[1].marketingOnly!==true`),true,'The screenshot contains a mixed marketing and owned basket');
         await wait(900);
         fs.writeFileSync('/tmp/dbc-marketing-mixed-basket-390.png',Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false})).data,'base64'));
-        await browser.evaluate(`([...document.querySelectorAll('button')].find(button=>button.textContent.includes('Secure checkout'))).click()`);
-        for (let attempt=0;attempt<100&&!await browser.evaluate(`window.__route==='/checkout'`);attempt++) await wait(20);
-        assert.equal(await browser.evaluate(`window.__route`),'/checkout','Marketing demand can proceed to checkout for alternatives');
       }
     }
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?stock=mixed`});
     for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="basket-summary"]')`);attempt++)await wait(50);
     assert.equal(await browser.evaluate(`window.__cartLines[0].listingId===window.__cartLines[1].listingId`),true,'Fixture repeats one listing on separate dates');
-    assert.equal(await browser.evaluate(`document.body.textContent.split('Unavailable for your selected dates').length-1`),1,'Only the unavailable period displays a shortage');
+    assert.equal(await browser.evaluate(`document.body.textContent.split('Unavailable for these dates').length-1`),1,'Only the unavailable period displays a shortage');
     assert.equal(await browser.evaluate(`(()=>[...document.querySelectorAll('button')].some(button=>button.disabled&&button.textContent.includes('Resolve availability')))()`),true,'A single unavailable period still blocks checkout');
     const mixedShot=await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
     fs.writeFileSync('/tmp/dbc-cart-per-line-390.png',Buffer.from(mixedShot.data,'base64'));
@@ -142,41 +141,42 @@ const modules = {
       fs.writeFileSync(path.join(out, `cart-${width}x${height}-top.png`), Buffer.from(shot.data, "base64"));
     }
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 844, deviceScaleFactor: 1, mobile: true });
-    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('save £30.00')`, "two-day basket automatically shows the exact server-quoted third-day offer");
+    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Save £30.00')`, "two-day basket automatically shows the exact server-quoted third-day offer");
     const thirdDayPreview = await browser.evaluate(`document.querySelector('[data-testid="cart-duration-preview"]').innerText`);
-    assert.match(thirdDayPreview, /3 days · £270\.00[\s\S]*\+£70\.00[\s\S]*Add one day · save £30\.00 vs the daily rate/i, `Two-day camera offer automatically previews the exact server-quoted third-day amount, incremental charge and daily-rate saving: ${thirdDayPreview}`);
+    assert.match(thirdDayPreview, /3-day rental quote[\s\S]*£270\.00[\s\S]*\+£70\.00[\s\S]*save £30\.00 compared with daily pricing/i, `Two-day camera offer automatically previews the exact server-quoted third-day amount, incremental charge and daily-rate saving: ${thirdDayPreview}`);
     await browser.evaluate(`window.__previousQuery=window.__query;window.__query=(ref,args)=>ref==='availability.forCart'?new Promise(resolve=>{window.__releaseAvailability=()=>resolve(window.__previousQuery(ref,args))}):window.__previousQuery(ref,args);document.querySelector('button[aria-label="Remove Sony 24–70mm f/2.8 G Master lens"]').click()`);
     await until(`window.__cartLines.length===1&&!!window.__releaseAvailability`,'A changed basket starts a new stock check');
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="cart-duration-preview"]')`),false,'The old offer disappears while the changed basket is rechecked');
     await browser.evaluate(`window.__releaseAvailability()`);
     await browser.evaluate(`window.__previousBasketDocument=true`);
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
-    await until(`window.__previousBasketDocument!==true&&window.__cartLines?.length===2&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('save £30.00')`,'A fresh two-item basket restores its offer');
+    await until(`window.__previousBasketDocument!==true&&window.__cartLines?.length===2&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('Save £30.00')`,'A fresh two-item basket restores its offer');
     const extensionCheck = await browser.evaluate(`window.__queries.filter(query=>query.ref==='availability.forCart').map(query=>query.args.items).find(lines=>lines?.length===2&&lines.some(line=>line.end===Date.parse('2030-11-08T00:00:00Z'))&&lines.some(line=>line.end===Date.parse('2030-11-07T00:00:00Z')))`);
     assert.equal(extensionCheck?.length, 2, "Adding a day checks availability for every item in the basket");
     assert.deepEqual(extensionCheck.map(line=>line.end).sort(), [Date.parse('2030-11-07T00:00:00Z'), Date.parse('2030-11-08T00:00:00Z')], "The availability check extends only the selected listing and preserves the other line");
-    assert.match(thirdDayPreview,/Gear estimate · discounts and fees confirmed at checkout/i,'Item-only amounts are not presented as a final checkout total');
+    assert.match(thirdDayPreview,/Item rental total\s*£270\.00/i,'The duration quote labels £270.00 as the individual item’s rental total');
+    assert.doesNotMatch(thirdDayPreview,/\b(?:basket total|order total|total due|final total)\b/i,'The duration quote does not label the item price as the checkout total');
     await browser.evaluate(`window.__savedQuery=window.__query;window.__query=(ref,args)=>ref==='availability.forCart'?Object.fromEntries(args.items.map(item=>[item.listingId,{ok:false}])):window.__savedQuery(ref,args)`);
     await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="cart-duration-preview"] button')).find(button=>button.innerText.includes('Apply 3 days'))?.click()`);
-    await until(`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.includes('available stock')`,'Confirmation rechecks availability and reports a late stock change');
+    await until(`document.querySelector('[data-testid="cart-duration-unavailable"]')?.textContent.includes('Some items aren’t available')`,'Confirmation rechecks availability and reports a late stock change');
     assert.equal(await browser.evaluate(`window.__cartLines[0].days`),2,'A stale offer cannot update the basket after stock changes');
     await browser.evaluate(`window.__query=window.__savedQuery;document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]')?.click()`);
-    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('3 days · £270.00')`,'The renter can refresh the offer once stock is available');
+    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')`,'The renter can refresh the offer once stock is available');
     await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="cart-duration-preview"] button')).find(button=>button.innerText.includes('Apply 3 days'))?.click()`);
     await until(`document.querySelector('[data-testid="cart-item-date-range"]')?.textContent.includes('8 Nov 2030 · 3d')`, "confirmed third day updates the basket and duration");
     assert.equal(await browser.evaluate(`window.__cartLines[0].total`), 270, "Applying the offer uses the exact price quote rather than a client-side discount calculation");
     const appliedOffer = await browser.evaluate(`document.querySelector('[data-testid="cart-third-day-applied"]')?.innerText`);
-    assert.match(appliedOffer, /3-day price applied[\s\S]*save £30\.00 vs daily rate/i, `Applied tier saving remains visible on the basket line: ${appliedOffer}`);
+    assert.match(appliedOffer, /3-day price applied[\s\S]*save £30\.00 compared with daily pricing/i, `Applied tier saving remains visible on the basket line: ${appliedOffer}`);
     let thirdDayShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync(path.join(out, "cart-320-third-day-rate.png"), Buffer.from(thirdDayShot.data, "base64"));
     await browser.evaluate(`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]')?.click()`);
-    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('2 days · £200.00')`, "removing one day shows the freshly quoted lower duration");
-    assert.match(await browser.evaluate(`document.querySelector('[data-testid="cart-duration-preview"]').innerText`), /2 days · £200\.00[\s\S]*−£70\.00/i, "The decrement preview shows the exact new total and amount removed");
+    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£200.00')`, "removing one day shows the freshly quoted lower duration");
+    assert.match(await browser.evaluate(`document.querySelector('[data-testid="cart-duration-preview"]').innerText`), /2-day rental quote[\s\S]*£200\.00[\s\S]*−£70\.00/i, "The decrement preview shows the exact new total and amount removed");
     await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="cart-duration-preview"] button')).find(button=>button.innerText.includes('Apply 2 days'))?.click()`);
     await until(`document.querySelector('[data-testid="cart-item-date-range"]')?.textContent.includes('7 Nov 2030 · 2d')`, "confirmed decrement updates the end date and billed duration");
     assert.equal(await browser.evaluate(`window.__cartLines[0].total`), 200, "Decrement uses the quote returned by the server");
     await browser.evaluate(`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]')?.click()`);
-    await until(`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('1 day · £100.00')`, "one-day minimum can be previewed");
+    await until(`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='1-day rental quote'&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£100.00')`, "one-day minimum can be previewed");
     await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="cart-duration-preview"] button')).find(button=>button.innerText.includes('Apply 1 day'))?.click()`);
     await until(`document.querySelector('[data-testid="cart-item-date-range"]')?.textContent.includes('6 Nov 2030 · 1d')`, "one-day minimum applies cleanly");
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]')?.disabled`), true, "A one-day rental cannot be shortened below its minimum");
@@ -188,6 +188,12 @@ const modules = {
     const dateLayout = await browser.evaluate(`(()=>{const es=[...document.querySelectorAll('[data-cart-dates] input')],rs=es.map(e=>e.getBoundingClientRect());return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,boxes:rs.map(r=>({left:r.left,right:r.right,width:r.width}))}})()`);
     assert.equal(dateLayout.scrollWidth <= 320, true, `Date editor stays within 320px: ${JSON.stringify(dateLayout)}`);
     assert(dateLayout.boxes.every(r => r.left >= -1 && r.right <= 321), `Date fields fit 320px: ${JSON.stringify(dateLayout)}`);
+    const actionLayout = await browser.evaluate(`(()=>{
+      const price=document.querySelector('[data-testid="cart-item-price"]'), container=price.closest('.spot').getBoundingClientRect();
+      const stepper=price.nextElementSibling.getBoundingClientRect(), amount=price.getBoundingClientRect();
+      return { price:price.textContent, inside:[stepper,amount].every(box=>box.left>=container.left&&box.right<=container.right) };
+    })()`);
+    assert.deepEqual(actionLayout, { price:"£100.00", inside:true }, "The entire price and duration controls fit inside the cart card at 320px");
     let shot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync(path.join(out, "cart-320-date-editor.png"), Buffer.from(shot.data, "base64"));
     const title = "Sony FX3 cinema camera";
@@ -198,11 +204,18 @@ const modules = {
     shot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync(path.join(out, "cart-320-summary-bottom.png"), Buffer.from(shot.data, "base64"));
     assert.equal(await browser.evaluate(`document.documentElement.scrollWidth<=320`), true, "Summary and lower actions remain within the phone width");
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?minimum=2`});
+    await until(`window.__cartLines?.[0]?.minimumRentalDays===2&&!!document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]')`, 'The two-day-minimum cart fixture loads');
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Remove one rental day"]').disabled`), true, 'A two-day item cannot be shortened to one day');
     console.log(`PASS synthetic cart browser: 320/390/430/768px geometry and loaded synthetic camera/lens photos (including SmartImage fallback), scrolling, visible phone checkout action, date-only edits, item removal, and no exact-time controls. No Convex, auth or payment calls. Screenshots: ${out}`);
   } finally {
-    if (browser) { browser.close(); await fetch(`${process.env.DBC_CDP_URL || "http://localhost:9224"}/json/close/${browser.tabId}`).catch(() => {}); }
-    await new Promise(resolve => server.close(resolve));
-    if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await done; }
+    if (browser) browser.close();
+    if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();
+    await new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+    await browserClosed;
     await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });

@@ -25,6 +25,10 @@ assert.equal(normalizedLine.end, Date.UTC(2030, 10, 7), "the shared checkout bou
 assert.equal(normalizedLine.pickupTime, "10:00", "explicit pickup time remains independent of date normalization");
 assert.equal(normalizedLine.returnTime, "18:00", "explicit return time remains independent of date normalization");
 assert.equal(normalizeRentalLineTimes([{ start: noonStart, end: noonEnd }], { pickupTime: "09:00", returnTime: "17:00" })[0].pickupTime, "09:00", "global checkout times still fill missing line times");
+const sameDay = Date.UTC(2030, 10, 6);
+assert.throws(() => normalizeRentalLineTimes([{ start: sameDay, end: sameDay, pickupTime: "10:00", returnTime: "10:00" }], {}), /return time must be later than collection time/i, "same-day equal times are rejected");
+assert.throws(() => normalizeRentalLineTimes([{ start: sameDay, end: sameDay, pickupTime: "10:00", returnTime: "09:00" }], {}), /return time must be later than collection time/i, "same-day earlier returns are rejected");
+assert.doesNotThrow(() => normalizeRentalLineTimes([{ start: sameDay, end: sameDay + 86_400_000, pickupTime: "21:00", returnTime: "09:00" }], {}), "multi-day overnight clock times remain valid");
 for (const value of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, 8.64e15 + 1]) {
   const invalid = normalizeRentalLineTimes([{ start: value, end: value }], {})[0];
   assert.equal(validNewRentalDateRange(invalid.start, invalid.end), false, `Invalid normalized date must remain rejected: ${value}`);
