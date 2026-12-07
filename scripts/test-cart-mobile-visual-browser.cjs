@@ -154,7 +154,8 @@ const modules = {
     const extensionCheck = await browser.evaluate(`window.__queries.filter(query=>query.ref==='availability.forCart').map(query=>query.args.items).find(lines=>lines?.length===2&&lines.some(line=>line.end===Date.parse('2030-11-08T00:00:00Z'))&&lines.some(line=>line.end===Date.parse('2030-11-07T00:00:00Z')))`);
     assert.equal(extensionCheck?.length, 2, "Adding a day checks availability for every item in the basket");
     assert.deepEqual(extensionCheck.map(line=>line.end).sort(), [Date.parse('2030-11-07T00:00:00Z'), Date.parse('2030-11-08T00:00:00Z')], "The availability check extends only the selected listing and preserves the other line");
-    assert.match(thirdDayPreview,/Equipment total[\s\S]*Final total shown at checkout/i,'Item-only amounts are not presented as a final checkout total');
+    assert.match(thirdDayPreview,/Item rental total\s*£270\.00/i,'The duration quote labels £270.00 as the individual item’s rental total');
+    assert.doesNotMatch(thirdDayPreview,/\b(?:basket total|order total|total due|final total)\b/i,'The duration quote does not label the item price as the checkout total');
     await browser.evaluate(`window.__savedQuery=window.__query;window.__query=(ref,args)=>ref==='availability.forCart'?Object.fromEntries(args.items.map(item=>[item.listingId,{ok:false}])):window.__savedQuery(ref,args)`);
     await browser.evaluate(`Array.from(document.querySelectorAll('[data-testid="cart-duration-preview"] button')).find(button=>button.innerText.includes('Apply 3 days'))?.click()`);
     await until(`document.querySelector('[data-testid="cart-duration-unavailable"]')?.textContent.includes('Some items aren’t available')`,'Confirmation rechecks availability and reports a late stock change');

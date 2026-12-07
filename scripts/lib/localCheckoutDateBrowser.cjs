@@ -79,7 +79,7 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   const profile = path.join(workspace, "checkout-chrome");
   const scripts = fs.readFileSync(path.join(root, "scripts", "test-membership-browser.cjs"), "utf8");
   const connect = new Function("require", scripts.slice(0, scripts.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
-  const chromeExe = process.env.DBC_CHROME_PATH || ["/usr/bin/google-chrome", "/opt/google/chrome/chrome"].find(file => fs.existsSync(file));
+  const chromeExe = process.env.DBC_CHROME_PATH || ["/opt/google/chrome/chrome", "/usr/bin/google-chrome"].find(file => fs.existsSync(file));
   assert(chromeExe, "Set DBC_CHROME_PATH to an installed Chromium browser");
   const providerName = process.env.DBC_TEST_ADDRESS_PROVIDER || "os";
   assert(["os", "addressconnect"].includes(providerName), "Choose os or addressconnect for the isolated address fixture");
@@ -141,15 +141,33 @@ globalThis.fetch = async (input, init) => {
   });
   let serverOutput = "";
   for (const stream of [server.stdout, server.stderr]) stream.on("data", chunk => { serverOutput = (serverOutput + chunk).slice(-6000); });
-  const chrome = spawn(chromeExe, ["--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], {
-    detached: true, stdio: "ignore",
+  // Keep the browser independent of the preceding sudo-run fixture on CI.
+  const chromeHome = path.join(workspace, "checkout-chrome-home");
+  fs.mkdirSync(chromeHome, { recursive: true, mode: 0o700 });
+  const chrome = spawn(chromeExe, [
+    "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+    "--disable-breakpad", "--disable-background-networking", "--remote-debugging-port=0",
+    "--user-data-dir=" + profile, "about:blank",
+  ], {
+    detached: true,
+    env: { ...process.env, HOME: chromeHome, XDG_CONFIG_HOME: chromeHome, XDG_CACHE_HOME: chromeHome },
+    stdio: ["ignore", "ignore", "pipe"],
   });
+  let chromeOutput = "";
+  let chromeError;
+  chrome.stderr.on("data", chunk => { chromeOutput = (chromeOutput + chunk).slice(-6000); });
+  chrome.on("error", error => { chromeError = error; });
+  function assertChromeRunning() {
+    if (chromeError || chrome.exitCode !== null || chrome.signalCode !== null)
+      throw Error(`Chromium exited before checkout connected (${chromeError ?? chrome.signalCode ?? chrome.exitCode}).\n${chromeOutput}`);
+  }
   const oldCdp = process.env.DBC_CDP_URL;
   let browser;
   try {
     const portFile = path.join(profile, "DevToolsActivePort");
     const base = await until(() => {
-      if (server.exitCode !== null || chrome.exitCode !== null) throw Error(serverOutput);
+      assertChromeRunning();
+      if (server.exitCode !== null) throw Error(serverOutput);
       return serverOutput.includes("Ready") && serverOutput.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
     }, "Local Next server did not start");
     for (const route of ["/cart", "/checkout"]) {
@@ -157,7 +175,10 @@ globalThis.fetch = async (input, init) => {
       assert.equal(response.status, 200, `Local Next could not serve ${route}: ${serverOutput}`);
       assert.match(await response.text(), /DB Cinema/i, `Expected DB Cinema HTML at ${route}`);
     }
-    await until(() => fs.existsSync(portFile), "Chromium did not start");
+    await until(() => {
+      assertChromeRunning();
+      return fs.existsSync(portFile);
+    }, "Chromium did not create its DevTools listener");
     process.env.DBC_CDP_URL = "http://127.0.0.1:" + fs.readFileSync(portFile, "utf8").split("\n")[0];
     const origin = new URL(base).origin;
     await allowBrowserOrigin(origin);
@@ -510,6 +531,7 @@ globalThis.fetch = async (input, init) => {
     console.log(`PASS real browser and local Convex: guest delivery${signedIn ? " and signed-in pickup" : ""} reached the payment action with a staged photo and signed agreement. The missing provider blocked payment.`);
   } catch (error) {
     console.error(serverOutput);
+    if (chromeOutput) console.error(chromeOutput);
     if (browser) console.error(await browser.evaluate("document.body.innerText.slice(-2200)").catch(() => ""));
     throw error;
   } finally {
