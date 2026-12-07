@@ -178,7 +178,13 @@ const bundleEntry=`import React from 'react';import{createRoot}from'react-dom/cl
   assert.match(await browser.evaluate(`document.querySelector('[data-testid="checkout-account-benefits"]')?.textContent`),/create your renter account automatically.*verify your email.*chat.*manage your rental.*no separate sign-up/i,'Checkout clearly explains automatic renter-account creation from the supplied details');
   assert.deepEqual(await browser.evaluate(`['01','02','03'].map(n=>document.querySelector('[data-testid="checkout-progress-'+n+'"] [aria-hidden="true"]')?.textContent)`),['1','2','3'],'The checkout progress circles show concise step numbers');
   await browser.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  assert.equal(await browser.evaluate(`parseFloat(getComputedStyle(document.querySelector('[data-testid="checkout-progress"]').nextElementSibling).marginTop)`),20,'Mobile checkout keeps the progress row close to the active section');
+  const mobileProgressSpacing = await browser.evaluate(`(()=>{
+    const progress=document.querySelector('[data-testid="checkout-progress"]').getBoundingClientRect();
+    const help=document.querySelector('[data-testid="checkout-gaffer-help"]').getBoundingClientRect();
+    const details=document.querySelector('[data-testid="checkout-step-heading-01"]').closest('section').getBoundingClientRect();
+    return {gapToHelp:help.top-progress.bottom,gapToDetails:details.top-help.bottom,helpHeight:help.height,helpFits:help.left>=0&&help.right<=innerWidth};
+  })()`);
+  assert(mobileProgressSpacing.helpFits&&mobileProgressSpacing.helpHeight>=44&&mobileProgressSpacing.gapToHelp>=-1&&mobileProgressSpacing.gapToHelp<=4&&mobileProgressSpacing.gapToDetails>=12&&mobileProgressSpacing.gapToDetails<=24,`The mobile help control fits between progress and Details without crowding or excessive spacing: ${JSON.stringify(mobileProgressSpacing)}`);
   assert.deepEqual(await browser.evaluate(`['01','02','03'].map(n=>{const button=document.querySelector('[data-testid="checkout-progress-'+n+'"]'),label=button.querySelector('span:last-child'),box=label.getBoundingClientRect();return {name:button.getAttribute('aria-label'),clipped:box.width<=1&&box.height<=1}})`),[{name:'Go to Details',clipped:true},{name:'Go to Fulfilment',clipped:true},{name:'Go to Agreements',clipped:true}],'Mobile progress keeps named keyboard controls without a second visible label row');
   await browser.cmd('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
   assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-progress-01"] span:last-child').getBoundingClientRect().width>1`),true,'Desktop progress keeps its visible section labels');
