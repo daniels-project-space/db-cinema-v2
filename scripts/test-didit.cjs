@@ -80,6 +80,8 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
 
 (async () => {
   const now = Math.floor(Date.now() / 1000);
+  const verificationStart = (Math.floor(now / 86400) + 2) * 86400000;
+  const verificationEnd = verificationStart + 86400000;
   const retryBooking = {_id:'booking-confirmation-retry',status:'pending_verification',verificationProvider:'didit',diditSessionId:'approved-session',idVerifyStatus:'verified',idVerifiedAt:now*1000,diditDecisionAt:now*1000,guestEmail:'omar@example.invalid',checkoutPaidAt:now*1000,stripeCheckoutSessionId:'cs-paid',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
   const confirmationJobs=[];
   const retryMutationCtx={db:{get:async id=>id===retryBooking._id?retryBooking:null,patch:async(_id,patch)=>Object.assign(retryBooking,patch),query:()=>({withIndex:()=>({take:async()=>[]})})},scheduler:{runAfter:async(...args)=>confirmationJobs.push(args)}};
@@ -803,7 +805,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     face_matches:[{status:'Approved',node_id:'feature_face'}],
     poa_verifications:[{status:'Approved',node_id:'feature_poa'}]};
   const reviewBooking = {status:'confirmed',verificationProvider:'didit',idVerifyStatus:'manual_review',
-    diditSessionId:'session-1',guestEmail:'renter@example.invalid',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'};
+    diditSessionId:'session-1',guestEmail:'renter@example.invalid',lineItems:[{start:verificationStart,end:verificationEnd,pickupTime:'16:00'}],pickupTime:'16:00'};
   const lockedBooking = {...reviewBooking};
   const lockCtx = {db:{get:async()=>lockedBooking,patch:async(_id,fields)=>Object.assign(lockedBooking,fields)}};
   await reviewClaims.claim.handler(lockCtx,{bookingId:'booking-1',sessionId:'session-1',decision:'approve',requestId:'review-request-claim-0001'});
@@ -1163,7 +1165,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     };
     let createdSession;
     const createCtx = {runAction:async()=>{},runQuery:async ref=>ref==='accounts:_byToken'
-      ? {email:'renter@example.invalid',emailVerifiedAt:1} : {status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',diditSessionId:createdSession,guestEmail:'renter@example.invalid',renterName:'Test Rental Customer',billingAddress:'25 Whitcomb Street, London WC2H 7ER',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'},
+      ? {email:'renter@example.invalid',emailVerifiedAt:1} : {status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',diditSessionId:createdSession,guestEmail:'renter@example.invalid',renterName:'Test Rental Customer',billingAddress:'25 Whitcomb Street, London WC2H 7ER',lineItems:[{start:verificationStart,end:verificationEnd,pickupTime:'16:00'}],pickupTime:'16:00'},
       runMutation:async(ref,args)=>{if(String(ref)==='bookings:setDiditSession')createdSession=args.sessionId;return String(ref)==='bookings:claimDiditSessionSlot'?{kind:'owner'}:true;}};
     {
       const deferred={...(await createCtx.runQuery('bookings:verificationAccess')),diditRecoveredUnusedSessionId:'deferred-session',diditDeferredClaimId:'deferred-claim'};
@@ -1221,7 +1223,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     try {
       delete process.env.DIDIT_API_KEY;
       const reuseCtx={...createCtx,runAction:async()=>{reused=true;},runQuery:async ref=>ref==='accounts:_byToken'
-        ? {email:'renter@example.invalid',emailVerifiedAt:1} : ref==='bookings:reuseVerificationPotential'?true:ref==='bookings:reuseVerificationCandidate'?{source:{}}:{status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:reused?'verified':'required',guestEmail:'renter@example.invalid',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'}};
+        ? {email:'renter@example.invalid',emailVerifiedAt:1} : ref==='bookings:reuseVerificationPotential'?true:ref==='bookings:reuseVerificationCandidate'?{source:{}}:{status:'confirmed',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:reused?'verified':'required',guestEmail:'renter@example.invalid',lineItems:[{start:verificationStart,end:verificationEnd,pickupTime:'16:00'}],pickupTime:'16:00'}};
       assert.deepEqual(await bookingSession.handler(reuseCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:null,reused:true},'retained eligible verification does not require a live Didit API key');
       reused=false;let reuseTokenValid=true;
       const revokedReuseCtx={...reuseCtx,runAction:async()=>{reused=true;reuseTokenValid=false},runQuery:async ref=>ref==='accounts:_byToken'&&!reuseTokenValid?null:reuseCtx.runQuery(ref)};
@@ -1267,7 +1269,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       recoveryPage={results:recoveryRows,next:null};
     }
     let syncCalls=[];
-    const settledBooking={status:'confirmed',verificationProvider:'didit',idVerifyStatus:'processing',guestEmail:'renter@example.invalid',diditSessionId:'session-recovered',lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'};
+    const settledBooking={status:'confirmed',verificationProvider:'didit',idVerifyStatus:'processing',guestEmail:'renter@example.invalid',diditSessionId:'session-recovered',lineItems:[{start:verificationStart,end:verificationEnd,pickupTime:'16:00'}],pickupTime:'16:00'};
     const settledCtx={...recoveryCtx,runQuery:async ref=>String(ref)==='bookings:verificationAccess'?settledBooking:createCtx.runQuery(ref),runMutation:async(ref,args)=>{
       syncCalls.push({ref:String(ref),args});
       return String(ref)==='bookings:claimDiditSessionSlot'?{kind:'uncertain',attemptId:attempt}:true;
@@ -1334,7 +1336,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     } finally { global.fetch=preflightFetch;if(savedAppUrl===undefined)delete process.env.APP_URL;else process.env.APP_URL=savedAppUrl; }
     const priorSessionFetch=global.fetch;let waitingProviderCalls=0;
     global.fetch=async()=>{waitingProviderCalls++;throw new Error('A linked rental must not create another Didit session');};
-    const waitingBooking={status:'pending_verification',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',checkoutPaidAt:Date.now(),depositHoldAmount:0,lineItems:[{start:Date.UTC(2026,11,6),end:Date.UTC(2026,11,7),pickupTime:'16:00'}],pickupTime:'16:00'};
+    const waitingBooking={status:'pending_verification',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',checkoutPaidAt:Date.now(),depositHoldAmount:0,lineItems:[{start:verificationStart,end:verificationEnd,pickupTime:'16:00'}],pickupTime:'16:00'};
     const waitingCtx={...createCtx,runQuery:async ref=>ref==='accounts:_byToken'?{email:'renter@example.invalid',emailVerifiedAt:1}:ref==='bookings:verificationAccess'?waitingBooking:ref==='bookings:reuseVerificationPotential'?false:ref==='bookings:reuseVerificationCandidate'?null:null,
       runMutation:async ref=>String(ref)==='bookings:claimDiditSessionSlot'?{kind:'waiting',sourceBookingId:'source-booking'}:true};
     assert.deepEqual(await bookingSession.handler(waitingCtx,{bookingId:'booking-1',accountToken:'account-token'}),{url:null,waitingForBookingId:'source-booking'},'the renter is directed to the exact in-progress source rental');

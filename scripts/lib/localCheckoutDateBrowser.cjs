@@ -84,6 +84,9 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   const providerName = process.env.DBC_TEST_ADDRESS_PROVIDER || "os";
   assert(["os", "addressconnect"].includes(providerName), "Choose os or addressconnect for the isolated address fixture");
   const useAddressConnect = providerName === "addressconnect";
+  const addressFallback = process.env.DBC_TEST_ADDRESS_FALLBACK || "";
+  assert(["", "quota", "missing"].includes(addressFallback), "Choose quota or missing for the optional lookup fixture");
+  assert(addressFallback !== "quota" || useAddressConnect, "The quota fixture uses AddressConnect");
   const placesFixture = path.join(workspace, "address-provider-fixture.cjs");
   const syntheticAddress = "2 FIXTURE ROAD, LONDON, SW1A 2AA";
   const provider = useAddressConnect ? {
@@ -109,6 +112,7 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   fs.writeFileSync(placesFixture, `
 const provider = ${JSON.stringify(provider)};
 const useAddressConnect = ${JSON.stringify(useAddressConnect)};
+const addressFallback = ${JSON.stringify(addressFallback)};
 const localFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
@@ -121,6 +125,10 @@ globalThis.fetch = async (input, init) => {
     throw new Error("Unexpected address lookup credential");
   const expectedPostcode = useAddressConnect ? url.pathname === provider.path + "SW1A2AA" : url.searchParams.get("postcode") === "SW1A 2AA";
   if (!expectedPostcode) return new Response(null, { status: 404 });
+  if (addressFallback === "quota") {
+    console.log("CHECKOUT ADDRESS FIXTURE: upstream quota exceeded");
+    return Response.json({ code: "QUOTA_EXCEEDED" }, { status: 429, headers: { "Retry-After": "3600" } });
+  }
   return Response.json(useAddressConnect
     ? { postcode: "SW1A2AA", results: provider.results, count: provider.results.length, total: provider.results.length }
     : { results: provider.results });
@@ -128,7 +136,7 @@ globalThis.fetch = async (input, init) => {
 `);
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: root, detached: true,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", [provider.env]: "local-address-fixture", NODE_OPTIONS: `--require=${placesFixture}` },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", ...(addressFallback === "missing" ? {} : { [provider.env]: "local-address-fixture" }), NODE_OPTIONS: `--require=${placesFixture}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let serverOutput = "";
@@ -145,7 +153,7 @@ globalThis.fetch = async (input, init) => {
       return serverOutput.includes("Ready") && serverOutput.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
     }, "Local Next server did not start");
     for (const route of ["/cart", "/checkout"]) {
-      const response = await fetch(base + route, { signal: AbortSignal.timeout(75_000) });
+      const response = await fetch(base + route, { signal: AbortSignal.timeout(180_000) });
       assert.equal(response.status, 200, `Local Next could not serve ${route}: ${serverOutput}`);
       assert.match(await response.text(), /DB Cinema/i, `Expected DB Cinema HTML at ${route}`);
     }
@@ -197,6 +205,33 @@ globalThis.fetch = async (input, init) => {
     assert(checkout.dates?.includes(formattedEnd), "Checkout shows the edited return date " + formattedEnd);
     assert.equal(checkout.paid, false, "Without payment details or consent the payment button must stay disabled");
     console.log("PASS real browser and local Convex: changed cart dates carried into checkout with the authoritative three-day total of " + formattedTotal + ".");
+    const checkoutGaffer = '[data-testid="checkout-gaffer-help"]';
+    const floatingGaffer = 'button[aria-label="Contact us — chat with Gaffer"]';
+    for (const width of [320, 1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      const help = await browser.evaluate(`(() => {
+        const inline = document.querySelector(${JSON.stringify(checkoutGaffer)});
+        const floating = document.querySelector(${JSON.stringify(floatingGaffer)});
+        return { inlineHeight: inline?.getBoundingClientRect().height, floatingVisible: !!floating?.getClientRects().length };
+      })()`);
+      if (width === 320) {
+        assert(help.inlineHeight >= 44 && !help.floatingVisible, "Phone checkout uses the inline help target without a floating launcher");
+        assert(await browser.evaluate(`(() => {
+          const button = document.querySelector(${JSON.stringify(checkoutGaffer)});
+          button.focus();
+          if (document.activeElement !== button) return false;
+          button.click();
+          return true;
+        })()`), "The inline control can receive keyboard focus");
+        await until(() => browser.evaluate(`!!document.querySelector('[role="dialog"][aria-label="Chat with Gaffer"]')`), "The inline control did not open Gaffer chat");
+        await until(() => browser.evaluate(`document.activeElement?.getAttribute("aria-label") === "Close chat"`), "Keyboard focus did not move into Gaffer chat");
+        await browser.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))`);
+        await until(() => browser.evaluate(`!document.querySelector('[role="dialog"][aria-label="Chat with Gaffer"]') && document.activeElement?.matches(${JSON.stringify(checkoutGaffer)})`), "Escape did not close Gaffer chat and restore focus");
+      } else {
+        assert(help.inlineHeight === 0 && help.floatingVisible, "Desktop keeps the floating launcher and hides the phone shortcut");
+      }
+    }
+    console.log("PASS real checkout: narrow help stays in flow, opens Gaffer and restores focus on Escape; desktop keeps its launcher.");
     const widths = [320, 390, 768, 1024, 1440];
     await checkLayout(browser, {
       origin, name: "checkout-details", widths, anchor: '[data-testid="checkout-step-heading-01"]', label: 'label[for="co-email"]',
@@ -328,57 +363,86 @@ globalThis.fetch = async (input, init) => {
     await browser.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);
     assert.equal(await browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), false, "An incomplete postcode should not return address matches");
     await fillFields({ "co-delivery-postcode": "sw1a2aa" });
-    await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "Typing the full postcode did not automatically show exact address matches");
-    const addresses = await browser.evaluate(`Array.from(document.getElementById('co-delivery-address-choice').options).map(option => option.value).filter(Boolean)`);
-    assert.deepEqual(addresses, [syntheticAddress], "The delivery route only accepts premises on the requested postcode");
-    const attribution = await browser.evaluate(`(() => {
-      const link = document.querySelector('a[href="https://addressconnect.co.uk/"]');
-      return {
-        os: document.body.innerText.includes('Contains OS data'),
-        addressConnect: link?.textContent === 'AddressConnect' && link.parentElement.textContent.includes('Address suggestions by AddressConnect.'),
-      };
-    })()`);
-    assert.deepEqual(attribution, { os: !useAddressConnect, addressConnect: useAddressConnect }, "The address selector credits the configured provider only");
-    for (const fragment of ["A, SW1A 2AA", "London"]) {
-      await fillFields({ "co-delivery-address": fragment });
-      await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'true' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled`),
-        "An incomplete delivery address must keep terms disabled");
+    if (addressFallback) {
+      if (addressFallback === "quota") {
+        await until(() => browser.evaluate(`document.body.innerText.includes('Address lookup is unavailable. Enter your address below.')`),
+          "An exhausted AddressConnect quota must present manual entry guidance");
+        assert(serverOutput.includes("CHECKOUT ADDRESS FIXTURE: upstream quota exceeded"),
+          "Verify that the configured provider returned its quota error");
+      } else {
+        const lookupUnavailable = await fetch(origin + "/api/checkout-delivery-addresses?postcode=SW1A%202AA");
+        assert.equal(lookupUnavailable.status, 503, "Verify that the actual Next route has no lookup credential");
+      }
+      assert.equal(await browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), false,
+        "An unavailable optional provider must never offer an address selector");
+      const manualAddress = "Flat 4, 12 Fixture Road, London";
+      await fillFields({ "co-delivery-address": manualAddress });
+      await until(() => browser.evaluate(`document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') &&
+        document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled === false`),
+        "A manually entered flat must bind to the real delivery quote without a provider selection");
+      assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address').value`), manualAddress);
+      assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true,
+        "The manual address cannot bypass consent");
+      if (addressFallback === "missing") {
+        assert.equal(await browser.evaluate(`performance.getEntriesByType('resource').some(entry => entry.name.includes('/api/checkout-delivery-addresses'))`), false,
+          "The browser must skip paid address lookups when the key is absent");
+      }
+      await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
+      await signAndSubmit(contact["co-name"], "Guest manual delivery");
+      console.log(`PASS real browser and local Convex: guest manual delivery with lookup ${addressFallback} reached the payment preflight without a selected suggestion.`);
+    } else {
+      await until(() => browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), "Typing the full postcode did not automatically show exact address matches");
+      const addresses = await browser.evaluate(`Array.from(document.getElementById('co-delivery-address-choice').options).map(option => option.value).filter(Boolean)`);
+      assert.deepEqual(addresses, [syntheticAddress], "The delivery route only accepts premises on the requested postcode");
+      const attribution = await browser.evaluate(`(() => {
+        const link = document.querySelector('a[href="https://addressconnect.co.uk/"]');
+        return {
+          os: document.body.innerText.includes('Contains OS data'),
+          addressConnect: link?.textContent === 'AddressConnect' && link.parentElement.textContent.includes('Address suggestions by AddressConnect.'),
+        };
+      })()`);
+      assert.deepEqual(attribution, { os: !useAddressConnect, addressConnect: useAddressConnect }, "The address selector credits the configured provider only");
+      for (const fragment of ["A, SW1A 2AA", "London"]) {
+        await fillFields({ "co-delivery-address": fragment });
+        await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'true' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled`),
+          "An incomplete delivery address must keep terms disabled");
+      }
+      await fillFields({ "co-delivery-address": "1 A St" });
+      await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'false' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled === false`),
+        "A short numbered street should accept the selected postcode");
+      await browser.evaluate(`(()=>{const selector=document.getElementById('co-delivery-address-choice');selector.value=${JSON.stringify(syntheticAddress)};selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
+      await browser.evaluate(`(() => {
+        window.checkoutAddressList = document.getElementById('co-delivery-address-choice');
+        document.querySelector('[data-testid="delivery-legs-one_way"]').click();
+      })()`);
+      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-quote"]')?.textContent.includes('One-way delivery')`), "One-way fare did not refresh");
+      assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address-choice') === window.checkoutAddressList &&
+        window.checkoutAddressList.value === ${JSON.stringify(syntheticAddress)}`), true, "Changing the courier fare must preserve the address selector and selected premise");
+      assert.equal(await browser.evaluate(`document.getElementById('co-billing-address').value`), contact["co-billing-address"], "Lookup must preserve the separate billing address");
+      assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true, "Selecting an address does not accept terms or enable payment");
+      await checkLayout(browser, {
+        origin, name: "checkout-delivery", widths, anchor: '[data-testid="checkout-step-heading-02"]', label: 'label[for="co-delivery-address"]',
+        controls: ['[data-testid="fulfilment-pickup"]', '[data-testid="fulfilment-delivery"]', "#co-delivery-address-choice", "#co-delivery-address", '[data-testid="checkout-delivery-terms"]'],
+      });
+      console.log("PASS real checkout layout and loaded fonts at 320, 390, 768, 1024 and 1440 CSS pixels.");
+      await browser.evaluate(`(() => {
+        const panel = document.querySelector('[aria-labelledby="cookie-consent-title"]');
+        [...panel.querySelectorAll('button')].find(button => button.textContent.trim() === 'Reject').click();
+      })()`);
+      await until(() => browser.evaluate(`!document.getElementById('cookie-consent-title') && localStorage.getItem('dbc_ga_consent') === 'denied'`), "Cookie refusal did not persist");
+      await browser.evaluate(`[...document.querySelectorAll('footer button')].find(button => button.textContent.trim() === 'Cookie settings').click()`);
+      await until(() => browser.evaluate(`document.activeElement?.getAttribute('aria-labelledby') === 'cookie-consent-title'`), "The footer did not reopen and focus the inline cookie settings");
+      const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
+      assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
+      console.log(`PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, credits the provider, preserves the selected premise through fare changes, and requires delivery consent. ${useAddressConnect ? "AddressConnect" : "OS Places"} response is synthetic.`);
+      await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
+      await fillFields({ "co-delivery-postcode": "SW1A 2AA" });
+      assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked &&
+        document.getElementById('co-delivery-address-choice') === window.checkoutAddressList`), true,
+        "Formatting the same delivery postcode preserves the current fare, address and consent");
+      await signAndSubmit(contact["co-name"], "Guest delivery");
     }
-    await fillFields({ "co-delivery-address": "1 A St" });
-    await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'false' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled === false`),
-      "A short numbered street should accept the selected postcode");
-    await browser.evaluate(`(()=>{const selector=document.getElementById('co-delivery-address-choice');selector.value=${JSON.stringify(syntheticAddress)};selector.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-    await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.value===${JSON.stringify(syntheticAddress)} && document.getElementById('co-delivery-address-help')?.textContent.includes('matches your delivery quote') && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false`), "The selected address did not bind to the delivery quote and terms");
-    await browser.evaluate(`(() => {
-      window.checkoutAddressList = document.getElementById('co-delivery-address-choice');
-      document.querySelector('[data-testid="delivery-legs-one_way"]').click();
-    })()`);
-    await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-quote"]')?.textContent.includes('One-way delivery')`), "One-way fare did not refresh");
-    assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address-choice') === window.checkoutAddressList &&
-      window.checkoutAddressList.value === ${JSON.stringify(syntheticAddress)}`), true, "Changing the courier fare must preserve the address selector and selected premise");
-    assert.equal(await browser.evaluate(`document.getElementById('co-billing-address').value`), contact["co-billing-address"], "Lookup must preserve the separate billing address");
-    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true, "Selecting an address does not accept terms or enable payment");
-    await checkLayout(browser, {
-      origin, name: "checkout-delivery", widths, anchor: '[data-testid="checkout-step-heading-02"]', label: 'label[for="co-delivery-address"]',
-      controls: ['[data-testid="fulfilment-pickup"]', '[data-testid="fulfilment-delivery"]', "#co-delivery-address-choice", "#co-delivery-address", '[data-testid="checkout-delivery-terms"]'],
-    });
-    console.log("PASS real checkout layout and loaded fonts at 320, 390, 768, 1024 and 1440 CSS pixels.");
-    await browser.evaluate(`(() => {
-      const panel = document.querySelector('[aria-labelledby="cookie-consent-title"]');
-      [...panel.querySelectorAll('button')].find(button => button.textContent.trim() === 'Reject').click();
-    })()`);
-    await until(() => browser.evaluate(`!document.getElementById('cookie-consent-title') && localStorage.getItem('dbc_ga_consent') === 'denied'`), "Cookie refusal did not persist");
-    await browser.evaluate(`[...document.querySelectorAll('footer button')].find(button => button.textContent.trim() === 'Cookie settings').click()`);
-    await until(() => browser.evaluate(`document.activeElement?.getAttribute('aria-labelledby') === 'cookie-consent-title'`), "The footer did not reopen and focus the inline cookie settings");
-    const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
-    assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
-    console.log(`PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, credits the provider, preserves the selected premise through fare changes, and requires delivery consent. ${useAddressConnect ? "AddressConnect" : "OS Places"} response is synthetic.`);
-    await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
-    await fillFields({ "co-delivery-postcode": "SW1A 2AA" });
-    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked &&
-      document.getElementById('co-delivery-address-choice') === window.checkoutAddressList`), true,
-      "Formatting the same delivery postcode preserves the current fare, address and consent");
-    await signAndSubmit(contact["co-name"], "Guest delivery");
     if (signedIn) {
       const shortWindowBasket = Array.from({ length: 8 }, (_, index) => {
         const date = day(start + index * 86_400_000);

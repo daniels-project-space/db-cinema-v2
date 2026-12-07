@@ -347,11 +347,15 @@ async function main() {
         if (!expectConfigurationRejection)
           assert.equal((await client.query(fixtureRef("effects"), {})).bookings, checkouts.length);
       } else {
+        const addressFallbackOnly = !!process.env.DBC_TEST_ADDRESS_FALLBACK;
         await require("./lib/localCheckoutDateBrowser.cjs")({
-          root, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue, signedIn,
+          root, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue,
+          signedIn: addressFallbackOnly ? undefined : signedIn,
           allowBrowserOrigin: origin => set("APP_URL", origin),
         });
-        assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 1, stagedPhotos: 2 });
+        assert.deepEqual(await client.query(fixtureRef("effects"), {}), {
+          bookings: 0, reservations: 0, accounts: 1, stagedPhotos: addressFallbackOnly ? 1 : 2,
+        });
       }
     }
     console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed provider preflight.");

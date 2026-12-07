@@ -46,15 +46,15 @@ export function verificationPickupInstants(booking: {lineItems?: {start:number;p
  });}catch{return null;}
 }
 export type RentalWindowInput={start:number;end:number;pickupTime?:string|null;returnTime?:string|null};
-export function rentalWindow(input:RentalWindowInput, precise=true):{start:number;end:number;endExclusive:true} {
+export function rentalWindow(input:RentalWindowInput, precise=true, resolveInstant=londonRentalInstant):{start:number;end:number;endExclusive:true} {
  const first=dateLabel(input.start),last=dateLabel(input.end);
  if(last<first||last-first>365*STOCK_DAY)throw Error("Invalid rental date range");
  // Validate supplied clocks even when the source has not qualified precision.
- if(input.pickupTime!=null&&input.pickupTime!=="")londonRentalInstant(first,input.pickupTime);
- if(input.returnTime!=null&&input.returnTime!=="")londonRentalInstant(last,input.returnTime);
- if(input.pickupTime&&input.returnTime&&londonRentalInstant(last,input.returnTime)<=londonRentalInstant(first,input.pickupTime))throw Error("Return must be after pickup");
- const start=londonRentalInstant(first,precise&&input.pickupTime?input.pickupTime:"00:00");
- const end=precise&&input.returnTime?londonRentalInstant(last,input.returnTime):londonRentalInstant(last+STOCK_DAY,"00:00");
+ const pickup=input.pickupTime!=null&&input.pickupTime!==""?resolveInstant(first,input.pickupTime):null;
+ const returned=input.returnTime!=null&&input.returnTime!==""?resolveInstant(last,input.returnTime):null;
+ if(pickup!==null&&returned!==null&&returned<=pickup)throw Error("Return must be after pickup");
+ const start=(precise?pickup:null)??resolveInstant(first,"00:00");
+ const end=(precise?returned:null)??resolveInstant(last+STOCK_DAY,"00:00");
  if(end<=start)throw Error("Return must be after pickup");
  return {start,end,endExclusive:true};
 }

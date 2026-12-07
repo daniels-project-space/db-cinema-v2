@@ -1039,6 +1039,13 @@ export default function CheckoutPage() {
             </button></li>)}
           </ol>
         </div>
+        <div className="flex justify-end sm:hidden">
+          <button type="button" aria-haspopup="dialog" data-testid="checkout-gaffer-help"
+            onClick={(event) => window.dispatchEvent(new CustomEvent("dbc:open-gaffer-chat", { detail: { returnFocus: event.currentTarget } }))}
+            className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-medium text-amber-100/85 hover:text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
+            Chat with Gaffer <IconArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
         <div className={`${styles.checkoutLayout} mt-5 grid min-w-0 grid-cols-1 gap-8 sm:mt-8`}>
           <div className="flex flex-col gap-5">
             {/* 01 — details */}

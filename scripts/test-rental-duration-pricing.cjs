@@ -132,7 +132,9 @@ try {
   assert.doesNotMatch(cartPage, /<CartItemTimes\b/, "adding or editing basket dates does not prompt for exact times");
   assert.doesNotMatch(cartDrawer, /<CartItemTimes\b/, "the basket drawer does not prompt for exact times before checkout");
   assert.doesNotMatch(checkout, /pickupTime:\s*i\.pickupTime\s*\|\|\s*effectivePickupTime/, "checkout does not reuse a global clock across rental lines");
-  assert.match(dateEditor, /pickupTime:\s*line\.key === item\.key \? pickupTime : line\.pickupTime,\s*returnTime:\s*line\.key === item\.key \? returnTime : line\.returnTime,\s*qty:\s*1/, "cart date editor forwards every line's selected clocks when repricing");
+  assert.match(dateEditor, /const keepTimes = !editing \|\| \(start === line\.start && end === line\.end\)/, "cart date edits clear clocks only for the line with changed dates");
+  assert.match(dateEditor, /pickupTime:\s*keepTimes \? pickupTime : undefined,\s*returnTime:\s*keepTimes \? returnTime : undefined/, "cart repricing preserves valid clocks for unchanged lines");
+  assert.match(dateEditor, /priceQuote\(\{\s*items: quotedLines,/, "cart reprices the clock-checked rental lines");
   assert.match(timeEditor, /isFirstBasketItem\s*\?\s*"[^"\n]*Each started 24 hours adds a day\. Your total updates with your times\./, "checkout explains additional-day repricing once without repeating the warning per basket line");
   assert.match(cartPage, /<CartThirdDayOffer\s+item=\{it\}/, "full cart exposes the authoritative third-day offer");
   assert.match(cartDrawer, /<CartThirdDayOffer\s+item=\{it\}[^>]*currentTotal=\{quote\?\.items\[i\]\?\.total\s*\?\?\s*it\.total\}/, "cart drawer exposes the same authoritative third-day offer and current quote");

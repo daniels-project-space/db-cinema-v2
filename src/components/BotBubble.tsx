@@ -69,6 +69,8 @@ export function BotBubble() {
   const [open, setOpen] = useState(false);
   const [launcherBottom, setLauncherBottom] = useState<number | "flow" | null>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
+  const returnFocusRef = useRef<HTMLButtonElement | null>(null);
+  const closeChatRef = useRef<HTMLButtonElement>(null);
   const [rentalBookingId, setRentalBookingId] = useState<string | null>(null);
   const selectedRental = useRef<string | null>(null);
   const conversationGeneration = useRef(0);
@@ -83,6 +85,8 @@ export function BotBubble() {
     setDockOpen,
   } = useGafferSession();
   const onCall = callState === "live" || callState === "connecting";
+  const isCheckout = pathname === "/checkout";
+  const useInlineCheckoutTrigger = isCheckout && !onCall;
 
   useEffect(() => {
     let frame = 0;
@@ -91,6 +95,7 @@ export function BotBubble() {
       frame = requestAnimationFrame(() => {
         const search = document.querySelector("#home-gear-search");
         const checkout = pathname === "/checkout";
+        if (useInlineCheckoutTrigger && window.innerWidth < 640) { setLauncherBottom(null); return; }
         if ((!checkout && window.innerWidth >= 640) || !search && !checkout) { setLauncherBottom(null); return; }
         const launcher = launcherRef.current;
         if (!launcher) return;
@@ -123,7 +128,7 @@ export function BotBubble() {
     const changes = pathname === "/checkout" ? new MutationObserver(measure) : null;
     changes?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
     return () => { cancelAnimationFrame(frame); observer?.disconnect(); changes?.disconnect(); window.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); };
-  }, [pathname, open, onCall]);
+  }, [pathname, open, useInlineCheckoutTrigger]);
 
   // The call panel and the chat panel both sit at bottom-24 right-5, so they'd
   // stack on top of each other. Talking beats typing: fold the chat away when a
@@ -134,7 +139,8 @@ export function BotBubble() {
   useEffect(() => {
     const openGafferChat = (event: Event) => {
       setOpen(true);
-      const detail = (event as CustomEvent<{ prompt?: unknown; bookingId?: unknown }>).detail;
+      const detail = (event as CustomEvent<{ prompt?: unknown; bookingId?: unknown; returnFocus?: unknown }>).detail;
+      if (detail?.returnFocus instanceof HTMLButtonElement) returnFocusRef.current = detail.returnFocus;
       const prompt = detail?.prompt;
       const nextRental = typeof detail?.bookingId === "string" && detail.bookingId.length <= 64 ? detail.bookingId : null;
       if (selectedRental.current !== nextRental) {
@@ -154,6 +160,16 @@ export function BotBubble() {
     window.addEventListener("dbc:open-gaffer-chat", openGafferChat);
     return () => window.removeEventListener("dbc:open-gaffer-chat", openGafferChat);
   }, []);
+  useEffect(() => {
+    const opener = returnFocusRef.current;
+    if (!opener) return;
+    if (open) {
+      closeChatRef.current?.focus();
+    } else {
+      returnFocusRef.current = null;
+      if (opener.isConnected) opener.focus();
+    }
+  }, [open]);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -501,7 +517,7 @@ export function BotBubble() {
         style={launcherBottom === "flow" ? { position: "relative", bottom: "auto", right: "auto", margin: "12px 12px 12px auto" } : launcherBottom !== null ? { bottom: launcherBottom } : undefined}
         // colours live in globals.css keyed on data-on-call, so amber→red is a
         // slow crossfade rather than a class swap that snaps
-        className={`group launcher fixed bottom-3 right-3 z-50 flex h-12 w-12 items-center justify-center gap-0 rounded-full border p-0 hover:scale-105 active:scale-95 sm:bottom-5 sm:right-5 sm:h-14 sm:w-14 ${pathname === "/checkout" ? "" : "lg:w-auto lg:justify-start lg:gap-2.5 lg:px-4"}`}
+        className={`group launcher fixed bottom-3 right-3 z-50 h-12 w-12 items-center justify-center gap-0 rounded-full border p-0 hover:scale-105 active:scale-95 sm:bottom-5 sm:right-5 sm:h-14 sm:w-14 ${useInlineCheckoutTrigger ? "hidden sm:flex" : "flex"} ${isCheckout ? "" : "lg:w-auto lg:justify-start lg:gap-2.5 lg:px-4"}`}
       >
         {(!open || onCall) && <span className="launcher-ring" aria-hidden />}
         {onCall ? (
@@ -540,7 +556,9 @@ export function BotBubble() {
           onClick={() => setOpen(false)}
           className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm sm:hidden"
         />
-        <div role="dialog" aria-modal="true" aria-label="Chat with Gaffer" className="chat-panel gaffer-chat-panel toast-in fixed inset-x-3 top-3 bottom-3 z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-charcoal-900/95 shadow-2xl shadow-black/60 backdrop-blur-xl sm:inset-auto sm:bottom-24 sm:right-5 sm:top-auto sm:h-[74vh] sm:max-h-[640px] sm:w-[92vw] sm:max-w-sm sm:rounded-3xl">
+        <div role="dialog" aria-modal="true" aria-label="Chat with Gaffer" onKeyDown={(event) => {
+          if (returnFocusRef.current && event.key === "Escape") setOpen(false);
+        }} className="chat-panel gaffer-chat-panel toast-in fixed inset-x-3 top-3 bottom-3 z-50 flex min-h-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-charcoal-900/95 shadow-2xl shadow-black/60 backdrop-blur-xl sm:inset-auto sm:bottom-24 sm:right-5 sm:top-auto sm:h-[74vh] sm:max-h-[640px] sm:w-[92vw] sm:max-w-sm sm:rounded-3xl">
           <div className="chat-bg" aria-hidden />
           <div className="chat-scanline" aria-hidden />
 
@@ -576,7 +594,7 @@ export function BotBubble() {
                 <IconTrash className="h-4 w-4" />
               </button>
             )}
-            <button type="button" onClick={() => setOpen(false)} aria-label="Close chat"
+            <button ref={closeChatRef} type="button" onClick={() => setOpen(false)} aria-label="Close chat"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
               <IconX className="h-4 w-4" />
             </button>

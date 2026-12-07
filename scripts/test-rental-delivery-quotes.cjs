@@ -103,11 +103,11 @@ async function testCheckoutDeliveryQuoteLegs() {
     for (const status of [429, 503]) {
       global.fetch = async () => new Response(null, { status });
       const unavailable = await deliveryModule.quote.handler(checkoutDeliveryContext, { postcode: "SW1A 1AA", groups });
-      assert.deepEqual(unavailable, { ok: false, reason: "Postcode lookup is temporarily unavailable. Try again or choose pickup." });
+      assert.deepEqual(unavailable, { ok: false, retryable: true, reason: "Postcode lookup is temporarily unavailable. Try again or choose pickup." });
     }
     global.fetch = async () => { throw new DOMException("Provider timed out", "TimeoutError"); };
     const timeout = await deliveryModule.quote.handler(checkoutDeliveryContext, { postcode: "SW1A 1AA", groups });
-    assert.deepEqual(timeout, { ok: false, reason: "Postcode lookup is temporarily unavailable. Try again or choose pickup." });
+    assert.deepEqual(timeout, { ok: false, retryable: true, reason: "Postcode lookup is temporarily unavailable. Try again or choose pickup." });
   } finally {
     global.fetch = previousFetch;
   }

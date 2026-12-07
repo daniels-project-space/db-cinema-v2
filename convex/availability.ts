@@ -644,13 +644,22 @@ export const forCheckoutTimeSlots=query({
   const empty={pickupSlots:[] as string[],returnSlots:[] as string[],pickupBoundarySlots:[] as string[],returnBoundarySlots:[] as string[],validPairs:[] as Array<{pickupTime:string;returnTime:string}>,unavailableLineIndices:[] as number[],stockStatus:"fresh" as const};
   if(!items.length)return empty;
   if(items.length>100)throw Error("Invalid basket time request");
+  // Every pickup/return pair reuses the same London clocks for each date.
+  const clockInstants=new Map<string,number>();
+  const instant=(date:number,time:string)=>{
+   const key=`${date}|${time}`;
+   let at=clockInstants.get(key);
+   if(at===undefined){at=londonRentalInstant(date,time);clockInstants.set(key,at);}
+   return at;
+  };
+  const full=[];
   for(const item of items){
-   stockWindow({start:item.start,end:item.end},false);
+   full.push(stockWindow({start:item.start,end:item.end},false,instant));
    if(!Number.isSafeInteger(item.qty??1)||(item.qty??1)<1||(item.qty??1)>100)throw Error("Invalid cart quantity");
   }
   if(!await hasFreshSharedStock(ctx))return {...empty,stockStatus:"refresh_required" as const};
   const precision=await stockTimePrecision(ctx),records=new Map<string,any>(),requirements=new Map<string,number>();
-  const full=items.map(i=>stockWindow({start:i.start,end:i.end},false)),lo=Math.min(...full.map(w=>w.start)),hi=Math.max(...full.map(w=>w.end));
+  const lo=Math.min(...full.map(w=>w.start)),hi=Math.max(...full.map(w=>w.end));
   const unavailableLineIndices:number[]=[];
   for(const [index,i] of items.entries()){
    const l=records.get(String(i.listingId))??await ctx.db.get(i.listingId);records.set(String(i.listingId),l);
@@ -662,13 +671,7 @@ export const forCheckoutTimeSlots=query({
   for(const uid of requirements.keys())pools.set(uid,{owned:inventoryCapacity(await ctx.db.get(uid as any) as any)??0,occupied:await unitReservations(ctx,uid,lo,hi)});
   const pickups=new Set<string>(),returns=new Set<string>(),allPickup=new Set<string>(),allReturn=new Set<string>();
   const windows=new Map<string,ReturnType<typeof stockWindow>>();
-  const pickupAfter=Date.now(),clockInstants=new Map<string,number>();
-  const instant=(date:number,time:string)=>{
-   const key=`${date}|${time}`;
-   let at=clockInstants.get(key);
-   if(at===undefined){at=londonRentalInstant(date,time);clockInstants.set(key,at);}
-   return at;
-  };
+  const pickupAfter=Date.now();
   const validPairs:Array<{pickupTime:string;returnTime:string}>=[];
   const fits=(first:string,last:string,boundary?:"pickup"|"return")=>{
    const demand=new Map<string,Iv[]>();let valid=true;
@@ -685,7 +688,7 @@ export const forCheckoutTimeSlots=query({
     const listing=records.get(String(i.listingId));
     const minimumDays=listing.minimumRentalDays??1;
     if(!isRentalDayCount(minimumDays)||minimumDays>1&&billableRentalDays(instant(i.end,request.returnTime)-pickupAt)<minimumDays)return false;
-    const key=JSON.stringify([i.start,i.end,request.pickupTime,request.returnTime]);const window=windows.get(key)??stockWindow(request,precision);windows.set(key,window);for(const c of listing.components){const uid=String(c.inventoryUnitId);demand.set(uid,[...(demand.get(uid)??[]),{...window,qty:c.qty*(i.qty??1)}]);}}}catch{valid=false;}
+    const key=JSON.stringify([i.start,i.end,request.pickupTime,request.returnTime]);const window=windows.get(key)??stockWindow(request,precision,instant);windows.set(key,window);for(const c of listing.components){const uid=String(c.inventoryUnitId);demand.set(uid,[...(demand.get(uid)??[]),{...window,qty:c.qty*(i.qty??1)}]);}}}catch{valid=false;}
    if(!valid)return false;
    for(const [uid,lines]of demand){const pool=pools.get(uid)!;if(lines.some(line=>peak(overlappingIntervals([...pool.occupied,...lines],line.start,line.end,true))>pool.owned)){valid=false;break;}}
    return valid;

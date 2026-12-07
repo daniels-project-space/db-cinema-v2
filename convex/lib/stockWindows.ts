@@ -9,9 +9,9 @@ export async function stockTimePrecision(ctx:any):Promise<boolean> {
  if(stockQuarantineEnabled() && !await hasFreshSharedStock(ctx))return false;
  try{const p=JSON.parse(state?.cursor??"null");return state?.status==="ok"&&p?.version===2&&p.turnaroundBufferMinutes===60&&Number.isSafeInteger(p.checkedAt)&&p.checkedAt<=Date.now()+60000&&Date.now()-p.checkedAt<=5*60000;}catch{return false;}
 }
-export function stockWindow(input:RentalWindowInput,precise:boolean) {
+export function stockWindow(input:RentalWindowInput,precise:boolean,resolveInstant?:typeof londonRentalInstant) {
  if(input.start%STOCK_DAY!==0||input.end%STOCK_DAY!==0)throw Error("Rental dates must be UTC-midnight labels");
- const window=rentalWindow(input,precise);
+ const window=rentalWindow(input,precise,resolveInstant);
  return {...window,end:window.end+3600000,turnaroundBufferMinutes:60};
 }
 /** Legacy UTC wall labels never support intraday release. */
