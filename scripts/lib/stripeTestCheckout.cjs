@@ -49,7 +49,12 @@ async function payTestCheckout(url,stripe,sessionId){
   await type(embeddedForm?'name':'billingName','Synthetic Renter');
   await type(embeddedForm?'postalCode':'billingPostalCode','WC2N 5EJ');
   await form.evaluate(`(()=>{const b=document.querySelector('button[type="submit"]');if(!b)throw Error('Missing Stripe test submit');b.click()})()`);
-  for(let i=0;i<90;i++){const session=await stripe.checkout.sessions.retrieve(sessionId);if(session.status==='complete'&&session.payment_status==='paid')return session;await wait(1000)}
+  for(let i=0;i<90;i++){
+   const session=await stripe.checkout.sessions.retrieve(sessionId);
+   const cardSetupCompleted=session.mode==='setup'&&session.payment_status==='no_payment_required';
+   if(session.status==='complete'&&(session.payment_status==='paid'||cardSetupCompleted))return session;
+   await wait(1000);
+  }
   throw Error('Stripe test checkout did not complete; no live money involved');
  }finally{embeddedForm?.close();client?.close();if(browser.pid)try{process.kill(-browser.pid,'SIGTERM')}catch(error){if(error.code!=='ESRCH')throw error}await new Promise(resolve=>browser.exitCode!==null||browser.signalCode!==null?resolve():browser.once('exit',resolve));await wait(500);fs.rmSync(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 }

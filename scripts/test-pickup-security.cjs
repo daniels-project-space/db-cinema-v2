@@ -62,7 +62,7 @@ class StripeFixture {
       retrieve: async (id) => sessions.get(id),
       create: async (a) => {
         events.push(["setup", a]);
-        return { id: "cs_recovery", url: "https://checkout.stripe.test/setup" };
+        return { id: "cs_recovery", url: "https://checkout.stripe.test/setup", mode: "setup", status: "open", payment_status: "no_payment_required", amount_total: null, payment_method_types: ["card"] };
       },
     },
   };

@@ -10,6 +10,8 @@ import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import { sendRentalContextEmail } from "./lib/rentalContextEmail";
+import { checkoutSessionState } from "./lib/checkoutSessionRecovery";
+import { isCardOnlyRentalSession, rentalCardMethodExclusions } from "./lib/rentalStripePaymentMethods";
 
 function stripe() {
   const key = process.env.STRIPE_SECRET_KEY;
@@ -335,17 +337,20 @@ export const updatePickupCard = action({
     const configurationId = process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID;
     if (!configurationId) throw Error("Rental card setup is temporarily unavailable. Please contact us.");
     const configuration = await sb.paymentMethodConfigurations.retrieve(configurationId);
-    if (!configuration.active || configuration.card?.display_preference?.value !== "on" ||
-      [configuration.apple_pay, configuration.google_pay, configuration.link].some(method => method?.display_preference?.value !== "off"))
-      throw Error("Rental card setup requires the configured reusable card method.");
+    const excludedMethods = rentalCardMethodExclusions(configuration);
     const origin = new URL(process.env.APP_URL!).origin;
     for (const intent of retiring) {
       const released = intent.status === "canceled" ? intent : await sb.paymentIntents.cancel(intent.id, {}, { idempotencyKey: `dbc-pickup-recovery-cancel-${intent.id}` });
       if (released.status !== "canceled" || released.amount_received !== 0) throw Error("Previous card authorisation has not been released. Try again later.");
     }
     const session = await sb.checkout.sessions.create({ mode: "setup", currency: "gbp", customer: b.securityHoldCustomerId,
-      payment_method_configuration: configurationId, setup_intent_data: { metadata: { bookingId: a.bookingId, purpose: "pickup_card_recovery" } },
+      payment_method_configuration: configurationId, ...(excludedMethods.length ? { excluded_payment_method_types: excludedMethods } : {}),
+      setup_intent_data: { metadata: { bookingId: a.bookingId, purpose: "pickup_card_recovery" } },
       metadata: { pickupCardBookingId: a.bookingId }, success_url: `${origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`, cancel_url: `${origin}/account` });
+    if (!isCardOnlyRentalSession(session)) {
+      if (checkoutSessionState(session) === "open_unpaid") await sb.checkout.sessions.expire(session.id);
+      throw Error("Stripe did not confirm a card-only setup. Please try again.");
+    }
     if (!session.url) throw Error("Card setup could not start.");
     await ctx.runMutation(internal.pickupSecurity.bindRecovery, { bookingId: a.bookingId, sessionId: session.id, generation, releasedIntentId, renewalIntentId });
     return { url: session.url };

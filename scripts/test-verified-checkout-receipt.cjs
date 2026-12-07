@@ -16,6 +16,14 @@ const bookings=load('convex/bookings.ts');
   await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>({id:'pi-other',status:'succeeded',amount_received:10000,currency:'gbp'})}},session),/amount or currency/, 'a different payment cannot attest this checkout');
   await assert.rejects(()=>checkout.verifiedCheckoutReceipt({...sb,paymentIntents:{retrieve:async()=>null}},session),/amount or currency/, 'a missing provider receipt fails closed');
 
+  const setup={id:'cs-setup-receipt',mode:'setup',status:'complete',payment_status:'no_payment_required',
+    amount_total:null,currency:'gbp',payment_intent:null};
+  assert.deepEqual(await checkout.verifiedCheckoutReceipt(sb,setup),{
+    paymentIntentId:undefined,amountTotalPence:0,currency:'gbp',paymentStatus:'no_payment_required',
+  });
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(sb,{...setup,mode:'payment'}),/complete checkout amount/);
+  await assert.rejects(()=>checkout.verifiedCheckoutReceipt(sb,{...setup,amount_total:0,payment_intent:'pi-unexpected'}),/marked a charged checkout as unpaid/);
+
   const booking=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:session.id,total:100,currency:'GBP',checkoutExpectedAmountPence:10000,
     verificationProvider:'didit',idVerifyStatus:'required',lineItems:[]});
   const ctx={db,scheduler:{runAfter:async()=>{}}};

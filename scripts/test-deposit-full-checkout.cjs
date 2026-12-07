@@ -10,7 +10,7 @@ class StripeFixture {
  paymentMethodConfigurations={retrieve:async()=>({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
  paymentIntents={retrieve:async id=>({id,status:'succeeded',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture',...receivedPayments.get(id)})};
  paymentMethods={retrieve:async id=>({id,type:'card',customer:'cus_fixture'})};
- checkout={sessions:{create:async params=>{creates++;captured.push(params);const s={id:'cs-fixture-'+creates,status:'open',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata};sessions.set(s.id,s);return s},retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}}}};
+ checkout={sessions:{create:async params=>{creates++;captured.push(params);const s={id:'cs-fixture-'+creates,status:'open',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata,payment_method_types:['card']};sessions.set(s.id,s);return s},retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}}}};
 }
 h.setMock('stripe',{default:StripeFixture});
 h.setMock('../shared/legalDocuments',{RENTAL_DRAFT_RELEASE_READY:true});

@@ -4,7 +4,7 @@ let stripeCalls=0;
 class StripeFixture {
  constructor(){stripeCalls++}
  paymentMethodConfigurations={retrieve:async()=>({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
- checkout={sessions:{retrieve:async id=>({id, status:'open',payment_status:'unpaid',url:'https://fixture.invalid/existing-payment',metadata:{bookingId:'bookings_stock-refresh-recovery'}})}};
+ checkout={sessions:{retrieve:async id=>({id, status:'open',payment_status:'unpaid',payment_method_types:['card'],url:'https://fixture.invalid/existing-payment',metadata:{bookingId:'bookings_stock-refresh-recovery'}})}};
 }
 h.setMock('stripe',{default:StripeFixture});
 h.setMock('../shared/rentalAgreementRelease',{RENTAL_DRAFT_RELEASE_READY:true});

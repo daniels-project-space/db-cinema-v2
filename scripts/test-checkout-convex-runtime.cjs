@@ -43,7 +43,7 @@ export const seed = mutation({
 export const effects = query({
   args: {},
   handler: async (ctx) => ({
-    bookings: (await ctx.db.query("bookings").take(3)).length,
+    bookings: (await ctx.db.query("bookings").take(4)).length,
     reservations: (await ctx.db.query("reservations").take(1)).length,
     accounts: (await ctx.db.query("accounts").take(2)).length,
     stagedPhotos: (await ctx.db.query("checkout_profile_photos").take(3)).length,
@@ -52,7 +52,7 @@ export const effects = query({
 export const hostedPayment = query({
   args: { sessionId: v.string() },
   handler: async (ctx, { sessionId }) => {
-    const bookings = await ctx.db.query("bookings").take(3);
+    const bookings = await ctx.db.query("bookings").take(4);
     const booking = bookings.find(row => row.stripeCheckoutSessionId === sessionId);
     if (!booking) return null;
     const holds = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", booking._id)).take(20);
@@ -90,7 +90,15 @@ export const seedCheckoutAccount = mutation({
     });
     const token = "local-checkout-fixture-session";
     await ctx.db.insert("sessions", { token, accountId, createdAt: now, expiresAt: now + 86_400_000 });
-    return { ...profile, token };
+    return { ...profile, token, accountId };
+  },
+});
+export const seedCheckoutCredit = mutation({
+  args: { accountId: v.id("accounts") },
+  handler: async (ctx, { accountId }) => {
+    const now = Date.now();
+    return ctx.db.insert("credits", { accountId, amount: 50, remaining: 50, currency: "GBP", kind: "refund",
+      reason: "Synthetic hosted checkout credit", createdAt: now, expiresAt: now + 86_400_000, status: "active" });
   },
 });
 `;
@@ -306,10 +314,15 @@ async function main() {
           { label: "Signed-in pickup", token: signedIn.token,
             customer: { email: signedIn.email, name: signedIn.name, phone: signedIn.phone, billingAddress: signedIn.address, billingPostcode: "SW1A 2AA" },
             quoteInput: { ...pickup, items: [{ ...item, start: start + 2 * dayMs, end: start + 2 * dayMs }] } },
+          { label: "Fully credit-funded pickup", token: signedIn.token, useAccountCredit: true,
+            customer: { email: signedIn.email, name: signedIn.name, phone: signedIn.phone, billingAddress: signedIn.address, billingPostcode: "SW1A 2AA" },
+            quoteInput: { ...pickup, items: [{ ...item, start: start + 4 * dayMs, end: start + 4 * dayMs }] } },
         ];
-        for (const { label, customer, token, quoteInput } of checkouts) {
+        for (const { label, customer, token, quoteInput, useAccountCredit } of checkouts) {
           const checkoutTimes = { pickupTime: item.pickupTime, returnTime: item.returnTime };
-          const current = await quote({ ...quoteInput, ...checkoutTimes, customerEmail: customer.email, token, protection: "verify" });
+          if (useAccountCredit) await client.mutation(fixtureRef("seedCheckoutCredit"), { accountId: signedIn.accountId });
+          const current = await quote({ ...quoteInput, ...checkoutTimes, customerEmail: customer.email, token, protection: "verify", useAccountCredit });
+          if (useAccountCredit) assert.equal(current.combinedTotalDue, 0, "Credit must cover the whole third rental");
           assert.equal(typeof current.quoteProof, "string", "The actual quote must have signed payment proof");
           const upload = await fetch(site + "/checkout-profile-photo", {
             method: "POST",
@@ -324,7 +337,7 @@ async function main() {
           const checkout = {
             items: quoteInput.items, ...checkoutTimes, token, customer, fulfilment: quoteInput.fulfilment,
             address: quoteInput.address, deliveryLegs: quoteInput.deliveryLegs, deliveryPostcode: quoteInput.deliveryPostcode,
-            protection: "verify", deliveryFee: current.quotedDeliveryFee, expectedTotalDue: current.combinedTotalDue,
+            protection: "verify", useAccountCredit, deliveryFee: current.quotedDeliveryFee, expectedTotalDue: current.combinedTotalDue,
             expectedSavedCardLimit: current.savedCardLimit, expectedQuoteProof: current.quoteProof, checkoutPhotoCapability: capability,
             agreement: { name: customer.name, requestId: randomUUID(), securityHoldConsent: true,
               laterChargeConsent: true, deliveryAccepted: delivery, documents },

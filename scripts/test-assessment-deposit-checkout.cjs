@@ -2,10 +2,39 @@ const captured=[];
 const {createHash}=require('node:crypto');const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs');
 const {seedVerificationFiles}=require('./lib/verificationFiles.cjs');
 const sessions=new Map(),trace=[];let creates=0,retrieves=0,sourceOk=true,sessionStatus='open',sessionMismatch=false,transportError=false;
+let stripeIgnoresExclusions=false;
 class StripeFixture {
  static errors={StripeInvalidRequestError:class extends Error{}};
- paymentMethodConfigurations={retrieve:async()=>({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
- checkout={sessions:{create:async params=>{creates++;captured.push(params);const s={id:'cs-fixture-'+creates,status:'open',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata};sessions.set(s.id,s);return s},retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}}}};
+ paymentMethodConfigurations={retrieve:async()=>({
+  active:true,
+  card:{display_preference:{value:'on'}},
+  cartes_bancaires:{display_preference:{value:'on'}},
+  jcb:{display_preference:{value:'on'}},
+  apple_pay:{display_preference:{value:'off'}},
+  google_pay:{display_preference:{value:'off'}},
+  link:{display_preference:{value:'off'}},
+  revolut_pay:{display_preference:{value:'on'}},
+  amazon_pay:{display_preference:{value:'on'}},
+ })};
+ checkout={sessions:{create:async params=>{
+  creates++;captured.push(params);
+  const paymentTypes = stripeIgnoresExclusions ? ['card','revolut_pay'] :
+   ['card','revolut_pay','amazon_pay'].filter(method => !params.excluded_payment_method_types?.includes(method));
+  const s={id:'cs-fixture-'+creates,status:'open',payment_status:'unpaid',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata,payment_method_types:paymentTypes};
+  sessions.set(s.id,s);return s;
+ },retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}},
+ expire:async id=>{
+  trace.push('stripe.sessions.expire');
+  const session=sessions.get(id);
+  assert.equal(session.status,'open');assert.equal(session.payment_status,'unpaid');
+  const expired={...session,status:'expired'};
+  sessions.set(id,expired);
+  return expired;
+ }}};
+}
+function assertCardOnly(params, mode) {
+ assert.equal(params.mode, mode);
+ assert.deepEqual([...params.excluded_payment_method_types ?? []].sort(), ['amazon_pay','revolut_pay'], `${mode} rental checkout excludes enabled non-card methods and preserves card networks`);
 }
 h.setMock('stripe',{default:StripeFixture});
 h.setMock('../shared/legalDocuments',{RENTAL_DRAFT_RELEASE_READY:true});
@@ -171,6 +200,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   ctx.runMutation=async(ref,input)=>{if(ref==='bookings.createPending'){guardTested=true;await assert.rejects(normalMutation(ref,{...input,securityWaiverReason:'membership_checkout'}),/deposit exemption/);}return normalMutation(ref,input)};
   try{await startWithPhoto(ctx,{...signup,idVerifyStatus:'verified',verificationProvider:'manual'});}finally{ctx.runMutation=normalMutation;}
   assert(guardTested);const params=captured.at(-1),booking=h.tables.get('bookings').at(-1);
+  assertCardOnly(params,'subscription');
   assert.equal(booking.idVerifyStatus,'required','Every new checkout begins with Didit verification required');assert.equal(booking.verificationProvider,'didit','The pending booking cannot choose an alternate verification provider');
   assert.equal(booking.depositAmount,20);assert.equal(booking.securityWaiverReason,undefined);
   assert.equal(params.line_items.find(item=>item.price_data?.product_data?.name?.startsWith('Refundable security deposit')).price_data.unit_amount,2000);
@@ -312,6 +342,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   a.expectedTotalDue=quote.combinedTotalDue;a.expectedSavedCardLimit=limit;a.expectedQuoteProof=quote.quoteProof;
   await startWithPhoto(ctx,a);
   const params=captured.at(-1),booking=h.tables.get('bookings').at(-1),snapshot=JSON.parse(booking.agreementSnapshot);
+  assertCardOnly(params,'payment');
   assert.equal(params.mode,'payment');assert.equal(params.payment_intent_data.setup_future_usage,'off_session');assert.equal(params.payment_intent_data.amount,undefined,'the claim ceiling is not sent as an authorisation amount');assert.equal(params.line_items.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(quote.totalDue*100),'Stripe receives only the rental payment, never the saved-card claim ceiling');assert.equal(booking.securityPolicyVersion,policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
   assert.equal(booking.depositAmount,0);assert.equal(booking.depositHoldAmount,0);assert.equal(booking.savedCardLimit,limit);assert.equal(booking.securityHoldPolicyVersion,undefined);assert.equal(h.load('shared/savedCardSecurity.ts').assertSavedCardConsent(booking),limit);
   assert(!params.line_items.some(line=>line.price_data.product_data.name.startsWith('Refundable security deposit')));assert.equal(snapshot.version,legal.IMMEDIATE_CLAIM_LEGAL_VERSION);
@@ -322,6 +353,33 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  const staleLimitArgs=structuredClone(args);staleLimitArgs.customer.email='setup-intent-stale-limit@example.invalid';staleLimitArgs.items[0].deposit=3999.99;staleLimitArgs.items[0].start+=290*86400000;staleLimitArgs.items[0].end+=290*86400000;staleLimitArgs.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);staleLimitArgs.agreement.requestId='fixture-immediate-stale-limit';
  const staleLimitQuote=await checkout.priceQuote.handler(ctx,{items:staleLimitArgs.items,customerEmail:staleLimitArgs.customer.email,fulfilment:'pickup',pickupTime:staleLimitArgs.pickupTime,returnTime:staleLimitArgs.returnTime});staleLimitArgs.expectedTotalDue=staleLimitQuote.combinedTotalDue;staleLimitArgs.expectedSavedCardLimit=200;staleLimitArgs.expectedQuoteProof=staleLimitQuote.quoteProof;
  const providerCallsBeforeStaleLimit=captured.length;await assert.rejects(startWithPhoto(ctx,staleLimitArgs),/equipment value or saved-card limit changed/i);assert.equal(captured.length,providerCallsBeforeStaleLimit,'a stale £200 claim ceiling cannot start a checkout below the £4,000 band');
+ const unsafeArgs=structuredClone(staleLimitArgs);
+ unsafeArgs.customer.email='unsafe-stripe-response@example.invalid';
+ unsafeArgs.agreement.requestId='fixture-unsafe-stripe-response';
+ const unsafeQuote=await checkout.priceQuote.handler(ctx,{
+  items:unsafeArgs.items,customerEmail:unsafeArgs.customer.email,fulfilment:'pickup',
+  pickupTime:unsafeArgs.pickupTime,returnTime:unsafeArgs.returnTime,
+ });
+ Object.assign(unsafeArgs,{expectedTotalDue:unsafeQuote.combinedTotalDue,expectedSavedCardLimit:unsafeQuote.savedCardLimit,expectedQuoteProof:unsafeQuote.quoteProof});
+ const unsafeTraceStart=trace.length;
+ stripeIgnoresExclusions=true;
+ try{
+  await assert.rejects(startWithPhoto(ctx,unsafeArgs),error=>error?.data?.code==='CHECKOUT_TERMS_CHANGED'&&
+   error?.data?.freshAcceptanceRequired===true&&/previous payment link was closed/i.test(error.data.message));
+ }finally{stripeIgnoresExclusions=false;}
+ assertCardOnly(captured.at(-1),'payment');
+ const unsafeBooking=h.tables.get('bookings').at(-1);
+ assert.equal(unsafeBooking.guestEmail,unsafeArgs.customer.email);
+ assert.equal(unsafeBooking.status,'cancelled');
+ const unsafeSession=sessions.get(unsafeBooking.stripeCheckoutSessionId);
+ assert.deepEqual(unsafeSession.payment_method_types,['card','revolut_pay']);
+ assert.equal(unsafeSession.status,'expired');
+ assert.equal(unsafeSession.payment_status,'unpaid');
+ const unsafeTrace=trace.slice(unsafeTraceStart);
+ const binding=unsafeTrace.indexOf('bookings.bindCheckoutSession'),expiration=unsafeTrace.indexOf('stripe.sessions.expire');
+ assert(binding>=0&&binding<expiration&&expiration<unsafeTrace.indexOf('bookings.expireUnpaidPending'));
+ assert(!h.tables.get('reservations').some(row=>row.bookingId===unsafeBooking._id),'Provider-confirmed expiry releases the unsafe checkout reservation');
+ console.log('PASS Stripe returning Revolut Pay despite exclusions cannot expose a fresh checkout URL.');
  const setupIntentTerms=h.load('shared/legalDocuments.ts').LEGAL_ARCHIVE[legal.IMMEDIATE_CLAIM_LEGAL_VERSION]['deposit-agreement'].sections.map(section=>section.p).join(' ');
  assert.match(setupIntentTerms,/below £1,000/);assert.match(setupIntentTerms,/one off-session collection attempt using the saved card/);assert.match(setupIntentTerms,/Before any card attempt, an authorised team member records the specific permitted reason, evidence and amount, and we send a final itemised claim invoice/);assert.match(setupIntentTerms,/within 30 days after the recorded return/);assert.doesNotMatch(setupIntentTerms,/at least seven days/);assert.doesNotMatch(setupIntentTerms,/may happen immediately after notice/);assert.match(setupIntentTerms,/Insurance claims and any policy excess are separate from this saved-card permission/);assert.match(setupIntentTerms,/No amount is automatically charged for an on-time return/);
  const creditAccount=h.put('accounts',{email:'setup-intent-zero@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_zero'}),creditToken='setup-intent-zero-token';
@@ -329,6 +387,7 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
  const zeroArgs=structuredClone(args);zeroArgs.token=creditToken;zeroArgs.customer.email=creditAccount.email;zeroArgs.useAccountCredit=true;zeroArgs.items[0].start+=280*86400000;zeroArgs.items[0].end+=280*86400000;zeroArgs.agreement.documents=legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);zeroArgs.agreement.requestId='fixture-immediate-claim-zero-due';
  const zeroQuote=await checkout.priceQuote.handler(ctx,{items:zeroArgs.items,token:creditToken,customerEmail:creditAccount.email,fulfilment:'pickup',pickupTime:zeroArgs.pickupTime,returnTime:zeroArgs.returnTime,useAccountCredit:true});assert.equal(zeroQuote.totalDue,0);zeroArgs.expectedTotalDue=zeroQuote.combinedTotalDue;zeroArgs.expectedSavedCardLimit=zeroQuote.savedCardLimit;zeroArgs.expectedQuoteProof=zeroQuote.quoteProof;
  await startWithPhoto(ctx,zeroArgs);const zeroParams=captured.at(-1),zeroBooking=h.tables.get('bookings').at(-1);assert.equal(zeroParams.mode,'setup');assert(zeroParams.setup_intent_data?.metadata?.securityPolicyVersion===policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);assert.equal(zeroParams.setup_intent_data?.metadata?.savedCardLimitPence,String(Math.round(zeroQuote.savedCardLimit*100)));assert.equal(zeroParams.setup_intent_data?.amount,undefined,'SetupIntent records consent metadata but has no £200 authorisation amount');assert.equal(zeroBooking.depositAmount,0);assert.equal(zeroBooking.depositHoldAmount,0);assert.equal(zeroBooking.savedCardLimit,zeroQuote.savedCardLimit);assert.equal(zeroParams.line_items,undefined);
+ assertCardOnly(zeroParams,'setup');
  const trialAccount=h.put('accounts',{email:'setup-intent-trial@example.invalid',emailVerifiedAt:Date.now(),stripeCustomerId:'cus_trial'}),trialToken='setup-intent-trial-token';h.put('sessions',{token:trialToken,accountId:trialAccount._id,expiresAt:Date.now()+86400000});
  await checkout.startMembership.handler(ctx,{token:trialToken,tier:'plus',origin:'https://fixture.invalid',intro:'trial',termsVersion:h.load('shared/membership.ts').MEMBERSHIP_TERMS_VERSION,requestId:'setup-intent-trial-checkout'});
  const trialParams=captured.at(-1);assert.equal(trialParams.mode,'subscription');assert.equal(trialParams.payment_method_collection,'always');assert.equal(trialParams.subscription_data.trial_period_days,7);assert.equal(trialParams.subscription_data.trial_settings.end_behavior.missing_payment_method,'cancel');

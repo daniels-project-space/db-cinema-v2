@@ -200,7 +200,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     paymentIntents = {retrieve: async id => ({id,status:'succeeded',amount_received:stripeSession.amount_total,currency:'gbp',customer:'cus_fixture',setup_future_usage:'off_session',payment_method:'pm_fixture'})};
     paymentMethods = {retrieve: async id => ({id,type:'card',customer:'cus_fixture'})};
     paymentMethodConfigurations = {retrieve: async () => ({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
-    checkout = {sessions:{create:async params => {stripeParams=params; stripeCreates++; return stripeSession={id:`cs_fixture_${stripeCreates}`,url:'https://fixture.invalid/pay',status:'open',payment_status:'unpaid',metadata:params.metadata};},retrieve:async()=>stripeSession}};
+    checkout = {sessions:{create:async params => {stripeParams=params; stripeCreates++; return stripeSession={id:`cs_fixture_${stripeCreates}`,url:'https://fixture.invalid/pay',status:'open',payment_status:'unpaid',payment_method_types:['card'],metadata:params.metadata};},retrieve:async()=>stripeSession}};
   }
   setMock('stripe', {default:StripeFixture});
   setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});

@@ -93,6 +93,7 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
     : "Configure the sandbox with an active Card on and Apple Pay, Google Pay and Link off");
 
   const events = new Map();
+  const forwardStatus = new Map();
   const relay = http.createServer(async (req, res) => {
     try {
       if (req.method === "GET" && req.url.startsWith("/checkout/success?")) {
@@ -108,6 +109,7 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
       assert.equal(event.type, "checkout.session.completed");
       const sig = req.headers["stripe-signature"];
       const response = await fetch(site + "/stripe-webhook", { method: "POST", headers: { "stripe-signature": sig }, body });
+      forwardStatus.set(event.data.object.id, response.status);
       if (response.ok) events.set(event.data.object.id, { body, sig, event });
       res.writeHead(response.status).end();
     } catch { res.writeHead(500).end(); }
@@ -167,18 +169,42 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
       const hosted = new URL(url);
       assert(hosted.origin === "https://checkout.stripe.com" && hosted.pathname.includes(sessionId), "Checkout must use the authentic Stripe hosted session");
       assert.match(sessionId, /^cs_test_/);
+      const session = await stripe.checkout.sessions.retrieve(sessionId);
+      assert.equal(session.livemode, false);
+      assert.deepEqual(session.payment_method_types, ["card"], "Stripe must expose only a reusable card before payment");
       await payTestCheckout(url, stripe, sessionId);
     },
     async assertPaid(sessionId, expectedPence, snapshot) {
       assert.match(sessionId, /^cs_test_/);
-      const { event, body, sig } = await until(() => events.get(sessionId), "Authentic Stripe webhook did not reach isolated Convex");
+      const { event, body, sig } = await until(() => {
+        const status = forwardStatus.get(sessionId);
+        if (status && !events.has(sessionId)) throw Error(`Isolated Convex rejected the authentic Stripe webhook (HTTP ${status})`);
+        if (listener.exitCode !== null) throw Error(`Isolated Stripe CLI listener exited during payment (code ${listener.exitCode})`);
+        return events.get(sessionId);
+      }, "Authentic Stripe webhook did not reach isolated Convex");
       const session = await stripe.checkout.sessions.retrieve(sessionId);
       assert.equal(session.livemode, false);
+      assert.deepEqual(session.payment_method_types, ["card"]);
       assert.equal(session.status, "complete");
-      assert.equal(session.payment_status, "paid");
       assert.equal(session.currency, "gbp");
-      assert.equal(session.amount_total, expectedPence);
-      assert.equal(event.data.object.amount_total, expectedPence);
+      if (expectedPence === 0) {
+        assert.equal(session.mode, "setup");
+        assert.equal(session.payment_status, "no_payment_required");
+        assert.equal(session.amount_total, null);
+        assert.equal(event.data.object.amount_total, null);
+        assert.equal(session.payment_intent, null);
+        const setup = await stripe.setupIntents.retrieve(session.setup_intent);
+        assert.equal(setup.status, "succeeded");
+        assert.equal(setup.usage, "off_session");
+        assert.equal(setup.customer, session.customer);
+        const card = await stripe.paymentMethods.retrieve(setup.payment_method);
+        assert.equal(card.type, "card");
+        assert.equal(card.customer, session.customer);
+      } else {
+        assert.equal(session.payment_status, "paid");
+        assert.equal(session.amount_total, expectedPence);
+        assert.equal(event.data.object.amount_total, expectedPence);
+      }
       const state = await snapshot();
       assert.equal(state.status, "pending_verification", "Payment must hold stock without confirming unverified rental");
       assert.equal(state.checkoutPaid, true);
@@ -188,7 +214,8 @@ async function startHostedStripe(site, setSecret, set, { expectConfigurationReje
       const response = await fetch(site + "/stripe-webhook", { method: "POST", headers: { "stripe-signature": sig }, body });
       assert.equal(response.status, 200);
       assert.deepEqual(await snapshot(), state, "Replayed authentic Stripe event changed the paid booking or held stock");
-      console.log(`PASS isolated Stripe test mode: hosted Checkout paid ${expectedPence} pence GBP, webhooks recorded payment as pending verification, and signed replay preserved booking and stock state.`);
+      const outcome = expectedPence === 0 ? "saved a card without charging" : `paid ${expectedPence} pence GBP`;
+      console.log(`PASS isolated Stripe test mode: hosted Checkout ${outcome}, webhooks kept the booking pending verification, and signed replay preserved booking and stock state.`);
     },
   };
 }

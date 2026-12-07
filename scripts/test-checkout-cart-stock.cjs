@@ -5,7 +5,7 @@ class StripeFixture {
  static errors={StripeInvalidRequestError:class extends Error{}};
  constructor(){constructors++}
  paymentMethodConfigurations={retrieve:async()=>({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
- checkout={sessions:{create:async params=>{creates++;return {id:'cs-fixture-'+creates,url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata}}}};
+ checkout={sessions:{create:async params=>{creates++;return {id:'cs-fixture-'+creates,url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata,payment_method_types:['card']}}}};
 }
 h.setMock('stripe',{default:StripeFixture});
 h.setMock('../shared/rentalAgreementRelease',{RENTAL_DRAFT_RELEASE_READY:true});

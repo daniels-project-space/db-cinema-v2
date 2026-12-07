@@ -25,6 +25,31 @@ const {checkoutStartDestination}=load('src/lib/checkoutStartResult.ts');
   assert.equal(checkoutSessionState({id:'cs-already-paid',status:'complete',payment_status:'paid'}),'paid');
   for(const status of ['open','expired',null])assert.equal(checkoutSessionState({id:'cs-inconsistent',status,payment_status:'paid'}),'indeterminate');
   assert.equal(checkoutSessionState({id:'cs-zero-paid',status:'complete',payment_status:'no_payment_required'}),'paid');
+  const openSetup={id:'cs-zero-setup',mode:'setup',status:'open',payment_status:'no_payment_required',amount_total:null};
+  const expiredSetup={...openSetup,status:'expired'};
+  const completedSetup={...openSetup,status:'complete',setup_intent:'seti-zero-setup'};
+  assert.equal(checkoutSessionState(openSetup),'open_unpaid');
+  assert.equal(checkoutSessionState(expiredSetup),'expired_unpaid');
+  assert.equal(checkoutSessionState(completedSetup),'paid');
+  for(const mode of ['payment','subscription']) {
+    for(const session of [openSetup,expiredSetup]) {
+      assert.equal(checkoutSessionState({...session,mode}),'indeterminate');
+    }
+  }
+  const setupReleases=[];
+  const expireSetup=await expireUnpaidCheckoutSession({session:openSetup,
+    expireStripe:async id=>{assert.equal(id,openSetup.id);return expiredSetup;},
+    retrieveStripe:async()=>{throw Error('Confirmed setup expiry needs no provider reread');},
+    expireBooking:async (...args)=>{setupReleases.push(args);return true;},
+  });
+  assert.deepEqual(expireSetup,{state:'expired_unpaid',session:expiredSetup,bookingExpired:true});
+  assert.deepEqual(setupReleases,[[openSetup.id,'expired','unpaid']]);
+  const setupRace=await expireUnpaidCheckoutSession({session:openSetup,
+    expireStripe:async()=>completedSetup,
+    retrieveStripe:async()=>{throw Error('Confirmed setup completion needs no provider reread');},
+    expireBooking:async()=>{throw Error('Completed setup must be reconciled, never expired');},
+  });
+  assert.deepEqual(setupRace,{state:'paid',session:completedSetup,bookingExpired:false});
   assert.equal(checkoutStartDestination({url:'https://checkout.example.test/session'}),'https://checkout.example.test/session');
   assert.equal(checkoutStartDestination({bookingId:'booking-fixture',alreadyPaid:true,sessionId:'cs-paid-race'}),'/checkout/success?session_id=cs-paid-race');
   assert.equal(checkoutStartDestination({bookingId:'booking-fixture',alreadyPaid:true,sessionId:'cs+paid/race'}),'/checkout/success?session_id=cs%2Bpaid%2Frace');

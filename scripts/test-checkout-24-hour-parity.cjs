@@ -4,7 +4,7 @@ let sessionParams;
 class StripeFixture {
   static errors = { StripeInvalidRequestError: class extends Error {} };
   paymentMethodConfigurations = { retrieve: async () => ({ active: true, card: { display_preference: { value: "on" } }, apple_pay: { display_preference: { value: "off" } }, google_pay: { display_preference: { value: "off" } }, link: { display_preference: { value: "off" } } }) };
-  checkout = { sessions: { create: async params => { sessionParams = params; return { id: "cs-test", url: "https://fixture.invalid/pay", metadata: params.metadata }; } } };
+  checkout = { sessions: { create: async params => { sessionParams = params; return { id: "cs-test", url: "https://fixture.invalid/pay", status: "open", payment_status: "unpaid", payment_method_types: ["card"], metadata: params.metadata }; } } };
 }
 h.setMock("stripe", { default: StripeFixture });
 h.setMock("../shared/rentalAgreementRelease", { RENTAL_DRAFT_RELEASE_READY: true });
