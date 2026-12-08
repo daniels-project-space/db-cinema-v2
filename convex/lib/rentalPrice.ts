@@ -206,10 +206,13 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
     throw new Error("Use your signed-in account email for this booking, or sign out to book as a guest.");
   const emailAccount: any = customerEmail ? await ctx.runQuery(internal.accounts._byEmail, {email: customerEmail}) : null;
   if (emailAccount?.blockedAt != null) throw Error("This account is blocked. Contact DB Cinema Rentals.");
-  if (a.selectedMembership && membershipActiveNow(acct)) throw Error("Manage your existing membership in account settings.");
+  if (a.selectedMembership && membershipActiveNow(acct))
+    throw new ConvexError({ code: "CHECKOUT_MEMBERSHIP_ALREADY_ACTIVE", message: "Manage your existing membership in account settings." });
   const selected = a.selectedMembership ? tierByKey(a.selectedMembership.tier) : undefined;
-  if (a.selectedMembership && !selected) throw Error("Unknown membership plan.");
-  if (a.selectedMembership && a.selectedMembership.intro !== "none" && acct?.membershipIntroUsed) throw Error("Your introductory offer has already been used.");
+  if (a.selectedMembership && !selected)
+    throw new ConvexError({ code: "CHECKOUT_MEMBERSHIP_PLAN_UNAVAILABLE", message: "That membership plan is unavailable. Remove it from your basket or select a current plan." });
+  if (a.selectedMembership && a.selectedMembership.intro !== "none" && acct?.membershipIntroUsed)
+    throw new ConvexError({ code: "CHECKOUT_MEMBERSHIP_INTRO_USED", message: "Your introductory offer has already been used." });
   const membershipFee = selected && a.selectedMembership?.intro !== "trial" ? selected.monthlyGbp : 0;
   // A membership added here earns credit now; recurring perks start after this booking.
   const member = !selected && membershipRentalBenefitsActiveNow(acct) ? tierByKey(membershipTierFor(acct)) : null;

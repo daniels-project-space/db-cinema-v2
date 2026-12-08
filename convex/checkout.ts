@@ -126,7 +126,10 @@ function stripe() {
  * A previously reserved membership checkout is allowed to finish its original accepted terms. */
 export function assertRentalBasketTrialAllowed(intro: string | undefined, existingReservation: boolean) {
   if (intro === "trial" && !existingReservation)
-    throw new Error("The free membership trial can only be started from the Memberships page, not added to a rental basket.");
+    throw new ConvexError({
+      code: "CHECKOUT_MEMBERSHIP_TRIAL_UNAVAILABLE",
+      message: "The free membership trial can only be started from the Memberships page, not added to a rental basket.",
+    });
 }
 
 /** Preview the same authoritative calculation used when creating the Stripe session. */
@@ -160,6 +163,7 @@ export const priceQuote = action({
     const checkoutSettings = await ctx.runQuery(api.settings.get, {});
     if (checkoutSettings.rentalCheckoutEnabled !== true)
       throw new ConvexError({ code: "CHECKOUT_PAUSED", message: RENTAL_CHECKOUT_PAUSED_MESSAGE });
+    assertRentalBasketTrialAllowed(a.selectedMembership?.intro, false);
     const deliveryAddressGate = checkoutDeliveryQuoteAddressGate(a.fulfilment, a.address, a.deliveryPostcode);
     const priceOptions: RentalPriceOptions = {
       allowIncompleteDeliveryAddress: deliveryAddressGate.allowIncompleteAddressEstimate,
@@ -254,6 +258,7 @@ export const deliveryBenefitPreview = action({
     if (!args.token || !process.env.DELIVERY_PREVIEW_SECRET || process.env.DELIVERY_PREVIEW_SECRET.length<32) throw Error("Delivery preview unavailable.");
     const account=await ctx.runQuery(internal.accounts._byToken,{token:args.token});
     if (!account || !(await ctx.runMutation((internal as any).delivery.allowBenefitPreview,{token:args.token}))) throw Error("Delivery preview unavailable.");
+    assertRentalBasketTrialAllowed(args.selectedMembership?.intro, false);
     const postcode=normalizeDeliveryPostcode(args.deliveryPostcode??"");
     const scheduled = normalizeCheckoutRentalTimes(args);
     const groups=groupDeliveryItems(scheduled.items.map(item=>({...item,listingId:String(item.listingId)})), args.deliveryPricingVersion === TIMED_DELIVERY_PRICING_VERSION);
