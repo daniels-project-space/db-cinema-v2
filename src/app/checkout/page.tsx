@@ -1312,7 +1312,7 @@ export default function CheckoutPage() {
                 <strong>{fulfilment === "pickup" ? "Pick up in Trafalgar Square" : deliveryLegs === "one_way" ? "One-way delivery · return in Trafalgar Square" : "Delivery + collection"}</strong>
               </div>
               <CheckoutAccessoryOffers items={items} />
-              <section aria-label="Rental price breakdown" data-testid="checkout-calculation" className="text-sm">
+              <section aria-label="Rental price breakdown" data-testid="checkout-calculation" data-quote-current={currentQuote ? "true" : "false"} className="text-sm">
                 <ul data-testid="checkout-itemized-subtotal" className="mt-4 flex min-w-0 list-none flex-col gap-2 p-0">
                   {items.map((item, index) => {
                     const pricedItem = currentQuote?.items[index];
