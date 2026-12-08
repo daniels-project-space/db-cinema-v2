@@ -1438,6 +1438,7 @@ export convex/lib/adminGoogleProvider.ts:adminGoogleProvider
 export convex/lib/adminLateLedger.ts:adminLateBillingLines
 export convex/lib/adminPush.ts:acknowledgeOwnerNotificationPage
 export convex/lib/adminPush.ts:acknowledgeOwnerNotifications
+export convex/lib/adminPush.ts:currentGafferResumeFailure
 export convex/lib/adminPush.ts:gafferHandledStillCurrent
 export convex/lib/adminPush.ts:isOwnerChatNotification
 export convex/lib/adminPush.ts:managerPrimaryAlert
@@ -2918,6 +2919,7 @@ export convex/adminNotifications.ts:beforeDelivery
 export convex/adminPushDelivery.ts:rmv2SyncPushTag
 export convex/lib/rmv2SyncQueue.ts:Rmv2SyncIncidentStage
 export convex/lib/rmv2SyncQueue.ts:isCanonicalRmv2SyncIncidentNotification
+export convex/lib/rmv2SyncQueue.ts:isRmv2SyncProgressNotice
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentEventKeys
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentGeneration
 export convex/lib/rmv2SyncQueue.ts:rmv2SyncIncidentNotifications
