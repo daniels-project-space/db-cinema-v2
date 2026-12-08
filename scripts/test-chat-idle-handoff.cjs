@@ -327,7 +327,12 @@ async function offerHumanForLatestRenter(bookingId) {
     assert.equal(orphan.gafferResumeRecoveryAt, Number.MAX_SAFE_INTEGER, "missing ownership is quarantined instead of blocking the batch");
     assert.equal(validThread.gafferResumeRecoveryAttempts, 1, "another valid handoff in the same batch is still scheduled");
     const orphanNotice = (tables.get("admin_notifications") ?? []).find(row => row.eventKey === `gaffer-resume-failure:${orphan._id}:0`);
-    assert(orphanNotice && !orphanNotice.accountId && !orphanNotice.bookingId, "an orphan alert does not expose a misbound conversation");
+    assert.equal(orphanNotice, undefined, "an orphaned handoff does not create an unactionable alert");
+    const restrictedAccount = put("accounts", { email: "restricted-handoff@test.invalid", blockedAt: now });
+    const restrictedThread = put("chat_threads", { accountId: restrictedAccount._id, escalated: true, updatedAt: now - GAFFER_AUTO_RESUME_MS, gafferResumeRecoveryAt: now, gafferResumeRecoveryAttempts: 3 });
+    await recoverWatchdog();
+    assert.equal(restrictedThread.gafferResumeRecoveryAt, Number.MAX_SAFE_INTEGER);
+    assert(!(tables.get("admin_notifications") ?? []).some(row => row.eventKey === `gaffer-resume-failure:${restrictedThread._id}:0`), "exhaustion for a restricted account also stays silent");
     const faultAccount = put("accounts", { email: "watchdog-fault@test.invalid" });
     const faultThread = put("chat_threads", { accountId: faultAccount._id, escalated: true, updatedAt: now - GAFFER_AUTO_RESUME_MS, gafferResumeRecoveryAt: now });
     const independentAccount = put("accounts", { email: "watchdog-independent@test.invalid" });
@@ -362,7 +367,7 @@ async function offerHumanForLatestRenter(bookingId) {
     await chat.recoverGafferAutoResume.handler(ctx, {});
     assert.equal(faultThread.gafferResumeRecoveryAt, Number.MAX_SAFE_INTEGER, "a consistently crashing child is quarantined by the coordinator after three attempts");
     const faultNotice = (tables.get("admin_notifications") ?? []).find(row => row.eventKey === `gaffer-resume-failure:${faultThread._id}:0`);
-    assert(faultNotice && faultNotice.kind === "gaffer_resume_failure" && !faultNotice.accountId, "permanent child failure produces an unlinked owner alert without reading the broken row's owner");
+    assert(faultNotice && faultNotice.kind === "gaffer_resume_failure" && !faultNotice.accountId, "a verified current owner still receives one unlinked alert if the worker repeatedly fails");
     const freshAccount = put("accounts", { email: "watchdog-fresh-human@test.invalid" });
     const freshThread = put("chat_threads", { accountId: freshAccount._id, escalated: true, updatedAt: now - GAFFER_AUTO_RESUME_MS, gafferResumeRecoveryAt: now });
     const beforeFreshDispatch = scheduled.length;
@@ -385,9 +390,9 @@ async function offerHumanForLatestRenter(bookingId) {
     assert.equal(changedThread.escalated, true);
     assert.equal(changedThread.gafferResumeRecoveryAt, Number.MAX_SAFE_INTEGER);
     const transferNotice = (tables.get("admin_notifications") ?? []).find(row => row.eventKey === `gaffer-resume-failure:${changedThread._id}:${changedThread.gafferGeneration ?? 0}`);
-    assert(transferNotice && !transferNotice.accountId && !transferNotice.bookingId, "a transferred rental is not linked in the alert");
+    assert.equal(transferNotice, undefined, "a transferred rental does not alert the old handoff");
     await chat.autoResumeGaffer.handler(ctx, changedTimer);
-    assert.equal((tables.get("admin_notifications") ?? []).filter(row => row.eventKey === transferNotice.eventKey).length, 1, "replaying an invalidated timer does not duplicate its alert");
+    assert(!(tables.get("admin_notifications") ?? []).some(row => row.eventKey.startsWith(`gaffer-resume-failure:${changedThread._id}:`)), "replaying an invalidated timer stays silent");
     const blockedAccount = put("accounts", { email: "blocked-resume@test.invalid" });
     await rentalChat.setHandler.handler(ctx, { token: "fixture-admin", accountId: blockedAccount._id, gaffer: false });
     const blockedTimer = latestTimer()[2];

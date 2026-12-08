@@ -1,4 +1,6 @@
 import { internal } from "../_generated/api";
+import { accountForRental } from "./rentalAccount";
+import { isRmv2SyncProgressNotice } from "./rmv2SyncQueue";
 
 /** Browser-owned push services only: never send credentials to an arbitrary URL. */
 export function validatePushSubscription(endpoint: string, p256dh: string, auth: string) {
@@ -28,7 +30,24 @@ export function managerPrimaryAlert(kind: string) {
   return MANAGER_PRIMARY_ALERT_KINDS.has(kind);
 }
 
+export async function currentGafferResumeFailure(ctx: any, eventKey: string) {
+  const match = /^gaffer-resume-failure:([^:]+):(\d+)$/.exec(eventKey);
+  const threadId = match ? ctx.db.normalizeId("chat_threads", match[1]) : null;
+  const thread = threadId ? await ctx.db.get(threadId) : null;
+  if (!thread?.escalated || thread.gafferResumeRecoveryAt !== Number.MAX_SAFE_INTEGER ||
+      (thread.gafferGeneration ?? 0) !== Number(match?.[2])) return null;
+  const account = await ctx.db.get(thread.accountId);
+  if (!account || account.blockedAt != null) return null;
+  if (thread.bookingId) {
+    const rental = await ctx.db.get(thread.bookingId);
+    if (!rental || (await accountForRental(ctx, rental))?._id !== account._id) return null;
+  }
+  return thread;
+}
+
 export async function gafferHandledStillCurrent(ctx: any, notification: any) {
+  if (notification.kind === "gaffer_resume_failure")
+    return !!await currentGafferResumeFailure(ctx, notification.eventKey);
   if (notification.kind === "gaffer_provider_failure") {
     if (!notification.accountId || !notification.eventKey.startsWith("gaffer-provider-failure:")) return false;
     const firstId = ctx.db.normalizeId("messages", notification.eventKey.slice("gaffer-provider-failure:".length));
@@ -58,13 +77,15 @@ export async function queueOwnerNotification(ctx: any, args: {
 }) {
   const existing = await ctx.db.query("admin_notifications").withIndex("by_event", (q: any) => q.eq("eventKey", args.eventKey)).first();
   if (existing) return existing._id;
-  const managerEnabled = !!process.env.RMV2_WEBHOOK_URL && !!process.env.RMV2_WEBHOOK_SECRET;
-  const telegramEnabled = !!process.env.TELEGRAM_BOT_TOKEN && !!process.env.TELEGRAM_ADMIN_CHAT_ID;
+  const inboxOnly = isRmv2SyncProgressNotice(args);
+  const managerEnabled = !inboxOnly && !!process.env.RMV2_WEBHOOK_URL && !!process.env.RMV2_WEBHOOK_SECRET;
+  const telegramEnabled = !inboxOnly && !!process.env.TELEGRAM_BOT_TOKEN && !!process.env.TELEGRAM_ADMIN_CHAT_ID;
   const handoff = args.kind === "human_request" && args.accountId ? await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", args.accountId).eq("bookingId", args.bookingId)).first() : null;
   const directTelegram = telegramEnabled && !args.emailThreadId && ["renter_message", "human_request", ...MANAGER_PRIMARY_ALERT_KINDS].includes(args.kind) && !(managerEnabled && managerPrimaryAlert(args.kind));
   const id = await ctx.db.insert("admin_notifications", { ...args, createdAt: Date.now(), read: false, ...(handoff?.escalated ? { handoffGeneration: handoff.gafferGeneration ?? 0 } : {}),
     ...(managerEnabled ? { managerStatus: "queued", managerAttempts: 0, managerDueAt: Date.now() } : {}),
     ...(directTelegram ? { telegramStatus: "queued", telegramAttempts: 0, telegramDueAt: Date.now() } : {}) });
+  if (inboxOnly) return id;
   if (managerEnabled) await ctx.scheduler.runAfter(0, internal.managerNotifications.deliver, { notificationId: id });
   if (directTelegram) await ctx.scheduler.runAfter(0, internal.ownerTelegram.deliver, { notificationId: id });
   const subscriptions = await ctx.db.query("admin_push_subscriptions").withIndex("by_enabled", (q: any) => q.eq("enabled", true)).collect();

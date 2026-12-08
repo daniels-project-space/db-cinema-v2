@@ -35,6 +35,11 @@ export function rmv2SyncIncidentStage(eventKey: string, bookingId: any): Rmv2Syn
   return "initial";
 }
 
+export function isRmv2SyncProgressNotice(notification: { kind: string; eventKey: string; bookingId?: unknown }) {
+  return notification.kind === "checkout_failure" && !!notification.bookingId &&
+    rmv2SyncIncidentStage(notification.eventKey, notification.bookingId) === "retrying";
+}
+
 export function rmv2SyncIncidentEventKeys(bookingId: any, generation: number, stage?: Rmv2SyncIncidentStage) {
   const bookingKey = String(bookingId);
   const stages: Record<Rmv2SyncIncidentStage, string[]> = {

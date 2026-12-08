@@ -5,7 +5,7 @@ import { notificationAdminWrite } from "./adminNotifications";
 import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { gafferHandledStillCurrent, isOwnerChatNotification, managerPrimaryAlert } from "./lib/adminPush";
-import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
+import { isCanonicalRmv2SyncIncidentNotification, isRmv2SyncProgressNotice } from "./lib/rmv2SyncQueue";
 
 const MAX_ATTEMPTS = 8;
 const LEASE_MS = 60_000;
@@ -31,7 +31,7 @@ export const claim = internalMutation({
       await ctx.db.patch(notificationId, {telegramStatus:"skipped",telegramDueAt:now});
       return null;
     }
-    if (!await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) {
+    if (isRmv2SyncProgressNotice(notification) || !await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) {
       await ctx.db.patch(notificationId, {telegramStatus:"skipped"});
       return null;
     }
@@ -104,7 +104,8 @@ export const beforeDelivery = internalQuery({
   args:{notificationId:v.id("admin_notifications"),generation:v.number()},
   handler:async(ctx,{notificationId,generation})=>{
     const notification=await ctx.db.get(notificationId);
-    if(!notification||notification.telegramStatus!=="sending"||notification.telegramGeneration!==generation||!await isCanonicalRmv2SyncIncidentNotification(ctx,notification))return null;
+    if(!notification||notification.telegramStatus!=="sending"||notification.telegramGeneration!==generation||isRmv2SyncProgressNotice(notification)||!await isCanonicalRmv2SyncIncidentNotification(ctx,notification))return null;
+    if(notification.kind==="gaffer_resume_failure"&&!await gafferHandledStillCurrent(ctx,notification))return null;
     return {title:notification.title,body:notification.body};
   },
 });
