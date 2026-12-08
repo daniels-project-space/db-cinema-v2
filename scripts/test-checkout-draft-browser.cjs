@@ -131,7 +131,9 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   const dates=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'});
   const expectedRange=dates.formatRange(new Date(cart[0].start+'T12:00:00Z'),new Date(extendedEnd+'T12:00:00Z'));
   const updatedSummary=await c.evaluate(`document.querySelector('[data-testid=checkout-summary-item]')?.innerText??''`);
-  assert(updatedSummary.includes(expectedRange),'Checkout summary reflects the changed basket rental dates');
+  // Node and Chromium can use different spacing around the ICU range dash.
+  const normalizeRange = value => value.replace(/\s+/g, '');
+  assert(normalizeRange(updatedSummary).includes(normalizeRange(expectedRange)), 'Checkout summary reflects the changed basket rental dates');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),false,'Consent for the previous quote is not reused after a basket change');
   assert.equal(await c.evaluate(`document.querySelector('[data-checkout-item-times]').innerText.includes('Times needed')`),true,'Changing rental dates requires fresh pickup and return times');
   await chooseTime(0,'10:00');await chooseTime(1,'18:00');
