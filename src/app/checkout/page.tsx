@@ -1,5 +1,6 @@
 "use client";
 
+import { convertProfilePhoto, profilePhotoConversionError, profilePhotoFileHint, profilePhotoPreparation } from "@/lib/profilePhoto";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useRef } from "react";
 import { IconLock, IconCheck, IconArrowRight } from "@/components/icons";
 import { useAction, useMutation, useQuery } from "convex/react";
@@ -16,7 +17,7 @@ import { checkoutQuoteError, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILA
 import { CHECKOUT_QUOTE_PROOF_LIFETIME_MS, quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
-import { useCheckoutStatus, CheckoutPauseNotice, CancellationProtectionSummary, CHECKOUT_PAUSED_MESSAGE } from "@/components/cart/CheckoutStatus";
+import { useCheckoutStatus, CheckoutPauseNotice, CHECKOUT_PAUSED_MESSAGE } from "@/components/cart/CheckoutStatus";
 import { CheckoutCode } from "@/components/cart/CheckoutCode";
 import { usePromo } from "@/components/cart/usePromo";
 import { useBasketPrice } from "@/components/cart/useBasketPrice";
@@ -26,13 +27,11 @@ import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGrou
 import { needsClockRepair, nextBasketPickupExpiry, shouldStartSharedCheckoutTimes, validBasketClocks } from "../../../shared/checkoutTimeSelection";
 import { verificationPickupInstants } from "../../../shared/rentalWindow";
 import { useCartStockCheck } from "@/components/cart/useCartStockCheck";
-import { CartStockNotice } from "@/components/cart/CartStockNotice";
 import { useAccount } from "@/components/account/AccountProvider";
 import { AvatarUpload } from "@/components/account/AvatarUpload";
 import { useFreshVerification } from "@/components/account/useFreshVerification";
 import { AGREEMENTS, agreementsForSecurityPolicy, COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS } from "@/lib/legal";
-import { DELIVERY_TERMS_VERSION, DELIVERY_ACCEPTANCE_TEXT } from "../../../shared/rentalAgreement";
-import { deliveryQuoteTerms } from "../../../shared/rentalDeliveryQuote";
+import { DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
 import { smallDamageHold, formatGbp, type Protection } from "@/lib/pricing";
 import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft } from "@/lib/checkoutDraft";
 import { checkoutBillingAddress } from "@/lib/billingAddress";
@@ -61,12 +60,9 @@ import { validAccountEmail } from "../../../shared/accountAuth";
 import { isCheckoutPhone } from "../../../shared/checkoutPhone";
 import { displayListingTitle } from "../../../shared/verifiedRentalCopy";
 import { CheckoutSummaryItem } from "./CheckoutSummaryItem";
-import { createCleanChatImage } from "@/lib/chatImageCopy";
 import { canReuseCheckoutPhotoStage, type CheckoutPhotoStage } from "@/lib/checkoutPhotoStage";
-import { CHAT_PHONE_IMAGE_SOURCE_LIMIT, isConvertiblePhoneImage } from "../../../shared/chatAttachmentPolicy";
 
 import {useCreditBalance} from "@/components/account/useCreditBalance";
-import {CancellationProtection} from "@/components/cart/CancellationProtection";
 import { ASSESSMENT_SECURITY_POLICY_VERSION, hasCashDepositPolicy, isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy, isImmediateClaimSecurityPolicy, savedCardChargeLimit, SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION, SETUP_INTENT_SECURITY_POLICY_VERSION, IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, immediateClaimSecurityLimit, setupIntentSecurityLimit } from "../../../shared/rentalSecurity";
 import styles from "./checkout.module.css";
 
@@ -835,19 +831,19 @@ export default function CheckoutPage() {
     setCheckoutPhotoError(null);
     setCheckoutPhotoPreparing(false);
     if (!file) return;
-    const phonePhoto = isConvertiblePhoneImage(file.type, file.name);
-    if (!file.size || (!phonePhoto && (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024)) || (phonePhoto && file.size > CHAT_PHONE_IMAGE_SOURCE_LIMIT)) {
+    const preparation = profilePhotoPreparation(file);
+    if (!preparation) {
       input.value = "";
-      setCheckoutPhotoError("Choose a JPG, PNG or WebP up to 5 MB, or a phone photo up to 25 MB.");
+      setCheckoutPhotoError(profilePhotoFileHint);
       return;
     }
-    if (!phonePhoto) { setSetupPhoto(file); return; }
+    if (preparation === "original") { setSetupPhoto(file); return; }
     setCheckoutPhotoPreparing(true);
     try {
-      const converted = await createCleanChatImage(file, "profile", 5 * 1024 * 1024);
+      const converted = await convertProfilePhoto(file);
       if (checkoutPhotoSelection.current === selection) setSetupPhoto(converted);
     } catch {
-      if (checkoutPhotoSelection.current === selection) { input.value = ""; setCheckoutPhotoError("This browser could not prepare that photo. Save it as a JPG or PNG under 5 MB and try again."); }
+      if (checkoutPhotoSelection.current === selection) { input.value = ""; setCheckoutPhotoError(profilePhotoConversionError); }
     } finally {
       if (checkoutPhotoSelection.current === selection) setCheckoutPhotoPreparing(false);
     }
@@ -1084,23 +1080,23 @@ export default function CheckoutPage() {
                   <input id="co-billing-postcode" value={billingPostcode} onChange={(e) => setBillingPostcode(e.target.value)} onBlur={() => setBillingPostcodeTouched(true)} maxLength={40} autoComplete="billing postal-code" placeholder="Postcode or postal code" required aria-invalid={!!billingPostcodeError} aria-describedby={billingPostcodeError ? "co-billing-postcode-error" : undefined} className="input w-full" />
                   {billingPostcodeError && <p id="co-billing-postcode-error" className="mt-1 text-xs text-amber-200">{billingPostcodeError}</p>}
                   </div>
-                  <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used for your statement and address checks. Enter a separate delivery postcode in Fulfilment if you choose delivery.</p>
+                  <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used for billing and address checks.</p>
                   </fieldset>
-                  {draftReady && !account.token && !account.me && <p data-testid="checkout-account-benefits" className="mt-3 text-xs leading-relaxed text-white/65">We’ll create your renter account automatically after successful checkout using these details. Verify your email to open chat and manage your rental; no separate sign-up is needed.</p>}
+                  {draftReady && !account.token && !account.me && <p data-testid="checkout-account-benefits" className="mt-3 text-xs leading-relaxed text-white/65">Your account is created automatically. Verify your email to manage your rental.</p>}
                   {checkoutPhotoNeeded && draftReady && <div className={`${styles.optionalAccount} mt-3`}>
                     <label htmlFor="co-checkout-photo" className="block text-sm font-semibold text-white/90">Profile photo *</label>
-                    <p className="mt-2 text-xs leading-relaxed text-white/65">Choose your renter profile photo. It is separate from ID verification and never uses your verification selfie. Required before payment; it appears on your account after email verification.</p>
-                    <input ref={checkoutPhotoElement} id="co-checkout-photo" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif" required disabled={busy} aria-describedby={checkoutPhotoError ? "co-checkout-photo-error" : undefined} className={styles.photoInput} onChange={event=>void chooseCheckoutPhoto(event.currentTarget.files?.[0], event.currentTarget)} />
-                    <p className="mt-2 text-xs leading-relaxed text-white/55">Phone photos may be resized or converted to upload.</p>
-                    {checkoutPhotoPreparing && <p role="status" className="mt-2 text-xs text-white/65">Preparing your phone photo…</p>}
+                    <p id="co-checkout-photo-help" className="mt-2 text-xs text-white/65">Helps us identify you at pickup. <Link className="underline underline-offset-4" href={`/legal/privacy?version=${CURRENT_PRIVACY_NOTICE_VERSION}#profile-photos`}>Privacy notice</Link></p>
+                    <input ref={checkoutPhotoElement} id="co-checkout-photo" type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif" required disabled={busy} aria-describedby={checkoutPhotoError ? "co-checkout-photo-help co-checkout-photo-error" : "co-checkout-photo-help"} className={styles.photoInput} onChange={event=>void chooseCheckoutPhoto(event.currentTarget.files?.[0], event.currentTarget)} />
+                    {checkoutPhotoPreparing && <p role="status" className="mt-2 text-xs text-white/65">Preparing your photo…</p>}
+                    {setupPhoto && !checkoutPhotoPreparing && <p role="status" className="mt-2 text-xs text-emerald-200">Photo ready</p>}
                     {checkoutPhotoError && <p id="co-checkout-photo-error" role="alert" className="mt-2 text-xs text-amber-200">{checkoutPhotoError}</p>}
-                    {previousPaymentSession && <p className="mt-3 text-xs leading-5 text-white/70">Already paid or started payment? <Link href={`/checkout/success?session_id=${encodeURIComponent(previousPaymentSession)}`} className="text-accent-200 underline underline-offset-4">Check your existing payment</Link> without uploading another photo.</p>}
+                    {previousPaymentSession && <p className="mt-3 text-xs leading-5 text-white/70"><Link href={`/checkout/success?session_id=${encodeURIComponent(previousPaymentSession)}`} className="text-accent-200 underline underline-offset-4">Check existing payment</Link></p>}
                   </div>}
                 </div>
                 {account.token && account.me && !checkoutPhotoNeeded ? (
                   <div data-testid="checkout-profile-photo" className="rounded-xl border border-white/10 bg-white/[.025] p-3 sm:p-4">
                     <p className="hud-label mb-2">Profile photo <span className="text-white/40">· {checkoutSettings?.checkoutProfilePhotoRequired ? "required" : "optional"}</span></p>
-                    <p className="mb-3 max-w-prose text-xs leading-relaxed text-white/55">{checkoutSettings?.checkoutProfilePhotoRequired ? "Your existing photo meets the checkout requirement. " : ""}Choose your own photo for your renter account and chat. It is never taken from verification; public reviews show it only if you opt in.</p>
+                    <p className="mb-3 text-xs text-white/65">Helps us identify you at pickup. <Link className="underline underline-offset-4" href={`/legal/privacy?version=${CURRENT_PRIVACY_NOTICE_VERSION}#profile-photos`}>Privacy notice</Link></p>
                     <AvatarUpload />
                   </div>
                 ) : null}
@@ -1230,7 +1226,6 @@ export default function CheckoutPage() {
                   </div>
                   {deliveryAddressError && <p id="co-delivery-address-error" className="text-xs text-amber-200">{deliveryAddressError}</p>}
                   {suggestedDeliveryPostcode && <button type="button" className="min-h-11 self-start text-sm font-medium text-[#edc7a1] underline underline-offset-4" onClick={() => changeDeliveryPostcode(suggestedDeliveryPostcode)}>Use {suggestedDeliveryPostcode} for delivery</button>}
-                  <details className={`${styles.deliveryDetails} text-xs leading-relaxed text-white/65`}><summary>Delivery details <span aria-hidden="true">+</span></summary><p className="mt-2">{deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT, deliveryLegs)}</p></details>
                   <div className={styles.deliveryConsent}>
                     <label><input data-testid="checkout-delivery-terms" aria-label="I accept the delivery terms" type="checkbox" checked={deliveryConsent} disabled={!deliveryQuoteMatchesSchedule || !deliveryAddressMatches} onChange={(e) => { setDeliveryAgreed(e.target.checked); setAcceptedDeliveryKey(e.target.checked ? deliveryAcceptanceKey : null); }} />I accept the</label>
                     <span><Link href={`/legal/delivery-disclaimer?version=${encodeURIComponent(DELIVERY_TERMS_VERSION)}`} target="_blank" rel="noopener noreferrer" className="font-medium text-[#edc7a1] underline underline-offset-4">delivery terms</Link>.</span>
@@ -1303,7 +1298,6 @@ export default function CheckoutPage() {
             </StepCard>
             <div hidden={openStep !== "03"} data-testid="checkout-agreement-options" className={styles.agreementOptions}>
               {!promoUnavailable && <CheckoutCode benefitKind={currentQuote?.benefitKind}/>}
-              {(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))&&<CancellationProtection version={checkoutLegalVersion} showV16RenterPolicy={Boolean(assessmentPolicy&&currentQuote?.cancellationProtectionEnabled)}/>}
               <CheckoutMembership variant="checkout" loading={checkout.enabled && rentalPreview.loading && !quoteError} appliedSavings={membershipDisplayQuote ?? undefined} suggestions={displayedRecommendations} selected={membership} onChange={value=>{setMembership(value); membershipRequest.current=null;}} />
             </div>
           </div>
@@ -1311,60 +1305,103 @@ export default function CheckoutPage() {
           {/* summary */}
           <aside data-testid="checkout-summary" className={`${styles.orderSummary} h-fit min-w-0 rounded-2xl p-5 lg:sticky! lg:top-24`}>
             <div className={styles.summaryHeading}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 7 8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10"/></svg><span>Order summary</span></div>
-            {!componentSelection && <><div className="mt-4 flex flex-col gap-2 text-sm">
-              {items.map((i, index) => (
-                <CheckoutSummaryItem key={i.key} item={i} title={<>
-                    {displayListingTitle(currentQuote?.items[index]?.title ?? i.title)}
-                    {i.offerType === CHECKOUT_ACCESSORY_OFFER ? <span className="ml-1 text-[10px] text-emerald-200/75">· accessory offer</span> : i.offerType ? " (offer)" : ""}
-                  </>} price={<span className="flex shrink-0 items-baseline gap-1.5 font-mono">
-                    {currentQuote?.items[index]?.accessoryOffer && <span className="text-[10px] text-white/35 line-through">{formatGbp(currentQuote.items[index].accessoryOffer.originalTotal)}</span>}
-                    <span>{formatGbp(currentQuote?.items[index]?.total ?? i.total)}</span>
-                  </span>} />
-              ))}
-            </div>
-            <div className={styles.summaryFulfilment} data-testid="checkout-summary-fulfilment">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{fulfilment === "pickup" ? <><path d="M12 21s7-7.1 7-12a7 7 0 1 0-14 0c0 4.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></> : <><path d="M3 6h11v10H3zM14 10h3l3 3v3h-6M1 10h4M1 13h3"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></>}</svg>
-              <span>Fulfilment</span>
-              <strong>{fulfilment === "pickup" ? "Pick up in Trafalgar Square" : deliveryLegs === "one_way" ? "One-way delivery · return in Trafalgar Square" : "Delivery + collection"}</strong>
-            </div>
-            <CheckoutAccessoryOffers items={items} />
-            <hr className="receipt-sep" />
-            <div className="text-sm">
-              <Row label={currentQuote ? "Rental subtotal" : checkout.enabled ? "Rental subtotal" : "Estimated rental subtotal"} value={currentQuote?.subtotal ?? subtotal} />
-              {!!currentQuote && currentQuote.totalReduction - currentQuote.membershipSignupOfferSaving > 0 && (
-                <div className="flex justify-between text-emerald-300">
-                  <span>{currentQuote.reductionLabel ?? "Rental discount"}</span>
-                  <span className="font-mono">−{formatGbp(currentQuote.totalReduction - currentQuote.membershipSignupOfferSaving)}</span>
-                </div>
-              )}
-              {fulfilment === "delivery" && (currentQuote?.deliveryGroups ?? (deliveryQuoteCurrent ? dq.groups : [])).map((group: {start:number;end:number;fee:number}, index:number) => <Row key={`${group.start}-${group.end}-${index}`} label={`${deliveryLegs === "one_way" ? "One-way delivery" : "Delivery & collection"} · ${deliveryPeriodLabel(group.start,group.end)}`} value={group.fee} />)}
-              {!!currentQuote?.sameDayFee && <Row label="Same-day booking fee · 10% of today’s discounted gear" value={currentQuote.sameDayFee} />}
-              {creditAvailability?.status==="unavailable"&&<p className="mb-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-3 text-xs text-amber-100/80" role="status">We can’t check account credit right now. Please contact the team before paying if you want to use it.</p>}
-              {(creditAvailability?.available??0)>0&&(currentQuote?.availableAccountCredit??0)>0&&<label className="mb-4 block rounded-xl border border-emerald-300/20 bg-emerald-300/[.04] p-3 text-xs leading-5 text-white/75"><span className="flex items-center gap-2"><input data-testid="checkout-use-credit" type="checkbox" checked={useAccountCredit} disabled={busy} onChange={e=>{setUseAccountCredit(e.target.checked);if(e.target.checked)window.dispatchEvent(new CustomEvent("dbc:credit:selected",{detail:{accountId:account.me?._id}}));}}/>Use account credit · {formatGbp(currentQuote!.availableAccountCredit)} available</span><span className="mt-1 block text-[10px] text-white/50">Credit pays the eligible balance after discounts. Existing expiry dates apply; credit cannot pay membership fees or separately quoted security amounts. Credit cannot be withdrawn as cash, subject to statutory rights.</span></label>}
-              {!!currentQuote?.membershipSignupOfferSaving && <Row label="One-time joining credit" value={-currentQuote.membershipSignupOfferSaving} saving />}
-              {!!currentQuote?.membershipCreditApplied && <Row label="Subscription credit applied" value={-currentQuote.membershipCreditApplied} saving />}
-              {!!currentQuote && currentQuote.creditApplied - currentQuote.membershipCreditApplied > 0 && (
-                <div className="flex justify-between text-emerald-300">
-                  <span>{currentQuote.refundCreditApplied>0&&currentQuote.earnedCreditApplied>0?"Refund + earned credit":currentQuote.refundCreditApplied>0?"Refund credit":"Earned credit"}</span>
-                  <span className="font-mono">−{formatGbp(currentQuote.creditApplied-currentQuote.membershipCreditApplied)}</span>
-                </div>
-              )}
-              <hr className="receipt-sep" />
-              <div data-testid="checkout-secondary-charges" className="space-y-2">
-                {!!membership && <Row label={membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"} value={currentQuote?.membershipFee ?? 0} muted />}
-                <section data-testid="refundable-security" data-quote-current={currentQuote ? "true" : "false"} className="mt-3 rounded-xl border border-white/10 bg-white/[.015] p-3">
-                  <h3 className="mb-3 text-[10px] font-medium uppercase tracking-[.12em] text-white/55">{!checkout.enabled?"Checkout paused":savedCardQuoteReady?setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':assessmentPolicy?'Refundable deposit':'Deposit & card limit':currentQuote?"Checkout unavailable":"Rental security"}</h3>
-                  {!checkout.enabled?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Booking and payment are paused. No quote is being requested.</p>:savedCardQuoteReady?cardHoldPolicy?<><Row label={currentQuote?.depositHoldAmount?"Temporary card hold":"Card hold"} value={currentQuote?.depositHoldAmount??0} muted/><p className="mt-3 text-xs leading-relaxed text-white/55">{currentQuote?.depositHoldAmount?"Not a payment or part of your total. It may reduce available balance. If pickup is over a week away, we request a replacement five hours before pickup and release the old hold only after the new hold succeeds.":"No hold is due because this account meets the agreed exemption criteria."} An issue-free return releases the hold automatically; any claim needs a recorded reason.</p></>:setupIntentPolicy?<p data-testid="saved-card-security-summary" className="text-xs leading-relaxed text-white/55">No security deposit or card hold. Your card is saved only for documented claims allowed by the rental terms.</p>:<>{refundablePolicy&&<Row label="Refundable deposit today" value={currentQuote?.depositAmount??0}/>}{!assessmentPolicy&&<Row label="Later card limit · not charged" value={futureChargeLimit} muted />}<p className="mt-3 text-[10px] leading-5 text-white/55">{refundablePolicy?"Unused deposit refunded to your card; retained amounts reduce later charges.":"No deposit or card hold. The limit is not charged today."}</p></>:currentQuote?<p data-testid="checkout-security-quote-status" className="mt-3 text-[10px] leading-5 text-white/55">Checkout isn’t available for this quote yet. Payment remains disabled; please contact the team if this continues.</p>:<p role="status" data-testid="checkout-security-quote-status" className="text-xs leading-relaxed text-white/55">{quoteUnavailable ? "Price unavailable" : quoteNeedsPostcode ? "Enter a delivery postcode" : "Updating price…"}</p>}
-                </section>
+            {!componentSelection && <>
+              <div className={styles.summaryFulfilment} data-testid="checkout-summary-fulfilment">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{fulfilment === "pickup" ? <><path d="M12 21s7-7.1 7-12a7 7 0 1 0-14 0c0 4.9 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/></> : <><path d="M3 6h11v10H3zM14 10h3l3 3v3h-6M1 10h4M1 13h3"/><circle cx="7" cy="18" r="2"/><circle cx="18" cy="18" r="2"/></>}</svg>
+                <span>Fulfilment</span>
+                <strong>{fulfilment === "pickup" ? "Pick up in Trafalgar Square" : deliveryLegs === "one_way" ? "One-way delivery · return in Trafalgar Square" : "Delivery + collection"}</strong>
               </div>
-              <hr className="receipt-sep" />
-              <CancellationProtectionSummary enabled={Boolean(currentQuote?.cancellationProtectionEnabled || (currentQuote && (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)))} version={checkoutLegalVersion} testId="checkout-free-cancellation" />
+              <CheckoutAccessoryOffers items={items} />
+              <section aria-label="Rental price breakdown" data-testid="checkout-calculation" className="text-sm">
+                <ul data-testid="checkout-itemized-subtotal" className="mt-4 flex min-w-0 list-none flex-col gap-2 p-0">
+                  {items.map((item, index) => {
+                    const pricedItem = currentQuote?.items[index];
+                    return (
+                      <li key={item.key} className="min-w-0">
+                        <CheckoutSummaryItem
+                          item={item}
+                          title={<>
+                            {displayListingTitle(pricedItem?.title ?? item.title)}
+                            {item.offerType === CHECKOUT_ACCESSORY_OFFER
+                              ? <span className="ml-1 text-[10px] text-emerald-200/75">· accessory offer</span>
+                              : item.offerType ? " (offer)" : ""}
+                          </>}
+                          price={<span className="flex items-baseline gap-1.5 font-mono">
+                            {pricedItem?.accessoryOffer && (
+                              <span className="text-[10px] text-white/50 line-through">{formatGbp(pricedItem.accessoryOffer.originalTotal)}</span>
+                            )}
+                            <span>{formatGbp(pricedItem?.total ?? item.total)}</span>
+                          </span>}
+                        />
+                      </li>
+                    );
+                  })}
+                </ul>
+                <hr className="receipt-sep" />
+                <Row label={currentQuote ? "Rental subtotal" : checkout.enabled ? "Rental subtotal" : "Estimated rental subtotal"} value={currentQuote?.subtotal ?? subtotal} />
+                {currentQuote && (currentQuote.cancellationProtectionEnabled || (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)) && (
+                  <div data-testid="checkout-free-cancellation" className={styles.protectionRow}>
+                    <Link href={`/legal/cancellation?version=${encodeURIComponent(checkoutLegalVersion)}`} target="_blank" rel="noopener noreferrer">
+                      <span>Cancellation protection</span><strong>Free</strong>
+                    </Link>
+                  </div>
+                )}
+                {!!currentQuote && currentQuote.totalReduction - currentQuote.membershipSignupOfferSaving > 0 && (
+                  <div className="flex justify-between text-emerald-300">
+                    <span>{currentQuote.reductionLabel ?? "Rental discount"}</span>
+                    <span className="font-mono">−{formatGbp(currentQuote.totalReduction - currentQuote.membershipSignupOfferSaving)}</span>
+                  </div>
+                )}
+                {fulfilment === "delivery" && (currentQuote?.deliveryGroups ?? (deliveryQuoteCurrent ? dq.groups : [])).map((group: {start:number;end:number;fee:number}, index:number) => <Row key={`${group.start}-${group.end}-${index}`} label={`${deliveryLegs === "one_way" ? "One-way delivery" : "Delivery & collection"} · ${deliveryPeriodLabel(group.start,group.end)}`} value={group.fee} />)}
+                {!!currentQuote?.sameDayFee && <Row label="Same-day booking fee (10%)" value={currentQuote.sameDayFee} />}
+                {creditAvailability?.status==="unavailable"&&<p className="mb-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-3 text-xs text-amber-100/80" role="status">Account credit unavailable. Contact us if you need to use it.</p>}
+                {(creditAvailability?.available??0)>0&&(currentQuote?.availableAccountCredit??0)>0&&<label className="mb-4 block rounded-xl border border-emerald-300/20 bg-emerald-300/[.04] p-3 text-xs leading-5 text-white/75"><span className="flex items-center gap-2"><input data-testid="checkout-use-credit" type="checkbox" checked={useAccountCredit} disabled={busy} onChange={e=>{setUseAccountCredit(e.target.checked);if(e.target.checked)window.dispatchEvent(new CustomEvent("dbc:credit:selected",{detail:{accountId:account.me?._id}}));}}/>Use account credit · {formatGbp(currentQuote!.availableAccountCredit)} available</span></label>}
+                {!!currentQuote?.membershipSignupOfferSaving && <Row label="One-time joining credit" value={-currentQuote.membershipSignupOfferSaving} saving />}
+                {!!currentQuote?.membershipCreditApplied && <Row label="Subscription credit applied" value={-currentQuote.membershipCreditApplied} saving />}
+                {!!currentQuote && currentQuote.creditApplied - currentQuote.membershipCreditApplied > 0 && (
+                  <div className="flex justify-between text-emerald-300">
+                    <span>{currentQuote.refundCreditApplied>0&&currentQuote.earnedCreditApplied>0?"Refund + earned credit":currentQuote.refundCreditApplied>0?"Refund credit":"Earned credit"}</span>
+                    <span className="font-mono">−{formatGbp(currentQuote.creditApplied-currentQuote.membershipCreditApplied)}</span>
+                  </div>
+                )}
+                <hr className="receipt-sep" />
+                <div data-testid="checkout-secondary-charges" className="space-y-2">
+                  {!!membership && <Row label={membership.intro === "trial" ? "Subscription · first 7 days free" : "First subscription month"} value={currentQuote?.membershipFee ?? 0} muted />}
+                  {!(savedCardQuoteReady && setupIntentPolicy) && (
+                    <section data-testid="refundable-security" data-quote-current={currentQuote ? "true" : "false"}>
+                      {!checkout.enabled ? (
+                        <p data-testid="checkout-security-quote-status">Checkout paused</p>
+                      ) : !savedCardQuoteReady ? (
+                        <p role="status" data-testid="checkout-security-quote-status" className="text-xs text-white/60">
+                          {currentQuote ? "Checkout unavailable" : quoteUnavailable ? "Price unavailable" : quoteNeedsPostcode ? "Enter a delivery postcode" : "Updating price…"}
+                        </p>
+                      ) : cardHoldPolicy ? (
+                        <Row label="Temporary card hold · not charged" value={currentQuote?.depositHoldAmount ?? 0} muted />
+                      ) : (
+                        <>
+                          {refundablePolicy && <Row label="Refundable deposit" value={currentQuote?.depositAmount ?? 0} />}
+                          {!assessmentPolicy && <Row label="Later card limit · not charged" value={futureChargeLimit} muted />}
+                        </>
+                      )}
+                    </section>
+                  )}
+                </div>
+              </section>
               <div className={styles.summaryTotal}>
-                <span className={styles.summaryTotalLabel}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>{unsignedDeliveryEstimate ? "Estimated total" : "Total due"}</span>
-                <span data-testid="checkout-due" className="font-mono">{!checkout.enabled ? "Checkout paused" : componentSelection ? "See replacement quote" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : quoteUnavailable || quoteNeedsPostcode ? "—" : "Calculating…"}</span>
+                <span className={styles.summaryTotalLabel}>
+                  <svg data-testid="checkout-money-glyph" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path className={styles.moneyTrail} d="M3 16a13 13 0 0 1 11-13m15 13a13 13 0 0 1-11 13" strokeWidth="1.15" strokeDasharray="2 3" />
+                    <g className={styles.moneyCoin}>
+                      <path d="M22 8c5 1 7 6 6 10-1 5-6 8-11 7" strokeWidth="1.35" opacity=".55" />
+                      <circle cx="15" cy="16" r="9" strokeWidth="1.55" />
+                      <path d="M18 12a2.8 2.8 0 0 0-5 1.5v4.3c0 1.1-.6 2-1.6 2.2h7M11.5 16h5" strokeWidth="1.55" />
+                    </g>
+                    <path className={styles.moneyGlint} d="M25 2.5v5m-2.5-2.5h5" strokeWidth="1.4" />
+                  </svg>
+                  {unsignedDeliveryEstimate ? "Estimated total" : "Total due"}
+                </span>
+                <span data-testid="checkout-due" className="font-mono">{!checkout.enabled ? "Checkout paused" : currentQuote ? formatGbp(currentQuote.combinedTotalDue) : quoteUnavailable || quoteNeedsPostcode ? "—" : "Calculating…"}</span>
               </div>
-              {!!membership && currentQuote && <p className="mt-2 text-[11px] leading-5 text-white/50">Includes the rental with credits applied, {currentQuote.membershipFee > 0 ? "your first subscription month and " : ""}any delivery charge.</p>}
-            </div>
             </>}
             {componentSelection && (replacementSummary ? <div data-testid="replacement-summary-accepted" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70"><div className="flex justify-between gap-3"><span>Accepted kit change · total due</span><strong className="text-white">{formatGbp(replacementSummary.amounts.totalDuePence / 100)}</strong></div><p className="mt-1 text-xs">Equipment value {formatGbp(replacementSummary.security.equipmentValuePence / 100)} · saved-card limit {formatGbp(replacementSummary.security.savedCardLimitPence / 100)} · card hold {formatGbp(replacementSummary.security.holdPence / 100)}</p><p className="mt-1 text-xs">{replacementCheckout ? "This quote does not reserve equipment. Availability is checked again before payment." : "This quote does not reserve equipment. Signing and payment are not available for this change yet."}</p></div> : <p data-testid="replacement-summary-pending" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70">Your original prices and security terms no longer apply. Review the updated quote below.</p>)}
             {checkout.enabled && promoUnavailable && <div data-testid="checkout-promo-recovery" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] p-3">
@@ -1394,7 +1431,7 @@ export default function CheckoutPage() {
             {!componentSelection && deliveryEstimateNeedsTimes && <p role="status" data-testid="checkout-delivery-estimate-times" className="mt-3 text-xs text-white/65">Choose your pickup and return times to confirm the delivery price.</p>}
             {err && <div role="alert" className="mt-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">{err}</div>}
             {checkout.enabled && <CheckoutAccessoryRecovery recovery={accessoryRecovery} items={items} scope={draftScope} removeMany={removeManyAsync} onRemoved={() => { setAccessoryRecovery(null); setQuoteFailure(null); setErr(null); }} />}
-            {!!items.length&&!stock.needsTimes&&!stock.invalidTimeOrder&&<div className="mt-4"><CartStockNotice ready={stock.ready} checking={stock.checking} error={stock.error} hasUnavailableListings={hasUnavailableListings} onRetry={()=>void stock.recheck()}/></div>}
+            {checkout.enabled && stock.error && !canRecover && !replacementCheckout && <p role="alert" className="mt-3 text-xs text-amber-100">Couldn’t load current stock. <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => void stock.recheck()}>Try again</button></p>}
             {((checkout.enabled && quoteError && !promoUnavailable) || err || stock.error || quoteProofUnavailable) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
             {invalidTimeOrder&&<p role="status" className="mt-4 text-sm text-amber-200">Choose a return time later than pickup, or a later return date in your basket.</p>}
             {availabilityBlocked&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">{hasUnavailableListings ? "Some gear in your kit can’t be rented. Choose an available replacement or remove it before payment." : "Some gear is unavailable for these dates. Choose a checked replacement below or shift it to the next available time; the rest of your basket stays in place."}</p>}

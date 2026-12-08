@@ -1,0 +1,8 @@
+Photo conversion uses heic-to 1.6.7 by Hopper Gee, with libheif and libde265.
+The unmodified browser module is available at /vendor/heic-to/1.6.7/decoder.mjs.
+The library is licensed under GNU LGPL version 3 or later.
+License: /vendor/heic-to/1.6.7/LICENSE.txt
+GNU GPL version 3: https://www.gnu.org/licenses/gpl-3.0.txt
+Corresponding source and build instructions: https://github.com/hoppergee/heic-to/tree/v1.6.7
+You can use a modified interface-compatible decoder with the application by
+overriding the standalone module URL in your browser's local overrides.

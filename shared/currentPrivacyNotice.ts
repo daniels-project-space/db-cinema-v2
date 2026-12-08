@@ -8,7 +8,7 @@ const COOKIES_SECTION = {
   p: "Until you choose, Google Analytics 4 runs in Consent Mode with advertising and analytics storage denied, and we do not send analytics events. Accept all stores that choice in this browser and allows measurement of page views, kit and checkout activity, enquiries and contact clicks. Reject stores that choice and keeps those events off. You can change it later from Cookie settings in the footer. The basket and this choice use browser storage that is not sold and is not used for advertising. Details of how Google processes analytics data are in Google’s own notice. This does not change the Didit or Stripe processing described above.",
 };
 
-export const CURRENT_PRIVACY_NOTICE: LegalDoc = {
+export const PRIVACY_NOTICE_2026_11_28: LegalDoc = {
   ...LEGAL_DOCS.privacy,
   updated: "November 2026",
   sections: LEGAL_DOCS.privacy.sections.map((section) => {
@@ -22,4 +22,17 @@ export const CURRENT_PRIVACY_NOTICE: LegalDoc = {
     };
     return { ...section };
   }).concat(LEGAL_DOCS.privacy.sections.some((section) => /cookie|analytics/i.test(section.h)) ? [] : [COOKIES_SECTION]),
+};
+
+export const CURRENT_PRIVACY_NOTICE: LegalDoc = {
+  ...PRIVACY_NOTICE_2026_11_28,
+  updated: "December 2026",
+  sections: [
+    PRIVACY_NOTICE_2026_11_28.sections[0],
+    {
+      h: "Profile photos",
+      p: "We use the photo you upload to help identify you at collection and to display on your renter profile and in rental chat. It appears alongside a published review only if you choose to show it when submitting that review. The checkout photo is separate from your verification selfie. A photo provided during checkout for a new account is added to your profile after you verify your email. You can change or remove it in your account.",
+    },
+    ...PRIVACY_NOTICE_2026_11_28.sections.slice(1),
+  ],
 };

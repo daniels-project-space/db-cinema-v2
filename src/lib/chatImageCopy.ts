@@ -17,12 +17,13 @@ export async function createCleanChatImage(file: File, label = "cleaned", maxByt
       image = element; width = element.naturalWidth; height = element.naturalHeight;
     }
     if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || width * height > 100_000_000) throw new Error("This image is too large to prepare safely.");
-    const scale = Math.min(1, 4096 / width, 4096 / height, Math.sqrt(12_000_000 / (width * height)));
+    const maxSide = label === "profile" ? 1600 : 4096;
+    const scale = Math.min(1, maxSide / width, maxSide / height, Math.sqrt(12_000_000 / (width * height)));
     canvas = document.createElement("canvas"); canvas.width = Math.max(1, Math.floor(width * scale)); canvas.height = Math.max(1, Math.floor(height * scale));
     const context = canvas.getContext("2d"); if (!context) throw new Error("This browser cannot prepare a cleaned image.");
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     let blob = await new Promise<Blob | null>(resolve => canvas!.toBlob(resolve, "image/png"));
-    if ((!blob || !blob.size || blob.size > maxBytes) && (isConvertiblePhoneImage(file.type, file.name) || file.type === "image/jpeg")) {
+    if ((!blob || !blob.size || blob.size > maxBytes) && (label === "profile" || isConvertiblePhoneImage(file.type, file.name) || file.type === "image/jpeg")) {
       blob = await new Promise<Blob | null>(resolve => canvas!.toBlob(resolve, "image/jpeg", 0.88));
     }
     if (!blob || !blob.size || blob.size > maxBytes || !["image/png", "image/jpeg"].includes(blob.type)) throw new Error("The cleaned image is too large to send. Choose a smaller image.");

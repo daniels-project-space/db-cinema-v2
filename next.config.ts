@@ -11,6 +11,8 @@ const csp = [
   "img-src 'self' https: data: blob:",
   "font-src 'self' https: data:",
   "connect-src 'self' https: wss:",
+  // The on-demand photo decoder runs locally in a Blob worker.
+  "worker-src 'self' blob:",
   // Authenticated document previews use temporary same-browser Blob URLs.
   "frame-src 'self' blob: https:",
   "object-src 'none'",
