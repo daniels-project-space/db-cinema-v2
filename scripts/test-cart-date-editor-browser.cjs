@@ -99,7 +99,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const drawerMock = `
       export default function Link({children,...props}){return <a {...props}>{children}</a>}
       export const useCheckoutStatus=()=>({enabled:window.fixtureQuoteEnabled,loading:false,cancellationProtection:false});
-      export const useBasketPrice=()=>({quote:null,recommendations:[],error:null,loading:false});
+      export const useBasketPrice=()=>({quote:null,recommendations:[],unavailableListingIndices:[],error:null,loading:false});
       export const useAsyncCartAction=()=>({run:()=>{},pending:false,error:null});
       export const SmartImage=()=>null,IconX=()=>null,IconArrowRight=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutMembership=()=>null,CartThirdDayOffer=()=>null,BasketRecoveryConsent=()=>null,BasketVersionRecovery=()=>null,GuestBasketTransfer=()=>null;
     `;
