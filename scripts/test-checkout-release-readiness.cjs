@@ -7,6 +7,9 @@ const path = require("node:path");
 const gateCase = process.env.DBC_CHECKOUT_GATE_CASE;
 const unavailableTrial = error => error?.data?.code === "CHECKOUT_MEMBERSHIP_TRIAL_UNAVAILABLE"
   && /only be started from the Memberships page/i.test(error.data.message);
+const unavailableListings = (...indices) => error => error?.data?.code === "CHECKOUT_LISTING_UNAVAILABLE"
+  && JSON.stringify(error.data.lineIndices) === JSON.stringify(indices)
+  && /alternative/i.test(error.data.message);
 
 async function runSavedSessionGateCase() {
   if (gateCase.startsWith("public-readiness-")) {
@@ -107,13 +110,21 @@ async function runSavedSessionGateCase() {
       calls.push(`query:${ref}`);
       if (ref === "settings.get") return { acceptingOrders: true };
       if (gateCase === "new-basket-trial" && ["bookings.checkoutAttempt", "membershipBenefits.byRequest"].includes(ref)) return null;
+      if (gateCase === "listing-retired-before-payment") {
+        if (ref === "bookings.checkoutAttempt" || ref === "accounts._byEmail") return null;
+        if (ref === "catalog.repriceLines") return [{ title: "Display only", displayOnly: true }];
+      }
       if (ref === "bookings.checkoutAttempt") return priorAttempt;
       if (ref === "bookings.assertCheckoutReservation") return true;
       if (ref === "gmailConnection.hasConnectedMailbox") return false;
       throw Error(`Unexpected query ${ref}`);
     },
     runMutation: async ref => { calls.push(`mutation:${ref}`); throw Error(`Unexpected mutation ${ref}`); },
-    runAction: async ref => { calls.push(`action:${ref}`); throw Error(`Unexpected action ${ref}`); },
+    runAction: async ref => {
+      calls.push(`action:${ref}`);
+      if (gateCase === "listing-retired-before-payment" && ref === "sync.syncHyggloReservations") return {};
+      throw Error(`Unexpected action ${ref}`);
+    },
   };
   if (gateCase === "new-basket-trial") {
     await assert.rejects(checkout.start.handler(ctx, {
@@ -123,6 +134,18 @@ async function runSavedSessionGateCase() {
     }), unavailableTrial, "Fresh payment starts reject the same trial as checkout quotes");
     assert.deepEqual(calls, ["query:settings.get", "query:bookings.checkoutAttempt", "query:membershipBenefits.byRequest"]);
     assert.equal(stripeCreates + stripeRetrievals, 0, "Ineligible trials never reach Stripe");
+    return;
+  }
+  if (gateCase === "listing-retired-before-payment") {
+    await assert.rejects(checkout.start.handler(ctx, {
+      ...args,
+      customer: { ...args.customer, billingAddress: "123 Fixture Street, London SW1A 1AA", billingPostcode: "SW1A 1AA" },
+    }), unavailableListings(0), "If a listing is retired after the quote, the pay action rejects it before starting a booking or payment.");
+    assert.deepEqual(calls, [
+      "query:settings.get", "query:bookings.checkoutAttempt", "action:sync.syncHyggloReservations",
+      "query:accounts._byEmail", "query:catalog.repriceLines",
+    ]);
+    assert.equal(stripeCreates + stripeRetrievals, 0, "A retired listing never reaches Stripe");
     return;
   }
   const expected = {
@@ -301,6 +324,15 @@ async function runReadinessSuite() {
     ...quoteArgs, selectedMembership: { tier: "starter", intro: "none" },
   }), error => error?.data?.code === "CHECKOUT_MEMBERSHIP_PLAN_UNAVAILABLE" && /remove it/i.test(error.data.message),
   "An unavailable tier returns renter-facing recovery text before pricing stock");
+  const { unavailableCheckoutListingIndices } = load("shared/checkoutQuoteError.ts");
+  const retiredQuoteContext = {
+    ...quoteContext,
+    runQuery: async ref => ref === "catalog.repriceLines" ? [{ title: "Bookable" }, { title: "Display only", displayOnly: true }, null] : quoteContext.runQuery(ref),
+  };
+  await assert.rejects(checkout.priceQuote.handler(retiredQuoteContext, {
+    ...quoteArgs, items: ["bookable", "display-only", "removed"].map(id => ({ ...quoteArgs.items[0], listingId: `listings-${id}` })),
+  }), error => unavailableListings(1, 2)(error) && JSON.stringify(unavailableCheckoutListingIndices(error, 3)) === "[1,2]",
+  "Checkout identifies only display-only and removed basket lines for replacement before signing a quote");
   const previousPreviewSecret = process.env.DELIVERY_PREVIEW_SECRET;
   process.env.DELIVERY_PREVIEW_SECRET = "synthetic-delivery-preview-secret-123456";
   try {
@@ -312,7 +344,7 @@ async function runReadinessSuite() {
     else process.env.DELIVERY_PREVIEW_SECRET = previousPreviewSecret;
   }
 
-  for (const childCase of ["checkout", "release", "stock", "outbound", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "new-basket-trial", "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders", "public-readiness-ready"]) {
+  for (const childCase of ["checkout", "release", "stock", "outbound", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "new-basket-trial", "listing-retired-before-payment", "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders", "public-readiness-ready"]) {
     const result = spawnSync(process.execPath, [__filename], {
       encoding: "utf8",
       env: { ...process.env, DBC_CHECKOUT_GATE_CASE: childCase },

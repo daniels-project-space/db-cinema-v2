@@ -40,12 +40,13 @@ export default function CartPage() {
   } = useCart();
   const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
-  const { quote, recommendations, error: quoteError, loading } = useBasketPrice(checkout.enabled);
+  const { quote, recommendations, error: quoteError, loading, unavailableListingIndices } = useBasketPrice(checkout.enabled);
   const checkoutAvailable = checkout.enabled && quoteError !== RENTAL_CHECKOUT_PAUSED_MESSAGE;
   const promo = usePromo(eligibleSubtotal);
 
   const stock=useCartStockCheck(items),avail=stock.availability,router=useRouter();
-  const hasUnavailableListings = items.some(item => item.marketingOnly === true);
+  const unavailableListing = (item: typeof items[number], index: number) => item.marketingOnly === true || unavailableListingIndices.includes(index);
+  const hasUnavailableListings = items.some(unavailableListing);
   const canReviewAtCheckout = (lines: { ok: boolean | null }[] | undefined) => !hasUnavailableListings && !!lines && lines.length === items.length && lines.every(line => line.ok === true);
   const blocked = !!items.length && (hasUnavailableListings || !stock.needsTimes && !stock.invalidTimeOrder && (!stock.ready || !avail || !canReviewAtCheckout(stock.lineAvailability)));
   const checkoutActionRef = useRef<HTMLDivElement | null>(null);
@@ -132,8 +133,9 @@ export default function CartPage() {
                 {items.map((it, idx) => {
                   const a = stock.lineAvailability?.[idx];
                   const state = stockDisplayState(a);
-                  const unavailable = it.marketingOnly === true || state === "unavailable";
-                  const over = state === "kit-limit" && !it.marketingOnly;
+                  const listingUnavailable = unavailableListing(it, idx);
+                  const unavailable = listingUnavailable || state === "unavailable";
+                  const over = state === "kit-limit" && !listingUnavailable;
                   const dim = unavailable || over;
                   return (
                     <Fragment key={`${it.listingId}|${it.start}|${idx}`}>
@@ -161,7 +163,7 @@ export default function CartPage() {
                         </div>
                         {unavailable ? (
                           <div className="mt-1.5 text-xs text-red-300">
-                            {it.marketingOnly === true ? "Not available to rent — choose an available alternative below" : "Unavailable for these dates — choose an available alternative below"}
+                            {listingUnavailable ? "Not available to rent — choose an available alternative below" : "Unavailable for these dates — choose an available alternative below"}
                           </div>
                         ) : over ? (
                           <div className="mt-1.5 text-xs text-red-300">
@@ -170,7 +172,7 @@ export default function CartPage() {
                         ) : null}
                       </div>
                       <div className="col-span-2 col-start-1 row-start-2 mt-2 flex flex-row items-center justify-end gap-3 sm:col-span-1 sm:col-start-auto sm:row-start-auto sm:mt-0 sm:flex-col sm:items-end sm:justify-between">
-                        <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total} quoteEnabled={checkoutAvailable}/></div>
+                        {!listingUnavailable && <div className="min-w-0 w-full sm:w-auto sm:max-w-[17rem]"><CartThirdDayOffer item={it} currentTotal={quote?.items[idx]?.total ?? it.total} quoteEnabled={checkoutAvailable}/></div>}
                         <button
                           onClick={() => void cartAction.run(() => removeAsync(it.key))}
                           disabled={cartAction.pending}
@@ -180,7 +182,7 @@ export default function CartPage() {
                           <IconX className="h-3.5 w-3.5" />
                         </button>
                       </div>
-                      <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>
+                      {!listingUnavailable && <div className="col-span-full"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /><button type="button" disabled={cartAction.pending} onClick={() => void cartAction.run(() => duplicateItemAsync(it.key))} className="mt-2 text-xs text-white/60 hover:text-white">+ Add another of this item</button></div>}
                     </div>
                     {dim && <ReplacementSets item={it} />}
                     </Fragment>

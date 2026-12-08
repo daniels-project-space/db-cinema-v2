@@ -41,6 +41,9 @@ const nextConfig: NextConfig = {
   productionBrowserSourceMaps: false, // don't ship source maps to the browser
   // react-pdf (invoice route) ships its own fonts/wasm — keep it external so Next doesn't bundle it
   serverExternalPackages: ["@react-pdf/renderer"],
+  outputFileTracingIncludes: {
+    "/api/checkout-delivery-addresses": ["./public/data/checkout-addresses/*.json"],
+  },
   async headers() {
     return [
       { source: "/:path*", headers: securityHeaders },

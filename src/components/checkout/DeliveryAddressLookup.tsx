@@ -1,23 +1,17 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatDeliveryPostcode } from "../../../shared/deliveryPostcode";
 
-const DeliveryAddressLookupAvailability = createContext(false);
 const ADDRESS_LOOKUP_DELAY_MS = 450;
-
-export function DeliveryAddressLookupProvider({ enabled, children }: { enabled: boolean; children: ReactNode }) {
-  return <DeliveryAddressLookupAvailability.Provider value={enabled}>{children}</DeliveryAddressLookupAvailability.Provider>;
-}
 
 type LookupState =
   | { status: "idle" | "loading" | "empty" | "unavailable" }
-  | { status: "ready"; addresses: string[]; provider: "os-places" | "addressconnect" };
+  | { status: "ready"; addresses: string[]; provider: "os-places" | "addressconnect" | "openstreetmap" };
 
 export function DeliveryAddressLookup({ postcode, value, onSelect }: { postcode: string; value: string; onSelect: (address: string) => void }) {
-  const enabled = useContext(DeliveryAddressLookupAvailability);
   const formattedPostcode = formatDeliveryPostcode(postcode);
-  return enabled && formattedPostcode
+  return formattedPostcode
     ? <PostcodeAddresses key={formattedPostcode} postcode={formattedPostcode} value={value} onSelect={onSelect} />
     : null;
 }
@@ -37,7 +31,9 @@ function PostcodeAddresses({ postcode, value, onSelect }: { postcode: string; va
       const response = await fetch(`/api/checkout-delivery-addresses?postcode=${encodeURIComponent(postcode)}`, { signal: request.signal });
       if (!response.ok) throw new Error("Address lookup unavailable");
       const data = await response.json() as { addresses?: unknown; provider?: unknown };
-      const provider = data.provider === "addressconnect" ? "addressconnect" : "os-places";
+      const provider = data.provider === "addressconnect" || data.provider === "openstreetmap"
+        ? data.provider
+        : "os-places";
       const addresses = Array.isArray(data.addresses) ? data.addresses.filter((address): address is string => typeof address === "string") : [];
       if (!request.signal.aborted) setLookup(addresses.length ? { status: "ready", addresses, provider } : { status: "empty" });
     } catch {
@@ -66,9 +62,17 @@ function PostcodeAddresses({ postcode, value, onSelect }: { postcode: string; va
           <option value="">Select an address</option>
           {lookup.addresses.map((address) => <option key={address} value={address}>{address}</option>)}
         </select>
-        <p id="co-delivery-address-manual" className="text-[11px] leading-relaxed text-white/65">If your address is missing, enter it below.</p>
+        <p id="co-delivery-address-manual" className="text-[11px] leading-relaxed text-white/65">
+          {lookup.provider === "openstreetmap" ? "Suggestions cover mapped addresses only. " : null}
+          If your address is missing, enter it below.
+        </p>
         {lookup.provider === "addressconnect" ? (
           <p className="text-[11px] leading-relaxed text-white/65">Address suggestions by <a className="underline underline-offset-2" href="https://addressconnect.co.uk/">AddressConnect</a>.</p>
+        ) : lookup.provider === "openstreetmap" ? (
+          <p className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] leading-relaxed text-white/65">
+            <a className="underline underline-offset-2" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>
+            <a className="underline underline-offset-2" href="/data/checkout-addresses/README.txt" target="_blank" rel="noopener noreferrer">Address data and licence</a>
+          </p>
         ) : (
           <p className="text-[11px] leading-relaxed text-white/65">Contains OS data © Crown copyright and database right {new Date().getFullYear()}. Contains Royal Mail data © Royal Mail copyright and database right {new Date().getFullYear()}.</p>
         )}

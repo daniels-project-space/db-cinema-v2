@@ -13,7 +13,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { CheckoutMembership } from "@/components/CheckoutMembership";
 import { MEMBERSHIP_TERMS_VERSION } from "@/lib/membership";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
-import { checkoutQuoteError, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
+import { checkoutQuoteError, unavailableCheckoutListingIndices, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../../shared/checkoutQuoteError";
 import { CHECKOUT_QUOTE_PROOF_LIFETIME_MS, quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 import { BasketRecoveryStatus } from "@/components/plans/CartPlanning";
 import { useCart } from "@/components/cart/CartProvider";
@@ -24,6 +24,7 @@ import { useBasketPrice } from "@/components/cart/useBasketPrice";
 import { useRentalPickupClockHour } from "@/components/cart/useLondonRentalDay";
 import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { unavailableGroupLeaders } from "../../../shared/checkoutUnavailableGroups";
+import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { needsClockRepair, nextBasketPickupExpiry, shouldStartSharedCheckoutTimes, validBasketClocks } from "../../../shared/checkoutTimeSelection";
 import { verificationPickupInstants } from "../../../shared/rentalWindow";
 import { useCartStockCheck } from "@/components/cart/useCartStockCheck";
@@ -232,15 +233,24 @@ export default function CheckoutPage() {
   const sharedTimesMismatch = sharedRentalTimes && items.length > 1 && allItemTimes && items.some(item => item.pickupTime !== items[0].pickupTime || item.returnTime !== items[0].returnTime);
   const effectivePickupTime=allItemTimes?[...items].sort((a,b)=>(a.start+" "+a.pickupTime).localeCompare(b.start+" "+b.pickupTime))[0].pickupTime!:"";
   const effectiveReturnTime=allItemTimes?[...items].sort((a,b)=>(b.end+" "+b.returnTime).localeCompare(a.end+" "+a.returnTime))[0].returnTime!:"";
+  // The equipment-only preview still works when delivery cannot quote a missing listing.
+  const rentalPreview = useBasketPrice(checkout.enabled, false, effectivePickupTime, effectiveReturnTime);
   const stock=useCartStockCheck(items);
-  const hasUnavailableListings=items.some(item=>item.marketingOnly===true);
+  const replacementSnapshot = cartReplacementSnapshot(items);
+  const [unavailableListings, setUnavailableListings] = useState<{ basket: string; indices: number[] } | null>(null);
+  const unavailableListing = (item: typeof items[number], index: number) => item.marketingOnly === true ||
+    rentalPreview.unavailableListingIndices?.includes(index) === true ||
+    (unavailableListings?.basket === replacementSnapshot && unavailableListings.indices.includes(index));
+  const hasUnavailableListings = items.some(unavailableListing);
   const basketPickupClockHour = items.some(item => item.start <= rentalDay) ? pickupClockHour : undefined;
   const commonTimeSlots=useQuery(api.availability.forCheckoutTimeSlots,RENTAL_DRAFT_RELEASE_READY&&items.length?{items:items.map(item=>({listingId:item.listingId as any,start:ms(item.start),end:ms(item.end),qty:1})),pickupClockHour:basketPickupClockHour}:"skip");
   const invalidTimeOrder = items.some(i => i.start===i.end && !!i.pickupTime && !!i.returnTime && i.returnTime<=i.pickupTime);
-  const availabilityBlocked = !!items.length && (!stock.ready || !stock.lineAvailability || items.some((_, index) => !stock.lineAvailability?.[index]?.ok));
-  const unavailableItems = items.filter((_, index) => stock.lineAvailability?.[index]?.ok === false);
-  const unavailableGroups = unavailableGroupLeaders(items, stock.lineAvailability);
-  const unavailableLineIndices = items.flatMap((_, index) => stock.lineAvailability?.[index]?.ok === false ? [index] : []);
+  const availabilityBlocked = !!items.length && (hasUnavailableListings || !stock.ready || !stock.lineAvailability || items.some((_, index) => !stock.lineAvailability?.[index]?.ok));
+  const unavailableGroups = unavailableGroupLeaders(items, items.map((item, index) => ({
+    ok: unavailableListing(item, index) ? false : stock.lineAvailability?.[index]?.ok ?? null,
+  })));
+  const unavailableLineIndices = items.flatMap((item, index) =>
+    !unavailableListing(item, index) && stock.lineAvailability?.[index]?.ok === false ? [index] : []);
   const needsScheduleAlternatives = stock.needsTimes && commonTimeSlots?.stockStatus === "fresh" && !commonTimeSlots.validPairs?.length && (sharedRentalTimes || !!commonTimeSlots.unavailableLineIndices?.length);
   const scheduleAlternativeGroups = items.filter((item, index) => items.findIndex(other =>
     other.listingId === item.listingId && other.start === item.start && other.end === item.end &&
@@ -596,9 +606,7 @@ export default function CheckoutPage() {
   const quoteNeedsPostcode = fulfilment === "delivery" && !quotedPostcode && !quoteUnavailable;
   // Keep the last quote only as a labelled display reference while a changed
   // basket is being requoted. It never participates in payment eligibility.
-  // Delivery details are not needed to quote the rental-only joining saving.
   // This preview never becomes the billing quote or enables payment.
-  const rentalPreview = useBasketPrice(checkout.enabled, false, effectivePickupTime, effectiveReturnTime);
   const membershipDisplayQuote = currentQuote ?? rentalPreview.quote;
   const membershipRecommendations = membershipRecommendationPreview(membershipRecommendationCache.current, offerContext, !!quoteError);
   const displayedRecommendations = membershipRecommendations?.length ? membershipRecommendations : rentalPreview.recommendations?.length ? rentalPreview.recommendations : membershipDisplayQuote?.recommendations ?? [];
@@ -622,6 +630,7 @@ export default function CheckoutPage() {
       void quoteWhileRentalCheckoutEnabled(checkoutEnabledRef.current, () => getPriceQuote(priceArgs)).then((value) => {
         if (!cancelled) {
           setAccessoryRecovery(null);
+          setUnavailableListings(null);
           if (!membership && value.recommendations?.length) membershipRecommendationCache.current={offerContext,recommendations:value.recommendations};
           setQuoted({ key: quoteKey, signingScope: quoteSigningScope, requestedAt, offerContext, value });
           if (shouldResetMembershipPreference(membership, value)) {
@@ -632,6 +641,8 @@ export default function CheckoutPage() {
         }
       }).catch((e: any) => {
         if (!cancelled) {
+          const indices = unavailableCheckoutListingIndices(e, items.length);
+          if (indices.length) setUnavailableListings({ basket: replacementSnapshot, indices });
           setAccessoryRecovery(accessoryOfferRecovery(e, items, draftScope));
           if (fulfilment === "delivery" && e?.data?.code === DELIVERY_QUOTE_CHANGED) {
             setDq(null);
@@ -951,7 +962,13 @@ export default function CheckoutPage() {
         return;
       }
       const accessoryIssue = accessoryOfferRecovery(e, items, draftScope);
-      if (accessoryIssue && agreementRequest.current === acceptanceAttempt) {
+      const listingIndices = unavailableCheckoutListingIndices(e, items.length);
+      if (listingIndices.length && agreementRequest.current === acceptanceAttempt) {
+        resetRentalAcceptance();
+        setUnavailableListings({ basket: replacementSnapshot, indices: listingIndices });
+        setQuoted(null);
+        setOpenStep("02");
+      } else if (accessoryIssue && agreementRequest.current === acceptanceAttempt) {
         setAccessoryRecovery(accessoryIssue);
         setQuoted(null);
         setRecovery(null);
@@ -1242,12 +1259,13 @@ export default function CheckoutPage() {
               <section className={styles.scheduleSection} aria-labelledby="checkout-schedule-heading">
                 <div className={styles.scheduleHeading}><h3 id="checkout-schedule-heading">Your rental schedule</h3><span>Pickup, return &amp; delivery: {HOURS_SENTENCE} · London time</span></div>
                 <div className={styles.scheduleList}>{items.map((item,index)=>{
+                  const listingUnavailable = unavailableListing(item, index);
                   const replacementLeader=unavailableGroups.find(leader=>leader.listingId===item.listingId&&leader.start===item.start&&leader.end===item.end&&leader.pickupTime===item.pickupTime&&leader.returnTime===item.returnTime);
                   const replacementIndex=replacementLeader?items.findIndex(candidate=>candidate.key===replacementLeader.key):-1;
-                  const alternativesHref=replacementIndex>=0&&!canRecover?`#checkout-alternatives-${replacementIndex}`:needsScheduleAlternatives?"#checkout-schedule-alternatives":unavailableItems.length>0&&!canRecover?"#checkout-unavailable-alternatives":"/cart";
+                  const alternativesHref=replacementIndex>=0&&!canRecover?`#checkout-alternatives-${replacementIndex}`:needsScheduleAlternatives?"#checkout-schedule-alternatives":unavailableLineIndices.length>0&&!canRecover?"#checkout-unavailable-alternatives":"/cart";
                   return <div className={styles.scheduleItem} key={`${item.listingId}|${item.start}|${index}`}>
-                    <CartItemTimes item={item} customerEmail={email} delivery={fulfilment==="delivery"} deliveryLegs={deliveryLegs} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} pickupClockHour={item.start <= rentalDay ? pickupClockHour : undefined} clockRepairCutoff={clockRepairCutoff} firstClockRepairKey={firstClockRepairKey} unavailable={!canRecover&&(commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false)} alternativesHref={alternativesHref} quoteEnabled={checkout.enabled}/>
-                    <div className={styles.schedulePrice}><CartThirdDayOffer item={item} currentTotal={currentQuote?.items[index]?.total ?? item.total} customerEmail={email} quoteEnabled={checkout.enabled}/></div>
+                    <CartItemTimes item={listingUnavailable ? { ...item, marketingOnly: true } : item} customerEmail={email} delivery={fulfilment==="delivery"} deliveryLegs={deliveryLegs} initiallyExpanded={index===firstItemNeedingTimes || index===0 && automaticSharedTimes.current} onNotice={setTimeAdjustmentNotice} onSharedTimeSelected={sharedTimeSelected} defaultTimes={defaultRentalTimes} useSharedTimes={sharedRentalTimes} commonSlots={commonTimeSlots} pickupClockHour={item.start <= rentalDay ? pickupClockHour : undefined} clockRepairCutoff={clockRepairCutoff} firstClockRepairKey={firstClockRepairKey} unavailable={!canRecover&&(commonTimeSlots?.stockStatus === "fresh" && commonTimeSlots.unavailableLineIndices?.includes(index) || stock.lineAvailability?.[index]?.ok === false)} alternativesHref={alternativesHref} quoteEnabled={checkout.enabled && !listingUnavailable}/>
+                    {!listingUnavailable && <div className={styles.schedulePrice}><CartThirdDayOffer item={item} currentTotal={currentQuote?.items[index]?.total ?? item.total} customerEmail={email} quoteEnabled={checkout.enabled}/></div>}
                     {replacementIndex===index&&!canRecover&&<div id={`checkout-alternatives-${index}`} data-testid="checkout-item-replacements" className="mt-3 scroll-mt-24"><ReplacementSets item={item} onReviewComponent={reviewComponent}/></div>}
                   </div>;
                 })}</div>
@@ -1415,9 +1433,10 @@ export default function CheckoutPage() {
               }} className="min-h-11 rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 transition hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100 disabled:opacity-60">{promo.pending ? "Removing code…" : "Remove code"}</button>}
               {promo.error && <p role="alert" className="w-full text-xs leading-relaxed text-amber-100">{promo.error}</p>}
             </div>}
-            {checkout.enabled && !componentSelection && !promoUnavailable && (quoteError || quoteProofUnavailable) && (
+            {checkout.enabled && !componentSelection && !promoUnavailable && (quoteError || quoteProofUnavailable || hasUnavailableListings) && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">
-                <p role="alert">{quoteError ?? "We can’t secure this quote right now."}</p>
+                <p role="alert">{quoteError ?? (hasUnavailableListings ? "Some gear can no longer be rented. Choose an available alternative." : "We can’t secure this quote right now.")}</p>
+                {hasUnavailableListings && openStep !== "02" && <button type="button" className="min-h-11 rounded-lg border border-white/25 px-3 text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" onClick={() => setOpenStep("02")}>See replacement options</button>}
                 {(quoteFailure?.retryable || quoteProofUnavailable) && <button type="button" className="min-h-11 rounded-lg border border-white/25 px-3 text-white hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white" onClick={() => setQuoteRefreshRevision(revision => revision + 1)}>Retry rental price</button>}
               </div>
             )}
@@ -1434,8 +1453,8 @@ export default function CheckoutPage() {
             {checkout.enabled && stock.error && !canRecover && !replacementCheckout && <p role="alert" className="mt-3 text-xs text-amber-100">Couldn’t load current stock. <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => void stock.recheck()}>Try again</button></p>}
             {((checkout.enabled && quoteError && !promoUnavailable) || err || stock.error || quoteProofUnavailable) && <p className="mt-3 text-xs text-white/70">Need help? <Link href={account.token ? "/account?conversation=general#chat" : "/contact"} className="underline underline-offset-4">{account.token ? "Open your chat with the team" : "Contact the team"}</Link>.</p>}
             {invalidTimeOrder&&<p role="status" className="mt-4 text-sm text-amber-200">Choose a return time later than pickup, or a later return date in your basket.</p>}
-            {availabilityBlocked&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">{hasUnavailableListings ? "Some gear in your kit can’t be rented. Choose an available replacement or remove it before payment." : "Some gear is unavailable for these dates. Choose a checked replacement below or shift it to the next available time; the rest of your basket stays in place."}</p>}
-            {unavailableItems.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Other available rental times">
+            {availabilityBlocked&&!hasUnavailableListings&&!stock.needsTimes&&!invalidTimeOrder&&!canRecover&&!stock.error&&!stock.checking && <p role="status" className="mt-4 text-sm text-red-300">Some gear is unavailable for these dates. Choose a checked replacement below or shift it to the next available time. The rest of your basket stays in place.</p>}
+            {unavailableLineIndices.length>0&&!canRecover&&<section id="checkout-unavailable-alternatives" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[.04] p-4" aria-label="Other available rental times">
               <h3 className="text-sm font-semibold text-amber-100">Try another rental time</h3>
               <NextAvailableRentalOptions lineIndices={unavailableLineIndices} quoteEnabled={checkout.enabled} />
               <p className="mt-2 text-xs leading-5 text-white/55">Any replacement suggestions appear directly under the affected item above. Your other basket items stay in place.</p>

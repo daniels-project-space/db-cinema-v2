@@ -25,7 +25,7 @@ import { replacementMembershipFingerprint } from "../../shared/componentReplacem
 import { InvalidRentalTimeOrderError, normalizeRentalLineTimes, type RentalLineTimes } from "../../shared/rentalLineTimes";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { deliveryAddressMatchesPostcode, postcodeFromAddress } from "../../shared/deliveryPostcode";
-import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
+import { CHECKOUT_LISTING_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE, DELIVERY_ADDRESS_MISMATCH, DELIVERY_QUOTE_CHANGED, DELIVERY_QUOTE_UNAVAILABLE } from "../../shared/checkoutQuoteError";
 import { assertNewRentalPickups, PickupTimePassedError, validNewRentalDateRange } from "../../shared/newRentalDates";
 import { HOURS_LABEL, isAllowedReturnTime } from "../../src/lib/site";
 import type { FunctionArgs, FunctionReturnType } from "convex/server";
@@ -219,15 +219,21 @@ export async function calculateRentalPrice(ctx: ActionCtx, a: RentalPriceInput, 
   const raw: any[] = await ctx.runQuery(internal.catalog.repriceLines, {
     items: a.items.map(i => ({ listingId: i.listingId, start: i.start, end: i.end, pickupTime: i.pickupTime, returnTime: i.returnTime, offerType: i.offerType })),
   });
-  const unavailableOffers = a.items.flatMap((item, index) => {
+  const unavailableIndices = a.items.flatMap((_, index) => {
     const listing = raw[index];
-    return item.offerType === CHECKOUT_ACCESSORY_OFFER && (!listing || listing.marketingOnly || listing.displayOnly) ? [index] : [];
+    return !listing || listing.marketingOnly || listing.displayOnly ? [index] : [];
   });
-  if (unavailableOffers.length)
-    throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: "A checkout accessory is no longer offered for hire.", lineIndices: unavailableOffers });
+  const unavailableListings = unavailableIndices.filter(index => a.items[index].offerType !== CHECKOUT_ACCESSORY_OFFER);
+  if (unavailableListings.length)
+    throw new ConvexError({
+      code: CHECKOUT_LISTING_UNAVAILABLE,
+      message: unavailableListings.length === 1 ? "One item can no longer be rented. Choose an available alternative." :
+        "Some items can no longer be rented. Choose available alternatives.",
+      lineIndices: unavailableListings,
+    });
+  if (unavailableIndices.length)
+    throw new ConvexError({ code: ACCESSORY_OFFER_CHANGED, message: "A checkout accessory is no longer offered for hire.", lineIndices: unavailableIndices });
   const canonical=raw.map((row:any,index:number)=>{
-    if(!row)throw Error(`"${a.items[index].title}" is no longer available.`);
-    if(row.marketingOnly || row.displayOnly)throw Error(`"${row.title}" is not available to rent. Remove or replace it before payment.`);
     return {...row,_id:String(a.items[index].listingId),listingId:String(a.items[index].listingId)};
   });
   const replacementIndexes = a.items.flatMap((item, index) => item.componentReplacement ? [index] : []);
