@@ -81,9 +81,10 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   const connect = new Function("require", scripts.slice(0, scripts.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
   const chromeExe = process.env.DBC_CHROME_PATH || ["/opt/google/chrome/chrome", "/usr/bin/google-chrome"].find(file => fs.existsSync(file));
   assert(chromeExe, "Set DBC_CHROME_PATH to an installed Chromium browser");
-  const providerName = process.env.DBC_TEST_ADDRESS_PROVIDER || "os";
-  assert(["os", "addressconnect"].includes(providerName), "Choose os or addressconnect for the isolated address fixture");
+  const providerName = process.env.DBC_TEST_ADDRESS_PROVIDER || "openstreetmap";
+  assert(["os", "addressconnect", "openstreetmap"].includes(providerName), "Choose os, addressconnect or openstreetmap for the isolated address fixture");
   const useAddressConnect = providerName === "addressconnect";
+  const useOpenStreetMap = providerName === "openstreetmap";
   const addressFallback = process.env.DBC_TEST_ADDRESS_FALLBACK || "";
   assert(["", "quota", "missing"].includes(addressFallback), "Choose quota or missing for the optional lookup fixture");
   assert(addressFallback !== "quota" || useAddressConnect, "The quota fixture uses AddressConnect");
@@ -112,7 +113,18 @@ module.exports = async function localCheckoutDateBrowser({ root, workspace, endp
   fs.writeFileSync(placesFixture, `
 const provider = ${JSON.stringify(provider)};
 const useAddressConnect = ${JSON.stringify(useAddressConnect)};
+const useOpenStreetMap = ${JSON.stringify(useOpenStreetMap)};
 const addressFallback = ${JSON.stringify(addressFallback)};
+const fileIO = require("node:fs/promises");
+const localRead = fileIO.readFile;
+const fixtureShard = ${JSON.stringify(path.join(root, "public", "data", "checkout-addresses", "sw1a.json"))};
+fileIO.readFile = async (file, ...args) => {
+  if (file !== fixtureShard) return localRead(file, ...args);
+  if (addressFallback) throw Object.assign(new Error("No mapped premises in test"), { code: "ENOENT" });
+  if (useOpenStreetMap) return ${JSON.stringify(JSON.stringify({ SW1A2AA: [syntheticAddress] }))};
+  return localRead(file, ...args);
+};
+require("node:module").syncBuiltinESMExports();
 const localFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input);
@@ -136,7 +148,7 @@ globalThis.fetch = async (input, init) => {
 `);
   const server = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "--webpack", "--hostname", "127.0.0.1", "--port", "0"], {
     cwd: root, detached: true,
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", ...(addressFallback === "missing" ? {} : { [provider.env]: "local-address-fixture" }), NODE_OPTIONS: `--require=${placesFixture}` },
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", NEXT_PUBLIC_CONVEX_URL: endpoint, NEXT_PUBLIC_CONVEX_SITE_URL: site, NEXT_PUBLIC_GA_MEASUREMENT_ID: "", ...(addressFallback === "missing" || useOpenStreetMap ? {} : { [provider.env]: "local-address-fixture" }), NODE_OPTIONS: `--require=${placesFixture}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let serverOutput = "";
@@ -391,8 +403,8 @@ globalThis.fetch = async (input, init) => {
         assert(serverOutput.includes("CHECKOUT ADDRESS FIXTURE: upstream quota exceeded"),
           "Verify that the configured provider returned its quota error");
       } else {
-        const lookupUnavailable = await fetch(origin + "/api/checkout-delivery-addresses?postcode=SW1A%202AA");
-        assert.equal(lookupUnavailable.status, 503, "Verify that the actual Next route has no lookup credential");
+        await until(() => browser.evaluate(`document.body.innerText.includes('No matching addresses found. Enter yours below.')`),
+          "A postcode absent from the bundled data must present manual entry guidance");
       }
       assert.equal(await browser.evaluate(`!!document.getElementById('co-delivery-address-choice')`), false,
         "An unavailable optional provider must never offer an address selector");
@@ -404,10 +416,6 @@ globalThis.fetch = async (input, init) => {
       assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address').value`), manualAddress);
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`), true,
         "The manual address cannot bypass consent");
-      if (addressFallback === "missing") {
-        assert.equal(await browser.evaluate(`performance.getEntriesByType('resource').some(entry => entry.name.includes('/api/checkout-delivery-addresses'))`), false,
-          "The browser must skip paid address lookups when the key is absent");
-      }
       await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
       await signAndSubmit(contact["co-name"], "Guest manual delivery");
       console.log(`PASS real browser and local Convex: guest manual delivery with lookup ${addressFallback} reached the payment preflight without a selected suggestion.`);
@@ -419,10 +427,12 @@ globalThis.fetch = async (input, init) => {
         const link = document.querySelector('a[href="https://addressconnect.co.uk/"]');
         return {
           os: document.body.innerText.includes('Contains OS data'),
-          addressConnect: link?.textContent === 'AddressConnect' && link.parentElement.textContent.includes('Address suggestions by AddressConnect.'),
+          addressConnect: !!(link?.textContent === 'AddressConnect' && link.parentElement.textContent.includes('Address suggestions by AddressConnect.')),
+          openStreetMap: !!document.querySelector('a[href="https://www.openstreetmap.org/copyright"]') &&
+            !!document.querySelector('a[href="/data/checkout-addresses/README.txt"]'),
         };
       })()`);
-      assert.deepEqual(attribution, { os: !useAddressConnect, addressConnect: useAddressConnect }, "The address selector credits the configured provider only");
+      assert.deepEqual(attribution, { os: !useAddressConnect && !useOpenStreetMap, addressConnect: useAddressConnect, openStreetMap: useOpenStreetMap }, "The address selector credits the source used for the results");
       for (const fragment of ["A, SW1A 2AA", "London"]) {
         await fillFields({ "co-delivery-address": fragment });
         await until(() => browser.evaluate(`document.getElementById('co-delivery-address')?.getAttribute('aria-invalid') === 'true' && document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled`),
@@ -456,7 +466,7 @@ globalThis.fetch = async (input, init) => {
       await until(() => browser.evaluate(`document.activeElement?.getAttribute('aria-labelledby') === 'cookie-consent-title'`), "The footer did not reopen and focus the inline cookie settings");
       const lookupStatuses = await browser.evaluate(`(async()=>{const statuses=[];for(let attempt=0;attempt<5;attempt++){const response=await fetch('/api/checkout-delivery-addresses?postcode=SW1A%202AA');statuses.push(response.status);}return statuses;})()`);
       assert.deepEqual(lookupStatuses, [200, 200, 200, 200, 429], "The real local Convex rate limiter includes the lookup made by the selection control");
-      console.log(`PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, credits the provider, preserves the selected premise through fare changes, and requires delivery consent. ${useAddressConnect ? "AddressConnect" : "OS Places"} response is synthetic.`);
+      console.log(`PASS real browser, Next address route and local Convex limiter: typing a complete postcode automatically finds addresses, credits the provider, preserves the selected premise through fare changes, and requires delivery consent. ${providerName} address data is synthetic.`);
       await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').click()`);
       await fillFields({ "co-delivery-postcode": "SW1A 2AA" });
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-terms"]').checked &&

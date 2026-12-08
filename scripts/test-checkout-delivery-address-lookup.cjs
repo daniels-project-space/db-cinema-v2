@@ -3,6 +3,13 @@ const { load, setMock } = require("./lib/rentalTestHarness.cjs");
 
 const limiterCalls = [];
 let allowed = true;
+let bundledShard;
+const bundledReads = [];
+setMock("node:fs/promises", { readFile: async (file, encoding) => {
+  bundledReads.push({ file, encoding });
+  if (bundledShard === undefined) throw Object.assign(new Error("No mapped premises"), { code: "ENOENT" });
+  return bundledShard;
+} });
 setMock("@/lib/ratelimit", { rateLimit: async (...args) => {
   limiterCalls.push(args.slice(1));
   return { allowed, retryAfterSec: 60 };
@@ -24,7 +31,18 @@ async function checkAddressLookup() {
   try {
     delete process.env.DBC_OS_PLACES_API_KEY;
     delete process.env.DBC_ADDRESSCONNECT_API_KEY;
-    assert.equal((await lookup("SW1A 1AA")).status, 503);
+    const openAddress = "Flat 4, 12 Open Fixture Road, London, SW1A 1AA";
+    bundledShard = JSON.stringify({ SW1A1AA: [openAddress, openAddress, "Wrong Street, EC1A 1BB", "SW1A 1AA", 12], SW1A2AA: ["Different rental address, SW1A 2AA"] });
+    const openResponse = await lookup("sw1a1aa");
+    assert.equal(openResponse.status, 200);
+    assert.deepEqual(await openResponse.json(), { addresses: [openAddress], provider: "openstreetmap" });
+    assert.match(bundledReads.at(-1).file, /\/public\/data\/checkout-addresses\/sw1a\.json$/);
+    assert.equal(bundledReads.at(-1).encoding, "utf8");
+    assert.equal(providerCalls.length, 0, "Open postcode suggestions must not make any external requests");
+    assert.deepEqual(await (await lookup("SW1A 3AA")).json(), { addresses: [] });
+    bundledShard = undefined;
+    assert.deepEqual(await (await lookup("SW1A 1AA")).json(), { addresses: [] });
+    limiterCalls.length = 0;
     process.env.DBC_OS_PLACES_API_KEY = "fixture-provider-key";
     process.env.DBC_ADDRESSCONNECT_API_KEY = "fixture-addressconnect-key";
     assert.equal((await lookup("SW1A")).status, 400);
@@ -128,7 +146,12 @@ async function checkAddressLookup() {
       assert.deepEqual(await failed.json(), { addresses: [] });
       assert.equal(providerCalls.length, callsBeforeFailure + 1);
     }
-    console.log("PASS checkout address lookup: OS precedence, exact premises, bounds, quota exhaustion and manual fallback.");
+    bundledShard = JSON.stringify({ SW1A1AA: [openAddress] });
+    upstream = new Response(null, { status: 429 });
+    const fallback = await lookup("SW1A 1AA");
+    assert.equal(fallback.status, 200);
+    assert.deepEqual(await fallback.json(), { addresses: [openAddress], provider: "openstreetmap" });
+    console.log("PASS checkout address lookup: open and licensed exact premises, bounds, quota fallback and manual fallback.");
   } finally {
     global.fetch = originalFetch;
     if (savedKey === undefined) delete process.env.DBC_OS_PLACES_API_KEY;

@@ -7,7 +7,7 @@ import { useCart } from "./CartProvider";
 import { useAccount } from "../account/AccountProvider";
 import { useLondonRentalDay } from "./useLondonRentalDay";
 import { accountPricingContext, shouldResetMembershipPreference, membershipOfferContext, membershipRecommendationPreview } from "../../../shared/membershipSelection";
-import { checkoutQuoteError } from "../../../shared/checkoutQuoteError";
+import { checkoutQuoteError, unavailableCheckoutListingIndices } from "../../../shared/checkoutQuoteError";
 import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGate";
 export function useBasketPrice(enabled = false, resetPreference = true, pickupTime = "", returnTime = "") {
   const enabledRef = useRef(enabled);
@@ -21,7 +21,7 @@ export function useBasketPrice(enabled = false, resetPreference = true, pickupTi
       offerContext: string;
       quote: Awaited<ReturnType<typeof priceQuote>>;
     } | null>(null),
-    [error, setError] = useState<string | null>(null);
+    [failure, setFailure] = useState<{ key: string; message: string; unavailableListingIndices: number[] } | null>(null);
   const args = {
     items: cart.items.map((i) => ({
       listingId: i.listingId as any,
@@ -45,14 +45,16 @@ export function useBasketPrice(enabled = false, resetPreference = true, pickupTi
     protection: "verify" as const,
   };
   const key = JSON.stringify({ args, account: accountPricingContext(account.me), rentalDay });
+  const currentFailure = enabled && failure?.key === key ? failure : null;
+  const error = currentFailure?.message ?? null;
   const offerContext = membershipOfferContext({ ...args, account: accountPricingContext(account.me) });
   useEffect(() => {
     if (!enabled || !args.items.length) {
-      setError(null);
+      setFailure(null);
       return;
     }
     let cancelled = false;
-    setError(null);
+    setFailure(null);
     const timer = setTimeout(() => {
       void quoteWhileRentalCheckoutEnabled(enabledRef.current, () => priceQuote(args))
         .then((quote) => {
@@ -65,8 +67,11 @@ export function useBasketPrice(enabled = false, resetPreference = true, pickupTi
           }
         })
         .catch((e) => {
-          if (!cancelled)
-            setError(checkoutQuoteError(e, "Could not refresh basket pricing."));
+          if (!cancelled) setFailure({
+            key,
+            message: checkoutQuoteError(e, "Could not refresh basket pricing."),
+            unavailableListingIndices: unavailableCheckoutListingIndices(e, args.items.length),
+          });
         });
     }, 200);
     return () => {
@@ -80,6 +85,7 @@ export function useBasketPrice(enabled = false, resetPreference = true, pickupTi
       offerContext: result.offerContext, recommendations: result.quote.recommendations,
     }, offerContext, !!error) : undefined,
     error,
+    unavailableListingIndices: currentFailure?.unavailableListingIndices ?? [],
     loading: enabled && !!cart.items.length && result?.key !== key && !error,
   };
 }

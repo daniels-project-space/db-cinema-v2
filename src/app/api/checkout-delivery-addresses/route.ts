@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { rateLimit } from "@/lib/ratelimit";
 import { deliveryAddressMatchesPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode } from "../../../../shared/deliveryPostcode";
 
@@ -13,7 +15,7 @@ type ProviderResult = {
   sub_building_name?: unknown;
 };
 
-function reply(addresses: string[], status = 200, retryAfter?: number, provider?: "addressconnect") {
+function reply(addresses: string[], status = 200, retryAfter?: number, provider?: "addressconnect" | "openstreetmap") {
   const headers = new Headers({ "Cache-Control": "private, no-store" });
   if (retryAfter) headers.set("Retry-After", String(retryAfter));
   return Response.json({ addresses, provider }, { status, headers });
@@ -64,12 +66,45 @@ async function addressResults(response: Response, postcode: string, provider: Pr
   return [...addresses];
 }
 
-export async function GET(request: Request) {
-  const osKey = process.env.DBC_OS_PLACES_API_KEY?.trim();
-  const addressConnectKey = process.env.DBC_ADDRESSCONNECT_API_KEY?.trim();
-  const key = osKey || addressConnectKey;
-  if (!key) return reply([], 503);
+async function licensedAddresses(request: Request, postcode: string, provider: Provider, key: string) {
+  const url = provider === "os"
+    ? new URL("https://api.os.uk/search/places/v1/postcode")
+    : new URL(`https://api.addressconnect.co.uk/v1/postcode/${encodeURIComponent(normalizeDeliveryPostcode(postcode))}`);
+  url.search = new URLSearchParams(provider === "os"
+    ? { postcode, dataset: "DPA", maxresults: String(MAX_RESULTS) }
+    : { limit: String(MAX_RESULTS) }).toString();
+  const headers = new Headers({ Accept: "application/json" });
+  headers.set(provider === "os" ? "key" : "X-API-Key", key);
+  const response = await fetch(url, {
+    headers,
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.any([request.signal, AbortSignal.timeout(3500)]),
+  });
+  if (response.status === 404) return { addresses: [], notFound: true };
+  if (!response.ok) throw new Error("Licensed address lookup unavailable");
+  return { addresses: await addressResults(response, postcode, provider), notFound: false };
+}
 
+async function openAddresses(postcode: string): Promise<string[]> {
+  const compact = normalizeDeliveryPostcode(postcode);
+  const outcode = compact.slice(0, -3).toLowerCase();
+  try {
+    const raw = await readFile(join(process.cwd(), "public", "data", "checkout-addresses", `${outcode}.json`), "utf8");
+    const byPostcode: Record<string, unknown> = JSON.parse(raw);
+    const choices = byPostcode[compact];
+    if (!Array.isArray(choices)) return [];
+    return [...new Set(choices.slice(0, MAX_RESULTS).filter((address): address is string =>
+      typeof address === "string" && address.length <= 472 && !/\p{Cc}/u.test(address)
+      && deliveryAddressMatchesPostcode(address, postcode),
+    ))];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+export async function GET(request: Request) {
   const rawPostcode = new URL(request.url).searchParams.get("postcode") ?? "";
   const postcode = rawPostcode.length <= 12 ? formatDeliveryPostcode(rawPostcode) : "";
   if (!postcode) return reply([], 400);
@@ -77,27 +112,27 @@ export async function GET(request: Request) {
   const limit = await rateLimit(request, "delivery-addresses", 5, 60_000, { failOpen: false });
   if (!limit.allowed) return reply([], 429, limit.retryAfterSec);
 
+  const osKey = process.env.DBC_OS_PLACES_API_KEY?.trim();
+  const addressConnectKey = process.env.DBC_ADDRESSCONNECT_API_KEY?.trim();
+  const key = osKey || addressConnectKey;
   const provider: Provider = osKey ? "os" : "addressconnect";
-  const url = provider === "os"
-    ? new URL("https://api.os.uk/search/places/v1/postcode")
-    : new URL(`https://api.addressconnect.co.uk/v1/postcode/${encodeURIComponent(normalizeDeliveryPostcode(postcode))}`);
-  url.search = new URLSearchParams(provider === "os"
-    ? { postcode, dataset: "DPA", maxresults: String(MAX_RESULTS) }
-    : { limit: String(MAX_RESULTS) }).toString();
-  try {
-    const headers = new Headers({ Accept: "application/json" });
-    headers.set(provider === "os" ? "key" : "X-API-Key", key);
-    const response = await fetch(url, {
-      headers,
-      redirect: "error",
-      cache: "no-store",
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(3500)]),
-    });
-    if (response.status === 404) return reply([]);
-    if (!response.ok) return reply([], 503);
-    const addresses = await addressResults(response, postcode, provider);
-    return reply(addresses, 200, undefined, provider === "addressconnect" ? provider : undefined);
-  } catch {
-    return reply([], 503);
+  let upstreamUnavailable = false;
+  let addressConnectResponded = false;
+  if (key) {
+    try {
+      const { addresses, notFound } = await licensedAddresses(request, postcode, provider, key);
+      addressConnectResponded = !notFound && provider === "addressconnect";
+      if (addresses.length) return reply(addresses, 200, undefined, addressConnectResponded ? "addressconnect" : undefined);
+    } catch {
+      upstreamUnavailable = true;
+    }
   }
+  try {
+    const addresses = await openAddresses(postcode);
+    if (addresses.length) return reply(addresses, 200, undefined, "openstreetmap");
+    if (!upstreamUnavailable) return reply([], 200, undefined, addressConnectResponded ? "addressconnect" : undefined);
+  } catch {
+    // Let renters type their address if the optional bundle cannot be read.
+  }
+  return reply([], 503);
 }

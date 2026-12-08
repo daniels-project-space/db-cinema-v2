@@ -8,7 +8,8 @@ function replace(before, after) {
   if (!source.includes(before)) throw Error(`Checkout fixture changed: ${before}`);
   source = source.replace(before, after);
 }
-replace('validPairs:[{pickupTime:\'10:00\',returnTime:\'12:00\'}]}:ref===\'availability.forTimeSlots\'', 'validPairs:[],unavailableLineIndices:[0]}:ref===\'availability.forTimeSlots\'');
+replace('validPairs:[{pickupTime:\'10:00\',returnTime:\'12:00\'}]}:ref===\'availability.forTimeSlots\'', 'validPairs:location.search.includes("quote-retired")?[{pickupTime:"10:00",returnTime:"12:00"}]:[],unavailableLineIndices:location.search.includes("quote-retired")?[]:[0]}:ref===\'availability.forTimeSlots\'');
+replace("window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&args.promoCode", "window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.search.includes('quote-retired')){const index=args.items.findIndex(item=>item.listingId==='listing-camera');if(index>=0)throw {data:{code:'CHECKOUT_LISTING_UNAVAILABLE',message:'One item can no longer be rented. Choose an available alternative.',lineIndices:[index]}}}if(ref==='checkout.priceQuote'&&args.promoCode");
 replace('@/components/cart/ReplacementSets":`export function ReplacementSets({item}){return <div data-testid="replacement-group">{item.title}</div>}`', '@/components/cart/ReplacementSets":`export {ReplacementSets} from "@actual/replacement"`');
 replace("build.onResolve({filter:/^@actual\\/checkout-status$/}", "build.onResolve({filter:/^@actual\\/replacement$/},()=>({path:path.join(root,'src/components/cart/ReplacementSets.tsx')}));\n  build.onResolve({filter:/^@actual\\/checkout-status$/}");
 replace('query:async()=>null', 'query:async(ref,args)=>window.__query(ref,args)');
@@ -48,6 +49,16 @@ replace(ready, ready + `
     assert.equal(await browser.evaluate(\`!!document.querySelector('section[aria-label="Schedule alternatives"] button.btn-primary')\`),false,'Unconfirmed alternatives cannot be selected');
     assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'Unknown or refreshing stock never enables payment');
   }
+  await browser.cmd('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/checkout?quote-retired=1'});
+  const replacementButton = '[...document.querySelectorAll("button")].find(button=>button.textContent==="See replacement options")';
+  await until('!!'+replacementButton,'An unavailable quote can open replacements before scheduling');
+  await browser.evaluate(replacementButton+'.click()');
+  await until('!!document.querySelector("#checkout-alternatives-0 button.btn-primary")','The typed quote opens a verified alternative under the affected item');
+  assert.equal(await browser.evaluate('document.querySelector("#checkout-alternatives-1")'),null,'Unchanged items have no replacement panel');
+  assert.equal(await browser.evaluate('document.querySelector("[data-testid=checkout-pay-button]").disabled'),true,'Stale listings disable payment');
+  await browser.evaluate('document.querySelector("#checkout-alternatives-0 button.btn-primary").click()');
+  await until('window.__cartLines.some(item=>item.listingId==="alternative") && !document.querySelector("#checkout-alternatives-0")','Replacing the stale listing clears only its error');
+  assert.equal(await browser.evaluate('window.__cartLines.some(item=>item.listingId==="listing-lens")'),true,'The kept item remains in the basket');
   console.log('PASS actual checkout and replacement components: pre-time switch preserves the remaining basket and payment stays blocked');
   return;
 `);
