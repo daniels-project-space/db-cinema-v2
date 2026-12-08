@@ -3,14 +3,14 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import { acknowledgeOwnerNotificationPage, acknowledgeOwnerNotifications, gafferHandledStillCurrent, isOwnerChatNotification, ownerPushAllowed, validatePushSubscription } from "./lib/adminPush";
+import { acknowledgeOwnerNotificationPage, acknowledgeOwnerNotifications, currentGafferResumeFailure, gafferHandledStillCurrent, isOwnerChatNotification, ownerPushAllowed, validatePushSubscription } from "./lib/adminPush";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
-import { accountForRental, rentalOwnedByAccount } from "./lib/rentalAccount";
+import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import type { Doc } from "./_generated/dataModel";
 import { telegramDeliveryUncertain } from "../shared/telegramDeliverySafety";
 import { ownerConversationUrl } from "../shared/ownerConversationRoute";
 import { rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
-import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
+import { isCanonicalRmv2SyncIncidentNotification, isRmv2SyncProgressNotice } from "./lib/rmv2SyncQueue";
 
 async function notificationChatOwnershipValid(ctx: QueryCtx | MutationCtx, notification: Doc<"admin_notifications">) {
   if (!notification.accountId || !isOwnerChatNotification(notification.kind)) return true;
@@ -97,24 +97,15 @@ async function presentNotifications(ctx: QueryCtx, notifications: Doc<"admin_not
     const currentNotifications = (await Promise.all(notifications.map(async notification =>
       await isCanonicalRmv2SyncIncidentNotification(ctx, notification) ? notification : null,
     ))).filter((notification): notification is Doc<"admin_notifications"> => notification !== null);
-    return Promise.all(currentNotifications.map(async n => {
+    const presented = await Promise.all(currentNotifications.map(async n => {
       let accountId = n.accountId, bookingId = n.bookingId;
       const ownershipChanged = !await notificationChatOwnershipValid(ctx, n);
       if (ownershipChanged) { accountId = undefined; bookingId = undefined; }
       if (n.kind === "gaffer_resume_failure") {
-        accountId = undefined;
-        bookingId = undefined;
-        const match = /^gaffer-resume-failure:([^:]+):(\d+)$/.exec(n.eventKey);
-        const threadId = match ? ctx.db.normalizeId("chat_threads", match[1]) : null;
-        const thread = threadId ? await ctx.db.get(threadId) : null;
-        const owner = thread ? await ctx.db.get(thread.accountId) : null;
-        const rental = thread?.bookingId ? await ctx.db.get(thread.bookingId) : null;
-        if (thread?.escalated && thread.gafferResumeRecoveryAt === Number.MAX_SAFE_INTEGER &&
-            (thread.gafferGeneration ?? 0) === Number(match?.[2]) && owner && owner.blockedAt == null &&
-            (!thread.bookingId || rental && (await accountForRental(ctx, rental))?._id === owner._id)) {
-          accountId = owner._id;
-          bookingId = thread.bookingId;
-        }
+        const thread = await currentGafferResumeFailure(ctx, n.eventKey);
+        if (!thread) return null;
+        accountId = thread.accountId;
+        bookingId = thread.bookingId;
       }
       const b = bookingId ? await ctx.db.get(bookingId) : null;
       const account = accountId ? await ctx.db.get(accountId) : null;
@@ -138,6 +129,7 @@ async function presentNotifications(ctx: QueryCtx, notifications: Doc<"admin_not
       const body = ownershipChanged ? "This conversation is no longer available." : !handledCurrent ? "Gaffer answered. Open the conversation for the latest messages." : n.body;
       return { ...n, body, accountId, bookingId, conversationSummary, ownershipChanged, rentalStage: b?.status ?? "general", renterName: ownershipChanged ? "Conversation unavailable" : renterName?.split(/\s+/)[0] || (bookingId || accountId ? "Renter" : "System alert") };
     }));
+    return presented.filter(notification => notification !== null);
 }
 
 export const unreadPage = query({
@@ -184,7 +176,7 @@ export const claim = internalMutation({
     }
     const subscription = await ctx.db.get(delivery.subscriptionId);
     const notification = await ctx.db.get(delivery.notificationId);
-    if (notification && !await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) {
+    if (notification && (isRmv2SyncProgressNotice(notification) || !await isCanonicalRmv2SyncIncidentNotification(ctx, notification))) {
       const uncertain = delivery.status === "delivering";
       await ctx.db.patch(deliveryId, {status:uncertain?"permanent_failure":"skipped",outcomeUncertain:uncertain,updatedAt:Date.now(),lastError:uncertain?"A duplicate incident alert was superseded while sending. Check the device before acting; this alert will not be retried automatically.":undefined});
       return null;
@@ -211,7 +203,7 @@ export const beforeDelivery = internalQuery({
     const delivery=await ctx.db.get(deliveryId);
     if(!delivery||delivery.status!=="delivering"||delivery.claimId!==claimId)return null;
     const [subscription,notification]=await Promise.all([ctx.db.get(delivery.subscriptionId),ctx.db.get(delivery.notificationId)]);
-    if(!subscription?.enabled||!notification||notification.read||subscription.updatedAt!==delivery.subscriptionUpdatedAt||!ownerPushAllowed(subscription,notification.kind)||Date.now()-notification.createdAt>86400000||!await notificationChatOwnershipValid(ctx,notification)||!await gafferHandledStillCurrent(ctx,notification)||!await isCanonicalRmv2SyncIncidentNotification(ctx,notification))return null;
+    if(!subscription?.enabled||!notification||notification.read||subscription.updatedAt!==delivery.subscriptionUpdatedAt||!ownerPushAllowed(subscription,notification.kind)||Date.now()-notification.createdAt>86400000||isRmv2SyncProgressNotice(notification)||!await notificationChatOwnershipValid(ctx,notification)||!await gafferHandledStillCurrent(ctx,notification)||!await isCanonicalRmv2SyncIncidentNotification(ctx,notification))return null;
     return {subscription,notification};
   },
 });

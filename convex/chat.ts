@@ -167,8 +167,9 @@ async function gafferAlertContextValid(ctx:any,job:any){
   return !await hasHumanRepliedAfter(ctx,job.accountId,job.bookingId,bot);
 }
 
-async function quarantineGafferResume(ctx: any, thread: any) {
+async function quarantineGafferResume(ctx: any, thread: any, alertOwner: boolean) {
   await ctx.db.patch(thread._id, { gafferResumeRecoveryAt: Number.MAX_SAFE_INTEGER });
+  if (!alertOwner) return;
   await queueOwnerNotification(ctx, { eventKey: `gaffer-resume-failure:${thread._id}:${thread.gafferGeneration ?? 0}`,
     kind: "gaffer_resume_failure",
     title: "Gaffer handoff needs attention", body: "Gaffer could not return automatically. Open the conversation to check the handoff." });
@@ -842,7 +843,7 @@ export const autoResumeGaffer = internalMutation({
     if (!thread?.escalated || currentActivityAt !== expectedActivityAt ||
         (thread.gafferGeneration ?? 0) !== args.expectedGeneration) return { resumed: false };
     if (!await gafferHandoffOwnerValid(ctx, thread)) {
-      await quarantineGafferResume(ctx, thread);
+      await quarantineGafferResume(ctx, thread, false);
       return { resumed: false };
     }
     const remaining = expectedActivityAt + GAFFER_AUTO_RESUME_MS - Date.now();
@@ -883,7 +884,8 @@ export const recoverGafferAutoResume = internalMutation({ args: {}, handler: asy
   for (const thread of [...legacy, ...due]) {
     const attempt = (thread.gafferResumeRecoveryAttempts ?? 0) + 1;
     if (attempt > 3) {
-      await quarantineGafferResume(ctx, thread);
+      const ownerValid = await gafferHandoffOwnerValid(ctx, thread).catch(() => false);
+      await quarantineGafferResume(ctx, thread, ownerValid);
       continue;
     }
     const recoveryAt = now + 5 * 60_000;
@@ -906,11 +908,11 @@ export const recoverGafferAutoResumeThread = internalMutation({ args: {
   const anchor = thread.lastHumanActivityAt ?? thread.escalatedAt ?? thread.updatedAt;
   const ownerValid = await gafferHandoffOwnerValid(ctx, thread);
   if (!Number.isSafeInteger(anchor) || !ownerValid || args.attempt > 3) {
-    await quarantineGafferResume(ctx, thread);
+    await quarantineGafferResume(ctx, thread, ownerValid);
     return;
   }
   const dueAt = anchor + GAFFER_AUTO_RESUME_MS;
-  if (!Number.isSafeInteger(dueAt)) { await quarantineGafferResume(ctx, thread); return; }
+  if (!Number.isSafeInteger(dueAt)) { await quarantineGafferResume(ctx, thread, true); return; }
   await ctx.db.patch(thread._id, {
     ...(thread.escalatedAt == null && thread.lastHumanActivityAt == null ? { escalatedAt: anchor } : {}),
     gafferResumeRecoveryAt: Math.max(args.recoveryAt + 1, Date.now() + 5 * 60_000, dueAt + 60_000),

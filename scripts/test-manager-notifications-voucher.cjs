@@ -48,8 +48,8 @@ const scheduled=[],ctx={db,scheduler:{runAfter:async(...a)=>scheduled.push(a)},r
  await bridge.finish.handler(ctx,{notificationId:guestNotice._id,generation:guestClaim.generation,result:'retry'});await db.patch(guestNotice._id,{managerDueAt:0});await db.patch(guestBooking._id,{guestName:'Changed'});
  assert.equal((await bridge.claim.handler(ctx,{notificationId:guestNotice._id})).payload,guestClaim.payload,'Retries retain the same idempotent payload');
  const staleResume=freshNotification(n,{eventKey:'gaffer-resume-failure:chat_threads-old:1',kind:'gaffer_resume_failure',bookingId:paidBooking._id,managerPayload:JSON.stringify({conversationId:paidBooking._id,renterName:'Private'}),managerStatus:'queued',managerDueAt:0});
- const staleResumePayload=JSON.parse((await bridge.claim.handler(ctx,{notificationId:staleResume._id})).payload);
- assert.equal(staleResumePayload.conversationId,'system:messages');assert.equal(staleResumePayload.renterName,'Renter');assert.equal(staleResumePayload.itemName,undefined,'even previously cached recovery payloads cannot expose stale rental ownership');
+ assert.equal(await bridge.claim.handler(ctx,{notificationId:staleResume._id}),null,'a previously cached recovery alert cannot send when the handoff no longer exists');
+ assert.equal(staleResume.managerStatus,'skipped');
  const claim=await bridge.claim.handler(ctx,{notificationId:n._id});assert.match(JSON.parse(claim.payload).conversationId,/^support:/);
  assert.equal(await bridge.claim.handler(ctx,{notificationId:n._id}),null);
  assert.equal(await bridge.finish.handler(ctx,{notificationId:n._id,generation:claim.generation-1,result:'sent'}),false);

@@ -3,7 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { gafferHandledStillCurrent, isOwnerChatNotification } from "./lib/adminPush";
-import { isCanonicalRmv2SyncIncidentNotification } from "./lib/rmv2SyncQueue";
+import { isCanonicalRmv2SyncIncidentNotification, isRmv2SyncProgressNotice } from "./lib/rmv2SyncQueue";
 
 const LEASE_MS = 60_000;
 const MAX_ATTEMPTS = 3;
@@ -20,7 +20,7 @@ export const claim = internalMutation({
   handler: async (ctx, { notificationId }) => {
     const n = await ctx.db.get(notificationId), now = Date.now();
     if (!n || !["queued", "sending"].includes(n.managerStatus ?? "") || (n.managerDueAt ?? 0) > now) return null;
-    if (!await isCanonicalRmv2SyncIncidentNotification(ctx, n)) {
+    if (isRmv2SyncProgressNotice(n) || !await isCanonicalRmv2SyncIncidentNotification(ctx, n)) {
       const uncertain = n.managerStatus === "sending";
       await ctx.db.patch(n._id, {
         managerStatus: uncertain ? "review" : "skipped",
@@ -83,7 +83,8 @@ export const beforeDelivery = internalQuery({
   handler: async (ctx, { notificationId, generation }) => {
     const notification = await ctx.db.get(notificationId);
     if (!notification || notification.managerStatus !== "sending" || notification.managerGeneration !== generation) return null;
-    if (!await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) return null;
+    if (isRmv2SyncProgressNotice(notification) || !await isCanonicalRmv2SyncIncidentNotification(ctx, notification)) return null;
+    if (notification.kind === "gaffer_resume_failure" && !await gafferHandledStillCurrent(ctx, notification)) return null;
     return { payload: notification.managerPayload };
   },
 });
