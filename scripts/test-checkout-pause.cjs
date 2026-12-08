@@ -75,7 +75,7 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
       const source = fs.readFileSync(`${__dirname}/../${file}`, "utf8");
       assert.match(source, /checkoutQuoteError\(/, `${file} must sanitize quote action failures`);
     }
-    assert.match(checkoutPage, /checkout\.enabled && !componentSelection && !promoUnavailable && \(quoteError \|\| quoteProofUnavailable\)/);
+    assert.match(checkoutPage, /checkout\.enabled && !componentSelection && !promoUnavailable && \(quoteError \|\| quoteProofUnavailable \|\| hasUnavailableListings\)/);
     assert.match(checkoutPage, /setErr\(checkoutQuoteError\(e,/);
     assert.match(cartProvider, /checkoutQuoteError\(error, fallback\)/, "basket quote calls must sanitize internal Convex errors before exposing them to UI callers");
     assert.match(cartPage, /checkoutAvailable && quoteError &&/);
