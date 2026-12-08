@@ -5,6 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const gateCase = process.env.DBC_CHECKOUT_GATE_CASE;
+const unavailableTrial = error => error?.data?.code === "CHECKOUT_MEMBERSHIP_TRIAL_UNAVAILABLE"
+  && /only be started from the Memberships page/i.test(error.data.message);
 
 async function runSavedSessionGateCase() {
   if (gateCase.startsWith("public-readiness-")) {
@@ -104,6 +106,7 @@ async function runSavedSessionGateCase() {
     runQuery: async ref => {
       calls.push(`query:${ref}`);
       if (ref === "settings.get") return { acceptingOrders: true };
+      if (gateCase === "new-basket-trial" && ["bookings.checkoutAttempt", "membershipBenefits.byRequest"].includes(ref)) return null;
       if (ref === "bookings.checkoutAttempt") return priorAttempt;
       if (ref === "bookings.assertCheckoutReservation") return true;
       if (ref === "gmailConnection.hasConnectedMailbox") return false;
@@ -112,6 +115,16 @@ async function runSavedSessionGateCase() {
     runMutation: async ref => { calls.push(`mutation:${ref}`); throw Error(`Unexpected mutation ${ref}`); },
     runAction: async ref => { calls.push(`action:${ref}`); throw Error(`Unexpected action ${ref}`); },
   };
+  if (gateCase === "new-basket-trial") {
+    await assert.rejects(checkout.start.handler(ctx, {
+      ...args,
+      customer: { ...args.customer, billingAddress: "123 Fixture Street, London SW1A 1AA", billingPostcode: "SW1A 1AA" },
+      selectedMembership: { tier: "plus", intro: "trial", requestId: "new-basket-membership-trial-00001", termsVersion: "fixture" },
+    }), unavailableTrial, "Fresh payment starts reject the same trial as checkout quotes");
+    assert.deepEqual(calls, ["query:settings.get", "query:bookings.checkoutAttempt", "query:membershipBenefits.byRequest"]);
+    assert.equal(stripeCreates + stripeRetrievals, 0, "Ineligible trials never reach Stripe");
+    return;
+  }
   const expected = {
     checkout: error => error?.data?.code === "CHECKOUT_PAUSED",
     release: error => error?.data?.code === "RENTAL_AGREEMENT_REVIEW",
@@ -246,7 +259,7 @@ async function runReadinessSuite() {
   process.env.RENTAL_CHECKOUT_ENABLED = "true";
   process.env.SHARED_STOCK_AUTHORITY_READY = "disabled";
   const checkout = load("convex/checkout.ts");
-  assert.throws(() => checkout.assertRentalBasketTrialAllowed("trial", false), /only be started from the Memberships page/i,
+  assert.throws(() => checkout.assertRentalBasketTrialAllowed("trial", false), unavailableTrial,
     "A direct new rental-checkout request cannot obtain the standalone seven-day trial");
   assert.doesNotThrow(() => checkout.assertRentalBasketTrialAllowed("trial", true),
     "An already reserved membership checkout can finish the trial it previously accepted");
@@ -269,7 +282,37 @@ async function runReadinessSuite() {
     "Opening the agreement gate must not bypass stock coordination");
   assert.equal(externalCalls, 0, "A blocked new checkout never reads/writes database, inventory, Didit, or Stripe");
 
-  for (const childCase of ["checkout", "release", "stock", "outbound", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders", "public-readiness-ready"]) {
+  const quoteArgs = { items: args.items, customerEmail: "", fulfilment: "pickup" };
+  const quoteContext = {
+    runQuery: async ref => {
+      if (ref === "settings.get") return { rentalCheckoutEnabled: true };
+      if (ref === "accounts._byToken") return { email: "renter@example.invalid" };
+      throw Error(`Unexpected quote query ${ref}`);
+    },
+    runMutation: async ref => {
+      assert.equal(ref, "delivery.allowBenefitPreview");
+      return true;
+    },
+  };
+  const trialSelection = { tier: "plus", intro: "trial" };
+  await assert.rejects(checkout.priceQuote.handler(quoteContext, { ...quoteArgs, selectedMembership: trialSelection }),
+    unavailableTrial, "The rental quote cannot sign an ineligible trial");
+  await assert.rejects(checkout.priceQuote.handler(quoteContext, {
+    ...quoteArgs, selectedMembership: { tier: "starter", intro: "none" },
+  }), error => error?.data?.code === "CHECKOUT_MEMBERSHIP_PLAN_UNAVAILABLE" && /remove it/i.test(error.data.message),
+  "An unavailable tier returns renter-facing recovery text before pricing stock");
+  const previousPreviewSecret = process.env.DELIVERY_PREVIEW_SECRET;
+  process.env.DELIVERY_PREVIEW_SECRET = "synthetic-delivery-preview-secret-123456";
+  try {
+    await assert.rejects(checkout.deliveryBenefitPreview.handler(quoteContext, {
+      ...quoteArgs, token: "fixture-token", previewProof: "fixture-proof", fulfilment: "delivery", selectedMembership: trialSelection,
+    }), unavailableTrial, "Signing in does not let the delivery benefit preview price an ineligible trial");
+  } finally {
+    if (previousPreviewSecret === undefined) delete process.env.DELIVERY_PREVIEW_SECRET;
+    else process.env.DELIVERY_PREVIEW_SECRET = previousPreviewSecret;
+  }
+
+  for (const childCase of ["checkout", "release", "stock", "outbound", "didit", "didit-capacity", "stripe-key", "payment-config", "payment-webhook", "mail", "new-basket-trial", "public-readiness-agreement", "public-readiness-stock", "public-readiness-outbound", "public-readiness-disabled", "public-readiness-orders", "public-readiness-ready"]) {
     const result = spawnSync(process.execPath, [__filename], {
       encoding: "utf8",
       env: { ...process.env, DBC_CHECKOUT_GATE_CASE: childCase },
