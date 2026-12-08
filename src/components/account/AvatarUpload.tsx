@@ -1,13 +1,12 @@
 "use client";
 
+import { convertProfilePhoto, profilePhotoConversionError, profilePhotoFileHint, profilePhotoPreparation } from "@/lib/profilePhoto";
 import { useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
-import { createCleanChatImage } from "@/lib/chatImageCopy";
 import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
-import { CHAT_PHONE_IMAGE_SOURCE_LIMIT, isConvertiblePhoneImage } from "../../../shared/chatAttachmentPolicy";
 
 function initials(name?: string | null, email?: string) {
   const n = (name ?? "").trim();
@@ -44,19 +43,18 @@ export function AvatarUpload() {
     if (!file) return;
     setErr(null);
     setNotice(null);
-    const phonePhoto = isConvertiblePhoneImage(file.type, file.name);
-    const convertPhoto = phonePhoto || (file.type === "image/jpeg" && file.size > 5 * 1024 * 1024);
-    if (!file.size || (!phonePhoto && !["image/jpeg", "image/png", "image/webp"].includes(file.type)) || file.size > (convertPhoto ? CHAT_PHONE_IMAGE_SOURCE_LIMIT : 5 * 1024 * 1024)) {
-      setErr("Choose a JPG or supported phone photo up to 25 MB, or a PNG or WebP up to 5 MB.");
+    const preparation = profilePhotoPreparation(file);
+    if (!preparation) {
+      setErr(profilePhotoFileHint);
       e.target.value = "";
       return;
     }
     setBusy(true);
     try {
       let upload = file;
-      if (convertPhoto) {
-        try { upload = await createCleanChatImage(file, "profile", 5 * 1024 * 1024); }
-        catch { throw new Error("This browser could not prepare that photo. Save it as a JPG or PNG under 5 MB and try again."); }
+      if (preparation === "convert") {
+        try { upload = await convertProfilePhoto(file); }
+        catch { throw new Error(profilePhotoConversionError); }
       }
       const origin = convexHttpSiteUrl();
       if (!origin) throw new Error("Photo upload is unavailable.");
@@ -88,6 +86,7 @@ export function AvatarUpload() {
   return (
     <div className="flex items-center gap-4">
       <button
+        type="button"
         onClick={() => inputRef.current?.click()}
         disabled={busy}
         className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-full ring-2 ring-white/10"
@@ -99,11 +98,11 @@ export function AvatarUpload() {
         </span>
       </button>
       <div className="min-w-0 flex-1">
-        <button onClick={() => inputRef.current?.click()} disabled={busy} className="btn-ghost px-3 py-1.5 text-xs">
+        <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className="btn-ghost px-3 py-1.5 text-xs">
           {busy ? "Uploading…" : url ? "Change photo" : "Upload photo"}
         </button>
         {url && (
-          <button onClick={remove} disabled={busy} className="ml-2 text-xs text-white/40 hover:text-white">
+          <button type="button" onClick={remove} disabled={busy} className="ml-2 text-xs text-white/40 hover:text-white">
             Remove
           </button>
         )}

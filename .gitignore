@@ -45,3 +45,5 @@ next-env.d.ts
 # Local code-navigation metadata, never application/deployment inputs.
 graphify-out/
 .serena/
+
+/public/vendor/heic-to/1.6.7/

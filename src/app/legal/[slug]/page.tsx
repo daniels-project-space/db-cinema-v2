@@ -7,7 +7,7 @@ export const dynamic="force-dynamic";
 import { LEGAL_VERSION,CANCELLATION_PROTECTION_LEGAL_VERSION,SETUP_INTENT_LEGAL_VERSION,IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "@/lib/legal";
 
 import { LEGAL_DOCS as DOCS, LEGAL_ARCHIVE } from "../../../../shared/legalDocuments";
-import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION } from "../../../../shared/currentPrivacyNotice";
+import { CURRENT_PRIVACY_NOTICE, CURRENT_PRIVACY_NOTICE_VERSION, PRIVACY_NOTICE_2026_11_28 } from "../../../../shared/currentPrivacyNotice";
 import { DELIVERY_ACCEPTANCE_TEXT, DELIVERY_TERMS_VERSION } from "../../../../shared/rentalAgreement";
 
 export function generateStaticParams() {
@@ -28,7 +28,7 @@ export default async function LegalPage({
   const isPrivacyPage = slug === "privacy";
   const currentPrivacy = slug === "privacy" && (!selected.version || selected.version === CURRENT_PRIVACY_NOTICE_VERSION);
   const deliveryTerms = slug === "delivery-disclaimer" && version === DELIVERY_TERMS_VERSION;
-  const doc = currentPrivacy ? CURRENT_PRIVACY_NOTICE : deliveryTerms
+  const doc = currentPrivacy ? CURRENT_PRIVACY_NOTICE : isPrivacyPage && version === "2026-11-28" ? PRIVACY_NOTICE_2026_11_28 : deliveryTerms
     ? { title: "Delivery arrangements", updated: "October 2026", sections: [{ h: "Delivery", p: DELIVERY_ACCEPTANCE_TEXT }] }
     : version === LEGAL_VERSION ? DOCS[slug] : LEGAL_ARCHIVE[version]?.[slug];
   if (!doc) notFound();
@@ -62,7 +62,7 @@ export default async function LegalPage({
 {showCancellationGuide && <CancellationPolicyQuickGuide version={version} />}
         <div className="mt-10 flex flex-col gap-7">
           {doc.sections.map((s, i) => (
-            <section key={i} className="relative border-l border-white/[0.07] pl-5">
+            <section key={i} id={isPrivacyPage && s.h === "Profile photos" ? "profile-photos" : undefined} className="relative scroll-mt-24 border-l border-white/[0.07] pl-5">
               <span className="absolute -left-px top-1 h-4 w-px bg-accent-400/70" aria-hidden />
               <h2 className="font-display text-lg font-semibold text-white/80">
                 {s.h}

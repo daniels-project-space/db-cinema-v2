@@ -134,9 +134,12 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     if (!await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`)) await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);
     await fill('co-sig','Fixture Renter');
-    await client.evaluate(`document.querySelector('[data-testid="cancellation-protection"]').click()`);await until(`!!document.querySelector('dialog[open][aria-label="Cancellation protection"]')`);
-    await client.evaluate(`document.querySelector('[aria-label="Close cancellation protection"]').click()`);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Opening cancellation terms does not erase consent');
+    const cancellationLink = await client.evaluate(`(() => {
+      const link = document.querySelector('[data-testid="checkout-free-cancellation"] a');
+      return { href: link.getAttribute('href'), target: link.target };
+    })()`);
+    assert.deepEqual(cancellationLink, { href: '/legal/cancellation?version=2026-11-v21', target: '_blank' });
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Viewing the cancellation link leaves the signed checkout available');
     await client.evaluate(`window.changeKit()`);await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.checked===false&&document.getElementById('co-sig').value===''`);
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');
     await client.evaluate(`document.querySelector('[data-testid="checkout-progress-03"]').click()`);
@@ -191,8 +194,8 @@ export const CHECKOUT_PAUSED_MESSAGE='paused';`;
     }
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false);
     assert.deepEqual(await client.evaluate(`JSON.parse(localStorage.getItem('dbc_cart_v1')).map(({pickupTime,returnTime})=>({pickupTime,returnTime}))`),[{pickupTime:'10:00',returnTime:'18:00'}]);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="refundable-security"]').dataset.quoteCurrent`),'true','Security summary uses the current synthetic quote');
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="refundable-security"] h3').textContent`),'Saved card','Current security policy is clearly named');
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="refundable-security"]')`),false,'No duplicate saved-card tile accompanies consent');
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent`),/No funds are held upfront/,'The agreement retains the saved-card disclosure');
     await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').click()`);await fill('co-sig','Fixture Renter');await wait(200);await client.cmd('Page.reload');
     await until(`document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled===false`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),true,'Updated quote consent restores after reload');

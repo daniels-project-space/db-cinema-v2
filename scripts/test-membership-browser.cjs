@@ -522,7 +522,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const summary=await c.evaluate(`(()=>{const s=document.querySelector('[data-testid="checkout-summary"]'),secondary=s.querySelector('[data-testid="checkout-secondary-charges"]'),credit=[...s.querySelectorAll('div')].find(e=>e.children.length===2&&e.firstElementChild.textContent==='Subscription credit applied');return {secondaryRows:[...secondary.querySelectorAll('[data-secondary-charge]')].map(e=>({text:e.innerText,fontSize:getComputedStyle(e).fontSize})),subscriptionCredit:credit?{text:credit.innerText,green:credit.classList.contains('text-emerald-300')}:null,hasCardLimit:secondary.innerText.includes('Later card limit')};})()`);
   if(isStagedUnreleasedPolicy(paid.securityPolicyVersion)){
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'An unreleased staged policy must not enable production checkout');
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes('Quote updating')`),true,'An unknown policy must remain visibly unready');
+    assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes('Checkout unavailable')`),true,'An unknown policy must remain visibly unready');
     assert.equal(await c.evaluate(`document.querySelector('[data-testid="saved-card-consent-text"]').textContent.includes('Security terms are updating')`),true,'An unreleased policy must not ask renters to accept its unapproved card-claim wording');
     assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="claim-consent-details"]')`),false,'Unreleased claim details stay out of the checkout consent');
   }
@@ -535,7 +535,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(summary.subscriptionCredit!==null,paid.membershipCreditApplied>0,'Subscription credit appears only when the authoritative quote actually applies it');
   if(paid.membershipCreditApplied>0)assert.equal(summary.subscriptionCredit.green,true,'Applied subscription credit is green');
   if(paid.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION)assert.equal(summary.hasCardLimit,false,'Current assessments never show a fixed future-payment ceiling');
-  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.match(await c.evaluate(`document.querySelector('[data-testid="saved-card-security-summary"]').innerText`),/No security deposit or card hold/,'Saved-card checkout clearly distinguishes card permission from security charges');
+  if([SETUP_INTENT_SECURITY_POLICY_VERSION,IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION].includes(paid.securityPolicyVersion))assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="refundable-security"]')`),false,'The agreed saved-card policy has no charge row');
   await c.evaluate(`document.querySelector('[data-testid="checkout-summary"]').scrollIntoView({block:'center'})`);
   await shot("checkout-summary-mobile");
   await shot("selected-checkout-mobile");
@@ -790,11 +790,12 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-chooser"]')`),false,'No checkout fallback chooser even when the recommendation is absent');
     if(!bandQuote.recommendations.some(r=>r.netSaving>0)) assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="membership-upsell"]')`),false,'No positive savings means no membership card on checkout');
     assert.equal(await c.evaluate(`document.querySelectorAll('[data-testid="rental-consent"] input[type="checkbox"]').length`),1,'One combined rental consent checkbox');
-    const expectedSecurityHeading=assessmentPolicy?'Refundable deposit':setupIntentPolicy?'Saved card':cardHoldPolicy?'Card authorisation hold':currentSecurityPolicy?'Deposit & card limit':'Quote updating';
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes(${JSON.stringify(expectedSecurityHeading)})`),true);
+    const expectedSecurityLabel=assessmentPolicy?'Refundable deposit':cardHoldPolicy?'Temporary card hold':currentSecurityPolicy?'Later card limit':'Checkout unavailable';
+    if (setupIntentPolicy) assert.equal(await c.evaluate(`!!document.querySelector('[data-testid="refundable-security"]')`),false);
+    else assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes(${JSON.stringify(expectedSecurityLabel)})`),true);
     if(stagedUnreleased)assert.equal(await c.evaluate(`document.querySelector('[data-testid="checkout-pay-button"]').disabled`),true,'Unreleased staging policy stays blocked');
     else if(!currentSecurityPolicy)assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').textContent.includes('£100.00')`),true);
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="refundable-security"]').innerText.includes('No card hold required.')`),false);
+    assert.equal(await c.evaluate(`Boolean(document.querySelector('[data-testid="refundable-security"]')?.innerText.includes('No card hold required.'))`),false);
     if (band === 'deposit-and-hold') assert.equal(await c.evaluate(`document.querySelector('[data-testid="rental-agreement-checkbox"]').checked`),false,'A changed kit/security amount requires fresh explicit consent');
     assert.equal(await c.evaluate(`document.getElementById('co-sig').value`),'','A changed kit requires a fresh signature');
     if (!RENTAL_DRAFT_RELEASE_READY || stagedUnreleased) {
