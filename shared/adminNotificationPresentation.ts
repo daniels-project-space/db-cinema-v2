@@ -47,7 +47,7 @@ export function adminNotificationCategory(kind: string, eventKey?: string, title
   if (["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure"].includes(kind) || kind === "email_failure" && eventKey?.startsWith("gaffer-alert-failure:")) return "Messages";
   if (isBookingAvailabilityAlert(kind, title)) return "Bookings & payments";
   if (["verification_failure", "verification_update", "verification_archive", "identity_match", "drone_document"].includes(kind)) return "Verification";
-  if (["booking_paid", "booking_cancelled", "checkout_failure", "reminder_failure", "deposit_refund_failure", "stripe_dispute", "membership_invoice_review", "membership_checkout_failure"].includes(kind)) return "Bookings & payments";
+  if (["booking_paid", "booking_cancelled", "checkout_failure", "reminder_failure", "deposit_refund_failure", "stripe_dispute", "rental_invoice_review", "membership_invoice_review", "membership_checkout_failure"].includes(kind)) return "Bookings & payments";
   if (["email_failure", "email_sent"].includes(kind)) return "Email";
   return "Other";
 }
@@ -95,7 +95,7 @@ export function adminPushNotice(notification: { kind: string; title?: string; ev
   if (["checkout_failure", "reminder_failure"].includes(kind)) return "rental_attention";
   if (kind === "deposit_refund_failure") return "refund_attention";
   if (kind === "stripe_dispute") return "dispute_update";
-  if (["membership_invoice_review", "membership_checkout_failure"].includes(kind)) return "payment_attention";
+  if (["rental_invoice_review", "membership_invoice_review", "membership_checkout_failure"].includes(kind)) return "payment_attention";
   if (kind === "email_failure") return "email_attention";
   if (kind === "email_sent") return "email_update";
   return "team_update";

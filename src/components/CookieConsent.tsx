@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { applyConsent, isAdminPath, readConsent, trackPageView, type ConsentChoice } from "@/lib/analytics";
+import { applyConsent, isAdminPath, readConsent, type ConsentChoice } from "@/lib/analytics";
+import { onAnalyticsConsentChange } from "@/lib/firstPartyAnalytics";
 
 export const OPEN_COOKIE_SETTINGS_EVENT = "dbc:open-cookie-settings";
 
@@ -25,12 +26,25 @@ export function CookieConsent() {
   const panel = useRef<HTMLDivElement>(null);
   const [choice, setChoice] = useState<ConsentChoice | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
+  const [coveredByMobileMenu, setCoveredByMobileMenu] = useState(false);
 
   useEffect(() => {
     setChoice(readConsent());
     const show = () => setOpen(true);
     window.addEventListener(OPEN_COOKIE_SETTINGS_EVENT, show);
-    return () => window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, show);
+    const unsubscribe = onAnalyticsConsentChange(() => setChoice(readConsent()));
+    return () => {
+      window.removeEventListener(OPEN_COOKIE_SETTINGS_EVENT, show);
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    const updateMenuState = (event: Event) => {
+      setCoveredByMobileMenu(Boolean((event as CustomEvent<{ open?: boolean }>).detail?.open));
+    };
+    window.addEventListener("dbc:mobile-menu-open", updateMenuState);
+    return () => window.removeEventListener("dbc:mobile-menu-open", updateMenuState);
   }, []);
 
   useEffect(() => {
@@ -43,13 +57,14 @@ export function CookieConsent() {
     applyConsent(next);
     setChoice(next);
     setOpen(false);
-    if (next === "granted") trackPageView(window.location.pathname || "/");
   }
 
   return (
     <div className={inline
       ? "relative z-10 mx-auto w-full max-w-xl px-4 py-4"
-      : "pointer-events-none fixed bottom-3 left-3 z-[80] w-32 sm:bottom-4 sm:left-auto sm:right-4 sm:w-80"}>
+      : "pointer-events-none fixed bottom-3 left-3 z-[80] w-32 sm:bottom-4 sm:left-auto sm:right-4 sm:w-80"}
+      aria-hidden={coveredByMobileMenu}
+      inert={coveredByMobileMenu}>
       <div
         ref={panel}
         role={inline ? "region" : "dialog"}

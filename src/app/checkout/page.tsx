@@ -2,10 +2,13 @@
 
 import { convertProfilePhoto, profilePhotoConversionError, profilePhotoFileHint, profilePhotoPreparation } from "@/lib/profilePhoto";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState, useRef } from "react";
-import { IconLock, IconCheck, IconArrowRight } from "@/components/icons";
+import { IconLock, IconCheck, IconArrowRight, IconPin } from "@/components/icons";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { getSessionId } from "@/lib/session";
+import type { Id } from "@cvx/_generated/dataModel";
+import { firstPartySessionId, onAnalyticsConsentChange, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
+import { claimCheckoutAnalyticsAttempt, clearCheckoutAnalyticsAttempt } from "@/lib/checkoutAnalyticsAttempt";
+import type { CheckoutStage } from "../../../shared/analyticsTraffic";
 import { prepareAuthoritativeCheckout } from "@/lib/authoritativeCheckout";
 import { convexHttpSiteUrl } from "@/lib/convexHttpSite";
 import Link from "next/link";
@@ -34,7 +37,7 @@ import { useFreshVerification } from "@/components/account/useFreshVerification"
 import { AGREEMENTS, agreementsForSecurityPolicy, COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS } from "@/lib/legal";
 import { DELIVERY_TERMS_VERSION } from "../../../shared/rentalAgreement";
 import { smallDamageHold, formatGbp, type Protection } from "@/lib/pricing";
-import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft } from "@/lib/checkoutDraft";
+import { browserCheckoutStorage, checkoutPaymentItems, readCheckoutDraft, saveCheckoutDraft, type CheckoutDraft } from "@/lib/checkoutDraft";
 import { checkoutBillingAddress } from "@/lib/billingAddress";
 import { isCheckoutBillingPostcode } from "../../../shared/checkoutBillingPostcode";
 import { isFreshCheckoutDeliveryQuote } from "@/lib/checkoutDeliveryFreshness";
@@ -49,8 +52,9 @@ import { NextAvailableRentalOptions } from "@/components/checkout/NextAvailableR
 import { ReplacementSets } from "@/components/cart/ReplacementSets";
 import { ComponentReplacementReview, type AcceptedReplacementQuote } from "@/components/checkout/ComponentReplacementReview";
 import { rentalDayMs as ms } from "@/lib/dates";
+import { rentalDate } from "@/lib/rentalPresentation";
 import { checkoutStartDestination } from "@/lib/checkoutStartResult";
-import { bindCheckoutPayment, checkoutBoundPaymentSession } from "@/lib/checkoutResume";
+import { bindCheckoutPayment, checkoutBasketFingerprint, checkoutBoundPaymentSession } from "@/lib/checkoutResume";
 import { HOURS_SENTENCE } from "@/lib/site";
 import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } from "../../../shared/deliveryGroups";
 import { ANALYTICS_CONSENT_EVENT, trackBeginCheckout } from "@/lib/analytics";
@@ -88,7 +92,6 @@ function StepCard({
   done,
   children,
   open,
-  onOpen,
   onContinue,
   onBack,
   backHref,
@@ -102,7 +105,6 @@ function StepCard({
   done?: boolean;
   children: React.ReactNode;
   open: boolean;
-  onOpen: () => void;
   onContinue?: () => void;
   onBack?: () => void;
   backHref?: string;
@@ -113,33 +115,101 @@ function StepCard({
   return (
     <section
       hidden={!open}
+      aria-labelledby={`checkout-step-heading-${n}`}
       className={`${styles.stepCard} ${n === "01" ? styles.stepDetails : ""} relative min-w-0`}
       data-step={n}
       style={{ animation: `card-in 0.55s var(--ease-out-expo) ${delay}ms both` }}
     >
-      <button type="button" onClick={onOpen} aria-expanded={open} aria-controls={`checkout-step-${n}`} data-testid={`checkout-step-heading-${n}`} className="relative flex w-full items-center gap-3 text-left">
-        <span
-          className={`${styles.stepNumber} ${open ? styles.stepNumberActive : ""}`}
-        >
-          {done && !open ? <IconCheck className="h-3.5 w-3.5" /> : n}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className={`${styles.stepTitle} block font-display text-2xl font-semibold text-white/90`}>Step {Number(n)}: {title}</span>
-          {open && sub && <span className={`${styles.stepSubtitle} mt-1 block text-xs leading-relaxed text-white/55`}>{sub}</span>}
-        </span>
+      <header className="relative flex w-full items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 id={`checkout-step-heading-${n}`} data-testid={`checkout-step-heading-${n}`} tabIndex={-1} className={`${styles.stepTitle} scroll-mt-24 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-100`}>{title}</h2>
+          {open && sub && <p className={`${styles.stepSubtitle} mt-1 text-xs leading-relaxed`}>{sub}</p>}
+        </div>
         <svg data-testid={`checkout-step-glyph-${n}`} className={`${styles.stepGlyph} ${open ? styles.stepGlyphActive : ""}`} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
           <circle className={styles.stepGlyphOrbit} cx="16" cy="16" r="14" strokeDasharray="3 6" />
           {n === "01" ? <><circle cx="16" cy="12" r="3.4"/><path d="M9.5 23c.8-3.3 3.2-5 6.5-5s5.7 1.7 6.5 5"/></> : n === "02" ? <><path d="M8 11h11v9H8zM19 14h3l3 3v3h-6"/><circle cx="11" cy="21.5" r="1.6"/><circle cx="22" cy="21.5" r="1.6"/></> : <><path d="M10 8h12v16H10zM13 12h6M13 15h6"/><path d="m13 20 2 2 4-4"/></>}
         </svg>
-      </button>
+      </header>
       <div id={`checkout-step-${n}`} className="mt-4" hidden={!open}>
         {children}
         {!done && pending && <p id={`checkout-step-pending-${n}`} role="status" className="mt-4 text-xs leading-relaxed text-white/65">{pending}</p>}
         {!done && !!guidance?.length && <p id={`checkout-step-guidance-${n}`} role="status" className="mt-4 text-xs leading-relaxed text-amber-100/80">To continue, add: {guidance.join(", ")}.</p>}
-        {(onBack || backHref || onContinue) && <div className="mt-5 flex gap-3">{backHref && <Link href={backHref} data-testid={`checkout-step-back-${n}`} className={`${styles.backButton} inline-flex items-center justify-center px-4 py-3`}>Back to basket</Link>}{onBack && <button type="button" onClick={onBack} data-testid={`checkout-step-back-${n}`} className={`${styles.backButton} px-5 py-3`}>{n === "03" ? "Back to fulfilment" : "Back to details"}</button>}{onContinue && <button type="button" data-testid={`checkout-step-continue-${n}`} disabled={!done} aria-describedby={!done ? [pending && `checkout-step-pending-${n}`, guidance?.length && `checkout-step-guidance-${n}`].filter(Boolean).join(" ") || undefined : undefined} onClick={onContinue} className={`${styles.continueButton} flex min-w-0 flex-1 items-center justify-center gap-2 py-3`}>{n === "02" ? "Continue to agreements" : "Continue to fulfilment"} <IconArrowRight className="h-4 w-4" /></button>}</div>}
+        {(onBack || backHref || onContinue) && <div className={`mt-5 gap-3 ${n === "03" ? "hidden lg:flex" : "flex"}`}>{backHref && <Link href={backHref} data-testid={`checkout-step-back-${n}`} className={`${styles.backButton} inline-flex items-center justify-center px-4 py-3`}>Back to basket</Link>}{onBack && <button type="button" onClick={onBack} data-testid={`checkout-step-back-${n}`} className={`${styles.backButton} px-5 py-3`}>{n === "03" ? "Back to fulfilment" : "Back to details"}</button>}{onContinue && <button type="button" data-testid={`checkout-step-continue-${n}`} disabled={!done} aria-describedby={!done ? [pending && `checkout-step-pending-${n}`, guidance?.length && `checkout-step-guidance-${n}`].filter(Boolean).join(" ") || undefined : undefined} onClick={onContinue} className={`${styles.continueButton} flex min-w-0 flex-1 items-center justify-center gap-2 py-3`}>{n === "02" ? "Continue to agreements" : "Continue to fulfilment"} <IconArrowRight className="h-4 w-4" /></button>}</div>}
       </div>
     </section>
   );
+}
+
+type EquipmentEnquiryLine = { key: string; listingId: string; title: string; start: number; end: number };
+
+function CheckoutEquipmentEnquiry({ token, bookingId, href, lines, disabled }: {
+  token: string;
+  bookingId: Id<"bookings">;
+  href: string;
+  lines: EquipmentEnquiryLine[];
+  disabled: boolean;
+}) {
+  const requestAddition = useMutation(api.rentalRequests.requestAdditionReview);
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<"draft" | "sending" | "sent" | "retry">("draft");
+  const attempt = useRef<string | null>(null);
+  const sending = useRef(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const receipt = useRef<HTMLAnchorElement>(null);
+  const panelId = `checkout-enquiry-${bookingId}`;
+
+  async function send() {
+    if (sending.current || disabled || status === "sent") return;
+    sending.current = true;
+    setStatus("sending");
+    try {
+      await requestAddition({
+        token, bookingId, requestId: attempt.current ?? (attempt.current = crypto.randomUUID()),
+        lines: lines.map(({ listingId, start, end }) => ({ listingId: listingId as Id<"listings">, start, end })),
+      });
+      setStatus("sent");
+    } catch {
+      setStatus("retry");
+    } finally {
+      sending.current = false;
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    if (status === "sent") receipt.current?.focus();
+    if (status === "draft" || status === "retry") submitButton.current?.focus();
+  }, [open, status]);
+
+  return <>
+    <button ref={button} type="button" className={styles.overlapSeparate} data-testid="checkout-enquiry-open"
+      disabled={disabled || status === "sending"} aria-expanded={open} aria-controls={panelId}
+      onClick={() => setOpen(previous => !previous)}>{status === "sent" ? "View sent enquiry" : "Ask to add gear"}</button>
+    <div id={panelId} className={styles.enquiryPanel} hidden={!open}>
+      {open && (status === "sent" ? <div className={styles.enquiryActions}>
+        <p role="status" data-testid="checkout-enquiry-sent"><IconCheck aria-hidden="true" /> Enquiry sent</p>
+        <a ref={receipt} className={styles.overlapLink} href={href}>Open rental chat <IconArrowRight aria-hidden="true" /></a>
+      </div> : <>
+        <strong>Review the gear to send</strong>
+        <ul className={styles.enquiryLines}>
+          {lines.map(line => <li key={line.key}>
+            <span>{displayListingTitle(line.title)}</span><small>{rentalDate(line.start, line.end)}</small>
+          </li>)}
+        </ul>
+        <p>The team will check if these items can be added. Your booking stays as it is.</p>
+        {status === "retry" && <p role="alert">Couldn’t confirm the enquiry. Try again or open the rental chat.</p>}
+        <div className={styles.enquiryActions}>
+          <button type="button" className={styles.overlapLink} disabled={disabled || status === "sending"}
+            onClick={() => { setOpen(false); button.current?.focus(); }}>Back</button>
+          <button ref={submitButton} type="button" className={styles.overlapSeparate} data-testid="checkout-enquiry-send"
+            disabled={disabled || status === "sending"} onClick={() => void send()}>
+            {status === "sending" ? "Sending…" : status === "retry" ? "Try sending again" : "Send enquiry"}
+          </button>
+        </div>
+      </>)}
+    </div>
+  </>;
 }
 
 type QuoteRequestTime = { wall: number; monotonic: number };
@@ -177,6 +247,9 @@ export default function CheckoutPage() {
     };
   }, [items, rentalDay]);
   const account = useAccount();
+  const draftScope = account.loading || (account.token && !account.me) ? null : account.me ? `account:${account.me._id}` : "guest";
+  const [restoredScope, setRestoredScope] = useState<string | null>(null);
+  const draftReady = !!draftScope && restoredScope === draftScope;
   const promo = usePromo(eligibleSubtotal);
   const checkout = useCheckoutStatus();
   const checkoutEnabledRef = useRef(checkout.enabled);
@@ -206,13 +279,25 @@ export default function CheckoutPage() {
   const [billingPostcodeTouched, setBillingPostcodeTouched] = useState(false);
   const [fulfilment, setFulfilment] = useState<"pickup" | "delivery">("pickup");
   const [deliveryLegs, setDeliveryLegs] = useState<"one_way" | "round_trip">("round_trip");
+  const focusDeliveryChoice = useRef(false);
+  useEffect(() => {
+    if (fulfilment !== "delivery" || !focusDeliveryChoice.current) return;
+    focusDeliveryChoice.current = false;
+    document.getElementById(`co-delivery-legs-${deliveryLegs}`)?.focus();
+  }, [deliveryLegs, fulfilment]);
   const [address, setAddress] = useState(account.me?.address ?? "");
   const [deliveryPostcodeOverride, setDeliveryPostcodeOverride] = useState<string>();
   const deliveryPostcode = deliveryPostcodeOverride ?? (billingPostcode.trim() || postcodeFromAddress(billingAddress));
   const [dq, setDq] = useState<any>(null);
   const [quotingKey, setQuotingKey] = useState<string | null>(null);
   const [protection, setProtection] = useState<Protection>("verify");
-  const [sharedRentalTimes, setSharedRentalTimes] = useState(true);
+  const [defaultSharedMode, setDefaultSharedMode] = useState(true);
+  const [schedulePreference, setSchedulePreference] = useState<CheckoutDraft["schedulePreference"]>();
+  // Cart line keys change when the selected clocks change.
+  const scheduleBasket = useMemo(() => checkoutBasketFingerprint(items.map(({ listingId, start, end, offerType }) =>
+    ({ listingId, start, end, offerType }))), [items]);
+  const currentSchedulePreference = draftReady && schedulePreference?.basket === scheduleBasket ? schedulePreference : undefined;
+  const sharedRentalTimes = currentSchedulePreference?.shared ?? defaultSharedMode;
   const [defaultRentalTimes, setDefaultRentalTimes] = useState<{ pickupTime: string; returnTime: string }>();
   const sharedDefaultsInitialized = useRef(false);
   const automaticSharedTimes = useRef(true);
@@ -222,7 +307,7 @@ export default function CheckoutPage() {
   useEffect(() => {
     if (previousOpenStep.current === openStep) return;
     previousOpenStep.current = openStep;
-    document.querySelector<HTMLButtonElement>(`[data-testid="checkout-step-heading-${openStep}"]`)?.focus();
+    document.getElementById(`checkout-step-heading-${openStep}`)?.focus();
   }, [openStep]);
   const firstClockRepairKey = items.find(item => needsClockRepair(item, clockRepairCutoff))?.key;
   const firstItemNeedingTimes = items.findIndex(item => item.start < rentalDay ||
@@ -266,7 +351,8 @@ export default function CheckoutPage() {
         sharedDefaultsInitialized.current = false;
         automaticSharedTimes.current = true;
         setDefaultRentalTimes(undefined);
-        setSharedRentalTimes(true);
+        setSchedulePreference(undefined);
+        setDefaultSharedMode(true);
       }
       return;
     }
@@ -278,14 +364,14 @@ export default function CheckoutPage() {
         setDefaultRentalTimes({ pickupTime: first.pickupTime!, returnTime: first.returnTime! });
       const shouldShareTimes = shouldStartSharedCheckoutTimes(items);
       automaticSharedTimes.current = shouldShareTimes;
-      setSharedRentalTimes(shouldShareTimes);
+      setDefaultSharedMode(shouldShareTimes);
     }
   }, [allItemTimes, hydrated, items]);
   const sharedTimeSelected = (_field: "pickup" | "return", times: { pickupTime: string; returnTime: string }) => {
     setDefaultRentalTimes(times);
-    if (!automaticSharedTimes.current) return;
+    if (currentSchedulePreference || !automaticSharedTimes.current) return;
     automaticSharedTimes.current = false;
-    setSharedRentalTimes(false);
+    setDefaultSharedMode(false);
     setTimeAdjustmentNotice("Times applied to all items. You can now adjust each item separately.");
   };
   const [agreed, setAgreed] = useState(false);
@@ -325,9 +411,6 @@ export default function CheckoutPage() {
     }
     setAddress(value);
   };
-  const draftScope = account.loading || (account.token && !account.me) ? null : account.me ? `account:${account.me._id}` : "guest";
-  const [restoredScope, setRestoredScope] = useState<string | null>(null);
-  const draftReady = !!draftScope && restoredScope === draftScope;
   const deliveryRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [setupPhoto, setSetupPhoto] = useState<File | null>(null);
@@ -386,6 +469,7 @@ export default function CheckoutPage() {
     setAddress(draft?.address ?? profile?.address ?? "");
     setDeliveryPostcodeOverride(draft?.deliveryPostcode);
     setProtection(draft?.protection ?? "verify");
+    setSchedulePreference(draft?.schedulePreference);
     setUseAccountCredit(draft?.useAccountCredit??false);
     setAgreed(draft?.agreed ?? false);
     const restoredConsentContext = typeof draft?.securityConsentContext === "string" && draft.securityConsentContext.startsWith("checkout-consent-v2:")
@@ -403,10 +487,11 @@ export default function CheckoutPage() {
     if (!draftReady || pendingResumeStep.current !== null) return;
     saveCheckoutDraft(browserCheckoutStorage(), draftScope!, DRAFT_TERMS, {
       email, name, phone, billingAddress, billingPostcode, fulfilment, deliveryLegs, address, deliveryPostcode: deliveryPostcodeOverride, protection,
-      agreed, deliveryAgreed, useAccountCredit, securityConsentContext, stage: openStep === "02" || openStep === "03" ? openStep : "01",
+      agreed, deliveryAgreed, useAccountCredit, securityConsentContext, schedulePreference: currentSchedulePreference,
+      stage: openStep === "02" || openStep === "03" ? openStep : "01",
     });
   }, [draftReady, draftScope, email, name, phone, billingAddress, billingPostcode, fulfilment, address,
-    deliveryPostcodeOverride, protection, agreed, deliveryAgreed, useAccountCredit, securityConsentContext, deliveryLegs, openStep]);
+    deliveryPostcodeOverride, protection, agreed, deliveryAgreed, useAccountCredit, securityConsentContext, deliveryLegs, openStep, currentSchedulePreference]);
 
   useEffect(() => {
     const profile = account.me;
@@ -773,10 +858,60 @@ export default function CheckoutPage() {
     membership.privacyNoticeAcceptedVersion === CURRENT_PRIVACY_NOTICE_VERSION);
   const valid = draftReady && (!componentSelection || replacementCheckout) && depositTotal !== null && agreementQuoteReady && (!account.token || !!account.me) && (!membership || membership.termsAccepted) && accountConsentReady && items.length > 0 && detailsDone && fulfilmentDone && signDone && (replacementCheckout || (!!currentQuote && !quoteError));
 
-  const openedRecorded=useRef(false);
-  useEffect(()=>{if(items.length&&draftReady&&!openedRecorded.current){openedRecorded.current=true;void track({type:"checkout_opened",sessionId:getSessionId()}).catch(()=>{});}},[items.length,draftReady,track]);
-  const readyRecorded=useRef(false);
-  useEffect(()=>{if(valid&&!readyRecorded.current){readyRecorded.current=true;void track({type:"checkout_form_ready",sessionId:getSessionId()}).catch(()=>{});}},[valid,track]);
+  const analyticsScope = draftReady && items.length ? draftScope : null;
+  const checkoutAnalytics = useRef<((type: CheckoutStage) => Promise<void>) | null>(null);
+  const checkoutFormReady = useRef(false);
+  checkoutFormReady.current = valid;
+  useEffect(() => {
+    if (!analyticsScope) return;
+    let claim: ReturnType<typeof claimCheckoutAnalyticsAttempt> | undefined;
+    const release = () => {
+      claim?.release();
+      claim = undefined;
+      checkoutAnalytics.current = null;
+    };
+    const syncConsent = () => {
+      if (!firstPartySessionId()) {
+        release();
+        clearCheckoutAnalyticsAttempt(browserCheckoutStorage());
+        return;
+      }
+      if (claim) return;
+      try {
+        const attempt = claimCheckoutAnalyticsAttempt(browserCheckoutStorage(), analyticsScope, navigator.locks);
+        claim = attempt;
+        let formReadyReported = false;
+        const record = async (type: CheckoutStage) => {
+          try {
+            const sessionId = await attempt.id;
+            if (!sessionId || claim !== attempt) return;
+            if (type === "checkout_form_ready") {
+              if (formReadyReported) return;
+              formReadyReported = true;
+            }
+            await trackFirstPartyEvent(track, { type, sessionId });
+          } catch { /* Analytics must never interrupt checkout. */ }
+        };
+        checkoutAnalytics.current = record;
+        void record("checkout_opened");
+        if (checkoutFormReady.current) void record("checkout_form_ready");
+      } catch { /* Optional analytics only. */ }
+    };
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) syncConsent(); };
+    const unsubscribe = onAnalyticsConsentChange(syncConsent);
+    syncConsent();
+    window.addEventListener("pagehide", release);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pagehide", release);
+      window.removeEventListener("pageshow", restore);
+      release();
+    };
+  }, [analyticsScope, track]);
+  useEffect(() => {
+    if (valid) void checkoutAnalytics.current?.("checkout_form_ready");
+  }, [valid, analyticsScope]);
 
   const currentDeliveryKey = useRef(deliveryKey);
   currentDeliveryKey.current = deliveryKey;
@@ -835,6 +970,22 @@ export default function CheckoutPage() {
   latestRecoveryKey.current = recoveryKey;
   const recoveryStock = useQuery(api.bookings.recoveryStock,recovery?.acceptance ? {requestId:recovery.acceptance,token:account.token??undefined}:"skip");
   const canRecover=recovery?.key===recoveryKey&&recovery.acceptance===agreementRequest.current&&recoveryStock?.ready===true;
+  const overlapLines = useMemo(() => items.map(item => ({ start: ms(item.start), end: ms(item.end) })), [items]);
+  const checkOverlap = checkout.enabled && draftReady && hydrated !== false && !!account.me && !!account.token &&
+    !componentSelection && !canRecover && !previousPaymentSession && overlapLines.length > 0 &&
+    overlapLines.every(line => Number.isSafeInteger(line.start) && Number.isSafeInteger(line.end) && line.start <= line.end);
+  const overlap = useQuery(api.rentalRequests.checkoutOverlap, checkOverlap ? { token: account.token!, lines: overlapLines } : "skip");
+  const overlappingRentals = checkOverlap ? overlap?.rentals ?? [] : [];
+  const overlapScope = overlappingRentals.length ? JSON.stringify([
+    draftScope, scheduleBasket,
+    overlappingRentals.map(rental => JSON.stringify([rental.bookingId, rental.status, rental.start, rental.end, rental.enquiryLineIndexes])).sort(),
+  ]) : null;
+  const [separateBookingChoice, setSeparateBookingChoice] = useState<string | null>(null);
+  useEffect(() => {
+    setSeparateBookingChoice(choice => choice === overlapScope ? choice : null);
+  }, [overlapScope]);
+  const overlapNeedsDecision = !!overlapScope && overlapScope !== separateBookingChoice;
+
   async function chooseCheckoutPhoto(file: File | undefined, input: HTMLInputElement) {
     const selection = ++checkoutPhotoSelection.current;
     checkoutPhotoStage.current = null;
@@ -860,6 +1011,7 @@ export default function CheckoutPage() {
     }
   }
   async function pay() {
+    if (openStep !== "03" || overlapNeedsDecision) return;
     if (!checkoutBasketIsCurrent(items)) {
       setErr("Your basket changed in another tab. Review your dates and try again.");
       return;
@@ -874,7 +1026,8 @@ export default function CheckoutPage() {
     if (!valid || !Number.isFinite(futureChargeLimit)) return;
     setBusy(true);
     setErr(null);
-    track({ type: "checkout_start", sessionId: getSessionId() }).catch(() => {});
+    const recordCheckoutStage = checkoutAnalytics.current;
+    void recordCheckoutStage?.("checkout_start");
     const acceptanceAttempt = agreementRequest.current ?? (agreementRequest.current = crypto.randomUUID());
     const membershipAttempt = membership ? membershipRequest.current ?? (membershipRequest.current = crypto.randomUUID()) : null;
     try {
@@ -948,10 +1101,13 @@ export default function CheckoutPage() {
         agreement: { name: signature.trim(), requestId: acceptanceAttempt, securityHoldConsent: agreed, laterChargeConsent: cardHoldPolicy ? false : agreed, deliveryAccepted: deliveryConsent, documents: docs },
       });
       if (draftScope) bindCheckoutPayment(browserCheckoutStorage(), result.sessionId, items, membership, promo.applied, draftScope);
-      await Promise.race([track({type:"payment_redirect",sessionId:getSessionId()}).catch(()=>{}),new Promise(resolve=>setTimeout(resolve,400))]);
+      if (recordCheckoutStage) await Promise.race([
+        recordCheckoutStage("url" in result ? "payment_redirect" : "checkout_payment_recovered"),
+        new Promise(resolve => setTimeout(resolve, 400)),
+      ]);
       window.location.href = checkoutStartDestination(result);
     } catch (e: any) {
-      void track({type:"checkout_failure",sessionId:getSessionId()}).catch(()=>{});
+      void recordCheckoutStage?.("checkout_failure");
       if (e?.data?.code === CHECKOUT_PROMO_UNAVAILABLE) {
         if (agreementRequest.current === acceptanceAttempt) {
           resetRentalAcceptance();
@@ -1062,15 +1218,15 @@ export default function CheckoutPage() {
         <div className={`${styles.checkoutLayout} mt-5 grid min-w-0 grid-cols-1 gap-8 sm:mt-8`}>
           <div className="flex flex-col gap-5">
             {/* 01 — details */}
-            <StepCard n="01" title="Details" sub="Your contact, billing and account details." done={detailsDone} guidance={detailsGuidance} pending={!checkoutPhotoPolicyReady ? "Checking checkout settings. Please wait before continuing." : undefined} open={openStep === "01"} onOpen={() => setOpenStep("01")} onContinue={() => setOpenStep("02")} backHref="/cart" delay={0}>
+            <StepCard n="01" title="Details" sub="Your contact, billing and account details." done={detailsDone} guidance={detailsGuidance} pending={!checkoutPhotoPolicyReady ? "Checking checkout settings. Please wait before continuing." : undefined} open={openStep === "01"} onContinue={() => setOpenStep("02")} backHref="/cart" delay={0}>
               <div className="flex flex-col gap-3">
-                <div className={styles.detailsField}>
-                  <DetailsIcon kind="email" />
-                  <label className={label} htmlFor="co-email">Email *</label>
-                  <input id="co-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="e.g. name@company.com" type="email" autoComplete="email" required aria-invalid={email.trim().length > 0 && !emailValid} aria-describedby={email.trim().length > 0 && !emailValid ? "co-email-error" : undefined} className="input w-full" />
-                  {email.trim().length > 0 && !emailValid && <p id="co-email-error" className="mt-1 text-xs text-amber-200">Enter one valid email address.</p>}
-                </div>
                 <div className={styles.detailsContactRow} data-testid="checkout-contact-row">
+                  <div className={styles.detailsField}>
+                    <DetailsIcon kind="email" />
+                    <label className={label} htmlFor="co-email">Email *</label>
+                    <input id="co-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="e.g. name@company.com" type="email" autoComplete="email" required aria-invalid={email.trim().length > 0 && !emailValid} aria-describedby={email.trim().length > 0 && !emailValid ? "co-email-error" : undefined} className="input w-full" />
+                    {email.trim().length > 0 && !emailValid && <p id="co-email-error" className="mt-1 text-xs text-amber-200">Enter one valid email address.</p>}
+                  </div>
                   <div className={`${styles.detailsField} flex-1`}>
                     <DetailsIcon kind="name" />
                     <label className={label} htmlFor="co-name">Full billing name *</label>
@@ -1099,7 +1255,7 @@ export default function CheckoutPage() {
                   </div>
                   <p data-testid="checkout-billing-help" className="mt-2 text-xs leading-relaxed text-white/70">Used for billing and address checks.</p>
                   </fieldset>
-                  {draftReady && !account.token && !account.me && <p data-testid="checkout-account-benefits" className="mt-3 text-xs leading-relaxed text-white/65">Your account is created automatically. Verify your email to manage your rental.</p>}
+                  {draftReady && !account.token && !account.me && <p data-testid="checkout-account-benefits" className="mt-3 text-xs leading-relaxed text-white/65">We create your account automatically. Verify your email to chat with us and request changes to your rental.</p>}
                   {checkoutPhotoNeeded && draftReady && <div className={`${styles.optionalAccount} mt-3`}>
                     <label htmlFor="co-checkout-photo" className="block text-sm font-semibold text-white/90">Profile photo *</label>
                     <p id="co-checkout-photo-help" className="mt-2 text-xs text-white/65">Helps us identify you at pickup. <Link className="underline underline-offset-4" href={`/legal/privacy?version=${CURRENT_PRIVACY_NOTICE_VERSION}#profile-photos`}>Privacy notice</Link></p>
@@ -1129,7 +1285,6 @@ export default function CheckoutPage() {
               done={fulfilmentDone}
               guidance={fulfilmentGuidance}
               open={openStep === "02"}
-              onOpen={() => setOpenStep("02")}
               onContinue={() => setOpenStep("03")}
               onBack={() => setOpenStep("01")}
               delay={70}
@@ -1163,23 +1318,6 @@ export default function CheckoutPage() {
                   </button>
                 ))}
               </div>
-              <div className="mt-4">
-                <DeliveryPostcodeSelector value={deliveryPostcode} onChange={changeDeliveryPostcode} required={fulfilment === "delivery"} />
-              </div>
-              {fulfilment === "pickup" && quoting && <p role="status" className="mt-3 text-xs text-white/60">Checking delivery prices…</p>}
-              {fulfilment === "pickup" && dq && !dq.ok && dq.key === deliveryKey && <p role="status" className="mt-3 text-xs text-amber-200">{dq.reason} <button type="button" className="underline" onClick={() => void quoteDelivery()}>Try again</button></p>}
-              {fulfilment === "pickup" && freshDeliveryQuote && dq.groups.every((group: {oneWayFee?:number;roundTripFee?:number}) => Number.isSafeInteger(group.oneWayFee) && Number.isSafeInteger(group.roundTripFee)) && (
-                <div data-testid="checkout-delivery-auto-preview" className="mt-3 grid grid-cols-2 gap-2" aria-label="Delivery estimates for your postcode">
-                  <p data-testid="checkout-delivery-optional-label" className={`${styles.optionalDeliveryCaption} col-span-2`}>Optional delivery estimates</p>
-                  {([['one_way', 'One-way delivery', 'oneWayFee'], ['round_trip', 'Delivery + collection', 'roundTripFee']] as const).map(([legs, label, field]) => (
-                    <button type="button" key={legs} className={`${styles.previewOption} rounded-xl px-3 py-3 text-left`} onClick={() => { resetRentalAcceptance(); setDeliveryLegs(legs); setFulfilment('delivery'); }}>
-                      <span className="block text-xs text-white/70">{label}</span>
-                      <strong className="mt-1 block text-sm text-[#f4d4af]">{formatGbp(currentDeliveryBenefit ? (legs==='one_way'?currentDeliveryBenefit.oneWay:currentDeliveryBenefit.roundTrip) : dq.groups.reduce((total: number, group: Record<string, number>) => total + group[field], 0))}</strong>
-                    </button>
-                  ))}
-                  <p className="col-span-2 text-xs text-white/60">{currentDeliveryBenefit ? "Your estimate reflects any applicable savings. Choose an option to confirm delivery." : "Estimate before eligible member savings. Choose an option to confirm delivery."}</p>
-                </div>
-              )}
               {fulfilment === "delivery" && (
                 <div className="mt-5 flex flex-col gap-3">
                   <h3 className="text-sm font-semibold text-white/90">Choose a delivery option</h3>
@@ -1191,6 +1329,7 @@ export default function CheckoutPage() {
                       <button
                         key={legs}
                         type="button"
+                        id={`co-delivery-legs-${legs}`}
                         aria-pressed={deliveryLegs === legs}
                         data-testid={`delivery-legs-${legs}`}
                         onClick={() => {
@@ -1211,30 +1350,53 @@ export default function CheckoutPage() {
                       </button>
                     ))}
                   </div>
-                  <p data-testid="checkout-delivery-postcode-help" className="pt-1 text-xs leading-relaxed text-white/70">
-                    {formattedDeliveryPostcode ? <>Using {formattedDeliveryPostcode} for delivery pricing. Change it above to refresh prices.</> : "Add a UK postcode above to see delivery prices."}
-                    {quotedPostcode && !deliveryScheduleReady && " Choose item times for a final delivery price."}
-                    {deliveryPricesAreTimed && (deliveryLegs === "one_way" ? " Items delivered together share one trip charge." : " Items share a trip charge when delivered or collected at the same time.")}
-                  </p>
-                  {quoting && <p role="status" aria-live="polite" className="text-xs text-white/60">Checking delivery prices…</p>}
+                </div>
+              )}
+              <div className="mt-4">
+                <DeliveryPostcodeSelector value={deliveryPostcode} onChange={changeDeliveryPostcode} required={fulfilment === "delivery"} />
+              </div>
+              {fulfilment === "pickup" && quoting && <p role="status" className="mt-3 text-xs text-white/60">Checking delivery prices…</p>}
+              {fulfilment === "pickup" && dq && !dq.ok && dq.key === deliveryKey && <p role="status" className="mt-3 text-xs text-amber-200">{dq.reason} <button type="button" className="underline" onClick={() => void quoteDelivery()}>Try again</button></p>}
+              {fulfilment === "pickup" && deliveryOptionPricesReady && (
+                <div data-testid="checkout-delivery-auto-preview" className={`${styles.deliveryPreview} mt-3 grid grid-cols-2 gap-2 rounded-xl p-3`} role="group" aria-labelledby="checkout-delivery-preview-title">
+                  <p id="checkout-delivery-preview-title" data-testid="checkout-delivery-optional-label" className={`${styles.optionalDeliveryCaption} col-span-2`}>Optional delivery estimates</p>
+                  {([['one_way', 'One-way delivery', 'oneWayFee'], ['round_trip', 'Delivery + collection', 'roundTripFee']] as const).map(([legs, label, field]) => (
+                    <button type="button" key={legs} className={`${styles.previewOption} rounded-xl px-3 py-3 text-left`} onClick={() => {
+                      resetRentalAcceptance();
+                      focusDeliveryChoice.current = true;
+                      setDeliveryLegs(legs);
+                      setFulfilment("delivery");
+                    }}>
+                      <span className="block text-xs text-white/70">{label}</span>
+                      <strong className="mt-1 block text-sm text-[#f4d4af]">{formatGbp(currentDeliveryBenefit ? (legs==='one_way'?currentDeliveryBenefit.oneWay:currentDeliveryBenefit.roundTrip) : dq.groups.reduce((total: number, group: Record<string, number>) => total + group[field], 0))}</strong>
+                    </button>
+                  ))}
+                  {!currentDeliveryBenefit && <p className="col-span-2 text-xs text-white/60">Estimates before eligible member savings.</p>}
+                </div>
+              )}
+              {fulfilment === "delivery" && (
+                <div className="mt-3 flex flex-col gap-3">
+                  <div data-testid="checkout-delivery-postcode-help" role="status" className="text-xs leading-relaxed text-white/70">
+                    {quoting && "Checking delivery prices…"}
+                    {!quotedPostcode && !quoting && "Enter a UK postcode for delivery prices."}
+                    {freshDeliveryQuote && !componentSelection && (
+                      <>
+                        <span data-testid="checkout-delivery-quote" data-postcode={quotedPostcode} data-legs={deliveryLegs} className={styles.deliveryFareStatus}>
+                          <IconPin className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>{deliveryIsEstimate ? "Estimate for" : "Quoted for"} {formattedDeliveryPostcode}</span>
+                          {!deliveryOptionPricesReady && <strong>{formatGbp(dq.fee)}</strong>}
+                        </span>
+                        {deliveryPricesAreTimed && <span className="mt-1 block">{deliveryLegs === "one_way" ? "Items delivered together share a trip charge." : "Items share a trip charge when delivered or collected together."}</span>}
+                      </>
+                    )}
+                  </div>
                   {componentSelection && <p data-testid="replacement-delivery-estimate" role="status" className="text-xs text-white/70">{replacementSummary?.funding ? `Delivery for your changed kit: ${formatGbp(replacementSummary.funding.quotedDeliveryPence / 100)} before eligible savings.` : "Delivery for your changed kit is priced in its updated quote."}</p>}
-                  {dq && dq.key === deliveryKey && (!componentSelection || !dq.ok) && (dq.ok ? freshDeliveryQuote && (
-                      <div data-testid="checkout-delivery-quote" data-postcode={quotedPostcode} className={`${styles.deliveryQuote} flex gap-3 rounded-xl px-3 py-3 text-xs text-white/75`}>
-                      <svg aria-hidden="true" className="mt-0.5 h-6 w-6 shrink-0 text-[#e9bd91]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17M8 14h3M8 17h6"/></svg>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                          <strong className="text-white">{deliveryLegs === "one_way" ? "One-way delivery" : "Delivery + collection"}</strong>
-                          {!deliveryOptionPricesReady && <strong className="text-sm text-white">{formatGbp(dq.fee)}</strong>}
-                        </div>
-                        <div className="mt-1 text-white/70">{deliveryIsEstimate ? "Choose item times for a final fare." : "Your order summary includes any eligible member savings."}</div>
-                      </div>
-                    </div>
-                  ) : (
+                  {dq && !dq.ok && dq.key === deliveryKey && (
                     <div role="alert" className="flex flex-wrap items-center gap-x-3 rounded-lg border border-rec-500/20 bg-rec-500/10 px-3 py-2 text-xs text-red-300">
                       <span>{dq.reason}</span>
                       <button type="button" className="min-h-11 underline underline-offset-4" onClick={() => void quoteDelivery()}>Try again</button>
                     </div>
-                  ))}
+                  )}
                   <DeliveryAddressLookup postcode={deliveryPostcode} value={address} onSelect={changeDeliveryAddress} />
                   <div>
                     <label htmlFor="co-delivery-address" className="mb-2 block text-xs font-medium text-white/75">Delivery address *</label>
@@ -1253,7 +1415,12 @@ export default function CheckoutPage() {
               {/* times (both pickup & delivery) */}
               {items.length>1&&<label className={`${styles.sharedTimes} mt-3`}>
                 <span className="min-w-0"><span className="block text-sm font-medium text-white/90">One schedule for the whole kit</span><span className="mt-1 block text-xs leading-relaxed text-white/55">Set pickup and return times once.</span></span>
-                <input data-testid="checkout-shared-times" type="checkbox" role="switch" checked={sharedRentalTimes} onChange={event=>{automaticSharedTimes.current=false;setSharedRentalTimes(event.target.checked);}} />
+                <input data-testid="checkout-shared-times" type="checkbox" role="switch" checked={sharedRentalTimes} onChange={event=>{
+                  const shared = event.target.checked;
+                  automaticSharedTimes.current = false;
+                  setDefaultSharedMode(shared);
+                  setSchedulePreference({ basket: scheduleBasket, shared });
+                }} />
               </label>}
               {sharedTimesMismatch && <p role="alert" data-testid="checkout-shared-times-mismatch" className="mt-2 rounded-lg border border-amber-300/20 bg-amber-300/[.05] px-3 py-2 text-xs leading-relaxed text-amber-200">Items currently have different times. Choose a shared time below, or turn this option off to keep individual times.</p>}
               <section className={styles.scheduleSection} aria-labelledby="checkout-schedule-heading">
@@ -1278,7 +1445,7 @@ export default function CheckoutPage() {
               {timeAdjustmentNotice && <p role="status" aria-live="polite" className="mt-2 rounded-lg border border-emerald-300/20 bg-emerald-300/[.05] px-3 py-2 text-xs leading-relaxed text-emerald-200">{timeAdjustmentNotice}</p>}
             </StepCard>
 
-            <StepCard n="03" title="Agreements" sub="Review, agree and complete your rental." done={signDone} open={openStep === "03"} onOpen={() => setOpenStep("03")} onBack={() => setOpenStep("02")} delay={140}>
+            <StepCard n="03" title="Agreements" sub="Review, agree and complete your rental." done={signDone} open={openStep === "03"} onBack={() => setOpenStep("02")} delay={140}>
               {componentSelection && <p role="status" className="mb-4 rounded-xl border border-amber-300/20 bg-amber-300/[.05] p-3 text-sm text-amber-100">{replacementCheckout ? "Your agreement covers the accepted kit-change quote below." : "The original agreement does not cover your kit change. Review the replacement quote below; online payment for the change is not available yet."}</p>}
               <div data-testid="rental-consent" className={styles.agreementPanel}>
                 <nav aria-label="Rental agreements" className={styles.agreementDocuments}>
@@ -1357,13 +1524,6 @@ export default function CheckoutPage() {
                 </ul>
                 <hr className="receipt-sep" />
                 <Row label={currentQuote ? "Rental subtotal" : checkout.enabled ? "Rental subtotal" : "Estimated rental subtotal"} value={currentQuote?.subtotal ?? subtotal} />
-                {currentQuote && (currentQuote.cancellationProtectionEnabled || (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)) && (
-                  <div data-testid="checkout-free-cancellation" className={styles.protectionRow}>
-                    <Link href={`/legal/cancellation?version=${encodeURIComponent(checkoutLegalVersion)}`} target="_blank" rel="noopener noreferrer">
-                      <span>Cancellation protection</span><strong>Free</strong>
-                    </Link>
-                  </div>
-                )}
                 {!!currentQuote && currentQuote.totalReduction - currentQuote.membershipSignupOfferSaving > 0 && (
                   <div className="flex justify-between text-emerald-300">
                     <span>{currentQuote.reductionLabel ?? "Rental discount"}</span>
@@ -1404,6 +1564,13 @@ export default function CheckoutPage() {
                     </section>
                   )}
                 </div>
+                {currentQuote && (currentQuote.cancellationProtectionEnabled || (COMPANY_CANCELLATION_GUARANTEE_LEGAL_VERSIONS as readonly string[]).includes(checkoutLegalVersion)) && (
+                  <div data-testid="checkout-free-cancellation" className={styles.protectionRow}>
+                    <Link href={`/legal/cancellation?version=${encodeURIComponent(checkoutLegalVersion)}`} target="_blank" rel="noopener noreferrer">
+                      <span>Cancellation protection</span><strong>Free</strong>
+                    </Link>
+                  </div>
+                )}
               </section>
               <div className={styles.summaryTotal}>
                 <span className={styles.summaryTotalLabel}>
@@ -1422,6 +1589,49 @@ export default function CheckoutPage() {
               </div>
             </>}
             {componentSelection && (replacementSummary ? <div data-testid="replacement-summary-accepted" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70"><div className="flex justify-between gap-3"><span>Accepted kit change · total due</span><strong className="text-white">{formatGbp(replacementSummary.amounts.totalDuePence / 100)}</strong></div><p className="mt-1 text-xs">Equipment value {formatGbp(replacementSummary.security.equipmentValuePence / 100)} · saved-card limit {formatGbp(replacementSummary.security.savedCardLimitPence / 100)} · card hold {formatGbp(replacementSummary.security.holdPence / 100)}</p><p className="mt-1 text-xs">{replacementCheckout ? "This quote does not reserve equipment. Availability is checked again before payment." : "This quote does not reserve equipment. Signing and payment are not available for this change yet."}</p></div> : <p data-testid="replacement-summary-pending" className="mt-4 rounded-xl border border-accent-300/20 bg-white/[.035] p-3 text-sm leading-6 text-white/70">Your original prices and security terms no longer apply. Review the updated quote below.</p>)}
+            {overlapScope && <section data-testid="checkout-overlap" aria-labelledby="checkout-overlap-title" className={styles.overlapCallout}>
+              <header className={styles.overlapHeader}>
+                <span className={styles.overlapGlyph} aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3.5" y="6" width="12" height="13" rx="2.5"/><path d="M7 4v4M12 4v4M4 10.5h11.5M18 7h.5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9"/>
+                  </svg>
+                </span>
+                <div>
+                  <h3 id="checkout-overlap-title">Overlapping rental dates</h3>
+                  <p>Your basket overlaps {overlappingRentals.length === 1 ? "a rental" : "rentals"} on your account.</p>
+                </div>
+              </header>
+              <ul className={styles.overlapRentals}>
+                {overlappingRentals.map(rental => {
+                  const href = `/account?rental=${encodeURIComponent(rental.bookingId)}#chat`;
+                  const enquiryLines = (rental.enquiryLineIndexes ?? []).flatMap(index => {
+                    const item = items[index];
+                    const range = overlapLines[index];
+                    return item && range && !item.marketingOnly
+                      ? [{ ...range, key: item.key, listingId: item.listingId, title: item.title }]
+                      : [];
+                  });
+                  return <li key={rental.bookingId} className={styles.overlapRental}>
+                    <div className={styles.overlapRentalDetails}>
+                      <strong>{rentalDate(rental.start, rental.end)}</strong>
+                      <p>{rental.status === "pending_verification" ? "Verification pending" : rental.status === "active" ? "On hire" : "Confirmed"}</p>
+                    </div>
+                    <Link href={href} className={styles.overlapLink}>
+                      {enquiryLines.length || rental.status === "pending_verification" ? "Open existing rental" : "Discuss adding gear"}
+                      <IconArrowRight aria-hidden="true" />
+                    </Link>
+                    {!!enquiryLines.length && <CheckoutEquipmentEnquiry
+                      key={JSON.stringify([overlapScope, rental.bookingId, enquiryLines, account.token])}
+                      token={account.token!} bookingId={rental.bookingId} href={href} lines={enquiryLines} disabled={busy} />}
+                  </li>;
+                })}
+              </ul>
+              <div className={styles.overlapDecision}>
+                {overlapNeedsDecision
+                  ? <button type="button" className={styles.overlapSeparate} data-testid="checkout-overlap-separate" disabled={busy} onClick={() => setSeparateBookingChoice(overlapScope)}>Book separately</button>
+                  : <p role="status" data-testid="checkout-overlap-separate-confirmed"><IconCheck aria-hidden="true" /> Booking separately</p>}
+              </div>
+            </section>}
             {checkout.enabled && promoUnavailable && <div data-testid="checkout-promo-recovery" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/20 bg-amber-100/[.045] p-3">
               <p role="alert" className="text-xs leading-relaxed text-amber-100">{CHECKOUT_PROMO_UNAVAILABLE_MESSAGE}</p>
               {previousPaymentSession ? <Link href={`/checkout/success?session_id=${encodeURIComponent(previousPaymentSession)}`} className="inline-flex min-h-11 items-center rounded-lg border border-amber-200/25 px-3 text-xs font-medium text-amber-100 hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Check existing payment</Link> : <button type="button" disabled={promo.pending || busy} onClick={() => {
@@ -1465,13 +1675,20 @@ export default function CheckoutPage() {
             {!checkout.enabled && <CheckoutPauseNotice loading={checkout.loading}/>}
             {depositTotal === null && <p role="status" className="mt-4 text-xs text-amber-200">Checking item details. If we can’t confirm them, please contact the team.</p>}
             {openStep === "03" && !signDone && agreementGuidance.length > 0 && <p id="checkout-step-guidance-03" role="status" className="mt-4 text-xs leading-relaxed text-amber-100/80">To continue, add: {agreementGuidance.join(", ")}.</p>}
-            <button data-testid="checkout-pay-button" onClick={pay} aria-describedby={openStep === "03" && !signDone && agreementGuidance.length > 0 ? "checkout-step-guidance-03" : undefined} disabled={!checkout.enabled || !valid || busy || (availabilityBlocked&&!canRecover&&!replacementCheckout)} className="btn-primary mt-5 w-full py-3">
-              {!checkout.enabled ? "Checkout temporarily paused" : busy ? "Redirecting…" : canRecover ? "Retry secure checkout" : "Pay with card"}
-              {!busy && <IconLock className="h-4 w-4" />}
-            </button>
-            <p className="mt-3 text-center font-mono text-[10px] uppercase tracking-[0.15em] text-white/25">
-              Secured by Stripe
-            </p>
+            <div hidden={openStep !== "03"}>
+              <div className="mt-5 grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2 lg:block">
+                <button type="button" data-testid="checkout-summary-back-03" onClick={() => setOpenStep("02")} className={`${styles.backButton} min-h-12 min-w-0 px-2 py-2 lg:hidden`}>
+                  Back to fulfilment
+                </button>
+                <button type="button" data-testid="checkout-pay-button" onClick={pay} aria-describedby={overlapNeedsDecision ? "checkout-overlap-title" : !signDone && agreementGuidance.length > 0 ? "checkout-step-guidance-03" : undefined} disabled={openStep !== "03" || !checkout.enabled || !valid || busy || overlapNeedsDecision || (availabilityBlocked&&!canRecover&&!replacementCheckout)} className={`${styles.continueButton} flex min-h-12 w-full min-w-0 items-center justify-center gap-2 px-3 py-3 lg:px-4`}>
+                  {!busy && <IconLock className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                  {!checkout.enabled ? "Checkout temporarily paused" : busy ? "Redirecting…" : canRecover ? "Retry secure checkout" : "Pay with card"}
+                </button>
+              </div>
+              <p className="mt-3 text-center font-mono text-[10px] uppercase tracking-[0.12em] text-white/55">
+                Secured by Stripe
+              </p>
+            </div>
           </aside>
         </div>
         <BasketRecoveryStatus />

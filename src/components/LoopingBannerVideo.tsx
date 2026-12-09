@@ -1,8 +1,24 @@
 "use client";
 
+import { AVC_MP4_VIDEO_TYPE, VP9_WEBM_VIDEO_TYPE } from "@/lib/filmMedia";
+
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = false }: { src: string; mobileSrc?: string; poster: string; mobileAutoplay?: boolean }) {
+export function LoopingBannerVideo({
+  src,
+  mobileSrc,
+  webmSrc,
+  mobileWebmSrc,
+  poster,
+  mobileAutoplay = false,
+}: {
+  src: string;
+  mobileSrc?: string;
+  webmSrc?: string;
+  mobileWebmSrc?: string;
+  poster: string;
+  mobileAutoplay?: boolean;
+}) {
   const ref = useRef<HTMLVideoElement>(null);
   const userRequestedPlayback = useRef(false);
   const sourceGeneration = useRef(0);
@@ -10,14 +26,17 @@ export function LoopingBannerVideo({ src, mobileSrc, poster, mobileAutoplay = fa
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
 
   const ensureViewportSource = useCallback((video: HTMLVideoElement) => {
-    const nextSrc = window.matchMedia("(max-width: 767px)").matches ? mobileSrc ?? src : src;
+    const mobile = window.matchMedia("(max-width: 767px)").matches;
+    const mp4 = mobile ? mobileSrc ?? src : src;
+    const webm = mobile ? mobileWebmSrc ?? webmSrc : webmSrc;
+    const nextSrc = webm && !video.canPlayType(AVC_MP4_VIDEO_TYPE) && video.canPlayType(VP9_WEBM_VIDEO_TYPE) ? webm : mp4;
     if (video.dataset.activeSrc !== nextSrc) {
       sourceGeneration.current++;
       video.dataset.activeSrc = nextSrc;
       video.src = nextSrc;
       video.load();
     }
-  }, [mobileSrc, src]);
+  }, [mobileSrc, mobileWebmSrc, src, webmSrc]);
 
   useEffect(() => {
     const video = ref.current;

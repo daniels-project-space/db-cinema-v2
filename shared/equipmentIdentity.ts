@@ -71,14 +71,21 @@ export function normalizeEquipmentQuantityAnswers<T extends { role?: string; con
   });
 }
 
-export function hasUnresolvedAmbiguousQuantityAnswer(messages: { role?: string; content?: unknown }[]): boolean {
-  const normalized = normalizeEquipmentQuantityAnswers(messages);
-  const unresolved = new Set<string>();
-  for (let index = 0; index < normalized.length; index++) {
-    const message = normalized[index];
+export const EQUIPMENT_QUOTE_QUESTIONS = {
+  camera: "How many cameras would you like?",
+  lens: "How many lenses would you like?",
+  items: "How many items would you like?",
+  duration: "What pickup and return dates should I check?",
+} as const;
+export type EquipmentQuoteField = keyof typeof EQUIPMENT_QUOTE_QUESTIONS;
+
+export function unresolvedEquipmentQuoteFields(messages: { role?: string; content?: unknown }[]) {
+  const unresolved = new Set<EquipmentQuoteField>();
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
     if (message.role !== "user") continue;
     const answer = String(message.content ?? "").trim();
-    const previous = normalized[index - 1];
+    const previous = messages[index - 1];
     const question = previous?.role === "assistant" ? String(previous.content ?? "") : "";
     if (/^(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)(?:\s*,?\s*please)?[.!]?$/i.test(answer) &&
         /\bhow many\s+(?:camera\s+bodies|cameras?|bodies|lenses|units?|items?)\b/i.test(question) &&
@@ -92,13 +99,14 @@ export function hasUnresolvedAmbiguousQuantityAnswer(messages: { role?: string; 
       const quantities = explicitCategoryQuantities(answer);
       if (quantities.camera !== undefined) { unresolved.delete("camera"); unresolved.delete("items"); }
       if (quantities.lens !== undefined) { unresolved.delete("lens"); unresolved.delete("items"); }
-      const explicitDates = answer.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/gi) ?? [];
+      if (/\b(?:units?|items?)[.!]?$/i.test(answer) && relativeEquipmentQuantity(answer) !== undefined) unresolved.delete("items");
+      const explicitDates = answer.match(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}(?:\/\d{2,4})?|\d{1,2}\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)/gi) ?? [];
       if (!/\b(?:not|no|never|isn't|is not|wrong|incorrect)\b/i.test(answer) &&
           (/\b(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|nights?|weeks?|months?)\b/i.test(answer) ||
            explicitDates.length >= 2 || (explicitDates.length === 1 && /\bpickup\b/i.test(answer) && /\breturn\b/i.test(answer)))) unresolved.delete("duration");
     }
   }
-  return unresolved.size > 0;
+  return unresolved;
 }
 
 /** Explicit model identities are constraints, not partial substring scores. */

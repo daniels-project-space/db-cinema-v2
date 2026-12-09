@@ -11,7 +11,7 @@ type HandoverLine = {
   returnTime?: string | null;
 };
 
-type HandoverBooking = {
+export type HandoverBooking = {
   fulfilment: "pickup" | "delivery";
   deliveryLegs?: "one_way" | "round_trip";
   address?: string;
@@ -26,6 +26,8 @@ function addressLines(address: string) {
 
 export function AdminHandoverSummary({ booking, pickupAddress, pickupInstructions }: { booking: HandoverBooking; pickupAddress?: string; pickupInstructions?: string }) {
   const isDelivery = booking.fulfilment === "delivery";
+  const outboundLabel = isDelivery ? "Delivery" : "Collection";
+  const courierCollects = isDelivery && booking.deliveryLegs === "round_trip";
   const address = booking.address?.trim() ?? "";
   const postcode = isDelivery && address ? postcodeFromAddress(address) : "";
   const displayPostcode = postcode ? `${postcode.slice(0, -3)} ${postcode.slice(-3)}` : "";
@@ -103,13 +105,13 @@ export function AdminHandoverSummary({ booking, pickupAddress, pickupInstruction
 
       <div className="grid grid-cols-2 gap-px border-t border-white/[.07] bg-white/[.06]">
         <div className="min-w-0 bg-[#141414]/80 px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-[.12em] text-white/60">{isDelivery ? "Delivery time" : "Collection time"}</p>
+          <p className="text-[11px] font-medium uppercase tracking-[.12em] text-white/60">{outboundLabel} time</p>
           <p className="mt-1 break-words text-xs font-medium text-white/80" data-testid="admin-handover-pickup-time">
             {hasDifferentSchedules ? "See times by item" : rentalHandoverLabel(booking, "pickup", true)}
           </p>
         </div>
         <div className="min-w-0 bg-[#141414]/80 px-4 py-3">
-          <p className="text-[11px] font-medium uppercase tracking-[.12em] text-white/60">{isDelivery && booking.deliveryLegs === "round_trip" ? "Return collection" : "Return time"}</p>
+          <p className="text-[11px] font-medium uppercase tracking-[.12em] text-white/60">{courierCollects ? "Return collection" : "Return time"}</p>
           <p className="mt-1 break-words text-xs font-medium text-white/80" data-testid="admin-handover-return-time">
             {hasDifferentSchedules ? "See times by item" : rentalHandoverLabel(booking, "return", true)}
           </p>
@@ -120,7 +122,7 @@ export function AdminHandoverSummary({ booking, pickupAddress, pickupInstruction
         <ul className="mt-2 grid gap-2">
           {itemSchedules.map((item, index) => <li key={index} className="min-w-0 rounded-xl border border-white/[.07] bg-black/15 px-3 py-2 text-xs">
             <p className="break-words font-medium text-white/85">{item.title}{item.quantity ? ` ×${item.quantity}` : ""}</p>
-            <dl className="mt-1 grid gap-1 text-white/65"><div><dt className="inline">{isDelivery ? "Delivery: " : "Collection: "}</dt><dd className="inline break-words">{item.pickup}</dd></div><div><dt className="inline">Return: </dt><dd className="inline break-words">{item.return}</dd></div></dl>
+            <dl className="mt-1 grid gap-1 text-white/65"><div><dt className="inline">{outboundLabel}: </dt><dd className="inline break-words">{item.pickup}</dd></div><div><dt className="inline">{courierCollects ? "Return collection: " : "Return: "}</dt><dd className="inline break-words">{item.return}</dd></div></dl>
           </li>)}
         </ul>
       </div>}

@@ -1,5 +1,7 @@
 import { savedCardChargeLimit } from "../../../../shared/rentalSecurity";
 import { combineQuotedCartLines } from "../../../../shared/quotedCartLines";
+import { existingRentalEquipmentTarget } from "../../../../shared/gafferBookingContext";
+import { accountAccessDestination } from "../../../../shared/accountAccess";
 import { contentsText } from "../../../../shared/rentalContents";
 import { explicitlyNoOptionalAddOns, gafferQuotePriceBreakdown, minimumRentalBasketLines, minimumRentalCombinedTotal, minimumRentalNextStep, minimumRentalOfferText } from "../../../../shared/gafferEmailQuote";
 import { NextRequest, NextResponse } from "next/server";
@@ -449,6 +451,8 @@ export async function POST(req: NextRequest) {
           (args.start || args.end) && `Dates: ${args.start ?? "?"}${args.end ? `→${args.end}` : ""}`,
         ].filter(Boolean).map((x: any) => String(x)).join(" — ");
 
+        const savedNotes = (parts || "(no details)").slice(0, 800);
+        const equipmentTarget = existingRentalEquipmentTarget([{ role: "user", content: savedNotes }]);
         // Do NOT swallow this. Previously a failed insert still produced
         // "I've noted that and passed it to the team", so the caller hung up
         // happy and the lead vanished with no trace anywhere.
@@ -460,7 +464,7 @@ export async function POST(req: NextRequest) {
             kind, name: nm,
             phone: phone || undefined,
             email: email || undefined,
-            message: (parts || "(no details)").slice(0, 800),
+            message: savedNotes,
           });
         } catch (err) {
           console.error("[voice] LEAD CAPTURE FAILED", { kind, nm, hasPhone: !!phone, err });
@@ -481,7 +485,13 @@ export async function POST(req: NextRequest) {
         if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
           try {
             const callNotes = parts || "No item, dates, or specific question were recorded during the call.";
-            const answer = await handleChat({
+            const answer: Awaited<ReturnType<typeof handleChat>> = equipmentTarget ? {
+              reply: [
+                "I’ve saved your request for the team. Open your rental chat and tell us what gear you want to add. We’ll confirm stock and the price there for you to review.",
+                `[Open rental chat](https://dbcinemarentals.com${accountAccessDestination(undefined, "chat")})`,
+              ].join("\n\n"),
+              cards: [], suggestions: [], booking: null, resolvedInquiry: false,
+            } : await handleChat({
               messages: [{
                 role: "user",
                 content: `A customer has just called DB Cinema Rentals and asked for a useful follow-up by email. Their name is ${nm}. Please answer their questions directly, verify availability and quote rental-only pricing for any requested dates when possible, suggest the closest suitable alternatives if something is unavailable, and include a booking link when it helps. Do not merely repeat these notes. Phone call notes: ${callNotes}`,
@@ -516,18 +526,22 @@ export async function POST(req: NextRequest) {
               preparedBasketUrl,
               answer.additionalAnswer,
               nm,
-              callNotes,
+              equipmentTarget ? "" : callNotes,
               undefined,
               undefined,
               false,
             );
-            const heading = kind === "booking" ? "Your rental booking enquiry" : "Following up on your enquiry";
+            const heading = equipmentTarget ? "Your rental equipment request"
+              : kind === "booking" ? "Your rental booking enquiry" : "Following up on your enquiry";
             const dayKey = londonToday();
             const requestKey = createHash("sha256").update(`${email.toLowerCase()}|${kind}|${parts}|${dayKey}`).digest("hex").slice(0,24);
             const sent = await c.action(api.followUp.sendVoice, {
               secret: secret!, email, name:nm, subject:heading, summary:reply, requestKey,
             });
             if (sent?.ok) {
+              if (equipmentTarget) {
+                return say(`Thanks ${nm}, I’ve saved your request and emailed you a link to open your rental chat. The team will check the equipment and price there.`, { lead_saved: true, customer_email_sent: true });
+              }
               return say(`Thanks ${nm}, I've saved your details and sent you a tailored email with the answer and any useful booking options. You can reply to that email if you'd like me to help further.`, { lead_saved: true, customer_email_sent: true });
             }
           } catch (err) {

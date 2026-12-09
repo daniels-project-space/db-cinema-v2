@@ -250,10 +250,12 @@ function Dashboard() {
   const activeTab = useRef(tab);
   activeTab.current = tab;
   const lastSafeAccountUrl = useRef<string | null>(null);
-  function navigateToTab(nextTab: typeof tab) {
-    if (tab === "chat" && nextTab !== "chat" && !canSwitchRenterConversation()) return;
+  function navigateToTab(nextTab: typeof tab, section: typeof tab | "credits" | "credit-history" = nextTab) {
+    if (activeTab.current === "chat" && nextTab !== "chat" && !canSwitchRenterConversation()) return false;
+    activeTab.current = nextTab;
     setTab(nextTab);
-    if (window.location.hash !== `#${nextTab}`) window.location.hash = nextTab;
+    if (window.location.hash !== `#${section}`) window.location.hash = section;
+    return true;
   }
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
@@ -320,7 +322,6 @@ function Dashboard() {
   const [saving, setSaving] = useState(false),
     [saveError, setSaveError] = useState<string | null>(null);
   const [chatBooking, setChatBooking] = useState<string | null>(null);
-  const [favoriteNavigation, setFavoriteNavigation] = useState(false);
   const [notificationTargets, setNotificationTargets] = useState<string[]>([]);
   const [notificationSwitchBlocked, setNotificationSwitchBlocked] = useState(false);
   const notificationTargetsRef = useRef<string[]>([]);
@@ -381,7 +382,7 @@ function Dashboard() {
   // in your chat" — the chat is a tab, so the hash has to select it or they land
   // on Rentals wondering where the conversation went.
   useEffect(() => {
-    const openCredit=()=>openCreditTile();
+    const openCredit = () => openCreditSection("credits");
     const openFavourites=()=>{setTab("rentals");requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!["#favorites","#favourites"].includes(window.location.hash.toLowerCase()))return;const target=document.getElementById("favorites");if(target){target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("h2")?.focus({preventScroll:true})}}))};
     const openProfileSection=(section:"membership"|"security")=>{setTab("profile");if(window.location.hash!==`#${section}`)window.location.hash=section;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(window.location.hash.toLowerCase()!==`#${section}`)return;const target=document.getElementById(`profile-${section}`) as HTMLDetailsElement|null;if(target){target.open=true;target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("summary")?.focus({preventScroll:true})}}))};
     const openFromHash = () => {
@@ -391,9 +392,10 @@ function Dashboard() {
         return;
       }
       lastSafeAccountUrl.current = window.location.href;
-      setFavoriteNavigation(section === "favorites" || section === "favourites");
-      if(section==="credits")openCredit();
-      if(section==="credit-history")openCreditHistory();
+      if (section === "credits" || section === "credit-history") {
+        setTab(section === "credits" ? "rentals" : "invoices");
+        focusCreditSection(section);
+      }
       if(section==="favorites"||section==="favourites")openFavourites();
       if(section==="membership"||section==="security")openProfileSection(section);
       else if(section==="plans")navigateToTab("rentals");
@@ -472,36 +474,29 @@ function Dashboard() {
     setSaveError(null);
   }
 
-  function openCreditTile() {
-    setTab("rentals");
-    if (window.location.hash !== "#credits") window.location.hash = "credits";
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (window.location.hash.toLowerCase() !== "#credits") return;
-      document.getElementById("credits")?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }));
+  function openCreditSection(section: "credits" | "credit-history") {
+    const alreadyAtSection = window.location.hash === `#${section}`;
+    if (navigateToTab(section === "credits" ? "rentals" : "invoices", section) && alreadyAtSection) focusCreditSection(section);
   }
 
-  function openCreditHistory() {
-    setTab("invoices");
-    if (window.location.hash !== "#credit-history") window.location.hash = "credit-history";
+  function focusCreditSection(section: "credits" | "credit-history") {
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (window.location.hash.toLowerCase() !== "#credit-history") return;
-      const target = document.getElementById("credit-history");
-      target?.scrollIntoView({ block: "start", behavior: "smooth" });
-      target?.focus({ preventScroll: true });
+      if (window.location.hash.toLowerCase() !== `#${section}`) return;
+      const target = document.getElementById(section);
+      if (!target) return;
+      target.scrollIntoView({ block: section === "credits" ? "center" : "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      target.focus({ preventScroll: true });
     }));
   }
 
   return (
-    <ManagementShell role="renter" name={me.name || "My account"} avatarUrl={me.avatarUrl} title={{ rentals: "My rentals", calendar: "Rental calendar", invoices: "Invoices", chat: "Messages", profile: "Profile" }[tab]} active={tab === "rentals" && favoriteNavigation ? "favorites" : tab} screenOverride={tab === "rentals" ? "rentals" : undefined} breadcrumb={<><button type="button" onClick={()=>navigateToTab("rentals")}>Account</button><i aria-hidden="true">/</i><strong aria-current="page">{{rentals:"Rentals",calendar:"Calendar",invoices:"Invoices",chat:"Messages",profile:"Profile"}[tab]}</strong></>}
-      nav={[{ key: "rentals", label: "My rentals", icon: "rentals" }, { key: "favorites", label: "Favourites", icon: "favorites" }, { key: "calendar", label: "Calendar", icon: "calendar" }, { key: "chat", label: "Messages", icon: "messages", badge: unreadMessages }, { key: "invoices", label: "Invoices", icon: "documents" }, { key: "profile", label: "Profile", icon: "people" }]}
-      onNavigate={key => { if (key === "chat") openRentalChat(); else if (key === "favorites") { if (window.location.hash !== "#favorites") window.location.hash = "favorites"; else window.dispatchEvent(new HashChangeEvent("hashchange")); } else navigateToTab(key as typeof tab); }} actions={<div className="flex items-center gap-1" data-testid="account-top-actions">
+    <ManagementShell role="renter" name={me.name || "My account"} email={me.email} avatarUrl={me.avatarUrl} title={{ rentals: "My rentals", calendar: "Rental calendar", invoices: "Invoices", chat: "Messages", profile: "Profile" }[tab]} active={tab} screenOverride={tab === "rentals" ? "rentals" : undefined} breadcrumb={<><button type="button" onClick={()=>navigateToTab("rentals")}>Account</button><i aria-hidden="true">/</i><strong aria-current="page">{{rentals:"Rentals",calendar:"Calendar",invoices:"Invoices",chat:"Messages",profile:"Profile"}[tab]}</strong></>}
+      nav={[{ key: "rentals", label: "My rentals", icon: "rentals" }, { key: "calendar", label: "Calendar", icon: "calendar" }, { key: "chat", label: "Messages", icon: "messages", badge: unreadMessages }, { key: "invoices", label: "Invoices", icon: "documents" }, { key: "profile", label: "Profile", icon: "people" }]}
+      onNavigate={key => { if (key === "chat") openRentalChat(); else navigateToTab(key as typeof tab); }} actions={<div className="flex items-center gap-1" data-testid="account-top-actions">
         <Link href="/gear" aria-label="Browse gear" title="Browse gear" className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[.04] text-white/65 transition hover:border-amber-100/30 hover:text-amber-100"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 7h18v13H3zM6 7l2-4h8l2 4M7 20V9m10 11V9M9 13h6"/></svg></Link>
-        <a href="/account#credits" onClick={event => { event.preventDefault(); openCreditTile(); }} aria-label={`Account credit ${availableCreditLabel} available`} title={`Account credit · ${availableCreditLabel}`} data-testid="account-credit-shortcut" className="grid h-9 min-w-9 place-items-center rounded-full border border-amber-100/20 bg-amber-100/[.06] px-1.5 text-[9px] font-semibold tabular-nums text-amber-100 transition hover:border-amber-100/40 hover:bg-amber-100/[.12]">{availableCreditLabel}</a>
-        <button type="button" onClick={()=>navigateToTab("profile")} aria-label="Open profile" title="Profile" className="grid h-9 w-9 place-items-center overflow-hidden rounded-full border border-white/10 bg-white/[.04] text-white/65 transition hover:border-amber-100/30 hover:text-amber-100"><ChatAvatar sender="renter" photo={me.avatarUrl} name={me.name || me.email} className="!h-7 !w-7 !rounded-full !bg-transparent" /></button>
+        <a href="/account#credits" onClick={event => { event.preventDefault(); openCreditSection("credits"); }} aria-label={`Account credit ${availableCreditLabel} available`} title={`Account credit · ${availableCreditLabel}`} data-testid="account-credit-shortcut" className="grid h-9 min-w-9 place-items-center rounded-full border border-amber-100/20 bg-amber-100/[.06] px-1.5 text-[9px] font-semibold tabular-nums text-amber-100 transition hover:border-amber-100/40 hover:bg-amber-100/[.12]">{availableCreditLabel}</a>
         <RenterNotificationBell token={account.token!} accountId={String(me._id)} chatOpen={tab === "chat"}/>
-        <button type="button" aria-label="Sign out" title="Sign out" data-testid="account-top-signout" onClick={() => account.signOut()} className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[.04] text-white/55 transition hover:border-rose-200/30 hover:text-rose-100"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg></button>
-      </div>} menuActions={<button type="button" data-testid="account-menu-signout" onClick={() => account.signOut()}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg>Sign out</button>}>
+      </div>} profileMenuActions={<button type="button" data-testid="account-menu-signout" onClick={() => account.signOut()}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg>Sign out</button>}>
       {notificationTarget && <section role="status" aria-label="New chat notification" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-100/20 bg-neutral-900/90 p-4 text-sm text-white/80">
         <p className="min-w-0 flex-1">{notificationTarget !== "general" && notificationRental === null ? "This conversation is not available to this account." : "A chat notification is ready. Your current conversation stays open until you choose to switch."}</p>
         {notificationSwitchBlocked && <p className="basis-full text-amber-100">Finish or clear your current draft and attachments before switching chats.</p>}
@@ -542,16 +537,16 @@ function Dashboard() {
       {tab === "rentals" && <>
         <GuestRentalRecovery token={account.token!} />
         <section className="mt-5 grid items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Account benefits" data-testid="renter-benefit-tiles">
-          <article id="credits" className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[radial-gradient(ellipse_at_100%_0%,rgba(210,174,132,.12),transparent_58%),linear-gradient(145deg,rgba(255,255,255,.055),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/25" data-testid="account-credit-tile">
+          <article id="credits" tabIndex={-1} aria-labelledby="account-credit-heading" aria-describedby="account-credit-balance" className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[radial-gradient(ellipse_at_100%_0%,rgba(210,174,132,.12),transparent_58%),linear-gradient(145deg,rgba(255,255,255,.055),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" data-testid="account-credit-tile">
             <span className="pointer-events-none absolute -right-5 -top-8 h-24 w-24 rounded-full border border-amber-100/10" aria-hidden="true" />
             <div className="flex items-center gap-2 text-amber-100/65">
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>
-              <p className="text-[11px] font-medium uppercase tracking-[.15em]">Account credit</p>
+              <p id="account-credit-heading" className="text-[11px] font-medium uppercase tracking-[.15em]">Account credit</p>
             </div>
-            <p className="mt-3 font-display text-3xl leading-none text-white" data-testid="account-credit-balance">{creditBalance?.status === "unavailable" ? "Unavailable" : creditBalance?.accountId === String(me._id) ? `£${creditBalance.available.toFixed(2)}` : "Loading…"}</p>
+            <p className="mt-3 font-display text-3xl leading-none text-white" id="account-credit-balance" data-testid="account-credit-balance">{creditBalance?.status === "unavailable" ? "Unavailable" : creditBalance?.accountId === String(me._id) ? `£${creditBalance.available.toFixed(2)}` : "Loading…"}</p>
             {creditBalance?.status === "unavailable" && <p className="mt-2 text-xs text-amber-100/70" role="status">We can’t check your credit right now. Please contact the team.</p>}
             <p data-testid="account-credit-summary" className="mt-2 text-xs leading-4 text-white/55">Earned credit competes with other savings. Refund credit can pay the remaining balance. Check each credit’s expiry.</p>
-            <a href="/account#credit-history" onClick={event => { event.preventDefault(); openCreditHistory(); }} className="mt-auto inline-flex min-h-8 items-end pt-3 text-xs text-amber-100/75 underline decoration-amber-100/25 underline-offset-4">History &amp; expiry <span aria-hidden="true" className="ml-1">↗</span></a>
+            <a href="/account#credit-history" onClick={event => { event.preventDefault(); openCreditSection("credit-history"); }} className="mt-auto inline-flex min-h-8 items-end pt-3 text-xs text-amber-100/75 underline decoration-amber-100/25 underline-offset-4">History &amp; expiry <span aria-hidden="true" className="ml-1">↗</span></a>
           </article>
           <article className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-amber-100/15 bg-[radial-gradient(ellipse_at_100%_0%,rgba(235,199,158,.13),transparent_58%),linear-gradient(145deg,rgba(235,199,158,.06),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/30" aria-label={`Encore: ${encoreTierName}, ${encoreProgressLabel}, ${encoreBenefitLabel}`} data-testid="account-encore-tile">
             <div className="flex items-center gap-2 text-amber-100/70"><EncoreCrest level={Math.max(1,me.loyaltyLevel)} className="h-7 w-7 shrink-0 text-amber-100/80"/><div><p className="text-[11px] font-medium uppercase tracking-[.15em]">Encore</p><p className="mt-0.5 text-[10px] text-white/55">{encoreTierName}</p></div><span className="ml-auto rounded-full border border-amber-100/15 bg-amber-100/[.06] px-2 py-1 text-[10px] font-medium text-amber-50">{me.loyaltyPercent}% off</span></div>

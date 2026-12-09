@@ -32,8 +32,8 @@ type Alternative = {
 };
 
 type Results =
-  | { status: "refresh_required" }
-  | { status: "ready"; keys: string[]; requested: number; options: { id: string; total: number; items: Alternative[] }[]; singles: Alternative[]; searchLimited: boolean }
+  | { status: "refresh_required"; reason?: "retained_mapping" }
+  | { status: "ready"; keys: string[]; requested: number; options: { id: string; total: number; items: Alternative[] }[]; singles: Alternative[]; searchLimited: boolean; coverage?: "partial" | "review_required" }
   | null;
 
 const validWindow = (start: string | null, end: string | null) => {
@@ -81,6 +81,7 @@ export function GearDetailAlternatives({
   const groups = [...sourceGroups.values()];
   const matchingSources = (groups.length === 1 ? groups[0] : groups.find(group => group.some(item => item.key === selectedSourceKey))) ?? [];
   const canReplace = matchingSources.length > 0 && matchingSources.every(item => !!item.pickupTime === !!item.returnTime);
+  const mustChooseExistingWindow = groups.length > 0 && !canReplace;
   const args = useMemo(() => {
     if (!dateWindowReady || !start || !end) return null;
     return {
@@ -109,7 +110,7 @@ export function GearDetailAlternatives({
 
   useEffect(() => {
     let current = true;
-    if (listing.displayOnly || listing.bookable !== false || (sourceInCart && !canReplace) || !args || (!canReplace && cart.items.length >= 100)) {
+    if (listing.displayOnly || listing.bookable !== false || mustChooseExistingWindow || !args || (!canReplace && cart.items.length >= 100)) {
       setResult(null);
       setLoading(false);
       setError("");
@@ -130,7 +131,7 @@ export function GearDetailAlternatives({
       .catch(() => { if (current) setError("Couldn’t check these dates. Try again."); })
       .finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
-  }, [args, canReplace, cart.items.length, convex, listing.bookable, listing.displayOnly, retry, sourceInCart]);
+  }, [args, canReplace, cart.items.length, convex, listing.bookable, listing.displayOnly, mustChooseExistingWindow, retry]);
 
   if (listing.displayOnly || listing.bookable !== false) return null;
 
@@ -170,11 +171,12 @@ export function GearDetailAlternatives({
       if (latestSelection.current !== expectedSelection) throw Error("Your selected dates changed. Check the alternatives again.");
       if (fresh?.status !== "ready") {
         setResult(fresh);
-        setError(fresh?.status === "refresh_required" ? "Shared stock is refreshing. Check again shortly." : "This option changed. Refresh the results.");
+        if (fresh?.reason !== "retained_mapping") setError(fresh?.status === "refresh_required" ? "Shared stock is refreshing. Check again shortly." : "This option changed. Refresh the results.");
         return;
       }
       setResult(fresh);
       if (JSON.stringify(latestCartItems.current) !== expectedBasket) throw Error("Your kit changed. Check these dates again.");
+      if (fresh.coverage && single) throw Error("Open the listing to book this item separately.");
       const choice = single
         ? fresh.singles.find((item) => item.listingId === id)
         : fresh.options.find((option) => option.id === id)?.items;
@@ -204,14 +206,14 @@ export function GearDetailAlternatives({
   const displayResult = result;
   const options = displayResult?.status === "ready" ? displayResult.options : [];
   const hasAddableOption = options.some((option) => !blockReason(option.items));
-  const singles = displayResult?.status === "ready" && !hasAddableOption && !canReplace ? displayResult.singles : [];
+  const singles = displayResult?.status === "ready" && !hasAddableOption && (!canReplace || displayResult.coverage === "partial") ? displayResult.singles : [];
 
   return (
     <section data-testid="gear-detail-alternatives" className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.035] shadow-[0_18px_50px_rgba(0,0,0,.24)] backdrop-blur-xl">
       <div className="border-b border-white/[0.08] px-4 py-4 sm:px-5">
         <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.16em] text-accent-200/80">
           <span aria-hidden="true" className="grid h-7 w-7 place-items-center rounded-full border border-accent-300/25 bg-accent-300/[.08] text-sm">↗</span>
-          <span>Not bookable online</span>
+          <span>Availability</span>
         </div>
         <h2 className="mt-3 font-display text-lg font-semibold text-white">Find a live alternative</h2>
         <p className="mt-1 text-xs leading-5 text-white/55">Choose dates to see compatible gear, real stock and pricing.</p>
@@ -221,7 +223,7 @@ export function GearDetailAlternatives({
         <div role="group" aria-label="Select rental dates" data-testid="gear-alternative-calendar">
           <Calendar month={month} onMonthChange={onMonthChange} start={start} end={end} unavailable={new Set()} onPick={onPick} touchFriendly />
         </div>
-        <p className="rounded-xl border border-white/[.07] bg-black/20 px-3 py-2.5 text-[11px] leading-4 text-white/55">{canReplace && matchingSources[0].pickupTime ? `Your ${matchingSources[0].pickupTime} pickup and ${matchingSources[0].returnTime} return stay the same.` : groups.length > 1 ? "Choose an existing rental time to keep it unchanged." : "Exact pickup and return times are chosen at checkout."}</p>
+        <p className="rounded-xl border border-white/[.07] bg-black/20 px-3 py-2.5 text-[11px] leading-4 text-white/55">{canReplace && matchingSources[0].pickupTime ? `Your ${matchingSources[0].pickupTime} pickup and ${matchingSources[0].returnTime} return stay the same.` : groups.length > 1 ? "Choose an existing rental time to keep it unchanged." : sourceInCart && !groups.length && dateWindowReady ? "Your existing rental dates stay in your kit. Any item added here uses the dates shown above." : "Exact pickup and return times are chosen at checkout."}</p>
         {groups.length > 1 && <div role="group" aria-label="Choose which rental time to replace" className="space-y-2 rounded-xl border border-white/[.07] bg-white/[.025] p-3">
           <p className="text-xs font-medium text-white/80">Choose which rental to replace</p>
           {groups.map(group => {
@@ -234,9 +236,9 @@ export function GearDetailAlternatives({
           })}
         </div>}
 
-        {sourceInCart && !canReplace ? (
+        {mustChooseExistingWindow ? (
           <div role="status" className="rounded-xl border border-amber-200/20 bg-amber-200/[.06] p-3 text-xs leading-5 text-amber-100/80">
-            {groups.length > 1 ? "Choose a rental time above to see its alternatives." : groups.length === 1 ? "Finish choosing this item's times in your kit first." : "Choose the same dates as the item in your kit to replace it here."} <a href="/cart" className="ml-1 underline underline-offset-2">Review your kit</a>.
+            {groups.length > 1 ? "Choose a rental time above to see its alternatives." : "Finish choosing this item's times in your kit first."} <a href="/cart" className="ml-1 underline underline-offset-2">Review your kit</a>.
           </div>
         ) : !dateWindowReady ? (
           <p className="rounded-xl border border-white/[.07] bg-white/[.025] px-3 py-3 text-xs text-white/55" role="status">{start && end ? "Choose dates no more than 365 days apart." : start ? "Choose an end date to check alternatives." : "Choose dates to check current availability and price."}</p>
@@ -246,8 +248,10 @@ export function GearDetailAlternatives({
           <div role="status" aria-live="polite" className="rounded-xl border border-accent-200/15 bg-accent-200/[.05] p-3 text-xs text-white/65">Checking live stock and price…</div>
         ) : displayResult?.status === "refresh_required" ? (
           <div className="rounded-xl border border-amber-200/20 bg-amber-200/[.05] p-3">
-            <p role="status" className="text-xs text-amber-100/80">Live stock is refreshing. No availability is shown yet.</p>
-            <button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-3 min-h-11 rounded-full border border-amber-100/25 px-4 text-xs font-medium text-amber-50 hover:bg-amber-100/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Check again</button>
+            {displayResult.reason === "retained_mapping" ? <p role="status" className="text-xs text-amber-100/80">Stock for another item in this rental window needs a team check. <a href="/contact" className="underline underline-offset-4">Contact the team</a>.</p> : <>
+              <p role="status" className="text-xs text-amber-100/80">Live stock is refreshing. No availability is shown yet.</p>
+              <button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-3 min-h-11 rounded-full border border-amber-100/25 px-4 text-xs font-medium text-amber-50 hover:bg-amber-100/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Check again</button>
+            </>}
           </div>
         ) : error ? (
           <div className="rounded-xl border border-amber-200/20 bg-amber-200/[.05] p-3">
@@ -278,17 +282,22 @@ export function GearDetailAlternatives({
               );
             }) : singles.length ? (
               <div className="space-y-2">
-                <p className="text-[10px] font-semibold uppercase tracking-[.12em] text-white/45">Available separately · not a full set</p>
+                <div data-testid="kit-coverage" className="rounded-xl border border-accent-200/20 bg-accent-200/[.05] p-3">
+                  <p className="text-xs font-semibold text-accent-100">Available separately</p>
+                  <p className="mt-1 text-[11px] leading-4 text-white/65">{displayResult.coverage === "partial" ? "A complete replacement kit still needs a check." : "These items can be booked individually."}</p>
+                </div>
                 {singles.map((item) => {
                   const reason = blockReason([item]);
                   return <article key={item.listingId} className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/[.035] p-3">
                     <SmartImage fit="contain" src={item.heroImage} fallbackSources={item.imageSources} alt={item.title} className="h-16 w-20 shrink-0 rounded-lg bg-black/30" />
                     <div className="min-w-0 flex-1"><p className="line-clamp-2 text-xs font-medium text-white/90">{item.title}</p><p className="mt-1 text-[10px] text-emerald-200">Available · {formatGbp(item.total)} for {item.days} days</p></div>
-                    <button type="button" disabled={loading || !!reason} onClick={() => void addFreshOption(item.listingId, true)} className="min-h-11 shrink-0 rounded-lg border border-white/15 px-3 text-[10px] font-semibold text-white hover:border-accent-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200 disabled:opacity-40">{loading ? "Checking…" : reason || "Add one"}</button>
+                    {displayResult.coverage === "partial"
+                      ? <a href={`/gear/${item.slug}`} className="inline-flex min-h-11 shrink-0 items-center rounded-lg border border-accent-200/30 px-3 text-xs font-semibold text-accent-100 hover:bg-accent-200/10">View gear</a>
+                      : <button type="button" disabled={loading || !!reason} onClick={() => void addFreshOption(item.listingId, true)} className="min-h-11 shrink-0 rounded-lg border border-white/15 px-3 text-[10px] font-semibold text-white hover:border-accent-200/40 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200 disabled:opacity-40">{loading ? "Checking…" : reason || "Add one"}</button>}
                   </article>;
                 })}
               </div>
-            ) : <div className="rounded-xl border border-white/[.07] bg-white/[.025] p-3"><p className="text-xs text-white/65">{displayResult.searchLimited ? "No complete match found. Try another date range or ask Gaffer." : "No compatible alternatives are available for these dates. Try another date range."}</p></div>}
+            ) : <div className="rounded-xl border border-white/[.07] bg-white/[.025] p-3"><p className="text-xs text-white/65">{displayResult.coverage ? "A complete replacement kit needs a team check. Ask Gaffer or try other dates." : displayResult.searchLimited ? "No complete match found. Try another date range or ask Gaffer." : "No compatible alternatives are available for these dates. Try another date range."}</p></div>}
             {added && <p data-testid="alternative-added" role="status" className="rounded-xl border border-emerald-200/20 bg-emerald-200/[.06] p-3 text-xs text-emerald-100">{added} <a href="/cart" className="ml-1 underline underline-offset-2">Review kit</a></p>}
             {error && <p role="alert" className="rounded-lg bg-amber-200/[.06] p-3 text-xs text-amber-100/80">{error}</p>}
             <button type="button" onClick={() => setRetry((value) => value + 1)} className="min-h-11 w-full rounded-lg border border-white/[.09] text-[11px] text-white/55 hover:border-white/20 hover:text-white/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-200">Refresh availability</button>

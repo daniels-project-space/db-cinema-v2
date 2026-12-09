@@ -14,6 +14,11 @@ const notify=h.load('convex/notify.ts'),{DIDIT_ID_PHOTO_MISSING,DIDIT_ADDRESS_UN
  b.verificationNote=DIDIT_ADDRESS_DATE_UNREADABLE;
  const addressEmail=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
  assert(addressEmail.html.includes('clearly readable issue date'),'the actual customer email includes the useful address-document reason');
+ b.verificationNote=diditFailureReason(decision('ADDRESS_MISMATCH'));
+ const mismatchEmail=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
+ assert.match(mismatchEmail.html,/did not match.*recent document.*retry/);
+ assert.match(mismatchEmail.html,/\/account\/verification\/fixture-booking/);
+ assert.doesNotMatch(mismatchEmail.html,/ADDRESS_MISMATCH/);
  b.verificationNote='PRIVATE_PROVIDER_CODE';
  const safe=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
  assert(!safe.html.includes('PRIVATE_PROVIDER_CODE'),'unreviewed provider details are never included in renter email');

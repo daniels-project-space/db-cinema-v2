@@ -14,11 +14,11 @@ const baseQuote = {
     availability: "available", quantity: 1, providedUnits: 1, end: "2030-11-21", returnTime: "18:00", rentalDays: 2,
   } }],
 };
-let quote = structuredClone(baseQuote), prepared = [], sent = [];
+let quote = structuredClone(baseQuote), prepared = [], sent = [], equipmentAddition, planned = 0;
 class FixtureClient {
   async mutation(name, args) {
     if (name === "emailInbox.ingest") return { inboundId: "incoming", threadId: "thread" };
-    if (name === "emailInbox.claimInbound") return { state: "claimed", history: [{ role: "user", content: "Four wireless microphone kits" }] };
+    if (name === "emailInbox.claimInbound") return { state: "claimed", history: [{ role: "user", content: "Four wireless microphone kits" }], equipmentAddition };
     if (name === "emailInbox.prepareQuotedCart") { prepared.push(args); return { ok: true }; }
     throw Error(`Unexpected mutation ${name}`);
   }
@@ -28,7 +28,7 @@ class FixtureClient {
   }
 }
 setMock("convex/browser", { ConvexHttpClient: FixtureClient });
-setMock("@/lib/gaffer", { handleChat: async () => ({ reply: "Here is the checked option.", enquiry: quote, cards: [], humanRequested: false }) });
+setMock("@/lib/gaffer", { handleChat: async () => { planned++; return { reply: "Here is the checked option.", enquiry: quote, cards: [], humanRequested: false }; } });
 setMock("@/lib/site", { CONTACT_EMAIL: "support@example.invalid" });
 setMock("@/lib/inboundEmail", load("src/lib/inboundEmail.ts"));
 const route = load("src/app/api/email/inbound/route.ts");
@@ -74,5 +74,19 @@ async function deliver(id) {
   prepared = []; sent = [];
   assert.equal((await deliver("date-only-failed")).status, 200);
   assert.equal(prepared.length, 0, "unverified date-only stock cannot produce a checked basket");
+  quote = structuredClone(baseQuote);
+  const previousPlans = planned;
+  for (const addition of [{ bookingId: "my-exact-booking", reviewAvailable: true }, { bookingId: "my-exact-booking", reviewAvailable: false }, { bookingId: null, reviewAvailable: false }]) {
+    equipmentAddition = addition;
+    prepared = []; sent = [];
+    assert.equal((await deliver(`rental-addition-${addition.bookingId ?? "unbound"}-${addition.reviewAvailable}`)).status, 200);
+    assert.equal(prepared.length, 0, "an existing-rental addition cannot prepare a separate checkout");
+    assert.equal(planned, previousPlans, "standalone pricing cannot run for an existing-rental addition");
+    assert.match(sent[0], /\[Open rental chat\]\(https:\/\/dbcinemarentals\.com\/account\?/);
+    assert.doesNotMatch(sent[0], /£|\/cart\/quote\//);
+    if (addition.bookingId) assert.match(sent[0], /rental=my-exact-booking#chat/);
+    else assert.doesNotMatch(sent[0], /rental=/);
+    if (addition.bookingId && !addition.reviewAvailable) assert.match(sent[0], /can’t accept changes automatically right now/);
+  }
   process.stdout.write("PASS inbound email prepares only a checked mixed-duration basket; delivery is mocked.\n");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { Suspense } from "react";
 import { siteFontClassName, siteFontPreloads } from "@/lib/siteFonts";
 import "./fonts.css";
 import "./globals.css";
@@ -19,7 +20,6 @@ import { ScrollProgress } from "@/components/ScrollProgress";
 import { AnalyticsTracker } from "@/components/AnalyticsTracker";
 import { GoogleAnalytics } from "@/components/GoogleAnalytics";
 import { CookieConsent } from "@/components/CookieConsent";
-import { gaBootstrapScript } from "@/lib/analytics";
 import { BotBubble } from "@/components/BotBubble";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
@@ -139,7 +139,6 @@ export default function RootLayout({
         <SpotlightEffect />
         <ScrollProgress />
         <ConvexClientProvider>
-          <script id="ga4-bootstrap" dangerouslySetInnerHTML={{ __html: gaBootstrapScript() }} />
           <AnalyticsTracker />
           <GoogleAnalytics />
           <AccountProvider>
@@ -154,7 +153,7 @@ export default function RootLayout({
                   <HomeApertureTransitionProvider>
                     <div id="main-content" tabIndex={-1} className="relative z-10">
                       {children}
-                      <Footer />
+                      <Suspense fallback={null}><Footer /></Suspense>
                     </div>
                   </HomeApertureTransitionProvider>
                   <CartDrawer />

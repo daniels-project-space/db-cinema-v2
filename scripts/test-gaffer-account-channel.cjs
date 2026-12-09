@@ -5,6 +5,7 @@ const { load, db, put, tables, setMock } = require("./lib/rentalTestHarness.cjs"
 const chat = load("convex/chat.ts");
 const rentalChat = load("convex/rentalChat.ts");
 const rentalChatHelpers = load("convex/lib/rentalChat.ts");
+const { TRAFALGAR_PICKUP_ADDRESS } = load("shared/pickupLocation.ts");
 const { signGafferCompletion } = load("shared/gafferCompletionProof.ts");
 const { isGafferHumanHandoffOffer } = load("shared/gafferHumanHandoff.ts");
 const { GAFFER_AUTO_RESUME_MS } = load("convex/lib/rentalChat.ts");
@@ -415,16 +416,26 @@ const saveReply = async (question, text, resolved = false) => {
       [1, 'active', { renterAction: { kind: 'handover', handoverKind: 'return' } }, false],
       [2, 'confirmed', { renterAction: { kind: 'delivery' } }, true],
       [3, 'active', { extensionOffer: { quoteStatus: 'available' } }, true],
+      [4, 'confirmed', { renterAction: { kind: 'delivery' } }, true],
     ]) {
       const cardAccount = put('accounts', { email: `card-fence-${index}@example.invalid` });
       const cardToken = `card-fence-${index}`;
       put('sessions', { token: cardToken, accountId: cardAccount._id, expiresAt: now + 60000 });
-      const cardBooking = put('bookings', { accountId: cardAccount._id, status: stage, lineItems: [] });
+      const pickup = Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000;
+      const cardBooking = put('bookings', { accountId: cardAccount._id, status: stage, lineItems: [], ...(index === 2 ? {
+        fulfilment: "pickup", pickupTime: "10:00", returnTime: "18:00", paidConfirmedAt: now - 1000,
+        idVerifyStatus: "verified", idVerificationSource: "didit", verificationProvider: "didit", idVerifiedAt: now - 1000,
+        verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
+        lineItems: [{ listingId: "camera", title: "Camera", qty: 1, start: pickup, end: pickup + 86_400_000 }],
+      } : {}) });
       const cardQuestion = await chat.send.handler(ctx, { token: cardToken, bookingId: cardBooking._id, text: 'Can you help with my rental?', requestId: `card-fence-request-${index}-00001` });
       const cardContext = await chat._gafferContext.handler(ctx, { accountId: cardAccount._id, focusBookingId: cardBooking._id });
       assert.equal(await chat._postBot.handler(ctx, { accountId: cardAccount._id, bookingId: cardBooking._id, replyTo: cardQuestion.messageId, generation: cardContext.gafferGeneration, ...(withEvidence ? { replyEvidence: cardContext.replyEvidence } : {}), text: 'Here is your rental option.', meta }), true);
       const cardReply = (await chat.myThread.handler(ctx, { token: cardToken, bookingId: cardBooking._id })).at(-1);
-      if (withEvidence) assert.deepEqual(cardReply.meta, meta, `${stage} cards with current evidence remain available`);
+      if (index === 4) {
+        assert.equal(cardReply.meta, null, "current evidence alone does not qualify a delivery request");
+        assert.match(cardReply.text, /request.*unavailable/i);
+      } else if (withEvidence) assert.deepEqual(cardReply.meta, meta, `${stage} qualified cards with current evidence remain available`);
       else { assert.equal(cardReply.meta, null, `${stage} cards without evidence are withheld`); assert.match(cardReply.text, /couldn’t safely check/i); }
     }
     await db.patch(raceBooking._id, { lineItems: [{ listingId: "camera", title: "Camera", qty: 1, start: now, end: now + 86400000, lineTotal: 50, returnTime: "18:00" }] });
@@ -475,13 +486,21 @@ const saveReply = async (question, text, resolved = false) => {
     const locationBooking = put("bookings", { accountId: hoursAccount._id, status: "confirmed", fulfilment: "pickup", paidConfirmedAt: now - 500, idVerifyStatus: "verified", verificationProvider: "didit", idVerificationSource: "didit", idVerifiedAt: now - 1000, verificationChecks: { identity: "approved", selfie: "approved", address: "approved" }, lineItems: [{ title: "Camera", qty: 1, start: widgetStart, end: widgetStart + 86400000, pickupTime: "12:00" }] });
     const locationQuestion = await chat.send.handler(ctx, { token: "hours-race", bookingId: locationBooking._id, text: "Where do I collect?", requestId: "location-race-question-0001" });
     const locationContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id, focusBookingId: locationBooking._id });
-    assert.equal(locationContext.location, "Private pickup address", "a paid, verified, confirmed pickup can receive the location");
-    await db.patch(siteSettings._id, { businessAddress: "Updated pickup address" });
-    const changedLocationContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id, focusBookingId: locationBooking._id });
-    assert.notEqual(changedLocationContext.replyEvidence, locationContext.replyEvidence, "changed pickup information invalidates a pending answer");
-    const locationReply = { accountId: hoursAccount._id, bookingId: locationBooking._id, replyTo: locationQuestion.messageId, generation: locationContext.gafferGeneration, text: "Collect at the old address." };
-    assert.equal(await chat._postBot.handler(ctx, { ...locationReply, replyEvidence: locationContext.replyEvidence }), false, "an answer with the former pickup location cannot post");
-    assert.equal(await chat._postBot.handler(ctx, { ...locationReply, replyEvidence: changedLocationContext.replyEvidence, evidenceAttempt: 1, text: "Collect at the updated address." }), true, "the updated location can be used");
+    assert.equal(locationContext.location, TRAFALGAR_PICKUP_ADDRESS, "A paid, verified, confirmed pickup can receive the Waterstones meeting point");
+    await db.patch(siteSettings._id, { businessAddress: "Updated business address" });
+    const updatedSettingsContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id, focusBookingId: locationBooking._id });
+    assert.equal(updatedSettingsContext.location, TRAFALGAR_PICKUP_ADDRESS, "Changing the business address does not redirect rentals");
+    assert.equal(updatedSettingsContext.replyEvidence, locationContext.replyEvidence, "Unrelated business-address changes leave current pickup evidence intact");
+    await db.patch(locationBooking._id, { paidConfirmedAt: undefined });
+    const gatedLocationContext = await chat._gafferContext.handler(ctx, { accountId: hoursAccount._id, focusBookingId: locationBooking._id });
+    assert.equal(gatedLocationContext.location, null, "Removing payment proof hides the exact meeting point");
+    assert.notEqual(gatedLocationContext.replyEvidence, locationContext.replyEvidence, "A handover eligibility change invalidates a pending answer");
+    const locationReply = { accountId: hoursAccount._id, bookingId: locationBooking._id, replyTo: locationQuestion.messageId, generation: locationContext.gafferGeneration, text: `Collect at ${TRAFALGAR_PICKUP_ADDRESS}.` };
+    assert.equal(await chat._postBot.handler(ctx, { ...locationReply, replyEvidence: locationContext.replyEvidence }), false, "An answer with former pickup eligibility cannot post");
+    assert.equal(await chat._postBot.handler(ctx, { ...locationReply, replyEvidence: gatedLocationContext.replyEvidence, evidenceAttempt: 1 }), true, "The fresh answer passes through the stricter redaction gate");
+    const postedLocationReply = tables.get("messages").find(row => row.bookingId === locationBooking._id && row.sender === "bot");
+    assert(postedLocationReply, "The scoped Gaffer answer was recorded");
+    assert(!postedLocationReply.text.includes(TRAFALGAR_PICKUP_ADDRESS), "Persisted answers cannot disclose the Waterstones address after losing eligibility");
     const kitAccount = put("accounts", { email: "kit-race@test.invalid" });
     put("sessions", { token: "kit-race", accountId: kitAccount._id, expiresAt: now + 60000 });
     const kitListing = put("listings", { title: "Camera kit", slug: "camera-kit", verifiedComponentContents: ["Battery"], r2Images: ["https://example.test/old.jpg"] });

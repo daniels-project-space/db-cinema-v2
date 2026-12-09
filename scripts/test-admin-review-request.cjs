@@ -79,5 +79,34 @@ const args = { token: 'review-admin-test', bookingId: booking._id };
   assert.equal((await invitations.adminStatus.handler(ctx, uncertainArgs)).state, 'delivery_uncertain', 'An exhausted email attempt is not silently reopened as a chat request');
   assert.equal((await invitations.sendByAdmin.handler(ctx, uncertainArgs)).state, 'delivery_uncertain');
   assert.equal(tables.get('messages').length, 1, 'Admin retry cannot create a second-channel follow-up after uncertain email delivery');
+  const { _id: sourceBookingId, ...historicalBase } = booking;
+  for (const [outboxState, adminState, bookingState] of [
+    ['sent', 'sent', 'sent'],
+    ['sending', 'sending', 'sending'],
+    ['pending', 'sending', 'sending'],
+    ['uncertain', 'delivery_uncertain', 'failed'],
+    ['failed', 'delivery_uncertain', 'failed'],
+  ]) {
+    const historical = put('bookings', { ...historicalBase, reviewFollowUpStatus: undefined, reviewFollowUpSentAt: undefined, reviewInvitationMessageId: undefined, remindedReview: undefined });
+    assert.notEqual(historical._id, sourceBookingId);
+    const historicalFingerprint = reviewSettlementFingerprint(await reviewContext(ctx, historical));
+    await db.patch(historical._id, { reviewEligibilityFingerprint: historicalFingerprint });
+    const receipt = put('rental_email_deliveries', { bookingId: historical._id, kind: 'review', state: outboxState,
+      generation: 1, attempts: 1, dueAt: Date.now(), key: `${historical._id}:review:1`, updatedAt: Date.now() });
+    const historicalArgs = { ...args, bookingId: historical._id };
+    assert.equal((await invitations.adminStatus.handler(ctx, historicalArgs)).state, adminState, `Existing ${outboxState} email is recognized when booking markers are missing`);
+    assert.equal((await invitations.sendByAdmin.handler(ctx, historicalArgs)).state, adminState);
+    assert.equal(await invitations.recordEligibility.handler(ctx, {bookingId: historical._id, fingerprint: historicalFingerprint, eligible: true}), true);
+    assert.equal((await db.get(historical._id)).reviewFollowUpStatus, bookingState);
+    assert.equal((await db.get(receipt._id)).state, outboxState, 'Existing delivery and its normal retry path remain intact');
+    assert(!(tables.get('messages')??[]).some(row=>row.bookingId===historical._id), 'Neither entry point creates a second chat invite');
+    assert.equal((await invitations.eligibility.handler(ctx, {token:'renter-session',bookingId:historical._id})).eligible, true, 'An existing invitation never stops the renter submitting their review');
+  }
+  const skipped = put('bookings', { ...historicalBase, reviewFollowUpStatus: undefined, reviewFollowUpSentAt: undefined, reviewInvitationMessageId: undefined, remindedReview: undefined });
+  await db.patch(skipped._id, { reviewEligibilityFingerprint: reviewSettlementFingerprint(await reviewContext(ctx, skipped)) });
+  put('rental_email_deliveries', { bookingId: skipped._id, kind:'review', state:'skipped', generation:1, attempts:0, dueAt:Date.now(), updatedAt:Date.now() });
+  assert.equal((await invitations.adminStatus.handler(ctx, { ...args, bookingId: skipped._id })).state, 'ready', 'A definitively skipped email alone is not delivery evidence');
+  assert.equal((await invitations.sendByAdmin.handler(ctx, { ...args, bookingId: skipped._id })).state, 'sent');
+  assert.equal(tables.get('messages').filter(row=>row.bookingId===skipped._id).length, 1, 'A definitively skipped email permits one eligible chat invitation');
   console.log('PASS admin review request: authorization, settlement gate, changed state, native chat and duplicate prevention including uncertain email delivery');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { if (original === undefined) delete process.env.ADMIN_TOKEN; else process.env.ADMIN_TOKEN = original; });

@@ -126,6 +126,17 @@ root.render(<Fixture/>);`;
     contentSize = (await client.cmd("Page.getLayoutMetrics")).cssContentSize;
     fs.writeFileSync("/tmp/dbc-gaffer-extension-offer-mobile-full.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width: 320, height: Math.ceil(contentSize.height), scale: 1 } })).data, "base64"));
     assert.equal(await client.evaluate(`document.documentElement.scrollWidth<=innerWidth`), true, "the renter extension card does not overflow a phone viewport");
+    const embeddedSchedule = await client.evaluate(`(() => {
+      const root = document.getElementById('root');
+      root.style.width = '212px';
+      const card = root.querySelector('[data-testid="extension-offer-available-items"] article');
+      const date = Array.from(card.querySelectorAll('p')).find(row => row.textContent.includes('Original return'));
+      const width = date.getBoundingClientRect().width;
+      const lines = Math.round(date.getBoundingClientRect().height / parseFloat(getComputedStyle(date).lineHeight));
+      root.style.removeProperty('width');
+      return { width, lines };
+    })()`);
+    assert(embeddedSchedule.width >= 90 && embeddedSchedule.lines <= 5, `The return dates stay readable inside a narrow chat bubble: ${JSON.stringify(embeddedSchedule)}`);
     const alternativeAskTarget = await client.evaluate(`(()=>{const button=document.querySelector('[data-testid="extension-offer-ask-alt-0"]'),rect=button?.getBoundingClientRect();return rect?{width:rect.width,height:rect.height}:null})()`);
     assert(alternativeAskTarget && alternativeAskTarget.width >= 44 && alternativeAskTarget.height >= 44, `The alternative Ask team control has a comfortable 44px mobile tap target: ${JSON.stringify(alternativeAskTarget)}`);
     const alternativeLayout = await client.evaluate(`(()=>{const button=document.querySelector('[data-testid="extension-offer-ask-alt-0"]'),row=button.parentElement,image=row.querySelector('img').getBoundingClientRect(),copy=row.querySelector('p').getBoundingClientRect(),action=button.getBoundingClientRect();return{fits:row.scrollWidth<=row.clientWidth+1,imageRight:image.right,copyLeft:copy.left,copyRight:copy.right,copyWidth:copy.width,copyBottom:copy.bottom,buttonLeft:action.left,buttonTop:action.top}})()`);

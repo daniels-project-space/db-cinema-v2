@@ -4,7 +4,7 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { isCancellationProtectionEnabled } from "../shared/gafferPublicKnowledge";
 import { deliveryPricingSettings } from "./lib/deliverySettings";
 import { rentalCheckoutReady } from "./lib/rentalCheckoutReadiness";
-import { isProtectedPickupPhone, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { isProtectedPickupPhone, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { checkoutProfilePhotoRequired } from "./lib/checkoutPhotoPolicy";
 
 const DEFAULTS = {
@@ -13,7 +13,7 @@ const DEFAULTS = {
   openingHours: "09:00–22:00, daily",
   acceptingOrders: true,
   googleReviewUrl: "",
-  businessAddress: "The Grand Building\nTrafalgar Square\nLondon\nWC2N 5EJ\nPlease meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square.",
+  businessAddress: TRAFALGAR_PICKUP_ADDRESS,
   businessPhone: "",
 };
 
@@ -52,7 +52,8 @@ export const get = query({
 
 export const pickupAddress = internalQuery({
   args: {},
-  handler: async ctx => ({ businessAddress: configFrom(await ctx.db.query("settings").first()).businessAddress }),
+  // Preserve the legacy result shape for already-running confirmation workers.
+  handler: async () => ({ businessAddress: `${TRAFALGAR_PICKUP_ADDRESS}\n${TRAFALGAR_PICKUP_INSTRUCTIONS}` }),
 });
 
 export const adminGet = query({
@@ -61,7 +62,7 @@ export const adminGet = query({
     if (!checkAdminToken(token))
       return { authorized: false as const };
     const d = await ctx.db.query("settings").first();
-    return { authorized: true as const, config: configFrom(d), pickupInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS };
+    return { authorized: true as const, config: configFrom(d), pickupAddress: TRAFALGAR_PICKUP_ADDRESS, pickupInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS };
   },
 });
 

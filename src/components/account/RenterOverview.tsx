@@ -9,7 +9,7 @@ import {AuthenticatedBookingDownload} from "./AuthenticatedBookingDownload";
 import {SmartImage} from "@/components/SmartImage";
 import {formatGbp} from "@/lib/pricing";
 import {rentalTitle} from "@/lib/rentalPresentation";
-import {groupOf,fmtRange,type EnrichedBooking} from "@/lib/bookingDisplay";
+import {groupOf,fmtRange,groupOverlappingRentals,type EnrichedBooking} from "@/lib/bookingDisplay";
 import {rentalStageLabel} from "../../../shared/rentalReadiness";
 import styles from "./RenterOverview.module.css";
 
@@ -28,6 +28,9 @@ export function RenterOverview({bookings,token,historyLoading,unreadMessages,onO
   const featured=["active","upcoming","pending"].flatMap(group=>rentals.filter(b=>groupOf(b)===group)
     .sort((a,b)=>(group==="active"?a.end??a.at:a.start??a.at)-(group==="active"?b.end??b.at:b.start??b.at)))[0];
   const remaining=rentals.filter(booking=>booking._id!==featured?._id&&booking._id!==reviewRental?._id);
+  const upcoming = groupOverlappingRentals(rentals.filter(booking => ["active", "upcoming"].includes(groupOf(booking))))
+    .filter(group => group.length > 1 || group[0]._id !== featured?._id);
+  const past = remaining.filter(booking => groupOf(booking) === "past").map(booking => [booking]);
   return <div className={styles.root} data-testid="renter-overview">
     <div className={styles.toolbar} data-testid="renter-rental-shortcuts"><p>Your equipment, dates and conversations.</p><nav aria-label="Rental shortcuts"><button type="button" onClick={onOpenCalendar}>Calendar</button><button type="button" onClick={()=>onOpenChat(featured?._id)}>Messages{unreadMessages>0?` (${unreadMessages})`:""}</button><Link href="/gear">Browse gear <span aria-hidden>→</span></Link></nav></div>
     {historyLoading&&<p role="status" className={styles.loading}>Loading the rest of your rental history…</p>}
@@ -47,7 +50,47 @@ export function RenterOverview({bookings,token,historyLoading,unreadMessages,onO
       </div>
     </div>
     <div className={styles.rentalArchive} data-testid="renter-rental-history">
-      {[{key:"upcoming",title:"Upcoming rentals",rows:remaining.filter(b=>groupOf(b)==="upcoming"||groupOf(b)==="active")},{key:"past",title:"Past rentals",rows:remaining.filter(b=>groupOf(b)==="past")}].map(group=><section key={group.key} className={styles.history}><header><h2>{group.title}</h2><button type="button" onClick={()=>setExpanded(expanded===group.key?null:group.key)}>{expanded===group.key?"Show fewer":"View all"} →</button></header><table><thead><tr><th>Equipment</th><th>Dates</th><th>{group.key==="past"?"Total":"Status"}</th><th>{group.key==="past"?"Invoice":"Total"}</th></tr></thead><tbody>{group.rows.slice(0,expanded===group.key?group.rows.length:3).map(b=><tr key={b._id}><td><button type="button" className={styles.archiveRental} aria-label={`Open chat about ${rentalTitle(b.lineItems[0]?.title??"rental kit")}`} onClick={()=>onOpenChat(b._id)}><SmartImage fit="contain" src={b.lineItems[0]?.heroImage} fallbackSources={b.lineItems[0]?.imageSources} alt="" className={styles.archivePhoto}/><span className={styles.archiveLabel}><span>{rentalTitle(b.lineItems[0]?.title??"Rental kit")}</span><small>Open rental chat →</small></span></button></td><td data-label="Dates">{b.start!=null&&b.end!=null?fmtRange(b.start,b.end):"To confirm"}</td><td data-label={group.key==="past"?"Total":"Status"}>{group.key==="past"?formatGbp(b.total):<span className={styles.archiveStatus} data-ready={rentalStageLabel(b)==="Verification approved"||rentalStageLabel(b)==="On hire"}>{rentalStageLabel(b)}</span>}</td><td data-label={group.key==="past"?"Invoice":"Rental total"}>{group.key==="past"&&b.status==="returned"&&token&&token!=="preview"?<AuthenticatedBookingDownload bookingId={b._id} token={token} kind="invoice" label="PDF" ariaLabel={`Download invoice for ${rentalTitle(b.lineItems[0]?.title??"rental kit")}`}/>:group.key==="past"?"Not available":formatGbp(b.total)}</td></tr>)}</tbody></table>{!group.rows.length&&<p>{historyLoading?"Loading rentals…":"No rentals to show."}</p>}</section>)}
+      {[{key:"upcoming",title:"Upcoming rentals",groups:upcoming},{key:"past",title:"Past rentals",groups:past}].map(section => {
+        const isPast = section.key === "past";
+        const showAll = expanded === section.key;
+        const visible = showAll ? section.groups : section.groups.slice(0, 3);
+        const rows = visible.flatMap(group => group.map((booking, index) => ({
+          booking, groupSize: group.length, firstInGroup: index === 0,
+        })));
+        return <section key={section.key} className={styles.history}>
+          <header><h2>{section.title}</h2>{section.groups.length > 3 && <button type="button" aria-expanded={showAll} onClick={() => setExpanded(showAll ? null : section.key)}>{showAll ? "Show fewer" : "View all"} →</button>}</header>
+          <table>
+            <thead><tr><th>Equipment</th><th>Dates</th><th>{isPast ? "Total" : "Status"}</th><th>{isPast ? "Invoice" : "Total"}</th></tr></thead>
+            <tbody>{rows.map(({ booking, groupSize, firstInGroup }) => {
+              const equipment = booking.lineItems.length
+                ? booking.lineItems.map(line => rentalTitle(line.title)).join(", ")
+                : "Rental kit";
+              const stage = rentalStageLabel(booking);
+              return <tr key={booking._id} data-booking-id={booking._id} data-overlap-rental={groupSize > 1 || undefined} data-overlap-first={groupSize > 1 && firstInGroup || undefined}>
+                <td>
+                  {firstInGroup && groupSize > 1 && <span className={styles.overlapLabel}>Overlapping dates · {groupSize} separate rentals</span>}
+                  <div className={styles.archiveRentalRow}>
+                    <div className={styles.archiveCoverage} data-testid="rental-item-coverage">
+                      {booking.lineItems.length ? booking.lineItems.map((line, index) => <div className={styles.archiveItem} data-testid="rental-item-coverage-entry" data-listing-id={line.listingId} key={`${line.listingId}-${index}`}>
+                        <SmartImage fit="contain" src={line.heroImage} fallbackSources={line.imageSources} alt="" className={styles.archiveItemImage}/>
+                        <span className={styles.archiveItemTitle} data-testid="rental-item-title">{rentalTitle(line.title)}</span>
+                        <span className={styles.archiveItemQuantity}>×{line.qty}</span>
+                      </div>) : <span className={styles.archiveItemTitle}>Rental kit</span>}
+                    </div>
+                    <button type="button" className={styles.archiveRental} aria-label={`Open chat about ${equipment}`} onClick={() => onOpenChat(booking._id)}><small>Open rental chat →</small></button>
+                  </div>
+                </td>
+                <td data-label="Dates">{booking.start != null && booking.end != null ? fmtRange(booking.start, booking.end) : "To confirm"}</td>
+                <td data-label={isPast ? "Total" : "Status"}>{isPast ? formatGbp(booking.total) : <span className={styles.archiveStatus} data-ready={stage === "Verification approved" || stage === "On hire"}>{stage}</span>}</td>
+                <td data-label={isPast ? "Invoice" : "Rental total"}>{isPast && booking.status === "returned" && token && token !== "preview"
+                  ? <AuthenticatedBookingDownload bookingId={booking._id} token={token} kind="invoice" label="PDF" ariaLabel={`Download invoice for ${equipment}`}/>
+                  : isPast ? "Not available" : formatGbp(booking.total)}</td>
+              </tr>;
+            })}</tbody>
+          </table>
+          {!rows.length && <p>{historyLoading ? "Loading rentals…" : "No rentals to show."}</p>}
+        </section>;
+      })}
       <section className={styles.conversations}><header><h2>Need support?</h2>{unreadMessages>0&&<span className={styles.unread}>{unreadMessages} unread</span>}</header><p>Our team can help with bookings, collections and equipment questions.</p>{featured&&<button type="button" onClick={()=>onOpenChat(featured._id)}>Message about this rental <span aria-hidden>→</span></button>}<button type="button" className={styles.support} onClick={()=>onOpenChat("general")}>Contact the rental team <span aria-hidden>→</span></button></section>
     </div>
     {remaining.length>0&&<details className={styles.allActions} open={remaining.some(b=>groupOf(b)==="pending")||undefined}><summary>{remaining.some(b=>groupOf(b)==="pending")?"Payment needed · ":""}All rental details & actions</summary><BookingSections bookings={remaining} token={token} onOpenChat={onOpenChat} featureFirst={false}/></details>}

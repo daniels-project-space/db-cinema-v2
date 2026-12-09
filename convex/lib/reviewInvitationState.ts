@@ -1,3 +1,28 @@
+import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { Doc } from "../_generated/dataModel";
+
+export async function reviewInvitationEmailState(ctx: QueryCtx | MutationCtx, booking: Doc<"bookings">) {
+  const email = await ctx.db.query("rental_email_deliveries")
+    .withIndex("by_booking_kind", q => q.eq("bookingId", booking._id).eq("kind", "review"))
+    .order("desc").first();
+  if (!email || email.state === "skipped") return null;
+  const state = email.state === "sent" ? "sent"
+    : email.state === "pending" || email.state === "sending" ? "sending"
+    : "delivery_uncertain";
+  return { state, sentAt: email.sentAt, reason: email.state === "failed" ? "email_failed" : "delivery_uncertain" } as const;
+}
+
+export async function reconcileReviewInvitationEmail(ctx: MutationCtx, booking: Doc<"bookings">) {
+  const email = await reviewInvitationEmailState(ctx, booking);
+  if (!email) return false;
+  await ctx.db.patch(booking._id, {
+    reviewFollowUpStatus: email.state === "delivery_uncertain" ? "failed" : email.state,
+    reviewFollowUpReason: email.state === "delivery_uncertain" ? email.reason : undefined,
+    ...(email.state === "sent" ? { remindedReview: true, reviewFollowUpSentAt: email.sentAt } : {}),
+  });
+  return true;
+}
+
 export async function findReviewInvitationMessage(ctx: any, booking: any) {
   if (!booking) return null;
   if (booking.reviewInvitationMessageId) {

@@ -1,6 +1,7 @@
 import { sameDayRentalFeePence } from "../../shared/sameDayRentalFee";
 import { rentalPricingDays } from "../../shared/rentalDuration";
 import { alternativeBudgetConsentHistory, alternativesAllowedInConversation, explicitlyAllowsAlternatives } from "../../shared/gafferEmailQuote";
+import { EQUIPMENT_QUOTE_QUESTIONS, explicitCategoryQuantities, normalizeEquipmentQuantityAnswers, type EquipmentQuoteField } from "../../shared/equipmentIdentity";
 
 export function shouldRunRentalPlanner(messages: { sender?: string; text?: unknown }[]): boolean {
   const ownerIndex = messages.findLastIndex(message => message.sender === "owner");
@@ -14,12 +15,29 @@ export function shouldRunRentalPlanner(messages: { sender?: string; text?: unkno
   const conversation = alternativeBudgetConsentHistory(rawConversation);
   const direct = explicitlyAllowsAlternatives(conversation.at(-1)?.content);
   const previous = conversation.at(-2);
+  const answer = conversation.at(-1)!;
   const currentPairAllowed = previous?.role === "assistant" && alternativesAllowedInConversation([previous, conversation[conversation.length - 1]]);
   const dateQuestion = previous?.role === "assistant" && /^(?:what|which)\s+(?:(?:pickup\s+and\s+return|rental|alternative)\s+)?(?:dates?|times?)(?:\s+(?:would\s+you\s+like|do\s+you\s+need|for\s+(?:the\s+)?alternatives?))?\s*\?\s*$/i.test(String(previous.content ?? "").trim());
   const dateAnswer = /\b(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?|\d{1,2}(?::\d{2})?\s*(?:am|pm))\b/i.test(text) && !/\b(?:no|not|never|don't|dont|cancel|instead)\b/i.test(text);
   const prior = conversation.slice(0, -2);
-  const waitingForDates = dateQuestion && dateAnswer && prior.at(-1)?.role === "user" && alternativesAllowedInConversation(prior);
-  return (direct || currentPairAllowed || waitingForDates) && alternativesAllowedInConversation(conversation);
+  const clarifiedDates = previous?.role === "assistant" && (dateQuestion || previous.content === EQUIPMENT_QUOTE_QUESTIONS.duration) && dateAnswer;
+  const quantityField = (["camera", "lens", "items"] as const)
+    .find(field => previous?.content === EQUIPMENT_QUOTE_QUESTIONS[field]);
+  const clarifiedQuantity = previous?.role === "assistant" && quantityField !== undefined && (
+    normalizeEquipmentQuantityAnswers([previous, answer])[1].content !== answer.content ||
+    (quantityField !== "items" && explicitCategoryQuantities(text)[quantityField] !== undefined)
+  );
+  const clarifiedOffer = (clarifiedDates || clarifiedQuantity) && prior.at(-1)?.role === "user" && alternativesAllowedInConversation(prior);
+  return (direct || currentPairAllowed || clarifiedOffer) && alternativesAllowedInConversation(conversation);
+}
+
+export function plannerClarificationQuestion(result: unknown, generation: number): string | null {
+  if (!result || typeof result !== "object") return null;
+  const value = result as Record<string, unknown>;
+  const field = value.quoteClarification;
+  if (value.generation !== generation || value.enquiry !== null || !Array.isArray(value.cards) || value.cards.length ||
+      typeof field !== "string" || !Object.hasOwn(EQUIPMENT_QUOTE_QUESTIONS, field)) return null;
+  return EQUIPMENT_QUOTE_QUESTIONS[field as EquipmentQuoteField];
 }
 
 export async function readPlannerResponse(response: Response): Promise<unknown> {
@@ -65,22 +83,53 @@ export function plannerAlternativeCards(result: any, generation: number, now = D
   const start = date(enquiry.start), end = date(enquiry.end);
   const time = (value: unknown) => typeof value === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
   if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || !time(enquiry.pickupTime) || !time(enquiry.returnTime) || (end === start && enquiry.returnTime <= enquiry.pickupTime) || enquiry.days !== rentalPricingDays(start, end, enquiry.pickupTime, enquiry.returnTime)) return [];
-  const lines = enquiry.requests.flatMap((request: any) => Array.isArray(request?.lines) ? request.lines : []).filter((line: any) => line?.alternative === true);
-  const options: any[] = [];
-  for (const line of lines) {
-    const item = result.cards.find((card: any) => String(card?.item?.listingId) === String(line.listingId))?.item;
-    if (!item || typeof line.listingId !== "string" || !line.listingId || line.listingId.length > 128 || typeof item.title !== "string" || !item.title.trim() || item.title.length > 500 || typeof item.slug !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(item.slug) || !Number.isSafeInteger(item.availableUnits) || item.availableUnits < 1 || typeof item.total !== "number" || !Number.isFinite(item.total) || item.total <= 0 || !Number.isSafeInteger(Math.round(item.total * 100)) || item.start !== enquiry.start || item.end !== enquiry.end || item.pickupTime !== enquiry.pickupTime || item.returnTime !== enquiry.returnTime) continue;
-    if (options.some(option => String(option.listingId) === String(line.listingId))) continue;
+  const linesByListing = new Map<string, any>();
+  for (const line of enquiry.requests.flatMap((request: any) => Array.isArray(request?.lines) ? request.lines : [])) {
+    if ((line?.alternative !== true && line?.alternative !== false) || typeof line.listingId !== "string" || !line.listingId || line.listingId.length > 128) continue;
+    const current = linesByListing.get(line.listingId);
+    if (!current || line.alternative === false && current.alternative === true) linesByListing.set(line.listingId, line);
+  }
+  const available: any[] = [];
+  for (const line of linesByListing.values()) {
+    const item = result.cards.find((card: any) => String(card?.item?.listingId) === line.listingId)?.item;
+    if (!item || typeof item.title !== "string" || !item.title.trim() || item.title.length > 500 || typeof item.slug !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/.test(item.slug) || !Number.isSafeInteger(item.availableUnits) || item.availableUnits < 1 || typeof item.total !== "number" || !Number.isFinite(item.total) || item.total <= 0 || !Number.isSafeInteger(Math.round(item.total * 100)) || item.start !== enquiry.start || item.end !== enquiry.end || item.pickupTime !== enquiry.pickupTime || item.returnTime !== enquiry.returnTime) continue;
     const equipmentPence = Math.round(item.total * 100);
     const feePence = sameDayRentalFeePence([{ pickupAt: start, discountedEquipmentAmount: item.total }], now);
     if (!Number.isSafeInteger(equipmentPence + feePence)) continue;
     const fee = feePence / 100;
     const heroImage = plannerImageSource(item.image);
     const imageSources = Array.isArray(item.imageSources) ? item.imageSources.slice(0, 10).map(plannerImageSource).filter((value: string | null): value is string => value !== null) : [];
-    options.push({ listingId: line.listingId, title: item.title, slug: item.slug, daily: typeof item.perDay === "number" && Number.isFinite(item.perDay) && item.perDay >= 0 ? item.perDay : null, total: (equipmentPence + feePence) / 100, equipmentTotal: equipmentPence / 100, sameDayFee: fee, days: enquiry.days, availability: "available", availableUnits: item.availableUnits, start, end, pickupTime: enquiry.pickupTime, returnTime: enquiry.returnTime, ...(heroImage ? { heroImage } : {}), ...(imageSources.length ? { imageSources } : {}) });
-    if (options.length === 4) break;
+    available.push({ optionType: line.alternative === true ? "alternative" : "requested", listingId: line.listingId, title: item.title, slug: item.slug, daily: typeof item.perDay === "number" && Number.isFinite(item.perDay) && item.perDay >= 0 ? item.perDay : null, total: (equipmentPence + feePence) / 100, equipmentTotal: equipmentPence / 100, sameDayFee: fee, days: enquiry.days, availability: "available", availableUnits: item.availableUnits, start, end, pickupTime: enquiry.pickupTime, returnTime: enquiry.returnTime, ...(heroImage ? { heroImage } : {}), ...(imageSources.length ? { imageSources } : {}) });
   }
-  return options;
+  const requested = available.filter(option => option.optionType === "requested");
+  const alternatives = available.filter(option => option.optionType === "alternative");
+  if (requested.length && alternatives.length) {
+    const selected = [requested[0], alternatives[0]];
+    const selectedIds = new Set(selected.map(option => String(option.listingId)));
+    for (const option of available) {
+      if (selected.length >= 4) break;
+      if (!selectedIds.has(String(option.listingId))) { selected.push(option); selectedIds.add(String(option.listingId)); }
+    }
+    return selected;
+  }
+  return available.slice(0, 4);
+}
+
+export function originalReturnDeadlineNote(lines: unknown): string {
+  if (!Array.isArray(lines)) return "Current return deadlines are shown in your booking.";
+  const deadlines = lines.flatMap((line: any) => {
+    if (!Number.isSafeInteger(line?.end) || line.end < 0 || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(line?.returnTime ?? ""))) return [];
+    const date = new Date(line.end);
+    if (!Number.isFinite(date.getTime())) return [];
+    const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(date);
+    const title = String(line.title ?? "Rental item").replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 100) || "Rental item";
+    return [`${title} due ${day} at ${line.returnTime} London`];
+  });
+  const unique = [...new Set(deadlines)];
+  if (!unique.length) return "Current return deadlines are shown in your booking.";
+  const shown = unique.slice(0, 4).join("; ");
+  const more = unique.length > 4 ? `; and ${unique.length - 4} more shown in your booking` : "";
+  return `Current return deadlines: ${shown}${more}.`;
 }
 
 export function plannerServiceUrl(value: string | undefined) {

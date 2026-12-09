@@ -1,4 +1,5 @@
 import { checkoutDraftKey, readCheckoutDraft } from "./checkoutDraft";
+import { clearCheckoutAnalyticsAttempt } from "./checkoutAnalyticsAttempt";
 
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem"> & Partial<Pick<globalThis.Storage, "removeItem">>;
 type Line = { key?: string; listingId: string; start: string; end: string; pickupTime?: string; returnTime?: string; offerType?: string };
@@ -25,6 +26,7 @@ export function markCheckoutStarted(storage: Storage | null, scope: string, item
 
 export function clearCheckoutResume(storage: Storage | null) {
   try { storage?.removeItem?.(KEY); } catch {}
+  clearCheckoutAnalyticsAttempt(storage);
 }
 
 export function bindCheckoutPayment(storage: Storage | null, sessionId: string, items: Line[], membership: { tier: string; intro: string } | null, promo: string | null, scope: string, now = Date.now()) {

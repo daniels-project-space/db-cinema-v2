@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useMutation } from "convex/react";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { api } from "@cvx/_generated/api";
 import { SiteHeader } from "@/components/SiteHeader";
 import { ReferralCampaignAdmin } from "@/components/admin/ReferralCampaignAdmin";
@@ -15,7 +16,7 @@ import { NotificationSettings } from "@/components/admin/NotificationSettings";
 import { OwnerNotificationBell } from "@/components/admin/OwnerNotificationBell";
 import { AccountAdmin } from "@/components/admin/AccountAdmin";
 import { MarketingListingsAdmin } from "@/components/admin/MarketingListingsAdmin";
-import { parseOwnerConversationUrl } from "../../../shared/ownerConversationRoute";
+import { parseOwnerConversationUrl, parseOwnerRentalWorkspaceUrl, type RentalWorkspaceAction } from "../../../shared/ownerConversationRoute";
 import { ManagementShell } from "@/components/management/ManagementShell";
 import { AdminInvoiceLibrary } from "@/components/management/AdminInvoiceLibrary";
 import { AdminRentalCalendar } from "@/components/management/AdminRentalCalendar";
@@ -45,18 +46,18 @@ export default function AdminPage() {
   const [conversationNavigation, setConversationNavigation] = useState(0);
   const [focusEmailAddress, setFocusEmailAddress] = useState<string | null>(null);
   const [emailNavigation, setEmailNavigation] = useState(0);
-  const [rentalAction,setRentalAction]=useState<"change"|"dates"|"discount"|"refund"|undefined>(undefined);
+  const [rentalAction, setRentalAction] = useState<RentalWorkspaceAction>();
   const [detailId, setDetailId] = useState<string | null>(null);
 
   useEffect(() => {
     setToken(localStorage.getItem("dbc_admin"));
     const open = (href: string) => {
-      const url=new URL(href,window.location.origin);
-      const rental=url.searchParams.get("rental");
-      if(url.origin===window.location.origin && rental && url.hash!=="#messages" && /^[a-zA-Z0-9_-]{8,100}$/.test(rental)){
-        const action=url.searchParams.get("action");
-        setRentalAction(["change","dates","discount","refund"].includes(action??"")?action as "change"|"dates"|"discount"|"refund":undefined);
-        setDetailId(rental);setTab("bookings");return;
+      const workspace = parseOwnerRentalWorkspaceUrl(href, window.location.origin);
+      if (workspace) {
+        setRentalAction(workspace.action);
+        setDetailId(workspace.bookingId);
+        setTab("bookings");
+        return;
       }
       const route = parseOwnerConversationUrl(href, window.location.origin);
       if (!route?.openMessages) return;
@@ -67,6 +68,7 @@ export default function AdminPage() {
       setEmailThreadId(route.emailThreadId);
       setConversationNavigation(value => value + 1);
       setDetailId(null);
+      setRentalAction(undefined);
       setTab("inbox");
     };
     const fromLocation = () => { if (["#marketing", "#settings"].includes(window.location.hash)) setTab("settings"); else if (window.location.hash === "#invoices") {setCustomerSection("invoices");setTab("accounts");} else if (["#fund", "#stories", "#promotions"].includes(window.location.hash)) {setPromotionSection(window.location.hash === "#fund" ? "fund" : window.location.hash === "#stories" ? "stories" : "campaigns");setTab("promotions");} else if(window.location.hash === "#calendar") {setCalendarExpanded(true);setTab("overview");} else if(window.location.hash === "#reports") setTab("overview"); else if(window.location.hash === "#enquiries") {setFocusEmailAddress(null);setEmailNavigation(value => value + 1);setTab("inbox");} else open(window.location.href); };
@@ -89,17 +91,18 @@ export default function AdminPage() {
   }, []);
 
   const authed=useQuery(api.bookings.adminAuthorized,token?{token}:"skip");
-  const rentalUnread =
-    useQuery(
-      api.rentalChat.unreadTotals,
-      token && authed === true ? { token, admin: true } : "skip",
-    ) ?? 0;
-  const contacts = useQuery(api.contact.adminList, token && authed === true ? { token } : "skip");
-  const adminEmailThreads = useQuery(api.emailInbox.adminInbox, token && authed === true ? { token, limit: 100 } : "skip");
+  const adminDataArgs = token && authed === true ? { token } : "skip";
+  const { data: chatUnread } = useOptionalConvexQuery(
+    api.rentalChat.unreadBreakdown,
+    adminDataArgs === "skip" ? "skip" : { ...adminDataArgs, admin: true },
+  );
+  const rentalUnread = (chatUnread?.rentals ?? 0) + (chatUnread?.general ?? 0);
+  const { data: contacts } = useOptionalConvexQuery(api.contact.adminList, adminDataArgs);
+  const { data: adminEmailThreads } = useOptionalConvexQuery(api.emailInbox.adminInbox, adminDataArgs);
   const emailUnread = adminEmailThreads?.authorized
-    ? adminEmailThreads.items.reduce((total, thread) => total + (thread.unreadOwner ?? 0), 0)
+    ? adminEmailThreads.items.reduce((total, thread) => total + (thread.rentalConversation ? 0 : thread.unreadOwner ?? 0), 0)
     : 0;
-  const attention = useQuery(api.adminNotifications.latest, token && authed === true ? { token } : "skip") ?? [];
+  const { data: attention = [] } = useOptionalConvexQuery(api.adminNotifications.latest, adminDataArgs);
   const openLegacyEnquiry = useMutation(api.contact.openCentralThread);
   const attemptedLegacyEnquiries = useRef(new Set<string>());
   const legacyMigrationRunning = useRef(false);
@@ -141,6 +144,11 @@ export default function AdminPage() {
   function save() {
     localStorage.setItem("dbc_admin", input);
     setToken(input);
+  }
+  function openRentalWorkspace(id: string) {
+    setRentalAction(undefined);
+    setDetailId(id);
+    setTab("bookings");
   }
   function lock() {
     localStorage.removeItem("dbc_admin");
@@ -222,12 +230,12 @@ export default function AdminPage() {
         { key: "settings", label: "Settings", icon: "settings" },
       ]} onNavigate={key => {setDocumentsOpen(null);setAccountControlFocus(null);setTab(key as typeof tab);window.history.replaceState(null, "", window.location.pathname);}}
 
-      actions={<><OwnerNotificationBell token={token} /><a href="/admin/reviews" className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65 hover:border-[#d4a574]/40 hover:text-white/85">Review queue</a><button onClick={lock} className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65">Lock</button></>}>
+      actions={<>{tab !== "settings" && <OwnerNotificationBell token={token} />}<a href="/admin/reviews" className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65 hover:border-[#d4a574]/40 hover:text-white/85">Review queue</a><button onClick={lock} className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65">Lock</button></>}>
 
         {tab === "overview" && (
           <div>
             <AdminDashboard token={token} unread={rentalUnread} alerts={attention.length}
-              onRental={id => { setDetailId(id); setTab("bookings"); }} onRentals={() => setTab("bookings")}
+              onRental={openRentalWorkspace} onRentals={() => setTab("bookings")}
               onCalendar={() => {setCalendarExpanded(value => !value);}} onMessages={() => setTab("inbox")} onReports={() => setTab("insights")} onInventory={() => setTab("settings")} />
             {calendarExpanded && <section className="admin-tool-panel" aria-label="Detailed rental calendar"><header><h2>Rental calendar</h2><button onClick={() => setCalendarExpanded(false)}>Close calendar ×</button></header><AdminRentalCalendar token={token}/></section>}
             <section className="admin-tool-panel" aria-label="Gaffer calls"><AdminGafferCalls token={token}/></section>
@@ -273,7 +281,7 @@ export default function AdminPage() {
               setConversationNavigation(value => value + 1);
               setTab("inbox");
             }}
-            onDetails={setDetailId}
+            onDetails={openRentalWorkspace}
           />
         )}
         {tab === "bookings" && detailId && (
@@ -302,7 +310,7 @@ export default function AdminPage() {
         {tab === "promotions" && promotionSection === "campaigns" && <div className="admin-tool-panel"><ReferralCampaignAdmin token={token}/></div>}
         {tab === "accounts" && !documentsOpen && <div className="admin-section-tabs" role="group" aria-label="Customer pages"><button aria-pressed={customerSection === "customers"} onClick={() => setCustomerSection("customers")}>Customers & members</button><button aria-pressed={customerSection === "invoices"} onClick={() => setCustomerSection("invoices")}>Invoices & PDFs</button></div>}
         {tab === "accounts" && customerSection === "invoices" && <AdminInvoiceLibrary token={token}/>}
-        {tab === "accounts" && customerSection === "customers" && <AccountAdmin token={token} initialControlFocus={accountControlFocus} onDocumentsChange={setDocumentsOpen} onRental={id => { setDetailId(id); setTab("bookings"); }} onEmail={email => { setEmailThreadId(null); setFocusEmailAddress(email); setEmailNavigation(value => value + 1); setConversationId(null); setSupportAccountId(null); setTab("inbox"); window.history.replaceState(null, "", `${window.location.pathname}#messages`); }} onConversation={(accountId, bookingId) => { setEmailThreadId(null); setFocusEmailAddress(null); setEmailNavigation(0); setConversationId(bookingId); setSupportAccountId(bookingId ? null : accountId); setConversationNavigation(v => v + 1);setTab("inbox"); }} />}
+        {tab === "accounts" && customerSection === "customers" && <AccountAdmin token={token} initialControlFocus={accountControlFocus} onDocumentsChange={setDocumentsOpen} onRental={openRentalWorkspace} onEmail={email => { setEmailThreadId(null); setFocusEmailAddress(email); setEmailNavigation(value => value + 1); setConversationId(null); setSupportAccountId(null); setTab("inbox"); window.history.replaceState(null, "", `${window.location.pathname}#messages`); }} onConversation={(accountId, bookingId) => { setEmailThreadId(null); setFocusEmailAddress(null); setEmailNavigation(0); setConversationId(bookingId); setSupportAccountId(bookingId ? null : accountId); setConversationNavigation(v => v + 1);setTab("inbox"); }} />}
 
         {tab === "promotions" && promotionSection === "stories" && <StoryPrizeAdmin token={token}/>}
 
@@ -419,10 +427,10 @@ function AdminSettings({ token }: { token: string }) {
           />
         </label>
         <label className="flex flex-col gap-2 text-xs text-white/50">
-          Business and pickup address
+          Business address
           <textarea
             className={field}
-            placeholder="Enter the collection address and meeting instructions"
+            placeholder="Enter the company address"
             rows={5}
             value={f.businessAddress ?? ""}
             onChange={(e) => setF({ ...f, businessAddress: e.target.value })}

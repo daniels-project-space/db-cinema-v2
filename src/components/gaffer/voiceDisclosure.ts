@@ -19,8 +19,10 @@ export function voicePublicContext(value: unknown): unknown {
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, entry]) => {
     if (privateHandoverKey(key)) return [key, "[Handover details hidden until the rental is ready]"];
     const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (typeof entry === "string" && ((normalized === "deliverypostcode" && /^(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})$/i.test(entry.trim())) ||
-      (normalized === "customerphone" && /^\+?[\d\s().-]{9,20}$/.test(entry.trim())))) return [key, entry];
+    const contact = typeof entry === "string" ? entry.trim() : "";
+    const callerContactField = normalized === "deliverypostcode" && /^(?:GIR\s?0AA|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})$/i.test(contact) ||
+      normalized === "customerphone" && /^\+?[\d\s().-]{9,20}$/.test(contact);
+    if (callerContactField && redactPickupDisclosureText(contact) === contact) return [key, entry];
     return [key, voicePublicContext(entry)];
   }));
   return value;

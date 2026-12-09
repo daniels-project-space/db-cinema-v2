@@ -4,15 +4,15 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { internal } from "./_generated/api";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
 import { accountForRental } from "./lib/rentalAccount";
-import { chatAttachmentScannerHealthy, chatAttachmentsReady } from "./lib/chatAttachmentScanner";
+import { chatAttachmentScannerHealth, chatAttachmentsReady } from "./lib/chatAttachmentScanner";
 import { deletePrivateFile } from "./lib/privateStorage";
 import { bookingHasCaseArchive } from "./lib/chatCaseArchive";
 import { bump } from "./rateLimit";
 import { chatAttachmentName } from "./lib/chatAttachmentName";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
-import { isChatAttachmentType, CHAT_ATTACHMENT_LIMIT, CHAT_TEXT_LIMIT } from "../shared/chatAttachmentPolicy";
+import { CHAT_PDF_POLICY, CHAT_PDF_TYPE, chatAttachmentSizeLimit, isChatAttachmentType } from "../shared/chatAttachmentPolicy";
+import { CHAT_FILE_RETENTION_MS } from "./lib/supportAttachmentRetention";
 
-const CHAT_FILE_RETENTION_MS = 90 * 24 * 60 * 60_000;
 const SUPPORT_IDLE_CLOSE_MS = 90 * 24 * 60 * 60_000;
 const CHAT_AUDIT_RETENTION_MS = 90 * 24 * 60 * 60_000;
 
@@ -55,10 +55,12 @@ export const availabilityAccess = internalQuery({args:scope,handler:async(ctx,ar
   return true;
 }});
 
-export const availability = action({args:scope,handler:async(ctx,args)=>{
+export const availability = action({args:{ ...scope, includePdfCapability: v.optional(v.boolean()) },handler:async(ctx,{ includePdfCapability, ...args })=>{
   await ctx.runQuery(internal.chatAttachments.availabilityAccess,args);
   if(!chatAttachmentsReady())return false;
-  return chatAttachmentScannerHealthy();
+  const health = await chatAttachmentScannerHealth();
+  if (!health) return false;
+  return includePdfCapability && health.pdf ? { pdf: true } : true;
 }});
 
 export const reserve = internalMutation({ args: { ...scope, marker: v.string(), requestKey: v.string() }, handler: async (ctx, args) => {
@@ -90,10 +92,12 @@ export const reserve = internalMutation({ args: { ...scope, marker: v.string(), 
   return { status: "ready" as const, id };
 } });
 
-export const recordScan = internalMutation({ args: { id: v.id("chat_attachment_attempts"), marker: v.string(), sha256: v.string(), size: v.number(), contentType: v.string(), engine: v.string(), signatureVersion: v.string(), signatureUpdatedAt: v.number() }, handler: async (ctx, args) => {
+export const recordScan = internalMutation({ args: { id: v.id("chat_attachment_attempts"), marker: v.string(), sha256: v.string(), size: v.number(), contentType: v.string(), engine: v.string(), signatureVersion: v.string(), signatureUpdatedAt: v.number(), pdfPolicy: v.optional(v.literal(CHAT_PDF_POLICY)) }, handler: async (ctx, args) => {
   const attempt = await ctx.db.get(args.id);
-  if (!attempt || attempt.marker !== args.marker || attempt.status !== "pending" || attempt.createdAt < Date.now() - 5 * 60_000 || !/^[a-f0-9]{64}$/.test(args.sha256) || !Number.isSafeInteger(args.size) || args.size < 1 || args.size > CHAT_ATTACHMENT_LIMIT || args.contentType === "text/plain" && args.size > CHAT_TEXT_LIMIT || !isChatAttachmentType(args.contentType)) throw Error("Invalid scan.");
-  await ctx.db.patch(attempt._id, { status: "scanned", sha256: args.sha256, size: args.size, contentType: args.contentType, engine: args.engine, signatureVersion: args.signatureVersion, signatureUpdatedAt: args.signatureUpdatedAt });
+  if (!attempt || attempt.marker !== args.marker || attempt.status !== "pending" || attempt.createdAt < Date.now() - 5 * 60_000 ||
+      !/^[a-f0-9]{64}$/.test(args.sha256) || !Number.isSafeInteger(args.size) || args.size < 1 || args.size > chatAttachmentSizeLimit(args.contentType) ||
+      !isChatAttachmentType(args.contentType) || (args.contentType === CHAT_PDF_TYPE) !== (args.pdfPolicy === CHAT_PDF_POLICY)) throw Error("Invalid scan.");
+  await ctx.db.patch(attempt._id, { status: "scanned", sha256: args.sha256, size: args.size, contentType: args.contentType, engine: args.engine, signatureVersion: args.signatureVersion, signatureUpdatedAt: args.signatureUpdatedAt, pdfPolicy: args.pdfPolicy });
 } });
 
 export const publish = internalMutation({ args: { ...scope, id: v.id("chat_attachment_attempts"), marker: v.string(), storageId: v.id("_storage"), name: v.string() }, handler: async (ctx, args) => {
@@ -105,6 +109,7 @@ export const publish = internalMutation({ args: { ...scope, id: v.id("chat_attac
   const expectedHash = attempt?.sha256 && /^[a-f0-9]{64}$/.test(attempt.sha256) ? btoa(String.fromCharCode(...attempt.sha256.match(/../g)!.map(byte => parseInt(byte, 16)))) : null;
   if (!attempt || attempt.status !== "scanned" || attempt.marker !== args.marker || attempt.accountId !== account._id || attempt.bookingId !== args.bookingId || attempt.admin !== args.admin || attempt.createdAt < Date.now() - 5 * 60_000 || !metadata || metadata.contentType !== attempt.marker || metadata.size !== attempt.size || !expectedHash || (metadata.sha256 !== attempt.sha256 && metadata.sha256 !== expectedHash)) throw Error("Attachment unavailable.");
   const name = chatAttachmentName(args.name, attempt.contentType ?? "");
+  if (attempt.contentType === CHAT_PDF_TYPE && attempt.pdfPolicy !== CHAT_PDF_POLICY) throw Error("Attachment unavailable.");
   const messageId = await postRentalMessage(ctx, { accountId: account._id, bookingId: args.bookingId, sender: args.admin ? "owner" : "renter", text: `Attachment: ${name}`, meta: { kind: "attachment", attachmentId: attempt._id, name, contentType: attempt.contentType } });
   await ctx.db.patch(attempt._id, { status: "published", storageId: args.storageId, messageId, name });
 } });
@@ -121,6 +126,7 @@ export const fail = internalMutation({ args: { id: v.id("chat_attachment_attempt
 
 async function assertPublishedAttachmentReadable(ctx:any,attempt:any,accountId:any,bookingId:any){
   if (!attempt || attempt.status !== "published" || attempt.accountId !== accountId || attempt.bookingId !== bookingId || !attempt.storageId || !attempt.messageId || !attempt.sha256 || !attempt.size || !attempt.name) throw Error("Attachment unavailable.");
+  if (attempt.contentType === CHAT_PDF_TYPE && attempt.pdfPolicy !== CHAT_PDF_POLICY) throw Error("Attachment unavailable.");
   if (!attempt.retentionHoldReason) {
     const retention = await attachmentRetentionWindow(ctx, attempt);
     if (!retention.caseArchived && retention.expiresAt !== null && retention.expiresAt <= Date.now()) throw Error("Attachment unavailable.");
@@ -162,6 +168,17 @@ async function attachmentRetentionWindow(ctx:any,attempt:any) {
   }else{
     const thread=await ctx.db.query("chat_threads").withIndex("by_account_booking",(q:any)=>q.eq("accountId",attempt.accountId).eq("bookingId",undefined)).unique();
     if(!thread)return {closedAt:null,expiresAt:null,needsReview:true,caseArchived:false};
+    const elapsedClosure = thread.expiredSupportAttachmentsThroughAt;
+    if (elapsedClosure !== undefined) {
+      if (!Number.isSafeInteger(elapsedClosure) || elapsedClosure <= 0 ||
+          elapsedClosure > Date.now() - CHAT_FILE_RETENTION_MS ||
+          !Number.isSafeInteger(attempt.createdAt) || attempt.createdAt <= 0 || attempt.createdAt > Date.now()) {
+        return {closedAt:null,expiresAt:null,needsReview:true,caseArchived:false};
+      }
+      if (attempt.createdAt <= elapsedClosure) {
+        return {closedAt:elapsedClosure,expiresAt:elapsedClosure+CHAT_FILE_RETENTION_MS,needsReview:false,caseArchived:false};
+      }
+    }
     if(thread.closedAt===undefined)return {closedAt:null,expiresAt:null,needsReview:false,caseArchived:false};
     closedAt=thread.closedAt;
   }
@@ -177,17 +194,25 @@ async function assertRentalAttachmentWindowOpen(ctx:any,bookingId:any) {
     throw Error("This rental's attachment retention period has ended. Please contact the team in account support instead.");
 }
 
-async function removePublishedBytes(ctx:any,attempt:any,reason:string,action:"removed"|"retention_removed") {
+async function attachmentRemovalEvidence(ctx:any,attempt:any) {
+  if (!attempt.storageId || !attempt.messageId) return null;
   const message=await ctx.db.get(attempt.messageId);
-  if(!message||message.accountId!==attempt.accountId||message.bookingId!==attempt.bookingId||message.meta?.attachmentId!==attempt._id)return false;
+  if(!message||message.accountId!==attempt.accountId||message.bookingId!==attempt.bookingId||message.meta?.attachmentId!==attempt._id)return null;
   const actionHistory=await ctx.db.query("chat_attachment_actions").withIndex("by_attachment",(q:any)=>q.eq("attachmentId",attempt._id)).take(101);
-  if(actionHistory.length>100)return false;
+  if(actionHistory.length>100)return null;
   const metadata=await ctx.db.system.get(attempt.storageId),hash=attempt.sha256&&/^[a-f0-9]{64}$/.test(attempt.sha256)?btoa(String.fromCharCode(...attempt.sha256.match(/../g)!.map((byte:string)=>parseInt(byte,16)))):null;
-  if(metadata&&(!hash||metadata.contentType!==attempt.marker||metadata.size!==attempt.size||(metadata.sha256!==attempt.sha256&&metadata.sha256!==hash)))return false;
+  if(metadata&&(!hash||metadata.contentType!==attempt.marker||metadata.size!==attempt.size||(metadata.sha256!==attempt.sha256&&metadata.sha256!==hash)))return null;
+  return {message,actionHistory};
+}
+
+async function removePublishedBytes(ctx:any,attempt:any,reason:string,action:"removed"|"retention_removed") {
+  const evidence = await attachmentRemovalEvidence(ctx, attempt);
+  if (!evidence) return false;
+  const {message, actionHistory} = evidence;
   await deletePrivateFile(ctx,attempt.storageId);
   const removedAt=Date.now(),purgeAfter=removedAt+CHAT_AUDIT_RETENTION_MS;
   await ctx.db.patch(message._id,{text:"Attachment removed",meta:{kind:"attachment_removed"}});
-  await ctx.db.patch(attempt._id,{status:"removed",removedAt,storageId:undefined,sha256:undefined,contentType:undefined,size:undefined,name:undefined,engine:undefined,signatureVersion:undefined,signatureUpdatedAt:undefined,retentionNeedsReview:undefined});
+  await ctx.db.patch(attempt._id,{status:"removed",removedAt,storageId:undefined,sha256:undefined,contentType:undefined,size:undefined,name:undefined,engine:undefined,pdfPolicy:undefined,signatureVersion:undefined,signatureUpdatedAt:undefined,retentionNeedsReview:undefined});
   for(const row of actionHistory)await ctx.db.patch(row._id,{purgeAfter});
   await ctx.db.insert("chat_attachment_actions",{attachmentId:attempt._id,accountId:attempt.accountId,...(attempt.bookingId?{bookingId:attempt.bookingId}:{}),action,reason,at:removedAt,purgeAfter});
   return true;
@@ -196,7 +221,11 @@ async function removePublishedBytes(ctx:any,attempt:any,reason:string,action:"re
 export const retention=query({args:{token:v.string(),id:v.id("chat_attachment_attempts")},handler:async(ctx,args)=>{
   if(!await attachmentAdminRead(ctx,args.token))return null;
   const attempt=await ctx.db.get(args.id);if(!attempt||attempt.status!=="published")return null;
-  try{const window=await attachmentRetentionWindow(ctx,attempt);return {holdReason:attempt.retentionHoldReason??null,holdRevision:attempt.retentionHoldRevision??0,closedAt:window.closedAt,expiresAt:window.expiresAt,expired:window.expiresAt!==null&&window.expiresAt<=Date.now(),needsReview:attempt.retentionNeedsReview===true||window.needsReview,caseArchived:window.caseArchived};}
+  try{
+    const window=await attachmentRetentionWindow(ctx,attempt);
+    const needsReview = window.needsReview || attempt.retentionNeedsReview===true && !await attachmentRemovalEvidence(ctx,attempt);
+    return {holdReason:attempt.retentionHoldReason??null,holdRevision:attempt.retentionHoldRevision??0,closedAt:window.closedAt,expiresAt:window.expiresAt,expired:window.expiresAt!==null&&window.expiresAt<=Date.now(),needsReview,caseArchived:window.caseArchived};
+  }
   catch{return {holdReason:attempt.retentionHoldReason??null,holdRevision:attempt.retentionHoldRevision??0,needsReview:true,caseArchived:false};}
 }});
 
@@ -221,7 +250,7 @@ export const removePublished=mutation({args:{token:v.string(),id:v.id("chat_atta
   if(attempt.status!=="published"||!attempt.storageId||!attempt.messageId)throw Error("Attachment unavailable.");
   const window=await attachmentRetentionWindow(ctx,attempt);
   if(window.caseArchived)throw Error("This file is part of the permanent rental case archive.");
-  if(attempt.retentionNeedsReview||window.needsReview)throw Error("The file needs a retention review before removal.");
+  if(window.needsReview)throw Error("The file needs a retention review before removal.");
   if(!Number.isSafeInteger(args.expectedRevision)||args.expectedRevision!==(attempt.retentionHoldRevision??0))throw Error("The retention hold changed. Review it and confirm again.");
   if(attempt.retentionHoldReason)throw Error("This attachment is protected by a retention hold.");
   if(!await removePublishedBytes(ctx,attempt,reason,"removed"))throw Error("The file needs a retention review before removal.");
@@ -270,13 +299,19 @@ export const purgeExpired=internalMutation({args:{},handler:async ctx=>{
   const page=await ctx.db.query("chat_attachment_attempts").withIndex("by_status_created",(q:any)=>q.eq("status","published")).paginate({cursor:state.cursor??null,numItems:10});
   let removed=0;
   for(const attempt of page.page){
-    if(attempt.retentionHoldReason||attempt.retentionNeedsReview||!attempt.storageId||!attempt.messageId)continue;
+    if(attempt.retentionHoldReason)continue;
     let window:{closedAt:number|null;expiresAt:number|null;needsReview:boolean;caseArchived?:boolean};
     try{window=await attachmentRetentionWindow(ctx,attempt);}catch{window={closedAt:null,expiresAt:null,needsReview:true,caseArchived:false};}
-    if(window.needsReview){await ctx.db.patch(attempt._id,{retentionNeedsReview:true});continue;}
-    if(window.expiresAt===null||window.expiresAt>now)continue;
+    if(window.needsReview||!attempt.storageId||!attempt.messageId){
+      if(!attempt.retentionNeedsReview)await ctx.db.patch(attempt._id,{retentionNeedsReview:true});
+      continue;
+    }
+    if(window.expiresAt===null||window.expiresAt>now){
+      if(attempt.retentionNeedsReview&&await attachmentRemovalEvidence(ctx,attempt))await ctx.db.patch(attempt._id,{retentionNeedsReview:undefined});
+      continue;
+    }
     if(await removePublishedBytes(ctx,attempt,"Automatic 90-day retention expiry","retention_removed"))removed++;
-    else await ctx.db.patch(attempt._id,{retentionNeedsReview:true});
+    else if(!attempt.retentionNeedsReview)await ctx.db.patch(attempt._id,{retentionNeedsReview:true});
   }
   await ctx.db.patch(state._id,{cursor:page.isDone?undefined:page.continueCursor,updatedAt:now});
   if(!page.isDone)await ctx.scheduler.runAfter(0,internal.chatAttachments.purgeExpired,{});

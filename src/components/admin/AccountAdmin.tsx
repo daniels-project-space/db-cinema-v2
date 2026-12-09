@@ -92,27 +92,31 @@ type ProfileDraft = {
   expected: { name: string | null; phone: string | null; address: string | null };
 };
 
-type AccountRentalOption = {id:string;title:string;start:number};
+type AccountRentalOption = {id:string;title:string;start:number;status?:string};
 function rentalPickerLabel(rental: {title:string;start:number|null}) {
   const dateLabel = rental.start == null ? "Date pending" : new Date(rental.start).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
   const compactTitle = rental.title.replace(/\s+(?:cinema\s+)?(?:camera|lens)$/i, "").trim() || rental.title;
   const visibleTitle = compactTitle.length <= 26 ? compactTitle : `${compactTitle.slice(0, 25).trimEnd()}…`;
   return {label:`${dateLabel} · ${visibleTitle}`, fullLabel:`${rental.title} · ${dateLabel}`};
 }
-function AccountPayments({token,rentals}:{token:string;rentals:AccountRentalOption[]}) {
-  const [bookingId,setBookingId]=useState(rentals[0]?.id??"");
-  const selectedBookingId=rentals.some(r=>r.id===bookingId)?bookingId:rentals[0]?.id??"";
-  useEffect(()=>{if(bookingId!==selectedBookingId)setBookingId(selectedBookingId);},[bookingId,selectedBookingId]);
+function AccountPayments({token,rentals,preferredBookingId}:{token:string;rentals:AccountRentalOption[];preferredBookingId?:string}) {
+  const [pickedBookingId,setPickedBookingId]=useState<string | null>(null);
+  const requestedBookingId=pickedBookingId ?? preferredBookingId ?? rentals[0]?.id;
+  const selectedBookingId=rentals.find(rental=>rental.id===requestedBookingId)?.id ?? "";
   return <section className={styles.card} aria-label="Customer card claims" data-testid="admin-account-payments">
-    <header><h3>Saved-card claims</h3></header>
     {!rentals.length?<p className={styles.empty}>No rentals are linked to this account.</p>:<>
-      <label className={styles.paymentRentalSelect}>Rental<select aria-label="Rental for payment controls" value={selectedBookingId} onChange={e=>setBookingId(e.target.value)}>
+      <label className={styles.paymentRentalSelect}>Rental<select aria-label="Rental for payment controls" value={selectedBookingId} onChange={e=>setPickedBookingId(e.target.value)}>
+        {!selectedBookingId && <option value="" disabled>Choose a rental</option>}
         {rentals.map(r=>{const option=rentalPickerLabel(r);return <option key={r.id} value={r.id} title={option.fullLabel}>{option.label}</option>})}
       </select></label>
-      {selectedBookingId?<SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/>:null}
+      {selectedBookingId?<SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/>:
+        <p className={styles.empty} role="status">That rental is outside this account’s loaded history. Select a rental to view its card claims.</p>}
     </>}
   </section>;
 }
+
+const extensionControl = accountControls.find(control => control.id === "extension");
+const recordReturnControl = accountControls.find(control => control.id === "record-return");
 
 export function AccountAdmin({
   token,
@@ -176,7 +180,8 @@ export function AccountAdmin({
   const [safetyView, setSafetyView] = useState<"notes" | "restriction">("notes");
   const [controlNotice, setControlNotice] = useState("");
   const [controlIntent, setControlIntent] = useState<{accountId:string; bookingId:string; selector:string; sequence:number; focusOnly?:boolean} | null>(null);
-  useEffect(() => { setControlIntent(null); setControlNotice(""); }, [selectedId, activeConversationId]);
+  const [equipmentEnquiry, setEquipmentEnquiry] = useState<{accountId: string; bookingId: string; messageId: string; sequence: number} | null>(null);
+  useEffect(() => { setControlIntent(null); setControlNotice(""); setEquipmentEnquiry(null); }, [selectedId, activeConversationId, token]);
   useEffect(() => {
     setAccessReason("");
     setRestrictionReason("");
@@ -574,6 +579,11 @@ export function AccountAdmin({
   const activeRental = activeConversation?.bookingId
     ? detail?.rentals.find(rental => rental.id === activeConversation.bookingId) ?? null
     : null;
+  const cardClaimBookingId = activeConversation?.bookingId ?? (
+    initialControlFocus?.accountId === selected?.id && initialControlFocus?.controlId === "payments"
+      ? initialControlFocus.bookingId
+      : undefined
+  );
   const upcomingRental = detail?.rentals
     .filter(rental => typeof rental.start === "number" && rental.start >= Date.now() && !["cancelled", "declined", "rejected", "expired", "failed"].includes(rental.status))
     .sort((left, right) => (left.start ?? 0) - (right.start ?? 0))[0] ?? null;
@@ -628,9 +638,21 @@ export function AccountAdmin({
       setControlNotice("Select a rental conversation first.");
       return;
     }
-    if (control.section === "verification" && reviewRentals.length === 0) {
-      setControlNotice("There is no verification awaiting review for this account.");
-      return;
+    if (control.section === "verification") {
+      const requestedBookingId = targetBookingId ?? activeConversation?.bookingId;
+      if (reviewQueue === undefined) {
+        setControlNotice("Verification cases are still loading.");
+        return;
+      }
+      if (requestedBookingId && !reviewRentals.some(rental => rental.id === requestedBookingId)) {
+        setControlNotice("This rental is outside the current verification review list. Open Verification in the customer profile to see the account’s cases.");
+        return;
+      }
+      if (!reviewRentals.length) {
+        setControlNotice("There is no verification awaiting review for this account.");
+        return;
+      }
+      setVerificationSelection(requestedBookingId && selected ? {accountId:selected.id, bookingId:requestedBookingId} : null);
     }
     if (control.section === "rentals") {
       setRentalView(control.view === "actions" ? "actions" : "history");
@@ -656,12 +678,18 @@ export function AccountAdmin({
   // Keep a selected rental visible in the message timeline while the support
   // thread is open. A rental thread always uses its own booking context.
   const conversationRental = activeConversationId ? activeRental : managedRental;
+  const canQuickMarkRentalReturned = !!activeConversationId
+    && activeRental?.status === "active"
+    && !(section === "rentals" && rentalView === "actions");
   const reviewRentals = reviewQueue?.items ?? [];
   const verificationActionLabel = reviewRentals.length
     ? `Verification progress · ${reviewRentals.length} manual review${reviewRentals.length === 1 ? "" : "s"} needed`
     : "Verification progress";
   const verificationRentals = reviewRentals;
-  const verificationRental = verificationRentals.find(rental => rental.id === verificationSelection?.bookingId && verificationSelection?.accountId === selected?.id) ?? verificationRentals[0] ?? null;
+  const pinnedVerificationId = verificationSelection?.accountId === selected?.id ? verificationSelection?.bookingId : undefined;
+  const verificationRental = pinnedVerificationId
+    ? verificationRentals.find(rental => rental.id === pinnedVerificationId) ?? null
+    : verificationRentals[0] ?? null;
   useEffect(() => {
     if (section === "verification" && reviewRentals.length === 0) setSection("closed");
   }, [section, reviewRentals.length]);
@@ -862,6 +890,13 @@ export function AccountAdmin({
             key={`${selected.id}:${activeConversation?.id ?? "account-support"}`}
             token={token}
             admin
+            onReviewExtensions={activeRental && extensionControl ? () => openControl(extensionControl, activeRental.id) : undefined}
+            onReviewEquipmentEnquiry={activeRental ? messageId => {
+              const control = accountControls.find(item => item.id === "add-item");
+              if (!control) return;
+              openControl({ ...control, selector: undefined }, activeRental.id);
+              setEquipmentEnquiry({ accountId: selected.id, bookingId: activeRental.id, messageId, sequence: Date.now() });
+            } : undefined}
             adminActions={<AdminCheckoutBasket token={token} accountId={selected.id} bookingId={activeConversation?.bookingId ?? undefined} email={selected.email} />}
             workspaceIdentity={{ name: selected.name || selected.email, phone: detail?.phone, photo: selected.avatarUrl, privatePortrait: !selected.avatarUrl ? <PrivateVerificationPortrait token={token} accountId={selected.id} className={styles.privatePortrait} /> : undefined, verified: isCurrentlyVerified(selected), membershipLabel: label(selected.tier), encoreLabel: effectiveEncoreFor(selected) ? encoreName(effectiveEncoreFor(selected)!) : undefined }}
             starred={selected.starred}
@@ -942,9 +977,20 @@ export function AccountAdmin({
               </strong>
             </button>
           </div>
-          {!panelClosed && <PossibleRestrictedIdentityAccountMatches key={selected.id} token={token} accountId={selected.id as any} onOpenAccount={id => selectAccount(id, true)}/>}
-          {!panelClosed && activeRental && <AdminCaseMatches key={`${selected.id}:${activeRental.id}`} token={token} bookingId={activeRental.id} />}
-          {!panelClosed && <GuestRentalClaimRecovery key={selected.id} token={token} accountId={selected.id}/>}
+          {canQuickMarkRentalReturned && recordReturnControl && activeRental && <button
+            type="button"
+            data-testid="admin-quick-mark-returned"
+            aria-label={`Mark ${activeRental.title} returned`}
+            className={styles.quickReturnAction}
+            onClick={() => openControl(recordReturnControl, activeRental.id)}
+          >
+            <span className={styles.quickReturnIcon} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 12.5 9.2 18 20 6"/><path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5"/></svg></span>
+            <span className={styles.quickReturnCopy}><strong>Mark returned</strong><small>{activeRental.title}</small></span>
+            <span className={styles.quickReturnArrow} aria-hidden="true">↗</span>
+          </button>}
+          {!panelClosed && <PossibleRestrictedIdentityAccountMatches key={`identity:${selected.id}`} token={token} accountId={selected.id as any} onOpenAccount={id => selectAccount(id, true)}/>}
+          {!panelClosed && activeRental && <AdminCaseMatches key={`case:${selected.id}:${activeRental.id}`} token={token} bookingId={activeRental.id} />}
+          {!panelClosed && <GuestRentalClaimRecovery key={`claim:${selected.id}`} token={token} accountId={selected.id}/>}
           <nav
             className={styles.profileTabs}
             data-testid="admin-account-profile-sections"
@@ -962,7 +1008,13 @@ export function AccountAdmin({
                 aria-pressed={section === key}
                 aria-expanded={section === key}
                 aria-controls="customer-action-content"
-                onClick={() => setSection(current => current === key ? "closed" : key)}
+                onClick={() => {
+                  if (key === "verification") {
+                    const match = reviewRentals.find(rental => rental.id === activeRental?.id);
+                    setVerificationSelection(match ? {accountId:selected.id, bookingId:match.id} : null);
+                  }
+                  setSection(current => current === key ? "closed" : key);
+                }}
                 className={`${section === key ? styles.active : ""} ${key === "verification" ? styles.verificationAttention : ""}`}
               >
                 <span className={styles.actionLabel}><ActionIcon name={key === "billing" ? "billing" : key === "safety" ? "notes" : key}/>{key === "verification" ? <>{name}{reviewRentals.length > 0 && <span className={styles.reviewCount} data-testid="admin-verification-review-count">{reviewRentals.length}</span>}</> : <>{name}{key === "rentals" && detail ? ` · ${detail.rentals.length}${detail.rentalsMore ? "+" : ""}` : ""}</>}</span>
@@ -1022,11 +1074,12 @@ export function AccountAdmin({
                     {rentalRows()}
                     {detail.rentalsMore && <p className={styles.empty}>Showing the latest 100 rental requests.</p>}
                   </section> : managedRental ? <section className={styles.card} data-testid="admin-selected-rental-actions" aria-label={`Manage ${managedRental.title}`}>
-                    {detail.rentals.length > 1 && <label className={styles.paymentRentalSelect}>Rental to manage<select aria-label="Rental to manage" data-testid="admin-managed-rental-select" value={managedRental.id} onChange={event => setManagedRentalSelection({ accountId: selected.id, bookingId: event.target.value })}>
+                    {detail.rentals.length > 1 && <label className={styles.paymentRentalSelect}>Rental to manage<select aria-label="Rental to manage" data-testid="admin-managed-rental-select" value={managedRental.id} onChange={event => { setControlIntent(null); setControlNotice(""); setManagedRentalSelection({ accountId: selected.id, bookingId: event.target.value }); }}>
                       {detail.rentals.map(rental => {const option=rentalPickerLabel(rental);return <option key={rental.id} value={rental.id} title={option.fullLabel}>{option.label}</option>})}
                     </select></label>}
                     <RentalExtensionPanel key={`extension-${managedRental.id}`} token={token} bookingId={managedRental.id} admin />
-                    <RentalOrderTools key={managedRental.id} token={token} bookingId={managedRental.id} showSavedCardTools={false} compactControls />
+                    <RentalOrderTools key={managedRental.id} token={token} bookingId={managedRental.id} showSavedCardTools={false} showPriceTools compactControls
+                      equipmentEnquiry={equipmentEnquiry?.accountId === selected.id && equipmentEnquiry.bookingId === managedRental.id ? equipmentEnquiry : undefined} />
                   </section> : <p className={styles.empty}>No rentals linked to this account.</p>}
                 </>}
                 {section === "billing" && <>
@@ -1036,7 +1089,7 @@ export function AccountAdmin({
                     <button type="button" data-testid="admin-billing-view-credits" className={styles.profileSubtab} aria-pressed={billingView === "credits"} onClick={() => setBillingView("credits")}>Credits</button>
                   </nav>
                   {billingView === "payments" && <>
-                    <AccountPayments key={`${token}:${selected.id}`} token={token} rentals={paymentRentals}/>
+                    <AccountPayments key={`${token}:${selected.id}:${cardClaimBookingId ?? ""}`} token={token} rentals={paymentRentals} preferredBookingId={cardClaimBookingId}/>
                   </>}
                   {billingView === "invoices" && <>
                     <MembershipInvoiceRecovery key={`membership-credit-${selected.id}`} token={token} accountId={selected.id as Id<"accounts">} />
@@ -1044,11 +1097,12 @@ export function AccountAdmin({
                   </>}
                   {billingView === "credits" && <AccountCreditPanel token={token} accountId={selected.id}/>}
                 </>}
-                {section === "verification" && verificationRental && <section className={styles.card}>
-                  {verificationRentals.length > 1 && <label className={styles.paymentRentalSelect}>Rental to check<select aria-label="Rental verification to check" value={verificationRental.id} onChange={event => { if (selected) setVerificationSelection({accountId:selected.id,bookingId:event.target.value}); }}>
+                {section === "verification" && verificationRentals.length > 0 && <section className={styles.card}>
+                  {(verificationRentals.length > 1 || !verificationRental) && <label className={styles.paymentRentalSelect}>Rental to check<select aria-label="Rental verification to check" value={verificationRental?.id ?? ""} onChange={event => { if (selected) setVerificationSelection({accountId:selected.id,bookingId:event.target.value}); }}>
+                    {!verificationRental && <option value="" disabled>Choose a rental</option>}
                     {verificationRentals.map(rental => <option key={rental.id} value={rental.id}>{rental.title} · {date(rental.start)}</option>)}
                   </select></label>}
-                  <h3>{verificationRental.title}</h3><p>{date(verificationRental.start)}</p><RentalVerificationSummary key={verificationRental.id} token={token} bookingId={verificationRental.id} admin />
+                  {verificationRental ? <><h3>{verificationRental.title}</h3><p>{date(verificationRental.start)}</p><RentalVerificationSummary key={verificationRental.id} token={token} bookingId={verificationRental.id} admin /></> : <p role="status">The selected rental has left the review list. Choose another rental to continue.</p>}
                 </section>}
                 {section === "verification" && reviewQueue?.more && <p className={styles.empty}>More than 20 cases need review. Resolve the displayed cases to see the rest.</p>}
                 {section === "safety" && <>

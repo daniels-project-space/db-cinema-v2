@@ -1,8 +1,12 @@
 const assert=require('node:assert/strict');
-const {load,db,put}=require('./lib/rentalTestHarness.cjs');
+const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
+const sourceRollout={SOURCE_LEVEL_FENCE_READY:false};
+setMock("../shared/verificationSourceRollout",sourceRollout);
+setMock("../../shared/verificationSourceRollout",sourceRollout);
+setMock("../verificationArchive",{assertVerificationArchive:async()=>{}});
 const {rentalHandoverLabel,rentalClockLabel}=load('shared/rentalHandover.ts'),{groupRentalKit}=load('src/lib/rentalKit.ts');
 const {LEO_SUPPORT_PHONE,TRAFALGAR_PICKUP_ADDRESS,TRAFALGAR_PICKUP_INSTRUCTIONS}=load('shared/pickupLocation.ts');
-const operations=load('convex/rentalOperations.ts'),chat=load('convex/rentalChat.ts'),accounts=load('convex/accounts.ts');
+const operations=load('convex/rentalOperations.ts'),chat=load('convex/rentalChat.ts'),directChat=load('convex/chat.ts'),accounts=load('convex/accounts.ts');
 process.env.ADMIN_TOKEN='qa-owner';
 const day=Date.UTC(2026,9,23),listing=put('listings',{title:'QA lens',itemType:'lens',components:[]});
 const account=put('accounts',{email:'qa@example.invalid'});
@@ -101,7 +105,7 @@ const ctx={db};
  }
  const openGateMessages=await chat.messages.handler(ctx,{token:'qa-renter',bookingId:deliveryBooking._id,paginationOpts:{numItems:20,cursor:null}});
  assert.equal(openGateMessages.page.find(m=>m._id===staleVerificationCard._id).meta.supportPhone,LEO_SUPPORT_PHONE,'After the current payment, verification and confirmation gates pass, the renter can see the gated phone action');
- assert.equal(openGateMessages.page.find(m=>m._id===staleVerificationCard._id).meta.pickupMapUrl,'https://www.google.com/maps/search/The+Grand+Building','After the current handover gate passes, the renter can see the gated map link');
+ assert.equal(openGateMessages.page.find(m=>m._id===staleVerificationCard._id).meta.pickupMapUrl,undefined,'An approved delivery never restores a stale in-person pickup map');
  deliveryBooking.idVerificationSource='manual';deliveryBooking.verificationProvider=undefined;deliveryBooking.verificationChecks=undefined;
  assert.equal((await deliveryFromAccount()).handoverDetails,null,'A legacy manual verification label cannot bypass the booking-level Didit approval gate');
  assert.equal((await chat.getConversation.handler(ctx,{token:'qa-renter',bookingId:deliveryBooking._id})).handoverDetails,null,'Chat keeps delivery details private when only legacy manual verification is recorded');
@@ -111,6 +115,45 @@ const ctx={db};
  assert.notEqual((await deliveryFromAccount()).handoverDetails,null,'A final Didit approval following the provider human-review workflow unlocks the paid, confirmed rental');
  assert.equal(await chat.getConversation.handler(ctx,{token:'qa-renter',admin:true,bookingId:deliveryBooking._id}),null,'A renter session cannot request the admin conversation projection');
  assert.equal(await chat.messages.handler(ctx,{token:'qa-renter',admin:true,bookingId:deliveryBooking._id,paginationOpts:{numItems:5,cursor:null}}),null,'A renter session cannot request admin message context');
+ const {londonRentalInstant}=load('shared/rentalWindow.ts');
+ const today=Math.floor(Date.now()/86400000)*86400000,next=today+86400000;
+ const activeSplit=put('bookings',{...booking,_id:'bookings-split-rental',status:'active',guestEmail:account.email,pickedUpAt:Date.now()-1000,paidConfirmedAt:Date.now()-30000,verificationProvider:'didit',idVerificationSource:'didit',diditSessionId:'synthetic-split',idVerifyStatus:'verified',idVerifiedAt:londonRentalInstant(next,'10:00')-90*86400000,verificationEvidenceRevision:1,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[line({lineInstanceId:'first',start:today-86400000,end:next+86400000,pickupTime:'10:00'}),line({lineInstanceId:'later',start:next,end:next+86400000,pickupTime:'10:00'})]});
+ put('rental_handover_receipts',{bookingId:activeSplit._id,items:[{lineInstanceId:'first',quantity:1}]});
+ const originalApproval=put('messages',{accountId:account._id,bookingId:activeSplit._id,sender:'system',text:'Approved. See the pickup map.',meta:{kind:'verification_update',status:'verified',verificationRevision:1,supportPhone:LEO_SUPPORT_PHONE,pickupMapUrl:'https://www.google.com/maps/search/The+Grand+Building'}});
+ const returnReminder=put('messages',{accountId:account._id,bookingId:activeSplit._id,sender:'system',text:'Return your collected kit at 18:00.',meta:{kind:'rental_chat_reminder',reminderKind:'return'}});
+ for(const sourceReady of [true,false]){
+  sourceRollout.SOURCE_LEVEL_FENCE_READY=sourceReady;
+  const expected=sourceReady?'needs_verification':'unknown';
+  const chatScope={token:'qa-renter',bookingId:activeSplit._id};
+  const projections=[
+   await chat.getConversation.handler(ctx,chatScope),
+   (await chat.mine.handler(ctx,{token:'qa-renter'})).find(row=>row._id===activeSplit._id),
+   (await chat.minePage.handler(ctx,pageArgs)).page.find(row=>row._id===activeSplit._id),
+   (await accounts.myBookings.handler(ctx,{token:'qa-renter'})).find(row=>row._id===activeSplit._id),
+   (await accounts.myBookingsPage.handler(ctx,pageArgs)).page.find(row=>row._id===activeSplit._id),
+  ];
+  for(const view of projections){
+   assert.equal(view.laterPickupStatus,expected,'all renter entry points use the receipt-scoped later pickup status');
+   assert.equal(view.handoverDetails.pickupAddress,null,'remaining pickup is not cleared');
+   assert.equal(view.handoverDetails.pickupInstructions,null);
+   assert.equal(view.handoverDetails.returnAddress,TRAFALGAR_PICKUP_ADDRESS,'the collected kit still needs to be returned');
+   assert.equal(view.handoverDetails.returnInstructions,TRAFALGAR_PICKUP_INSTRUCTIONS);
+   assert.equal(view.handoverDetails.phone,LEO_SUPPORT_PHONE);
+  }
+  const history=(await chat.messages.handler(ctx,{...chatScope,paginationOpts:{numItems:10,cursor:null}})).page;
+  const approval=history.find(message=>message._id===originalApproval._id);
+  assert.equal(approval.meta.pickupMapUrl,undefined,'historical approval cannot offer a current pickup map');
+  assert.equal(approval.meta.status,'verified','the recorded first verification remains approved');
+  const accountHistory=await directChat.myThread.handler(ctx,chatScope);
+  assert.equal(accountHistory.find(message=>message._id===originalApproval._id).meta.pickupMapUrl,undefined,'the general chat read path follows the same pickup gate');
+  assert.equal(history.find(message=>message._id===returnReminder._id).text,returnReminder.text,'the return reminder stays intact');
+ }
+ sourceRollout.SOURCE_LEVEL_FENCE_READY=true;
+ activeSplit.idVerifiedAt+=86400000;
+ const activeSplitReady=await chat.getConversation.handler(ctx,{token:'qa-renter',bookingId:activeSplit._id});
+ assert.equal(activeSplitReady.laterPickupStatus,'ready','a renewed approval covers the remaining pickup');
+ assert.equal(activeSplitReady.handoverDetails.pickupAddress,TRAFALGAR_PICKUP_ADDRESS,'the current authorized pickup directions return when coverage is proven');
+ sourceRollout.SOURCE_LEVEL_FENCE_READY=false;
  const foreignRead=await chat.getConversation.handler(ctx,{token:'qa-stranger',bookingId:deliveryBooking._id});
  assert.equal(foreignRead,null,'A different renter cannot read this rental conversation');
  assert.equal(await chat.getConversation.handler(ctx,{token:'qa-stranger',bookingId:'invalid-booking-id'}),foreignRead,'Invalid and foreign IDs are indistinguishable');

@@ -1,11 +1,13 @@
-import {query,mutation,internalQuery,internalMutation} from "./_generated/server";
+import {query,mutation,internalQuery,internalMutation,type MutationCtx} from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import {rentalRefundBlocksNewOperation} from "./lib/rentalRefundFence";
 import {hasBlockingRentalOperation} from "./lib/rentalOperationFence";
 import {v} from "convex/values";
 import {paginationOptsValidator} from "convex/server";
 import {hasRentalFinanceReadAccess,assertRentalFinanceWriteAccess} from "./lib/adminRentalFinanceAccess";
 import {accountForToken,ownedBooking,postRentalMessage} from "./lib/rentalChat";
-import {accountForRental} from "./lib/rentalAccount";
+import {accountForRental, hasVerifiedRentalEmail} from "./lib/rentalAccount";
+import { queueRentalEmail } from "./lib/rentalEmailQueue";
 import {rentalControlsSnapshot} from "./lib/rentalControlsSnapshot";
 import {confirmedRentalRefundPence} from "./lib/rentalPaymentPlan";
 import {rentalPriceChange} from "../shared/rentalPriceChange";
@@ -18,6 +20,67 @@ import {queueOwnerNotification} from "./lib/adminPush";
 import {approvedStripeCheckoutUrl} from "../src/lib/chatLinks";
 import {requirePriceRefundRecovery} from "./lib/priceRefundRecovery";
 import {stripeApprovalLink} from "../shared/stripeApprovalLink";
+import { priceAdjustmentInvoiceNumber, type PriceAdjustmentInvoice } from "../shared/priceAdjustmentInvoice";
+import { agreementRequestFingerprint, readAgreementSnapshot } from "../shared/rentalAgreement";
+import { initialInvoiceSnapshot } from "./lib/initialInvoiceSnapshot";
+import { legacyInvoiceCanUseCurrentBooking } from "./lib/legacyInvoiceEvidence";
+import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
+
+const originalInvoiceReview = "Original invoice evidence unavailable.";
+const adjustmentInvoiceReview = "Original invoice is on file. The supplementary invoice needs checking.";
+
+/** Freeze the unchanged signed booking before any price mutation, without relying
+ * on current listing data or constructing originals for changed rentals. */
+async function freezeOriginalInvoice(ctx: Pick<MutationCtx, "db">, booking: Doc<"bookings">) {
+  if (booking.invoiceSnapshot) return booking.invoiceSnapshot;
+  if (booking.depositRefunded || (booking.depositRefundAmount ?? 0) !== 0 ||
+      (booking.depositKept ?? 0) !== 0 || (booking.refundAmount ?? 0) !== 0 ||
+      booking.cancellationDecision || booking.returnDecision || booking.creditIssuedId) return undefined;
+  const agreement = readAgreementSnapshot(booking.agreementSnapshot);
+  const signed = agreement?.particulars;
+  const totalPence = Math.round(booking.total * 100);
+  if (!agreement || !signed || agreement.acceptedAt !== booking.agreementSignedAt || agreement.signer !== booking.agreementName?.trim() ||
+      !Number.isSafeInteger(agreement.acceptedAt) || agreement.acceptedAt <= 0 ||
+      !Number.isSafeInteger(totalPence) || totalPence < 0 || !Number.isFinite(signed.total) ||
+      Math.round(signed.total * 100) !== totalPence ||
+      typeof signed.customerName !== "string" || !signed.customerName.trim() ||
+      typeof signed.email !== "string" || !signed.email.trim() || signed.email !== booking.guestEmail?.trim().toLowerCase() ||
+      signed.currency !== booking.currency || booking.currency !== "GBP" ||
+      signed.fulfilment !== booking.fulfilment || signed.address !== (booking.address ?? null) ||
+      signed.pickupTime !== booking.pickupTime || signed.returnTime !== booking.returnTime ||
+      signed.subtotal !== booking.subtotal || signed.discount !== (booking.discount ?? 0) ||
+      signed.deliveryFee !== (booking.deliveryFee ?? 0) || signed.creditApplied !== (booking.creditApplied ?? 0) ||
+      signed.securityPayment !== booking.depositAmount || signed.securityHold !== (booking.depositHoldAmount ?? 0) ||
+      !signed.lineItems.length || agreementRequestFingerprint(signed.lineItems) !== agreementRequestFingerprint(booking.lineItems)) return undefined;
+  const reconciledPence = Math.round(((booking.sameDayFee ?? 0) + signed.subtotal + signed.deliveryFee +
+    signed.securityPayment - signed.discount - signed.creditApplied) * 100);
+  if (reconciledPence !== totalPence) return undefined;
+
+  const settledAt = booking.checkoutPaidAt ?? booking.paidConfirmedAt;
+  if (settledAt === undefined || !Number.isSafeInteger(settledAt) || settledAt < agreement.acceptedAt || settledAt > Date.now()) return undefined;
+  const originalIntent = /^pi_[A-Za-z0-9_]+$/.test(booking.stripePaymentIntentId ?? "");
+  if (booking.checkoutPaymentStatus !== undefined || booking.checkoutPaymentAmountPence !== undefined || booking.checkoutPaymentCurrency !== undefined) {
+    const expected = expectedCheckoutPaymentPence(booking);
+    if (expected < totalPence || booking.checkoutPaymentAmountPence !== expected || !hasCheckoutPaymentProof(booking, expected) ||
+        (expected > 0 ? !originalIntent : !!booking.stripePaymentIntentId)) return undefined;
+  } else if (!originalIntent || totalPence <= 0) {
+    return undefined;
+  }
+  if (booking.retiredLineInstanceIds?.length || !await legacyInvoiceCanUseCurrentBooking(ctx, booking)) return undefined;
+  const priorAdjustments = await ctx.db.query("rental_price_adjustments")
+    .withIndex("by_booking", index => index.eq("bookingId", booking._id)).take(101);
+  if (priorAdjustments.length > 100 || priorAdjustments.some(adjustment => adjustment.status === "applied")) return undefined;
+
+  let snapshot;
+  try {
+    snapshot = initialInvoiceSnapshot(booking, signed.customerName, signed.email);
+  } catch {
+    // Malformed legacy invoice data is a document issue, not a payment failure.
+    return undefined;
+  }
+  await ctx.db.patch(booking._id, { invoiceSnapshot: snapshot });
+  return snapshot;
+}
 
 async function state(ctx:any,bookingId:any,ownRequest?:any,settlingPaid=false){
  const b=await ctx.db.get(bookingId);
@@ -37,22 +100,35 @@ export const propose=mutation({args:{token:v.string(),bookingId:v.id("bookings")
  const s=await state(ctx,a.bookingId);if(s.snapshot!==a.expectedSnapshot)throw Error("The rental changed after price review. Refresh and review again.");
  const quote=rentalPriceChange(s.b.total,s.b.depositAmount??0,s.refundedPence,a.newTotal);if(quote.direction!=="increase")throw Error("Use the rental refund control to decrease the price.");
  const account=await accountForRental(ctx,s.b);if(!account||account.blockedAt!=null)throw Error("The rental account is unavailable.");
+ await freezeOriginalInvoice(ctx, s.b);
  const now=Date.now(),id=await ctx.db.insert("rental_price_adjustments",{bookingId:a.bookingId,accountId:account._id,requestId:a.requestId,baseSnapshot:s.snapshot,currentTotal:quote.current,newTotal:quote.newTotal,delta:quote.delta,note:a.note?.trim()||undefined,status:"awaiting_acceptance",reconcileAfter:now+7*86400000,createdAt:now,updatedAt:now,expiresAt:now+7*86400000});
  await ctx.db.patch(a.bookingId,{activePriceAdjustmentId:id});
  await postRentalMessage(ctx,{accountId:account._id,bookingId:a.bookingId,sender:"system",text:`The team proposes a rental payment of £${quote.newTotal.toFixed(2)} (an additional £${quote.delta.toFixed(2)}). Your existing rental security terms are unchanged. Review and accept the proposal before paying; no extra money has been taken.`,meta:{type:"rental_price_proposal",priceAdjustmentId:id}});
  await queueRmv2Sync(ctx,a.bookingId);return id;
 }});
-function priceRow(r:any,exposePayment:boolean,admin:boolean){const url=approvedStripeCheckoutUrl(r.paymentUrl);const safeUrl=url&&r.sessionId&&new URL(url).pathname===`/c/pay/${r.sessionId}`?url:undefined;return {id:r._id,currentTotal:r.currentTotal,newTotal:r.newTotal,delta:r.delta,note:r.note,status:r.status,createdAt:r.createdAt,expiresAt:r.expiresAt,acceptedAt:r.acceptedAt,paymentUrl:exposePayment&&["accepted","awaiting_payment","payment_review"].includes(r.status)?safeUrl:undefined,...(admin?{approvalUrl:r.refundReceipt?.status==="awaiting_approval"?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId):undefined}: {})};}
+function priceRow(r:any,exposePayment:boolean,admin:boolean,booking?:Doc<"bookings">|null){
+ const url=approvedStripeCheckoutUrl(r.paymentUrl);const safeUrl=url&&r.sessionId&&new URL(url).pathname===`/c/pay/${r.sessionId}`?url:undefined;
+ const originalNumber = booking?.invoiceSnapshot?.number;
+ const charges = booking?.priceAdjustmentCharges?.filter(charge => charge.id === r._id);
+ const document = charges?.length === 1 ? charges[0].invoice : undefined;
+ const invoiceReview = admin && r.status === "applied" &&
+   (!originalNumber || !document || document.originalInvoiceNumber !== originalNumber || document.number !== priceAdjustmentInvoiceNumber(r._id) ||
+    document.currency !== "GBP" || document.issuedAt !== r.paidAt || document.amountPence !== Math.round(r.delta * 100))
+   ? originalNumber ? adjustmentInvoiceReview : originalInvoiceReview : undefined;
+ return {id:r._id,currentTotal:r.currentTotal,newTotal:r.newTotal,delta:r.delta,note:r.note,status:r.status,createdAt:r.createdAt,expiresAt:r.expiresAt,acceptedAt:r.acceptedAt,paymentUrl:exposePayment&&["accepted","awaiting_payment","payment_review"].includes(r.status)?safeUrl:undefined,...(admin?{approvalUrl:r.refundReceipt?.status==="awaiting_approval"?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId):undefined,...(invoiceReview?{invoiceReview}:{})}: {})};
+}
 export const list=query({args:{token:v.string(),bookingId:v.id("bookings"),admin:v.optional(v.boolean())},handler:async(ctx,a)=>{
  let exposePayment=true;if(a.admin){if(!await hasRentalFinanceReadAccess(ctx,a.token))throw Error("unauthorized")}else{const account=await accountForToken(ctx,a.token);if(!account)throw Error("Please sign in.");const booking=await ownedBooking(ctx,account,a.bookingId);exposePayment=await rentalVerificationSourceAllowed(ctx,booking)}
  const rows=await ctx.db.query("rental_price_adjustments").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).order("desc").take(30);
- return rows.map(r=>priceRow(r,exposePayment,!!a.admin));
+ const booking = a.admin ? await ctx.db.get(a.bookingId) : undefined;
+ return rows.map(r=>priceRow(r,exposePayment,!!a.admin,booking));
 }});
 export const adminHistory=query({args:{token:v.string(),bookingId:v.id("bookings"),paginationOpts:paginationOptsValidator},handler:async(ctx,a)=>{
  if(!await hasRentalFinanceReadAccess(ctx,a.token))throw Error("unauthorized");
  if(!Number.isInteger(a.paginationOpts.numItems)||a.paginationOpts.numItems<1||a.paginationOpts.numItems>30)throw Error("Invalid price history page size.");
  const result=await ctx.db.query("rental_price_adjustments").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).order("desc").paginate(a.paginationOpts);
- return {...result,page:result.page.map(r=>priceRow(r,true,true))};
+ const booking = await ctx.db.get(a.bookingId);
+ return {...result,page:result.page.map(r=>priceRow(r,true,true,booking))};
 }});
 export const adminOrphanRefunds=query({args:{token:v.string(),status:v.union(v.literal("refund_pending"),v.literal("refund_review")),paginationOpts:paginationOptsValidator},handler:async(ctx,a)=>{
  if(!await hasRentalFinanceReadAccess(ctx,a.token))throw Error("unauthorized");
@@ -89,10 +165,38 @@ export const applyPaid=internalMutation({args:{id:v.id("rental_price_adjustments
  const booking=await ctx.db.get(r.bookingId);if(!booking||!["confirmed","active"].includes(booking.status)||booking.activePriceAdjustmentId!==r._id||booking.returnDecision||booking.cancellationDecision)return {bookingId:r.bookingId,closed:true};
  const s=await state(ctx,r.bookingId,r._id,true);const baseline=rentalPriceChange(s.b.total,s.b.depositAmount??0,s.refundedPence,r.newTotal);if(baseline.current!==r.currentTotal||baseline.delta!==r.delta)return {bookingId:r.bookingId,closed:true};
  const start=Math.min(...s.b.lineItems.map((l:any)=>l.start)),end=Math.max(...s.b.lineItems.map((l:any)=>l.end));
- await ctx.db.patch(r.bookingId,{total:Math.round((s.b.total+r.delta)*100)/100,subtotal:Math.round((s.b.subtotal+r.delta)*100)/100,activePriceAdjustmentId:undefined,priceAdjustmentCharges:[...(s.b.priceAdjustmentCharges??[]),{id:r._id,title:"Accepted rental price adjustment",start,end,qty:1,lineTotal:r.delta}]});
- await ctx.db.patch(r._id,{status:"applied",reconcileAfter:undefined,reconcileError:undefined,paymentIntentId:a.paymentIntentId,paidAt:Date.now(),updatedAt:Date.now()});
+ const paidAt = Date.now();
+ const owner = await accountForRental(ctx, s.b);
+ const originalInvoice = s.b.invoiceSnapshot ?? (owner?._id === r.accountId ? await freezeOriginalInvoice(ctx, s.b) : undefined);
+ const invoice: PriceAdjustmentInvoice | undefined = owner?._id === r.accountId && typeof originalInvoice?.number === "string" &&
+   originalInvoice.number.length > 0 && (s.b.currency ?? "GBP").toUpperCase() === "GBP" ? {
+     number: priceAdjustmentInvoiceNumber(r._id),
+     originalInvoiceNumber: originalInvoice.number,
+     currency: "GBP",
+     issuedAt: paidAt,
+     amountPence: a.amountPence,
+     ...(typeof originalInvoice.customerName === "string" && originalInvoice.customerName.trim() ? { customerName: originalInvoice.customerName } : {}),
+     ...(r.note ? { description: r.note.slice(0, 500) } : {}),
+   } : undefined;
+ await ctx.db.patch(r.bookingId,{total:Math.round((s.b.total+r.delta)*100)/100,subtotal:Math.round((s.b.subtotal+r.delta)*100)/100,activePriceAdjustmentId:undefined,priceAdjustmentCharges:[...(s.b.priceAdjustmentCharges??[]),{id:r._id,title:"Accepted rental price adjustment",start,end,qty:1,lineTotal:r.delta,...(invoice?{invoice}:{})}]});
+ await ctx.db.patch(r._id,{status:"applied",reconcileAfter:undefined,reconcileError:undefined,paymentIntentId:a.paymentIntentId,paidAt,updatedAt:paidAt});
  await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:"system",text:`Your additional rental payment of £${r.delta.toFixed(2)} is confirmed. The revised rental payment is £${r.newTotal.toFixed(2)}. Deposit and saved-card security are unchanged.`});
- await queueRmv2Sync(ctx,r.bookingId);await ctx.scheduler.runAfter(0,internal.notify.changeEmail,{bookingId:r.bookingId,kind:"rental price updated",detail:`Additional payment £${r.delta.toFixed(2)} received; revised rental payment £${r.newTotal.toFixed(2)}.`});return {bookingId:r.bookingId,applied:true};
+ await queueRmv2Sync(ctx,r.bookingId);
+ if (!invoice) {
+   await queueOwnerNotification(ctx, {
+     eventKey: `price-adjustment-invoice-review:${r._id}`, kind: "rental_invoice_review", bookingId: r.bookingId,
+     title: "Supplementary invoice needs review",
+     body: originalInvoice?.number
+       ? "The additional payment settled. Review the invoice record in the rental price history."
+       : "The additional payment settled. Check the original paid invoice evidence in the rental price history.",
+   });
+ }
+ if (invoice && owner && owner.blockedAt == null && hasVerifiedRentalEmail(owner)) {
+   await queueRentalEmail(ctx, r.bookingId, "price_adjustment_invoice", { priceAdjustmentId: r._id, recipientEmail: owner.email });
+ } else {
+   await ctx.scheduler.runAfter(0,internal.notify.changeEmail,{bookingId:r.bookingId,kind:"rental price updated",detail:`Additional payment £${r.delta.toFixed(2)} received; revised rental payment £${r.newTotal.toFixed(2)}.`});
+ }
+ return {bookingId:r.bookingId,applied:true};
 }});
 export const close=internalMutation({args:{id:v.id("rental_price_adjustments"),status:v.union(v.literal("withdrawn"),v.literal("expired")),expiredSessionEvidence:v.optional(v.object({sessionId:v.string(),status:v.literal("expired"),paymentStatus:v.literal("unpaid"),amountPence:v.number(),currency:v.literal("gbp"),checkedAt:v.number()}))},handler:async(ctx,a)=>{
  const r=await ctx.db.get(a.id);if(!r||!["awaiting_acceptance","accepted","awaiting_payment","payment_review","withdrawn","expired"].includes(r.status)||r.paymentIntentId||r.paidAt||r.refundReceipt)throw Error("A paid or unresolved price change cannot be withdrawn.");

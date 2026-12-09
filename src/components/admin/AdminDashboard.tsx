@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "@cvx/_generated/api";
 import { SmartImage } from "@/components/SmartImage";
 import { OperationsCalendar } from "./OperationsCalendar";
@@ -10,6 +11,151 @@ import { rentalDate, rentalTitle } from "@/lib/rentalPresentation";
 import styles from "./AdminDashboard.module.css";
 import { formatGbp } from "@/lib/pricing";
 import { groupRentalKitPhotos } from "@/lib/rentalKit";
+
+type RentalRevenueData = Extract<FunctionReturnType<typeof api.analytics.dashboardPanels>, { authorized: true }>;
+type SignedCashData = Extract<FunctionReturnType<typeof api.analytics.verifiedCashByMonth>, { authorized: true }>;
+const receiptMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
+const receiptMonthYear = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const signedCashMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
+
+function BookingAttributedRevenue({ data }: { data: RentalRevenueData }) {
+  const maximum = Math.max(1, ...data.months.map(month => month.cashPence));
+  const hasVerifiedLedger = data.verifiedReceiptCount > 0;
+  const undatedCash = data.unassignedVerifiedReceiptCount > 0;
+  const uncoveredMonths = data.partialReceipts || data.unassignedReceiptIssueCount > 0 || undatedCash;
+  const issues = data.receiptIssueCount === 1 ? "1 receipt needs review" : `${data.receiptIssueCount} receipts need review`;
+  const undatedReceipts = data.unassignedVerifiedReceiptCount === 1
+    ? "1 verified receipt has no payment month"
+    : `${data.unassignedVerifiedReceiptCount} verified receipts have no payment month`;
+  const warnings = [
+    data.receiptIssueCount > 0 ? issues : null,
+    data.unassignedReceiptIssueCount > 0 ? `${data.unassignedReceiptIssueCount} unresolved without a valid date` : null,
+    undatedCash ? `${undatedReceipts}${data.unassignedVerifiedCashPence > 0 ? ` (${formatGbp(data.unassignedVerifiedCashPence / 100)})` : ""}` : null,
+    data.partialReceipts ? "1,000-record limit reached" : null,
+  ].filter(Boolean);
+
+  return <section className={styles.revenueSeries} aria-label="Booking-attributed revenue" data-testid="booking-attributed-series">
+    <header className={styles.seriesHeading}>
+      <div>
+        <strong>Booking-attributed</strong>
+        <span>By the booking’s payment month</span>
+      </div>
+      <span className={styles.seriesTag}>Rental ledger</span>
+    </header>
+    <div className={styles.receiptSummary}>
+      <div>
+        <span>Net card cash</span>
+        <strong className={styles.receiptTotal}>{hasVerifiedLedger ? formatGbp(data.verifiedCashTotalPence / 100) : "—"}</strong>
+      </div>
+      {hasVerifiedLedger && <div>
+        <span>Account credit · separate</span>
+        <strong>{formatGbp(data.verifiedCreditTotalPence / 100)}</strong>
+      </div>}
+    </div>
+    {warnings.length > 0 && <p className={styles.receiptWarning} role="status">{warnings.join(" · ")}</p>}
+    <ol className={styles.receiptMonths} aria-label="Booking-attributed cash by booking payment month" role="list">
+      {data.months.map(month => {
+        const monthNeedsReview = month.receiptIssueCount > 0;
+        const amountKnown = month.verifiedReceiptCount > 0;
+        return <li key={month.at} data-incomplete={monthNeedsReview || uncoveredMonths}>
+          <time dateTime={new Date(month.at).toISOString().slice(0, 7)} aria-label={receiptMonthYear.format(month.at)}>{receiptMonth.format(month.at)}</time>
+          <strong>{amountKnown ? formatGbp(month.cashPence / 100) : <span aria-label="Cash not verified">—</span>}</strong>
+          <div className={styles.receiptBar} aria-hidden="true">
+            {amountKnown && <span style={{ width: `${Math.max(0, month.cashPence) / maximum * 100}%` }} />}
+          </div>
+          {monthNeedsReview && <small>{month.receiptIssueCount} to review</small>}
+        </li>;
+      })}
+    </ol>
+    {!hasVerifiedLedger && data.receiptIssueCount === 0 && data.unassignedReceiptIssueCount === 0 && !data.partialReceipts && <p className={styles.seriesEmpty}>No booking payments to attribute in the last six months.</p>}
+    <details className={styles.receiptBasis}>
+      <summary>How this is calculated</summary>
+      <p>Rental cash is assigned to the booking’s first payment month; later changes stay with that booking. Refundable security is excluded. Account credit use is shown separately and is not new cash.</p>
+    </details>
+  </section>;
+}
+
+function formatSignedGbp(pence: number) {
+  return pence < 0 ? `−${formatGbp(Math.abs(pence) / 100)}` : formatGbp(pence / 100);
+}
+
+function SignedCashRevenue({ data }: { data: SignedCashData | undefined | { authorized: false } }) {
+  if (!data) return <section className={styles.revenueSeries} aria-label="Signed card cash" data-testid="signed-cash-series" aria-busy="true"><p className={styles.seriesEmpty}>Loading signed card records…</p></section>;
+  if (!data.authorized) return <section className={styles.revenueSeries} aria-label="Signed card cash" data-testid="signed-cash-series"><p className={styles.seriesEmpty}>Signed card records are unavailable.</p></section>;
+
+  const receivedPence = data.months.reduce((sum, month) => sum + month.receivedPence, 0);
+  const refundedPence = data.months.reduce((sum, month) => sum + month.refundedPence, 0);
+  const cashPence = receivedPence - refundedPence;
+  const datedEventCount = data.months.reduce((sum, month) => sum + month.count, 0);
+  const hasDatedActivity = datedEventCount > 0;
+  const hasAnyActivity = hasDatedActivity || data.undated.count > 0;
+  const maxMagnitude = Math.max(1, ...data.months.map(month => Math.abs(month.cashPence)));
+  const hasCoverageGap = data.incompleteBookings > 0 || data.truncated;
+  const undatedNet = data.undated.receivedPence - data.undated.refundedPence;
+  const undatedLabel = data.undated.count === 1 ? "1 event has no transaction month" : `${data.undated.count} events have no transaction month`;
+
+  return <section className={styles.revenueSeries} aria-label="Signed card cash" data-testid="signed-cash-series">
+    <header className={styles.seriesHeading}>
+      <div>
+        <strong>Signed card cash</strong>
+        <span>By London transaction month</span>
+      </div>
+      <span className={`${styles.seriesTag} ${styles.signedTag}`}>Payment records</span>
+    </header>
+    <div className={styles.signedCashSummary}>
+      <div className={styles.signedNet}>
+        <span>Net cash · dated period</span>
+        <strong data-negative={cashPence < 0}>{hasDatedActivity ? formatSignedGbp(cashPence) : "—"}</strong>
+      </div>
+      <div><span>Received · dated</span><strong>{hasDatedActivity ? formatGbp(receivedPence / 100) : "—"}</strong></div>
+      <div><span>Refunded · dated</span><strong>{hasDatedActivity ? formatGbp(refundedPence / 100) : "—"}</strong></div>
+    </div>
+    {hasCoverageGap && <p className={styles.receiptWarning} role="status">
+      {data.incompleteBookings > 0 ? `${data.incompleteBookings} rentals need payment reconciliation` : "Some rentals are still being checked"}
+      {data.truncated ? " · reporting limit reached" : ""}
+    </p>}
+    {data.checkedBookings > 0 && <p className={styles.coverageNote}>
+      {data.checkedBookings} rentals checked{data.incompleteBookings > 0 ? ` · ${data.incompleteBookings} incomplete` : " · all checked records reconciled"}
+      {data.truncated ? " · more records may remain" : ""}
+    </p>}
+    {data.undated.count > 0 && <p className={styles.undatedCash} data-testid="signed-cash-undated">
+      <span>{undatedLabel}</span>
+      <strong>{formatSignedGbp(undatedNet)}</strong>
+      <small>{formatGbp(data.undated.receivedPence / 100)} received · {formatGbp(data.undated.refundedPence / 100)} refunded</small>
+    </p>}
+    {!hasAnyActivity && !hasCoverageGap && <p className={styles.seriesEmpty}>No verified card activity in the last six months.</p>}
+    <ol className={`${styles.receiptMonths} ${styles.signedCashMonths}`} aria-label="Signed card cash by London transaction month" role="list">
+      {data.months.map(month => {
+        const monthName = receiptMonthYear.format(month.at);
+        const active = month.count > 0;
+        const magnitude = Math.abs(month.cashPence) / maxMagnitude * 48;
+        const style = month.cashPence < 0
+          ? { left: `${50 - magnitude}%`, width: `${magnitude}%` }
+          : { left: "50%", width: `${magnitude}%` };
+        const ariaLabel = active
+          ? `${monthName}: net ${formatSignedGbp(month.cashPence)}; ${formatGbp(month.receivedPence / 100)} received; ${formatGbp(month.refundedPence / 100)} refunded; ${month.count} signed payment events`
+          : `${monthName}: no verified dated payment events`;
+        return <li key={month.at} data-negative={month.cashPence < 0} data-empty={!active} aria-label={ariaLabel}>
+          <time dateTime={new Date(month.at).toISOString().slice(0, 7)} aria-label={monthName}>{signedCashMonth.format(month.at)}</time>
+          <strong>{active ? formatSignedGbp(month.cashPence) : "—"}</strong>
+          <small>{active ? `${formatGbp(month.receivedPence / 100)} in · ${formatGbp(month.refundedPence / 100)} back` : "No verified activity"}</small>
+          <div className={styles.signedCashBar} aria-hidden="true"><span data-negative={month.cashPence < 0} style={style} /></div>
+        </li>;
+      })}
+    </ol>
+    <details className={styles.receiptBasis}>
+      <summary>What is included?</summary>
+      <p>Successful, reconciled rental card payments and refunds are dated in the London month they reached Stripe. This cash-movement view is separate from the booking-attributed series above. Account credit is not card cash; refundable security is excluded. Dates that cannot be verified stay in the undated line.</p>
+    </details>
+  </section>;
+}
+
+function RentalRevenue({ data, signedCash }: { data: RentalRevenueData; signedCash: SignedCashData | undefined | { authorized: false } }) {
+  return <div className={styles.revenueSeriesStack}>
+    <BookingAttributedRevenue data={data} />
+    <SignedCashRevenue data={signedCash} />
+  </div>;
+}
 
 export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onCalendar, onMessages, onReports, onInventory }: {
   token: string; unread: number; alerts: number;
@@ -21,6 +167,7 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(timer); }, []);
   const summary = useQuery(api.analytics.adminSummary, { token, now });
   const panels = useQuery(api.analytics.dashboardPanels, { token, now });
+  const signedCash = useQuery(api.analytics.verifiedCashByMonth, { token, now });
   const website = useQuery(api.analytics.insights, { token, days:30, now });
   const demand = useQuery(api.analytics.cartDemand, { token, days:30, now });
   if (!summary) return <section className={styles.loading} aria-busy="true">Loading rental operations…</section>;
@@ -64,7 +211,10 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
       {summary.paidPendingVerificationTruncated && <p role="status" className={styles.panelNote}>Showing the 100 most recent paid rentals awaiting confirmation. Open Rentals to search earlier cases.</p>}
     </div><aside className={styles.secondary}>
       {[...summary.ongoing,...summary.awaitingCollection].every(row=>Array.isArray(row.calendarLines)) ? <OperationsCalendar rentals={[...summary.ongoing,...summary.awaitingCollection]} onRental={onRental} onCalendar={onCalendar}/> : <section className={styles.panel}><h2>Rental calendar</h2><p className={styles.empty}>The calendar data is temporarily unavailable.</p><button className={styles.more} onClick={onCalendar}>Open calendar →</button></section>}
-      <section className={`${styles.panel} ${styles.revenue}`}><header><h2>Rental revenue</h2><span>First paid · last 6 months</span></header>{panels?.authorized ? panels.receiptsAvailable ? <><strong className={styles.receiptTotal}>{formatGbp((panels.totalPence ?? 0) / 100)}</strong><p className={styles.panelNote}>Account credit used: {formatGbp((panels.creditTotalPence ?? 0) / 100)} · not added to revenue</p><p className={styles.panelNote}>Card payments less confirmed refunds, excluding refundable security. Grouped by first payment date (or booking date if unavailable), including later changes to those bookings. Excludes adjustments to older bookings. This is not monthly cash flow; unresolved payments or cancellations hide the total.</p><svg viewBox="0 0 500 130" role="img" aria-label="Rental revenue by initial payment month"><title>Rental revenue by initial payment month</title>{[20,60,100].map(y => <path key={y} d={`M20 ${y}H485`} stroke="#ffffff10" />)}<polyline fill="none" stroke="#bd8d6c" strokeWidth="2" points={panels.months.map((m,i) => `${25+i*90},${110-(Number(m.rentalPence??0)/Math.max(1,...panels.months.map(n=>Number(n.rentalPence??0))))*90}`).join(" ")} />{panels.months.map(m=><circle key={m.at} cx={25+panels.months.indexOf(m)*90} cy={110-(Number(m.rentalPence??0)/Math.max(1,...panels.months.map(n=>Number(n.rentalPence??0))))*90} r="3" fill="#bd8d6c" />)}</svg><div className={styles.receiptMonths}>{panels.months.map(m=><span key={m.at}>{new Date(m.at).toLocaleDateString("en-GB",{month:"short",timeZone:"UTC"})}</span>)}</div></> : <p className={styles.empty} role="status">Rental revenue unavailable. {panels.receiptUnavailableReason}</p> : <p className={styles.empty}>Loading rental revenue…</p>}</section>
+      <section className={`${styles.panel} ${styles.revenue}`} aria-label="Rental revenue">
+        <header><h2>Rental revenue</h2><span>Last 6 months</span></header>
+        {panels?.authorized ? <RentalRevenue data={panels} signedCash={signedCash} /> : <p className={styles.empty}>Loading rental revenue…</p>}
+      </section>
       <section className={`${styles.panel} ${styles.inventory}`}><header><h2>Inventory at a glance</h2>{onInventory&&<button onClick={onInventory}>View inventory →</button>}</header><div className={styles.catalogueTiles}>{panels?.authorized&&panels.categories.map(c=><div key={c.name}><span>{c.name}</span><strong>{c.count}</strong><small>catalogue listings</small></div>)}</div>{panels?.authorized&&panels.partialCatalogue&&<p className={styles.panelNote}>First 1,000 catalogue listings shown.</p>}</section>
     </aside></div>
     <section className={`${styles.panel} ${styles.website}`} aria-label="Website activity summary">
@@ -75,7 +225,7 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
       <div className={styles.funnel}><span>Last 24 hours</span><span>{summary.live} browsers seen in 15m</span><span>{summary.views24} views → {summary.carts24} cart additions → {summary.checkouts24} checkout starts → {summary.purchasesPartial ? "At least " : ""}{summary.purchases24} recorded paid bookings</span><span>{summary.conversion}% recorded paid bookings / page-view ratio · {summary.views7} views in 7d</span><span>Based on saved checkout evidence and first payment time; not a live bank or refund check. Earlier records without payment evidence are excluded.</span></div>
       <div className={styles.websiteLists}><section><h3>Most visited pages</h3>{website.pages.slice(0,5).map(([path,count])=><div key={path}><span>{path}</span><strong>{count} browsers</strong></div>)}{!website.pages.length&&<p>No visits recorded yet.</p>}</section><section><h3>Popular searches</h3>{website.searches.slice(0,5).map(([term,count])=><div key={term}><span>{term}</span><strong>{count}</strong></div>)}{!website.searches.length&&<p>No searches recorded yet.</p>}</section><section><h3>Unmet demand · 7 days</h3>{summary.topMisses.map(([term,count])=><div key={term}><span>{term}</span><strong>{count}</strong></div>)}{!summary.topMisses.length&&<p>No unsuccessful searches recorded.</p>}</section></div></> : <p className={styles.empty}>Loading website activity…</p>}
     </section>
-    {demand?.authorized && <section className={styles.panel} aria-label="Equipment demand summary"><header><h2>Equipment demand · 30 days</h2><button onClick={onReports}>Detailed demand →</button></header><p className={styles.panelNote}>{demand.total} cart additions and interest registrations</p><div className={styles.demandRows}>{demand.top.slice(0,5).map(row=><article key={row.listingId??row.title}><SmartImage fit="contain" src={row.heroImage} fallbackSources={row.imageSources} alt={row.title} className={styles.demandImage}/><div><strong>{row.title}</strong><small>{row.cartAdds} cart additions · {row.interestRequests} interest registrations · {row.units} units</small><meter min={0} max={Math.max(1,...demand.top.map(item=>item.adds))} value={row.adds} aria-label={`${row.title} demand`}/></div><b>{row.adds}</b></article>)}</div>{!demand.top.length&&<p className={styles.empty}>No equipment demand recorded yet.</p>}</section>}
+    {demand?.authorized && <section className={styles.panel} aria-label="Equipment demand summary"><header><h2>Equipment demand · 30 days</h2><button onClick={onReports}>Detailed demand →</button></header><p className={styles.panelNote}>{demand.total} recorded cart additions and interest registrations{demand.partial && ' · some earlier activity is outside the sample'}</p><div className={styles.demandRows}>{demand.top.slice(0,5).map(row=><article key={row.listingId??row.title}><SmartImage fit="contain" src={row.heroImage} fallbackSources={row.imageSources} alt={row.title} className={styles.demandImage}/><div><strong>{row.title}</strong><small>{row.cartAdds} cart additions · {row.interestRequests} interest registrations · {row.units} units</small><meter min={0} max={Math.max(1,...demand.top.map(item=>item.adds))} value={row.adds} aria-label={`${row.title} demand`}/></div><b>{row.adds}</b></article>)}</div>{!demand.top.length&&<p className={styles.empty}>No equipment demand recorded yet.</p>}</section>}
     <div className={styles.tools}><button onClick={onMessages}>Messages · {unread} unread</button><span>{alerts} operational alerts</span></div>
   </section>;
 }

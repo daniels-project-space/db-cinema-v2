@@ -56,6 +56,7 @@ function expires(intent: Stripe.PaymentIntent) {
     : undefined;
 }
 import { assertAdditionQuoteAccepted } from "./rentalAdditionState";
+import { equipmentEnquiryRequestId } from "./lib/equipmentEnquiry";
 
 async function ensureSession(ctx: any, id: any) {
   const state: any = await ctx.runQuery(internal.rentalAdditionState.context, {
@@ -63,6 +64,7 @@ async function ensureSession(ctx: any, id: any) {
   });
   if (!state?.booking) throw Error("Rental addition missing");
   const { addition: r, booking: b } = state;
+  if (r.enquiryMessageId && !state.enquiryReady) throw Error("Verification needs checking before creating an equipment payment link.");
   if(hasCashDepositPolicy(r.securityPolicyVersion)&&!r.customerAcceptedAt)throw Error("The renter must accept the revised security before payment.");
   if (r.sessionId) {
     const existing = await sb().checkout.sessions.retrieve(r.sessionId);
@@ -580,6 +582,7 @@ export const start = action({
     start: v.optional(v.number()),
     end: v.optional(v.number()),
     complimentary: v.optional(v.boolean()),
+    enquiryMessageId: v.optional(v.id("messages")),
   },
   handler: async (
     ctx,
@@ -589,6 +592,10 @@ export const start = action({
       token: args.token,
       fn: "rentalAdditions.start",
     });
+    if (args.enquiryMessageId) {
+      if (!args.expectedQuote || !args.expectedSnapshot) throw Error("Review the exact equipment quote first.");
+      args = { ...args, requestId: await equipmentEnquiryRequestId(args.enquiryMessageId, args) };
+    }
     let r: any = await ctx.runQuery(internal.rentalAdditionState.existing, {
       requestId: args.requestId,
     });
@@ -604,6 +611,7 @@ export const start = action({
         throw Error("The initial checkout is still being prepared");
       r = await ctx.runMutation(internal.rentalAdditionState.prepare, args);
     }
+    if (r.enquiryMessageId) return { url: "", id: r._id, awaitingAcceptance: true };
     if(process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true" && !r.quoteAcceptance)return {url:"",id:r._id,awaitingAcceptance:true};
     if(process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true"){const state:any=await ctx.runQuery(internal.rentalAdditionState.context,{id:r._id});if(!state?.booking)throw Error("Rental missing");assertAdditionQuoteAccepted(state.addition,state.booking);}
     if(r.draftReplacement){const state:any=await ctx.runQuery(internal.rentalAdditionState.context,{id:r._id});if(!state?.booking)throw Error("Rental missing");assertDraftReplacementCreditReady(state.booking,r);}
@@ -694,6 +702,34 @@ export const finalizePaid = internalAction({
   args: { id: v.id("rental_additions"), sessionId: v.string() },
   handler: async (ctx, { id, sessionId }) =>
     finish(ctx, id, await sb().checkout.sessions.retrieve(sessionId)),
+});
+
+export const captureStripeSuccessReceipt = internalAction({
+  args: {
+    additionId: v.string(), bookingId: v.string(), paymentIntentId: v.string(),
+    amountPence: v.number(), creditPence: v.number(), succeededAt: v.number(),
+    eventId: v.string(), livemode: v.boolean(),
+  },
+  handler: async (ctx, { eventId, livemode, ...evidence }): Promise<void> => {
+    const target = await ctx.runQuery(internal.rentalAdditionState.stripeSuccessReceiptTarget, evidence);
+    if (!target || target.recorded) return;
+    const { addition } = target;
+    if (!addition.sessionId) throw Error("The equipment addition checkout is not bound yet.");
+    const session = await sb().checkout.sessions.retrieve(addition.sessionId);
+    const intent = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+    if (session.id !== addition.sessionId || session.mode !== "payment" || session.livemode !== livemode ||
+        session.currency !== "gbp" || session.amount_total !== evidence.amountPence ||
+        session.metadata?.rentalAdditionId !== evidence.additionId ||
+        session.metadata?.additionBookingId !== evidence.bookingId ||
+        session.metadata?.cardDuePence !== String(evidence.amountPence) ||
+        session.metadata?.creditAppliedPence !== String(evidence.creditPence)) return;
+    // Stripe may deliver the succeeded event before the Checkout Session exposes its intent.
+    if (!intent && session.status === "open") throw Error("The equipment addition payment is not visible on its checkout yet.");
+    if (intent !== evidence.paymentIntentId) return;
+    await ctx.runMutation(internal.rentalAdditionState.recordStripeSuccessReceipt, {
+      ...evidence, additionId: addition._id, eventId, livemode, sessionId: session.id,
+    });
+  },
 });
 async function recoverAdditionWithEvidence(ctx: any, id: any): Promise<{ status: string }> {
   const state: any = await ctx.runQuery(internal.rentalAdditionState.context, { id });
@@ -827,9 +863,8 @@ export const reconcile = internalAction({
 export const continueAcceptedQuote = action({
   args: { token: v.string(), bookingId: v.id("bookings"), additionId: v.id("rental_additions"), expectedSnapshot: v.string() },
   handler: async (ctx, args): Promise<{ status: string; url?: string }> => {
-    if (process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED !== "true") throw Error("Equipment quote acceptance is unavailable.");
     const customer: any = await ctx.runQuery(api.rentalAdditionState.customerState, { token: args.token, bookingId: args.bookingId });
-    if (!customer || customer.id !== args.additionId || customer.quoteAcceptanceRequired || customer.quoteAcceptanceSnapshot !== args.expectedSnapshot) throw Error("Review the current equipment quote first.");
+    if (!customer || (!customer.quoteAcceptanceEnabled && process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED !== "true") || customer.id !== args.additionId || customer.quoteAcceptanceRequired || customer.quoteAcceptanceSnapshot !== args.expectedSnapshot) throw Error("Review the current equipment quote first.");
     const state: any = await ctx.runQuery(internal.rentalAdditionState.context, { id: args.additionId });
     if (!state?.booking || state.booking._id !== args.bookingId || state.booking.activeAdditionId !== args.additionId) throw Error("The equipment quote is no longer available.");
     assertAdditionQuoteAccepted(state.addition, state.booking);

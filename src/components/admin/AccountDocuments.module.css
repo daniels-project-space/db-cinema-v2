@@ -20,7 +20,13 @@
 .readiness.readiness dl{display:block;margin-top:12px}.readiness.readiness dt,.readiness.readiness dd{min-width:0;overflow-wrap:anywhere}
 .embedded .tools{height:auto;margin:0 0 17px}.embedded .tools .breadcrumb{position:static;visibility:visible}.embedded .tools .primary{position:static}.embedded .columns{grid-template-columns:minmax(0,1fr)}.embedded .stats{grid-template-columns:1fr}.embedded .retentionStrip{flex-wrap:wrap}.embedded .retentionStrip ol{width:100%;margin-top:10px}
 .embedded .library>header{flex-wrap:wrap}.embedded .library>header h3{flex:1 1 100%;white-space:normal}.embedded .search{flex:1;width:auto}.embedded .library li{flex-wrap:wrap;gap:9px}.embedded .fileIdentity{flex:1 1 100%;gap:10px}.embedded .fileIdentity strong,.embedded .fileIdentity small{overflow-wrap:anywhere}.embedded .rental{display:none}.embedded .library ul{max-height:none;overflow:visible}
-.reviewDetails dd{overflow-wrap:anywhere;text-align:right}.reviewDetails dl>div{gap:12px}
+.embedded .activity{flex-direction:column;align-items:flex-start;gap:12px}
+.embedded .activity>div{width:100%;padding-left:0;border-left:0}
+.embedded .activity>.private{margin-left:0;white-space:normal}
+.embedded .original button{min-height:44px}
+.retention .reviewDetails dl>div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:8px}
+.reviewDetails dt{width:auto}
+.reviewDetails dd{overflow-wrap:anywhere;text-align:right}
 .reviewDetails button{min-height:44px;margin-top:8px;padding:0 14px;border:1px solid #bd906a80;border-radius:8px;color:#f1d3b2;background:#b4804d20;font-weight:600}
 .retentionReview>div{display:grid;gap:10px;margin-top:14px;padding:14px;border:1px solid #b5845b52;border-radius:10px;background:#17171580;min-width:0}.retentionReview label{display:grid;gap:6px;min-width:0;font-size:11px;line-height:1.4;color:#ead6c2}.retentionReview input,.retentionReview select{display:block;width:100%;min-width:0;min-height:42px;box-sizing:border-box;padding:9px 10px;border:1px solid #74604e;border-radius:7px;background:#171715;color:#f2e7dc;color-scheme:dark}.retentionReview>div button{justify-self:start;min-height:42px;padding:9px 14px;border:1px solid #bd906a80;border-radius:8px;background:#b4804d20;font-weight:600}.retentionReview>small{display:block;margin-top:12px;line-height:1.6}.retentionReview [role=alert]{color:#ffb7a7}
 .notice{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:11px 14px;border:1px solid #86b99155;border-radius:10px;background:linear-gradient(110deg,#203128c9,#1a201dba);backdrop-filter:blur(14px);color:#c4e0ca;font-size:12px;line-height:1.5}

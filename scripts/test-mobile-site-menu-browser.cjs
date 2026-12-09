@@ -20,6 +20,7 @@ const aliases = new Map([
   ["@cvx/_generated/api", `export const api={settings:{get:"settings.get"},rentalChat:{unreadBreakdown:"rentalChat.unreadBreakdown"}}`],
   ["next/link", `import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`],
   ["next/navigation", `export function usePathname(){return window.location.pathname}`],
+  ["@/lib/analytics", `export function applyConsent(){}export function isAdminPath(){return false}export function readConsent(){return null}export function trackPageView(){}`],
   ["@/components/cart/CartProvider", `export function useCart(){return{count:0,items:[],hydrated:true,open(){}}}`],
   ["@/components/account/AccountProvider", `export function useAccount(){return{me:null,token:null,loading:false,signOut(){}}}`],
   ["@/components/icons", `export const IconArrowRight=()=> <span aria-hidden="true">→</span>;export const IconCart=()=> <span aria-hidden="true">▢</span>;export const IconMenu=()=> <span aria-hidden="true">☰</span>;export const IconUser=()=> <span aria-hidden="true">○</span>;export const IconX=()=> <span aria-hidden="true">×</span>;`],
@@ -46,7 +47,7 @@ const plugin = {
 
 (async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-mobile-site-menu-"));
-  const entry = `import React from "react";import{createRoot}from"react-dom/client";import{SiteHeader}from"./src/components/SiteHeader";import{Footer}from"./src/components/Footer";Footer().then(footer=>createRoot(document.getElementById("root")).render(<div id="main-content" style={{position:"relative",zIndex:10}}><SiteHeader/>{footer}</div>));`;
+  const entry = `import React from "react";import{createRoot}from"react-dom/client";import{SiteHeader}from"./src/components/SiteHeader";import{Footer}from"./src/components/Footer";import{CookieConsent}from"./src/components/CookieConsent";function Fixture({withHeader,footer}){return <><div id="main-content" style={{position:"relative",zIndex:10}}>{withHeader&&<SiteHeader/>}{footer}</div><CookieConsent/></>}Footer().then(footer=>{const root=createRoot(document.getElementById("root")),render=withHeader=>root.render(<Fixture withHeader={withHeader} footer={footer}/>);render(true);window.__unmountSiteHeader=()=>render(false)});`;
   const result = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, sourcefile: "mobile-site-menu-fixture.tsx", loader: "tsx" },
     bundle: true,
@@ -97,6 +98,7 @@ const plugin = {
     await until(`!!document.querySelector('[aria-label="Open menu"]')`, "SiteHeader fixture renders");
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
     await browser.evaluate(`document.body.style.overflow='auto'`);
+    await until(`!!document.querySelector('[aria-labelledby="cookie-consent-title"]')`, "fresh cookie consent appears");
 
     await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').click()`);
     await until(`document.querySelector('[data-testid="mobile-site-menu"]').getAttribute('aria-hidden')==='false'`, "mobile menu opens");
@@ -105,6 +107,8 @@ const plugin = {
 
     const overlayStack = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),launcher=document.querySelector('[data-testid="fixed-chat-launcher"]'),hit=document.elementFromPoint(innerWidth-36,innerHeight-36);return{menuZ:getComputedStyle(menu).zIndex,launcherZ:getComputedStyle(launcher).zIndex,launcherCovered:menu.contains(hit)}})()`);
     assert(Number(overlayStack.menuZ) > Number(overlayStack.launcherZ) && overlayStack.launcherCovered, `The fullscreen menu stays above fixed chat controls: ${JSON.stringify(overlayStack)}`);
+    const cookieCovered320 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel?.parentElement,box=panel?.getBoundingClientRect(),x=Math.max(1,Math.min(innerWidth-1,(box.left+box.right)/2)),y=Math.max(1,Math.min(innerHeight-1,(box.top+box.bottom)/2));return{present:!!panel,visible:!!box&&box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper?.getAttribute('aria-hidden')==='true',inert:wrapper?.inert===true,menuZ:Number(getComputedStyle(menu).zIndex),consentZ:Number(getComputedStyle(wrapper).zIndex),covered:menu.contains(document.elementFromPoint(x,y))}})()`);
+    assert(cookieCovered320.present && cookieCovered320.visible && cookieCovered320.hiddenFromAssistiveTech && cookieCovered320.inert && cookieCovered320.menuZ > cookieCovered320.consentZ && cookieCovered320.covered, `The menu covers and temporarily hides consent without dismissing it at 320px: ${JSON.stringify(cookieCovered320)}`);
 
     const openMetrics = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),r=menu.getBoundingClientRect();return{width:innerWidth,height:innerHeight,menuHeight:menu.clientHeight,menuRect:{top:r.top,bottom:r.bottom},menuScrollHeight:menu.scrollHeight,overflowY:getComputedStyle(menu).overflowY,bodyOverflow:document.body.style.overflow,dialogName:menu.getAttribute('aria-labelledby'),pageWidth:document.documentElement.scrollWidth}})()`);
     assert(openMetrics.menuRect.top >= 0 && openMetrics.menuRect.bottom <= openMetrics.height && openMetrics.menuHeight >= openMetrics.height - 16, `Menu stays within the phone viewport: ${JSON.stringify(openMetrics)}`);
@@ -120,6 +124,7 @@ const plugin = {
     assert(bottom.contact?.visible && bottom.account?.visible && bottom.gaffer?.visible && bottom.form7?.visible && bottom.footer?.visible, `All bottom navigation and footer entries are reachable at 320×640: ${JSON.stringify(bottom)}`);
     const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbcinema-mobile-nav-320x640-bottom.png", Buffer.from(screenshot.data, "base64"));
+    fs.writeFileSync("/tmp/dbcinema-mobile-nav-320x640-cookie-menu.png", Buffer.from(screenshot.data, "base64"));
 
     await browser.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}))`);
     assert.equal(await browser.evaluate(`document.activeElement?.dataset.testid`), "form-seven-mobile", "Reverse tabbing from the first control wraps to the last menu control");
@@ -160,14 +165,23 @@ const plugin = {
     const mobile390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),r=menu.getBoundingClientRect();return{width:innerWidth,height:innerHeight,top:r.top,bottom:r.bottom,menuHeight:menu.clientHeight,menuScrollHeight:menu.scrollHeight,pageWidth:document.documentElement.scrollWidth}})()`);
     assert(mobile390.top >= 0 && mobile390.bottom <= mobile390.height && mobile390.menuHeight >= mobile390.height - 16, `390px menu stays within the phone viewport: ${JSON.stringify(mobile390)}`);
     assert.equal(mobile390.pageWidth, 390, "390px menu does not create horizontal overflow");
+    const cookieCovered390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel?.parentElement,box=panel?.getBoundingClientRect(),x=Math.max(1,Math.min(innerWidth-1,(box.left+box.right)/2)),y=Math.max(1,Math.min(innerHeight-1,(box.top+box.bottom)/2));return{present:!!panel,visible:!!box&&box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper?.getAttribute('aria-hidden')==='true',inert:wrapper?.inert===true,covered:menu.contains(document.elementFromPoint(x,y)),menuZ:getComputedStyle(menu).zIndex,consentZ:getComputedStyle(wrapper).zIndex}})()`);
+    assert(cookieCovered390.present && cookieCovered390.visible && cookieCovered390.hiddenFromAssistiveTech && cookieCovered390.inert && cookieCovered390.covered && Number(cookieCovered390.menuZ) > Number(cookieCovered390.consentZ), `Fresh consent stays available behind the open 390px menu: ${JSON.stringify(cookieCovered390)}`);
     await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]');menu.scrollTop=menu.scrollHeight})()`);
     await wait(520);
     const bottom390 = await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),visible=e=>{const r=e?.getBoundingClientRect();return r&&r.top<innerHeight&&r.bottom>0},label=e=>e.querySelector('span')?.textContent.trim()??e.textContent.trim(),contact=[...menu.querySelectorAll('a')].find(a=>label(a)==='Contact'),account=[...menu.querySelectorAll('a')].find(a=>label(a)==='Account'),gaffer=[...menu.querySelectorAll('button')].find(b=>b.textContent.includes('Chat with Gaffer')),form7=menu.querySelector('[data-testid="form-seven-mobile"]');return{atBottom:menu.scrollTop>=menu.scrollHeight-menu.clientHeight-1,contact:visible(contact),account:visible(account),gaffer:visible(gaffer),form7:visible(form7),footer:visible(menu.querySelector('.hud-label'))}})()`);
     assert(bottom390.atBottom && bottom390.contact && bottom390.account && bottom390.gaffer && bottom390.form7 && bottom390.footer, `390px menu bottom entries remain reachable: ${JSON.stringify(bottom390)}`);
     const menu390Screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbcinema-mobile-nav-390x844-bottom.png", Buffer.from(menu390Screenshot.data, "base64"));
+    fs.writeFileSync("/tmp/dbcinema-mobile-nav-390x844-cookie-menu.png", Buffer.from(menu390Screenshot.data, "base64"));
     await browser.evaluate(`document.querySelector('[data-mobile-menu-close]').click()`);
     await until(`document.querySelector('[aria-label="Open menu"]').getAttribute('aria-expanded')==='false'`, "390px menu closes");
+    const consentRestored = await browser.evaluate(`(()=>{const panel=document.querySelector('[aria-labelledby="cookie-consent-title"]'),wrapper=panel.parentElement,button=[...panel.querySelectorAll('button')].find(item=>item.textContent.trim()==='Reject'),box=panel.getBoundingClientRect();return{present:!!panel,visible:box.width>0&&box.height>0,hiddenFromAssistiveTech:wrapper.getAttribute('aria-hidden')==='true',inert:wrapper.inert,buttonVisible:!!button&&button.getBoundingClientRect().height>0,buttonLabel:button?.textContent.trim()}})()`);
+    assert(consentRestored.present && consentRestored.visible && !consentRestored.hiddenFromAssistiveTech && !consentRestored.inert && consentRestored.buttonVisible && consentRestored.buttonLabel === "Reject", `Cookie choice returns and stays usable after the menu closes: ${JSON.stringify(consentRestored)}`);
+    await browser.evaluate(`document.querySelector('[aria-labelledby="cookie-consent-title"] button').focus()`);
+    assert.equal(await browser.evaluate(`document.activeElement?.textContent.trim()`), "Reject", "Cookie consent remains keyboard-focusable after the menu closes");
+    await browser.evaluate(`document.querySelector('[aria-labelledby="cookie-consent-title"] button').click()`);
+    await until(`!document.querySelector('[aria-labelledby="cookie-consent-title"]')`, "the renter can make the saved cookie choice after closing the menu");
     await browser.evaluate(`document.documentElement.style.scrollBehavior='auto';window.scrollTo(0,document.documentElement.scrollHeight)`);
     await wait(300);
     const footer390 = await browser.evaluate(`(()=>{const link=[...document.querySelectorAll('footer a')].find(a=>a.textContent.trim()==='Owner login'),box=link.getBoundingClientRect();return{href:link.getAttribute('href'),top:box.top,bottom:box.bottom,width:box.width,height:box.height,pageWidth:document.documentElement.scrollWidth}})()`);
@@ -229,6 +243,16 @@ const plugin = {
       await browser.evaluate(`document.querySelector('[data-mobile-menu-close]').click()`);
       await until(`document.querySelector('[aria-label="Open menu"]').getAttribute('aria-expanded')==='false'`, `menu closes at ${width}×${height}`);
     }
+
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await browser.evaluate(`window.dispatchEvent(new Event('dbc:open-cookie-settings'))`);
+    await until(`!!document.querySelector('[aria-labelledby="cookie-consent-title"]')&&!document.querySelector('[aria-labelledby="cookie-consent-title"]').parentElement.inert`, "cookie settings reopen for the header-unmount check");
+    await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').click()`);
+    await until(`document.querySelector('[data-testid="mobile-site-menu"]')?.getAttribute('aria-hidden')==='false'&&document.querySelector('[aria-labelledby="cookie-consent-title"]')?.parentElement.inert`, "the open menu covers consent before its route header unmounts");
+    await browser.evaluate(`window.__unmountSiteHeader()`);
+    await until(`!document.querySelector('[data-testid="mobile-site-menu"]')&&!!document.querySelector('[aria-labelledby="cookie-consent-title"]')&&!document.querySelector('[aria-labelledby="cookie-consent-title"]').parentElement.inert`, "unmounting an open route header restores the persistent consent prompt");
+    await browser.evaluate(`document.querySelector('[aria-labelledby="cookie-consent-title"] button').focus()`);
+    assert.equal(await browser.evaluate(`document.activeElement?.textContent.trim()`), "Reject", "The restored consent choice stays keyboard accessible after the route header unmounts");
 
     console.log("PASS site menu at 320×640, 390×844, breakpoint edges 639/640, 767/768, 1023/1024, 1535/1536, and fullscreen 1920×1080/2560×1440; bounds, internal scrolling, no clipping/overlap or horizontal page overflow, focus trap, and trigger restoration.");
     console.log("Screenshots: /tmp/dbcinema-mobile-nav-320x640-bottom.png, /tmp/dbcinema-mobile-nav-390x844-bottom.png, /tmp/dbcinema-desktop-menu-1440.png, /tmp/dbcinema-menu-639x800-entry.png, /tmp/dbcinema-menu-639x800-settled.png, /tmp/dbcinema-menu-640x800-settled.png, /tmp/dbcinema-menu-1920x1080-settled.png");

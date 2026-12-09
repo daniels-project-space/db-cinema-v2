@@ -116,10 +116,20 @@
 .rentalArchive th:first-child { width:44%; }
 .rentalArchive td { padding:9px 5px 9px 0; border-bottom:1px solid #ffffff10; color:#bdc1ba; }
 .rentalArchive td:last-child,.rentalArchive th:last-child { text-align:right; }
-.archiveRental { display:flex; align-items:center; gap:8px; width:100%; text-align:left; color:#e0e1db; }
-.archiveRental span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-.archiveRental .archiveLabel { display:grid; gap:3px; min-width:0; }
-.archiveLabel small { color:#d2a486; font-size:10px; line-height:1.3; }
+.archiveRentalRow { display:grid; gap:4px; min-width:0; }
+.archiveRental { justify-self:start; max-width:100%; text-align:left; color:#d2a486; }
+.archiveRental small { font-size:10px; line-height:1.3; }
+.archiveCoverage { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:3px 8px; min-width:0; }
+.archiveItem { display:grid; grid-template-columns:26px minmax(0,1fr) auto; align-items:center; gap:4px; min-width:0; }
+.archiveItemImage { width:26px; height:23px; border-radius:4px; }
+.archiveItemTitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; line-height:1.25; }
+.archiveItemQuantity { color:#aaa9a1; font-size:9px; white-space:nowrap; }
+.overlapLabel { display:block; margin-bottom:4px; color:#e7c39e; font-size:10px; line-height:1.4; }
+.rentalArchive tr[data-overlap-rental] > td:first-child { border-left:2px solid #bc9067; padding-left:8px; }
+@media (max-width:900px) {
+  .rentalArchive tr[data-overlap-rental] { border-left:2px solid #bc9067; }
+  .rentalArchive tr[data-overlap-rental] > td:first-child { border-left:0; padding-left:0; }
+}
 .archivePhoto { flex:none; width:40px; height:36px; border-radius:3px; }
 .archiveStatus { display:inline-block; border:1px solid #a7824d66; background:#765a2933; color:#f0cc95; padding:2px 4px; border-radius:3px; font-size:9px; }
 .archiveStatus[data-ready="true"] { border-color:#60776066; background:#37554333; color:#aec4b2; }
@@ -137,7 +147,7 @@
   .rentalArchive tbody { display:block; width:100%; }
   .rentalArchive thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
   .rentalArchive tbody { display:grid; gap:9px; }
-  .rentalArchive tr { display:grid; min-width:0; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px 12px; padding:11px; border:1px solid #ffffff12; border-radius:10px; background:linear-gradient(140deg,#ffffff08,#ffffff02); }
+  .rentalArchive tr { display:grid; min-width:0; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:7px 10px; padding:8px; border:1px solid #ffffff12; border-radius:10px; background:linear-gradient(140deg,#ffffff08,#ffffff02); }
   .rentalArchive td { display:block; min-width:0; padding:0; border:0; font-size:11px; line-height:1.4; }
   .rentalArchive td:first-child { grid-column:1/-1; }
   .rentalArchive td:nth-child(2) { grid-column:1/-1; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 8px; color:#aeadab; }
@@ -147,10 +157,11 @@
   .rentalArchive td:nth-child(4) { grid-column:2; text-align:right; }
   .rentalArchive td:nth-child(3)::before,
   .rentalArchive td:nth-child(4)::before { margin-bottom:2px; }
-  .archiveRental { gap:10px; min-height:48px; }
-  .archiveRental span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; text-overflow:ellipsis; line-height:1.35; }
-  .archiveRental .archiveLabel { display:grid; }
-  .archivePhoto { width:48px; height:42px; }
+  .archiveRental { min-height:22px; }
+  .archiveCoverage { gap:2px 6px; }
+  .archiveItem { grid-template-columns:24px minmax(0,1fr) auto; gap:3px; }
+  .archiveItemImage { width:24px; height:21px; }
+  .archiveItemTitle { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
   .archiveStatus { max-width:100%; white-space:normal; overflow-wrap:anywhere; line-height:1.25; padding:2px 5px; font-size:9px; }
 }
 

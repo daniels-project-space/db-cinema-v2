@@ -36,8 +36,31 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(state.payDisabled,true,'An unresolved quote keeps payment disabled');
   assert.equal(state.consentDisabled,true,'An unresolved quote cannot be accepted');
  }
+ async function openStep(step){
+  const progress = JSON.stringify('[data-testid="checkout-progress-' + step + '"]');
+  await until(`document.querySelector(${progress})?.disabled===false`,'Previous checkout stage has all required details');
+  await c.evaluate(`document.querySelector(${progress}).click()`);
+  await until(`document.querySelector(${progress}).closest('li').getAttribute('aria-current')==='step'`,'Checkout opens the intended stage');
+ }
+ async function selectProfilePhotoIfRequired(){
+  await c.evaluate(`(async () => {
+    const input = document.getElementById('co-checkout-photo');
+    if (!input || input.files.length) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 256;
+    const frame = canvas.getContext('2d');
+    frame.fillStyle = '#4d6170';
+    frame.fillRect(0, 0, canvas.width, canvas.height);
+    const photo = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    const files = new DataTransfer();
+    files.items.add(new File([photo], 'synthetic-profile.png', { type:'image/png' }));
+    input.files = files.files;
+    input.dispatchEvent(new Event('change', { bubbles:true }));
+  })()`);
+ }
  async function ensureTimePickers(){
-  await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]').click()`);
+  await selectProfilePhotoIfRequired();
+  await openStep('02');
   await c.evaluate(`document.querySelectorAll('[data-checkout-item-times]>button[aria-expanded="false"]').forEach(e=>e.click())`);
   await until(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]').length>=2`,'Rental time controls render');
  }
@@ -99,7 +122,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.match(await c.evaluate(`document.querySelector('[data-testid=checkout-delivery-postcode-help]').innerText`),/W1A 1AA/,'The selected delivery postcode is shown separately for pricing');
   assert.equal(await c.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','Delivery postcode changes preserve the billing postcode');
   await c.evaluate(`document.querySelector('[data-testid=fulfilment-pickup]').click()`);await ready();
-  await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]').click()`);await until(`document.querySelector('[data-testid=rental-agreement-checkbox]')?.disabled===false`,'Current quote consent context');await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').click()`);await fill('co-sig','Draft Review Renter');await delay(400);
+  await openStep('03');await until(`document.querySelector('[data-testid=rental-agreement-checkbox]')?.disabled===false`,'Current quote consent context');await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').click()`);await fill('co-sig','Draft Review Renter');await delay(400);
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),true,'Typing signature must not uncheck terms');
   assert.equal(await c.evaluate(`document.getElementById('co-sig').value`),'Draft Review Renter');
   await fill('co-phone','07111111111');await delay(300);
@@ -118,6 +141,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await c.cmd('Page.navigate',{url:base+'/cart'});await until(`(document.body?.innerText??'').includes(${JSON.stringify(listing.title)})`,'Actual basket must render');
   assert.equal(await c.evaluate(`document.querySelectorAll('[data-checkout-item-times]').length`),0,'The basket must not ask for exact pickup or return times');
   assert.equal(await c.evaluate(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]').length`),0,'Time-slot controls appear only after entering checkout');
+  await until(`!!document.querySelector('[data-cart-dates] button:not([disabled])')`,'Waiting for the basket quote capability to enable date changes');
   await c.evaluate(`document.querySelector('[data-cart-dates] button').click()`);
   await until(`!!document.querySelector('input[type="date"][aria-label^="Return date for"]')`,'Cart date editor opens');
   await c.evaluate(`(()=>{const e=document.querySelector('input[type="date"][aria-label^="Return date for"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(extendedEnd)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
@@ -141,7 +165,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await timePickerText(1),'18:00');
   await until(`document.querySelector('[data-testid=rental-agreement-checkbox]')?.disabled===false`,'Updated quote consent context');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),false,'Changing pickup or return times requires fresh quote consent');
-  await c.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]').click()`);
+  await openStep('03');
   await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').click()`);
   await fill('co-sig','Draft Review Renter');
   assert.equal(await c.evaluate(`!!document.querySelector('.toast-in')`),false,'Checkout time changes do not cover agreement controls with a cart toast');

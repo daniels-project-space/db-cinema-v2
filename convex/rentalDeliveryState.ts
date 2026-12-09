@@ -10,6 +10,7 @@ import { membershipRentalBenefitAccount } from "./lib/rentalBenefitAccount";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
 import { listingRentalImages } from "./lib/catalogImages";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { refreshConfirmationAfterFulfilmentChange, verificationConfirmationSchedule } from "./lib/rentalEmailQueue";
 import { DELIVERY_TERMS_VERSION, readAgreementSnapshot } from "../shared/rentalAgreement";
 import { deliveryQuoteTerms, deliveryQuoteTermsVersion, rentalDeliveryBookingFingerprint, rentalDeliveryFingerprintMatches } from "../shared/rentalDeliveryQuote";
 import { supportsDeliveryQuoteTerms } from "./lib/legacyDeliveryTerms";
@@ -419,7 +420,9 @@ async function applyDelivery(ctx: any, quote: any, booking: any, paymentIntentId
     if (current.billingAddress == null && current.address != null) patch.billingAddress = current.address;
     patch.address = quote.deliveryAddress;
   }
+  const previousConfirmationSchedule = verificationConfirmationSchedule(current);
   await ctx.db.patch(current._id, patch);
+  await refreshConfirmationAfterFulfilmentChange(ctx, current._id, previousConfirmationSchedule);
   if (paymentIntentId) await ctx.db.patch(quote._id, { paymentIntentId });
   await ctx.db.patch(quote._id, { status: "paid", cardPaidPence: cardDuePence, paidAt: quote.paidAt ?? Date.now(), updatedAt: Date.now() });
   await queueRmv2Sync(ctx, current._id);

@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { load } = require("./lib/rentalTestHarness.cjs");
-const { plannerAlternativeCards, plannerServiceUrl, shouldRunRentalPlanner } = load("convex/lib/gafferRentalPlanner.ts");
+const { originalReturnDeadlineNote, plannerAlternativeCards, plannerClarificationQuestion, plannerServiceUrl, shouldRunRentalPlanner } = load("convex/lib/gafferRentalPlanner.ts");
 const renter = text => ({ sender: "renter", text });
 const bot = text => ({ sender: "bot", text });
 assert(shouldRunRentalPlanner([renter("Please find alternatives")]));
@@ -22,9 +22,59 @@ assert(!shouldRunRentalPlanner([renter("Please find alternatives under £50")]),
 assert(!shouldRunRentalPlanner([renter("Please find alternatives under £50 per day but only Sony")]), "an unverified brand restriction remains binding");
 assert(!shouldRunRentalPlanner([renter("Do not find alternatives under £50 per day")]), "negated search must not authorize a substitute");
 assert(!shouldRunRentalPlanner([renter("My camera is damaged")]));
+const cameraQuestion = bot("How many cameras would you like?");
+assert(shouldRunRentalPlanner([renter("Please find alternatives"), cameraQuestion, renter("Two, please.")]), "the app's quantity follow-up resumes the scoped planner");
+assert(shouldRunRentalPlanner([renter("Please find alternatives"), cameraQuestion, renter("Two cameras and one lens.")]));
+assert(!shouldRunRentalPlanner([renter("Please find alternatives"), cameraQuestion, renter("One lens.")]), "an unrelated category cannot count as confirmation of camera quantity");
+assert(!shouldRunRentalPlanner([renter("No alternatives"), cameraQuestion, renter("Two, please.")]));
+assert(!shouldRunRentalPlanner([renter("Please find alternatives"), cameraQuestion, { sender: "owner", text: "I will help" }, renter("Two, please.")]));
+assert(shouldRunRentalPlanner([renter("Please find alternatives"), bot("What pickup and return dates should I check?"), renter("20/11/2030 to 22/11/2030")]));
+const clarification = { generation: 3, enquiry: null, cards: [], quoteClarification: "camera", reply: "This remote text must never be posted." };
+assert.equal(plannerClarificationQuestion(clarification, 3), cameraQuestion.text);
+assert.equal(plannerClarificationQuestion(clarification, 4), null, "stale quote clarification cannot be posted");
+assert.equal(plannerClarificationQuestion({ ...clarification, quoteClarification: "constructor" }, 3), null);
+assert.equal(plannerClarificationQuestion({ ...clarification, enquiry: {} }, 3), null, "a question is not mixed with a separate quote");
 const item = { listingId: "lens", title: "Sony lens", slug: "sony-lens", total: 50, perDay: 50, availableUnits: 1, start: "2030-01-02", end: "2030-01-03", pickupTime: "10:00", returnTime: "18:00" };
 const result = { generation: 3, cards: [{ item }], enquiry: { timed: true, stockVerified: true, start: item.start, end: item.end, pickupTime: item.pickupTime, returnTime: item.returnTime, days: 2, requests: [{ lines: [{ listingId: "lens", alternative: true }] }] } };
 assert.equal(plannerAlternativeCards(result, 3, Date.UTC(2029, 0, 1)).length, 1);
+const requestedItem = { ...item, listingId: "requested-camera", title: "Sony FX3 camera", slug: "sony-fx3" };
+const alternativeItem = { ...item, listingId: "alternative-lens", title: "Sony FX6 camera", slug: "sony-fx6" };
+const mixedOptions = plannerAlternativeCards({
+  generation: 3,
+  cards: [{ item: requestedItem }, { item: alternativeItem }],
+  enquiry: {
+    ...result.enquiry,
+    requests: [{ lines: [
+      { listingId: "requested-camera", alternative: false },
+      { listingId: "alternative-lens", alternative: true },
+    ] }],
+  },
+}, 3, Date.UTC(2029, 0, 1));
+assert.deepEqual(mixedOptions.map(option => [option.listingId, option.optionType]), [
+  ["requested-camera", "requested"],
+  ["alternative-lens", "alternative"],
+], "a verified mixed result keeps available requested items separate from substitutes");
+assert.match(originalReturnDeadlineNote([{ title: "Sony FX3 camera", end: Date.UTC(2030, 0, 5), returnTime: "17:00" }]), /Current return deadlines: Sony FX3 camera due 5 Jan 2030 at 17:00 London/);
+assert.match(originalReturnDeadlineNote([]), /Current return deadlines are shown in your booking/);
+const requestedOptions = Array.from({ length: 4 }, (_, index) => ({
+  listingId: `requested-${index}`,
+  title: `Requested camera ${index}`,
+  slug: `requested-camera-${index}`,
+  total: 40 + index,
+  perDay: 40 + index,
+  availableUnits: 1,
+  start: item.start,
+  end: item.end,
+  pickupTime: item.pickupTime,
+  returnTime: item.returnTime,
+}));
+const substitute = { ...alternativeItem, listingId: "substitute", title: "Substitute camera", slug: "substitute-camera" };
+const cappedMixed = plannerAlternativeCards({ generation: 3, cards: [...requestedOptions, substitute].map(item => ({ item })), enquiry: { ...result.enquiry, requests: [{ lines: [...requestedOptions.map(item => ({ listingId: item.listingId, alternative: false })), { listingId: "substitute", alternative: true }] }] } }, 3, Date.UTC(2029, 0, 1));
+assert.equal(cappedMixed.length, 4, "the existing four-card ceiling remains bounded");
+assert(cappedMixed.some(option => option.optionType === "requested") && cappedMixed.some(option => option.optionType === "alternative"), "a four-request mixed result reserves a card for its substitute");
+const repeatedListing = plannerAlternativeCards({ generation: 3, cards: [{ item: requestedItem }, { item: alternativeItem }], enquiry: { ...result.enquiry, requests: [{ lines: [{ listingId: "requested-camera", alternative: true }, { listingId: "requested-camera", alternative: false }, { listingId: "alternative-lens", alternative: true }] }] } }, 3, Date.UTC(2029, 0, 1));
+assert.equal(repeatedListing.filter(option => option.listingId === "requested-camera").length, 1, "repeated listing references render once");
+assert.equal(repeatedListing.find(option => option.listingId === "requested-camera").optionType, "requested", "an explicitly requested line wins over a duplicate alternative reference");
 assert.equal(plannerAlternativeCards(result, 4).length, 0, "stale generations cannot produce cards");
 assert.equal(plannerAlternativeCards({ ...result, enquiry: { ...result.enquiry, stockVerified: false } }, 3).length, 0, "combined stock must pass");
 assert.equal(plannerAlternativeCards({ ...result, cards: [{ item: { ...item, availableUnits: 0 } }] }, 3).length, 0);

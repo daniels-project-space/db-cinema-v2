@@ -19,6 +19,7 @@ const checkout = h.load('convex/checkout.ts');
 const scheduled = [];
 let failures = 0;
 let inventoryRetries = 0;
+let exposureReview = false;
 let confirmations = 0;
 let trackedPurchases = 0;
 let stockRefreshes = 0;
@@ -45,7 +46,7 @@ const ctx = {
   },
   runMutation: async (ref) => {
     if (ref === 'bookings.recordPaidCheckoutReceipt') return { recorded: true, awaitingVerification:true, checkoutPaidAt:Date.now(), requiresSavedCard:false };
-    if (ref === 'bookings.confirm') { confirmations++; return booking.idVerifyStatus === 'verified' ? { awaitingInventoryReview: inventoryRetries > 0 } : { awaitingVerification:true }; }
+    if (ref === 'bookings.confirm') { confirmations++; return booking.idVerifyStatus === 'verified' ? { awaitingInventoryReview: inventoryRetries > 0, awaitingExposureReview: exposureReview } : { awaitingVerification:true }; }
     if (ref === 'bookings.markVerificationConfirmationFailure') { failures++; return true; }
     if (ref === 'analytics.track') { trackedPurchases++; return true; }
     throw new Error(`Unexpected mutation ${ref}`);
@@ -162,5 +163,18 @@ async function quietExpectedError(run) {
   assert.equal(booking.status,'pending_verification');assert.equal(booking.paidConfirmedAt,undefined);
   assert.equal(trackedPurchases,beforePaidPending.trackedPurchases,'Reconciliation cannot record purchase analytics before approval');
   assert.equal(stockRefreshes,beforePaidPending.stockRefreshes+2,'Webhook and reconciliation both make the paid-pending reservation visible, then check stock');
+
+  booking.idVerifyStatus = 'verified';
+  exposureReview = true;
+  const beforeExposure = { scheduled: scheduled.length, failures, trackedPurchases, confirmations };
+  await checkout.confirmAfterVerification.handler(ctx, { bookingId: booking._id, attempt: 3 });
+  const exposurePage = await checkout.finalize.handler(ctx, { sessionId: 'cs_confirmation_fixture' });
+  assert.deepEqual(exposurePage, { bookingId: booking._id, paid: true, verificationPending: true, originalRentalCheckout: true });
+  await checkout.stripeWebhook.handler(ctx, { body: 'fixture-event', sig: 'fixture-signature' });
+  assert.equal((await checkout.reconcilePendingPayments.handler(reconcileCtx, {})).confirmed, 0);
+  assert.equal(confirmations, beforeExposure.confirmations + 4, 'provider replay, checkout, scheduled callback and payment reconciliation share the same gate');
+  assert.equal(trackedPurchases, beforeExposure.trackedPurchases, 'a successful payment in exposure review is not counted as a confirmed rental');
+  assert.equal(scheduled.length, beforeExposure.scheduled, 'business review does not trigger provider retries');
+  assert.equal(failures, beforeExposure.failures, 'review is not misclassified as a provider failure');
   console.log('PASS paid Didit confirmation recovery: Manager reservation acknowledgement gates live stock confirmation; transient retries, bounded stock retries, no false purchase analytics, exhausted-retry alert and strict Stripe booking binding. Synthetic Stripe fixture only.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

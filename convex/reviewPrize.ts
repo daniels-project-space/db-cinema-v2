@@ -1,5 +1,6 @@
 import { encoreGate, loyaltyProgress, unlockLoyalty } from "./lib/loyalty";
 import { REVIEW_PRIZE_GBP } from "../shared/reviewPrize";
+import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import {
   query,
   mutation,
@@ -110,7 +111,7 @@ export const mine = query({
           .filter((b) => owns(b) && b.status === "returned" && !customerReviewGate(b))
           .map(async (b) => ({
             _id: b._id,
-            title: b.lineItems.map((l) => l.title).join(", "),
+            title: b.lineItems.map((l) => displayListingTitle(l.title)).join(", "),
             settled: await settled(ctx, b),
             review: await ctx.db
               .query("reviews")

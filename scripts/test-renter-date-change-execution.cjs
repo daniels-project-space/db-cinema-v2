@@ -67,19 +67,40 @@ const originalReservation = put("reservations", {
   });
   assert.equal(preview.ok, true, "renter preview confirms current shared stock before request submission");
 
-  const request = put("rental_change_requests", {
-    requestId: "renter-date-change-0001",
-    accountId: account._id,
+  const submission = {
+    token: "renter-date-session",
     bookingId: booking._id,
+    requestId: "renter-date-change-0001",
     kind: "dates",
     detail: "Please move the booking dates.",
-    messageId: "message-date-change",
-    createdAt: Date.now(),
-    requestedStart,
-    requestedEnd: requestedStart + day,
-    requestedSnapshot: preview.controlsSnapshot,
-    status: "pending",
+    proposedStart: requestedStart,
+  };
+  const reviewedSubmission = { ...submission, displayedDatePreview: { end: preview.end, snapshot: preview.controlsSnapshot } };
+  booking.lineItems[0].end += day;
+  originalReservation.end += day;
+  const changedPreview = await operations.renterReschedulePreview.handler(ctx, {
+    token: submission.token, bookingId: booking._id, start: requestedStart, reason: submission.detail,
   });
+  assert.equal(changedPreview.end, preview.end + day, "A concurrent extension changes the proposed return date");
+  assert.notEqual(changedPreview.controlsSnapshot, preview.controlsSnapshot);
+  await assert.rejects(requests.submit.handler(ctx, reviewedSubmission), /choose a start date/i,
+    "The reviewed date cannot silently submit the later return from a different booking snapshot");
+  await assert.rejects(requests.submit.handler(ctx, submission), /choose a start date/i,
+    "A new date change requires an actual reviewed snapshot");
+  assert.equal((tables.get("rental_change_requests") ?? []).length, 0, "Neither rejected request creates a pending change");
+  assert.equal((tables.get("messages") ?? []).length, 0, "Neither rejected request posts a chat message");
+  booking.lineItems[0].end -= day;
+  originalReservation.end -= day;
+  await assert.rejects(requests.submit.handler(ctx, { ...reviewedSubmission, displayedDatePreview: { ...reviewedSubmission.displayedDatePreview, end: preview.end + day } }),
+    /choose a start date/i, "The same booking snapshot cannot submit a different projected return date");
+  const result = await requests.submit.handler(ctx, reviewedSubmission);
+  const request = tables.get("rental_change_requests").find(row => row.messageId === result.messageId);
+  assert.equal(request.requestedEnd, preview.end);
+  assert.equal(request.requestedSnapshot, preview.controlsSnapshot);
+  assert.deepEqual(await requests.submit.handler(ctx, reviewedSubmission), result, "The same reviewed request replays its original receipt");
+  assert.deepEqual(await requests.submit.handler(ctx, submission), result, "An older client can retrieve its exact recorded receipt");
+  await assert.rejects(requests.submit.handler(ctx, { ...reviewedSubmission, displayedDatePreview: { end: changedPreview.end, snapshot: changedPreview.controlsSnapshot } }),
+    /different change/, "A replay cannot change the originally reviewed snapshot");
 
   await assert.rejects(operations.reschedule.handler(ctx, {
     token: "wrong-token",
@@ -171,7 +192,7 @@ const originalReservation = put("reservations", {
     reason: "Approved date change.",
     expectedSnapshot: request.requestedSnapshot,
   });
-  assert.deepEqual(applied, { ok: true }, "the exact approved request applies after fresh shared stock confirms availability");
+  assert.deepEqual(applied, { ok: true, status: "applied" }, "the exact approved request applies after fresh shared stock confirms availability");
   assert.deepEqual(booking.lineItems.map(line => [line.start, line.end]), [[requestedStart, requestedStart + day]],
     "the booking receives the approved date window");
   assert.equal(originalReservation.status, "cancelled", "the old allocation is released only after new availability passes");
@@ -183,7 +204,7 @@ const originalReservation = put("reservations", {
   assert.equal(booking.rmv2SyncStatus, "pending", "the rental-manager calendar sync is queued after the date change");
   assert.equal(booking.rmv2Revision, 1, "the rental-manager calendar revision advances once");
   const messageCount = tables.get("messages").filter(row => row.bookingId === booking._id).length;
-  await operations.reschedule.handler(ctx, {
+  const replay = await operations.reschedule.handler(ctx, {
     token: process.env.ADMIN_TOKEN,
     bookingId: booking._id,
     changeRequestId: request._id,
@@ -191,6 +212,7 @@ const originalReservation = put("reservations", {
     reason: "Approved date change.",
     expectedSnapshot: request.requestedSnapshot,
   });
+  assert.deepEqual(replay, applied, "a replay returns the same applied status");
   assert.equal(tables.get("reservations").filter(row => row.bookingId === booking._id && row.status === "confirmed").length, 1,
     "a successful replay does not duplicate the active stock allocation");
   assert.equal(booking.rmv2Revision, 1, "an applied replay does not queue another calendar revision");

@@ -52,7 +52,13 @@ h.put('sessions',{token:'foreign-renter-token',accountId:foreign._id,expiresAt:n
     return new Response(JSON.stringify({status:'success',value}),{headers:{'content-type':'application/json'}});
   };
   try{
-    const request=token=>{const req=new Request(`https://dbcinemarentals.com/api/invoice/${booking._id}`,{headers:token?{authorization:`Bearer ${token}`}:{}});req.nextUrl=new URL(req.url);return req;};
+    const request = (token, search = {}) => {
+      const url = new URL(`https://dbcinemarentals.com/api/invoice/${booking._id}`);
+      for (const [name,value] of Object.entries(search)) url.searchParams.set(name,value);
+      const req = new Request(url, {headers:token?{authorization:`Bearer ${token}`}:{}});
+      req.nextUrl = url;
+      return req;
+    };
     const params={params:Promise.resolve({id:booking._id})};
     assert.equal((await GET(request(undefined),params)).status,403,'The actual PDF route denies a request without credentials');
     assert.equal((await GET(request(writeToken),params)).status,403,'The actual PDF route denies an admin with only payments:write');
@@ -62,6 +68,17 @@ h.put('sessions',{token:'foreign-renter-token',accountId:foreign._id,expiresAt:n
     assert.equal(response.headers.get('content-type'),'application/pdf');
     assert.equal(response.headers.get('cache-control'),'private, no-store');
     assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0,5).toString(),'%PDF-','The route returns a rendered PDF document');
+    const scope = {expectedAccountId:owner._id};
+    assert.equal((await GET(request(readToken,scope),params)).status,200,'The signed-in selected-account shortcut renders a private invoice');
+    assert.equal((await GET(request(readToken,{expectedAccountId:foreign._id}),params)).status,403,'Changing the quoted account cannot fetch the same invoice');
+    assert.equal((await GET(request('owner-renter-token',scope),params)).status,403,'The private Gaffer shortcut requires an admin billing session');
+    assert.equal((await GET(request(undefined,{...scope,token:readToken}),params)).status,403,'The scoped shortcut accepts credentials only in the header');
+    assert.equal((await GET(request(readToken,{...scope,phase:'return'}),params)).status,403,'The invoice shortcut cannot be repurposed as a different document request');
+    await h.db.patch(booking._id,{accountId:foreign._id});
+    try {
+      assert.equal((await GET(request(readToken,scope),params)).status,403,'A reassigned rental cannot satisfy the previously selected account scope');
+    } finally { await h.db.patch(booking._id,{accountId:owner._id}); }
+
   }finally{global.fetch=originalFetch;fs.rmSync(dir,{recursive:true,force:true});}
   await sessions.revoke.handler(ctx,{tokenDigest:hash(readToken)});
   assert.equal(await bookings.invoiceData.handler(ctx,{bookingId:booking._id,token:readToken}),null,'Revoking a billing session removes invoice detail access');

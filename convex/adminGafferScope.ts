@@ -1,26 +1,30 @@
-import { internalQuery } from "./_generated/server";
+import { internalQuery, type QueryCtx } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { v } from "convex/values";
 import { checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerReadSession } from "./adminAccountSessionV2";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
 
+export async function assertAdminGafferRentalScope(ctx: QueryCtx, args: { token: string; accountId: Id<"accounts">; bookingId: Id<"bookings">; includeArchive: boolean }) {
+  const customerScope = process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled";
+  const rentalScope = process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled";
+  const paymentScope = process.env.ADMIN_SESSION_BILLING_PORTAL_V2 === "enabled";
+  const verificationScope = args.includeArchive && process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled";
+  if (customerScope || rentalScope || paymentScope || verificationScope) {
+    if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
+    await assertCustomerReadSession(ctx, args.token);
+    await assertAdminScopeSession(ctx, args.token, "rentals:read");
+    if (customerScope || paymentScope) await assertAdminScopeSession(ctx, args.token, "payments:read");
+    if (args.includeArchive && (customerScope || verificationScope)) await assertAdminScopeSession(ctx, args.token, "verification:read");
+  } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
+  const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
+  if (!booking || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+  return booking;
+}
+
 export const recheck = internalQuery({
   args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), includeArchive: v.boolean() },
-  handler: async (ctx, args) => {
-    const customerScope = process.env.ADMIN_SESSION_CUSTOMER_READ_V2 === "enabled";
-    const rentalScope = process.env.ADMIN_SESSION_RENTAL_CASES_V2 === "enabled";
-    const paymentScope = process.env.ADMIN_SESSION_BILLING_PORTAL_V2 === "enabled";
-    const verificationScope = args.includeArchive && process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled";
-    if (customerScope || rentalScope || paymentScope || verificationScope) {
-      if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
-      await assertCustomerReadSession(ctx, args.token);
-      await assertAdminScopeSession(ctx, args.token, "rentals:read");
-      if (customerScope || paymentScope) await assertAdminScopeSession(ctx, args.token, "payments:read");
-      if (args.includeArchive && (customerScope || verificationScope)) await assertAdminScopeSession(ctx, args.token, "verification:read");
-    } else if (!checkAdminToken(args.token)) throw Error("unauthorized");
-    const [account, booking] = await Promise.all([ctx.db.get(args.accountId), ctx.db.get(args.bookingId)]);
-    if (!await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
-  },
+  handler: async (ctx, args) => { await assertAdminGafferRentalScope(ctx, args); },
 });
 
 export const encoreAction = internalQuery({

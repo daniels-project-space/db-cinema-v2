@@ -38,9 +38,10 @@ const lines = [{
 const ctx = { db: h.db };
 let mailResult = true;
 const deliveries = [];
+let beforeTrackedMail;
 h.setMock("./lib/mailer", {
   sendMail: async (message) => { deliveries.push(message); return mailResult; },
-  sendBusinessMailTracked: async (message) => { deliveries.push(message); return { sent: mailResult, ambiguous: false }; },
+  sendBusinessMailTracked: async (message) => { if(beforeTrackedMail){const run=beforeTrackedMail;beforeTrackedMail=undefined;await run(message);}deliveries.push(message); return { sent: mailResult, ambiguous: false }; },
 });
 const mail = h.load("convex/checkoutRecoveryMail.ts");
 const worker = {
@@ -234,9 +235,20 @@ const runDue = () => mail.processDue.handler(worker, {});
   const legacyRetry = h.put("checkout_recoveries", { accountId: retryOwner._id, lines, state: "waiting", followupStage: "day_one", updatedAt: now - 2 * 86400000, dueAt: now, expiresAt: now + 86400000, emailFollowupConsentAt: now - 2 * 86400000, attempts: 1 });
   assert.equal(await recovery._claim.handler(ctx, { id: legacyRetry._id }), null, "A legacy retry with an unknown first-attempt time fails closed");
   assert.equal(legacyRetry.state, "ambiguous", "A legacy attempt without initiation time is never blindly retried");
+  assert.equal(recovery._finish.args.dispatchStartedAt.isOptional,"optional","An in-flight pre-boundary worker can still submit its old finish argument shape");
+  const markerlessFinish=h.put("checkout_recoveries",{accountId:retryOwner._id,lines,state:"waiting",followupStage:"day_one",updatedAt:now,dueAt:now+60000,expiresAt:now+86400000,emailFollowupConsentAt:now,leaseUntil:now+60000,attempts:1});
+  await recovery._finish.handler(ctx,{id:markerlessFinish._id,leaseUntil:markerlessFinish.leaseUntil,sent:true,stage:"day_one",updatedAt:markerlessFinish.updatedAt,emailFollowupConsentAt:markerlessFinish.emailFollowupConsentAt});
+  assert.equal(markerlessFinish.followupStage,"week_one","A legacy markerless finish advances only its matching old lease");
+  const markedFinish=h.put("checkout_recoveries",{accountId:retryOwner._id,lines,state:"waiting",followupStage:"day_one",updatedAt:now,dueAt:now+60000,expiresAt:now+86400000,emailFollowupConsentAt:now,leaseUntil:now+60000,dispatchStartedAt:now+1,attempts:1});
+  await recovery._finish.handler(ctx,{id:markedFinish._id,leaseUntil:markedFinish.leaseUntil,sent:true,stage:"day_one",updatedAt:markedFinish.updatedAt,emailFollowupConsentAt:markedFinish.emailFollowupConsentAt});
+  assert.equal(markedFinish.followupStage,"day_one","A markerless old caller cannot finish a row already owned by the new dispatch protocol");
+  assert.equal(markedFinish.dispatchStartedAt,now+1);
+  const staleWorkerDispatch=await recovery._beginDispatch.handler(ctx,lease);
+  assert(staleWorkerDispatch,"A worker establishes its durable dispatch boundary before completion");
+  assert.equal(await recovery._beginDispatch.handler(ctx,lease),null,"The same active lease cannot cross the email dispatch boundary twice");
   await recovery.sync.handler(ctx, { token: "race", lines: [{ ...raceLines[0], pickupTime: "20:00" }], emailFollowupConsent: true, basketVersion:JSON.stringify([String(raceId),(await h.db.get(raceId)).basketRevision??0]) });
   assert.equal(await recovery._ready.handler(ctx, lease), false, "Basket edits fence an already claimed delivery");
-  await recovery._finish.handler(ctx, { id: raceId, leaseUntil: lease.leaseUntil, sent: true, stage: lease.stage, updatedAt: lease.updatedAt, emailFollowupConsentAt: lease.emailFollowupConsentAt });
+  await recovery._finish.handler(ctx, { id: raceId, leaseUntil: lease.leaseUntil, sent: true, stage: lease.stage, updatedAt: lease.updatedAt, emailFollowupConsentAt: lease.emailFollowupConsentAt,dispatchStartedAt:staleWorkerDispatch.dispatchStartedAt });
   assert.equal((await h.db.get(raceId)).followupStage, "day_one", "Stale worker completion cannot consume edited work");
   assert.equal((await h.db.get(raceId)).accountId, raceOwner._id);
 
@@ -267,6 +279,73 @@ const runDue = () => mail.processDue.handler(worker, {});
   };
   assert.equal((await mail.processDue.handler(racingWorker, {})).sent, 0, "A paid booking that appears between claim and readiness is not emailed");
   assert.equal(deliveries.length, sentBeforePaymentRace, "The email transport is not invoked after the payment race is detected");
+
+  const unsubscribeBoundaryOwner=makeAccount("unsubscribe-boundary@example.invalid","unsubscribe-boundary");
+  const unsubscribeBoundaryId=await recovery.sync.handler(ctx,{token:"unsubscribe-boundary",lines,emailFollowupConsent:true});
+  now=(await h.db.get(unsubscribeBoundaryId)).dueAt;
+  const sentBeforeUnsubscribeBoundary=deliveries.length;
+  const unsubscribeAfterReadyWorker={...worker,runQuery:async(ref,args)=>{
+    if(ref.endsWith("._due"))return [await h.db.get(unsubscribeBoundaryId)];
+    const result=await worker.runQuery(ref,args);
+    if(ref.endsWith("._ready")&&result)await recovery.disableFollowups.handler(ctx,{token:"unsubscribe-boundary",id:unsubscribeBoundaryId});
+    return result;
+  }};
+  assert.equal((await mail.processDue.handler(unsubscribeAfterReadyWorker,{})).sent,0,"An unsubscribe committed after the preflight query but before the atomic dispatch boundary suppresses the email");
+  assert.equal(deliveries.length,sentBeforeUnsubscribeBoundary,"No provider call occurs when unsubscribe wins the dispatch race");
+  assert.equal((await h.db.get(unsubscribeBoundaryId)).emailFollowupConsentAt,undefined);
+
+  const paymentBoundaryOwner=makeAccount("payment-boundary@example.invalid","payment-boundary");
+  const paymentBoundaryId=await recovery.sync.handler(ctx,{token:"payment-boundary",lines,emailFollowupConsent:true});
+  now=(await h.db.get(paymentBoundaryId)).dueAt;
+  const sentBeforePaymentBoundary=deliveries.length;
+  const paymentAfterReadyWorker={...worker,runQuery:async(ref,args)=>{
+    if(ref.endsWith("._due"))return [await h.db.get(paymentBoundaryId)];
+    const result=await worker.runQuery(ref,args);
+    if(ref.endsWith("._ready")&&result)h.put("bookings",{accountId:paymentBoundaryOwner._id,guestEmail:paymentBoundaryOwner.email,lineItems:lines,status:"confirmed"});
+    return result;
+  }};
+  assert.equal((await mail.processDue.handler(paymentAfterReadyWorker,{})).sent,0,"A paid rental appearing after preflight but before dispatch suppresses stale basket email");
+  assert.equal(deliveries.length,sentBeforePaymentBoundary,"The provider is not called when booking completion wins the dispatch race");
+
+  const dispatchWonOwner=makeAccount("dispatch-won@example.invalid","dispatch-won");
+  const dispatchWonId=await recovery.sync.handler(ctx,{token:"dispatch-won",lines,emailFollowupConsent:true});
+  now=(await h.db.get(dispatchWonId)).dueAt;
+  beforeTrackedMail=async()=>{
+    const row=await h.db.get(dispatchWonId);
+    assert(Number.isSafeInteger(row.dispatchStartedAt),"The atomic dispatch marker exists before the transport is invoked");
+    assert.equal(await recovery.disableFollowups.handler(ctx,{token:"dispatch-won",id:dispatchWonId}),true,"Unsubscribe after dispatch has begun stops later reminder stages");
+  };
+  const sentBeforeDispatchWon=deliveries.length;
+  const dispatchWonWorker={...worker,runQuery:(ref,args)=>ref.endsWith("._due")?Promise.resolve([h.db.get(dispatchWonId)]).then(rows=>Promise.all(rows)):worker.runQuery(ref,args)};
+  assert.equal((await mail.processDue.handler(dispatchWonWorker,{})).sent,1,"The dispatch boundary winning first allows the already-started email to finish");
+  assert.equal(deliveries.length,sentBeforeDispatchWon+1);
+  assert.equal((await h.db.get(dispatchWonId)).followupStage,"complete","An unsubscribe during the in-flight provider call prevents the week-one follow-up");
+
+  const crashOwner=makeAccount("dispatch-crash@example.invalid","dispatch-crash");
+  const crashId=await recovery.sync.handler(ctx,{token:"dispatch-crash",lines,emailFollowupConsent:true});
+  const crashRow=await h.db.get(crashId);now=crashRow.dueAt;
+  const sentBeforeCrash=deliveries.length;
+  let crashAfterBoundary=true;
+  let duplicateCrashBoundary=null;
+  const crashingDispatchWorker={...worker,runQuery:(ref,args)=>ref.endsWith("._due")?Promise.resolve([h.db.get(crashId)]).then(rows=>Promise.all(rows)):worker.runQuery(ref,args),runMutation:async(ref,args)=>{
+    const result=await worker.runMutation(ref,args);
+    if(ref.endsWith("._beginDispatch")&&crashAfterBoundary){crashAfterBoundary=false;duplicateCrashBoundary=await recovery._beginDispatch.handler(ctx,args);throw Error("simulated worker exit after durable dispatch claim");}
+    return result;
+  }};
+  await mail.processDue.handler(crashingDispatchWorker,{});
+  assert.equal(deliveries.length,sentBeforeCrash,"A crash immediately after the boundary does not fabricate a provider receipt");
+  assert(Number.isSafeInteger(crashRow.dispatchStartedAt),"The durable boundary survives a worker crash before the transport call");
+  assert.equal(duplicateCrashBoundary,null,"A replay of the same lease cannot cross dispatch twice");
+  const originalAttemptStartedAt=crashRow.attemptStartedAt;
+  const stableCrashKey=`dbc-checkout-recovery-${crashId}-day_one-${crashRow.emailFollowupConsentAt}-${crashRow.updatedAt}`;
+  now=crashRow.leaseUntil;
+  const crashRetryWorker={...worker,runQuery:(ref,args)=>ref.endsWith("._due")?Promise.resolve([h.db.get(crashId)]).then(rows=>Promise.all(rows)):worker.runQuery(ref,args)};
+  beforeTrackedMail=async()=>assert.equal((await h.db.get(crashId)).attemptStartedAt,originalAttemptStartedAt,"A reclaimed lease preserves the original idempotency window");
+  const savedConsoleError=console.error;console.error=()=>{};
+  let crashRetry;
+  try{crashRetry=await mail.processDue.handler(crashRetryWorker,{});}finally{console.error=savedConsoleError;}
+  assert.equal(crashRetry.sent,1,"A crash before the provider call recovers through the bounded lease retry");
+  assert.equal(deliveries.at(-1).deliveryKey,stableCrashKey,"Crash recovery reuses the same provider idempotency key");
 
   const optOutOwner = makeAccount("optout@example.invalid", "optout");
   const optOutId = await recovery.sync.handler(ctx, { token: "optout", lines, emailFollowupConsent: true });

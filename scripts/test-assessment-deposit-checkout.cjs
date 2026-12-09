@@ -20,9 +20,9 @@ class StripeFixture {
   creates++;captured.push(params);
   const paymentTypes = stripeIgnoresExclusions ? ['card','revolut_pay'] :
    ['card','revolut_pay','amazon_pay'].filter(method => !params.excluded_payment_method_types?.includes(method));
-  const s={id:'cs-fixture-'+creates,status:'open',payment_status:'unpaid',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata,payment_method_types:paymentTypes};
+  const s={id:'cs-fixture-'+creates,mode:params.mode,customer:params.customer,status:'open',payment_status:'unpaid',url:'https://fixture.invalid/payment/'+creates,metadata:params.metadata,payment_method_types:paymentTypes};
   sessions.set(s.id,s);return s;
- },retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}},
+ },retrieve:async id=>{retrieves++;if(transportError)throw Error('Unknown provider outcome');const s=sessions.get(id);return {...s,status:id==='cs-older-standalone' ? s.status : sessionStatus,...(sessionMismatch?{metadata:{bookingId:'wrong-booking'}}:{})}},
  expire:async id=>{
   trace.push('stripe.sessions.expire');
   const session=sessions.get(id);
@@ -196,9 +196,29 @@ StripeFixture.prototype.prices={list:async()=>({data:[{id:'price_fixture',unit_a
   const stale={...signup,expectedTotalDue:signup.expectedTotalDue-20},bookingsBefore=(h.tables.get('bookings')??[]).length,accountsBefore=(h.tables.get('accounts')??[]).length,membershipsBefore=(h.tables.get('membership_checkouts')??[]).length,createsBefore=creates;
   await assert.rejects(startWithPhoto(ctx,stale),/rental total has changed/);
   assert.equal((h.tables.get('bookings')??[]).length,bookingsBefore);assert.equal((h.tables.get('accounts')??[]).length,accountsBefore);assert.equal((h.tables.get('membership_checkouts')??[]).length,membershipsBefore);assert.equal(creates,createsBefore);
+  let olderCheckout;
+  if (signedIn) {
+   const account = h.tables.get('accounts').find(row => row.email === email);
+   olderCheckout = h.put('membership_checkouts', {
+    accountId: account._id, tier: 'pro', intro: 'trial', termsVersion: selectedMembership.termsVersion,
+    requestId: 'earlier-standalone-membership-fixture', state: 'open', sessionId: 'cs-older-standalone',
+    createdAt: Date.now() - 3_600_000, expiresAt: Date.now() - 600_000,
+   });
+   const olderSession = {
+    id: olderCheckout.sessionId, mode: 'subscription', currency: 'gbp', customer: account.stripeCustomerId,
+    status: 'open', payment_status: 'unpaid',
+    metadata: { membershipCheckoutId: olderCheckout._id, membershipTier: olderCheckout.tier, membershipTerms: olderCheckout.termsVersion },
+   };
+   sessions.set(olderSession.id, olderSession);
+   await assert.rejects(startWithPhoto(ctx, signup), error => error.data?.code === 'MEMBERSHIP_CHECKOUT_PENDING');
+   assert.equal(creates, createsBefore, 'The same account cannot open a combined payment while an older membership Session is unresolved');
+   assert.equal((h.tables.get('bookings') ?? []).length, bookingsBefore, 'Membership recovery runs before a rental is created');
+   olderSession.status = 'expired';
+  }
   const normalMutation=ctx.runMutation;let guardTested=false;
   ctx.runMutation=async(ref,input)=>{if(ref==='bookings.createPending'){guardTested=true;await assert.rejects(normalMutation(ref,{...input,securityWaiverReason:'membership_checkout'}),/deposit exemption/);}return normalMutation(ref,input)};
   try{await startWithPhoto(ctx,{...signup,idVerifyStatus:'verified',verificationProvider:'manual'});}finally{ctx.runMutation=normalMutation;}
+  if (olderCheckout) assert.equal(olderCheckout.state, 'expired', 'Stripe-confirmed expiry frees combined checkout to continue');
   assert(guardTested);const params=captured.at(-1),booking=h.tables.get('bookings').at(-1);
   assertCardOnly(params,'subscription');
   assert.equal(booking.idVerifyStatus,'required','Every new checkout begins with Didit verification required');assert.equal(booking.verificationProvider,'didit','The pending booking cannot choose an alternate verification provider');

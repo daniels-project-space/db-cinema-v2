@@ -413,7 +413,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal((await requests.context.handler(ctx, deliveryView)).locked, true, 'An unresolved delivery request blocks conflicting renter changes');
   assert.equal((await requests.list.handler(ctx, { ...deliveryAdmin, admin: true, paginationOpts: { numItems: 30, cursor: null } })).page.find(row => row._id === deliveryRequest._id).requestedDeliveryLegs, 'one_way', 'The admin review card receives the requested delivery type');
   assert.doesNotMatch(tables.get('messages').at(-1).text, /Private Road|SW1A 1AA/, 'Exact renter address is not copied into chat');
-  await assert.rejects(requests.submit.handler(ctx, { ...deliveryView, requestId: 'delivery-request-conflict-0001', kind: 'dates', detail: 'Move this rental to Friday.', proposedStart: Date.UTC(2030, 1, 2) }), /already awaiting the team/);
+  await assert.rejects(requests.submit.handler(ctx, { ...deliveryView, requestId: 'delivery-request-conflict-0001', kind: 'dates', detail: 'Move this rental to Friday.', proposedStart: Date.UTC(2030, 1, 2), displayedDatePreview: { end: Date.UTC(2030, 1, 3), snapshot: 'fixture-snapshot' } }), /already awaiting the team/);
   await requests.review.handler(ctx, { ...deliveryAdmin, id: deliveryRequest._id, decision: 'approved', note: 'We will prepare the requested one-way delivery quote.' });
   assert.equal(deliveryRequest.status, 'approved', 'Only a staff decision approves the delivery request');
   assert.match(tables.get('messages').at(-1).text, /approved your one-way delivery \(return in person at Trafalgar Square\) request for a price quote/i);
@@ -497,7 +497,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal(pendingDiditBooking.status, 'pending_verification', 'Request approval alone does not bypass the guarded settlement action');
 
   const requestedStart = Date.UTC(2030, 0, 4);
-  await requests.submit.handler(ctx, { ...view, requestId: 'request-review-00001', kind: 'dates', detail: 'Reschedule all items together to 2030-01-04. Reason: Could we move the rental to Friday?', proposedStart: requestedStart });
+  await requests.submit.handler(ctx, { ...view, requestId: 'request-review-00001', kind: 'dates', detail: 'Reschedule all items together to 2030-01-04. Reason: Could we move the rental to Friday?', proposedStart: requestedStart, displayedDatePreview: { end: requestedStart + 86400000, snapshot: 'fixture-snapshot' } });
   const first = tables.get('rental_change_requests').find(row=>row.requestId==='request-review-00001');
   assert.equal(first.status, 'pending');
   assert.equal(first.requestedStart, requestedStart, 'The exact renter-selected collection date is stored');
@@ -874,7 +874,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const combinedBooking=put('bookings',{accountId:combinedOwner._id,guestEmail:combinedOwner.email,status:'confirmed',...diditApproval,lineItems:[{listingId:'combined-camera',title:'Camera kit',start:combinedStart,end:combinedStart+86400000,qty:1,pickupTime:'10:00',returnTime:'18:00'}],total:65});
   const combinedRequest=put('rental_change_requests',{bookingId:combinedBooking._id,accountId:combinedOwner._id,kind:'dates',detail:'Move the rental to the requested date.',requestId:'combined-date-request-0001',createdAt:Date.now(),messageId:'combined-date-message',status:'pending',requestedStart:combinedStart+2*86400000,requestedEnd:combinedStart+3*86400000,requestedSnapshot:'fixture-snapshot'});
   const combinedArgs={token:process.env.ADMIN_TOKEN,bookingId:combinedBooking._id,id:combinedRequest._id,note:'Approved after checking the requested dates and availability.'};
-  let combinedApplyAttempts=0, failCombinedApply=true;
+  let combinedApplyAttempts=0, failCombinedApply=true, stagedDateStatus;
   const combinedCtx={
     runMutation:async(ref,args)=>{
       if(ref==='rentalRequests.review')return requests.review.handler(ctx,args);
@@ -882,6 +882,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
         combinedApplyAttempts++;
         assert.equal(args.expectedSnapshot,combinedRequest.requestedSnapshot,'Approve-and-apply carries the renter-approved snapshot on every attempt');
         if(failCombinedApply){failCombinedApply=false;throw Error('fixture availability interruption');}
+        if (stagedDateStatus) return { status: stagedDateStatus, operationId: "fixture-date-change" };
         await db.patch(combinedBooking._id,{lineItems:combinedBooking.lineItems.map(line=>({...line,start:args.start,end:args.start+86400000}))});
         await db.patch(combinedRequest._id,{execution:{operation:'reschedule',status:'applied',startedAt:Date.now(),appliedAt:Date.now(),detail:'Dates and rental calendar updated.'}});
         return{ok:true};
@@ -900,12 +901,19 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   await assert.rejects(requests.approveAndApply.handler(combinedCtx,combinedArgs),/fixture availability interruption/,'If apply fails, the explicit approval remains saved for recovery');
   assert.equal(combinedRequest.status,'approved');assert.equal(combinedRequest.execution,undefined);assert.equal(combinedBooking.lineItems[0].start,combinedOriginalStart,'Failed availability application leaves the booking untouched');
   assert.equal(tables.get('messages').filter(message=>message.bookingId===combinedBooking._id).length,1,'Approval is communicated once even when apply needs recovery');
+  for (const [stockStatus, approvalStatus] of [["pending", "processing"], ["needs_review", "needs_review"]]) {
+    stagedDateStatus = stockStatus;
+    const stagedResult = await requests.approveAndApply.handler(combinedCtx, combinedArgs);
+    assert.equal(stagedResult.status, approvalStatus);
+    assert.equal(combinedBooking.lineItems[0].start, combinedOriginalStart, "A pending or reviewed stock check cannot confirm the new dates");
+  }
+  stagedDateStatus = undefined;
   const combinedResult=await requests.approveAndApply.handler(combinedCtx,combinedArgs);
   assert.deepEqual(combinedResult,{status:'applied',detail:'Dates and rental calendar updated.'});
   assert.equal(combinedBooking.lineItems[0].start,combinedRequest.requestedStart);
   assert.equal(combinedRequest.execution.status,'applied');
   await requests.approveAndApply.handler(combinedCtx,combinedArgs);
-  assert.equal(combinedApplyAttempts,2,'Retry applies once; a later replay returns the saved receipt');
+  assert.equal(combinedApplyAttempts,4,'The status checks leave the booking unchanged, and replay returns the saved applied receipt');
   assert.equal(tables.get('messages').filter(message=>message.bookingId===combinedBooking._id).length,1,'Approval retry never duplicates the renter reply');
 
   const failedApplyOwner=put('accounts',{email:'failed-apply-request@example.invalid'});
@@ -932,7 +940,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal(tables.get('messages').at(-1).meta.requestKind,'dates');assert.equal(tables.get('messages').at(-1).meta.outcome,'closed','The system message distinguishes a closed stale approval from an ordinary decline');
   assert.match(tables.get('messages').at(-1).text,/previously approved date-change request.*No change will be applied from this request/,'Renter receives a clear update without claiming any payment was refunded');
   assert.equal((await requests.context.handler(ctx,{token:'failed-apply-request-session',bookingId:failedApplyBooking._id})).locked,false,'Closing a failed request releases the renter change blocker');
-  await requests.submit.handler(ctx,{token:'failed-apply-request-session',bookingId:failedApplyBooking._id,requestId:'stale-date-request-0002',kind:'dates',detail:'Please move the rental to another available date.',proposedStart:combinedStart+4*86400000});
+  await requests.submit.handler(ctx,{token:'failed-apply-request-session',bookingId:failedApplyBooking._id,requestId:'stale-date-request-0002',kind:'dates',detail:'Please move the rental to another available date.',proposedStart:combinedStart+4*86400000,displayedDatePreview:{end:combinedStart+5*86400000,snapshot:'fixture-snapshot'}});
   assert.equal(tables.get('rental_change_requests').find(row=>row.requestId==='stale-date-request-0002').status,'pending','A fresh request can follow closure of the stale approval');
   await assert.rejects(requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:failedApplyBooking._id,id:failedApplyRequest._id,decision:'approved',note:'Retry the previously closed date request.'}),/already been reviewed/,'A closed request cannot be reopened by replaying approval');
 

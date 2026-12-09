@@ -10,6 +10,7 @@ export type CheckoutDraft = {
   agreed: boolean; deliveryAgreed: boolean; useAccountCredit?: boolean;
   securityConsentContext?: string | null;
   stage?: "01" | "02" | "03";
+  schedulePreference?: { basket: string; shared: boolean };
 };
 export function checkoutPaymentItems<T extends {
   listingId: string; title: string; start: string; end: string; total: number; deposit: number;
@@ -41,6 +42,10 @@ function fields(value: any): CheckoutDraft {
     ...(typeof value.useAccountCredit === "boolean" ? { useAccountCredit: value.useAccountCredit } : {}),
     agreed: value.agreed === true, deliveryAgreed: value.deliveryAgreed === true,
     ...(value.stage === "01" || value.stage === "02" || value.stage === "03" ? { stage: value.stage } : {}),
+    ...(typeof value.schedulePreference?.basket === "string" && value.schedulePreference.basket.length > 0 &&
+      value.schedulePreference.basket.length <= 8_000 && typeof value.schedulePreference.shared === "boolean"
+      ? { schedulePreference: { basket: value.schedulePreference.basket, shared: value.schedulePreference.shared } }
+      : {}),
     securityConsentContext: typeof value.securityConsentContext === "string" && value.securityConsentContext.length <= 4000
       ? value.securityConsentContext
       : null,

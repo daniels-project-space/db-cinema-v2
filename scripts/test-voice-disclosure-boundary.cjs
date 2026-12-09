@@ -14,6 +14,10 @@ assert.doesNotMatch(JSON.stringify(future), /13 Different Road|example\.invalid\
 assert.equal(future.rental.pickupArea, 'Trafalgar Square');
 assert.equal(future.rental.deliveryPostcode, 'SW1A 1AA');
 assert.equal(future.rental.customerPhone, '+44 7000 222222');
+const structuredContact = voicePublicContext({ nested: [{ deliveryPostcode: ' WC2N 5EJ ', 'Customer Phone': ' +44 7933 019849 ' }, { deliveryPostcode: ' SW1A 1AA ', 'Customer Phone': ' +44 7000 222222 ' }] });
+assert.doesNotMatch(JSON.stringify(structuredContact.nested[0]), unsafe, 'structured caller-field exceptions cannot forward the protected pickup postcode or staff phone');
+assert.deepEqual(structuredContact.nested[1], { deliveryPostcode: ' SW1A 1AA ', 'Customer Phone': ' +44 7000 222222 ' }, 'legitimate caller contact keeps its original formatting');
+
 const changedLocation = voicePublicContext({ businessAddress: 'Studio North', meetingPlace: 'The Blue Gallery', pickupLandmark: 'The Old Cinema', collectionLocation: 'North entrance', pickupArea: 'Trafalgar Square' });
 assert.doesNotMatch(JSON.stringify(changedLocation), /Studio North|Blue Gallery|Old Cinema|North entrance/, 'structured handover details stay hidden even when a changed address has no postcode or street number');
 assert.equal(changedLocation.pickupArea, 'Trafalgar Square');

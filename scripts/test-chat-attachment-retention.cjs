@@ -22,6 +22,8 @@ setMock("./renterPush", { queueRenterNotification: async () => {} });
 setMock("./adminPush", { queueOwnerNotification: async () => {}, acknowledgeOwnerNotificationPage: async () => {} });
 setMock("./rentalAccount", load("convex/lib/rentalAccount.ts"));
 const attachments = load("convex/chatAttachments.ts");
+const chat = load("convex/chat.ts");
+const emailInbox = load("convex/emailInbox.ts");
 const caseArchive = load("convex/lib/chatCaseArchive.ts");
 const cronJobs = load("convex/crons.ts").default.crons;
 const { postRentalMessage } = load("convex/lib/rentalChat.ts");
@@ -105,6 +107,26 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", retryFile.attempt._id)).collect()).filter(row => row.action === "retention_removed").length, 1, "a successful retry writes exactly one deletion audit");
   ctx.storage.delete = deleteStorage;
 
+  const repairAccount = put("accounts", { email: "repair-closure@example.invalid" });
+  const repairBooking = put("bookings", { accountId: repairAccount._id, status: "returned" });
+  const repaired = addAttachment({ account: repairAccount, booking: repairBooking });
+  const corruptAfterRepair = addAttachment({ account: repairAccount, booking: repairBooking, brokenBinding: true });
+  await attachments.purgeExpired.handler(ctx, {});
+  assert.equal(repaired.attempt.retentionNeedsReview, true, "A missing return timestamp must be reviewed");
+  assert(blobs.has(repaired.storageId), "An unknown retention deadline never deletes bytes");
+  repairBooking.returnedAt = old;
+  const readRetention = file => attachments.retention.handler(ctx, { token: "fixture-admin", id: file.attempt._id });
+  assert.equal((await readRetention(repaired)).expired, true);
+  assert.equal((await readRetention(repaired)).needsReview, false, "Verified closure clears the obsolete review state in admin");
+  assert.equal((await readRetention(corruptAfterRepair)).needsReview, true, "Closure alone cannot clear an invalid message binding");
+  await attachments.purgeExpired.handler(ctx, {});
+  assert.equal(repaired.attempt.status, "removed", "The sweep automatically retries a repaired record");
+  assert.equal(blobs.has(repaired.storageId), false);
+  assert.equal(corruptAfterRepair.attempt.status, "published");
+  assert(blobs.has(corruptAfterRepair.storageId));
+  await attachments.purgeExpired.handler(ctx, {});
+  assert.equal((await db.query("chat_attachment_actions").withIndex("by_attachment", q => q.eq("attachmentId", repaired.attempt._id)).collect()).filter(row => row.action === "retention_removed").length, 1);
+
   const expiredAccount = put("accounts", { email: "expired@example.invalid" });
   const expiredBooking = put("bookings", { accountId: expiredAccount._id, status: "returned", returnedAt: old });
   const expired = addAttachment({ account: expiredAccount, booking: expiredBooking });
@@ -148,16 +170,67 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   const closedSupport = addAttachment({ account: supportAccount, thread: supportThread, closedAt: old });
 
   const reopenedAccount = put("accounts", { email: "reopened@example.invalid" });
+  const recentClosure = now - 89 * day;
   const reopenedThread = put("chat_threads", {
     accountId: reopenedAccount._id,
     escalated: false,
-    updatedAt: old,
-    closedAt: old,
+    updatedAt: recentClosure,
+    closedAt: recentClosure,
   });
-  const reopenedSupport = addAttachment({ account: reopenedAccount, thread: reopenedThread, closedAt: old });
+  const reopenedSupport = addAttachment({ account: reopenedAccount, thread: reopenedThread, closedAt: recentClosure, createdAt: recentClosure - day });
   await postRentalMessage(ctx, { accountId: reopenedAccount._id, sender: "renter", text: "I have another question." });
   assert.equal(reopenedThread.closedAt, undefined, "A new message reopens a closed support conversation");
-  assert(reopenedThread.updatedAt > old, "Reopening advances the support inactivity clock");
+  assert(reopenedThread.updatedAt > recentClosure, "Reopening advances the support inactivity clock");
+  assert.equal(reopenedThread.expiredSupportAttachmentsThroughAt, undefined, "Reopening before expiry carries no expired cutoff");
+
+  const expiredReopenAccount = put("accounts", { email: "reopened-after-expiry@example.invalid" });
+  const exactSupportClosure = now - 90 * day;
+  const expiredReopenThread = put("chat_threads", { accountId: expiredReopenAccount._id, escalated: false, updatedAt: exactSupportClosure });
+  const expiredReopenedSupport = addAttachment({ account: expiredReopenAccount, thread: expiredReopenThread, closedAt: exactSupportClosure, createdAt: exactSupportClosure - day });
+  const expiredReopenToken = "expired-reopen-session";
+  put("sessions", { token: expiredReopenToken, accountId: expiredReopenAccount._id, expiresAt: now + 60_000 });
+  const downloadReopened = file => attachments.download.handler(ctx, { token: expiredReopenToken, admin: false, id: file.attempt._id });
+  await assert.rejects(downloadReopened(expiredReopenedSupport), /Attachment unavailable/);
+  await postRentalMessage(ctx, { accountId: expiredReopenAccount._id, sender: "renter", text: "I have a new question." });
+  assert.equal(expiredReopenThread.closedAt, undefined);
+  assert.equal(expiredReopenThread.expiredSupportAttachmentsThroughAt, exactSupportClosure, "An elapsed cutoff survives reopening at the exact 90-day boundary");
+  await assert.rejects(downloadReopened(expiredReopenedSupport), /Attachment unavailable/, "Reopening cannot restore access to expired bytes");
+  const newSupportFile = addAttachment({ account: expiredReopenAccount });
+  await downloadReopened(newSupportFile);
+
+  expiredReopenThread.closedAt = now;
+  await chat.importGuestHistory.handler(ctx, { token: expiredReopenToken, requestId: "guest_retention_test_0001", transcript: "Transferred chat." });
+  assert.equal(expiredReopenThread.closedAt, undefined);
+  assert.equal(expiredReopenThread.expiredSupportAttachmentsThroughAt, exactSupportClosure, "Guest import preserves an earlier cutoff when reopening before the new expiry");
+  await assert.rejects(downloadReopened(expiredReopenedSupport), /Attachment unavailable/);
+  await downloadReopened(newSupportFile);
+
+  const guestAccount = put("accounts", { email: "guest-reopen@example.invalid" });
+  const guestThread = put("chat_threads", { accountId: guestAccount._id, escalated: false, updatedAt: old });
+  const guestFile = addAttachment({ account: guestAccount, thread: guestThread, closedAt: old, createdAt: old - day });
+  const guestToken = "guest-retention-session";
+  put("sessions", { token: guestToken, accountId: guestAccount._id, expiresAt: now + 60_000 });
+  await chat.importGuestHistory.handler(ctx, { token: guestToken, requestId: "guest_retention_test_0002", transcript: "Transferred guest chat." });
+  assert.equal(guestThread.closedAt, undefined);
+  assert.equal(guestThread.expiredSupportAttachmentsThroughAt, old, "Guest import also records an elapsed support cutoff when opening a chat");
+  await assert.rejects(attachments.download.handler(ctx, { token: guestToken, admin: false, id: guestFile.attempt._id }), /Attachment unavailable/);
+
+  const email = "email-reopen@example.invalid";
+  const emailAccount = put("accounts", { email, emailVerifiedAt: old });
+  const emailChat = put("chat_threads", { accountId: emailAccount._id, escalated: false, updatedAt: old - day });
+  const emailFile = addAttachment({ account: emailAccount, thread: emailChat, closedAt: old, createdAt: old - 2 * day });
+  const emailToken = "email-retention-session";
+  put("sessions", { token: emailToken, accountId: emailAccount._id, expiresAt: now + 60_000 });
+  const emailThread = put("email_threads", { accountId: emailAccount._id, email, verifiedRenterEmail: email, status: "open" });
+  const copyEmailHistory = () => emailInbox.copyVerifiedHistory.handler(ctx, { accountId: emailAccount._id, threadId: emailThread._id, cursor: null });
+  put("email_messages", { threadId: emailThread._id, at: old - 1, direction: "in", text: "Older email." });
+  await copyEmailHistory();
+  assert.equal(emailChat.closedAt, old, "Pre-closure history does not reopen the chat");
+  put("email_messages", { threadId: emailThread._id, at: now - 1, direction: "in", text: "New email about support." });
+  await copyEmailHistory();
+  assert.equal(emailChat.closedAt, undefined);
+  assert.equal(emailChat.expiredSupportAttachmentsThroughAt, old, "Later email history can reopen a chat without restoring expired files");
+  await assert.rejects(attachments.download.handler(ctx, { token: emailToken, admin: false, id: emailFile.attempt._id }), /Attachment unavailable/);
 
   const ambiguousSupportAccount = put("accounts", { email: "ambiguous-support@example.invalid" });
   put("chat_threads", { accountId: ambiguousSupportAccount._id, escalated: false, updatedAt: old, closedAt: old });
@@ -292,7 +365,12 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
   assert.equal(caseSupportFile.attempt.status, "removed", "An open rental case does not hold an unrelated support-chat attachment");
   assert.equal(active.attempt.status, "published", "Active rental files have no expiry date");
   assert.equal(closedSupport.attempt.status, "removed", "Closed support attachments expire 90 days after closure");
-  assert.equal(reopenedSupport.attempt.status, "published", "A reopened support chat pauses expiry of its attachments");
+  assert.equal(reopenedSupport.attempt.status, "published", "Reopening before expiry preserves the support attachment");
+  assert.equal(expiredReopenedSupport.attempt.status, "removed", "Reopening after expiry cannot prevent deletion");
+  assert.equal(guestFile.attempt.status, "removed");
+  assert.equal(emailFile.attempt.status, "removed");
+  assert.equal(blobs.has(expiredReopenedSupport.storageId), false);
+  assert.equal(newSupportFile.attempt.status, "published", "Files shared in a reopened support chat retain their own lifecycle");
   assert.equal(ambiguousSupport.attempt.status, "published", "Ambiguous legacy support threads fail closed rather than selecting one closure date and deleting evidence");
   assert.equal(ambiguousSupport.attempt.retentionNeedsReview, true, "Duplicate account-level support threads require retention review");
   assert.equal(blobs.has(ambiguousSupport.storageId), true, "Ambiguous thread history never deletes attachment bytes");
@@ -325,6 +403,11 @@ function addAttachment({ account, booking, thread, closedAt, createdAt = now, ho
 
   currentNow = now + 90 * day;
   sweep = await attachments.purgeExpired.handler(ctx, {});
+  while (scheduled.some(job => job.reference === "chatAttachments.purgeExpired")) {
+    const index = scheduled.findIndex(job => job.reference === "chatAttachments.purgeExpired");
+    const continuation = scheduled.splice(index, 1)[0];
+    sweep = await attachments.purgeExpired.handler(ctx, continuation.args);
+  }
   assert.equal(notYetClosed.attempt.status, "removed", "An attachment expires 90 days after automatic conversation closure");
   assert.equal(staleThread.closedAt, now);
   await attachments.purgeExpiredActionAudits.handler(ctx, {});

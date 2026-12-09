@@ -33,6 +33,7 @@ const scheduled=[];const ctx={db:h.db,scheduler:{runAfter:async(...args)=>schedu
  await h.db.patch(b._id,{fulfilment:'delivery',deliveryLegs:'one_way',returnTime:'18:00',address:'Private delivery address',billingAddress:'Private billing address'});
  const returnNotice=await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true});
  assert.match(returnNotice.html,/<h2>Return details<\/h2>/);assert.match(returnNotice.html,/The Grand Building/);assert.match(returnNotice.html,/18:00/);assert.match(returnNotice.html,/Open return point in Google Maps/);
+ assert.match(returnNotice.text,/Ask Gaffer about your rental: https:\/\/dbcinemarentals\.com\/account\?rental=.*#chat/,'Plain-text confirmation carries the booking-specific conversation link');
  assert.doesNotMatch(returnNotice.html,/Private delivery address|Private billing address/,'The return directions do not disclose private delivery or billing data');
  await h.db.patch(b._id,{status:'pending_verification'});assert.equal(await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true}),null,'Paid pending verification cannot receive the return meeting point');
  const savedPaidConfirmation=b.paidConfirmedAt;await h.db.patch(b._id,{status:'confirmed',paidConfirmedAt:undefined});assert.equal(await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true}),null,'Unpaid rentals cannot receive the return meeting point');await h.db.patch(b._id,{paidConfirmedAt:savedPaidConfirmation});

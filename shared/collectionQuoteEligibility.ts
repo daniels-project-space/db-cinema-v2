@@ -11,3 +11,7 @@ export function collectionQuoteStatusEligible(booking: any, now = Date.now()): b
     return false;
   }
 }
+
+export function oneWayCollectionRequestEligible(booking: any, enabled: boolean, now = Date.now()): boolean {
+  return enabled && booking?.fulfilment === "delivery" && booking.deliveryLegs === "one_way" && collectionQuoteStatusEligible(booking, now);
+}

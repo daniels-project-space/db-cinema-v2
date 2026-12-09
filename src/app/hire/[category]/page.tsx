@@ -1,18 +1,28 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Suspense } from "react";
+import { ConvexHttpClient } from "convex/browser";
+import { api } from "@cvx/_generated/api";
 import { HIRE_CATEGORIES } from "@/lib/hireCategories";
 import { discoveryListings, discoveryOffers, discoveryCameraPage, publicCatalogRevision } from "@/lib/discovery";
 import { CatalogRevisionGuard } from "@/components/CatalogRevisionGuard";
 import { discoveryOfferSlugs } from "@/lib/discoveryOfferSelection";
 import { SITE_URL } from "@/lib/site";
 import { SiteHeader } from "@/components/SiteHeader";
-import { CameraHirePage } from "@/components/CameraHirePage";
+import { CameraHirePage, CinemaCollection } from "@/components/CameraHirePage";
 import { HireOfferGrid } from "@/components/HireOfferGrid";
 
 export const dynamic = "force-dynamic";
 export const generateStaticParams = () => HIRE_CATEGORIES.map(c => ({ category: c.slug }));
 type Props = { params: Promise<{ category: string }>; searchParams: Promise<{ after?: string | string[] }> };
+
+async function CameraHireCinemaCollection() {
+  const catalogue = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
+  const items = await catalogue.query(api.catalog.cinemaSpotlight, {}).catch(() => []);
+  return <CinemaCollection items={items} />;
+}
+
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const { category } = await params, c = HIRE_CATEGORIES.find(c => c.slug === category);
   if (!c) return { title: "Hire category not found", robots: { index: false } };
@@ -35,7 +45,7 @@ export default async function HireCategory({ params, searchParams }: Props) {
   const cameraOffers = cameraPage ? (await discoveryOffers(discoveryOfferSlugs(rows))).filter(offer => offer.category === "Cameras") : [];
   const lensOffers = c.category === "Lenses" ? (await discoveryOffers(discoveryOfferSlugs(rows.slice(0, 6)))).filter(offer => offer.category === "Lenses") : [];
   const schema = { "@context": "https://schema.org", "@type": "CollectionPage", name: `${c.name} London`, url: `${SITE_URL}/hire/${c.slug}${cameraPage && typeof after === "string" ? `?after=${encodeURIComponent(after)}` : ""}`, description: c.description, mainEntity: { "@type": "ItemList", itemListElement: rows.map((r, i) => ({ "@type": "ListItem", position: i + 1, name: r.title, url: `${SITE_URL}/gear/${r.slug}` })) } };
-  if (cameraPage) return <><SiteHeader /><CatalogRevisionGuard revision={revision}><CameraHirePage description={c.description} tips={c.tips} guide={c.guide} rows={rows} offers={cameraOffers.slice(0, 6)} nextAfter={cameraPage.nextAfter} atEnd={typeof after === "string" && rows.length === 0 && !cameraPage.nextAfter} /></CatalogRevisionGuard><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c") }} /></>;
+  if (cameraPage) return <><SiteHeader /><CatalogRevisionGuard revision={revision}><CameraHirePage description={c.description} tips={c.tips} guide={c.guide} rows={rows} offers={cameraOffers} cinemaCollection={after === undefined ? <Suspense fallback={null}><CameraHireCinemaCollection /></Suspense> : null} nextAfter={cameraPage.nextAfter} atEnd={typeof after === "string" && rows.length === 0 && !cameraPage.nextAfter} /></CatalogRevisionGuard><script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c") }} /></>;
   return <><SiteHeader /><CatalogRevisionGuard revision={revision}><main className="mx-auto max-w-6xl px-6 py-12">
     <nav aria-label="Breadcrumb" className="mb-8 text-sm text-white/50"><Link href="/">Home</Link> / <Link href="/gear">Gear</Link> / {c.name}</nav>
     <p className="hud-label text-accent-400">London equipment rental</p>

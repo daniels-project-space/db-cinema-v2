@@ -1,9 +1,19 @@
 import { internalMutation } from "./_generated/server";
 import { v } from "convex/values";
 import { verificationBookingOpen, verificationCanStart, verificationWindowClosed } from "../shared/verificationProgress";
-import { guestDiditConflict, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
+import { DIDIT_SOURCE_SCAN_INCOMPLETE, findActiveDiditSource, guestDiditConflict, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
 import { saveAccountDiditVerificationWithArchive } from "./verificationArchive";
 import { assertAdminScopeSession } from "./adminAccountSessionV2";
+
+async function assertNoParallelDiditRetry(ctx:any,account:any,bookingId:any,sessionId:string,now:number) {
+  const active=account.activeDiditVerification;
+  if(account.activeDiditShadow || active && (active.bookingId!==bookingId || active.sessionId!==sessionId) ||
+      await guestDiditConflict(ctx,account,bookingId,true,process.env.GUEST_VERIFICATION_REUSE_ENABLED!=="true"))
+    throw new Error("Another rental’s verification is already in progress. Complete that verification first.");
+  const source=await findActiveDiditSource(ctx,account._id,now,bookingId);
+  if(source===DIDIT_SOURCE_SCAN_INCOMPLETE || source)
+    throw new Error("Another rental’s verification is already in progress. Complete that verification first.");
+}
 
 /** Keep provider I/O in the Node action module and reservation state in a
  * regular Convex mutation module. Mutations are not supported from a `use node`
@@ -101,16 +111,9 @@ export const markRenterRetryUnknown = internalMutation({
     if (booking.accountId) {
       const account = await ctx.db.get(booking.accountId);
       if (!account || account.blockedAt != null) throw new Error("The rental account is unavailable.");
-      if (account.activeDiditShadow) throw new Error("Another rental's verification is already in progress. Complete that verification first.");
-      {
-        if (await guestDiditConflict(ctx, account, args.bookingId, true, process.env.GUEST_VERIFICATION_REUSE_ENABLED !== "true"))
-          throw new Error("Another rental's verification is already in progress. Complete that verification first.");
-        const active = account.activeDiditVerification;
-        if (active && (active.bookingId !== args.bookingId || (active.sessionId && active.sessionId !== args.sessionId)))
-          throw new Error("Another rental's verification is already in progress. Complete that verification first.");
-        await ctx.db.patch(account._id, { activeDiditVerification: { bookingId: args.bookingId, sessionId: args.sessionId } });
-        if (booking.accountAccessRequired === true) await recordGuestDiditFence(ctx, account._id, args.bookingId);
-      }
+      await assertNoParallelDiditRetry(ctx,account,args.bookingId,args.sessionId,Date.now());
+      await ctx.db.patch(account._id, { activeDiditVerification: { bookingId: args.bookingId, sessionId: args.sessionId } });
+      if (booking.accountAccessRequired === true) await recordGuestDiditFence(ctx, account._id, args.bookingId);
     }
     await ctx.db.patch(args.bookingId, { diditReviewClaim: { ...lock, outcomeUnknown: true, auditMarker: args.auditMarker } });
   },
@@ -128,7 +131,12 @@ export const claimRenterRetry = internalMutation({
         (booking.accountId ?? null) !== args.expectedAccountId || booking.guestEmail !== args.expectedEmail ||
         (booking.diditEventId ?? null) !== args.expectedEventId || (booking.diditEventAt ?? null) !== args.expectedEventAt)
       throw new Error("Your verification changed. Refresh this page before trying again.");
-    if (booking.accountId) { const account = await ctx.db.get(booking.accountId); if (!account || account.blockedAt != null) throw new Error("The rental account is unavailable."); }
+    let account:any=null;
+    if (booking.accountId) {
+      account = await ctx.db.get(booking.accountId);
+      if (!account || account.blockedAt != null) throw new Error("The rental account is unavailable.");
+      await assertNoParallelDiditRetry(ctx,account,args.bookingId,args.sessionId,now);
+    }
     if (booking.diditReviewClaim && (booking.diditReviewClaim.outcomeUnknown || now - booking.diditReviewClaim.startedAt < 90_000))
       throw new Error("A verification update is already in progress. Please wait a moment.");
     const windowAt = booking.diditRetryWindowAt && now - booking.diditRetryWindowAt < 86400000 ? booking.diditRetryWindowAt : now;

@@ -3,19 +3,23 @@
 import { useEffect, useState } from "react";
 import styles from "./SearchConsoleInsights.module.css";
 
-type MetricRow = { name: string; clicks: number; impressions: number; ctr: number; position: number };
+type Metrics = { clicks: number; impressions: number; ctr: number; position: number };
+type MetricRow = Metrics & { name: string };
+type DailyRow = { date: string; metrics: Metrics | null };
 type Report = {
   status: "connected";
   property: string;
   range: { startDate: string; endDate: string };
-  summary: Omit<MetricRow, "name">;
-  series: Array<{ date: string; clicks: number; impressions: number; ctr: number; position: number }>;
+  summary: Metrics | null;
+  coverage: { reportedDays: number; requestedDays: number };
+  series: DailyRow[];
   topQueries: MetricRow[];
   topPages: MetricRow[];
 };
 type LoadState = { kind: "loading" } | { kind: "not_configured" } | { kind: "error"; reason: string } | { kind: "ready"; report: Report };
 
 const reasonText: Record<string, string> = {
+  unauthorized: "Your admin session has expired. Sign in again to see Search Console data.",
   google_auth_failed: "Google rejected the read-only credentials. Check the OAuth client and refresh token.",
   google_auth_unavailable: "Google’s authentication service could not be reached. Try again shortly.",
   google_property_forbidden: "This Google account does not have access to the configured Search Console property.",
@@ -49,6 +53,47 @@ function Ranking({ title, rows, empty }: { title: string; rows: MetricRow[]; emp
   </section>;
 }
 
+const searchDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+
+function SearchTrend({ series }: { series: DailyRow[] }) {
+  if (!series.some(day => day.metrics)) return null;
+
+  const firstDay = searchDate.format(new Date(series[0].date));
+  const lastDay = searchDate.format(new Date(series[series.length - 1].date));
+  return <section className={styles.trend}>
+    <h3>Daily search performance</h3>
+    <div className={styles.tracks} aria-hidden="true">
+      {(["clicks", "impressions"] as const).map(metric => {
+        const peak = Math.max(0, ...series.map(day => day.metrics?.[metric] ?? 0));
+        return <div key={metric} className={styles.track} data-metric={metric}>
+          <div className={styles.trackHeading}><strong>{metric === "clicks" ? "Clicks" : "Impressions"}</strong><span>Peak {count(peak)}</span></div>
+          <div className={styles.bars}>
+            {series.map(day => <span key={day.date} className={styles.bar} data-missing={day.metrics ? undefined : true}>
+              {day.metrics && <span style={{ height: `${peak ? day.metrics[metric] / peak * 100 : 0}%` }} />}
+            </span>)}
+          </div>
+          <div className={styles.trackDates}><span>{firstDay}</span><span>{lastDay}</span></div>
+        </div>;
+      })}
+    </div>
+    <details className={styles.dailyValues}>
+      <summary>View daily numbers</summary>
+      <table>
+        <caption className={styles.visuallyHidden}>Google Search Console results by Pacific date</caption>
+        <thead><tr><th scope="col">Date</th><th scope="col">Clicks</th><th scope="col">Impressions</th></tr></thead>
+        <tbody>
+          {series.map(day => <tr key={day.date}>
+            <th scope="row"><time dateTime={day.date}>{searchDate.format(new Date(day.date))}</time></th>
+            {day.metrics
+              ? <><td>{count(day.metrics.clicks)}</td><td>{count(day.metrics.impressions)}</td></>
+              : <td colSpan={2}>No data from Google</td>}
+          </tr>)}
+        </tbody>
+      </table>
+    </details>
+  </section>;
+}
+
 export function SearchConsoleInsights({ token, days }: { token: string; days: number }) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [retry, setRetry] = useState(0);
@@ -64,12 +109,14 @@ export function SearchConsoleInsights({ token, days }: { token: string; days: nu
       signal: controller.signal,
     }).then(async response => {
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.reason ?? "google_search_unavailable");
+      if (!response.ok) throw new Error(response.status === 401 ? "unauthorized" : result.reason ?? "google_search_unavailable");
       if (result.status === "not_configured") return { kind: "not_configured" } as const;
       if (result.status !== "connected") throw new Error(result.reason ?? "google_search_unavailable");
       return { kind: "ready", report: result as Report } as const;
-    }).then(setState).catch(error => {
-      if (error?.name !== "AbortError") setState({ kind: "error", reason: error instanceof Error ? error.message : "google_search_unavailable" });
+    }).then(result => {
+      if (!controller.signal.aborted) setState(result);
+    }).catch(error => {
+      if (!controller.signal.aborted) setState({ kind: "error", reason: error instanceof Error ? error.message : "google_search_unavailable" });
     });
     return () => controller.abort();
   }, [token, days, retry]);
@@ -83,12 +130,14 @@ export function SearchConsoleInsights({ token, days }: { token: string; days: nu
     {state.kind === "error" && <p className={styles.message} role="alert">{reasonText[state.reason] ?? "Could not load Search Console data."}</p>}
     {state.kind === "ready" && <>
       <p className={styles.dateRange}>{state.report.property} · {state.report.range.startDate} to {state.report.range.endDate} (Pacific Time) · Google’s finalized data is normally delayed 2–3 days.</p>
+      {state.report.coverage.reportedDays < state.report.coverage.requestedDays && <p className={styles.message} role="status">{state.report.coverage.reportedDays ? `Totals cover ${state.report.coverage.reportedDays} of ${state.report.coverage.requestedDays} days. Google has gaps in this period.` : "Google returned no daily data for this period. Headline totals are unavailable."}</p>}
       <div className={styles.metrics}>
-        <Metric label="Google search clicks" value={count(state.report.summary.clicks)} />
-        <Metric label="Impressions" value={count(state.report.summary.impressions)} />
-        <Metric label="Click-through rate" value={percent(state.report.summary.ctr)} />
-        <Metric label="Average position" value={position(state.report.summary.position)} />
+        <Metric label="Google search clicks" value={state.report.summary ? count(state.report.summary.clicks) : "—"} />
+        <Metric label="Impressions" value={state.report.summary ? count(state.report.summary.impressions) : "—"} />
+        <Metric label="Click-through rate" value={state.report.summary ? percent(state.report.summary.ctr) : "—"} />
+        <Metric label="Average position" value={state.report.summary ? position(state.report.summary.position) : "—"} />
       </div>
+      <SearchTrend series={state.report.series} />
       <div className={styles.rankings}>
         <Ranking title="Top search queries" rows={state.report.topQueries} empty="No query rows in this period. Google withholds some low-volume queries for privacy." />
         <Ranking title="Top landing pages from Google" rows={state.report.topPages} empty="No pages recorded in this period." />

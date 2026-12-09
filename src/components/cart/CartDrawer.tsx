@@ -21,8 +21,10 @@ export function CartDrawer() {
   const { items, removeAsync, clearAsync, isOpen, close, membership, setMembership } = useCart();
   const cartAction = useAsyncCartAction();
   const checkout = useCheckoutStatus();
-  const { quote, recommendations, error, loading } = useBasketPrice(isOpen && checkout.enabled);
+  const { quote, recommendations, error, loading, unavailableListingIndices } = useBasketPrice(isOpen && checkout.enabled);
   const checkoutAvailable = checkout.enabled && error !== RENTAL_CHECKOUT_PAUSED_MESSAGE;
+  const unavailableListing = (item: typeof items[number], index: number) => item.marketingOnly === true || unavailableListingIndices.includes(index);
+  const hasUnavailableListings = items.some(unavailableListing);
 
   return (
     <>
@@ -77,8 +79,9 @@ export function CartDrawer() {
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              {items.map((it, i) => (
-                <div
+              {items.map((it, i) => {
+                const unavailable = unavailableListing(it, i);
+                return <div
                   key={`${it.listingId}|${it.start}|${i}`}
                   className="glass grid grid-cols-[64px_minmax(0,1fr)_28px] gap-x-3 rounded-xl p-3"
                   style={
@@ -103,7 +106,11 @@ export function CartDrawer() {
                     <div className="mt-0.5 font-mono text-[11px] text-white/40">
                       {it.start} → {it.end} · {it.days}d
                     </div>
-                    <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total} quoteEnabled={checkoutAvailable}/></div>
+                    {unavailable ? (
+                      <p data-testid="basket-listing-unavailable" className="mt-1 text-xs font-medium text-amber-200">Unavailable to rent</p>
+                    ) : (
+                      <div className="mt-1 min-w-0"><CartThirdDayOffer item={it} currentTotal={quote?.items[i]?.total ?? it.total} quoteEnabled={checkoutAvailable && !hasUnavailableListings}/></div>
+                    )}
                   </div>
                   <button
                     onClick={() => void cartAction.run(() => removeAsync(it.key))}
@@ -113,9 +120,9 @@ export function CartDrawer() {
                   >
                     <IconX className="h-3.5 w-3.5" />
                   </button>
-                  <div className="col-span-3"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /></div>
-                </div>
-              ))}
+                  {!hasUnavailableListings && <div className="col-span-3"><CartItemDates item={it} quoteEnabled={checkoutAvailable} /></div>}
+                </div>;
+              })}
               {isOpen && (
                 <CheckoutMembership
                   loading={loading}
@@ -150,16 +157,18 @@ export function CartDrawer() {
             <div className="flex justify-between text-sm text-white/60">
               <span>Estimated basket total</span>
               <span className="font-mono text-white/90">
-                {quote
-                  ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
-                  : checkout.loading
-                    ? "Checking…"
-                    : checkoutAvailable
-                      ? loading ? "Calculating…" : error ? "Price unavailable" : "Calculating…"
-                      : "Checkout paused"}
+                {hasUnavailableListings
+                  ? "—"
+                  : quote
+                    ? formatGbp(Math.round((quote.combinedTotalDue - quote.depositAmount) * 100) / 100)
+                    : checkout.loading
+                      ? "Checking…"
+                      : checkoutAvailable
+                        ? loading ? "Calculating…" : error ? "Price unavailable" : "Calculating…"
+                        : "Checkout paused"}
               </span>
             </div>
-            {checkoutAvailable && error && (
+            {checkoutAvailable && error && !hasUnavailableListings && (
               <p role="alert" className="mt-1 text-xs text-red-300">
                 {error}
               </p>
@@ -170,7 +179,7 @@ export function CartDrawer() {
               onClick={close}
               className="btn-primary mt-4 w-full py-3"
             >
-              Review kit
+              {hasUnavailableListings ? "See available alternatives" : "Review kit"}
               <IconArrowRight className="h-4 w-4" />
             </Link>
             <div className="mt-3 flex justify-center">

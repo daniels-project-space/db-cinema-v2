@@ -5,6 +5,7 @@ const zlib = require('node:zlib');
 const fs = require('node:fs');
 const path = require('node:path');
 const sharp = require('sharp');
+const { PDF_HEADER, PDF_POLICY, RejectedPdfError, checkPdfParser, validatePassivePdf } = require('./passive-pdf.cjs');
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_TEXT_BYTES = 1 * 1024 * 1024;
@@ -197,12 +198,29 @@ async function validateStructure(bytes) {
   return `image/${metadata.format}`;
 }
 
-function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,validate=validateStructure}) {
+function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,validate=validateStructure,pdfEnabled=false,pdfBinary='/usr/local/bin/qpdf'}) {
   if(typeof token!=='string'||token.length<32||!socketPath||!socketPath.startsWith('/'))throw Error('Scanner configuration unavailable');
   if(!Number.isInteger(bodyTimeoutMs)||bodyTimeoutMs<100||bodyTimeoutMs>15000)throw Error('Scanner configuration unavailable');
   tmpDir=checkedTmpDir(tmpDir);
   if(fs.readdirSync(tmpDir).length)throw Error('Private temporary storage needs cleanup');
   const tokenDigest=crypto.createHash('sha256').update(token).digest();let active=0,cleanupFailed=false;
+  const pdfConfig = {tmpDir,binary:pdfBinary};
+  let pdfReadiness;
+  let pdfReadyUntil=0;
+  async function pdfReady() {
+    if(!pdfEnabled)return false;
+    if(pdfReadyUntil>Date.now())return true;
+    if(!pdfReadiness){
+      pdfReadiness=checkPdfParser(pdfConfig).then(()=>{
+        pdfReadyUntil=Date.now()+5*60000;
+        return true;
+      }).catch(error=>{
+        if(error?.code==='PRIVATE_CLEANUP_FAILED')cleanupFailed=true;
+        return false;
+      }).finally(()=>{pdfReadiness=undefined;});
+    }
+    return pdfReadiness;
+  }
   return http.createServer(async(req,res)=>{
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     const reject=(status)=>{if(!res.headersSent){res.writeHead(status,{'content-type':'application/json',connection:'close'});res.end('{"error":"scan unavailable"}');}req.resume();};
@@ -212,7 +230,13 @@ function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,valida
     if(req.method==='GET'&&req.url==='/health'){
       if(typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce)||req.headers['transfer-encoding']||Number(req.headers['content-length']??0)!==0)return reject(400);
       if(cleanupFailed||active>=2)return reject(503);active++;
-      try{const version=await scannerReadiness(socketPath);if(cleanupFailed)throw Error('Private temporary storage needs cleanup');res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({nonce,ready:true,...version}));}catch{return reject(503);}finally{active--;}
+      try{
+        const version=await scannerReadiness(socketPath);
+        const pdfPolicy=await pdfReady()?PDF_POLICY:undefined;
+        if(cleanupFailed)throw Error('Private temporary storage needs cleanup');
+        res.writeHead(200,{'content-type':'application/json'});
+        res.end(JSON.stringify({nonce,ready:true,...version,pdfPolicy}));
+      }catch{return reject(503);}finally{active--;}
       return;
     }
     if(req.method!=='POST'||req.url!=='/scan')return reject(403);
@@ -224,18 +248,27 @@ function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,valida
       const bodyTimer=setTimeout(()=>req.destroy(Error('Upload timed out')),bodyTimeoutMs);
       try{for await(const chunk of req){size+=chunk.length;if(size>MAX_BYTES)throw Error('Too large');chunks.push(chunk);}}finally{clearTimeout(bodyTimer);}
       const bytes=Buffer.concat(chunks,size);if(!size||crypto.createHash('sha256').update(bytes).digest('hex')!==digest)throw Error('Digest mismatch');
-      let contentType;
-      try{contentType=await validate(bytes,tmpDir);}catch(error){
+      let contentType,pdfPolicy;
+      try{
+        if(pdfEnabled&&bytes.indexOf(PDF_HEADER)===0){
+          if(!await pdfReady())throw Error('PDF parser unavailable');
+          await validatePassivePdf(bytes,pdfConfig);
+          contentType='application/pdf';
+          pdfPolicy=PDF_POLICY;
+        }else contentType=await validate(bytes,tmpDir);
+      }catch(error){
+        if(error instanceof RejectedPdfError)throw new RejectedFileError('PDF structure rejected');
         if(error instanceof RejectedFileError)throw error;
         if(!error?.code&&STRUCTURE_REJECTIONS.has(error?.message))throw new RejectedFileError('File structure rejected');
         throw error;
       }
+      if(contentType==='application/pdf'&&!pdfPolicy)throw Error('PDF parser unavailable');
       const version=await scanWithClamd(socketPath,bytes);
       if(cleanupFailed)throw Error('Private temporary storage needs cleanup');
-      res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({nonce,sha256:digest,size,contentType,verdict:'clean',complete:true,encrypted:false,truncated:false,limitExceeded:false,...version}));
+      res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({nonce,sha256:digest,size,contentType,verdict:'clean',complete:true,encrypted:false,truncated:false,limitExceeded:false,...version,pdfPolicy}));
     }catch(error){if(error?.code==='PRIVATE_CLEANUP_FAILED')cleanupFailed=true;reject(error instanceof RejectedFileError?422:503);}finally{active--;}
   });
 }
 
-if(require.main===module){const server=createScannerServer({token:process.env.CHAT_SCANNER_TOKEN,socketPath:process.env.CLAMD_SOCKET,tmpDir:process.env.CHAT_SCANNER_TMPDIR});server.requestTimeout=15000;server.headersTimeout=10000;server.listen(Number(process.env.PORT??8787),scannerBindHost());}
+if(require.main===module){const server=createScannerServer({token:process.env.CHAT_SCANNER_TOKEN,socketPath:process.env.CLAMD_SOCKET,tmpDir:process.env.CHAT_SCANNER_TMPDIR,pdfEnabled:process.env.CHAT_SCANNER_PASSIVE_PDF==='enabled'});server.requestTimeout=15000;server.headersTimeout=10000;server.listen(Number(process.env.PORT??8787),scannerBindHost());}
 module.exports={clamdCommand,versionInfo,scanWithClamd,createScannerServer,validateStructure,scannerBindHost};

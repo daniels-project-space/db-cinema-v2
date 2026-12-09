@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useAction, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
@@ -39,6 +39,9 @@ export function AdminCheckoutBasket({
   email: string;
 }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState<string | null>(null);
   const [cursorHistory, setCursorHistory] = useState<Array<string | null>>([]);
@@ -62,6 +65,17 @@ export function AdminCheckoutBasket({
   const hasBothDates = !!startDate && !!endDate;
   const invalidDates = hasBothDates && endDate < startDate;
   const locked = shareCreated && emailSent === false;
+
+  useLayoutEffect(() => {
+    const panel = dialog.current;
+    if (!open || !panel) return;
+    panel.showModal();
+    searchField.current?.focus();
+    return () => {
+      panel.close();
+      trigger.current?.focus();
+    };
+  }, [open]);
 
   function clearShareAttempt() {
     shareKeyRef.current = null;
@@ -163,6 +177,7 @@ export function AdminCheckoutBasket({
   return <>
     <button
       type="button"
+      ref={trigger}
       data-testid="admin-build-checkout-cart"
       aria-haspopup="dialog"
       onClick={() => setOpen(true)}
@@ -172,8 +187,7 @@ export function AdminCheckoutBasket({
       Build kit link
     </button>
     {open && <dialog
-      open
-      aria-modal="true"
+      ref={dialog}
       aria-labelledby="admin-checkout-basket-title"
       data-testid="admin-checkout-basket-dialog"
       onCancel={event => { event.preventDefault(); close(); }}
@@ -190,7 +204,7 @@ export function AdminCheckoutBasket({
           <div className="flex flex-wrap gap-2">{!emailUncertain && <button type="button" onClick={() => void sendBasket()} disabled={busy} className="btn-primary px-4 py-2 text-xs">{busy ? "Retrying…" : "Retry email"}</button>}<button type="button" onClick={() => void copyLink()} className="rounded-xl border border-white/12 px-4 py-2 text-xs text-white/70 hover:bg-white/5">Copy checkout link</button><button type="button" onClick={close} className="rounded-xl px-4 py-2 text-xs text-white/55">Close</button></div>
         </div> : <div className="grid gap-5 p-5 sm:grid-cols-[1.1fr_.9fr] sm:p-6">
           <section className="min-w-0">
-            <label className="block text-xs text-white/55">Find gear<input autoFocus aria-label="Find gear" value={search} maxLength={96} onChange={event => changeSearch(event.target.value)} placeholder="Search the live catalogue…" className="input mt-2 w-full" /></label>
+            <label className="block text-xs text-white/55">Find gear<input ref={searchField} aria-label="Find gear" value={search} maxLength={96} onChange={event => changeSearch(event.target.value)} placeholder="Search the live catalogue…" className="input mt-2 w-full" /></label>
             <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-1" aria-label="Catalogue results">
               {listings === undefined ? <p className="rounded-xl border border-white/10 p-4 text-xs text-white/45" role="status">Loading listings…</p>
                 : listings.page.length ? listings.page.map(listing => {

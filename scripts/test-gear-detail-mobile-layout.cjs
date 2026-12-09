@@ -13,7 +13,7 @@ const stubs={
  '@/components/SmartImage':`export function SmartImage({src,alt='',className='',imgClassName=''}){return <div className={className}><img src={src||'/arri-deconstruct-poster.jpg'} alt={alt} className={'h-full w-full object-contain '+imgClassName}/></div>}`,
  '@/components/icons':`export const IconCheck=({className=''})=><span className={className} aria-hidden="true">✓</span>;export const IconChevronLeft=({className=''})=><span className={className} aria-hidden="true">‹</span>;export const IconChevronRight=({className=''})=><span className={className} aria-hidden="true">›</span>;export const IconX=({className=''})=><span className={className} aria-hidden="true">×</span>;`,
  '@/components/account/AccountProvider':`export function useAccount(){return{token:null,me:null}}`,
- '@/components/cart/CartProvider':`export function useCart(){return{items:[],add:()=>{window.__added=true},addAsync:async()=>{window.__added=true;return true},addManyAsync:async()=>{window.__added=true;return true},remove:()=>{}}}`,
+ '@/components/cart/CartProvider':`export function useCart(){return{items:[],add:()=>{window.__added=true},addAsync:async item=>{window.__added=true;window.__addedItem=item;return true},addManyAsync:async()=>{window.__added=true;return true},remove:()=>{}}}`,
  './useCalendarStock':`export function useCalendarStock(){return{ready:true,error:null,unavailable:new Set(),partial:new Set(),retry:async()=>{}}}`,
  '@/lib/dateSelection':`export function pickRentalDates(start,end,day){if(!start||end)return{start:day,end:null};return start<=day?{start,end:day}:{start:day,end:start}};export function crossesUnavailableDate(){return false}`,
  'next/link':`export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
@@ -30,7 +30,7 @@ const stubs={
  const bundle=await esbuild.build({stdin:{contents:`import React from 'react';import{createRoot}from'react-dom/client';import GearDetailClient from './src/app/gear/[slug]/GearDetailClient';createRoot(document.getElementById('root')).render(<GearDetailClient slug={window.fixtureListing.slug} initialListing={window.fixtureListing}/>);`,resolveDir:root,loader:'tsx'},bundle:true,write:false,outdir:path.join(temp,'bundle'),platform:'browser',format:'iife',jsx:'automatic',loader:{'.module.css':'local-css'},tsconfig:path.join(root,'tsconfig.json'),define:{'process.env.NODE_ENV':'"production"','process.env':'{}'},plugins:[plugin]});
  const js=bundle.outputFiles.find(x=>x.path.endsWith('.js')).text;
  const css=await postcss([rootRequire('@tailwindcss/postcss')({base:root})]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
- const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(js)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css)}if(req.url==='/arri-deconstruct-poster.jpg'){res.setHeader('content-type','image/jpeg');return res.end(fs.readFileSync(path.join(root,'public/arri-deconstruct-poster.jpg')))}if(req.url===marketingImage){res.setHeader('content-type','image/webp');return fs.createReadStream(path.join(root,'public',marketingImage.slice(1))).pipe(res)}res.setHeader('content-type','text/html');const fixture=req.url.startsWith('/marketing')?marketingListing:listing;res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/style.css"><style>html,body{margin:0;background:#09090a;color:#eee}*{box-sizing:border-box}</style><div id="root"></div><script>window.fixtureListing=${JSON.stringify(fixture)};window.__query=(ref,args)=>ref==='catalog.getListingBySlug'?window.fixtureListing:ref==='reviews.stats'?{average:4.73,count:34}:ref==='settings.get'?{setupIntentSecurityEnabled:true}:ref==='availability.forCart'?{'fixture-arri':{ok:true,available:1}}:undefined</script><script src="/bundle.js"></script>`)});
+ const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(js)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css)}if(req.url==='/arri-deconstruct-poster.jpg'){res.setHeader('content-type','image/jpeg');return res.end(fs.readFileSync(path.join(root,'public/arri-deconstruct-poster.jpg')))}if(req.url===marketingImage){res.setHeader('content-type','image/webp');return fs.createReadStream(path.join(root,'public',marketingImage.slice(1))).pipe(res)}res.setHeader('content-type','text/html');const fixture=req.url.startsWith('/marketing')?marketingListing:listing;res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/style.css"><style>html,body{margin:0;background:#09090a;color:#eee}*{box-sizing:border-box}</style><div id="root"></div><script>window.fixtureListing=${JSON.stringify(fixture)};window.__query=(ref,args)=>ref==='catalog.getListingBySlug'?window.fixtureListing:ref==='reviews.stats'?{average:4.73,count:34}:ref==='settings.get'?{setupIntentSecurityEnabled:true}:ref==='availability.forCartLines'?{lines:[{ok:true,available:1}],grouped:{}}:undefined</script><script src="/bundle.js"></script>`)});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const profile=path.join(temp,'chrome');const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
  try{let port;for(let n=0;n<100&&!port;n++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]}catch{await wait(80)}}if(!port)throw Error('Chromium CDP failed');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;const s=fs.readFileSync(path.join(root,'scripts/test-membership-browser.cjs'),'utf8');const connect=new Function('require',s.slice(0,s.indexOf('const { ConvexHttpClient'))+';return connect;')(require);browser=await connect('about:blank');await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}`});for(let n=0;n<100&&!await browser.evaluate(`!!document.querySelector('[data-listing-id] h1')`);n++)await wait(60);const out='/tmp/dbc-mobile-product-detail';fs.mkdirSync(out,{recursive:true});
@@ -41,20 +41,25 @@ const stubs={
     await wait(900);
     const marketing=await browser.evaluate(`(()=>{const panel=document.querySelector('#rental-booking-panel'),dock=document.querySelector('[data-testid="mobile-booking-jump-bar"]'),image=document.querySelector('[data-listing-id] .spot.gradient-border img');return{title:document.querySelector('[data-listing-id] h1')?.innerText,availability:panel?.innerText,calendarDays:document.querySelectorAll('[data-testid="calendar-day"]').length,addAction:document.querySelector('[data-testid="booking-add-to-kit"]')?.innerText||null,dockVisible:!!dock&&getComputedStyle(dock).display!=='none',registerButton:[...panel.querySelectorAll('button')].some(button=>button.innerText.includes('Register interest')),imageLoaded:!!image&&image.complete&&image.naturalWidth>0,scrollWidth:document.documentElement.scrollWidth}})()`);
     assert.match(marketing.title||'',/RED KOMODO/i,`The marketing-only RED listing detail is visible at ${width}px`);
-    assert.equal(marketing.calendarDays,0,`Marketing-only listings have no date calendar at ${width}px`);
-    assert.equal(marketing.addAction,null,`Marketing-only listings expose no add-to-kit booking action at ${width}px`);
-    assert.equal(marketing.dockVisible,false,`Marketing-only listings expose no sticky booking dock at ${width}px`);
-    assert.equal(marketing.registerButton,true,`Marketing-only listings provide register-interest instead at ${width}px`);
-    assert.equal(marketing.imageLoaded,true,`The marketing-only product image loads at ${width}px`);
-    assert(marketing.scrollWidth<=width,`Marketing-only detail layout has no horizontal overflow at ${width}px`);
+    assert(marketing.calendarDays>0,`The listing offers the normal date calendar at ${width}px`);
+    assert.equal(marketing.addAction,'Choose rental dates',`The listing offers the standard basket flow at ${width}px`);
+    assert.equal(marketing.dockVisible,width<1024,`The same compact booking shortcut is available when it fits the viewport at ${width}px`);
+    assert.equal(marketing.registerButton,false,`There is no register-interest detour at ${width}px`);
+    assert.equal(marketing.imageLoaded,true,`The actual listing image loads at ${width}px`);
+    assert(marketing.scrollWidth<=width,`The listing has no horizontal overflow at ${width}px`);
+    assert.doesNotMatch(await browser.evaluate('document.body.innerText'),/marketing listing|not available to book directly|register interest/i);
+    await browser.evaluate(`document.querySelector('[data-testid="calendar-next-month"]').click()`);
+    await wait(100);
+    await browser.evaluate(`document.querySelectorAll('[data-testid="calendar-day"]:not([disabled])')[0].click()`);
+    await wait(60);
+    await browser.evaluate(`document.querySelectorAll('[data-testid="calendar-day"]:not([disabled])')[1].click()`);
+    await wait(100);
+    assert.equal(await browser.evaluate(`document.querySelector('[data-testid="booking-add-to-kit"]').innerText.trim()`),'Add to kit');
+    await browser.evaluate(`document.querySelector('[data-testid="booking-add-to-kit"]').click()`);
+    for(let n=0;n<40&&!await browser.evaluate('!!window.__addedItem');n++)await wait(30);
+    const requestedLine=await browser.evaluate('window.__addedItem');
+    assert(requestedLine?.marketingOnly && requestedLine.start && requestedLine.end,`The basket can identify the unavailable request for the selected dates: ${JSON.stringify(requestedLine)}`);
     fs.writeFileSync(path.join(out,`detail-${width}-marketing-only.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false})).data,'base64'));
-    if(width<768){
-      await browser.evaluate(`document.querySelector('#rental-booking-panel')?.scrollIntoView({block:'start'})`);
-      await wait(300);
-      const interestPanel=await browser.evaluate(`(()=>{const panel=document.querySelector('#rental-booking-panel'),rect=panel.getBoundingClientRect();return{top:rect.top,bottom:rect.bottom,viewportHeight:innerHeight,registerButton:[...panel.querySelectorAll('button')].some(button=>button.innerText.includes('Register interest')),dockVisible:!!document.querySelector('[data-testid="mobile-booking-jump-bar"]')}})()`);
-      assert(interestPanel.top<interestPanel.viewportHeight&&interestPanel.bottom>0&&interestPanel.registerButton&&!interestPanel.dockVisible,`The mobile register-interest card is visible without a booking dock: ${JSON.stringify(interestPanel)}`);
-      fs.writeFileSync(path.join(out,`detail-${width}-marketing-interest.png`),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false})).data,'base64'));
-    }
     console.log(`MARKETING DETAIL ${width}px ${JSON.stringify({...marketing,availability:marketing.availability?.replace(/\s+/g,' ').trim()})}`);
   }
   if(process.env.TEST_MARKETING_ONLY==='1'){console.log(`Marketing-only screenshots: ${out}`);return}
@@ -76,7 +81,7 @@ const stubs={
     if(width<768){
       await browser.evaluate(`document.querySelector('[data-testid="mobile-booking-jump"]')?.click()`);await wait(500);
       const targets=await browser.evaluate(`(()=>{const rect=e=>{const r=e.getBoundingClientRect();return{width:r.width,height:r.height,left:r.left,right:r.right}};return{days:[...document.querySelectorAll('[data-testid="calendar-day"]')].map(rect),previous:rect(document.querySelector('[data-testid="calendar-previous-month"]')),next:rect(document.querySelector('[data-testid="calendar-next-month"]')),scrollWidth:document.documentElement.scrollWidth}})()`);
-      assert(targets.days.length>0&&targets.days.every(r=>r.width>=44&&r.height>=44),`Phone calendar days provide 44×44px+ touch targets at ${width}px: ${JSON.stringify(targets)}`);
+      assert(targets.days.length>0&&targets.days.every(r=>r.width>=36&&r.height>=44&&r.left>=0&&r.right<=width),`The seven calendar columns fit fully on screen with 44px-high touch targets at ${width}px: ${JSON.stringify(targets)}`);
       assert(targets.previous.width>=44&&targets.previous.height>=44&&targets.next.width>=44&&targets.next.height>=44,`Phone month controls are at least 44×44px at ${width}px: ${JSON.stringify(targets)}`);
       assert(targets.scrollWidth<=width,`Expanded date targets do not cause horizontal overflow at ${width}px: ${JSON.stringify(targets)}`);
       const calendarShot=await browser.cmd('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});

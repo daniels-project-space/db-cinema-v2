@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { accountForRental, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { PROPOSED_DATE_REVERIFICATION_READY, verificationCoversPickups, verificationProposalStillValid } from "../shared/verificationPickupValidity";
-import { isPaidPendingVerificationBooking } from "../shared/renterRentalActionGate";
+import { isPaidPendingVerificationBooking, renterRentalActionReady } from "../shared/renterRentalActionGate";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { reuseSourceSessionMatches } from "./lib/verificationSourceIdentity";
 import { LATER_HANDOVER_REVERIFICATION_READY } from "../shared/laterHandoverRollout";
@@ -19,6 +19,7 @@ import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAcco
 import { retentionCaseClosedAt, retentionRentalClosedAt, retentionReviewSnapshot, retentionReviewStatus } from "./verificationRetentionReview";
 import { resolveRotatedVerificationSource, verificationSourceReady } from "./lib/verificationSourceFence";
 import { verificationDocumentMetadataMatches } from "./lib/verificationDocumentCopy";
+import { diditProposedDateBinding } from "./lib/diditProposedDateBinding";
 
 async function verificationAdminRead(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled") {
@@ -267,9 +268,10 @@ export async function shadowArchiveEvidence(ctx:any,shadow:any){
       !["identity","selfie","address"].every(key=>shadow.checks?.[key]==="approved"))return null;
   const booking=await ctx.db.get(shadow.bookingId),account=await ctx.db.get(shadow.accountId);
   if(!booking||!account||account.blockedAt!=null||account.activeDiditShadow!==shadow._id||!await rentalOwnedByAccount(ctx,booking,account)||
-      booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision||booking.guestEmail!==shadow.contactEmail||
+      booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision||!renterRentalActionReady(booking)||booking.guestEmail!==shadow.contactEmail||
       booking.verificationRenewalProposal?.start!==shadow.proposalStart||!verificationProposalStillValid(booking)||
-      booking.verificationRenewalProposal.snapshot!==shadow.snapshot)return null;
+      booking.verificationRenewalProposal.snapshot!==shadow.snapshot||!await verificationSourceReady(ctx,booking)||
+      !shadow.candidateBinding||shadow.candidateBinding!==await diditProposedDateBinding(ctx,booking,shadow.proposalStart))return null;
   const firstStart=Math.min(...booking.lineItems.map((line:any)=>line.start));
   const proposedLines=booking.lineItems.map((line:any)=>({...line,start:line.start+shadow.proposalStart-firstStart}));
   if(!verificationCoversPickups({...booking,lineItems:proposedLines,idVerifiedAt:shadow.decisionAt}))return null;
@@ -282,7 +284,8 @@ export async function shadowArchiveEvidence(ctx:any,shadow:any){
       archive.source!=="didit"||archive.status!=="complete"||!hasFreshReadProof(archive)||
       !(await archiveRetention(ctx,archive)).viewable||!(await archiveCopies(ctx,archive)).ready)return null;
   return {archiveId:archive._id,generation:archive.generation??0,proofGeneration:archive.readProofGeneration??0,
-    readVerifiedAt:archive.readVerifiedAt,eventRevision:shadow.providerEventRevision??0,sessionId:shadow.sessionId,attemptId:shadow.attemptId,snapshot:shadow.snapshot};
+    readVerifiedAt:archive.readVerifiedAt,eventRevision:shadow.providerEventRevision??0,sessionId:shadow.sessionId,attemptId:shadow.attemptId,
+    snapshot:shadow.snapshot,candidateBinding:shadow.candidateBinding};
 }
 export const shadowEvidenceCandidate=internalQuery({args:{shadowId:v.id("didit_shadow_verifications")},handler:async(ctx,{shadowId})=>shadowArchiveEvidence(ctx,await ctx.db.get(shadowId))});
 export async function saveAccountDiditVerificationWithArchive(ctx:any,booking:any,verifiedAt:number,documentExpiresAt:number|undefined,checks:any,personKey:string|undefined,options?:{suppressResume?:boolean}){

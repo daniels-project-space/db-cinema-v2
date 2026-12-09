@@ -1,5 +1,7 @@
 import { EXCLUDED_ANALYTICS_PREFIX, isAutomatedBrowser } from "../../shared/analyticsTraffic";
 
+import { readConsent } from "./analytics";
+
 // Stable anonymous browser id for first-party analytics (no PII).
 let memoryId: string | undefined;
 let internalBrowser = false;
@@ -20,9 +22,10 @@ export function getSessionId(): string {
   if (typeof window === "undefined") return "";
   const excluded = excludedTraffic();
   if (excluded) return EXCLUDED_ANALYTICS_PREFIX + excluded;
+  if (readConsent() !== "granted") return "";
   if (memoryId) return memoryId;
   try { const saved = localStorage.getItem("dbc_sid"); if (saved) return memoryId = saved; } catch { /* Storage can be disabled without disabling analytics. */ }
-  memoryId = crypto.randomUUID();
+  try { memoryId = crypto.randomUUID(); } catch { return ""; }
   try { localStorage.setItem("dbc_sid", memoryId); } catch { /* Keep the id stable for this page session. */ }
   return memoryId;
 }

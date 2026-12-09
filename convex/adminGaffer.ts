@@ -1,13 +1,15 @@
 "use node";
 
 import { action } from "./_generated/server";
-import { internal } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { generateObject } from "ai";
 import { z } from "zod";
 import { BOT_MODEL_DEFAULT, BOT_PROVIDER_ROUTING } from "./lib/botModel";
 import { findSuggestedAccountControls } from "../src/components/admin/accountControlSearch";
+import { dayMs, isCalendarDate, iso } from "../src/lib/dates";
+import { formatGbp } from "../src/lib/pricing";
 
 function suggestedControlsForTurn(question: string, previousQuestions: string[]) {
   const words = question.toLowerCase().match(/[a-z]+/g) ?? [];
@@ -41,6 +43,39 @@ function needsConversation(question: string) {
     || (/\b(?:renter|customer|client|they|them|their)\b/i.test(question)
       && /\b(?:unhappy|upset|frustrated|angry|worried|confused|dissatisfied|struggling|trouble)\b/i.test(question));
 }
+
+const proposedDateIntent = /^(?:(?:please\s+)?(?:check|tell me|see)\s+(?:whether|if)\s+|(?:can|could|would)\s+)?(?:(?:this|the)\s+(?:rental|booking)\s+(?:(?:can|could)\s+)?(?:be\s+)?|(?:i|we|you)\s+)?(?:please\s+)?(?:reschedul\w*|mov\w*|shift\w*|chang\w*\s+(?:the\s+)?dates?)\b/i;
+
+const selectedRentalStockIntent = /^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?check\s+(?:the\s+)?(?:stock|availability)\s+for\s+(?:this|the)\s+(?:rental|booking)\b/i;
+const explicitDatePattern = /\b(?:(\d{4}-\d{2}-\d{2})|(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?|(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{2,4}))?)(?![\w/])/gi;
+const shortMonths = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+function requestedDatePreview(question: string, previousQuestions: string[]) {
+  const asksForPreview = (text: string) => proposedDateIntent.test(text) || selectedRentalStockIntent.test(text);
+  const dates = Array.from(question.matchAll(explicitDatePattern));
+  const followUpDate = question.replace(/^(?:(?:and|how about|what about|try)\s+)/i, "").replace(/[?.!]$/, "").trim();
+  const dateFollowUp = dates.length === 1 && dates[0][0] === followUpDate && asksForPreview(previousQuestions.at(-1) ?? "");
+  if (!asksForPreview(question) && !dateFollowUp) return null;
+  if (!dates.length && !/\b(?:rental|booking|pickup|dates?)\b/i.test(question)) return null;
+  if (/\bDBC-[A-Z0-9]{8}\b/i.test(question)) return { kind: "select_rental" as const };
+  const hasDifferentSchedule = /\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\b(?:0?[1-9]|1[0-2])\s*(?:a\.?m\.?|p\.?m\.?)\b|\bat\s+(?:\d{1,2}\b|noon\b|midnight\b)|\b(?:for|over)\s+\d+\s+(?:days?|nights?|weeks?)\b/i.test(question);
+  const rangeLead = dates.length === 1 && /\b\d{1,2}(?:st|nd|rd|th)?\s*(?:[-–—]|\b(?:to|or|and))\s*$/i.test(question.slice(0, dates[0].index));
+  if (dates.length !== 1 || hasDifferentSchedule || rangeLead) return { kind: "clarify" as const };
+  const [, isoDate, ukDay, ukMonth, ukYear, nameDay, month, nameYear] = dates[0];
+  const year = ukYear ?? nameYear;
+  const monthIndex = month ? shortMonths.indexOf(month.slice(0, 3).toLowerCase()) : Number(ukMonth) - 1;
+  const date = isoDate ?? (year?.length === 4 ? iso(Number(year), monthIndex, Number(ukDay ?? nameDay)) : "");
+  if (!isCalendarDate(date)) return { kind: "clarify" as const };
+  return { kind: "preview" as const, start: dayMs(date) };
+}
+
+const datePreviewBlocked = {
+  verification_expired: "The recorded verification expires before the proposed pickup. Fresh verification is required. Stock was not checked.",
+  verification_unknown: "The proposed pickup time or current verification could not be established. Check Verification and the pickup time. Stock was not checked.",
+  stock_stale: "The Rental Manager stock snapshot needs refreshing. Availability could not be confirmed.",
+  stock_conflict: "At least one item is already reserved for the proposed dates.",
+  review: "This date change needs review. Open Change rental dates to check the booking and its current schedule.",
+} as const;
 
 function isContextFollowUp(question: string) {
   const words = question.toLowerCase().match(/[a-z]+/g) ?? [];
@@ -84,13 +119,36 @@ function needsRentalHistoryForTurn(question: string, previousQuestions: string[]
 
 export const answer = action({
   args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), question: v.string(), previousQuestions: v.optional(v.array(v.string())), previousAnswers: v.optional(v.array(v.string())) },
-  handler: async (ctx, args): Promise<{ answer: string; checkedAt: number; controlIds: string[]; customerSearchEmail?: string; proposedAction?: "star" | "unstar" | "note" | "encore" | "credit"; expectedStarRevision?: number; noteText?: string; encoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreRevision?: number; encoreReason?: string; creditAmount?: number; creditReason?: string; expectedCreditRevision?: number; creditAccountLabel?: string }> => {
+  handler: async (ctx, args): Promise<{ answer: string; checkedAt: number; controlIds: string[]; invoiceReady?: true; customerSearchEmail?: string; proposedAction?: "star" | "unstar" | "note" | "encore" | "credit"; expectedStarRevision?: number; noteText?: string; encoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreLevel?: "automatic" | 1 | 2 | 3; expectedEncoreRevision?: number; encoreReason?: string; creditAmount?: number; creditReason?: string; expectedCreditRevision?: number; creditAccountLabel?: string }> => {
     const scope = await ctx.runQuery(internal.rentalChat.ownerDraftContext, {
       token: args.token, bookingId: args.bookingId, accountId: args.accountId,
     });
     if (!scope || scope.accountId !== args.accountId || scope.bookingId !== args.bookingId) throw Error("Conversation unavailable.");
     const question = args.question.trim();
     if (!question || question.length > 1000) throw Error("Ask a question of up to 1,000 characters.");
+    const rentalCashQuestion = /^(?:please )?(?:how much did we (?:actually )?(?:make|keep|receive)(?: (?:on|from) this (?:rental|booking))?(?: after refunds)?|(?:show(?: me)?|what(?:'s| is)) (?:the )?(?:rental cash after refunds|net rental revenue)(?: for this (?:rental|booking))?)[?.!]?$/i.test(question);
+    if (rentalCashQuestion) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const cash = await ctx.runQuery(internal.adminGafferPayment.selectedRentalCash, selected);
+      await ctx.runQuery(internal.adminGafferScope.recheck, { ...selected, includeArchive: false });
+      return {
+        answer: cash.complete
+          ? `Rental cash after refunds is ${formatGbp(cash.cashPence / 100)}, excluding refundable security.${cash.creditPence > 0 ? ` Another ${formatGbp(cash.creditPence / 100)} was covered by account credit.` : ""}`
+          : "I can’t confirm the cash taken for this rental from its payment and refund records. Check Invoices for the underlying payments.",
+        checkedAt: Date.now(), controlIds: ["invoices"],
+      };
+    }
+    const invoiceRequest = /^(?:please\s+)?(?:download|open|show(?: me)?|get me|send me)\s+(?:(?:the|a|this)\s+)?(?:(?:rental|booking|pdf)\s+)?(?:invoice|receipt)(?:\s+pdf)?(?:\s+for (?:this|the) (?:rental|booking))?(?:\s+please)?[?.!]?$/i.test(question);
+    if (invoiceRequest) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const invoice = await ctx.runQuery(api.bookings.invoiceData, {
+        token: selected.token, bookingId: selected.bookingId, expectedAccountId: selected.accountId,
+      });
+      await ctx.runQuery((internal as any).adminGafferScope.recheck, { ...selected, includeArchive: false });
+      return invoice
+        ? { answer: "The rental invoice is ready to download.", checkedAt: Date.now(), controlIds: [], invoiceReady: true }
+        : { answer: "This rental’s invoice is unavailable. Check its record in Invoices.", checkedAt: Date.now(), controlIds: ["invoices"] };
+    }
     const bookingLookup = /^(?:please\s+)?(?:find|search for)\s+(?:booking|rental)\s+([a-z0-9_-]{1,128})(?:\s+please)?[?.!]?$/i.exec(question);
     if (bookingLookup) {
       const lookup = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId, targetId: bookingLookup[1] };
@@ -113,6 +171,22 @@ export const answer = action({
     if (previousQuestions.length > 4 || previousQuestions.some(item => !item.trim() || item.length > 300)) throw Error("Conversation history is too long.");
     const previousAnswers = args.previousAnswers ?? [];
     if ((previousAnswers.length && previousAnswers.length !== previousQuestions.length) || previousAnswers.some(item => !item.trim() || item.length > 1600)) throw Error("Conversation history is too long.");
+    const datePreview = requestedDatePreview(question, previousQuestions);
+    if (datePreview) {
+      const selected = { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId };
+      const controlIds = ["dates", "verification"];
+      if (datePreview.kind === "clarify") {
+        return { answer: "Enter one new pickup date with the year, for example 15 January 2030. For a different duration or handover time, open Change rental dates.", checkedAt: Date.now(), controlIds };
+      }
+      if (datePreview.kind === "select_rental") return { answer: "Open the rental you want to check, then ask for the new pickup date in that conversation.", checkedAt: Date.now(), controlIds: [] };
+      const result = await ctx.runQuery(internal.rentalOperations.previewAdminGafferDate, { ...selected, start: datePreview.start });
+      await ctx.runQuery((internal as any).adminGafferScope.recheck, { ...selected, includeArchive: true });
+      if (result.outcome !== "available") return { answer: datePreviewBlocked[result.outcome], checkedAt: result.checkedAt, controlIds };
+      const start = new Date(result.start).toISOString().slice(0, 10);
+      const end = new Date(result.end).toISOString().slice(0, 10);
+      const coverage = result.verificationCoversPickup ? "The recorded verification covers the proposed pickup." : "Recorded verification coverage could not be established. Check Verification before proceeding.";
+      return { answer: `Stock was available for ${start} to ${end} at the time of this check, using the current items and handover times. ${coverage} No dates or reservations were changed.`, checkedAt: result.checkedAt, controlIds };
+    }
     const bookingContactRequest = /^(?:please\s+)?(?:what(?:'s| is)|show me|give me)\s+(?:the|this)\s+(?:booking|rental)(?:'s)?\s+(email(?: address)?|phone(?: number)?|contact details)(?:\s+please)?[?.!]?$/i.exec(question);
     if (bookingContactRequest) {
       const contact = await ctx.runQuery((internal as any).adminGafferScope.customerContact, { token: args.token, accountId: scope.accountId, bookingId: scope.bookingId });

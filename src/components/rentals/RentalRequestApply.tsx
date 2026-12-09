@@ -7,7 +7,7 @@ import { cancellationTimingBasis, isNoRefundWithin48HoursCancellationVersion } f
 import { renterFacingError } from "@/lib/renterFacingError";
 import { requestDate } from "@/lib/rentalPresentation";
 
-export function RentalRequestApply({ token, bookingId, id, requestId, kind, decisionNote, requestedStart, requestedEnd, requestedSnapshot, requestedHandover, handoverItems, cancellationKindAtRequest, cancellationTermsVersion, cancellationChoice, disabled = false, onApplied }: {
+export function RentalRequestApply({ token, bookingId, id, requestId, kind, decisionNote, requestedStart, requestedEnd, requestedSnapshot, requestedHandover, handoverItems, cancellationKindAtRequest, cancellationTermsVersion, cancellationChoice, disabled = false, onOutcome }: {
   token: string; bookingId: string; id: string; requestId?: string; kind: "dates" | "cancel" | "handover"; decisionNote?: string; disabled?: boolean;
   requestedStart?: number; requestedEnd?: number; requestedSnapshot?: string;
   requestedHandover?: { lineIndexes: number[]; kind: "pickup" | "return"; time: string };
@@ -15,7 +15,7 @@ export function RentalRequestApply({ token, bookingId, id, requestId, kind, deci
   cancellationKindAtRequest?: "full_refund" | "store_credit" | "no_refund";
   cancellationTermsVersion?: string;
   cancellationChoice?: "refund" | "credit";
-  onApplied?: (notice: string) => void;
+  onOutcome?: (notice: string, pending?: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const requestedStartText = requestDate(requestedStart)?.toISOString().slice(0, 10) ?? "";
@@ -49,7 +49,7 @@ export function RentalRequestApply({ token, bookingId, id, requestId, kind, deci
   const changeHandoverTimes = useMutation(api.rentalOperations.changeHandoverTimes);
   const cancel = useAction(api.checkout.cancelByAdmin);
   async function submit() {
-    if (inFlight.current || !details) return;
+    if (inFlight.current || !details || disabled) return;
     inFlight.current = true; setBusy(true); setError("");
     try {
       if (kind === "dates") {
@@ -58,7 +58,14 @@ export function RentalRequestApply({ token, bookingId, id, requestId, kind, deci
         if (requestedStart !== undefined && (startMs !== requestedStart || requestedEnd === undefined || !requestedSnapshot)) throw Error("This renter date request is incomplete or no longer matches its saved proposal.");
         const expectedSnapshot = requestedStart !== undefined ? requestedSnapshot : reviewedSnapshot;
         if (!expectedSnapshot) throw Error("Review the current rental before changing its dates.");
-        await reschedule({ token, bookingId: bookingId as any, changeRequestId: id as any, start: startMs, end: requestedStart === undefined && end ? Date.parse(end + "T00:00:00Z") : undefined, keepAgreedPrice: requestedStart === undefined ? keepPrice : undefined, reason, expectedSnapshot });
+        const result = await reschedule({ token, bookingId: bookingId as any, changeRequestId: id as any, start: startMs, end: requestedStart === undefined && end ? Date.parse(end + "T00:00:00Z") : undefined, keepAgreedPrice: requestedStart === undefined ? keepPrice : undefined, reason, expectedSnapshot });
+        if (result.status === "pending" || result.status === "needs_review") {
+          const pending = result.status === "pending" ? "Waiting for Rental Manager to confirm stock for the proposed dates." : "Check the saved date change before continuing.";
+          if (onOutcome) onOutcome(pending, true); else setNotice(pending);
+          setOpen(false);
+          return;
+        }
+        if (result.status !== "applied") throw Error("The date change could not be confirmed.");
       } else if (kind === "cancel") {
         if (!consent) throw Error("Confirm cancellation under the rental's agreed terms.");
         if (!details.cancellationKind) throw Error("Check the saved terms and pickup details before processing cancellation.");
@@ -72,13 +79,13 @@ export function RentalRequestApply({ token, bookingId, id, requestId, kind, deci
         if (!requestId) throw Error("This approved time request is missing its execution reference. Refresh the rental and retry.");
         await changeHandoverTimes({ token, bookingId: bookingId as any, requestId, changeRequestId: id as any, lineIndexes: requestedHandover.lineIndexes, kind: requestedHandover.kind, time: requestedHandover.time, expectedSnapshot: requestedSnapshot, reason });
       }
-      const message = kind === "cancel" ? "Cancellation processed. Check the settlement details for any refund or credit." : kind === "dates" ? "Rental dates updated on the website. Check Rental Manager sync." : "Handover time updated on the website. Check Rental Manager sync.";
-      if (onApplied) onApplied(message); else setNotice(message);
+      const message = kind === "cancel" ? "Cancellation processed. Check the settlement details for any refund or credit." : kind === "dates" ? "Rental dates updated." : "Handover time updated on the website. Check Rental Manager sync.";
+      if (onOutcome) onOutcome(message); else setNotice(message);
       setOpen(false);
     } catch (e: any) { setError(`${renterFacingError(e, "The update could not be confirmed.")} Check the rental's current status before retrying.`); setRefreshKey(k => k + 1); if (kind === "cancel") setConsent(false); }
     finally { inFlight.current = false; setBusy(false); }
   }
-  if (!open) return <><div className={styles.actions}><button type="button" disabled={disabled || busy} onClick={() => { setReviewedSnapshot(null); setOpen(true); setError(""); setNotice(""); }}>{kind === "dates" ? "Review requested rental dates" : kind === "handover" ? requestedHandover?.kind === "pickup" ? "Review requested pickup time" : requestedHandover?.kind === "return" ? "Review requested return time" : "Review requested pickup or return time" : "Review and process cancellation"}</button></div>{notice && <p role="status" className={styles.notice}>{notice}</p>}</>;
+  if (!open) return <><div className={styles.actions}><button type="button" data-testid={`approved-${kind === "dates" ? "date" : kind}-apply`} disabled={disabled || busy} onClick={() => { setReviewedSnapshot(null); setOpen(true); setError(""); setNotice(""); }}>{kind === "dates" ? "Review requested rental dates" : kind === "handover" ? requestedHandover?.kind === "pickup" ? "Review requested pickup time" : requestedHandover?.kind === "return" ? "Review requested return time" : "Review requested pickup or return time" : "Review and process cancellation"}</button></div>{notice && <p role="status" className={styles.notice}>{notice}</p>}</>;
   return <form aria-label={kind === "dates" ? "Apply approved date request" : kind === "handover" ? "Apply approved pickup or return time" : "Apply approved cancellation request"} onSubmit={e => { e.preventDefault(); void submit(); }}>
     {!details ? <p role="status">Loading rental details…</p> : <>
       {kind === "dates" ? <>

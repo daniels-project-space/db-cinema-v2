@@ -1,6 +1,6 @@
 import { postRentalMessage } from "./rentalChat";
 import { accountForRental, belongsToRentalAccount, hasVerifiedRentalEmail } from "./rentalAccount";
-import { LEO_SUPPORT_PHONE, pickupMapAvailable } from "../../shared/pickupLocation";
+import { LEO_SUPPORT_PHONE } from "../../shared/pickupLocation";
 import { verificationPickupIssue, verificationExpired, verificationValidUntil } from "../../shared/verificationProgress";
 import { rentalVerificationSourceAllowed, renterRentalActionReadyWithSource } from "./renterRentalActionGate";
 import { WATERSTONES_MAP_URL } from "./pickupMap";
@@ -177,8 +177,7 @@ export async function verificationUpdateMessage(ctx: any, bookingId: any, previo
     if (handoverReady) {
       handoverMode = booking.fulfilment === "pickup" ? "pickup" : "delivery";
       if(booking.fulfilment==="pickup"){
-        const settings=await ctx.db.query("settings").first();
-        if (pickupMapAvailable(settings?.businessAddress)) pickupMapUrl = WATERSTONES_MAP_URL;
+        pickupMapUrl = WATERSTONES_MAP_URL;
         message = "Verification approved. Your pickup map and support contact are below.";
       } else {
         message = "Verification approved. Your support contact is below.";

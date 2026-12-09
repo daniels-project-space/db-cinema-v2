@@ -58,6 +58,12 @@ assert.deepEqual(intent.parseRentalExtensionIntent('Can I keep your phone for th
 assert.deepEqual(intent.parseRentalExtensionIntent("I don't want to keep it till Monday"),{requested:false,extraDays:null},'A negated request must not start a quote');
 assert.equal(intent.requestedExtensionDateDays('Extend till 2030-02-03',[Date.UTC(2030,1,1)]),2,'An explicit ISO date after till uses the same bounded date calculation');
 assert.equal(intent.requestedExtensionDateDays("Extend until 2030-02-03", [Date.UTC(2030, 1, 1)]), 2);
+assert.equal(intent.requestedExtensionDateDays("Extend until 3 February 2030", [Date.UTC(2030, 1, 1)]), 2);
+assert.equal(intent.requestedExtensionDateDays("Extend through 3rd Feb", [Date.UTC(2030, 1, 1)]), 2);
+assert.equal(intent.requestedExtensionDateDays("Extend to 2 Jan", [Date.UTC(2030, 11, 31)]), 2, "yearless dates use the line's recorded end across New Year");
+for (const date of ["3 or 4 February", "3 February or 4", "3 February and 4 February", "3 February 30", "February 3", "31 February 2030", "3 February at 6pm", "3 February for 3 days", "4 March"]) {
+  assert.equal(intent.requestedExtensionDateDays("Extend until " + date, [Date.UTC(2030, 1, 1)]), null, "unsafe named date cannot produce a quote: " + date);
+}
 for (const text of ["Extend until 2030-02-30", "Extend until 2030-02-03 at 6pm", "Extend until 2030-02-03 at 18:30", "Extend until 2030-02-03 or 2030-02-04", "Extend until 2030-02-03 for three days", "Extend until Friday"]) {
   assert.equal(intent.requestedExtensionDateDays(text, [Date.UTC(2030, 1, 1)]), null, `ambiguous or invalid date must not produce a quote: ${text}`);
 }
@@ -305,7 +311,9 @@ async function ask(text) {
     const urgentReply = await ask(text);
     assert.equal(urgentReply.length, 1);
     assert.equal(urgentReply[0].handoff, true, 'An urgent mixed request reaches the team');
-    assert.equal(urgentReply[0].meta, undefined, 'An urgent mixed request cannot receive an extension quote');
+    assert.equal(urgentReply[0].meta?.extensionOffer, undefined, 'An urgent mixed request cannot receive an extension quote');
+    if (text.startsWith("Please cancel")) assert.deepEqual(urgentReply[0].meta?.renterAction, { kind: "cancel" }, 'A genuine cancellation review can accompany the handoff');
+    else assert.equal(urgentReply[0].meta?.renterAction, undefined, 'Safety and damage escalation do not suggest a rental change');
     assert.equal(previewCalls, beforePreview, 'Urgent handoff runs before any stock or pricing preview');
   }
   const dangerReply = await ask("I am in danger and need a human. Can I extend the camera by two days?");
@@ -722,6 +730,25 @@ async function ask(text) {
   context.priorRenterText = undefined;
   context.priorGafferText = undefined;
 
+  const spokenReturnDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })
+    .format(new Date(end + 2 * 86400000));
+  const spokenDateQuote = await ask(`Can I extend only the camera until ${spokenReturnDate}?`);
+  assert.equal(spokenDateQuote[0].meta?.extensionOffer?.quoteStatus, "available", "a named return date reaches the existing item-scoped quote");
+  assert.equal(spokenDateQuote[0].meta?.extensionOffer?.extraDays, 2);
+  assert.deepEqual(spokenDateQuote[0].meta?.extensionOffer?.availableIndexes, [0]);
+  const conflictingPreview = await extensions.gafferPreview.handler(dbContext, {
+    accountId: account._id, bookingId: booking._id, extraDays: 3, requestText: "Only the camera",
+    dateRequestText: "Can I extend until " + spokenReturnDate + "?",
+  });
+  assert.equal(conflictingPreview.quoteStatus, "duration_required", "a direct natural-date preview cannot override the renter's date with a conflicting duration");
+  context.priorRenterText = `Can I extend until ${spokenReturnDate}?`;
+  context.priorGafferText = "Which item would you like to extend? Nothing has changed.";
+  const afterDateClarification = await ask("Only the camera please");
+  assert.equal(afterDateClarification[0].meta?.extensionOffer?.extraDays, 2, "choosing a line retains the previously named return date");
+  assert.deepEqual(afterDateClarification[0].meta?.extensionOffer?.availableIndexes, [0]);
+  context.priorRenterText = undefined;
+  context.priorGafferText = undefined;
+
   replies = await ask("I need another two days");
   assert.equal(replies[0].meta.extensionOffer.quoteStatus, "partial", "natural duration wording reaches the live booking preview");
   assert.equal(replies[0].meta.extensionOffer.items[0].proposedEnd, end + 2 * 86400000);
@@ -1036,7 +1063,7 @@ async function ask(text) {
   assert.equal(conflictBooking.lineItems[0].end, conflictEnd, "an alternative preview leaves the available item's return date unchanged");
   assert.equal(conflictBooking.lineItems[1].end, conflictEnd, "an alternative preview leaves the conflicting item's original due date unchanged");
 
-  // A fully discounted extension still requires staff approval, but after approval it must settle without a zero-value Stripe Checkout.
+  // A stale cached discount cannot make an otherwise payable extension free.
   delete process.env.STRIPE_SECRET_KEY;
   process.env.RENTAL_CHECKOUT_ENABLED = "false";
   process.env.ADMIN_TOKEN = "fixture-zero-extension-admin";
@@ -1048,7 +1075,7 @@ async function ask(text) {
     depositAmount: 100, pricing: { daily: 5 }, components: [{ inventoryUnitId: zeroUnit._id, qty: 1 }],
     reviewedImageUrls: ["https://cdn.example.invalid/zero-price-camera.jpg"],
   });
-  const zeroStart = Date.UTC(2026, 11, 1), zeroEnd = Date.UTC(2026, 11, 2);
+  const zeroStart = start, zeroEnd = end;
   const zeroBooking = put("bookings", {
     ...approval, accountId: encore._id, guestEmail: encore.email, status: "active",
     lineItems: [{ listingId: zeroListing._id, title: zeroListing.title, qty: 1, start: zeroStart, end: zeroEnd, returnTime: "17:00" }],
@@ -1056,6 +1083,7 @@ async function ask(text) {
   });
   put("reservations", { bookingId: zeroBooking._id, listingId: zeroListing._id, inventoryUnitId: zeroUnit._id, qty: 1, start: zeroStart, end: zeroEnd, status: "active", source: "site" });
   const zeroQuote = await extensions.quote.handler(dbContext, { token: "encore-zero", bookingId: zeroBooking._id, extraDays: 2 });
+  assert.equal(zeroQuote.available, true, zeroQuote.reason);
   assert.equal(zeroQuote.priceDelta, 10, "a stale 100% cached Encore field is not trusted without the server's clean completed-rental history");
   const extensionThread=put("chat_threads",{accountId:encore._id,bookingId:zeroBooking._id,escalated:false,gafferGeneration:7,updatedAt:Date.now()-1000});
   const zeroArgs={

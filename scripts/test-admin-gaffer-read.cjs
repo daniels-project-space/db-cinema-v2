@@ -8,7 +8,7 @@ const { answer } = load('convex/adminGaffer.ts');
 const { setStarred, setStarredFromRental, addNote, setEncoreLevel } = load('convex/accountAdmin.ts');
 const { ownerDraftContext } = load('convex/rentalChat.ts');
 const { selectedRentalRequests } = load('convex/adminGafferRequests.ts');
-const { checkoutEvidence } = load('convex/adminGafferPayment.ts');
+const { checkoutEvidence, selectedRentalCash } = load('convex/adminGafferPayment.ts');
 const { selectedRentalArchive } = load('convex/adminGafferArchive.ts');
 const { accountRentalHistory } = load('convex/adminGafferHistory.ts');
 const { recheck, encoreAction, starAction, customerContact, creditAction, findCustomerByEmail, findCustomerByBookingId } = load('convex/adminGafferScope.ts');
@@ -62,6 +62,7 @@ const ctx = { runQuery: async (ref, args) => {
   }
   if (ref === 'adminGafferRequests.selectedRentalRequests') return selectedRentalRequests.handler(context, args);
   if (ref === 'adminGafferPayment.checkoutEvidence') { const result = await checkoutEvidence.handler(context, args); await checkoutEvidenceHook(); return result; }
+  if (ref === 'adminGafferPayment.selectedRentalCash') return selectedRentalCash.handler(context, args);
   if (ref === 'adminGafferArchive.selectedRentalArchive') return selectedRentalArchive.handler(context, args);
   if (ref === 'adminGafferHistory.accountRentalHistory') return accountRentalHistory.handler(context, args);
   if (ref === 'adminGafferScope.recheck') return recheck.handler(context, args);
@@ -79,6 +80,50 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   await assert.rejects(answer.handler(ctx, { ...args, accountId: other._id }), /Conversation unavailable/);
   await assert.rejects(answer.handler(ctx, { ...args, question: '  ' }), /Ask a question/);
   assert.equal(contextReads, 0); assert.equal(providerCalls, 0, 'unauthorized or invalid requests never reach private facts or the model');
+  const cashBooking = put('bookings', {
+    accountId: account._id, guestEmail: account.email, status: 'confirmed', currency: 'GBP', lineItems: [],
+    total: 120, depositAmount: 20, checkoutPaymentStatus: 'paid', checkoutPaymentCurrency: 'GBP',
+    checkoutPaymentAmountPence: 12000, checkoutPaidAt: 123456, stripePaymentIntentId: 'pi_PRIVATE_CASH',
+  });
+  const cashQuestion = { ...args, bookingId: cashBooking._id, question: 'How much did we actually make on this rental?' };
+  const paymentPart = { paymentIntentId: cashBooking.stripePaymentIntentId, amountPence: 1500, status: 'succeeded', stripeRefundId: 're_PRIVATE' };
+  const refund = put('rental_refunds', { bookingId: cashBooking._id, status: 'succeeded', amountPence: 1500, allocations: [paymentPart], parts: [paymentPart] });
+  const cashAnswer = await answer.handler(ctx, cashQuestion);
+  assert.match(cashAnswer.answer, /£85\.00/);
+  assert.doesNotMatch(cashAnswer.answer, /pi_PRIVATE|re_PRIVATE|£120\.00/);
+  assert.equal(contextReads, 0); assert.equal(providerCalls, 0, 'Revenue is answered from the selected rental ledger');
+  await assert.rejects(answer.handler(ctx, { ...cashQuestion, accountId: other._id }), /Conversation unavailable/);
+  await assert.rejects(selectedRentalCash.handler(context, { token: 'renter-token', accountId: account._id, bookingId: cashBooking._id }), /unauthorized/);
+  await db.patch(cashBooking._id, { checkoutPaymentStatus: 'pending' });
+  assert.match((await answer.handler(ctx, cashQuestion)).answer, /can’t confirm/i, 'Incomplete accounting must not be reported as a zero balance');
+  await db.delete(refund._id);
+  await db.delete(cashBooking._id);
+  const invoiceReads = [];
+  let invoiceAvailable = true;
+  const invoiceContext = {...ctx, runQuery: async (ref, queryArgs) => {
+    if (ref !== 'bookings.invoiceData') return ctx.runQuery(ref, queryArgs);
+    invoiceReads.push(queryArgs);
+    return invoiceAvailable ? {number:'DBC-FIXTURE', billingAddress:'PRIVATE PDF ADDRESS'} : null;
+  }};
+  const invoiceArgs = {...args, question: 'Download the invoice for this rental'};
+  await assert.rejects(answer.handler(invoiceContext, {...invoiceArgs, token:'renter-token'}), /unauthorized/);
+  assert.equal(invoiceReads.length,0);
+  const readyInvoice = await answer.handler(invoiceContext, invoiceArgs);
+  assert.equal(readyInvoice.invoiceReady,true);
+  assert.deepEqual(invoiceReads,[{token:args.token,bookingId:booking._id,expectedAccountId:account._id}]);
+  assert.doesNotMatch(JSON.stringify(readyInvoice),/PRIVATE PDF ADDRESS|DBC-FIXTURE/);
+  invoiceAvailable = false;
+  const unavailableInvoice = await answer.handler(invoiceContext, invoiceArgs);
+  assert.equal(unavailableInvoice.invoiceReady,undefined);
+  assert.deepEqual(unavailableInvoice.controlIds,['invoices']);
+  const reassignedInvoice = {...invoiceContext, runQuery: async (ref, queryArgs) => {
+    if (ref !== 'bookings.invoiceData') return invoiceContext.runQuery(ref, queryArgs);
+    await db.patch(booking._id, {accountId: other._id});
+    return {number:'DBC-FIXTURE'};
+  }};
+  try { await assert.rejects(answer.handler(reassignedInvoice, invoiceArgs), /Conversation unavailable/); }
+  finally {await db.patch(booking._id, {accountId: account._id});}
+  assert.equal(providerCalls,0,'The invoice shortcut does not reveal invoice data to an answer provider');
   await assert.rejects(customerContact.handler(context, { token: 'renter-token', accountId: account._id, bookingId: booking._id }), /unauthorized/);
   await assert.rejects(customerContact.handler(context, { token: 'admin-fixture', accountId: other._id, bookingId: booking._id }), /Conversation unavailable/);
   const contactResult = await answer.handler(ctx, { ...args, question: 'What is the customer\'s contact details?' });
@@ -285,6 +330,73 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   const contextualRefund = await answer.handler(ctx, { ...args, question: 'How can I refund £15 because the lens arrived late?' });
   assert.deepEqual(contextualRefund.controlIds, ['refund'], 'contextual requests surface the selected rental refund control');
   assert(JSON.parse(prompt).availableControls.some(control => control.id === 'refund'));
+  const dateQuestion = 'Can I reschedule this rental to 2030-01-15 with current stock, and will verification cover pickup?';
+  const dateChecks = [];
+  let dateOutcome = { outcome: 'available', verificationCoversPickup: true, start: Date.UTC(2030, 0, 15), end: Date.UTC(2030, 0, 17), checkedAt: 12345 };
+  const dateContext = {
+    runQuery: async (ref, params) => {
+      if (ref === 'rentalOperations.previewAdminGafferDate') { dateChecks.push(params); return dateOutcome; }
+      assert(['rentalChat.ownerDraftContext', 'adminGafferScope.recheck'].includes(ref), `Date preview does not call ${ref}`);
+      if (ref === 'adminGafferScope.recheck') assert.equal(params.includeArchive, true, 'Verification scope is rechecked before returning results');
+      return ctx.runQuery(ref, params);
+    },
+    runMutation: async () => assert.fail('A date preview cannot change the rental'),
+    runAction: async () => assert.fail('A date preview cannot call a provider'),
+  };
+  const checkedDate = await answer.handler(dateContext, { ...args, question: dateQuestion });
+  assert.deepEqual(dateChecks, [{ token: args.token, accountId: account._id, bookingId: booking._id, start: Date.UTC(2030, 0, 15) }]);
+  assert.deepEqual(checkedDate.controlIds, ['dates', 'verification']);
+  assert.equal(checkedDate.checkedAt, 12345);
+  assert.match(checkedDate.answer, /2030-01-15 to 2030-01-17.*recorded verification covers.*No dates or reservations were changed/i);
+  for (const turn of [
+    { question: 'Can I move this booking to 15 January 2030?' },
+    { question: 'Check stock for this rental on 15/01/2030' },
+    { question: 'How about 15th of Jan 2030?', previousQuestions: [dateQuestion] },
+  ]) {
+    const result = await answer.handler(dateContext, { ...args, ...turn });
+    assert.equal(dateChecks.at(-1)?.start, Date.UTC(2030, 0, 15));
+    assert.deepEqual(result.controlIds, ['dates', 'verification']);
+    assert.equal(result.checkedAt, 12345);
+  }
+  dateOutcome = { outcome: 'verification_expired', checkedAt: 12346 };
+  assert.match((await answer.handler(dateContext, { ...args, question: 'How about 2030-01-15?', previousQuestions: [dateQuestion] })).answer, /verification expires.*Stock was not checked/i);
+  dateOutcome = { outcome: 'stock_stale', checkedAt: 12347 };
+  assert.match((await answer.handler(dateContext, { ...args, question: dateQuestion })).answer, /snapshot needs refreshing.*could not be confirmed/i);
+  dateOutcome = { outcome: 'stock_conflict', checkedAt: 12348 };
+  assert.match((await answer.handler(dateContext, { ...args, question: dateQuestion })).answer, /already reserved/i);
+  const checkedBeforeAmbiguity = dateChecks.length;
+  for (const question of [
+    'Can I move this booking to 2030-02-31?',
+    'Can I move this booking to 31 February 2030?',
+    'Can I move this booking to 15 January?',
+    'Can I move the rental to 2030-01-15 at 17:00?',
+    'Can I move the rental to 15 January 2030 for 2 days?',
+    'Can I move from 2030-01-15 to 2030-01-17?',
+    'Can I move the rental to 15 or 17 January 2030?',
+  ]) {
+    assert.match((await answer.handler(dateContext, { ...args, question })).answer, /Enter one new pickup date/i);
+  }
+  assert.match((await answer.handler(dateContext, { ...args, question: 'Can I move rental DBC-OTHER123 to 2030-01-15?' })).answer, /Open the rental you want to check/i);
+  assert.equal(dateChecks.length, checkedBeforeAmbiguity, 'Invalid or ambiguous date instructions never reach stock qualification');
+  await assert.rejects(answer.handler(dateContext, { ...args, token: 'renter-token', question: dateQuestion }), /unauthorized/i);
+  await assert.rejects(answer.handler(dateContext, { ...args, accountId: other._id, question: dateQuestion }), /Conversation unavailable/i);
+  const extraPaymentQuestion = 'Send a payment link for an extra charge';
+  for (const turn of [
+    { question: extraPaymentQuestion },
+    { question: 'Where do I open it?', previousQuestions: [extraPaymentQuestion] },
+  ]) {
+    const navigationOnly = {
+      ...ctx,
+      runMutation: async () => assert.fail('Navigation must not mutate the selected rental'),
+      runAction: async () => assert.fail('Navigation must not initiate an external payment action'),
+    };
+    const priceAnswer = await answer.handler(navigationOnly, { ...args, ...turn });
+    assert.deepEqual(priceAnswer.controlIds, ['price-adjustment']);
+    assert.equal(priceAnswer.proposedAction, undefined);
+    assert.deepEqual(JSON.parse(prompt).availableControls.map(control => control.id), ['price-adjustment']);
+    await assert.rejects(answer.handler(navigationOnly, { ...args, ...turn, token: 'renter-token' }), /unauthorized/);
+    await assert.rejects(answer.handler(navigationOnly, { ...args, ...turn, accountId: other._id }), /Conversation unavailable/);
+  }
   const caseAnswer = await answer.handler(ctx, { ...args, question: 'open an insurance case' });
   assert(caseAnswer.controlIds.includes('internal-case'), 'Gaffer can navigate to an internal case form without opening or submitting a case');
   assert(JSON.parse(prompt).availableControls.some(control => control.id === 'internal-case' && /internal/i.test(control.label)));
@@ -492,6 +604,7 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.equal((await checkoutEvidence.handler(context, { token: 'admin-fixture', accountId: account._id, bookingId: booking._id })).state, 'not_established', 'a mismatch is not proof of payment or proof of failure');
   process.env.ADMIN_SESSION_BILLING_PORTAL_V2 = 'enabled';
   await assert.rejects(checkoutEvidence.handler(context, { token: 'admin-fixture', accountId: account._id, bookingId: booking._id }), /migration is not ready/);
+  await assert.rejects(selectedRentalCash.handler(context, { token: 'admin-fixture', accountId: account._id, bookingId: booking._id }), /migration is not ready/);
   delete process.env.ADMIN_SESSION_BILLING_PORTAL_V2;
   assert(!prompt.includes('PRIVATE REQUEST NOTE')); assert(!prompt.includes('FOREIGN PRIVATE NOTE'));
   for (let index = 0; index < 26; index++) put('rental_change_requests', { accountId: account._id, bookingId: booking._id, kind: 'dates', status: 'declined' });

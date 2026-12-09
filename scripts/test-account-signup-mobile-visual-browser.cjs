@@ -180,9 +180,9 @@ async function build(entry, plugins, define = {}) {
     await until(`!!document.querySelector('img[alt="Profile"]')`, 'A previously failed URL is retried after the photo changes');
     console.log(`PASS synthetic account browser: 320/390/430/768px sign-in and signup, password/Google stale-terms re-acknowledgement, consent gating, signup errors, credential handoff, profile-avatar rendering and scrolling. No live auth, email or payment calls. Screenshots: ${out}`);
   } finally {
-    if (browser) { browser.close(); await fetch(`${process.env.DBC_CDP_URL || "http://localhost:9224"}/json/close/${browser.tabId}`).catch(() => {}); }
-    await new Promise(resolve => server.close(resolve));
+    if (browser) browser.close();
     if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await done; }
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
     await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });

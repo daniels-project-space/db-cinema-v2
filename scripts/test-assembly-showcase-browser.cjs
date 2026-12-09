@@ -28,6 +28,26 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
       }
       throw new Error(`Navigation did not commit a fresh assembly fixture document: ${url}`);
     };
+    if (process.env.DBC_ASSEMBLY_COMPARISON_ONLY === '1') {
+      await navigateToFreshDocument('http://127.0.0.1:' + server.address().port + '/?comparison=1');
+      const panel = `document.querySelector('a[aria-labelledby="assembly-showcase-title"][data-stage="3"] [data-stage="3"]')`;
+      for (let count = 0; count < 170 && !await browser.evaluate(`!!(${panel})`); count++) await wait(100);
+      const fit = await browser.evaluate(`(${panel})?.innerText`);
+      assert.match(fit ?? '', /Sony FX3 body/, 'The higher-priced comparison keeps the compatible E-mount kit');
+      assert.match(fit ?? '', /£230/, 'The daily kit rate includes the same zoom and audio coverage');
+      assert.match(fit ?? '', /\+£125\/day vs starting kit/, 'The comparison amount is readable independently of the listing summary');
+      assert.doesNotMatch(fit ?? '', /PL Cinema Camera|Still needs optics/i);
+      for (const [width, height] of [[320, 640], [1440, 900]]) {
+        await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width === 320 });
+        await browser.evaluate(`Object.defineProperty(document,'hidden',{configurable:true,value:true});document.dispatchEvent(new Event('visibilitychange'))`);
+        await wait(540);
+        assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+        const shot = await browser.cmd('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(`/tmp/dbc-assembly-comparison-${width}.png`, Buffer.from(shot.data, 'base64'));
+      }
+      console.log('PASS assembly comparison keeps requested optics and audio in both price tiers');
+      return;
+    }
     await navigateToFreshDocument('http://127.0.0.1:' + server.address().port);
     for (let count = 0; count < 50 && !(await browser.evaluate(`document.querySelector('[data-stage="0"]') !== null`)); count++) await wait(100);
     const entry = await browser.evaluate(`(()=>{const card=document.querySelector('a[aria-labelledby="assembly-showcase-title"]'),heading=card?.querySelector('h3');return{scene:card?.dataset.scene,stage:card?.dataset.stage,steps:heading?.nextElementSibling?.children.length,href:card?new URL(card.href).pathname:null,copy:card?.innerText,nestedControls:card?.querySelectorAll('a,button,input,select,textarea').length}})()`);
@@ -60,7 +80,7 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     assert(await browser.evaluate(`document.querySelector('[data-stage="3"]') !== null`), 'The showcase advances into the refined kit stage');
     const refinedCopy = await browser.evaluate(`document.querySelector('[data-stage="3"]').innerText`);
     assert.match(refinedCopy, /Sony FX3 body/, 'The refined stage names a real matched catalogue listing');
-    assert.match(refinedCopy, /\+£125 per day vs the balanced kit/, 'The refined stage explains the actual daily price difference');
+    assert.match(refinedCopy, /\+£125\/day vs starting kit/, 'The refined stage explains the actual daily price difference');
     await wait(900);
     const screenshot = await browser.cmd('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync('/tmp/dbc-assembly-showcase.png', Buffer.from(screenshot.data, 'base64'));
     await browser.evaluate(`(()=>{const card=document.querySelector('a[aria-labelledby="assembly-showcase-title"]'),viewport=card.querySelector('[data-changing]');window.__assemblyFade={observed:false,opacities:[]};new MutationObserver(()=>{if(card.dataset.changing!=='true')return;window.__assemblyFade.observed=true;const sample=()=>{if(card.dataset.changing==='true')window.__assemblyFade.opacities.push(Number(getComputedStyle(viewport).opacity))};requestAnimationFrame(sample);setTimeout(sample,100);setTimeout(sample,240)}).observe(card,{attributes:true,attributeFilter:['data-changing']})})()`);

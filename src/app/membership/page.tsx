@@ -35,15 +35,16 @@ export default function MembershipPage() {
     }
     setBusy(key);
     setErr(null);
+    const offer = account.me?.membershipIntroUsed ? "none" : intro;
+    const requestKey = `${key}:${offer}`;
     try {
       if (!accepted) throw Error("Please accept the membership terms.");
-      const offer = account.me?.membershipIntroUsed ? "none" : intro;
-      const requestKey = `${key}:${offer}`;
       request.current[requestKey] ??= crypto.randomUUID();
       const { url } = await start({ token: account.token, tier: key, origin: window.location.origin, intro: offer, termsVersion: MEMBERSHIP_TERMS_VERSION, requestId: request.current[requestKey] });
       window.location.href = url;
     } catch (e: any) {
-      setErr(e?.message ?? "Couldn't start checkout");
+      if (e?.data?.code === "MEMBERSHIP_CHECKOUT_EXPIRED") delete request.current[requestKey];
+      setErr(e?.data?.message ?? e?.message ?? "Couldn't start checkout");
       setBusy(null);
     }
   }

@@ -18,7 +18,8 @@ assert.deepEqual(alternativeBudgetCapsInConversation([{role:"user",content:"Unde
 assert.deepEqual(alternativeBudgetCapsInConversation([{role:"user",content:"Under £20 per day."},{role:"user",content:"Under £50 for the whole rental."}]).length, 2, "different bounds without a clear correction must both hold");
 assert.deepEqual(alternativeBudgetCapsInConversation([{role:"user",content:"Under £50 for the whole rental."},{role:"user",content:"Under £20 per day."},{role:"user",content:"Actually up to £40 per day."}]), [{amountPence:5000,basis:"rental_total",inclusive:false},{amountPence:4000,basis:"per_day",inclusive:true}], "revising the daily cap does not remove a separate total limit");
 const { brandedEmailHtml } = load("shared/emailBrand.ts");
-const { normalizeEquipmentQuantityAnswers, hasUnresolvedAmbiguousQuantityAnswer } = load("shared/equipmentIdentity.ts");
+const { normalizeEquipmentQuantityAnswers, unresolvedEquipmentQuoteFields } = load("shared/equipmentIdentity.ts");
+const hasUnresolvedAmbiguousQuantityAnswer = messages => unresolvedEquipmentQuoteFields(normalizeEquipmentQuantityAnswers(messages)).size > 0;
 assert.equal(normalizeEquipmentQuantityAnswers([{role:"assistant",content:"How many cameras would you like, and for how many days?"},{role:"user",content:"Two, please."}])[1].content,"Two, please.","An answer to multiple questions is never silently assigned to camera quantity");
 assert.equal(hasUnresolvedAmbiguousQuantityAnswer([{role:"assistant",content:"How many cameras and lenses do you need?"},{role:"user",content:"Two."},{role:"user",content:"Make it two cameras."},{role:"user",content:"Make it one lens."}]),false,"explicitly clarified counts resolve the ambiguity");
 assert.equal(hasUnresolvedAmbiguousQuantityAnswer([{role:"assistant",content:"How many cameras and lenses do you need?"},{role:"user",content:"Two."},{role:"user",content:"Two cameras and one lens."}]),false,"a combined answer resolves both counts");
@@ -1461,11 +1462,52 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     intent = { ...intent, subject: "Sony FX3", requests: [{ subject: "Sony FX3", itemType: "camera-body", quantity: 1 }] };
     const multiQuestion = await handleChat({ channel, messages: [{role:"user",content:"Please quote a Sony FX3."},{role:"assistant",content:"How many cameras would you like, and for how many days?"},{role:"user",content:"Two, please."},{role:"user",content:"3 November 2026, pickup 10am and return 6pm."}] });
     assert(!multiQuestion.enquiry && /clarif|how many|confirm/i.test(multiQuestion.reply), `${channel} clarifies a short answer to multiple questions instead of guessing a camera count`);
-    const partialDuration = await handleChat({channel,messages:[{role:"user",content:"Please quote a Sony FX3 from 3 November 2026 to 5 November 2026."},{role:"assistant",content:"How many cameras would you like, and for how many days?"},{role:"user",content:"Two."},{role:"user",content:"Two cameras."}]});
+    const durationMessages = [{role:"user",content:"Please quote a Sony FX3 from 3 November 2026 to 5 November 2026."},{role:"assistant",content:"How many cameras would you like, and for how many days?"},{role:"user",content:"Two."},{role:"user",content:"Two cameras."}];
+    const partialDuration = await handleChat({ channel, messages: durationMessages });
     assert(!partialDuration.enquiry, `${channel} must not quote the old duration when the bare answer might have changed it`);
+    assert.equal(partialDuration.reply, "What pickup and return dates should I check?", `${channel} asks about the unresolved duration without repeating the camera-count question`);
+    const changedDuration = await handleChat({ channel, messages: [
+      ...durationMessages,
+      { role: "assistant", content: partialDuration.reply },
+      { role: "user", content: "04/11/2026 to 06/11/2026, pickup 10am and return 6pm." },
+    ] });
+    assert.equal(changedDuration.enquiry?.start, "2026-11-04");
+    assert.equal(changedDuration.enquiry?.end, "2026-11-06");
+    assert.equal(changedDuration.enquiry?.requests[0].quantity, 2, `${channel} preserves the confirmed count when the customer gives new dates`);
     intent = { ...intent, subject: "Sony FX3", requests: [{ subject: "Sony FX3", itemType: "camera-body", quantity: 1 }, { subject: "35mm lens", itemType: "lens", quantity: 1 }] };
     const mixedQuantity = await handleChat({ channel, messages: [{role:"user",content:"Please quote a Sony FX3 and a 35mm lens."},{role:"assistant",content:"How many cameras and lenses do you need?"},{role:"user",content:"Two, please."},{role:"user",content:"3 November 2026, pickup 10am and return 6pm."}] });
     assert(!mixedQuantity.enquiry && /clarif|how many|confirm/i.test(mixedQuantity.reply), `${channel} clarifies whether a bare count applies to cameras, lenses, or both`);
+    const clarifyKit = [
+      { role: "user", content: "Please quote a Sony FX3 and a 35mm lens." },
+      { role: "assistant", content: "How many cameras and lenses do you need?" },
+      { role: "user", content: "Two, please." },
+      { role: "user", content: "3 November 2026, pickup 10am and return 6pm." },
+    ];
+    assert.equal(mixedQuantity.reply, "How many cameras would you like?", `${channel} asks one precise quantity question and does not ask for existing dates`);
+    if (channel === "email") {
+      const { POST } = load("src/app/api/internal/gaffer-rental-planner/route.ts");
+      process.env.GAFFER_RENTAL_PLANNER_SECRET = "fixture-only-rental-planner-secret";
+      try {
+        const response = await POST(new Request("https://dbcinemarentals.com/api/internal/gaffer-rental-planner", {
+          method: "POST",
+          headers: { authorization: `Bearer ${process.env.GAFFER_RENTAL_PLANNER_SECRET}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            bookingId: "fixture-rental", status: "confirmed", generation: 4,
+            lines: [{ listingId: cameraListing._id, title: cameraListing.title, qty: 1, start: Date.UTC(2026,10,3), end: Date.UTC(2026,10,3), pickupTime: "10:00", returnTime: "18:00" }],
+            messages: clarifyKit.map(message => ({ sender: message.role === "user" ? "renter" : "bot", text: message.content })),
+          }),
+        }));
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { enquiry: null, cards: [], generation: 4, quoteClarification: "camera" }, "the actual rental planner API returns the scoped question key without narrative text");
+      } finally { delete process.env.GAFFER_RENTAL_PLANNER_SECRET; }
+    }
+    clarifyKit.push({ role: "assistant", content: mixedQuantity.reply }, { role: "user", content: "Two, please." });
+    const clarifyLens = await handleChat({ channel, messages: clarifyKit });
+    assert.equal(clarifyLens.reply, "How many lenses would you like?", `${channel} keeps the camera answer and asks only for the remaining count`);
+    clarifyKit.push({ role: "assistant", content: clarifyLens.reply }, { role: "user", content: "One, please." });
+    const clarifiedKit = await handleChat({ channel, messages: clarifyKit });
+    assert.equal(clarifiedKit.enquiry?.start, "2026-11-03", `${channel} keeps the confirmed rental date`);
+    assert.deepEqual(clarifiedKit.enquiry?.requests.map(request => request.quantity), [2, 1], `${channel} quotes the individually confirmed quantities`);
     const mixedBodyQuantity = await handleChat({ channel, messages: [{role:"user",content:"Please quote a Sony FX3 and a 35mm lens."},{role:"assistant",content:"How many camera bodies and lenses do you need?"},{role:"user",content:"Two, please."},{role:"user",content:"3 November 2026, pickup 10am and return 6pm."}] });
     assert(!mixedBodyQuantity.enquiry && /clarif|how many|confirm/i.test(mixedBodyQuantity.reply), `${channel} clarifies an ambiguous camera-body and lens count`);
     const commaMixedQuantity = await handleChat({ channel, messages: [{role:"user",content:"Please quote a Sony FX3 and a 35mm lens."},{role:"assistant",content:"How many cameras, lenses?"},{role:"user",content:"Two, please."},{role:"user",content:"3 November 2026, pickup 10am and return 6pm."}] });
@@ -2701,6 +2743,7 @@ async function run(quantity = 4, extra = {}, explicitText, channel = "email") {
     ], channel });
     assert.equal(overBudgetAfterReaffirmation.cards.length, 0, `${channel} must not expose an alternative above a recorded budget: ${JSON.stringify(overBudgetAfterReaffirmation.enquiry)}`);
     assert.match(overBudgetAfterReaffirmation.reply, /can’t confirm an alternative within that budget/i);
+    assert.doesNotMatch(overBudgetAfterReaffirmation.reply, /confirm your dates|confirm your budget/i);
     const earlierBudget = await handleChat({ messages: [
       { role: "user", content: "Alternatives are fine under £1 per day." },
       ...Array.from({ length: 12 }, () => ({ role: "assistant", content: "Let me check." })),

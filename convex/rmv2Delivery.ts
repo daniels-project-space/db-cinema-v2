@@ -89,7 +89,7 @@ function localStockReviewRequired(booking: any) {
     (booking.rmv2SyncError === "local_stock_review" || stockStatus === "capacity_conflict" || stockStatus === "unknown");
 }
 
-export const due = internalQuery({ args: {}, handler: async ctx => ctx.db.query("bookings").withIndex("by_rmv2_sync_due", q => q.eq("rmv2SyncStatus", "pending").lte("rmv2SyncDueAt", Date.now())).take(10) });
+export const due = internalQuery({ args: {}, handler: async ctx => (await ctx.db.query("bookings").withIndex("by_rmv2_sync_due", q => q.eq("rmv2SyncStatus", "pending").lte("rmv2SyncDueAt", Date.now())).take(50)).filter((booking:any)=>!booking.activeDateStockTransferId).slice(0,10) });
 export const internalStatus = internalQuery({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
   const b = await ctx.db.get(bookingId);
   return b ? { status: b.rmv2SyncStatus ?? "unknown", revision: b.rmv2Revision ?? 0, deliveredRevision: b.rmv2DeliveredRevision ?? null } : null;

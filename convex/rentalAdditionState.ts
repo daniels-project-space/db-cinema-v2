@@ -2,6 +2,7 @@ import { hasCashDepositPolicy, ASSESSMENT_SECURITY_POLICY_VERSION, isSetupIntent
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { assertSameAdditionRequest } from "./lib/additionRequestIdentity";
+import { equipmentEnquiryCanQuote, equipmentEnquiryDatesCurrent, equipmentEnquiryForBooking, equipmentEnquiryPickupCovered, equipmentEnquiryRequestId } from "./lib/equipmentEnquiry";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { assertSwapStockReconciled } from "./lib/swapStockFence";
 import {canDeferAdditionSecurity} from "../shared/pickupSecurity";
@@ -15,7 +16,7 @@ import { internal } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
 import { additionCreditChoiceAvailable } from "../shared/additionCreditDeadline";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
 import { assertRenterExposure, replacementValues } from "./lib/rentalExposure";
@@ -59,8 +60,12 @@ export function additionAcceptanceSnapshot(addition: any, booking: any): string 
   return JSON.stringify([1, String(addition._id), String(addition.bookingId), String(addition.listingId), addition.title, ...values, booking.pickupTime ?? null, booking.returnTime ?? null, !!addition.draftReplacement, !!addition.complimentary, addition.securityPolicyVersion ?? null, addition.proposedSavedCardLimit ?? null, addition.baseSecurity ?? null, addition.priorSavedCardLimit ?? null]);
 }
 
+export function additionQuoteAcceptanceEnabled(addition: Pick<Doc<"rental_additions">, "enquiryMessageId">) {
+  return !!addition.enquiryMessageId || process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true";
+}
+
 export function assertAdditionQuoteAccepted(addition: any, booking: any) {
-  if (process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED !== "true") return;
+  if (!additionQuoteAcceptanceEnabled(addition)) return;
   const snapshot = additionAcceptanceSnapshot(addition, booking);
   if (!snapshot || !addition.quoteAcceptance || addition.quoteAcceptance.snapshot !== snapshot) throw Error("The renter must confirm the current equipment quote first.");
 }
@@ -68,12 +73,12 @@ export function assertAdditionQuoteAccepted(addition: any, booking: any) {
 export const acceptAdditionQuote = mutation({
   args: { token: v.string(), bookingId: v.id("bookings"), additionId: v.id("rental_additions"), expectedSnapshot: v.string(), confirmed: v.boolean() },
   handler: async (ctx, args) => {
-    if (process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED !== "true") throw Error("Equipment quote acceptance is unavailable.");
     const account = await accountForToken(ctx, args.token, true);
     if (!account || !args.confirmed) throw Error("Sign in and confirm the equipment quote.");
     const booking = await ownedBooking(ctx, account, args.bookingId);
     const addition = await ctx.db.get(args.additionId);
-    if (!addition || addition.bookingId !== booking._id || booking.activeAdditionId !== addition._id || addition.withdrawalRequestedAt || !["prepared", "awaiting_acceptance", "awaiting_payment"].includes(addition.status) || addition.createdAt + 23 * 3600000 <= Date.now() || !await rentalVerificationSourceAllowed(ctx, booking)) throw Error("This equipment quote is no longer available.");
+    if (addition && !additionQuoteAcceptanceEnabled(addition)) throw Error("Equipment quote acceptance is unavailable.");
+    if (!addition || (addition.enquiryMessageId && !await equipmentEnquiryCanQuote(ctx, booking, addition.start)) || addition.bookingId !== booking._id || booking.activeAdditionId !== addition._id || addition.withdrawalRequestedAt || !["prepared", "awaiting_acceptance", "awaiting_payment"].includes(addition.status) || addition.createdAt + 23 * 3600000 <= Date.now() || !await rentalVerificationSourceAllowed(ctx, booking)) throw Error("This equipment quote is no longer available.");
     const snapshot = additionAcceptanceSnapshot(addition, booking);
     if (!snapshot || snapshot !== args.expectedSnapshot) throw Error("The equipment quote changed. Review it again.");
     if (addition.quoteAcceptance) {
@@ -107,8 +112,69 @@ export const context = internalQuery({
     const addition = await ctx.db.get(id);
     if (!addition) return null;
     const membershipCheckout = addition.membershipCheckoutId ? await ctx.db.get(addition.membershipCheckoutId) : null;
-    return { addition, booking: await ctx.db.get(addition.bookingId), membershipCheckout,
+    const booking = await ctx.db.get(addition.bookingId);
+    return { addition, booking, membershipCheckout,
+      enquiryReady: !addition.enquiryMessageId || !!booking && await equipmentEnquiryCanQuote(ctx, booking, addition.start),
       membershipAccount: membershipCheckout ? await ctx.db.get(membershipCheckout.accountId) : null };
+  },
+});
+
+function matchesStripeSuccess(
+  addition: Doc<"rental_additions"> | null,
+  evidence: { bookingId: string; paymentIntentId: string; amountPence: number; creditPence: number; succeededAt: number },
+): addition is Doc<"rental_additions"> {
+  return !!addition && String(addition.bookingId) === evidence.bookingId &&
+    !addition.draftReplacement && !addition.membershipCheckoutId &&
+    Number.isSafeInteger(evidence.amountPence) && evidence.amountPence > 0 &&
+    addition.cardDuePence === evidence.amountPence &&
+    (addition.creditAppliedPence ?? 0) === evidence.creditPence &&
+    (!addition.paymentIntentId || addition.paymentIntentId === evidence.paymentIntentId) &&
+    (addition.cardPaidPence === undefined || addition.cardPaidPence === evidence.amountPence) &&
+    Number.isSafeInteger(evidence.succeededAt) && evidence.succeededAt % 1000 === 0 &&
+    evidence.succeededAt >= Math.floor(addition.createdAt / 1000) * 1000 &&
+    evidence.succeededAt <= Date.now() + 60_000;
+}
+
+const stripeSuccessFields = {
+  bookingId: v.string(), paymentIntentId: v.string(), amountPence: v.number(),
+  creditPence: v.number(), succeededAt: v.number(),
+};
+
+export const stripeSuccessReceiptTarget = internalQuery({
+  args: { additionId: v.string(), ...stripeSuccessFields },
+  handler: async (ctx, evidence) => {
+    const id = ctx.db.normalizeId("rental_additions", evidence.additionId);
+    const addition = id ? await ctx.db.get(id) : null;
+    if (!matchesStripeSuccess(addition, evidence)) return null;
+    const receipt = await ctx.db.query("rental_addition_payment_receipts")
+      .withIndex("by_addition", q => q.eq("additionId", addition._id)).unique();
+    return { addition, recorded: receipt !== null };
+  },
+});
+
+export const recordStripeSuccessReceipt = internalMutation({
+  args: {
+    additionId: v.id("rental_additions"), ...stripeSuccessFields,
+    sessionId: v.string(), eventId: v.string(), livemode: v.boolean(),
+  },
+  handler: async (ctx, evidence) => {
+    const addition = await ctx.db.get(evidence.additionId);
+    if (!matchesStripeSuccess(addition, evidence) || addition.sessionId !== evidence.sessionId) return false;
+    const existing = await ctx.db.query("rental_addition_payment_receipts")
+      .withIndex("by_addition", q => q.eq("additionId", addition._id)).unique();
+    if (existing) return existing.eventId === evidence.eventId &&
+      existing.paymentIntentId === evidence.paymentIntentId && existing.succeededAt === evidence.succeededAt &&
+      existing.sessionId === evidence.sessionId && existing.amountPence === evidence.amountPence &&
+      existing.livemode === evidence.livemode;
+    const alreadyLinked = await ctx.db.query("rental_addition_payment_receipts")
+      .withIndex("by_payment_intent", q => q.eq("paymentIntentId", evidence.paymentIntentId)).first();
+    if (alreadyLinked) return false;
+    await ctx.db.insert("rental_addition_payment_receipts", {
+      additionId: addition._id, bookingId: addition.bookingId, sessionId: evidence.sessionId,
+      paymentIntentId: evidence.paymentIntentId, eventId: evidence.eventId, amountPence: evidence.amountPence,
+      succeededAt: evidence.succeededAt, currency: "GBP", livemode: evidence.livemode,
+    });
+    return true;
   },
 });
 export const existing = internalQuery({
@@ -130,7 +196,35 @@ export const list = query({
 type AdditionSelection = {
   bookingId: Id<"bookings">; listingId: Id<"listings">; qty: number; reason: string;
   start?: number; end?: number; complimentary?: boolean; expectedSnapshot?: string;
+  enquiryMessageId?: Id<"messages">;
 };
+export const enquiryDraft = query({
+  args: { token: v.string(), bookingId: v.id("bookings"), messageId: v.id("messages") },
+  handler: async (ctx, { token, bookingId, messageId }) => {
+    if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
+    const booking = await ctx.db.get(bookingId);
+    if (!booking) throw Error("Rental unavailable.");
+    const entries = await equipmentEnquiryForBooking(ctx, booking, messageId);
+    if (!await equipmentEnquiryCanQuote(ctx, booking)) return {
+      ready: false as const, items: [],
+      reason: booking.status === "pending_verification" ? "Wait for Didit verification before sending a quote." : "This rental cannot receive an equipment quote right now.",
+    };
+    const items = await Promise.all(entries.map(async entry => {
+      const listing = await ctx.db.get(entry.listingId);
+      const requestId = await equipmentEnquiryRequestId(messageId, entry);
+      const quoted = await ctx.db.query("rental_additions").withIndex("by_request", q => q.eq("requestId", requestId)).first();
+      const pickupCovered = equipmentEnquiryPickupCovered(booking, entry.start);
+      return { ...entry, pickupCovered, title: listing ? displayListingTitle(listing.title) : "Unavailable listing",
+        imageSources: listingRentalImages(listing),
+        quoteStatus: quoted?.status ?? null,
+        availableToReview: !quoted && pickupCovered && !!listing?.active && !listing.suppressed && !listing.marketingOnly && entry.qty <= 20
+          && equipmentEnquiryDatesCurrent(booking, entry),
+      };
+    }));
+    return { ready: true as const, items };
+  },
+});
+
 /** Shared read-only qualification. Confirm rechecks the same stock and money rules. */
 async function qualifyAddition(ctx: QueryCtx, a: AdditionSelection) {
     const b = await ctx.db.get(a.bookingId);
@@ -143,6 +237,15 @@ async function qualifyAddition(ctx: QueryCtx, a: AdditionSelection) {
       throw Error("This rental cannot accept items");
     if (!await rentalVerificationSourceAllowed(ctx, b))
       throw Error("Verification source needs checking before adding equipment.");
+    if (a.enquiryMessageId) {
+      if (!await equipmentEnquiryCanQuote(ctx, b)) throw Error("Payment and Didit verification must be complete before quoting.");
+      const exactItem = (await equipmentEnquiryForBooking(ctx, b, a.enquiryMessageId)).find(item =>
+        item.listingId === a.listingId && item.qty === a.qty && item.start === a.start && item.end === a.end);
+      if (!exactItem || a.complimentary || !equipmentEnquiryDatesCurrent(b, exactItem))
+        throw Error("Review the original equipment and dates in this rental’s enquiry.");
+      if (!equipmentEnquiryPickupCovered(b, exactItem.start))
+        throw Error("Didit verification must cover the requested pickup.");
+    }
     if (hasBlockingRentalOperation(b))
       throw Error("Finish or withdraw the current item addition or approved extension first");
     await assertSwapStockReconciled(ctx, b._id);
@@ -182,7 +285,7 @@ async function qualifyAddition(ctx: QueryCtx, a: AdditionSelection) {
     )
       throw Error("Choose a quantity from 1–20 and record the reason");
     const l = await ctx.db.get(a.listingId);
-    if (!l?.active || l.suppressed) throw Error("Item is unavailable");
+    if (!l?.active || l.suppressed || (a.enquiryMessageId && l.marketingOnly)) throw Error("Item is unavailable");
     const today = londonStartOfDay(Date.now());
     const start =
       a.start ??
@@ -257,11 +360,13 @@ async function qualifyAddition(ctx: QueryCtx, a: AdditionSelection) {
 }
 export const preview = query({
   args: {token:v.string(),bookingId:v.id("bookings"),listingId:v.id("listings"),qty:v.number(),
-    reason:v.string(),start:v.optional(v.number()),end:v.optional(v.number()),complimentary:v.optional(v.boolean())},
+    reason:v.string(),start:v.optional(v.number()),end:v.optional(v.number()),complimentary:v.optional(v.boolean()),
+    enquiryMessageId: v.optional(v.id("messages"))},
   handler:async(ctx,a)=>{
-    if(!checkAdminToken(a.token)) throw Error("unauthorized");
+    if (a.enquiryMessageId ? !await hasRentalFinanceReadAccess(ctx, a.token) : !checkAdminToken(a.token)) throw Error("unauthorized");
     try {
     const p=await qualifyAddition(ctx,a);
+    if (a.enquiryMessageId && p.line.lineTotal + p.securityCharge <= 0) throw Error("This enquiry needs a manually priced proposal.");
     return {ok:true,snapshot:p.snapshot,listingId:p.l._id,title:p.l.title,qty:p.line.qty,start:p.start,end:p.end,
       lineTotal:p.line.lineTotal,undiscountedLineTotal:p.line.undiscountedLineTotal,benefitKind:p.line.benefitKind,
       benefitLabel:p.line.benefitLabel,benefitSaving:p.line.benefitSaving,securityCharge:p.securityCharge,holdTotal:p.holdTotal,
@@ -283,9 +388,13 @@ export const prepare = fencedInternalMutation({
     start: v.optional(v.number()),
     end: v.optional(v.number()),
     complimentary: v.optional(v.boolean()),
+    enquiryMessageId: v.optional(v.id("messages")),
   },
   handler: async (ctx, a) => {
     await assertAdmin(ctx, a.token, "rentalAdditions.prepare");
+    if (a.enquiryMessageId && (!a.expectedQuote || !a.expectedSnapshot ||
+        a.requestId !== await equipmentEnquiryRequestId(a.enquiryMessageId, a)))
+      throw Error("Review the exact equipment quote first.");
     if (!/^[a-zA-Z0-9-]{16,80}$/.test(a.requestId))
       throw Error("Invalid addition request");
     const prior = await ctx.db
@@ -297,12 +406,14 @@ export const prepare = fencedInternalMutation({
       return prior;
     }
     const {b,l,line,start,end,holdTotal,securityCharge,membership,membershipFee,snapshot,value}=await qualifyAddition(ctx,a);
+    if (a.enquiryMessageId && line.lineTotal + securityCharge <= 0) throw Error("This enquiry needs a manually priced proposal.");
     const quoteSnapshot=JSON.stringify([snapshot,l.pricing,l.depositAmount,l.components,line,holdTotal,securityCharge]);
     if(a.expectedQuote && a.expectedQuote!==quoteSnapshot)
       throw new ConvexError({code:"EQUIPMENT_REVIEW_STALE",message:"The equipment quote changed. Review the addition again."});
     const id = await ctx.db.insert("rental_additions", {
       ...line,
       reviewQuote:a.expectedQuote,
+      ...(a.enquiryMessageId ? { enquiryMessageId: a.enquiryMessageId } : {}),
       bookingId: b._id,
       requestId: a.requestId,
       requestedComplimentary: !!a.complimentary,
@@ -341,7 +452,12 @@ export const prepare = fencedInternalMutation({
         externalRef: `addition:${id}`,
         holdExpiresAt: Date.now() + 35 * 60000,
       });
-    if(hasCashDepositPolicy(b.securityPolicyVersion)){await note(ctx,b,`Proposed equipment addition: ${line.qty}× ${displayListingTitle(line.title)}. Review and accept the revised deposit and future card-payment permission in your rental conversation before payment.`);await queueRmv2Sync(ctx,b._id);}
+    if (a.enquiryMessageId && b.accountId) await postRentalMessage(ctx, {
+      accountId: b.accountId, bookingId: b._id, sender: "system",
+      text: `Equipment quote ready: ${line.qty}× ${displayListingTitle(line.title)}. Open the equipment offer in this chat to review it.`,
+      meta: { kind: "equipment_enquiry_quote", additionId: id },
+    });
+    if(hasCashDepositPolicy(b.securityPolicyVersion)){if (!a.enquiryMessageId) await note(ctx,b,`Proposed equipment addition: ${line.qty}× ${displayListingTitle(line.title)}. Review and accept the revised deposit and future card-payment permission in your rental conversation before payment.`);await queueRmv2Sync(ctx,b._id);}
     return (await ctx.db.get(id))!;
   },
 });
@@ -353,8 +469,14 @@ export const markSessionCreation = internalMutation({
     const booking = await ctx.db.get(addition.bookingId);
     if (!booking || booking.activeAdditionId !== id) throw Error("The item addition is no longer open.");
     assertAdditionQuoteAccepted(addition, booking);
-    if (!await rentalVerificationSourceAllowed(ctx, booking)) throw Error("Verification source needs checking before creating a payment link.");
+    if (!await rentalVerificationSourceAllowed(ctx, booking) || (addition.enquiryMessageId && !await equipmentEnquiryCanQuote(ctx, booking, addition.start)))
+      throw Error("Verification source needs checking before creating a payment link.");
     assertDraftReplacementCreditReady(booking,addition);
+    if (addition.enquiryMessageId && !addition.sessionCreationPending) {
+      await assertFreshAdditionInventory(ctx, [...booking.lineItems, {
+        listingId: addition.listingId, start: addition.start, end: addition.end, qty: addition.qty,
+      }], booking._id);
+    }
     if (!addition.sessionCreationPending) {
       await ctx.db.patch(id, { sessionCreationPending: true, ...(addition.membershipCheckoutId ? {membershipLineProtocol:1} : {}), updatedAt: Date.now() });
       return addition.membershipCheckoutId ? 1 : 0;
@@ -910,6 +1032,8 @@ export const customerState = query({
     const r = await ctx.db.get(b.activeAdditionId as Id<"rental_additions">);
     if (!r) return null;
     const listing = await ctx.db.get(r.listingId);
+    if (r.enquiryMessageId && !await equipmentEnquiryCanQuote(ctx, b, r.start)) return null;
+    const quoteAcceptanceEnabled = additionQuoteAcceptanceEnabled(r);
     const availableAccountCreditPence=!r.draftReplacement?await availableRentalCreditPence(ctx,account._id):0;
     return {
       id: r._id,
@@ -920,9 +1044,9 @@ export const customerState = query({
       end: r.end,
       pickupTime: b.pickupTime ?? null,
       returnTime: b.returnTime ?? null,
-      quoteAcceptanceRequired: process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true" && ["prepared", "awaiting_acceptance", "awaiting_payment"].includes(r.status) && (!r.quoteAcceptance || r.quoteAcceptance.accountId !== account._id || r.quoteAcceptance.snapshot !== additionAcceptanceSnapshot(r, b)),
-      quoteAcceptanceSnapshot: process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true" ? additionAcceptanceSnapshot(r, b) : null,
-      quoteAcceptanceEnabled: process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true",
+      quoteAcceptanceRequired: quoteAcceptanceEnabled && ["prepared", "awaiting_acceptance", "awaiting_payment"].includes(r.status) && (!r.quoteAcceptance || r.quoteAcceptance.accountId !== account._id || r.quoteAcceptance.snapshot !== additionAcceptanceSnapshot(r, b)),
+      quoteAcceptanceSnapshot: quoteAcceptanceEnabled ? additionAcceptanceSnapshot(r, b) : null,
+      quoteAcceptanceEnabled,
       quoteAcceptanceDeadline: r.createdAt + 23 * 3600000,
       imageSources: listingRentalImages(listing),
       rentalCharge: r.lineTotal,
@@ -976,7 +1100,8 @@ export const selectAccountCredit = internalMutation({
   handler:async(ctx,a)=>{
     const account=await accountForToken(ctx,a.token);if(!account)throw Error("Sign in to use account credit.");
     const booking=await ownedBooking(ctx,account,a.bookingId),addition=await ctx.db.get(a.additionId);
-    if(!await rentalVerificationSourceAllowed(ctx,booking))throw Error("Verification source needs checking before choosing account credit.");
+    if(!await rentalVerificationSourceAllowed(ctx,booking) || (addition?.enquiryMessageId && !await equipmentEnquiryCanQuote(ctx,booking,addition.start)))
+      throw Error("Verification source needs checking before choosing account credit.");
     if(!addition||booking.activeAdditionId!==addition._id||addition.bookingId!==booking._id||addition.withdrawalRequestedAt||addition.status==="applied"||addition.status==="applied_draft"||addition.draftReplacement||addition.membershipCheckoutId)throw Error("This item addition is no longer eligible for account credit.");
     assertAdditionQuoteAccepted(addition, booking);
     if(addition.lineTotal!==a.expectedRentalCharge||addition.securityCharge!==a.expectedSecurityCharge)throw Error("The item addition quote changed. Review it again before choosing account credit.");

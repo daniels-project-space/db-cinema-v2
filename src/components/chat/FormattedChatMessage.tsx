@@ -92,7 +92,7 @@ function ActionGlyph({ href }: { href: string }) {
     else if (url.hostname === "checkout.stripe.com") kind = "payment";
     else if (url.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "") === "dbcinemarentals.com" && /^\/contact\/?$/.test(url.pathname)) kind = "message";
   } catch { kind = "link"; }
-  return <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-current/20 bg-black/[.07] text-current">
+  return <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-current/20 bg-black/[.07] text-current max-[480px]:in-[li]:hidden">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
       {kind === "verify" ? <><path d="M12 3 5 6v5c0 4 2.5 7.4 7 10 4.5-2.6 7-6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></> : kind === "payment" ? <><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18M7 15h3"/></> : kind === "message" ? <path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-4 3v-3H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Z"/> : <path d="M9 15 15 9M8 11l-2 2a3 3 0 0 0 4 4l2-2M16 13l2-2a3 3 0 0 0-4-4l-2 2"/>}
     </svg>
@@ -259,7 +259,7 @@ export function FormattedChatMessage({
       const List = ordered ? "ol" : "ul";
       const renderedItems = items.map((item) => ({
         ...item,
-        nodes: inlineNodes(item.text, `item-${item.line}`, resolveLink, linkMode, actionClassName, inlineClassName, seenLinks),
+        nodes: inlineNodes(item.text, `item-${item.line}`, resolveLink, linkMode, actionClassName, inlineClassName, seenLinks, isStandaloneActionLine(item.text.trim())),
       })).filter((item) => item.nodes.some((node) => typeof node !== "string" || node.trim().length > 0));
       if (renderedItems.length) {
         blocks.push(<List key={`list-${items[0]?.line ?? index}`} className={`${ordered ? "list-decimal" : "list-disc"} rounded-xl border border-white/10 bg-black/15 py-1 pl-8 pr-3 marker:text-[#e1b97f]`}>

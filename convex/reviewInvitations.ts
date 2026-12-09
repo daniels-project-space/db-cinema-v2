@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import { accountForToken, ownedBooking, postRentalMessage } from "./lib/rentalChat";
 import { reviewContext } from "./lib/reviewContext";
 import { customerReviewGate, reviewFollowUpClaimed, reviewFollowUpDueAt, reviewSettlementFingerprint } from "./lib/reviewEligibility";
-import { findReviewInvitationMessage, reconcileReviewInvitationMessage } from "./lib/reviewInvitationState";
+import { findReviewInvitationMessage, reconcileReviewInvitationEmail, reconcileReviewInvitationMessage, reviewInvitationEmailState } from "./lib/reviewInvitationState";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { queueRentalEmail } from "./lib/rentalEmailQueue";
 
@@ -14,14 +14,16 @@ async function invitationState(ctx: any, booking: any) {
   if (booking.returnDecision?.sendReviewRequest === false) return { state: "not_settled" as const };
   const reviewed = await ctx.db.query("reviews").withIndex("by_booking", (q: any) => q.eq("verifiedBookingId", booking._id)).first();
   if (reviewed) return { state: "reviewed" as const };
-  if (booking.reviewFollowUpStatus === "sending") return { state: "sending" as const };
   if (booking.reviewFollowUpStatus === "failed") return { state: "delivery_uncertain" as const };
   if (booking.remindedReview || booking.reviewFollowUpStatus === "sent" || booking.reviewInvitationMessageId) return { state: "sent" as const };
   if (await findReviewInvitationMessage(ctx, booking)) return { state: "sent" as const };
+  const email = await reviewInvitationEmailState(ctx, booking);
+  if (email && email.state !== "sending") return { state: email.state };
   const context = await reviewContext(ctx, booking);
   const gate = customerReviewGate(context);
   if (gate === "review_not_due") return { state: "not_due" as const };
   if (gate) return { state: "not_settled" as const };
+  if (booking.reviewFollowUpStatus === "sending" || email?.state === "sending") return { state: "sending" as const };
   if (Date.now() < reviewFollowUpDueAt(booking)) return { state: "not_due" as const };
   if (booking.reviewEligibilityFingerprint !== reviewSettlementFingerprint(context)) return { state: "check_required" as const };
   const account = await accountForRental(ctx, booking);
@@ -99,7 +101,7 @@ export const recordEligibility = internalMutation({
     const now = Date.now();
     await ctx.db.patch(bookingId, { reviewEligibilityFingerprint: allowed ? fingerprint : undefined, reviewEligibilityCheckedAt: now, reviewFollowUpCheckedAt: now,
       ...(allowed ? { reviewFollowUpDueAt: reviewFollowUpDueAt(b, now) } : {}) });
-    if (!reviewFollowUpClaimed(b) && await reconcileReviewInvitationMessage(ctx, b)) return allowed;
+    if (!reviewFollowUpClaimed(b) && (await reconcileReviewInvitationMessage(ctx, b) || await reconcileReviewInvitationEmail(ctx, b))) return allowed;
     if (allowed && b.returnDecision?.sendReviewRequest !== false && now >= reviewFollowUpDueAt(b, now) && !reviewFollowUpClaimed(b)) {
       const reviewed = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
       const account = await accountForRental(ctx,b);

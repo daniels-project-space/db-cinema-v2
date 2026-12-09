@@ -29,6 +29,7 @@ type Me = {
   hasUploadedAvatar?: boolean;
   canReuseCheckoutPhoto?: boolean;
   idVerified: boolean;
+  verificationValidUntil: number | null;
   verificationReadyUntil: number | null;
   hasPassword: boolean;
   storeCredit: number | null;

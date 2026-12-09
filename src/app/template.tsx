@@ -1,8 +1,12 @@
 "use client";
 
-// Re-mounts on every route change → letterbox bars retract like a film
-// shutter opening, while the page content rises in underneath.
+import { usePathname } from "next/navigation";
+
 export default function Template({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  // The homepage film has its own entrance. Let the poster and links paint with the shell.
+  if (pathname === "/") return children;
+
   return (
     <>
       <div className="letterbox-bar top" aria-hidden />

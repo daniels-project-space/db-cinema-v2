@@ -527,12 +527,12 @@ function storedThread(email, subject, extra = {}) {
   Date.now = () => offerNow + 1001;
   assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, expiryDispatch), false, "dispatch rechecks offer expiry even without a write");
   Date.now = clock;
-  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: privateReply.inboundId, humanRequested: false });
-  await db.patch(privateReply.inboundId, { automaticReplyRegenerations: 0 });
+  const verificationRace = await inbox.ingest.handler({ db }, emailInput(account.email, "verification-context-regeneration", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "Has verification passed?" }));
+  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: verificationRace.inboundId, humanRequested: false });
   const recordedVerification = booking.idVerifyStatus;
   booking.idVerifyStatus = "requires_input";
-  assert.equal((await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: privateReply.inboundId, text: "Your verification passed.", humanRequested: false })).state, "regenerate", "an unsent stale answer is regenerated");
-  assert.equal(docs.get(privateReply.inboundId).automaticReplyRegenerations, 1);
+  assert.equal((await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: verificationRace.inboundId, text: "Your verification passed.", humanRequested: false })).state, "regenerate", "an unsent stale answer is regenerated");
+  assert.equal(docs.get(verificationRace.inboundId).automaticReplyRegenerations, 1);
   booking.idVerifyStatus = recordedVerification;
 
   const retryBound = await inbox.ingest.handler({ db }, emailInput(account.email, "bounded-context-regeneration", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "Is verification complete?" }));
@@ -547,10 +547,12 @@ function storedThread(email, subject, extra = {}) {
   await assert.rejects(inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: retryBound.inboundId, text: "Connecting you with the team.", humanRequested: true }), /Rental information changed/, "a human request is never converted into an automatic retry");
   assert.equal(docs.get(retryBound.inboundId).automaticReplyRegenerations, 0);
   booking.idVerifyStatus = recordedVerification;
-  const refreshedClaim = await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: privateReply.inboundId, humanRequested: false });
+  const freshVerification = await inbox.ingest.handler({ db }, emailInput(account.email, "verification-context-dispatch", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "Please double-check my verification." }));
+  await db.patch(freshVerification.inboundId, { state: "failed" });
+  const refreshedClaim = await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: freshVerification.inboundId, humanRequested: false });
   assert.equal(refreshedClaim.state, "claimed", "a retry gets current booking facts");
-  const snapshotReply = await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: privateReply.inboundId, text: "Your verification passed.", humanRequested: false });
-  const snapshotDispatch = { threadId: privateThread._id, inboundId: privateReply.inboundId, outboundId: snapshotReply.outboundId, text: snapshotReply.text };
+  const snapshotReply = await inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: freshVerification.inboundId, text: "Your verification passed.", humanRequested: false });
+  const snapshotDispatch = { threadId: privateThread._id, inboundId: freshVerification.inboundId, outboundId: snapshotReply.outboundId, text: snapshotReply.text };
   assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, snapshotDispatch), true, "unchanged evidence permits dispatch");
   const originalName = account.name;
   account.name = "Updated booking owner";
@@ -560,9 +562,9 @@ function storedThread(email, subject, extra = {}) {
   booking.idVerifyStatus = "requires_input";
   assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, snapshotDispatch), false, "a stale approval cannot be dispatched");
   await db.patch(snapshotReply.outboundId, { state: "failed", error: "Definite provider rejection: fixture" });
-  await db.patch(privateReply.inboundId, { state: "failed" });
-  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: privateReply.inboundId, humanRequested: false });
-  await assert.rejects(inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: privateReply.inboundId, text: "Updated answer", humanRequested: false }), /Rental information changed/, "a failed outbox payload cannot be silently rebound to new evidence");
+  await db.patch(freshVerification.inboundId, { state: "failed" });
+  await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: freshVerification.inboundId, humanRequested: false });
+  await assert.rejects(inbox.claimAutomaticReply.handler({ db }, { threadId: privateThread._id, inboundId: freshVerification.inboundId, text: "Updated answer", humanRequested: false }), /Rental information changed/, "a failed outbox payload cannot be silently rebound to new evidence");
   booking.idVerifyStatus = recordedVerification;
 
   booking.address = "42 Private Lane, London SE1 2AA";

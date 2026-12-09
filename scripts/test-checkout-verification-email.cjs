@@ -61,16 +61,31 @@ assert.match(verification.html,/Payment and verification passed\./);
 assert(verification.html.includes(`Your verification approval is valid for 90 days from approval, until ${expectedExpiry}. Eligible future rentals on this account can reuse it if it is still valid at pickup.`),'the automated email states the 90-day window, expiry date and pickup validity requirement');
 assert.match(verification.html,/href="mailto:info@dbcinemarentals\.com"[^>]*>email DB Cinema<\/a>/,'every branded transaction email gives a clickable support email');
  assert.doesNotMatch(verification.html,/remaining document checks and approval before handover/);
- assert.match(verification.html,/The Grand Building<br>Meet outside &lt;Waterstones&gt; &amp; wait/,'pickup instructions retain line breaks and escape HTML');
+ assert.match(verification.html,/The Grand Building, Trafalgar Square, London, WC2N 5EJ/);
+ assert.doesNotMatch(verification.html,/Meet outside &lt;Waterstones&gt; &amp; wait/,'Billing address copy cannot replace the pickup directions');
  assert.match(verification.html,/href="tel:\+447933019849">\+44 7933 019849</,'the post-verification approval email includes Leo’s clickable support number');
- assert.doesNotMatch(verification.html,/Open Waterstones, Trafalgar Square in Google Maps/,'a partial pickup address does not publish a guessed map location');
+ assert.match(verification.html,/Open pickup point in Google Maps/,'The map points to the approved pickup location even with a different billing address');
  assert.match(verification.html,/rental invoice is attached as a PDF/,'verification emails describe the attached PDF as an invoice');
  assert.doesNotMatch(verification.html,/payment receipt is attached/);
  assert.match(verification.html,/info@dbcinemarentals\.com/,'verified renters receive the current support address');
  address='Updated location';
  const updated=await notify.verificationEmail.handler(verificationCtx,{bookingId:'owned-fixture',status:'verified',prepareOnly:true});
- assert.match(updated.html,/Updated location/,'new verification emails read the current saved address');
- assert(!updated.html.includes('The Grand Building'));
+ assert.doesNotMatch(updated.html,/Updated location/,'A billing address edit cannot change the approved pickup address');
+ assert.match(updated.html,/The Grand Building, Trafalgar Square, London, WC2N 5EJ/);
+ for (const deliveryLegs of ['one_way','round_trip']) {
+   const deliveryContext = {...verificationCtx, runQuery: async ref => ({
+     ...await verificationCtx.runQuery(ref), fulfilment:'delivery', deliveryLegs,
+   })};
+   const confirmation = await notify.verificationEmail.handler(deliveryContext, {bookingId:'owned-fixture',status:'verified',prepareOnly:true});
+   const address = /The Grand Building, Trafalgar Square, London, WC2N 5EJ/;
+   if (deliveryLegs === 'one_way') {
+     assert.match(confirmation.html, /Return details/);
+     assert.match(confirmation.html, address);
+     assert.match(confirmation.html, /Open return point in Google Maps/);
+   } else {
+     assert.doesNotMatch(confirmation.html, address, 'Courier collection does not give the renter a separate return location');
+   }
+ }
  address='The Grand Building\nTrafalgar Square\nLondon WC2N 5EJ';
  const exactPickup=await notify.verificationEmail.handler(verificationCtx,{bookingId:'owned-fixture',status:'verified',prepareOnly:true});
  assert.match(exactPickup.html,/Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square\./,'the approved pickup email includes the handover meeting instruction');

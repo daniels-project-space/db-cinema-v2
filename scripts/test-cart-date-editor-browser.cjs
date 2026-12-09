@@ -21,6 +21,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       {key:'camera',listingId:'camera',title:'FX3',slug:'camera',start:'2030-11-06',end:'2030-11-08',days:3,total:300,deposit:0},
       {key:'accessory',listingId:'accessory',title:'FX3 cage',slug:'accessory',start:'2030-11-06',end:'2030-11-08',days:3,total:30,deposit:0,minimumRentalDays:3,offerType:'accessory-offer'}
     ]};
+    if(location.search.includes('marketing')) window.fixtureCart.items[0].marketingOnly=true;
     const repairing=location.pathname.startsWith('/repair');
     if(location.pathname==='/repair'){
       window.fixtureCart.items[0]={...window.fixtureCart.items[0],start:'2020-03-01',end:'2020-03-03',pickupTime:'10:00',returnTime:'11:00'};
@@ -99,9 +100,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const drawerMock = `
       export default function Link({children,...props}){return <a {...props}>{children}</a>}
       export const useCheckoutStatus=()=>({enabled:window.fixtureQuoteEnabled,loading:false,cancellationProtection:false});
-      export const useBasketPrice=()=>({quote:null,recommendations:[],unavailableListingIndices:[],error:null,loading:false});
+      export const useBasketPrice=()=>({quote:null,recommendations:[],unavailableListingIndices:location.search.includes('retired')?[0]:[],error:null,loading:false});
       export const useAsyncCartAction=()=>({run:()=>{},pending:false,error:null});
-      export const SmartImage=()=>null,IconX=()=>null,IconArrowRight=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutMembership=()=>null,CartThirdDayOffer=()=>null,BasketRecoveryConsent=()=>null,BasketVersionRecovery=()=>null,GuestBasketTransfer=()=>null;
+      export const SmartImage=()=>null,IconX=()=>null,IconArrowRight=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutMembership=()=>null,CartThirdDayOffer=({item})=><span data-testid="fixture-duration-offer" data-listing={item.key}/>,BasketRecoveryConsent=()=>null,BasketVersionRecovery=()=>null,GuestBasketTransfer=()=>null;
     `;
     build.onLoad({filter:/.*/,namespace:'mock'},args=>({
       loader:'jsx',resolveDir:root,contents:args.path==='cart'
@@ -165,6 +166,25 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       await browser.evaluate('window.fixtureQuoteEnabled=false;window.render()');
       await until(`window.fitSubscriptions.at(-1)===false&&${select('[data-cart-date-save]')}?.disabled&&${select('p[aria-live]')}?.textContent.includes('Checkout is paused')`);
       assert.equal(await browser.evaluate(`!!${select('p[aria-live] button')}`),false,'Paused checkout cannot retry stock or save dates');
+    }
+    for (const reason of ['marketing', 'retired']) {
+      await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/drawer?${reason}`});
+      await until(`!!document.querySelector('[data-testid="basket-listing-unavailable"]')`);
+      const drawer = await browser.evaluate(`(() => {
+        const panel = document.querySelector('aside');
+        const status = panel.querySelector('[data-testid="basket-listing-unavailable"]');
+        const row = status.closest('.glass');
+        return {text: row.innerText, statuses: panel.querySelectorAll('[data-testid="basket-listing-unavailable"]').length, duration: !!row.querySelector('[data-testid="fixture-duration-offer"]'), dates: !!row.querySelector('[data-cart-dates]'), otherDates: !!panel.querySelector('[data-cart-dates="accessory"]'), total: [...panel.querySelectorAll('span')].find(element=>element.textContent==='Estimated basket total')?.nextElementSibling?.textContent.trim(), remove: !!row.querySelector('[aria-label="Remove"]'), review: panel.querySelector('a[href="/cart"]')?.textContent};
+      })()`);
+      assert.match(drawer.text, /FX3[\s\S]*Unavailable to rent/);
+      assert.doesNotMatch(drawer.text, /marketing|display only/i);
+      assert.equal(drawer.statuses, 1, 'Only the unavailable row has an availability label');
+      assert.equal(drawer.duration, false, 'The unavailable listing does not offer a duration change');
+      assert.equal(drawer.dates, false, 'The unavailable listing does not offer date changes');
+      assert.equal(drawer.otherDates, false, 'A mixed unavailable basket cannot offer edits that require a full-basket quote');
+      assert.equal(drawer.total, '—', 'A mixed unavailable basket does not show a price');
+      assert.equal(drawer.remove, true, 'The customer can remove the unavailable listing');
+      assert.match(drawer.review, /See available alternatives/);
     }
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/repair`});
     async function changePickupDate(key,date) {

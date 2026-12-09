@@ -26,6 +26,7 @@ async function runCase() {
   };
   const existing = {
     _id: membershipId,
+    _creationTime: Date.now() - (scenario === "params-stale-idempotency" || scenario === "prior-attempt-pickup-old-already-paid" ? 24 * 60 * 60 * 1000 : 60 * 1000),
     bookingId: scenario === "unlinked-session" ? undefined : bookingId,
     state: scenario.startsWith("params-") || scenario === "partial-bind" ? "open" : scenario.includes("paid") ? "complete" : scenario.includes("expired") ? "expired" : "open",
     sessionId: scenario.startsWith("params-") || scenario === "partial-bind" ? undefined : paymentSession.id,
@@ -39,10 +40,12 @@ async function runCase() {
     membershipCheckoutId: membershipId,
     fingerprintMatches: !scenario.includes("changed-quote-session"),
   };
+  if (scenario === "params-open-fractional") existing._creationTime += 0.5;
   let bookingSessionId;
   let createCount = 0;
   let retrieveCount = 0;
   let bookingBindCount = 0;
+  let failFirstRetrieve = scenario === "params-retrieve-fails";
   let failFirstBookingBind = scenario === "partial-bind";
   let expiryThrew = false;
   if (scenario.startsWith("prior-attempt-")) bookingSessionId = paymentSession.id;
@@ -60,6 +63,8 @@ async function runCase() {
             trace.push("stripe.retrieve");
             retrieveCount++;
             assert.equal(id, paymentSession.id);
+            if (failFirstRetrieve) { failFirstRetrieve = false; throw Error("Synthetic retrieval outage"); }
+            if (scenario === "params-retrieved-wrong-metadata") return { ...paymentSession, metadata: { bookingId: "bookings-foreign" } };
             return expiryThrew ? { ...paymentSession, status: "complete", payment_status: "paid", payment_intent: "pi-membership-retry" } : expectedSession;
           },
           create: async (params, options) => {
@@ -67,7 +72,7 @@ async function runCase() {
             createCount++;
             assert.deepEqual(params, JSON.parse(existing.sessionParams));
             assert.equal(options.idempotencyKey, `dbc-member-checkout-${membershipId}`);
-            return expectedSession;
+            return scenario === "params-paid-stale-create" ? { ...expectedSession, status: "open", payment_status: "unpaid", payment_intent: undefined } : expectedSession;
           },
           expire: async id => {
             trace.push("stripe.expire");
@@ -201,6 +206,36 @@ async function runCase() {
     },
   };
 
+  if (scenario === "params-stale-idempotency" || scenario === "params-missing-created-at" || scenario === "params-future-created-at") {
+    if (scenario === "params-missing-created-at") delete existing._creationTime;
+    if (scenario === "params-future-created-at") existing._creationTime = Date.now() + 60000;
+    await assert.rejects(checkout.start.handler(ctx, args), error => error?.data?.code === "CHECKOUT_RECONCILIATION_REQUIRED");
+    assert.equal(createCount, 0, "Expired provider idempotency protection must not create another checkout");
+    assert.equal(bookingBindCount, 0);
+    return;
+  }
+  if (scenario === "params-retrieve-fails") {
+    await assert.rejects(checkout.start.handler(ctx, args), /Synthetic retrieval outage/);
+    assert.equal(bookingBindCount, 0, "A failed status lookup cannot bind or offer the session");
+    const result = await checkout.start.handler(ctx, args);
+    assert.deepEqual(result, { url: paymentSession.url, sessionId: paymentSession.id });
+    assert.equal(createCount, 2, "Retry reuses the same saved parameters and provider key");
+    assert.equal(retrieveCount, 2);
+    return;
+  }
+  if (scenario === "params-retrieved-wrong-metadata") {
+    await assert.rejects(checkout.start.handler(ctx, args), /does not match the saved booking/i);
+    assert.equal(bookingBindCount, 0, "Retrieved provider identity must match before binding");
+    return;
+  }
+  if (scenario === "params-paid-stale-create") {
+    const result = await checkout.start.handler(ctx, args);
+    assert.deepEqual(result, { bookingId, alreadyPaid: true, sessionId: paymentSession.id });
+    assert.equal(createCount, 1);
+    assert.equal(retrieveCount, 1, "A replayed create response must be refreshed before it is offered or reconciled");
+    assert(trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
+    return;
+  }
   if (scenario.includes("pickup-")) {
     if(scenario.includes("paid")) {
       const result=await checkout.start.handler(ctx,args);
@@ -324,7 +359,7 @@ async function runCase() {
     const result = await checkout.start.handler(ctx, args);
     assert.deepEqual(result, { url: paymentSession.url, sessionId: paymentSession.id }, "Retry recovers the existing open Session and returns its URL and identity");
     assert.equal(createCount, 1, "Retry retrieves the existing provider Session instead of creating another");
-    assert.equal(retrieveCount, 1);
+    assert.equal(retrieveCount, 2);
     assert.equal(bookingSessionId, paymentSession.id, "The retry repairs the booking-to-Session binding");
     assert(trace.lastIndexOf("mutation:bookings.bindCheckoutSession") > trace.indexOf("stripe.retrieve"));
     assert(trace.lastIndexOf("reservation.assert") > trace.indexOf("stripe.retrieve"), "Open-session stock is checked only after provider identity/state are validated");
@@ -358,7 +393,7 @@ async function runCase() {
     console.log("PASS complete/unpaid membership Session remains pending and cannot be paid twice.");
   } else {
     assert.deepEqual(result, { url: paymentSession.url, sessionId: paymentSession.id });
-    assert.equal(retrieveCount, 0);
+    assert.equal(retrieveCount, 1);
     assert.equal(createCount, 1);
     assert(trace.indexOf("mutation:bookings.bindCheckoutSession") < trace.length);
     assert(trace.includes("reservation.assert"), "Only an open unpaid Session requires a fresh saved stock reservation before returning its URL");
@@ -375,13 +410,21 @@ async function runSuite() {
     "params-pickup-passed",
     "session-pickup-race-paid",
     "session-pickup-already-paid",
+    "prior-attempt-pickup-old-already-paid",
     "partial-bind",
     "session-paid",
     "session-expired",
     "session-pending",
     "session-wrong-metadata",
     "params-open",
+    "params-open-fractional",
     "params-paid",
+    "params-paid-stale-create",
+    "params-stale-idempotency",
+    "params-missing-created-at",
+    "params-future-created-at",
+    "params-retrieve-fails",
+    "params-retrieved-wrong-metadata",
     "params-pending",
     "params-wrong-metadata",
     "params-non-card",

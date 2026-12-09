@@ -10,6 +10,7 @@ import { waitForActiveNotificationWorker } from "@/lib/waitForActiveNotification
 import { prepareNotificationSubscription } from "@/lib/prepareNotificationSubscription";
 import { reserveNotificationOperation, runNotificationOperation } from "@/lib/notificationOperationQueue";
 type InstallEvent=Event&{prompt:()=>Promise<void>;userChoice:Promise<{outcome:string}>};
+const DEVICE_REFRESH_ERROR = "Could not check this device’s alerts. Try reconnecting.";
 class NotificationErrorBoundary extends Component<{children:ReactNode},{failed:boolean}> {
   state={failed:false};
   static getDerivedStateFromError() { return {failed:true}; }
@@ -59,11 +60,52 @@ function RenterNotificationBellContent({token,accountId}:{token:string;accountId
     void runNotificationOperation(initialise);
     return()=>{++epoch.current;controller.abort();};
   },[token,supported,ios,installed,state?.configured,state?.publicKey,setupAttempt]);
-  useEffect(()=>{
-    const syncPermission=()=>{if(document.visibilityState!=="visible"||!("Notification" in window)||Notification.permission===permission)return;setConnected(false);setReady(false);setPermission(Notification.permission);setSetupAttempt(attempt=>attempt+1);};
-    document.addEventListener("visibilitychange",syncPermission);
-    return()=>document.removeEventListener("visibilitychange",syncPermission);
-  },[permission]);
+  const publicKey = state?.publicKey;
+  useEffect(() => {
+    let revision = 0;
+    const refreshVisibleDevice = () => {
+      if (document.visibilityState !== "visible" || !("Notification" in window) || operationBusy.current) return;
+      const request = ++revision;
+      if (Notification.permission !== permission) {
+        setConnected(false);
+        setReady(false);
+        setPermission(Notification.permission);
+        setSetupAttempt(attempt => attempt + 1);
+        return;
+      }
+
+      const currentRegistration = registration.current;
+      if (permission !== "granted" || !publicKey || !currentRegistration) return;
+      const generation = epoch.current;
+      const previousSubscription = browserSubscription.current;
+      const isCurrent = () => request === revision && generation === epoch.current &&
+        browserSubscription.current === previousSubscription && !operationBusy.current;
+      void runNotificationOperation(async () => {
+        if (!isCurrent()) return;
+        const key = Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), character => character.charCodeAt(0));
+        const subscription = await prepareNotificationSubscription(currentRegistration, key, isCurrent);
+        if (subscription === undefined || !isCurrent()) return;
+        setError(message => message === DEVICE_REFRESH_ERROR ? null : message);
+        if (subscription?.endpoint === previousSubscription?.endpoint) return;
+        browserSubscription.current = subscription;
+        setBrowserEndpoint(subscription?.endpoint ?? null);
+        setConnected(!!subscription && Notification.permission === "granted");
+      }).catch(() => {
+        if (!isCurrent()) return;
+        browserSubscription.current = null;
+        setBrowserEndpoint(null);
+        setConnected(false);
+        setError(DEVICE_REFRESH_ERROR);
+      });
+    };
+    document.addEventListener("visibilitychange", refreshVisibleDevice);
+    window.addEventListener("pageshow", refreshVisibleDevice);
+    return () => {
+      revision++;
+      document.removeEventListener("visibilitychange", refreshVisibleDevice);
+      window.removeEventListener("pageshow", refreshVisibleDevice);
+    };
+  }, [permission, publicKey]);
   useEffect(()=>{if(!open)return;const close=(e:KeyboardEvent)=>{if(e.key==="Escape"){setOpen(false);toggleRef.current?.focus();}};window.addEventListener("keydown",close);return()=>window.removeEventListener("keydown",close);},[open]);
   useEffect(()=>{
     const openFromChat=()=>{if(panelRef.current){panelRef.current.focus();return;}focusOnOpen.current=true;setOpen(true);};

@@ -60,6 +60,7 @@
 .list tbody tr:hover {background:#ffffff03;}
 .list .document {display:block;width:100%;text-align:left;border:0;padding:0;background:none;}
 .list .document h3 {font-size:12px;white-space:nowrap;}
+.list tr[data-document-phase="price-adjustment"] .document h3 {white-space:normal;overflow-wrap:anywhere;}
 .list .document p {margin-top:5px;font-size:10px;color:#99998f;}
 .list td strong {display:block;font-weight:400;font-size:11px;color:#e4dfd6;overflow-wrap:anywhere;line-height:1.5;}
 .list td small {display:block;font-size:10px;color:#92948d;line-height:1.5;margin-top:4px;overflow-wrap:anywhere;}

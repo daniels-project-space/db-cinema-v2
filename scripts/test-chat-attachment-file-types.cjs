@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { isChatAttachmentType, isChatAttachmentNameMatched, isConvertiblePhoneImage, CHAT_ATTACHMENT_ACCEPT } = require("../shared/chatAttachmentPolicy.ts");
+const { isChatAttachmentType, isChatAttachmentNameMatched, isConvertiblePhoneImage, CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_PDF_ACCEPT, CHAT_PDF_LIMIT, chatAttachmentSizeLimit } = require("../shared/chatAttachmentPolicy.ts");
 const { validateStructure } = require("../services/chat-scanner/scanner.cjs");
 const sharp = require("sharp");
 
@@ -7,7 +7,7 @@ const sharp = require("sharp");
   const accepted = [
     ["image/jpeg", "camera.jpg"], ["image/jpeg", "camera.jpeg"],
     ["image/png", "note.png"], ["image/webp", "frame.webp"],
-    ["text/plain", "pickup.txt"],
+    ["text/plain", "pickup.txt"], ["application/pdf", "invoice.pdf"],
   ];
   for (const [type, name] of accepted) {
     assert.equal(isChatAttachmentType(type), true, `${type} is allowlisted`);
@@ -15,7 +15,7 @@ const sharp = require("sharp");
   }
 
   const rejected = [
-    ["application/pdf", "invoice.pdf"],
+    ["application/pdf", "invoice.txt"],
     ["text/html", "message.html"],
     ["application/octet-stream", "payload.bin"],
     ["image/heic", "phone-photo.heic"],
@@ -41,6 +41,9 @@ const sharp = require("sharp");
   assert.match(CHAT_ATTACHMENT_ACCEPT, /\.heic/);
   assert.match(CHAT_ATTACHMENT_ACCEPT, /\.heif/);
   assert.match(CHAT_ATTACHMENT_ACCEPT, /\.avif/);
+  assert.doesNotMatch(CHAT_ATTACHMENT_ACCEPT, /pdf/);
+  assert.match(CHAT_ATTACHMENT_PDF_ACCEPT, /application\/pdf/);
+  assert.equal(chatAttachmentSizeLimit("application/pdf"), CHAT_PDF_LIMIT);
   assert.match(require("../shared/chatAttachmentPolicy.ts").CHAT_ATTACHMENT_HELP, /JPG, PNG, WebP/);
 
   assert.equal(await validateStructure(Buffer.from("Pickup note: bring the case.\n", "utf8")), "text/plain");

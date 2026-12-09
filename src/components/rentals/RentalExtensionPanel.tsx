@@ -8,12 +8,15 @@ import { rentalTitle } from "@/lib/rentalPresentation";
 import { SmartImage } from "@/components/SmartImage";
 import { approvedStripeCheckoutUrl, stripeCheckoutDeadline } from "@/lib/chatLinks";
 import { renterFacingError } from "@/lib/renterFacingError";
+import { matchesExtensionItems } from "@/lib/rentalExtensionSelection";
 import { AdminLateExtensionPreview } from "./AdminLateExtensionPreview";
 import { extensionCardDuePence } from "../../../shared/extensionFunding";
 import { useConservativeServerClock } from "@/lib/useConservativeServerClock";
 
 const date = (at: number) => new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const labels: Record<string, string> = { pending: "Awaiting team approval", approved: "Approved · preparing payment", awaiting_payment: "Approved · payment required", applied: "Extension confirmed", declined: "Request declined", expired: "Approval expired", withdrawn: "Approval withdrawn", refund_pending: "Payment refund processing", refunded: "Payment refunded" };
+
+type ExtensionOpenRequest = { bookingId?: unknown; extraDays?: unknown; lineItemIndexes?: unknown; expectedItems?: unknown };
 
 type RentalExtensionPanelProps = { token: string; bookingId: string; admin?: boolean; showTrigger?: boolean; paymentRequestsInChat?: string[] };
 
@@ -26,6 +29,8 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, showT
   const serverClock = useConservativeServerClock(state?.requests.some(request => ["pending", "approved", "awaiting_payment"].includes(request.status) && request.expiresAt) ? state.serverNow : undefined, JSON.stringify([token, bookingId, admin]));
   const [open, setOpen] = useState(false), [days, setDays] = useState(1), [selected, setSelected] = useState<number[] | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [pendingOpen, setPendingOpen] = useState<ExtensionOpenRequest | null>(null);
+  const [draftItems, setDraftItems] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0), [reviewId, setReviewId] = useState<string | null>(null), [reason, setReason] = useState("");
   const [reviewSnapshot, setReviewSnapshot] = useState<string | null>(null);
   const [returnTime, setReturnTime] = useState(""), [approvedTime, setApprovedTime] = useState("");
@@ -36,7 +41,9 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, showT
   const sending = useRef(false);
   const deciding = useRef(false);
   const current = state?.requests.find(r => ["pending", "approved", "awaiting_payment", "refund_pending"].includes(r.status));
-  const quote = useQuery(api.rentalExtensions.quote, open && !admin && returnTime ? { token, bookingId: bookingId as any, extraDays: days, lineItemIndexes: selected ?? undefined, requestedReturnTime: returnTime, refreshKey } : "skip");
+  const currentItems = state && JSON.stringify(state.items.map(item => [item.index, item.listingId, item.qty, item.start, item.end, item.returnTime]));
+  const draftMatchesBooking = typeof currentItems === "string" && currentItems === draftItems;
+  const quote = useQuery(api.rentalExtensions.quote, open && !admin && !state?.locked && draftMatchesBooking && returnTime ? { token, bookingId: bookingId as any, extraDays: days, lineItemIndexes: selected ?? undefined, requestedReturnTime: returnTime, refreshKey } : "skip");
   const liveQuote = quote?.requestedReturnTime === returnTime && returnTime ? quote : undefined;
   const creditAvailable = !!liveQuote?.available && (liveQuote.priceDelta ?? 0) > 0 && (liveQuote.availableAccountCreditPence ?? 0) > 0;
   useEffect(() => { if (liveQuote && !creditAvailable) setUseAccountCredit(false); }, [liveQuote, creditAvailable]);
@@ -49,53 +56,62 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, showT
   useEffect(() => {
     if (admin) return;
     const openRequest = (event: Event) => {
-      if (sending.current) return;
-      const detail = (event as CustomEvent<{ bookingId?: unknown; extraDays?: unknown; lineItemIndexes?: unknown; expectedItems?: unknown }>).detail;
-      if (detail?.bookingId !== bookingId) return;
-      if (current) {
-        if (requestDetailsRef.current) requestDetailsRef.current.open = true;
-        requestAnimationFrame(() => requestDetailsRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" }));
-        return;
-      }
-      if (state && (state.actionReady !== true || !["confirmed", "active"].includes(state.status))) {
-        setOpen(false); setNotice(""); setError("An extension is not available for this rental right now. Message the team here for help.");
-        requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "auto", block: "nearest" }));
-        return;
-      }
-      if (open) {
-        requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "auto", block: "nearest" }));
-        return;
-      }
-      const extraDays = typeof detail?.extraDays === "number" && Number.isSafeInteger(detail.extraDays) && detail.extraDays >= 1 && detail.extraDays <= 30
-        ? detail.extraDays
-        : null;
-      const lineItemIndexes = Array.isArray(detail?.lineItemIndexes)
-        ? [...new Set(detail.lineItemIndexes.filter((index): index is number => Number.isSafeInteger(index) && index >= 0))].slice(0, 100)
-        : [];
-      if (detail?.lineItemIndexes !== undefined || detail?.expectedItems !== undefined) {
-        const expected = Array.isArray(detail.expectedItems) ? detail.expectedItems : [];
-        const matches = !!state && Array.isArray(detail.lineItemIndexes) && detail.lineItemIndexes.length === lineItemIndexes.length && expected.length > 0 && expected.length === lineItemIndexes.length && expected.every((item: any) => {
-          const currentItem = state.items.find(row => row.index === item?.index);
-          return currentItem && lineItemIndexes.includes(item.index) && String(currentItem.listingId) === item.listingId && currentItem.qty === item.qty && currentItem.end === item.end && currentItem.returnTime === item.returnTime;
-        });
-        if (!matches || new Set(expected.map((item: any) => item?.index)).size !== expected.length) {
-          setOpen(false); setNotice(""); setError("Your rental items or return dates changed. Open a new extension check for the current kit.");
-          requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
-          return;
-        }
-      }
-      setOpen(true);
-      if (extraDays !== null) setDays(extraDays);
-      setSelected(lineItemIndexes.length ? lineItemIndexes : null);
-      setUseAccountCredit(false);
-      setError("");
-      setNotice("");
-      key.current = null;
-      requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+      const detail = (event as CustomEvent<ExtensionOpenRequest>).detail;
+      if (detail?.bookingId === bookingId && !sending.current) setPendingOpen(detail);
     };
     window.addEventListener("dbc:open-rental-extension", openRequest);
     return () => window.removeEventListener("dbc:open-rental-extension", openRequest);
-  }, [admin, bookingId, current, state, open]);
+  }, [admin, bookingId]);
+  useEffect(() => {
+    if (!pendingOpen || state === undefined) return;
+    const detail = pendingOpen;
+    setPendingOpen(null);
+    if (sending.current) return;
+    if (current) {
+      if (requestDetailsRef.current) requestDetailsRef.current.open = true;
+      requestAnimationFrame(() => requestDetailsRef.current?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" }));
+      return;
+    }
+    if (!state || state.locked || state.actionReady !== true || !["confirmed", "active"].includes(state.status)) {
+      if (open && state?.locked) return;
+      setOpen(false); setNotice(""); setError(state?.locked ? "Another rental change is in progress. Try again when it finishes." : "An extension is not available for this rental right now. Message the team here for help.");
+      requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "auto", block: "nearest" }));
+      return;
+    }
+    if (open) {
+      requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "auto", block: "nearest" }));
+      return;
+    }
+    const extraDays = typeof detail?.extraDays === "number" && Number.isSafeInteger(detail.extraDays) && detail.extraDays >= 1 && detail.extraDays <= 30
+      ? detail.extraDays
+      : null;
+    const lineItemIndexes = Array.isArray(detail?.lineItemIndexes)
+      ? [...new Set(detail.lineItemIndexes.filter((index): index is number => Number.isSafeInteger(index) && index >= 0))].slice(0, 100)
+      : [];
+    if (detail?.lineItemIndexes !== undefined || detail?.expectedItems !== undefined) {
+      const expected = Array.isArray(detail.expectedItems) ? detail.expectedItems : [];
+      if (!Array.isArray(detail.lineItemIndexes) || detail.lineItemIndexes.length !== lineItemIndexes.length ||
+          !matchesExtensionItems(state.items, lineItemIndexes, expected)) {
+        setOpen(false); setNotice(""); setError("Your rental items or return dates changed. Open a new extension check for the current kit.");
+        requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+        return;
+      }
+    }
+    setOpen(true);
+    setDraftItems(currentItems ?? null);
+    if (extraDays !== null) setDays(extraDays);
+    setSelected(lineItemIndexes.length ? lineItemIndexes : null);
+    setUseAccountCredit(false);
+    setError("");
+    setNotice("");
+    key.current = null;
+    requestAnimationFrame(() => panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+  }, [pendingOpen, current, state, open, currentItems]);
+  useEffect(() => {
+    if (!open || !state || draftMatchesBooking) return;
+    setOpen(false);
+    setError("Your rental items or return dates changed. Open the request again to review the current kit.");
+  }, [open, state, draftMatchesBooking]);
   useEffect(() => {
     if (!admin && state && open && !current && (state.actionReady !== true || !["confirmed", "active"].includes(state.status))) {
       setOpen(false);
@@ -127,7 +143,9 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, showT
     status: alternativePreview.reason ? "refresh_required" as const : "ready" as const,
     results: Object.fromEntries(alternativePreview.unavailableItems.map((item: any) => [String(item.index), item.alternatives ?? []])) as Record<string, { slug: string; title: string; total: number; heroImage?: string | null; imageSources?: string[] }[]>,
   } : undefined;
-  if (!state) return null;
+  if (!state) return pendingOpen
+    ? <p role="status" data-testid="extension-action-loading" className="px-3 py-2 text-xs text-white/65">Checking your rental…</p>
+    : error ? <p role="alert" className="px-3 py-2 text-xs text-rose-300">{error}</p> : null;
   const paymentLinkInChat = !!recent && paymentRequestsInChat.includes(recent.id);
   const eligible = state.actionReady === true && ["confirmed", "active"].includes(state.status);
   const amountPence = !recent || recent.cardDuePence === null ? null : extensionCardDuePence({ priceDelta: recent.amount, cardDuePence: recent.cardDuePence, creditAppliedPence: recent.creditAppliedPence });
@@ -144,7 +162,7 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, showT
   if (!eligible && !recent && !error) return null;
   if (!admin && !showTrigger && !open && !recent && !notice && !error) return null;
   async function send() {
-    if (state?.locked || !eligible || !liveQuote?.available || liveQuote.selectionConflictItems?.length || !liveQuote.items || liveQuote.priceDelta === undefined || !returnTime || busy || sending.current) return;
+    if (state?.locked || !eligible || !draftMatchesBooking || !liveQuote?.available || liveQuote.selectionConflictItems?.length || !liveQuote.items || liveQuote.priceDelta === undefined || !returnTime || busy || sending.current) return;
     sending.current = true; setBusy(true); setError("");
     try {
       key.current ??= crypto.randomUUID();
@@ -167,7 +185,7 @@ function RentalExtensionPanelForBooking({ token, bookingId, admin = false, showT
   return <section ref={panelRef} aria-label={admin ? "Extension requests" : "Rental extension request"} data-testid="rental-extension-panel" tabIndex={admin ? -1 : undefined} data-renter-compact={!admin && showTrigger && eligible && !recent ? "true" : undefined} data-open={open ? "true" : "false"} className={`scroll-mt-24 border-b px-3 ${!admin && current ? "py-2" : "py-4"} sm:px-5 ${admin ? "border-sky-300/15 bg-sky-300/[0.035]" : "mx-auto w-full max-w-[720px] border-amber-100/10 bg-[linear-gradient(145deg,rgba(43,43,46,.45),rgba(20,21,24,.35))]"}`}>
     {(admin || !current) && <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-2"><svg aria-hidden="true" viewBox="0 0 24 24" className={`h-5 w-5 ${admin ? "text-sky-200" : "text-amber-100/80"}`} fill="none" stroke="currentColor" strokeWidth="1.5"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M7 3v4m10-4v4M3 10h18m-9 3v5m-2.5-2.5h5"/></svg><span className="text-sm font-medium text-white/85">{admin ? "Extension requests" : "Extend rental"}</span></div>
-      {!admin && showTrigger && eligible && !current && <button type="button" data-testid="request-extension-open" disabled={state.locked || busy} onClick={() => { setOpen(!open); setError(""); setNotice(""); setSelected(null);setUseAccountCredit(false); key.current = null; }} className="min-h-11 rounded-xl border border-amber-100/20 bg-amber-100/[.06] px-3 py-2 text-xs font-medium text-amber-50 shadow-[inset_0_1px_0_#ffffff0a] transition hover:border-amber-100/40 hover:bg-amber-100/[.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-40">{open ? "Close extension form" : "Choose extension dates"}</button>}
+      {!admin && showTrigger && eligible && !current && <button type="button" data-testid="request-extension-open" disabled={state.locked || busy} onClick={() => { setOpen(!open); setDraftItems(open ? null : currentItems ?? null); setError(""); setNotice(""); setSelected(null);setUseAccountCredit(false); key.current = null; }} className="min-h-11 rounded-xl border border-amber-100/20 bg-amber-100/[.06] px-3 py-2 text-xs font-medium text-amber-50 shadow-[inset_0_1px_0_#ffffff0a] transition hover:border-amber-100/40 hover:bg-amber-100/[.12] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100 disabled:opacity-40">{open ? "Close extension form" : "Choose extension dates"}</button>}
     </div>}
     {admin && eligible && <AdminLateExtensionPreview token={token} bookingId={bookingId} items={state.items} />}
     {recent && <details ref={requestDetailsRef} data-testid="extension-request-expander" open={admin ? true : undefined} className={`${!admin && current ? "" : "mt-3 "}rounded-2xl border border-white/[0.08] bg-black/15`}>

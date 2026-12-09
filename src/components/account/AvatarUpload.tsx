@@ -18,12 +18,11 @@ function initials(name?: string | null, email?: string) {
 }
 
 function ProfilePhoto({ url, name, email }: { url?: string | null; name?: string | null; email?: string }) {
-  const photo = useRecoverablePhoto(url);
-  const [loaded, setLoaded] = useState(false);
+  const { imageRef, loaded, failed, onLoad, onError } = useRecoverablePhoto(url);
   return (
     <span className="relative flex h-full w-full items-center justify-center bg-accent-500/20 font-display text-lg font-bold text-accent-200">
       {!loaded && initials(name, email)}
-      {url && !photo.failed && <img src={url} alt="Profile" decoding="async" referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); photo.onError(); }} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: loaded ? 1 : 0 }} />}
+      {url && !failed && <img ref={imageRef} src={url} alt="Profile" decoding="async" referrerPolicy="no-referrer" onLoad={onLoad} onError={onError} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: loaded ? 1 : 0 }} />}
     </span>
   );
 }

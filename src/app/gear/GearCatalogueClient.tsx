@@ -4,7 +4,7 @@ import { Suspense, useState, useEffect, useRef, useMemo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { IconSearch } from "@/components/icons";
-import { AssemblyShowcase } from "@/components/AssemblyShowcase";
+import { AssemblyShowcase, assemblyShowcaseListingTypes } from "@/components/AssemblyShowcase";
 import { CategoryIcon } from "@/components/CategoryIcon";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
 import { useQuery, useMutation } from "convex/react";
@@ -13,7 +13,7 @@ import { GearCard, type GearListing } from "@/components/GearCard";
 import { HireProfessionals } from "@/components/HireProfessionals";
 import { SiteHeader } from "@/components/SiteHeader";
 import { Reveal } from "@/components/Reveal";
-import { getSessionId } from "@/lib/session";
+import { firstPartySessionId, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { gearSearchIntent } from "@/lib/gearSearchIntent";
 
 /** Both spellings are in the wild: links use ?cat / ?q, Gaffer's navigate_to
@@ -114,6 +114,9 @@ function GearPageInner() {
       category: queryCategory,
       search: catalogueSearch.search || undefined,
     }) ?? undefined;
+  const catalogueIsNarrowed = !!(queryCategory || catalogueSearch.search);
+  const crossDepartmentListings = useQuery(api.catalog.byItemType, catalogueIsNarrowed ? { types: assemblyShowcaseListingTypes } : "skip");
+  const assemblyInventory = catalogueIsNarrowed ? crossDepartmentListings : filteredListings;
   // Voice matching understands model aliases and spoken requests; literal title
   // search does not. Render the actual returned picks on the voice shortlist.
   const shortlist = params.get("gaffer") === "1" && cat === (urlCat || "All") && search === (urlQ ?? "");
@@ -178,7 +181,7 @@ function GearPageInner() {
   // log searches that return nothing (demand signal for the owner dashboard)
   const track = useMutation(api.analytics.track);
   const recordedSearch = useRef<string | null>(null);
-  useEffect(()=>{if(cat==="All")return;const timer=setTimeout(()=>{void track({type:"search_tag",path:cat,sessionId:getSessionId()}).catch(()=>{})},700);return()=>clearTimeout(timer)},[cat,track]);
+  useEffect(()=>{if(cat==="All")return;const timer=setTimeout(()=>{void trackFirstPartyEvent(track, {type:"search_tag",path:cat}).catch(()=>{})},700);return()=>clearTimeout(timer)},[cat,track]);
   useEffect(() => {
     const q = search.trim();
     if (!q) { recordedSearch.current = null; return; }
@@ -186,9 +189,10 @@ function GearPageInner() {
     const key = JSON.stringify([cat, q.toLowerCase()]);
     if (recordedSearch.current === key) return;
     const timer = setTimeout(() => {
+      if (!firstPartySessionId()) return;
       recordedSearch.current = key;
-      void track({ type: "search", path: q, sessionId: getSessionId() }).catch(() => { if (recordedSearch.current === key) recordedSearch.current = null; });
-      if (listings.length === 0) void track({ type: "search_no_results", path: q, sessionId: getSessionId() }).catch(() => {});
+      void trackFirstPartyEvent(track, { type: "search", path: q }).catch(() => { if (recordedSearch.current === key) recordedSearch.current = null; });
+      if (listings.length === 0) void trackFirstPartyEvent(track, { type: "search_no_results", path: q }).catch(() => {});
     }, 700);
     return () => clearTimeout(timer);
   }, [cat, search, listings, track]);
@@ -206,8 +210,8 @@ function GearPageInner() {
       <main data-gaffer-route={route} data-gaffer-ready={listings !== undefined && cat === (urlCat || "All") && search === (urlQ ?? "")} className="section-window mx-auto flex min-h-screen min-w-0 max-w-7xl flex-col px-4 pb-12 pt-3 sm:px-6 sm:pt-8">
         <div id="ai-item-assembly" className="order-5 scroll-mt-24 px-2 lg:order-1 sm:px-4 xl:px-6">
           <AssemblyShowcase
-            listings={[...best, ...(filteredListings ?? [])]}
-            loading={bestResults === undefined || filteredListings === undefined}
+            listings={assemblyInventory ?? []}
+            loading={assemblyInventory === undefined}
           />
         </div>
 

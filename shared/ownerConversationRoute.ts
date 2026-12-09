@@ -14,3 +14,14 @@ export function parseOwnerConversationUrl(input: string, origin: string) {
     return { bookingId, accountId, emailThreadId, openMessages: !!bookingId || !!accountId || !!emailThreadId || url.hash === "#messages", href: url.href };
   } catch { return null; }
 }
+
+const rentalWorkspaceActions = ["change", "dates", "discount", "refund", "handover"] as const;
+export type RentalWorkspaceAction = typeof rentalWorkspaceActions[number];
+
+export function parseOwnerRentalWorkspaceUrl(input: string, origin: string) {
+  const url = new URL(input, origin);
+  const bookingId = url.searchParams.get("rental");
+  if (url.origin !== origin || url.pathname !== "/admin" || url.hash === "#messages" || !bookingId || !/^[a-zA-Z0-9_-]{8,100}$/.test(bookingId)) return null;
+  const action = rentalWorkspaceActions.find(value => value === url.searchParams.get("action"));
+  return { bookingId, action };
+}

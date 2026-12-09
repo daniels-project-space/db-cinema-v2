@@ -81,15 +81,22 @@ const replyDb={...db,query(table){const q=db.query(table);q.first=async()=> (awa
  const storage=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)}};
  try {
   for(const [key,value] of Object.entries({window:{location:{pathname:'/cart',search:''}},navigator:{userAgent:'Mozilla/5.0 Firefox/144.0',webdriver:false},localStorage:storage(),sessionStorage:storage(),crypto:require('node:crypto').webcrypto}))Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});
+  window.localStorage=localStorage;
   const {recordUnavailableDemand,recordReplacement}=load('src/lib/demandTracking.ts');
   const tracked=[],track=async e=>{tracked.push(e)};
   const item={listingId:'camera',title:'Camera',start:'2030-01-01',end:'2030-01-02'};
+  await recordUnavailableDemand(track,item,2);recordReplacement(track,item,[{listingId:'alternative'}]);
+  assert.equal(tracked.length,0,'Demand operations issue no analytics call before consent');
+  localStorage.setItem('dbc_ga_consent','granted');
   await Promise.all([recordUnavailableDemand(track,item,2),recordUnavailableDemand(track,item,2)]);
   await recordUnavailableDemand(track,item,2);assert.equal(tracked.length,1,'Rerenders and concurrent checks do not multiply unmet demand');
   await recordUnavailableDemand(track,{...item,start:'2030-01-03'},2);assert.equal(tracked.length,2,'Different rental periods are genuine separate requests');
   await assert.rejects(()=>recordUnavailableDemand(async()=>{throw Error('offline')},{...item,listingId:'retry'},1));
   await recordUnavailableDemand(track,{...item,listingId:'retry'},1);assert.equal(tracked.length,3,'Failed ingestion remains retryable');
   recordReplacement(track,item,[{listingId:'alternative'},{listingId:'alternative'}]);assert.equal(tracked[3].qty,2);assert.equal(tracked[3].path,'alternative');
+  localStorage.setItem('dbc_ga_consent','denied');await recordUnavailableDemand(track,{...item,listingId:'opted-out'},1);recordReplacement(track,item,[{listingId:'alternative'}]);
+  assert.equal(tracked.length,4,'Demand mutations stop after consent is withdrawn');
+  localStorage.setItem('dbc_ga_consent','granted');
   navigator.webdriver=true;await recordUnavailableDemand(track,{...item,listingId:'bot'},1);recordReplacement(track,item,[{listingId:'bot'}]);assert.equal(tracked.length,4,'Bot/QA activity does not even send demand events');
  } finally { for(const key of globals){const descriptor=originals.get(key);if(descriptor)Object.defineProperty(globalThis,key,descriptor);else delete globalThis[key];} }
  console.log('PASS management enhancements: scoped reply debt, >100 system messages, read receipts, team follow-up; private-copy readiness/retention/verification expiry; genuine demand and pre-payment journeys; refreshed media and stale financial edits.');

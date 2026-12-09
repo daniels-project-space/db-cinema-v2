@@ -13,7 +13,7 @@ const stored=new Map();let storageSerial=0;const scheduled=[],ctx={db:h.db,stora
  if(ref==='settings.pickupAddress')return {businessAddress:'Test collection location'};
  if(ref==='rentalOperations.changeRecipient')return h.load('convex/rentalOperations.ts').changeRecipient.handler(ctx,a);
  throw Error('Unexpected query '+ref);
-},runMutation:async(ref,a)=>{if(ref==='rentalEmailDelivery.prepare')return delivery.prepare.handler(ctx,a);if(ref==='rentalEmailDelivery.deferReviewIfNotDueForDelivery')return delivery.deferReviewIfNotDueForDelivery.handler(ctx,a);if(ref==='emailInbox.prepareRentalEmailThread'){if(onPrepareThread){const callback=onPrepareThread;onPrepareThread=null;await callback()}if(!centralThreadTracked)return {ok:true,tracked:false};if(centralThreadState==='uncertain')return {ok:true,tracked:true,uncertain:true};if(centralThreadState==='sent')return {ok:true,tracked:true,alreadySent:true};return {ok:true,tracked:true,replyTo:'gaffer+fixture@resend.example.invalid'}}if(ref==='emailInbox.finishRentalEmailThread'){centralThreadState=a.result;return true}if(ref==='bookings.saveInitialInvoiceSnapshot')return bookings.saveInitialInvoiceSnapshot.handler(ctx,a);assert.equal(ref,'rentalEmailDelivery.finish');return delivery.finish.handler(ctx,a)},runAction:async(ref,a)=>{
+},runMutation:async(ref,a)=>{if(ref==='rentalEmailDelivery.prepare')return delivery.prepare.handler(ctx,a);if(ref==='rentalEmailDelivery.beginConfirmationSend')return delivery.beginConfirmationSend.handler(ctx,a);if(ref==='rentalEmailDelivery.deferReviewIfNotDueForDelivery')return delivery.deferReviewIfNotDueForDelivery.handler(ctx,a);if(ref==='emailInbox.prepareRentalEmailThread'){if(onPrepareThread){const callback=onPrepareThread;onPrepareThread=null;await callback()}if(!centralThreadTracked)return {ok:true,tracked:false};if(centralThreadState==='uncertain')return {ok:true,tracked:true,uncertain:true};if(centralThreadState==='sent')return {ok:true,tracked:true,alreadySent:true};return {ok:true,tracked:true,replyTo:'gaffer+fixture@resend.example.invalid'}}if(ref==='emailInbox.finishRentalEmailThread'){centralThreadState=a.result;return true}if(ref==='bookings.saveInitialInvoiceSnapshot')return bookings.saveInitialInvoiceSnapshot.handler(ctx,a);assert.equal(ref,'rentalEmailDelivery.finish');return delivery.finish.handler(ctx,a)},runAction:async(ref,a)=>{
  const [group,name]=ref.split('.');return ({notify,invoice})[group][name].handler(ctx,a);
 }};
 const account=h.put('accounts',{email:'permanent@example.invalid'});
@@ -26,6 +26,7 @@ async function dispatch(id){await delivery.dispatchOne.handler(ctx,{deliveryId:i
  const oldPayment=await queue.queueRentalEmail(ctx,b._id,'payment');assert.equal(await queue.queueRentalEmail(ctx,b._id,'payment'),oldPayment,'A replay does not duplicate a legacy payment notice');
  await delivery.dispatchOne.handler(ctx,{deliveryId:oldPayment});assert.equal(get(oldPayment).state,'skipped','A legacy payment email cannot say verification is pending after payment');assert.equal(mails.length,0);
  const id=await queue.queueRentalEmail(ctx,b._id,'verification',{verificationStatus:'requires_input'});
+ assert.equal(get(id).plainTextVersion,1,'New verification notices pin the plain-text rendering version');
  const a=await dispatch(id);assert.equal(get(id).attempts,1);const count=scheduled.length;await delivery.dispatchOne.handler(ctx,{deliveryId:id});assert.equal(scheduled.length,count,'Concurrent dispatch cannot claim an active lease');
  mailResult=false;await worker.deliver.handler(ctx,a);assert.equal(get(id).state,'pending','False transport result must remain retryable');assert.equal(get(id).dueAt,now+60000);assert.equal(mails[0].to,account.email,'Permanent owner receives notice, not recycled guest mailbox');assert.equal(mails[0].deliveryKey,get(id).key);
  const originalPayload=mails[0].html;b.total=999;
@@ -69,6 +70,89 @@ async function dispatch(id){await delivery.dispatchOne.handler(ctx,{deliveryId:i
   assert.equal(get(deliveryId).state,'skipped');assert.equal(get(deliveryId).payloadStorageId,undefined,`${fulfilment}: suppressed private payload is deleted`);assert.equal(centralThreadState,'suppressed');
   await worker.deliver.handler(ctx,lease);assert.equal(mails.length,beforeSend,`${fulfilment}: stale retry cannot send`);centralThreadTracked=false;
  }
+ const currentConfirmation=bookingId=>h.tables.get('rental_email_deliveries').filter(row=>row.bookingId===bookingId&&row.kind==='verification').at(-1);
+ const switchFulfilment=async(booking,patch)=>{
+  const previousSchedule=queue.verificationConfirmationSchedule(booking);
+  await h.db.patch(booking._id,patch);
+  await queue.refreshConfirmationAfterFulfilmentChange(ctx,booking._id,previousSchedule);
+ };
+ for (const mode of ['pickup','one_way']){
+  const switched=h.put('bookings',{...revokedApproval,_id:`booking-switch-${mode}`,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:mode==='pickup'?'pickup':'delivery',deliveryLegs:mode==='one_way'?'one_way':undefined});
+  const oldId=await queue.queueRentalEmail(ctx,switched._id,'verification',{verificationStatus:'verified'});
+  const oldLease=await dispatch(oldId), sentBefore=mails.length;
+  onPrepareThread=()=>switchFulfilment(switched,{fulfilment:'delivery',deliveryLegs:'round_trip'});
+  await worker.deliver.handler(ctx,oldLease);
+  assert.equal(get(oldId).state,'skipped');
+  assert.equal(mails.length,sentBefore,`${mode}: the pickup address in the old rendered message must not reach transport`);
+  assert.equal(get(oldId).payloadStorageId,undefined);
+  const replacement=currentConfirmation(switched._id);
+  assert.notEqual(replacement._id,oldId);assert.equal(replacement.state,'pending');
+  await worker.deliver.handler(ctx,await dispatch(replacement._id));
+  assert.equal(get(replacement._id).state,'sent');
+  assert.equal(mails.length,sentBefore+1);
+  assert.doesNotMatch(mails.at(-1).html,/Test collection location/);
+  assert.match(mails.at(-1).html,/Ask Gaffer about your rental/);
+  await switchFulfilment(switched,{fulfilment:'pickup',deliveryLegs:undefined});
+  assert.equal(currentConfirmation(switched._id)._id,replacement._id,'A sent confirmation is never sent again because fulfilment changed');
+ }
+ const legacy=h.put('bookings',{...revokedApproval,_id:'booking-switch-legacy',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup'});
+ const legacyPendingId=await queue.queueRentalEmail(ctx,legacy._id,'verification',{verificationStatus:'verified'});
+ await h.db.patch(legacyPendingId,{verificationSchedule:queue.pickupScheduleFingerprint(legacy)});
+ await switchFulfilment(legacy,{fulfilment:'delivery',deliveryLegs:'round_trip'});
+ const legacyReplacement=currentConfirmation(legacy._id);
+ assert.notEqual(legacyReplacement._id,legacyPendingId);assert.equal(get(legacyPendingId).state,'skipped');
+ assert.equal(legacyReplacement.verificationSchedule,queue.verificationConfirmationSchedule(legacy));
+ const legacyLease=await dispatch(legacyReplacement._id);
+ const preparedLegacyId=await ctx.storage.store(new Blob(['{}']));
+ await h.db.patch(legacyReplacement._id,{verificationSchedule:queue.pickupScheduleFingerprint(legacy),confirmationSendStartedGeneration:undefined,payloadStorageId:preparedLegacyId});
+ await switchFulfilment(legacy,{fulfilment:'pickup',deliveryLegs:undefined});
+ await worker.deliver.handler(ctx,legacyLease);
+ assert.equal(get(legacyReplacement._id).state,'uncertain','An old prepared lease with no dispatch marker cannot safely be resent');
+ assert.equal(currentConfirmation(legacy._id)._id,legacyReplacement._id);
+ const inFlight=h.put('bookings',{...revokedApproval,_id:'booking-switch-in-flight',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup',deliveryLegs:undefined});
+ const inFlightId=await queue.queueRentalEmail(ctx,inFlight._id,'verification',{verificationStatus:'verified'});
+ const inFlightLease=await dispatch(inFlightId);
+ assert.equal(await delivery.beginConfirmationSend.handler(ctx,inFlightLease),'started');
+ assert.equal(await delivery.beginConfirmationSend.handler(ctx,inFlightLease),'busy','Only one worker may cross the provider boundary');
+ await switchFulfilment(inFlight,{fulfilment:'delivery',deliveryLegs:'round_trip'});
+ assert.equal(await delivery.finish.handler(ctx,{...inFlightLease,result:'skipped'}),false,'A stale worker cannot erase an in-flight provider result');
+ assert.equal(currentConfirmation(inFlight._id)._id,inFlightId);
+ await delivery.finish.handler(ctx,{...inFlightLease,result:'uncertain'});
+ assert.equal(get(inFlightId).state,'uncertain');
+ assert.equal(currentConfirmation(inFlight._id)._id,inFlightId,'An ambiguous provider receipt is retained without an automatic second email');
+ const scheduleRace=h.put('bookings',{...revokedApproval,_id:'booking-switch-schedule-in-flight',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup'});
+ const scheduleRaceId=await queue.queueRentalEmail(ctx,scheduleRace._id,'verification',{verificationStatus:'verified'});
+ const scheduleRaceLease=await dispatch(scheduleRaceId);
+ assert.equal(await delivery.beginConfirmationSend.handler(ctx,scheduleRaceLease),'started');
+ await h.db.patch(scheduleRace._id,{lineItems:scheduleRace.lineItems.map(line=>({...line,pickupTime:'11:00'}))});
+ await queue.refreshQueuedVerificationEmail(ctx,scheduleRace._id);
+ assert.equal(currentConfirmation(scheduleRace._id)._id,scheduleRaceId,'A shared schedule refresh cannot replace a confirmation already handed to the provider');
+ assert.equal(await delivery.finish.handler(ctx,{...scheduleRaceLease,result:'sent',providerMessageId:'provider-sent-original'}),true);
+ assert.equal(get(scheduleRaceId).state,'sent');
+ for(const transport of ['resend','gmail']){
+  const accepted=h.put('bookings',{...revokedApproval,_id:`booking-accepted-${transport}`,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup'});
+  const acceptedId=await queue.queueRentalEmail(ctx,accepted._id,'verification',{verificationStatus:'verified'});
+  await h.db.patch(acceptedId,{transport,recipientEmail:account.email});
+  const acceptedLease=await dispatch(acceptedId);
+  assert.equal(await delivery.beginConfirmationSend.handler(ctx,acceptedLease),'started');
+  const sentAt=now,receiptId=`provider-${transport}-accepted`;
+  const acceptedThread=h.put('email_threads',{email:account.email,bookingId:accepted._id,subject:'Confirmation',status:'open',createdAt:now,updatedAt:now,lastAt:now,lastDirection:'out',lastText:'Booking confirmed',unreadOwner:0});
+  h.put('email_messages',{threadId:acceptedThread._id,bookingId:accepted._id,direction:'out',sender:'team@example.invalid',recipient:account.email,subject:'Confirmation',text:'Booking confirmed',at:sentAt,providerId:`rental-email:${acceptedId}`,state:'sent',...(transport==='gmail'?{gmailMessageId:receiptId,providerThreadId:'gmail-thread-fixture'}:{resendEmailId:receiptId})});
+  now=get(acceptedId).dueAt;
+  const beforeRecovery=mails.length;
+  await delivery.dispatchOne.handler(ctx,{deliveryId:acceptedId});
+  assert.equal(get(acceptedId).state,'sent','Expiry recovers a known central provider receipt');
+  assert.equal(get(acceptedId).sentAt,sentAt);assert.equal(get(acceptedId).providerMessageId??get(acceptedId).gmailMessageId,receiptId);
+  assert.equal(mails.length,beforeRecovery,'Receipt recovery is read-only at the provider boundary');
+ }
+ const lost=h.put('bookings',{...revokedApproval,_id:'booking-lost-crossed-lease',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},fulfilment:'pickup'});
+ const lostId=await queue.queueRentalEmail(ctx,lost._id,'verification',{verificationStatus:'verified'});
+ const lostLease=await dispatch(lostId);
+ assert.equal(await delivery.beginConfirmationSend.handler(ctx,lostLease),'started');
+ now=get(lostId).dueAt;
+ const beforeLost=mails.length;
+ await delivery.dispatchOne.handler(ctx,{deliveryId:lostId});
+ assert.equal(get(lostId).state,'uncertain');assert.equal(mails.length,beforeLost,'A lost lease without durable acceptance does not send again');
  const privateText='Pickup: The Grand Building, Trafalgar Square, London WC2N 5EJ';
  const thread=h.put('email_threads',{email:account.email,bookingId:b._id,subject:'Confirmation',status:'open',createdAt:now,updatedAt:now,lastAt:now,lastDirection:'out',lastText:privateText,unreadOwner:0});
  const pendingDelivery=h.put('rental_email_deliveries',{bookingId:b._id,kind:'verification',state:'sending',generation:1,dueAt:now+60000,attempts:1,createdAt:now,updatedAt:now,key:'fixture-private-audit',sequence:1});

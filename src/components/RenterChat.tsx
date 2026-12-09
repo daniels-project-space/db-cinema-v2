@@ -55,6 +55,11 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
         : (rows.find((r) => r.status === "active") ??
           rows.find((r) => r.status === "confirmed") ??
           rows[0]);
+  const approvalStart = focus?.idVerifiedAt;
+  const approvalEnd = focus?.verificationReadinessExpiresAt;
+  const verificationApproval = me?.idVerified && typeof approvalStart === "number" &&
+    typeof approvalEnd === "number" && approvalEnd > approvalStart &&
+    me.verificationValidUntil === approvalEnd ? { approvedAt: approvalStart, expiresAt: approvalEnd } : undefined;
   const currentConversation = useRef<string>(focus?._id ?? "general");
   currentConversation.current = focus?._id ?? (selected && selected !== "general" ? selected : "general");
   function selectConversation(bookingId: string) {
@@ -185,10 +190,12 @@ function RenterChatContent({ focusBookingId }: RenterChatProps) {
         stage={focus?.status ?? "Support"}
         stageLabel={focus ? rentalStageLabel(focus) : "Support"}
         verificationWindowClosed={focus?.verificationWindowClosed}
+        verificationApproval={verificationApproval}
         bookingSummary={focus ? {dates: rentalDate(focus.start, focus.end), count: focus.items.length, items: focus.items.map((item,index) => ({ index, title: item.title, qty: item.qty, imageSources: item.imageSources?.length ? item.imageSources : item.heroImage ? [item.heroImage] : [] }))} : undefined}
         handoverDetails={focus?.handoverDetails ?? undefined}
+        laterPickupStatus={focus?.laterPickupStatus}
         escalated={focus?.escalated}
-        tools={focus ? <RenterRentalTools token={token} bookingId={focus._id} /> : undefined}
+        tools={focus ? <RenterRentalTools token={token} bookingId={focus._id} embeddedInDialog /> : undefined}
       />}
     </div>
   );

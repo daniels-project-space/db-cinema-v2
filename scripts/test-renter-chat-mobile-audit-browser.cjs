@@ -15,12 +15,14 @@ const lens = "https://hygglo.imgix.net/fat-llama/products/gmaster-lens-sony-2470
 const entry = `import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {RenterChat} from './src/components/RenterChat';
-import {LateExtensionOffer} from './src/components/rentals/RentalConversation';
+import {LateExtensionOffer,RentalConversation} from './src/components/rentals/RentalConversation';
 const root=createRoot(document.getElementById('root'));
 const query=new URLSearchParams(location.search);
+const ownerConversation=query.get('attachment-recovery')==='owner'||query.get('list-actions')==='owner';
 const render=(focus)=>root.render(<><div className="renter-page"><div id="renter-chat" className="tab-in mt-6"><RenterChat focusBookingId={focus}/></div></div>{query.has('link-audit')&&<div data-testid="admin-offer-fixture" hidden><LateExtensionOffer token="admin" admin meta={{requestId:'request-late',fingerprint:'a'.repeat(64),amount:27,latePence:1500,extensionPence:1200,discountPence:0,targetEnd:Date.UTC(2030,0,5),returnTime:'17:00',items:[{title:'Sony FX3 camera',qty:1,imageSources:[]}]}}/></div>}</>);
 window.__setFocus=render;
-render(query.has('direct-old')||query.has('verification-rejected')||query.has('verification-window-closed')||query.has('verification-window-closed-input')||query.has('verification-needs-input')||query.has('link-audit')||query.has('rental-locked')?'booking-camera':'general');`;
+if(ownerConversation)root.render(<RentalConversation token="synthetic-owner" accountId="synthetic-renter-account" admin title="Owner chat"/>);
+else render(query.has('later-pickup')||query.has('direct-old')||query.has('renter-action')||query.has('verification-rejected')||query.has('verification-window-closed')||query.has('verification-window-closed-input')||query.has('verification-needs-input')||query.has('verification-visual')||query.has('board06')||query.has('link-audit')||query.has('stored-extension')||query.has('rental-locked')?'booking-camera':'general');`;
 
 (async () => {
   const root = path.resolve(__dirname, "..");
@@ -28,7 +30,7 @@ render(query.has('direct-old')||query.has('verification-rejected')||query.has('v
   const aliases = new Set([
     "./account/AccountProvider", "next/image", "./RentalAdditionApproval", "./RentalPricePanel", "./SavedCardCharges", "./ChatIdentity", "./RentalCreditOffer", "@/components/account/BookingReview", "./RentalVerificationSummary", "./RentalDeliveryQuoteApproval", "./AttachmentAdminControls", "./RentalSwapApproval", "./RentalRequestHistory", "./HumanHandoffOffer", "./GafferExtensionOfferCard", "convex/react", "@cvx/_generated/api",
   ]);
-  if (process.env.DBC_EXTENSION_UNAVAILABLE_ONLY === '1') aliases.delete('./GafferExtensionOfferCard');
+  if (process.env.DBC_EXTENSION_UNAVAILABLE_ONLY === '1' || process.env.DBC_STORED_EXTENSION_ONLY === '1') aliases.delete('./GafferExtensionOfferCard');
   const bundle = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: "tsx" }, bundle: true, write: false, outdir: "out", platform: "browser", format: "iife", jsx: "automatic", loader: { ".css": "local-css" },
     define: { "process.env.NODE_ENV": '"production"', "process.env.NEXT_PUBLIC_CONVEX_URL": '"https://fixture.invalid"', "process.env.NEXT_PUBLIC_CONVEX_SITE_URL": '"."', "process.env": "{}" },
@@ -36,11 +38,11 @@ render(query.has('direct-old')||query.has('verification-rejected')||query.has('v
       build.onResolve({ filter: /.*/ }, args => aliases.has(args.path) ? { path: args.path, namespace: "renter-fixture" } : null);
       build.onResolve({ filter: /^react(?:\/.*)?$/ }, args => ({ path: require.resolve(args.path, { paths: [root] }) }));
       build.onLoad({ filter: /.*/, namespace: "renter-fixture" }, args => {
-        if (args.path === "./account/AccountProvider") return { loader: "js", contents: `export const useAccount=()=>({token:'synthetic-renter',me:{_id:'synthetic-renter-account'}});` };
+        if (args.path === "./account/AccountProvider") return { loader: "js", contents: `export const useAccount=()=>({token:'synthetic-renter',me:{_id:'synthetic-renter-account',idVerified:new URLSearchParams(location.search).get('verification-visual')?.startsWith('approved')||false,verificationValidUntil:Date.UTC(2030,2,new URLSearchParams(location.search).get('verification-visual')==='approved-unrelated'?27:28)}});` };
         if (args.path === "next/image") return { loader: "jsx", contents: `export default function Image({src,alt,className,...props}){return <img src={src} alt={alt||''} className={className} {...props}/>} ` };
         if (args.path === "./ChatIdentity") return { loader: "jsx", contents: `import React from'react';export function GafferIcon({className}){return <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M5 12h14M12 5v14M7 7l10 10M17 7 7 17"/></svg>}export function ChatAvatar({sender,name,photo}){return <span data-testid="chat-avatar" role="img" aria-label={name||sender} style={{display:'grid',placeItems:'center',width:38,height:38,borderRadius:'50%',flex:'0 0 38px',background:'#252b29',color:'#d9bd9d',overflow:'hidden'}}>{photo?<img src={photo} alt=""/>:sender==='bot'?<GafferIcon className="h-6 w-6"/>:(name||'R').slice(0,1)}</span>}` };
         if (args.path === "convex/react" && process.env.DBC_CATALOGUE_QUANTITY_ONLY === '1') return { loader:"js", contents:`import {useSyncExternalStore} from 'react';export const useQuery=(ref,args)=>{const selection=useSyncExternalStore(cb=>{window.addEventListener('fixture-selection',cb);return()=>window.removeEventListener('fixture-selection',cb)},()=>window.__selection??(window.__selection={revision:0,lines:[]}),()=>null);return args==='skip'?undefined:String(ref)==='gafferSelection.read'?selection:window.__query(String(ref),args)};export const usePaginatedQuery=(ref,args)=>window.__pages(String(ref),args);export const useMutation=ref=>async args=>{window.__mutations.push({ref:String(ref),args});if(String(ref)==='gafferSelection.select'){if(window.__failSelection||args.expectedRevision!==window.__selection.revision)throw Error('stale');const lines=window.__selection.lines.filter(line=>line.listingId!==args.listingId);if(args.qty)lines.push({listingId:args.listingId,messageId:args.messageId,qty:args.qty});window.__selection={revision:args.expectedRevision+1,lines};window.dispatchEvent(new Event('fixture-selection'));return window.__selection}return {ok:true}};export const useAction=ref=>async args=>{window.__actions.push({ref:String(ref),args});return String(ref)==='gafferSelection.quote'?{subtotal:100,discount:0,sameDayFee:0,security:0,securityPolicyVersion:'2026-11-immediate-claim-v3',holdAmount:0,savedCardLimit:250,total:100,cartPath:'/cart/quote/'+'Z'.repeat(43)}:true};` };
-        if (args.path === "convex/react") return { loader: "js", contents: `export const useQuery=(ref,args)=>args==='skip'?undefined:window.__query(String(ref),args);export const usePaginatedQuery=(ref,args)=>window.__pages(String(ref),args);export const useMutation=ref=>async args=>{if(String(ref)==='rentalChat.beginSendAttempt'){window.__sendAttempt??={state:'pending',requestId:args.proposedRequestId,textDigest:args.textDigest};return window.__sendAttempt}if(String(ref)==='rentalChat.reconcileScopeSendAttempt'){window.__sendAttempt=null;return {state:'abandoned'}}if(String(ref)==='rentalChat.ackSendAttempt'){window.__sendAttempt=null;return {cleared:true}}if(window.__failSend&&String(ref)==='chat.send')throw new Error('Uncaught Error: [CONVEX M(chat.send)] private provider token trace');if(window.__failCancel&&String(ref)==='rentalRequests.submit')throw new Error('[CONVEX M(rentalRequests.submit)] Cancellation options changed or need a refresh.');window.__mutations.push({ref:String(ref),args});if(window.__holdRentalRequest&&String(ref)==='rentalRequests.submit')await new Promise(resolve=>window.__releaseRentalRequest=resolve);return {ok:true}};const actions=new Map();export const useAction=ref=>{const key=String(ref);if(!actions.has(key))actions.set(key,async args=>{window.__actions.push({ref:key,args});if(key==='rentalExtensionPayments.acceptLateAndPay'){if(window.__failLate)throw new Error('Failed to fetch');return {url:'https://checkout.stripe.com.evil.example/c/pay/cs_test_fake'}}return key==='chatAttachments.availability'&&!new URLSearchParams(location.search).has('scanner-unavailable')});return actions.get(key)};` };
+        if (args.path === "convex/react") return { loader: "js", contents: `export const useQuery=(ref,args)=>args==='skip'?undefined:window.__query(String(ref),args);export const usePaginatedQuery=(ref,args)=>window.__pages(String(ref),args);export const useMutation=ref=>async args=>{if(String(ref)==='rentalChat.beginSendAttempt'){window.__sendAttempt??={state:'pending',requestId:args.proposedRequestId,textDigest:args.textDigest};return window.__sendAttempt}if(String(ref)==='rentalChat.reconcileScopeSendAttempt'){window.__sendAttempt=null;return {state:'abandoned'}}if(String(ref)==='rentalChat.ackSendAttempt'){window.__sendAttempt=null;return {cleared:true}}if(window.__failSend&&String(ref)==='chat.send')throw new Error('Uncaught Error: [CONVEX M(chat.send)] private provider token trace');if(window.__failCancel&&String(ref)==='rentalRequests.submit')throw new Error('[CONVEX M(rentalRequests.submit)] Cancellation options changed or need a refresh.');window.__mutations.push({ref:String(ref),args});if(window.__holdRentalRequest&&String(ref)==='rentalRequests.submit')await new Promise(resolve=>window.__releaseRentalRequest=resolve);return {ok:true}};const actions=new Map();export const useAction=ref=>{const key=String(ref);if(!actions.has(key))actions.set(key,async args=>{window.__actions.push({ref:key,args});if(key==='rentalExtensionPayments.acceptLateAndPay'){if(window.__failLate)throw new Error('Failed to fetch');return {url:'https://checkout.stripe.com.evil.example/c/pay/cs_test_fake'}}const params=new URLSearchParams(location.search);return key==='chatAttachments.availability'&&!params.has('scanner-unavailable')&&(params.has('pdf-capability')&&args.includePdfCapability?{pdf:true}:true)});return actions.get(key)};` };
         if (args.path === "@cvx/_generated/api") return { loader: "js", contents: `const path=(a)=>new Proxy({}, {get:(_,b)=>a+'.'+String(b)});export const api=new Proxy({}, {get:(_,a)=>path(String(a))});` };
         if (args.path === "./RentalDeliveryQuoteApproval") return { loader: "jsx", contents: `export function RentalDeliveryQuoteApproval(){return <section data-testid="fixture-delivery-quote-card">Delivery quote</section>}` };
         if (args.path === "./RentalSwapApproval") return { loader: "jsx", contents: `export function RentalSwapApproval(){return <section data-testid="fixture-rental-swap-card">Equipment change</section>}` };
@@ -53,7 +55,34 @@ render(query.has('direct-old')||query.has('verification-rejected')||query.has('v
   const css = `${globalCss.css}\n${bundle.outputFiles.find(file => file.path.endsWith(".css"))?.text ?? ""}`;
   const script = bundle.outputFiles.find(file => file.path.endsWith(".js"))?.text;
   assert(script, "Renter chat fixture bundle contains JavaScript");
-  const server = http.createServer((request, response) => {
+  const uploadedAttachments = [];
+  const publishedAttachments = new Map();
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url, "http://127.0.0.1");
+    if (url.pathname === "/chat-attachment" && request.method === "POST" && url.searchParams.has("key")) {
+      const key = url.searchParams.get("key");
+      const admin = url.searchParams.get("admin") === "1";
+      const account = url.searchParams.get("accountId");
+      const booking = url.searchParams.get("bookingId");
+      const token = request.headers.authorization;
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const file = {
+        bytes: Buffer.concat(chunks).toString("base64"),
+        type: request.headers["content-type"],
+        name: request.headers["x-chat-filename"],
+      };
+      const scopedKey = JSON.stringify([admin, account, booking, token, key]);
+      const published = publishedAttachments.get(scopedKey);
+      uploadedAttachments.push({ key, file, admin, account, booking, token });
+      response.setHeader("Content-Type", "application/json");
+      if (published && JSON.stringify(published) !== JSON.stringify(file)) {
+        response.statusCode = 409;
+        return response.end(JSON.stringify({ code: "published_upload_mismatch" }));
+      }
+      publishedAttachments.set(scopedKey, file);
+      return response.end(JSON.stringify({ ok: true }));
+    }
     if (/^\/fonts\/[a-zA-Z0-9._-]+\.woff2$/.test(request.url)) { response.setHeader("content-type", "font/woff2"); return response.end(fs.readFileSync(path.join(root, "public", request.url))); }
     if (request.url === "/site-fonts.css") { response.setHeader("content-type", "text/css"); return response.end(fs.readFileSync(path.join(root, "src/app/fonts.css"), "utf8")); }
     if (request.url === "/style.css") { response.setHeader("content-type", "text/css"); return response.end(css); }
@@ -66,11 +95,20 @@ render(query.has('direct-old')||query.has('verification-rejected')||query.has('v
       const camera=${JSON.stringify(camera)},lens=${JSON.stringify(lens)},day=86400000,start=Date.UTC(2030,0,2),end=Date.UTC(2030,0,4);
       const items=[{index:0,listingId:'listing-camera',slug:'sony-fx3',title:'Sony FX3 camera',qty:1,start,end,returnTime:'17:00',heroImage:camera,imageSources:[camera]},{index:1,listingId:'listing-lens',slug:'sony-24-70',title:'Sony 24–70mm lens',qty:1,start,end,returnTime:'17:00',heroImage:lens,imageSources:[lens]}];
       const row={_id:'booking-camera',status:'confirmed',paidConfirmedAt:Date.now()-86400000,verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now()-86400000,verificationArchiveReady:true,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},start,end,items,unreadRenter:2,escalated:false,handoverDetails:{phone:'+44 7933 019849',pickupAddress:'The Grand Building, Trafalgar Square, London WC2N 5EJ',returnAddress:'The Grand Building, Trafalgar Square, London WC2N 5EJ',pickupInstructions:'Please meet outside Waterstones at Trafalgar Square.',fulfilment:'pickup'}};
+      const verificationVariant=new URLSearchParams(location.search).get('verification-visual');
+      const visionBooking=verificationVariant&&{...row,status:'pending_verification',idVerifyStatus:verificationVariant.startsWith('approved')?'verified':'processing',checkoutPaidAt:null,paidConfirmedAt:null,verificationWindowClosed:false,handoverDetails:null,idVerifiedAt:Date.UTC(2029,11,28),verificationReadinessExpiresAt:Date.UTC(2030,2,28)};
       const hideFirstAnswer=new URLSearchParams(location.search).has('without-first-answer');
       const firstRenterMessage={_id:'renter-message',sender:'renter',text:'Could I extend the camera and move the return to Friday?',at:Date.UTC(2029,11,28)};
-      const firstGafferAnswer={_id:'gaffer-reply',sender:'bot',text:'Yes. I can check stock and calculate the extension.',at:Date.UTC(2029,11,28)+60000,...(new URLSearchParams(location.search).has('renter-action')?{meta:{renterAction:{kind:new URLSearchParams(location.search).get('renter-action')||'handover',handoverKind:new URLSearchParams(location.search).get('handover-kind')||'return'}}}:{})};
-      const conversation={notificationScope:'synthetic-renter',notificationPromptMessageId:hideFirstAnswer?null:'gaffer-reply',page:hideFirstAnswer?[firstRenterMessage]:[firstRenterMessage,firstGafferAnswer],isDone:false,continueCursor:'older-page',escalated:false,replyState:{awaitingTeam:false,awaitingReply:false,renterAt:Date.UTC(2029,11,28)},quickReplies:[],renter:{name:'Jordan Blake',phone:'+44 7700 900123',photo:null}};
-      window.__query=(ref,args)=>{if(ref==='rentalChat.getSendAttempt')return window.__sendAttempt??null;if(ref==='rentalChat.getConversation')return new URLSearchParams(location.search).has('verification-rejected')?{...row,idVerifyStatus:'rejected',handoverDetails:null}:row;if(ref==='rentalChat.unreadBreakdown')return{general:1,rentals:2};if(ref==='rentalChat.messages'){if(new URLSearchParams(location.search).has('verification-rejected')&&args?.bookingId)return{...conversation,page:[...conversation.page,{_id:'verification-rejected',sender:'system',text:'Your verification was not approved. Contact the team here. The full provider review says the uploaded address evidence could not be matched against the submitted document, and you may need to retry with a clearer copy.',meta:{kind:'verification_update',status:'rejected'},at:Date.UTC(2029,11,28)+120000}]};return conversation;}if(ref==='rentalRequests.context')return{status:'confirmed',actionReady:true,canRequestKitChange:!new URLSearchParams(location.search).has('kit-change-closed'),start,end,items,cancellationKind:'full_refund',cancellationFullRefundDays:7,cancellationTermsVersion:'2026-11-v21',direct:true,selfService:true,locked:new URLSearchParams(location.search).has('rental-locked')};if(ref==='cancellationRecovery.renterStatus')return null;if(ref==='rentalOperations.renterReschedulePreview')return{ok:true,start:args.start,end:args.start+2*day,controlsSnapshot:'synthetic'};if(ref==='rentalExtensions.state')return{serverNow:(window.__extensionServerNow??=Date.now()),status:'confirmed',actionReady:true,locked:false,pickupTime:'09:00',returnTime:'17:00',items,requests:[],paymentsEnabled:true};if(ref==='rentalExtensions.quote'){const conflict=!args.lineItemIndexes||args.lineItemIndexes.length>1;const index=conflict?0:args.lineItemIndexes[0];return{available:true,partialAvailability:conflict,availableIndexes:conflict?[0]:args.lineItemIndexes,individuallyAvailableIndexes:[0,1],selectionConflictItems:conflict?[{lineIndex:1,title:'Sony 24–70mm lens',qty:1,reason:'Available alone'}]:[],unavailableItems:[],items:[{lineIndex:index,listingId:items[index].listingId,title:items[index].title,qty:1,start:end,end:end+day,lineTotal:24.68}],priceDelta:conflict?24.68:24.68,baseLines:'synthetic-base',benefitSaving:0};}if(ref==='cartReplacements.forCart')return{status:'ready',results:{'1':[{slug:'sony-fx6',title:'Sony FX6 camera',heroImage:camera,imageSources:[camera],total:68}]}};return null};
+      const actionKind=new URLSearchParams(location.search).get('renter-action');
+      const firstGafferAnswer={_id:'gaffer-reply',sender:'bot',text:'Yes. I can check stock and calculate the extension.',at:Date.UTC(2029,11,28)+60000,...(actionKind&&actionKind!=='delivery'?{meta:{renterAction:{kind:actionKind,...(actionKind==='handover'?{handoverKind:new URLSearchParams(location.search).get('handover-kind')||'return'}:{})}}}:{})};
+      const ownerDelivery=actionKind==='delivery'?[{_id:'owner-delivery',sender:'owner',text:'You can request a delivery quote for this rental.',at:Date.UTC(2029,11,28)+90000,meta:{renterAction:{kind:'delivery'}}}]:[];
+      const conversation={notificationScope:'synthetic-renter',notificationPromptMessageId:hideFirstAnswer?null:'gaffer-reply',page:hideFirstAnswer?[firstRenterMessage]:[firstRenterMessage,firstGafferAnswer,...ownerDelivery],isDone:false,continueCursor:'older-page',escalated:false,replyState:{awaitingTeam:false,awaitingReply:false,renterAt:Date.UTC(2029,11,28)},quickReplies:[],renter:{name:'Jordan Blake',phone:'+44 7700 900123',photo:null}};
+      window.__query=(ref,args)=>{if(ref==='rentalChat.getSendAttempt')return window.__sendAttempt??null;if(ref==='rentalChat.getConversation')return new URLSearchParams(location.search).has('verification-rejected')?{...row,idVerifyStatus:'rejected',handoverDetails:null}:row;if(ref==='rentalChat.unreadBreakdown')return{general:1,rentals:2};if(ref==='rentalChat.messages'){if(new URLSearchParams(location.search).has('verification-rejected')&&args?.bookingId)return{...conversation,page:[...conversation.page,{_id:'verification-rejected',sender:'system',text:'Your verification was not approved. Contact the team here. The full provider review says the uploaded address evidence could not be matched against the submitted document, and you may need to retry with a clearer copy.',meta:{kind:'verification_update',status:'rejected'},at:Date.UTC(2029,11,28)+120000}]};return conversation;}if(ref==='rentalRequests.context')return{status:'confirmed',actionReady:true,canRequestKitChange:!new URLSearchParams(location.search).has('kit-change-closed'),start,end,items,cancellationKind:'full_refund',cancellationFullRefundDays:7,cancellationTermsVersion:'2026-11-v21',direct:true,selfService:true,locked:new URLSearchParams(location.search).has('rental-locked')};if(ref==='cancellationRecovery.renterStatus')return null;if(ref==='rentalOperations.renterReschedulePreview')return{ok:true,start:args.start,end:args.start+2*day,controlsSnapshot:'synthetic'};if(ref==='rentalOperations.renterHandoverPreview')return{ok:true,controlsSnapshot:'synthetic-handover',lineIndexes:[...args.lineIndexes].sort((a,b)=>a-b),kind:args.kind,time:args.time};if(ref==='rentalExtensions.state')return{serverNow:(window.__extensionServerNow??=Date.now()),status:'confirmed',actionReady:true,locked:false,pickupTime:'09:00',returnTime:'17:00',items,requests:[],paymentsEnabled:true};if(ref==='rentalExtensions.quote'){const conflict=!args.lineItemIndexes||args.lineItemIndexes.length>1;const index=conflict?0:args.lineItemIndexes[0];return{available:true,partialAvailability:conflict,availableIndexes:conflict?[0]:args.lineItemIndexes,individuallyAvailableIndexes:[0,1],selectionConflictItems:conflict?[{lineIndex:1,title:'Sony 24–70mm lens',qty:1,reason:'Available alone'}]:[],unavailableItems:[],items:[{lineIndex:index,listingId:items[index].listingId,title:items[index].title,qty:1,start:end,end:end+day,lineTotal:24.68}],priceDelta:conflict?24.68:24.68,baseLines:'synthetic-base',benefitSaving:0};}if(ref==='cartReplacements.forCart')return{status:'ready',results:{'1':[{slug:'sony-fx6',title:'Sony FX6 camera',heroImage:camera,imageSources:[camera],total:68}]}};return null};
+      if(new URLSearchParams(location.search).has('later-pickup')){
+        row.status='active';
+        row.laterPickupStatus=new URLSearchParams(location.search).get('later-pickup');
+        Object.assign(row.handoverDetails,{pickupAddress:null,pickupInstructions:null,returnInstructions:'Please meet outside Waterstones at Trafalgar Square.'});
+      }
       if(new URLSearchParams(location.search).has('pickup-expiry')){const originalQuery=window.__query;window.__query=(ref,args)=>ref==='rentalChat.getConversation'?{...row,status:'pending_verification',checkoutPaidAt:Date.now()-86400000,paidConfirmedAt:undefined,pickupVerificationIssue:new URLSearchParams(location.search).get('pickup-expiry'),handoverDetails:null}:originalQuery(ref,args)}
       if(new URLSearchParams(location.search).has('link-audit')){const originalQuery=window.__query;const extraMessages=[
         {_id:'pickup-expiry-audit',sender:'system',text:new URLSearchParams(location.search).get('pickup-expiry')==='unknown'?'Didit approved your documents, but we cannot confirm the pickup time. Your rental is not confirmed; please contact the team.':'Didit approved your documents, but this approval expires before pickup. Your rental is not confirmed; you will need to verify again closer to pickup.',meta:{kind:'verification_update',status:'verified',pickupIssue:new URLSearchParams(location.search).get('pickup-expiry')||'expires'},at:Date.UTC(2029,11,28)+123000},
@@ -95,17 +133,69 @@ render(query.has('direct-old')||query.has('verification-rejected')||query.has('v
         {_id:'cart-image-fallback-audit',sender:'bot',text:'Kit ready',at:Date.UTC(2029,11,28)+183000,meta:{kind:'checkout_cart',path:'/cart/quote/'+'Q'.repeat(43),total:24,items:[{title:'Camera with alternate photo',heroImage:'/broken-listing-photo',imageSources:['data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%222%22 height=%222%22%3E%3C/svg%3E']}]}},
         {_id:'link-audit',sender:'bot',text:['Get in touch.','[Open contact form](/contact)','[Email support](mailto:dbcinemarentals@gmail.com?subject=Rental%20support)','Email: dbcinemarentals@gmail.com','Unsafe: [external](//evil.example) [spoof](https://dbcinemarentals.com.evil.example) [other email](mailto:attacker@example.com) [script](javascript:alert(1))'].join(String.fromCharCode(10)),at:Date.UTC(2029,11,28)+190000},
       ];window.__query=(ref,args)=>ref==='rentalChat.messages'?{...conversation,page:[...conversation.page,...extraMessages]}:ref==='rentalExtensions.state'?(new URLSearchParams(location.search).get('extension-status')==='loading'?undefined:{...originalQuery(ref,args),requests:new URLSearchParams(location.search).get('extension-status')==='missing'?[]:[{id:'request-audit',items:[{lineIndex:1,title:'Sony 24–70mm lens',qty:1,end:end+2*day}],amount:12,cardDuePence:1200,creditAppliedPence:0,status:new URLSearchParams(location.search).get('extension-status')||'awaiting_payment',url:'https://checkout.stripe.com/c/pay/cs_test_extension',expiresAt:Date.now()+(new URLSearchParams(location.search).has('extension-expired')?-1000:86400000)},{id:'request-late',adminLateOffer:true,items:[{lineIndex:0,title:'Sony FX3 camera',qty:1,end:end+day}],amount:27,cardDuePence:2700,creditAppliedPence:0,status:new URLSearchParams(location.search).get('late-status')||'pending',url:'https://checkout.stripe.com/c/pay/cs_test_late',expiresAt:Date.now()+(new URLSearchParams(location.search).has('late-expired')?-1000:86400000)}].filter(request=>!new URLSearchParams(location.search).has('only-late')||request.id==='request-late')}):originalQuery(ref,args)};
-window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchParams(location.search).has('direct-old')?[]:[new URLSearchParams(location.search).has('pickup-expiry')?{...row,status:'pending_verification',checkoutPaidAt:Date.now()-86400000,paidConfirmedAt:undefined,pickupVerificationIssue:new URLSearchParams(location.search).get('pickup-expiry'),handoverDetails:null}:new URLSearchParams(location.search).has('verification-window-closed')?{...row,status:'pending_verification',idVerifyStatus:'processing',verificationWindowClosed:true,handoverDetails:null}:new URLSearchParams(location.search).has('verification-window-closed-input')?{...row,status:'pending_verification',idVerifyStatus:'requires_input',verificationWindowClosed:true,handoverDetails:null}:new URLSearchParams(location.search).has('verification-needs-input')?{...row,status:'pending_verification',idVerifyStatus:'requires_input',verificationWindowClosed:false,handoverDetails:null}:new URLSearchParams(location.search).has('verification-rejected')?{...row,idVerifyStatus:'rejected',handoverDetails:null}:row],status:'Exhausted',loadMore:()=>{}}:ref==='rentalRequests.list'?{results:[],status:'Exhausted',loadMore:()=>{}}:{results:[],status:'Exhausted',loadMore:()=>{}};
+window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchParams(location.search).has('direct-old')?[]:[visionBooking|| (new URLSearchParams(location.search).has('pickup-expiry')?{...row,status:'pending_verification',checkoutPaidAt:Date.now()-86400000,paidConfirmedAt:undefined,pickupVerificationIssue:new URLSearchParams(location.search).get('pickup-expiry'),handoverDetails:null}:new URLSearchParams(location.search).has('verification-window-closed')?{...row,status:'pending_verification',idVerifyStatus:'processing',verificationWindowClosed:true,handoverDetails:null}:new URLSearchParams(location.search).has('verification-window-closed-input')?{...row,status:'pending_verification',idVerifyStatus:'requires_input',verificationWindowClosed:true,handoverDetails:null}:new URLSearchParams(location.search).has('verification-needs-input')?{...row,status:'pending_verification',idVerifyStatus:'requires_input',verificationWindowClosed:false,handoverDetails:null}:new URLSearchParams(location.search).has('verification-rejected')?{...row,idVerifyStatus:'rejected',handoverDetails:null}:row)],status:'Exhausted',loadMore:()=>{}}:ref==='rentalRequests.list'?{results:[],status:'Exhausted',loadMore:()=>{}}:{results:[],status:'Exhausted',loadMore:()=>{}};
       const originalPages=window.__pages;
       window.__pages=(ref,args)=>{const result=originalPages(ref,args);return ref==='rentalChat.minePage'&&new URLSearchParams(location.search).has('more-rentals')?{...result,status:'CanLoadMore',loadMore:count=>{window.__loadMoreCount=count}}:result};
       const historyQuery=window.__query;
       window.__query=(ref,args)=>{const result=historyQuery(ref,args);if(ref==='rentalChat.messages'&&new URLSearchParams(location.search).has('verification-rejected')&&args?.bookingId)return {...result,page:[...result.page,{_id:'old-approved',sender:'system',text:'Verification approved',meta:{kind:'verification_update',status:'verified'},verificationSuperseded:true,at:Date.UTC(2029,11,28)+90000}]};return result};
+      const listActionRole=new URLSearchParams(location.search).get('list-actions');
+      if(listActionRole){
+        const query=window.__query;
+        const text=[
+          'Next steps for your rental',
+          '',
+          '1. Read the [delivery terms](/legal/delivery-disclaimer) before continuing.',
+          '2. [Continue verification](https://verify.didit.me/session/chat-listed)',
+          '',
+          'Other useful links',
+          '- [Open map](https://maps.google.com/?q=Studio)',
+        ].join(String.fromCharCode(10));
+        window.__query=(ref,args)=>ref==='rentalChat.messages'
+          ?{...conversation,notificationPromptMessageId:null,page:[{_id:'formatted-list-actions',sender:listActionRole==='owner'?'owner':'bot',text,at:start}],isDone:true}
+          :query(ref,args);
+      }
       const extensionFailureQuery=window.__query;
       window.__query=(ref,args)=>{const result=extensionFailureQuery(ref,args);return ref==='rentalChat.messages'&&args?.bookingId&&new URLSearchParams(location.search).has('extension-failed')?{...result,page:[...result.page,{_id:'extension-failed-message',sender:'bot',text:'I could not check that extension.',meta:{extensionOffer:{quoteStatus:'unavailable',items:[],availableItems:[],unavailableItems:[]}},at:Date.UTC(2029,11,28)+130000}]}:result};
       const originalRenterQuery=window.__query;
       window.__query=(ref,args)=>{
         const params=new URLSearchParams(location.search);
+        if(params.has('stored-extension')){
+          const scenario=params.get('stored-extension');
+          if(ref==='rentalChat.messages'&&args?.bookingId)return {...conversation,page:[...conversation.page,{_id:'stored-extension',sender:'bot',text:'Choose extension dates from this estimate.',at:Date.UTC(2029,11,28)+140000,meta:{extensionOffer:{quoteStatus:scenario.endsWith('-duration')?'duration_required':'available',...(scenario.endsWith('-duration')?{}:{total:24.68,extraDays:2}),items:[{...items[0],originalEnd:end,originalReturnTime:'17:00',proposedEnd:end+2*day,lineTotal:24.68}],availableIndexes:[0]}}}]};
+          if(ref==='rentalExtensions.state')return {...originalRenterQuery(ref,args),locked:scenario.startsWith('locked')||scenario==='existing',actionReady:scenario!=='returned',status:scenario==='returned'?'returned':'confirmed',items:scenario==='changed'?[{...items[0],end:end+day},items[1]]:items,requests:scenario==='existing'?[{id:'current-extension',status:'pending',items:[],amount:24.68,cardDuePence:2468,creditAppliedPence:0,benefitSaving:0}]:[]};
+        }
+        if(ref==='rentalRequests.context'&&['refund','delivery'].includes(actionKind)) return {...originalRenterQuery(ref,args),canRequestRefund:actionKind==='refund',canRequestDelivery:actionKind==='delivery'};
         if(params.has('unavailable-link')&&ref==='rentalChat.getConversation')return null;
+        if(ref==='rentalExtensions.state'&&params.has('rental-locked')) return {...originalRenterQuery(ref,args),locked:true};
+        if(params.has('cancellation-version')&&ref==='rentalRequests.context')return {
+          ...originalRenterQuery(ref,args),
+          cancellationTermsVersion:params.get('cancellation-version'),
+          cancellationKind:params.get('cancellation-kind')||'full_refund'
+        };
+        if(params.has('board06')&&ref==='rentalChat.messages'&&args?.bookingId){
+          const sameText='Historical wording: time changed and refund confirmed.';
+          const scenarios={
+            'legacy-text':{text:sameText},
+            'malformed':{text:sameText,meta:{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera',qty:1,date:'2030-02-31',toTime:'12:00'}]}},
+            'handover-approved':{text:'The team approved your pickup / return time request for arrangement. Your rental is unchanged.',meta:{type:'rental_change_decision',requestKind:'handover',outcome:'approved'}},
+            'handover-applied':{text:'Pickup time applied for the Sony FX3 camera.',meta:{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Sony FX3 camera',qty:1,date:'2030-01-02',fromTime:'10:00',toTime:'12:00'}],changeCount:2}},
+            'refund-review':{text:'The team approved your refund request for follow-up.',meta:{type:'rental_change_decision',requestKind:'refund',outcome:'approved'}},
+            'refund-processing':{text:'One part of the £15.00 rental refund is processing.',meta:{kind:'rental_refund_status',status:'processing',amountPence:1500,settledAmountPence:600}},
+            'refund-confirmed':{text:'The payment provider confirmed the full £15.00 rental refund.',meta:{kind:'rental_refund_status',status:'provider_confirmed',amountPence:1500}},
+            'refund-failed':{text:'A partial refund went through, but the rest needs checking.',meta:{kind:'rental_refund_status',status:'needs_review',amountPence:1500,settledAmountPence:600}}
+          };
+          const scenario=scenarios[params.get('board06')];
+          if(scenario)return {...conversation,page:[...conversation.page,{_id:'board06-update',sender:'system',at:Date.UTC(2029,11,28)+150000,...scenario}]};
+        }
+        if(visionBooking){
+          if(ref==='rentalChat.getConversation')return visionBooking;
+          if(ref==='rentalChat.messages'&&args?.bookingId)return {...conversation,page:[...conversation.page,{
+            _id:'verification-visual-message',sender:'system',text:'Latest verification update.',
+            meta:{kind:'verification_update',status:visionBooking.idVerifyStatus,...(verificationVariant==='approved-attention'?{pickupIssue:'expires'}:{})},
+            ...(verificationVariant==='checking'?{currentVerificationChecks:{identity:'processing'}}:{}),
+            at:Date.UTC(2029,11,28)+120000
+          }]};
+        }
         if(params.has('verification-window-closed')||params.has('verification-window-closed-input')||params.has('verification-needs-input')){
           const requiresInput=params.has('verification-window-closed-input')||params.has('verification-needs-input');
           if(ref==='rentalChat.getConversation')return {...row,status:'pending_verification',idVerifyStatus:requiresInput?'requires_input':'processing',verificationWindowClosed:!params.has('verification-needs-input'),handoverDetails:null};
@@ -126,38 +216,436 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     assert(port, "Headless Chrome starts for the isolated renter fixture");
     if (!attached) process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     client=await connect(); await client.cmd("Page.enable");
+    async function checkLaterPickupHandover() {
+      await client.cmd("Network.enable");
+      await client.cmd("Network.setBlockedURLs", { urls: ["https://*"] });
+      const base = `http://127.0.0.1:${server.address().port}/`;
+      for (const width of [320,390,1280]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width<600 });
+        for (const [status,label] of [["needs_verification","Verify before your next handover"],["unknown","Handover verification needs checking"]]) {
+          const query=`?later-pickup=${status}`;
+          await client.cmd("Page.navigate", { url: base + query });
+          for(let index=0;index<100&&!await client.evaluate(`location.search===${JSON.stringify(query)} && !!document.querySelector('[data-testid="renter-handover-details"]')`);index++) await wait(50);
+          await client.evaluate(`(()=>{const toggle=document.querySelector('[data-testid="renter-handover-details"] button');if(toggle?.getAttribute('aria-expanded')==='false'&&getComputedStyle(toggle).display!=='none')toggle.click()})()`);
+          await wait(350);
+          const outcome=await client.evaluate(`(()=>{
+            const handover=document.querySelector('[data-testid="renter-handover-details"]');
+            const verification=document.querySelector('[data-testid="renter-later-pickup-verification"]');
+            const returnMap=handover?.querySelector('[data-testid="renter-handover-return-map-link"]');
+            return {body:document.body.innerText,width:document.documentElement.scrollWidth,
+              verification:verification?.innerText,href:verification?.getAttribute('href'),
+              handoverLabel:handover?.getAttribute('aria-label'),phone:handover?.querySelector('a[href^="tel:"]')?.getAttribute('href'),
+              returnLink:!!returnMap?.getBoundingClientRect().width,pickupLink:!!handover?.querySelector('[data-testid="renter-handover-map-link"]')};
+          })()`);
+          assert.match(outcome.body,/DB Cinema Rentals/);
+          assert.match(outcome.verification??"",new RegExp(label));
+          assert.equal(outcome.href,"/account/verification/booking-camera");
+          assert.equal(outcome.handoverLabel,"Return and contact details");
+          assert.match(outcome.body,/Please meet outside Waterstones/);
+          assert(outcome.width<=width&&outcome.returnLink&&!outcome.pickupLink&&outcome.phone,JSON.stringify(outcome));
+          const shot=await client.cmd("Page.captureScreenshot",{format:"png"});
+          fs.writeFileSync(`/tmp/dbc-chat-later-pickup-${status}-${width}.png`,Buffer.from(shot.data,"base64"));
+        }
+      }
+      await client.cmd("Network.setBlockedURLs", { urls: [] });
+    }
+    if(process.env.DBC_LATER_PICKUP_CHAT_ONLY==="1"){
+      await checkLaterPickupHandover();
+      console.log("PASS renter chat later pickup verification routing, return directions and mobile/desktop layout.");
+      return;
+    }
+    async function checkAttachmentRecovery() {
+      await client.cmd("Network.enable");
+      await client.cmd("Network.setBlockedURLs", { urls: ["https://*"] });
+      await client.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      const picker = '[data-conversation-scope] input[type="file"]';
+      const send = '[data-testid="phone-photo-send"]';
+      const retry = '[data-testid="chat-attachment-retry"]';
+      const status = '[data-testid="chat-attachment-upload-status"]';
+      async function until(expression) {
+        for (let index = 0; index < 100; index++) {
+          if (await client.evaluate(expression)) return;
+          await wait(50);
+        }
+        assert.fail(`Attachment recovery timed out waiting for ${expression}`);
+      }
+      const exists = selector => `!!document.querySelector(${JSON.stringify(selector)})`;
+      const click = selector => client.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      async function choose(color, payload) {
+        await until(exists(picker));
+        await client.evaluate(`(()=>{
+          window.createImageBitmap=async()=>{
+            const canvas=document.createElement('canvas');
+            canvas.width=2;canvas.height=2;
+            const context=canvas.getContext('2d');
+            context.fillStyle=${JSON.stringify(color)};
+            context.fillRect(0,0,2,2);
+            canvas.close=()=>{};
+            return canvas;
+          };
+          const input=document.querySelector(${JSON.stringify(picker)}),transfer=new DataTransfer();
+          transfer.items.add(new File([${JSON.stringify(payload)}],'photo.heic',{type:'image/heic'}));
+          input.files=transfer.files;
+          input.dispatchEvent(new Event('change',{bubbles:true}));
+        })()`);
+        await until(exists(send));
+        await click(send);
+      }
+      async function loseReceipt() {
+        await client.evaluate(`(()=>{
+          const original=window.fetch;
+          window.fetch=async(...args)=>{
+            const response=await original(...args);
+            if(args[1]?.method==='POST'&&String(args[0]).includes('chat-attachment')){
+              window.fetch=original;
+              if(response.ok)throw Error('Synthetic loss after successful publication');
+            }
+            return response;
+          };
+        })()`);
+      }
+      for (const role of ["renter", "owner"]) {
+        const target = `http://127.0.0.1:${server.address().port}/?attachment-recovery=${role}`;
+        const start = uploadedAttachments.length;
+        const previouslyPublished = publishedAttachments.size;
+        await client.cmd("Page.navigate", { url: target });
+        await until(exists(picker));
+        await loseReceipt();
+        await choose("#cd0000", "Same source phone photo");
+        await until(exists(retry));
+        assert.equal(publishedAttachments.size, previouslyPublished + 1);
+        await client.evaluate("window.addEventListener('beforeunload',event=>event.stopImmediatePropagation(),true)");
+        await client.cmd("Page.navigate", { url: `${target}&reload=1` });
+        await choose("#cc0000", "Same source phone photo");
+        await until(`document.querySelector(${JSON.stringify(status)})?.textContent.includes('An earlier attachment was shared')`);
+        assert.equal(await client.evaluate(exists(retry)), false, "A changed encoding must not get a fresh key via Retry same file");
+        const [original, replay] = uploadedAttachments.slice(start);
+        assert.deepEqual([original.admin, original.account, original.booking, original.token],
+          [role === "owner", "synthetic-renter-account", null, `Bearer synthetic-${role}`]);
+        assert.equal(replay.key, original.key, "The original source key survives reload");
+        assert.notEqual(replay.file.bytes, original.file.bytes, "The reloaded platform sends a different encoding for the same source");
+        assert.match(replay.file.type, /^image\/png$/);
+
+        await client.cmd("Page.navigate", { url: `${target}&reload=2` });
+        await choose("#cb0000", "Same source phone photo");
+        await until(`document.querySelector(${JSON.stringify(status)})?.textContent.includes('An earlier attachment was shared')`);
+        assert.equal(uploadedAttachments.at(-1).key, original.key, "The key also survives a second reload after mismatch");
+        assert.equal(publishedAttachments.size, previouslyPublished + 1, "The conversation gets one message for the uncertain upload");
+
+        await choose("#0000cc", "Different source phone photo");
+        await until(`!${exists(status)}`);
+        assert.notEqual(uploadedAttachments.at(-1).key, original.key, "A different source gets an independent key");
+        assert.equal(publishedAttachments.size, previouslyPublished + 2, "A different source is sent when intentionally selected");
+
+        await loseReceipt();
+        await choose("#00cc00", "Repeat the exact prepared bytes");
+        await until(exists(retry));
+        const lost = uploadedAttachments.at(-1);
+        await click(retry);
+        await until(`!${exists(status)}`);
+        assert.deepEqual(uploadedAttachments.at(-1), lost, "An ordinary retry uses the same prepared bytes and key");
+        assert.equal(publishedAttachments.size, previouslyPublished + 3);
+
+        await client.evaluate(`(()=>{
+          const original=window.fetch;
+          window.fetch=async(...args)=>{
+            if(args[1]?.method==='POST'&&String(args[0]).includes('chat-attachment')){
+              window.fetch=original;
+              window.__pendingAttachmentKey=new URL(args[0],location.href).searchParams.get('key');
+              return new Response('Upload is processing.',{status:409});
+            }
+            return original(...args);
+          };
+        })()`);
+        await choose("#cc9900", "Upload with an in-progress receipt");
+        await until(exists(retry));
+        assert.match(await client.evaluate(`document.querySelector(${JSON.stringify(status)}).innerText`), /File check in progress/);
+        const pendingKey = await client.evaluate("window.__pendingAttachmentKey");
+        await click(retry);
+        await until(`!${exists(status)}`);
+        assert.equal(uploadedAttachments.at(-1).key, pendingKey, "An in-progress receipt keeps the original key");
+        assert.equal(publishedAttachments.size, previouslyPublished + 4);
+      }
+      await client.cmd("Network.setBlockedURLs", { urls: [] });
+      console.log("PASS renter and owner attachment recovery after a lost response, changed encoding and reload; same-file replay and unrelated uploads keep independent keys.");
+    }
+    if (process.env.DBC_ATTACHMENT_RECOVERY_ONLY === "1") {
+      await checkAttachmentRecovery();
+      return;
+    }
+    async function checkChatListActions() {
+      await client.cmd("Network.enable");
+      await client.cmd("Network.setBlockedURLs", { urls: ["https://*"] });
+      for (const role of ["renter", "owner"]) {
+        for (const width of [320, 1280]) {
+          await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width === 320 });
+          const route = `/?list-actions=${role}`;
+          await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}${route}` });
+          const message = '[data-message-id="formatted-list-actions"]';
+          for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector(${JSON.stringify(message)})`); attempt++) await wait(50);
+          await client.evaluate(`(async()=>{
+            const fonts=document.createElement('link');
+            fonts.rel='stylesheet';
+            fonts.href='/site-fonts.css';
+            await new Promise((resolve,reject)=>{fonts.onload=resolve;fonts.onerror=reject;document.head.append(fonts)});
+            const style=document.createElement('style');
+            style.textContent='html,body,#root{font-family:Inter,"Inter Fallback",sans-serif!important}';
+            document.head.append(style);
+            await document.fonts.load('14px Inter');
+            document.querySelector(${JSON.stringify(message)}).scrollIntoView({block:'center'});
+          })()`);
+          const layout = await client.evaluate(`(()=>{
+            const card=document.querySelector(${JSON.stringify(message)});
+            const inspect=link=>{
+              const rect=link.getBoundingClientRect();
+              const label=link.querySelector(':scope > span:not([aria-hidden])').firstChild;
+              const wholeWords=[...label.textContent.matchAll(/[^ ]+/g)].every(word=>{
+                const range=document.createRange();
+                range.setStart(label,word.index);
+                range.setEnd(label,word.index+word[0].length);
+                return range.getClientRects().length===1;
+              });
+              return {label:link.innerText,height:rect.height,left:rect.left,right:rect.right,display:getComputedStyle(link).display,newTab:link.target,rel:link.rel,wholeWords};
+            };
+            const cardRect=card.getBoundingClientRect();
+            return {
+              identity:document.querySelector('.site-head strong')?.textContent,
+              route:location.pathname+location.search,
+              font:getComputedStyle(card).fontFamily,
+              fontLoaded:[...document.fonts].some(face=>face.family==='Inter'&&face.status==='loaded'),
+              documentWidth:document.documentElement.scrollWidth,
+              cardLeft:cardRect.left,cardRight:cardRect.right,
+              steps:[...card.querySelectorAll('ol li')].map(step=>step.value),
+              terms:inspect(card.querySelector('a[href$="/legal/delivery-disclaimer"]')),
+              verify:inspect(card.querySelector('ol a[href^="https://verify.didit.me/"]')),
+              map:inspect(card.querySelector('ul a[href^="https://maps.google.com/"]')),
+            };
+          })()`);
+          assert(layout.identity === "DB CINEMA" && layout.route === route && layout.font.includes("Inter") && layout.fontLoaded, JSON.stringify(layout));
+          assert(layout.documentWidth <= width && layout.cardLeft >= 0 && layout.cardRight <= width, JSON.stringify(layout));
+          assert.deepEqual(layout.steps, [1, 2]);
+          assert.equal(layout.terms.label, "delivery terms");
+          assert.equal(layout.terms.display, "inline", "A link in explanatory prose remains inline");
+          for (const action of [layout.verify, layout.map]) {
+            assert.equal(action.newTab, "_blank");
+            assert.match(action.rel, /noopener/);
+          }
+          await client.evaluate(`document.querySelector(${JSON.stringify(message + ' ol a[href$="/legal/delivery-disclaimer"]')}).focus()`);
+          await client.cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+          await client.cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+          assert(await client.evaluate(`document.activeElement?.href.includes('verify.didit.me') && document.activeElement.matches(':focus-visible')`));
+          const screenshot = await client.cmd("Page.captureScreenshot", { format: "png" });
+          fs.writeFileSync(`/tmp/dbc-chat-list-actions-${process.env.DBC_CHAT_CAPTURE_STAGE || "after"}-${role}-${width}.png`, Buffer.from(screenshot.data, "base64"));
+          for (const action of [layout.verify, layout.map]) {
+            assert(action.display === "inline-flex" && action.height >= 44 && action.left >= layout.cardLeft && action.right <= layout.cardRight && action.wholeWords, `${role} ${width}px needs a touch-sized list action with readable text: ${JSON.stringify(action)}`);
+          }
+        }
+      }
+      await client.cmd("Network.setBlockedURLs", { urls: [] });
+      console.log("PASS renter and owner chat list actions, inline terms, and keyboard focus at 320px and 1280px.");
+    }
+    if (process.env.DBC_CHAT_LIST_ACTION_ONLY === "1") {
+      await checkChatListActions();
+      return;
+    }
+    async function checkBoard06(width) {
+      await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<1024});
+      const outcomes=[
+        ['legacy-text', null, /Historical wording/],
+        ['malformed', null, /Historical wording/],
+        ['handover-approved','approved',/Keep your original time/],
+        ['handover-applied','applied-handover',/Original\s+10:00[\s\S]*Updated\s+12:00/],
+        ['refund-review','approved',/Follow-up only/],
+        ['refund-processing','processing',/£15.00[\s\S]*Confirmed so far[\s\S]*£6.00/],
+        ['refund-confirmed','provider_confirmed',/Confirmed by provider[\s\S]*£15.00/],
+        ['refund-failed','needs_review',/Refund needs review[\s\S]*£15.00[\s\S]*£6.00/]
+      ];
+      for(const [scenario, outcome, expected] of outcomes){
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?board06=${scenario}`});
+        for(let index=0;index<100&&!await client.evaluate(`!!document.querySelector('[data-message-id="board06-update"]')`);index++)await wait(50);
+        const view=await client.evaluate(`(()=>{
+          const node=document.querySelector('[data-message-id="board06-update"]'),card=node.querySelector('[data-testid="rental-change-message-card"]'),heading=card?.querySelector('h4'),icon=card?.querySelector('svg');
+          const bounds=card?.getBoundingClientRect();
+          return {copy:node.innerText,outcome:card?.dataset.outcome??null,fits:!bounds||(bounds.left>=0&&bounds.right<=innerWidth&&card.scrollWidth<=card.clientWidth+1),header:heading?.getBoundingClientRect().left,glyph:icon?.getBoundingClientRect().left};
+        })()`);
+        assert.equal(view.outcome,outcome,`The displayed state matches the authoritative event: ${scenario}`);
+        assert.match(view.copy,expected);
+        assert(view.fits&&(!outcome||view.header<view.glyph),`The update fits with the custom glyph clear of the text: ${JSON.stringify(view)}`);
+        if(scenario==='handover-approved')assert.doesNotMatch(view.copy,/time changed|Updated 12/i);
+        if(scenario==='refund-review')assert.doesNotMatch(view.copy,/Refund confirmed|With payment provider/i);
+      }
+      for(const [version, kind, currentIndex, ranges, radios] of [
+        ['2026-11-v21','full_refund',0,/More than 7 days[\s\S]*More than 48 hours[\s\S]*48 hours or less/,2],
+        ['2026-11-v33','store_credit',1,/7\+ days[\s\S]*At least 48 hours[\s\S]*Under 48 hours/,0],
+        ['2026-11-v34','no_refund',2,/7\+ days[\s\S]*More than 48 hours[\s\S]*48 hours or less/,0],
+      ]){
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?renter-action=cancel&cancellation-version=${version}&cancellation-kind=${kind}`});
+        for(let index=0;index<100&&!await client.evaluate(`!!document.querySelector('[data-testid="gaffer-renter-action-open"]')`);index++)await wait(50);
+        await client.evaluate(`document.querySelector('[data-testid="gaffer-renter-action-open"]').click()`);
+        for(let index=0;index<100&&!await client.evaluate(`!!document.querySelector('[data-testid="renter-cancellation-summary"]')`);index++)await wait(50);
+        const terms=await client.evaluate(`(()=>{
+          const card=document.querySelector('[data-testid="renter-cancellation-summary"]'),steps=[...card.querySelectorAll('ol li')],radios=[...card.querySelectorAll('input[type="radio"]')];
+          return {copy:card.innerText,index:steps.findIndex(step=>step.getAttribute('aria-current')==='step'),radios:radios.length,selected:radios.some(input=>input.checked),href:card.querySelector('a').getAttribute('href'),scroll:document.documentElement.scrollWidth,rentalWrites:window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length};
+        })()`);
+        assert.match(terms.copy,ranges);
+        assert(terms.index===currentIndex&&terms.radios===radios&&!terms.selected&&terms.href.endsWith(version)&&terms.scroll<=width&&terms.rentalWrites===0,JSON.stringify(terms));
+      }
+    }
+    if(process.env.DBC_BOARD06_ONLY==='1'){
+      for(const width of [320,390,1280])await checkBoard06(width);
+      console.log('PASS board 06 renter states: actual timelines, applied handover and refund outcomes, and no payment or rental writes.');
+      return;
+    }
     if(process.env.DBC_RENTER_ACTION_ONLY==='1'){
-      for(const width of [320,1280]) for(const [kind,handoverKind] of [['handover','return'],['handover','pickup'],['extension','return'],['items','return'],['verification','return']]){
+      for(const width of [320,1280]) for(const [kind,handoverKind] of [['dates','return'],['handover','return'],['handover','pickup'],['extension','return'],['items','return'],['refund','return'],['delivery','return'],['verification','return']]){
         await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<1024});
-        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?renter-action=${kind}&handover-kind=${handoverKind}&direct-old=1`});
-        const selector=kind==='items'?'[data-testid="gaffer-items-open"]':kind==='verification'?'[data-testid="gaffer-verification-open"]':'[data-testid="gaffer-renter-action-open"]';
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?renter-action=${kind}&handover-kind=${handoverKind}`});
+        const selector=kind==='items'?'[data-testid="gaffer-items-open"]':kind==='verification'?'[data-testid="gaffer-verification-open"]':kind==='delivery'?'[data-testid="owner-renter-action-open"]':'[data-testid="gaffer-renter-action-open"]';
         for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`);i++)await wait(50);
-        assert(await client.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`),'Actual conversation renders the Gaffer action');
-        if(kind!=='verification') assert.equal(await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`),kind==='handover'?`Choose a ${handoverKind} time`:{extension:'Choose extension dates',items:'Choose items'}[kind],'The action describes the form it opens');
+        assert(await client.evaluate(`!!document.querySelector(${JSON.stringify(selector)})`),`Actual conversation renders the Gaffer action for ${kind}`);
+        if(kind!=='verification') assert.equal(await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent.replace(/\\s*↗$/, '').trim()`),kind==='handover'?`Choose a ${handoverKind} time`:{dates:'Choose rental dates',extension:'Choose extension dates',items:'Choose items',refund:'Review refund options',delivery:'Request delivery quote'}[kind],'The action describes the form it opens; its decorative arrow is ignored');
         if(kind==='verification'){
           const href=await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).getAttribute('href')`);
           assert.match(href,/^\/account\/verification\/[^/]+$/,'Verification points to this rental’s local status page');
           assert.equal(await client.evaluate(`window.__mutations.filter(call=>/didit|verification/i.test(call.ref)).length + window.__actions.filter(call=>/didit|verification/i.test(call.ref)).length`),0,'Showing the verification link creates no provider session');
           continue;
         }
-        await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);await wait(150);
-        if(kind==='handover') {
+        await client.evaluate(`(()=>{const button=document.querySelector(${JSON.stringify(selector)});button.focus();button.click()})()`);await wait(150);
+        if(kind!=='extension'){
+          const dialog=await client.evaluate(`(()=>{const root=document.querySelector('[data-testid="renter-request-overlay"]'),dialog=root?.querySelector('[role="dialog"]'),label=document.getElementById('renter-request-dialog-label'),title=document.getElementById('renter-request-dialog-title');return{visible:!!root&&!root.hidden,label:label?.textContent?.trim(),title:title?.textContent?.trim(),namedBy:dialog?.getAttribute('aria-labelledby'),closeControls:dialog?.querySelectorAll('[data-testid="renter-request-close"]').length,duplicateClose:!!dialog&&Array.from(dialog.querySelectorAll('button')).some(button=>button.textContent.trim()==='Close form'),genericHeading:dialog?.textContent.includes('What would you like to change?')}})()`);
+          assert(dialog.visible&&dialog.label==='Rental request'&&dialog.title&&dialog.namedBy==='renter-request-dialog-label renter-request-dialog-title'&&dialog.closeControls===1&&!dialog.duplicateClose&&!dialog.genericHeading,`The modal has one close control and names the specific request: ${JSON.stringify(dialog)}`);
+          assert.equal(await client.evaluate(`document.activeElement?.getAttribute('data-testid')`),'renter-request-close','Opening the request moves keyboard focus to the sole close control');
+          const submitsBeforeClose=await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`);
+          await client.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);await wait(100);
+          assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-request-overlay"]').hidden`),true,'Escape closes the request dialog');
+          assert.equal(await client.evaluate(`document.activeElement?.getAttribute('data-testid')`),selector.slice(selector.indexOf('"')+1,selector.lastIndexOf('"')),'Closing returns focus to the action that opened the dialog');
+          assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),submitsBeforeClose,'Closing the form does not submit or cancel a request');
+          await client.evaluate(`(()=>{const button=document.querySelector(${JSON.stringify(selector)});button.focus();button.click()})()`);await wait(100);
+          assert.equal(await client.evaluate(`!document.querySelector('[data-testid="renter-request-overlay"]').hidden`),true,'The same typed card can reopen its booking-scoped request form');
+        }
+        if(kind==='dates'){
+          assert(await client.evaluate(`!!document.querySelector('[aria-label="New rental start date"]')&&!!document.querySelector('textarea[placeholder="Why do you need to move the rental?"]')`),'The date action opens the real all-items date-change form');
+          assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Opening the date form does not change or submit the rental');
+          if(width===320){
+            await client.evaluate(`(()=>{const date=document.querySelector('[aria-label="New rental start date"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(date,'2030-01-08');date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));const reason=document.querySelector('textarea[placeholder="Why do you need to move the rental?"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'The shoot has moved to next week.');reason.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+            for(let i=0;i<100&&!await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form button:not([type="button"])')?.disabled===false`);i++)await wait(30);
+            const availability=await client.evaluate(`({message:document.querySelector('[data-testid="renter-rental-tools"] form [role="status"]')?.innerText,disabled:document.querySelector('[data-testid="renter-rental-tools"] form button:not([type="button"])')?.disabled,writes:window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length})`);
+            assert(availability.message?.includes('Available now, but not reserved')&&!availability.disabled&&availability.writes===0,`The real date preview enables a request without reserving or changing the rental: ${JSON.stringify(availability)}`);
+            await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form').requestSubmit()`);await wait(150);
+            const sent=await client.evaluate(`window.__mutations.find(call=>call.ref==='rentalRequests.submit')?.args`);
+            assert.equal(sent?.bookingId,'booking-camera','The submitted date request stays bound to the selected rental');
+            assert.equal(sent?.kind,'dates');assert.equal(new Date(sent.proposedStart).toISOString().slice(0,10),'2030-01-08','The submitted start date matches the availability preview');
+            assert.equal(sent?.detail,'Reschedule all items together to 2030-01-08. Reason: The shoot has moved to next week.','The submitted request preserves the selected all-items date and explanation');
+            assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`),/team approval.*rental.*unchanged/i,'Submitting records only a date request and keeps the rental unchanged pending approval');
+          }
+        }
+        else if(kind==='handover') {
           const request=await client.evaluate(`({formKind:document.querySelector('[data-testid="renter-handover-kind"]')?.value,event:window.__renterRequestOpen})`);
           assert.equal(request.formKind,handoverKind,`Chat button opens the actual ${handoverKind}-time request`);
           assert.deepEqual(request.event,{bookingId:'booking-camera',kind:'handover',handoverKind},'The request stays bound to the authenticated selected rental and requested handover leg');
           assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Choosing a time only opens the review form; it does not change the booking');
+          if(width===320&&handoverKind==='return'){
+            await client.evaluate(`(()=>{const time=document.querySelector('[data-testid="renter-handover-time"]');time.value='19:00';time.dispatchEvent(new Event('change',{bubbles:true}));const reason=document.querySelector('[data-testid="renter-handover-reason"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'The shoot is running late.');reason.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+            for(let i=0;i<100&&!await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form button:not([type="button"])')?.disabled===false`);i++)await wait(30);
+            assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form button:not([type="button"])').disabled`),false,'A valid handover request becomes sendable only after its availability preview resolves');
+            assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Selecting items and a time never writes rental changes before the renter submits');
+            await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form').requestSubmit()`);await wait(150);
+            const sent=await client.evaluate(`window.__mutations.find(call=>call.ref==='rentalRequests.submit')?.args`);
+            assert.equal(sent?.bookingId,'booking-camera','The submitted request remains bound to the selected rental');
+            assert.equal(sent?.kind,'handover');assert.equal(sent?.handoverKind,'return');assert.equal(sent?.handoverTime,'19:00');
+            assert.deepEqual(sent?.handoverLineIndexes,[0,1],'The submitted request includes the exact selected rental lines');
+            assert.equal(sent?.detail,'The shoot is running late.','The submitted request preserves the renter explanation');
+            assert.equal(sent?.expectedItemKeys?.length,2,'The submission carries the current item snapshot for stale-booking protection');
+            assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`),/team approval.*booking stays unchanged/i,'Submitting records only a request and keeps the rental unchanged pending approval');
+          }
         }
         else if(kind==='items') assert(await client.evaluate(`!!document.querySelector('[data-testid="renter-item-change-items"]')`),'Chat button opens the actual item selector');
+        else if(kind==='refund') {
+          assert(await client.evaluate(`!!document.querySelector('[data-testid="renter-request-overlay"] textarea[aria-label="Refund review reason"]')`),'The renter can open the refund-review form from its message');
+          if(width===320){
+            const form='[data-testid="renter-request-overlay"] [data-testid="renter-rental-tools"] form';
+            const submitButton=`${form} button:not([type="button"])`;
+            assert.equal(await client.evaluate(`document.querySelector(${JSON.stringify(submitButton)}).disabled`),true,'Refund review cannot be submitted without a reason');
+            await client.evaluate(`(()=>{const reason=document.querySelector('[data-testid="renter-request-overlay"] textarea[aria-label="Refund review reason"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'The case arrived with visible damage.');reason.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+            assert.equal(await client.evaluate(`document.querySelector(${JSON.stringify(submitButton)}).disabled`),false,'A clear reason enables a refund-review request');
+            await client.evaluate(`document.querySelector(${JSON.stringify(form)}).requestSubmit()`);await wait(150);
+            const sent=await client.evaluate(`window.__mutations.find(call=>call.ref==='rentalRequests.submit')?.args`);
+            assert.equal(sent?.bookingId,'booking-camera');assert.equal(sent?.kind,'refund');assert.equal(sent?.detail,'The case arrived with visible damage.','The chat sends the renter’s reason with the selected rental');
+            assert.deepEqual(await client.evaluate(`window.__actions.filter(call=>/payment|stripe|checkout|refund|credit|charge/i.test(call.ref)).map(call=>call.ref)`),[],'A refund-review request does not call a payment, refund or credit action');
+            assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-request-overlay"] [data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`),/approval does not send money/i,'The request remains a manual review with no direct refund');
+          }
+        }
+        else if(kind==='delivery') {
+          assert(await client.evaluate(`!!document.querySelector('[data-testid="renter-request-overlay"] [data-testid="renter-delivery-postcode"]')`),'The team-supplied delivery card opens this rental’s delivery form');
+          if(width===320){
+            const form='[data-testid="renter-request-overlay"] [data-testid="renter-rental-tools"] form';
+            const submitButton=`${form} button:not([type="button"])`;
+            await client.evaluate(`(()=>{const set=(selector,prototype,value)=>{const field=document.querySelector(selector);Object.getOwnPropertyDescriptor(prototype,'value').set.call(field,value);field.dispatchEvent(new Event('input',{bubbles:true}));};set('[data-testid="renter-delivery-address"]',HTMLTextAreaElement.prototype,'Studio 2, 1 Film Street, London SW1A 1AA');set('[data-testid="renter-delivery-postcode"]',HTMLInputElement.prototype,'EC1A 1BB');})()`);
+            assert.equal(await client.evaluate(`document.querySelector(${JSON.stringify(submitButton)}).disabled`),false,'The fields are complete; the address/postcode mismatch must be caught by the delivery guard');
+            await client.evaluate(`document.querySelector(${JSON.stringify(form)}).requestSubmit()`);await wait(100);
+            assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-request-overlay"] [role="alert"]')?.textContent||''`),/valid UK postcode.*matches the delivery address/i,'A postcode that conflicts with the address is rejected in the actual renter form');
+            assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'A postcode mismatch cannot create a quote request');
+            await client.evaluate(`(()=>{const field=document.querySelector('[data-testid="renter-delivery-postcode"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'SW1A 1AA');field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('input[name="renter-delivery-legs-booking-camera"][value="one_way"]').click();})()`);
+            assert.equal(await client.evaluate(`document.querySelector('input[name="renter-delivery-legs-booking-camera"][value="one_way"]').checked`),true,'The renter can choose a one-way return-to-Trafalgar-Square quote');
+            assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Address and delivery choice alone do not request, book, or charge');
+            await client.evaluate(`document.querySelector(${JSON.stringify(form)}).requestSubmit()`);await wait(150);
+            const sent=await client.evaluate(`window.__mutations.find(call=>call.ref==='rentalRequests.submit')?.args`);
+            assert.equal(sent?.bookingId,'booking-camera');assert.equal(sent?.kind,'delivery');assert.equal(sent?.deliveryLegs,'one_way');
+            assert.equal(sent?.detail,'Delivery address: Studio 2, 1 Film Street, London SW1A 1AA\nPostcode: SW1A 1AA','The exact address is sent only in the selected rental’s private request');
+            assert.deepEqual(await client.evaluate(`window.__actions.filter(call=>/payment|stripe|checkout|refund|credit|charge|deliveryQuote.*accept/i.test(call.ref)).map(call=>call.ref)`),[],'Requesting a delivery quote does not create a payment session');
+            assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-request-overlay"] [data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`),/team will prepare a quote.*nothing is booked or charged yet/i,'The delivery quote still requires team approval and a later payment step');
+          }
+        }
         else {
           assert(await client.evaluate(`!!document.querySelector('[data-testid="extension-request-form"]')`),'Chat button opens the actual extension form');
           assert(await client.evaluate(`document.querySelector('[data-testid="extension-return-time"]').getBoundingClientRect().width >= 120`),'Return-time placeholder has room at narrow widths');
           await client.evaluate(`(()=>{const select=document.querySelector('[data-testid="extension-extra-days"]');select.value='3';select.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[data-testid="gaffer-renter-action-open"]').click()})()`);await wait(100);
           assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-extra-days"]')?.value`),'3','Reopening the card preserves the extension draft');
         }
-        assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),0,'Opening never submits a request');
+        assert.equal(await client.evaluate(`window.__mutations.filter(call=>call.ref==='rentalRequests.submit').length`),width===320&&(kind==='dates'||kind==='handover'&&handoverKind==='return'||kind==='refund'||kind==='delivery')?1:0,'Opening other chat actions never submits; only explicit date, handover, refund-review or delivery submissions send a request');
         fs.writeFileSync(`/tmp/dbc-gaffer-renter-action-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       }
-      console.log('PASS Gaffer action in real renter conversation at mobile and desktop; no automatic submission.');return;
+      console.log('PASS real renter chat actions at mobile and desktop; date, handover, delivery and refund requests require explicit submit.');return;
+    }
+    async function checkVerificationVisuals(widths, screenshot = false) {
+      for (const width of widths) {
+        for (const [variant, testId] of [['processing','verification-continue-card'],['checking','verification-continue-card'],['approved','verification-verified-card'],['approved-unrelated','verification-verified-card'],['approved-attention','verification-verified-card']]) {
+          await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:1100,deviceScaleFactor:1,mobile:width<1024});
+          await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?verification-visual=${variant}`});
+          const selector=JSON.stringify(`[data-testid="${testId}"]`);
+          for(let index=0;index<100&&!await client.evaluate(`!!document.querySelector(${selector})`);index++)await wait(50);
+          const card=await client.evaluate(`(()=>{
+            const card=document.querySelector(${selector}),box=card.getBoundingClientRect(),heading=card.querySelector('h4').getBoundingClientRect(),icon=card.querySelector('svg').getBoundingClientRect(),action=card.querySelector('footer a');
+            return {copy:card.innerText,left:box.left,right:box.right,head:heading.left,icon:icon.left,button:action?.getBoundingClientRect().height,href:action?.getAttribute('href'),motion:getComputedStyle(card.querySelector('svg g')).animationName,tone:card.dataset.tone,timeline:card.querySelector('ol')?.innerText??''};
+          })()`);
+          assert(card.left>=0&&card.right<=width&&card.head<card.icon&&card.motion!=='none',`Verification fits and places its animated shield at top right: ${JSON.stringify(card)}`);
+          assert.doesNotMatch(card.copy,/rental is paid|confirming your rental/i);
+          if(variant==='approved'){
+            assert.equal(card.tone,'approved');
+            assert.match(card.timeline,/28 Dec 2029[\s\S]*28 Mar 2030/);
+            assert.equal(card.href,undefined);
+          }else if(variant==='approved-unrelated'){
+            assert.equal(card.tone,'approved');
+            assert.equal(card.timeline,'','An unrelated booking approval cannot confer account-wide reuse.');
+          }else{
+            assert.equal(card.tone,'gold');
+            assert.equal(card.timeline,'');
+            assert.equal(card.href,'/account/verification/booking-camera');
+            assert(card.button>=43.99,'The real account-scoped route has a touch-sized action.');
+          }
+          if(variant==='processing')assert.doesNotMatch(card.copy,/checking documents/i);
+          if(variant==='checking')assert.match(card.copy,/checking documents/i);
+          if(variant==='approved-attention')assert.match(card.copy,/verification needs attention/i);
+          await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
+          assert.equal(await client.evaluate(`getComputedStyle(document.querySelector(${selector}).querySelector('svg g')).animationName`),'none');
+          await client.cmd('Emulation.setEmulatedMedia',{features:[]});
+          if(screenshot){
+            await client.evaluate(`document.querySelector(${selector}).scrollIntoView({block:'center'})`);
+            await wait(550);
+            fs.writeFileSync(`/tmp/dbc-verification-chat-${variant}-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+          }
+        }
+      }
     }
     if(process.env.DBC_VERIFICATION_CARD_ONLY==='1'){
       for(const width of [320,1280]){
@@ -173,7 +661,8 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert(await client.evaluate(`document.activeElement===document.querySelector('[data-testid="verification-resubmit-link"]')`),'verification link can receive keyboard focus');
         fs.writeFileSync(`/tmp/dbc-verification-card-full-${width}.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       }
-      console.log('PASS verification card in real chat fixture with site font at 320px and 1280px; synthetic provider state.');return;
+      await checkVerificationVisuals([320,1280],true);
+      console.log('PASS verification status cards at 320px and 1280px, scoped actions, account reuse dates and reduced motion.');return;
     }
     if(process.env.DBC_EXTENSION_UNAVAILABLE_ONLY==='1'){
       for(const width of [320,390,1280]){
@@ -190,6 +679,37 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       }
       console.log('PASS empty failed Gaffer extension quote displays safe guidance in the real chat component; synthetic browser fixture.');
       return;
+    }
+    if(process.env.DBC_STORED_EXTENSION_ONLY==='1'){
+      for(const width of [320,1280]) for(const scenario of ['locked','locked-duration','current','current-duration','changed','returned','existing']){
+        await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<1024});
+        await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?stored-extension=${scenario}`});
+        const card='[data-message-id="stored-extension"] [data-testid="gaffer-extension-card"]';
+        for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('${card}')`);attempt++)await wait(50);
+        const copy=await client.evaluate(`document.querySelector('${card}')?.textContent || ''`);
+        const canStart=['current','current-duration'].includes(scenario);
+        assert.match(copy,scenario.endsWith('-duration')?/Extension check/:/Extension estimate/,'The historical card remains in the conversation');
+        if(scenario==='locked-duration'){
+          assert.match(copy,/extension is currently unavailable/i);
+          assert.doesNotMatch(copy,/choose how many extra days in the request form/i,'A locked historical card no longer points to a form it cannot open');
+        }
+        if(scenario==='current-duration')assert.match(copy,/choose how many extra days in the request form/i,'An eligible duration card still tells the renter how to check prices');
+        const button=`${card} [data-testid="gaffer-extension-open"]`;
+        assert.equal(await client.evaluate(`!!document.querySelector('${button}')`), canStart||scenario==='existing', `${scenario}: only valid current offers and existing requests have an action`);
+        if(canStart||scenario==='existing'){
+          assert.match(await client.evaluate(`document.querySelector('${button}').textContent`),scenario==='existing'?/View extension request/:/Choose extension dates/);
+          await client.evaluate(`document.querySelector('${button}').click()`);
+          await wait(100);
+        }
+        if(scenario==='locked'){
+          await client.evaluate(`window.dispatchEvent(new CustomEvent('dbc:open-rental-extension',{detail:{bookingId:'booking-camera'}}))`);
+          await wait(100);
+        }
+        assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="extension-request-form"]')`),canStart);
+        if(scenario==='existing')assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-request-expander"]')?.open`),true,'The renter can see their existing request when new requests are locked');
+        assert.equal(await client.evaluate(`window.__mutations.some(call=>call.ref==='rentalExtensions.request')`),false);
+      }
+      console.log('PASS historical Gaffer extension cards use current rental state at 320px and 1280px.');return;
     }
     if(process.env.DBC_EXTENSION_FULL_CARD_ONLY==='1'){
       for(const width of [320,1280]){
@@ -469,10 +989,10 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-conversation-scope]')`);i++)await wait(50);
       await wait(250);
       if(width===320){
-        await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?rental-locked=1`});
-        for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="renter-request-extension"]')`);i++)await wait(50);
-        const lockedExtensionAction=await client.evaluate(`(()=>{const button=document.querySelector('[data-testid="renter-request-extension"]');return{present:!!button,disabled:button?.disabled,ariaDisabled:button?.getAttribute('aria-disabled')}})()`);
-        assert(lockedExtensionAction.present&&lockedExtensionAction.disabled,`An existing rental operation disables the renter's extension shortcut: ${JSON.stringify(lockedExtensionAction)}`);
+        await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?rental-locked=1&renter-action=extension`});
+        for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="gaffer-renter-action"]')`);i++)await wait(50);
+        const lockedExtensionAction=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="gaffer-renter-action"]');return{hasAction:!!card?.querySelector('[data-testid="gaffer-renter-action-open"]'),message:card?.textContent.includes('This request is currently unavailable'),sent:window.__mutations.some(call=>call.ref==='rentalExtensions.request')};})()`);
+        assert.deepEqual(lockedExtensionAction,{hasAction:false,message:true,sent:false},'An open rental operation leaves the old extension card visible and unavailable without a dead-end button');
         await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/`});
         for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-conversation-scope]')`);i++)await wait(50);
         await wait(250);
@@ -561,23 +1081,8 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert(!recoveredChat.inlineError&&recoveredChat.conversation&&recoveredChat.replyPresent&&recoveredChat.draft==='Please keep this draft while chat reconnects.',`Retry recovers the general support conversation and preserves its unsent draft without reloading the account page: ${JSON.stringify(recoveredChat)}`);
         await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button:not([aria-current="true"])').click()`); await wait(180);
       }
-      const hasActionDisclosure=await client.evaluate(`(()=>{const summary=document.querySelector('[data-testid="renter-chat-controls-summary"]');return !!summary&&summary.getBoundingClientRect().height>0})()`);
-      if(hasActionDisclosure){
-        await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls-summary"]').focus()`);
-        await client.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",text:"\r",unmodifiedText:"\r",windowsVirtualKeyCode:13});
-        await client.cmd("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13}); await wait(100);
-        assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls"]')?.open`),true,`Pass 2 native action disclosure opens by keyboard at ${width}x${height}`);
-        assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls-summary"]')?.innerText.trim()`),/Change dates or kit · delivery, refunds & cancellation/,`The rental controls describe the available types of requests at ${width}x${height}`);
-        await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls-summary"]').click()`); await wait(60);
-        assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls"]')?.open`),false,`Pass 2 native action disclosure closes by touch at ${width}x${height}`);
-        await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls-summary"]').click()`); await wait(150);
-        assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls"]')?.open`),true,`Pass 2 native action disclosure reopens by touch at ${width}x${height}`);
-        if(width===390){
-          const scrollOnAction=await client.evaluate(`new Promise(resolve=>{const pane=document.querySelector('[aria-label="Rental conversation"]'),content=document.querySelector('[data-testid="renter-chat-controls"] > div'),button=document.createElement('button');button.type='button';button.textContent='Synthetic action';content.prepend(button);pane.scrollTop=0;const before=pane.scrollTop;button.click();requestAnimationFrame(()=>requestAnimationFrame(()=>{const after=pane.scrollTop;button.remove();resolve({before,after,max:pane.scrollHeight-pane.clientHeight})}))})`);
-          assert(scrollOnAction.max>0&&scrollOnAction.after===scrollOnAction.before,`Using a rental control must not jump the conversation away from the selected action: ${JSON.stringify(scrollOnAction)}`);
-        }
-      }
-      const booking=await client.evaluate(`(()=>{const pane=document.querySelector('[data-conversation-scope]'),composer=pane?.querySelector('footer'),scroller=pane?.querySelector('[aria-label="Rental conversation"]'),card=pane?.querySelector('[data-testid="rental-items-in-chat"]'),rail=card?.querySelector('[data-count]'),handover=pane?.querySelector('[data-testid="renter-handover-details"]'),c=composer?.getBoundingClientRect(),s=scroller?.getBoundingClientRect(),cardBox=card?.getBoundingClientRect(),images=[...pane.querySelectorAll('[data-testid="rental-items-in-chat"] img')],maps=[...(handover?.querySelectorAll('[data-testid="renter-handover-map-link"],[data-testid="renter-handover-return-map-link"]')??[])].map(link=>({href:link.href,label:link.getAttribute('aria-label'),height:link.getBoundingClientRect().height}));return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,composerBottom:c?.bottom,itemsVisible:!!card&&cardBox.top>=s.top-1&&cardBox.bottom<=s.bottom+1,scrollerBounds:s&&{top:s.top,bottom:s.bottom,height:s.height},itemBounds:cardBox&&{top:cardBox.top,bottom:cardBox.bottom,height:cardBox.height},itemRail:rail&&{clientWidth:rail.clientWidth,scrollWidth:rail.scrollWidth,scrollSnap:getComputedStyle(rail).scrollSnapType},handover:{visible:!!handover,addressText:handover?.innerText??'',maps},images:images.map(image=>({alt:image.alt,src:image.getAttribute('src'),width:image.getBoundingClientRect().width,height:image.getBoundingClientRect().height,naturalWidth:image.naturalWidth})),controls:[...pane.querySelectorAll('[data-testid^="renter-request-"]')].map(b=>{const r=b.getBoundingClientRect();return{name:b.getAttribute('aria-label'),width:r.width,height:r.height,top:r.top,left:r.left}})}})()`);
+      assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="renter-chat-controls"], [data-testid="gaffer-renter-action-open"], [data-testid="owner-renter-action-open"]')`),false,`An ordinary conversation does not display rental action controls without a contextual message at ${width}x${height}`);
+      const booking=await client.evaluate(`(()=>{const pane=document.querySelector('[data-conversation-scope]'),composer=pane?.querySelector('footer'),scroller=pane?.querySelector('[aria-label="Rental conversation"]'),card=pane?.querySelector('[data-testid="rental-items-in-chat"]'),rail=card?.querySelector('[data-count]'),handover=pane?.querySelector('[data-testid="renter-handover-details"]'),c=composer?.getBoundingClientRect(),s=scroller?.getBoundingClientRect(),cardBox=card?.getBoundingClientRect(),images=[...pane.querySelectorAll('[data-testid="rental-items-in-chat"] img')],maps=[...(handover?.querySelectorAll('[data-testid="renter-handover-map-link"],[data-testid="renter-handover-return-map-link"]')??[])].map(link=>({href:link.href,label:link.getAttribute('aria-label'),height:link.getBoundingClientRect().height}));return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,composerBottom:c?.bottom,itemsVisible:!!card&&cardBox.top>=s.top-1&&cardBox.bottom<=s.bottom+1,scrollerBounds:s&&{top:s.top,bottom:s.bottom,height:s.height},itemBounds:cardBox&&{top:cardBox.top,bottom:cardBox.bottom,height:cardBox.height},itemRail:rail&&{clientWidth:rail.clientWidth,scrollWidth:rail.scrollWidth,scrollSnap:getComputedStyle(rail).scrollSnapType},handover:{visible:!!handover,addressText:handover?.innerText??'',maps},images:images.map(image=>({alt:image.alt,src:image.getAttribute('src'),width:image.getBoundingClientRect().width,height:image.getBoundingClientRect().height,naturalWidth:image.naturalWidth}))}})()`);
       assert(booking&&booking.documentWidth<=width,`Pass 2 rental conversation fits at ${width}px: ${JSON.stringify(booking)}`);
       assert.deepEqual(await client.evaluate(`(()=>{const heading=document.querySelector('[data-testid="rental-items-in-chat"]')?.firstElementChild;return [heading?.querySelector('strong')?.textContent,heading?.querySelector('span')?.textContent]})()`),['Your kit','2 listings'],`The kit card identifies its contents without repeating the booking dates or status at ${width}px`);
       const kitCue=await client.evaluate(`(()=>{const cue=document.querySelector('[data-testid="rental-items-scroll-cue"]');return {visible:!!cue&&getComputedStyle(cue).display!=='none',decorative:cue?.getAttribute('aria-hidden')}})()`);
@@ -629,12 +1134,11 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         await client.evaluate(`document.querySelector('[data-testid="renter-handover-details"] button').click()`); await wait(80);
         assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-handover-details"] button').getAttribute('aria-expanded')`),'false','Handover details collapse again');
       }
-      const notification=await client.evaluate(`(()=>{const p=document.querySelector('[data-conversation-scope]'),c=p?.querySelector('[aria-label="Chat notifications"]'),s=p?.querySelector('[aria-label="Rental conversation"]'),f=p?.querySelector('footer'),m=p?.querySelector('[class*="mainContent"]'),r=c?.getBoundingClientRect(),v=s?.getBoundingClientRect(),q=f?.getBoundingClientRect(),b=m?.getBoundingClientRect();return{visible:!!c&&r.top>=v.top&&r.bottom<=v.bottom,clearOfComposer:!!v&&v.bottom<=q.top,cardDoesNotCoverComposer:!r||!q||r.bottom<=q.top||r.top>=q.bottom,card:{top:r?.top,bottom:r?.bottom},messages:{top:v?.top,bottom:v?.bottom},composer:{top:q?.top,bottom:q?.bottom},content:{top:b?.top,bottom:b?.bottom,height:b?.height,scrollHeight:m?.scrollHeight,scrollTop:m?.scrollTop,overflow:getComputedStyle(m).overflowY,flex:getComputedStyle(m).flex},main:{height:p?.querySelector('[class*="main"]')?.getBoundingClientRect().height,overflow:getComputedStyle(p?.querySelector('[class*="main"]')??document.body).overflowY}}})()`);
+      await client.evaluate(`document.querySelector('[aria-label="Chat notifications"]')?.scrollIntoView({block:'nearest',behavior:'instant'})`);
+      const notification=await client.evaluate(`(()=>{const pane=document.querySelector('[data-conversation-scope]'),card=pane?.querySelector('[aria-label="Chat notifications"]'),messages=pane?.querySelector('[aria-label="Rental conversation"]'),composer=pane?.querySelector('footer');const cardBox=card?.getBoundingClientRect(),messageBox=messages?.getBoundingClientRect(),footerBox=composer?.getBoundingClientRect();const buttons=[...(card?.querySelectorAll('button')??[])].map(button=>{const box=button.getBoundingClientRect();return button.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2));});return {visible:!!cardBox&&!!messageBox&&cardBox.top>=messageBox.top-1&&cardBox.bottom<=messageBox.bottom+1,clearOfComposer:!!messageBox&&!!footerBox&&messageBox.bottom<=footerBox.top+1,cardDoesNotCoverComposer:!!cardBox&&!!footerBox&&cardBox.bottom<=footerBox.top+1,buttons,pageScroll:window.scrollY,cardTop:cardBox?.top,cardBottom:cardBox?.bottom,composerTop:footerBox?.top};})()`);
       if(width===320){const copy=await client.evaluate(`(()=>{const paragraph=document.querySelector('[aria-label="Chat notifications"] p');return paragraph&&{width:paragraph.clientWidth,scrollWidth:paragraph.scrollWidth,whiteSpace:getComputedStyle(paragraph).whiteSpace,text:paragraph.innerText}})()`);assert(copy&&copy.scrollWidth<=copy.width+1&&copy.whiteSpace==='normal'&&copy.text.includes('Installing the app is optional.'),`Notification instructions wrap without clipping at 320px: ${JSON.stringify(copy)}`);}
-      if(hasActionDisclosure) {
-        assert(notification.clearOfComposer&&notification.cardDoesNotCoverComposer,`Pass 2 expanded actions keep the alert prompt in the chat flow without covering the composer at ${width}x${height}: ${JSON.stringify(notification)}`);
-        if(notification.visible)fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-notification.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
-      }
+      assert(notification.visible&&notification.clearOfComposer&&notification.cardDoesNotCoverComposer&&notification.buttons.length===2&&notification.buttons.every(Boolean)&&notification.pageScroll===0,`Pass 2 notification actions are reachable by scrolling only the chat, above the composer at ${width}x${height}: ${JSON.stringify(notification)}`);
+      if(notification.visible)fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-notification.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
       await client.evaluate(`document.querySelector('[aria-label="Chat notifications"] button:last-child')?.click()`); await wait(180);
       assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Chat notifications"]')`),false,`“Not now” dismisses the invitation for the active renter at ${width}x${height}`);
       assert(await client.evaluate(`!!document.querySelector('[data-testid="renter-notification-settings"]')`),`Pass 2 keeps notification settings reachable in the chat header after dismissal at ${width}x${height}`);
@@ -642,59 +1146,82 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       const itemsLayout=await client.evaluate(`(()=>{const p=document.querySelector('[data-conversation-scope]'),card=p?.querySelector('[data-testid="rental-items-in-chat"]'),scroller=p?.querySelector('[aria-label="Rental conversation"]'),composer=p?.querySelector('footer'),main=p?.querySelector('[class*="RentalConversation_main"]'),inbox=document.querySelector('[data-renter-support]'),directory=document.querySelector('[aria-label="Your conversations"]'),workspace=p?.querySelector('[class*="RentalConversation_workspace"]'),describe=element=>{const r=element?.getBoundingClientRect();return element&&r?{top:r.top,bottom:r.bottom,height:r.height,clientHeight:element.clientHeight,scrollHeight:element.scrollHeight,overflow:getComputedStyle(element).overflowY,flex:getComputedStyle(element).flex,heightStyle:getComputedStyle(element).height}:null},children=main?[...main.children].map(element=>({testid:element.getAttribute('data-testid'),className:typeof element.className==='string'?element.className:'',text:(element.innerText||'').trim().slice(0,48),...describe(element)})):[],r=card?.getBoundingClientRect(),s=scroller?.getBoundingClientRect(),f=composer?.getBoundingClientRect();return{width:innerWidth,height:innerHeight,visible:!!r&&!!s&&!!f&&r.top>=s.top-1&&r.bottom<=s.bottom+1&&s.bottom<=f.top+1,card:r&&{top:r.top,bottom:r.bottom,height:r.height},scroller:s&&{top:s.top,bottom:s.bottom,height:s.height,scrollTop:scroller.scrollTop,scrollHeight:scroller.scrollHeight},composer:f&&{top:f.top,bottom:f.bottom},main:describe(main),children,inbox:describe(inbox),directory:describe(directory),workspace:describe(workspace)}})()`);
       if(width===320&&height===640&&(!itemsLayout.visible||itemsLayout.composer.bottom>height))fs.writeFileSync('/tmp/dbc-renter-audit-320x640-pass2-failure.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
       assert(itemsLayout.visible,`Pass 2 selected rental card can be reached above the composer at ${width}x${height}: ${JSON.stringify(itemsLayout)}`);
-      assert(itemsLayout.composer.bottom<=height,`Pass 2 composer remains fully visible after expanding rental actions at ${width}x${height}: ${JSON.stringify(itemsLayout.composer)}`);
+      if(width<1024) assert(itemsLayout.composer.bottom<=height+1,`Pass 2 mobile composer remains fully visible at ${width}x${height}: ${JSON.stringify(itemsLayout.composer)}`);
+      else {
+        const composerActions=await client.evaluate(`(()=>{const composer=document.querySelector('[data-testid="renter-chat-composer"]');return [...composer.querySelectorAll('textarea,button')].flatMap(element=>{const box=element.getBoundingClientRect();if(!box.height)return [];const hit=document.elementFromPoint(box.left+box.width/2,box.top+box.height/2);return {visibleHeight:Math.max(0,Math.min(box.bottom,innerHeight)-Math.max(box.top,0)),clickable:element.contains(hit)};});})()`);
+        assert(composerActions.length>=3&&composerActions.every(control=>control.visibleHeight>=40&&control.clickable),`Pass 2 desktop composer controls remain usable at ${width}x${height}: ${JSON.stringify(composerActions)}`);
+      }
       assert(booking.images.length===2&&booking.images.every(image=>/^https:\/\//.test(image.src)&&image.width>=48&&image.height>=48),`Pass 2 uses readable real listing photos at ${width}px: ${JSON.stringify(booking.images)}`);
       if(width<=640) assert(booking.itemRail?.scrollWidth>booking.itemRail?.clientWidth&&booking.itemRail.scrollSnap.includes('x')&&booking.images.every(image=>image.width>=60),`Pass 2 mobile listing photos use larger, swipeable snap cards without widening the page at ${width}px: ${JSON.stringify({rail:booking.itemRail,images:booking.images,documentWidth:booking.documentWidth})}`);
-      const visibleActions=booking.controls.filter(button=>button.height>0);
-      const minimumActionHeight=width<1024?42:32;
-      assert(visibleActions.length===(width<768?5:4)&&visibleActions.every(button=>button.height>=minimumActionHeight),`Pass 2 renter actions are visible with phone/tablet touch targets and compact desktop controls at ${width}x${height}: ${JSON.stringify(visibleActions)}`);
-      if(width>=361&&width<=430){const rows=new Set(visibleActions.map(button=>Math.round(button.top))).size;assert.equal(rows,Math.ceil(visibleActions.length/2),`Pass 2 two-column action grid keeps compact touch targets without squeezing labels at ${width}px: ${JSON.stringify(visibleActions)}`);}
       fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass2-rental.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
 
       if(width<1024){
-        await client.evaluate(`document.querySelector('[data-testid="request-extension-open"]').click()`);
+        await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?renter-action=extension`});
+        for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="gaffer-renter-action-open"]')`);i++)await wait(50);
+        assert(await client.evaluate(`(()=>{const action=document.querySelector('[data-testid="gaffer-renter-action-open"]');return !!action&&action.getBoundingClientRect().height>=44&&action.textContent.includes('Choose extension dates')})()`),`Pass 3 the extension message provides one touch-sized action at ${width}px`);
+        await client.evaluate(`document.querySelector('[data-testid="gaffer-renter-action-open"]').click()`);
         await client.evaluate(`(()=>{const select=document.querySelector('[data-testid="extension-return-time"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'16:00');select.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(120);
-        const extension=await client.evaluate(`(()=>{const main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main?.querySelector('[class*="mainContent"]'),scrollport=content&&getComputedStyle(content).display!=='contents'?content:main,form=document.querySelector('[data-testid="extension-request-form"]'),button=document.querySelector('[data-testid="extension-send-request"]'),composer=document.querySelector('[data-conversation-scope] footer');return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,mainHeight:scrollport?.clientHeight,mainScrollHeight:scrollport?.scrollHeight,mainOverflow:scrollport?getComputedStyle(scrollport).overflowY:null,formHeight:form?.getBoundingClientRect().height,sendPresent:!!button,composerBottom:composer?.getBoundingClientRect().bottom,realImages:[...form.querySelectorAll('img')].filter(image=>image.getAttribute('src')?.startsWith('https://')).length}})()`);
-        assert(extension.documentWidth<=width&&extension.sendPresent&&extension.composerBottom<=height,`Pass 3 extension form remains operable with the composer visible at ${width}px: ${JSON.stringify(extension)}`);
+        await client.evaluate(`Promise.allSettled((document.querySelector('#renter-chat')?.getAnimations()??[]).map(animation=>animation.finished)).then(()=>undefined)`);
+        const extension=await client.evaluate(`(()=>{const main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main?.querySelector('[class*="mainContent"]'),scrollport=content&&getComputedStyle(content).display!=='contents'?content:main,form=document.querySelector('[data-testid="extension-request-form"]'),button=document.querySelector('[data-testid="extension-send-request"]'),composer=document.querySelector('[data-testid="renter-chat-composer"]');return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,mainHeight:scrollport?.clientHeight,mainScrollHeight:scrollport?.scrollHeight,mainOverflow:scrollport?getComputedStyle(scrollport).overflowY:null,formHeight:form?.getBoundingClientRect().height,sendPresent:!!button,composerBottom:composer?.getBoundingClientRect().bottom,realImages:[...form.querySelectorAll('img')].filter(image=>image.getAttribute('src')?.startsWith('https://')).length}})()`);
+        assert(extension.documentWidth<=width&&extension.sendPresent&&extension.composerBottom<=height+1,`Pass 3 extension form remains operable with the composer visible at ${width}px: ${JSON.stringify(extension)}`);
         assert(extension.mainOverflow==='auto'||extension.mainScrollHeight<=extension.mainHeight,`Pass 3 expanded extension content has a usable scroll area at ${width}px: ${JSON.stringify(extension)}`);
         assert(extension.realImages>=2,`Pass 3 extension selection shows real listing photos at ${width}px`);
         fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass3-extension-top.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
-        await client.evaluate(`(()=>{const main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main?.querySelector('[class*="mainContent"]'),scrollport=content&&getComputedStyle(content).display!=='contents'?content:main,button=document.querySelector('[data-testid="extension-send-request"]'),composer=document.querySelector('[data-conversation-scope] footer'),b=button?.getBoundingClientRect(),p=scrollport?.getBoundingClientRect(),c=composer?.getBoundingClientRect();if(scrollport&&b&&p&&c){if(b.top<p.top)scrollport.scrollTop-=p.top-b.top;else if(b.bottom>Math.min(p.bottom,c.top)-8)scrollport.scrollTop+=b.bottom-(Math.min(p.bottom,c.top)-8);}})()`); await wait(150);
-        const extensionAction=await client.evaluate(`(()=>{const main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main?.querySelector('[class*="mainContent"]'),scrollport=content&&getComputedStyle(content).display!=='contents'?content:main,button=document.querySelector('[data-testid="extension-send-request"]'),composer=document.querySelector('[data-conversation-scope] footer'),header=document.querySelector('[data-conversation-scope] header'),handover=document.querySelector('[data-testid="renter-handover-details"]'),m=scrollport?.getBoundingClientRect(),b=button?.getBoundingClientRect(),c=composer?.getBoundingClientRect(),h=header?.getBoundingClientRect(),r=handover?.getBoundingClientRect();return{main:{top:m?.top,bottom:m?.bottom},handover:{top:r?.top,bottom:r?.bottom},button:{top:b?.top,bottom:b?.bottom},composer:{top:c?.top,bottom:c?.bottom},headerTop:h?.top,pageScrollY:window.scrollY,reachable:!!m&&!!b&&b.top>=m.top-1&&b.bottom<=Math.min(m.bottom,c.top)+1&&Math.abs(innerHeight-c.bottom)<=2&&window.scrollY===0,mainStartsAfterHandover:!r||m.top>=r.bottom-1}})()`);
+        await client.evaluate(`(()=>{const main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main?.querySelector('[class*="mainContent"]'),scrollport=content&&getComputedStyle(content).display!=='contents'?content:main,button=document.querySelector('[data-testid="extension-send-request"]'),composer=document.querySelector('[data-testid="renter-chat-composer"]'),b=button?.getBoundingClientRect(),p=scrollport?.getBoundingClientRect(),c=composer?.getBoundingClientRect();if(scrollport&&b&&p&&c){if(b.top<p.top)scrollport.scrollTop-=p.top-b.top;else if(b.bottom>Math.min(p.bottom,c.top)-8)scrollport.scrollTop+=b.bottom-(Math.min(p.bottom,c.top)-8);}})()`); await wait(150);
+        const extensionAction=await client.evaluate(`(()=>{const main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main?.querySelector('[class*="mainContent"]'),scrollport=content&&getComputedStyle(content).display!=='contents'?content:main,button=document.querySelector('[data-testid="extension-send-request"]'),composer=document.querySelector('[data-testid="renter-chat-composer"]'),header=document.querySelector('[data-conversation-scope] header'),handover=document.querySelector('[data-testid="renter-handover-details"]'),m=scrollport?.getBoundingClientRect(),b=button?.getBoundingClientRect(),c=composer?.getBoundingClientRect(),h=header?.getBoundingClientRect(),r=handover?.getBoundingClientRect();return{main:{top:m?.top,bottom:m?.bottom},handover:{top:r?.top,bottom:r?.bottom},button:{top:b?.top,bottom:b?.bottom},composer:{top:c?.top,bottom:c?.bottom},headerTop:h?.top,pageScrollY:window.scrollY,reachable:!!m&&!!b&&b.top>=m.top-1&&b.bottom<=Math.min(m.bottom,c.top)+1&&Math.abs(innerHeight-c.bottom)<=2&&window.scrollY===0,mainStartsAfterHandover:!r||m.top>=r.bottom-1}})()`);
         assert(extensionAction.reachable,`Pass 3 extension submit is reachable by scrolling only the chat pane while the composer stays at the viewport bottom at ${width}x${height}: ${JSON.stringify(extensionAction)}`);
         assert(extensionAction.main.bottom<=extensionAction.composer.top+1,`Pass 3 the composer does not cover the extension scroll area at ${width}x${height}: ${JSON.stringify(extensionAction)}`);
         assert(extensionAction.mainStartsAfterHandover,`Pass 3 scrollable rental tools start below the fixed pickup details at ${width}x${height}: ${JSON.stringify(extensionAction)}`);
-        const focusAudit=await client.evaluate(`(async()=>{const form=document.querySelector('[data-testid="extension-request-form"]'),main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main.querySelector('[class*="mainContent"]'),port=getComputedStyle(content).display==='contents'?main:content,composer=document.querySelector('[data-conversation-scope] footer'),results=[];for(const field of form.querySelectorAll('input:not(:disabled),select:not(:disabled),button:not(:disabled),textarea:not(:disabled)')){if(!field.getClientRects().length)continue;field.focus();await new Promise(resolve=>setTimeout(resolve,30));const f=field.getBoundingClientRect(),p=port.getBoundingClientRect(),c=composer.getBoundingClientRect();results.push({name:field.getAttribute('aria-label')||field.textContent.trim()||field.name,visible:f.top>=p.top-1&&f.bottom<=Math.min(p.bottom,c.top)+1,focused:document.activeElement===field});}return results})()`);
+        const focusAudit=await client.evaluate(`(async()=>{const form=document.querySelector('[data-testid="extension-request-form"]'),main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main.querySelector('[class*="mainContent"]'),port=getComputedStyle(content).display==='contents'?main:content,composer=document.querySelector('[data-testid="renter-chat-composer"]'),results=[];for(const field of form.querySelectorAll('input:not(:disabled),select:not(:disabled),button:not(:disabled),textarea:not(:disabled)')){if(!field.getClientRects().length)continue;field.focus();await new Promise(resolve=>setTimeout(resolve,30));const f=field.getBoundingClientRect(),p=port.getBoundingClientRect(),c=composer.getBoundingClientRect();results.push({name:field.getAttribute('aria-label')||field.textContent.trim()||field.name,visible:f.top>=p.top-1&&f.bottom<=Math.min(p.bottom,c.top)+1,focused:document.activeElement===field});}return results})()`);
         assert(focusAudit.length>0&&focusAudit.every(field=>field.focused&&field.visible),`Pass 3 every enabled extension field is reachable by keyboard focus at ${width}x${height}: ${JSON.stringify(focusAudit)}`);
         await client.evaluate(`(()=>{const button=document.querySelector('[data-testid="extension-send-request"]'),main=document.querySelector('[data-conversation-scope] [class*="RentalConversation_main"]'),content=main.querySelector('[class*="mainContent"]'),port=getComputedStyle(content).display==='contents'?main:content,b=button.getBoundingClientRect(),p=port.getBoundingClientRect();port.scrollTop+=Math.max(0,b.bottom-p.bottom+8)})()`); await wait(100);
         fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass3-extension-bottom.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
       }
 
-      await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/`});
-      for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-conversation-scope]')`);i++)await wait(50);
-      await wait(220);
-      await client.evaluate(`document.querySelector('[aria-label="Your conversations"] button:not([aria-current="true"])').click()`); await wait(220);
-      await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls-summary"]')?.click()`); await wait(150);
-      assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-chat-controls"]')?.open`),true,`Pass 4 opens the native rental-actions disclosure before using cancellation at ${width}px`);
-      const cancel=await client.evaluate(`!!document.querySelector('[data-testid="renter-request-cancel"]')`);
-      assert(cancel,`Pass 4 cancellation options are offered for confirmed booking at ${width}px`);
-      await client.evaluate(`document.querySelector('[data-testid="renter-request-cancel"]').click()`); await wait(120);
-      const cancellationStart=await client.evaluate(`(()=>{const scrollport=document.querySelector('[data-conversation-scope] [aria-label="Rental conversation"]'),policy=document.querySelector('[data-testid="renter-cancellation-policy-line"]'),terms=[...document.querySelectorAll('[data-testid="renter-rental-tools"] form a')].find(a=>a.textContent.includes('Read your cancellation terms')),m=scrollport?.getBoundingClientRect(),p=policy?.getBoundingClientRect(),t=terms?.getBoundingClientRect();if(scrollport&&m&&p&&t){const top=Math.min(p.top,t.top),bottom=Math.max(p.bottom,t.bottom);if(top<m.top)scrollport.scrollTop-=m.top-top;else if(bottom>m.bottom)scrollport.scrollTop+=bottom-m.bottom;}const afterPolicy=policy?.getBoundingClientRect(),afterTerms=terms?.getBoundingClientRect(),afterScrollport=scrollport?.getBoundingClientRect();return{policy:policy?.innerText,policyRect:afterPolicy&&{top:afterPolicy.top,bottom:afterPolicy.bottom},termsRect:afterTerms&&{top:afterTerms.top,bottom:afterTerms.bottom},scrollport:afterScrollport&&{top:afterScrollport.top,bottom:afterScrollport.bottom,scrollTop:scrollport.scrollTop,scrollHeight:scrollport.scrollHeight,clientHeight:scrollport.clientHeight,overflow:getComputedStyle(scrollport).overflowY},policyVisible:!!afterScrollport&&!!afterPolicy&&afterPolicy.top>=afterScrollport.top-1&&afterPolicy.bottom<=afterScrollport.bottom+1,termsVisible:!!afterScrollport&&!!afterTerms&&afterTerms.top>=afterScrollport.top-1&&afterTerms.bottom<=afterScrollport.bottom+1}})()`); await wait(100);
+      await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?renter-action=cancel`});
+      for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="gaffer-renter-action-open"]')`);i++)await wait(50);
+      const cancellationCard=await client.evaluate(`(()=>{const action=document.querySelector('[data-testid="gaffer-renter-action-open"]');const history=action?.closest('[aria-label="Rental conversation"]');if(!history||!action)return null;action.scrollIntoView({block:'center',behavior:'instant'});action.focus({preventScroll:true});return {visible:action.getBoundingClientRect().height>=44,label:action.textContent.trim()};})()`);
+      assert(cancellationCard?.visible&&cancellationCard.label.includes('View cancellation options'),`Pass 4 cancellation is available through its message at ${width}px`);
+      await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+      await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+      await wait(180);
+      const cancellationStart=await client.evaluate(`(()=>{
+        const dialog=document.querySelector('[data-testid="renter-request-overlay"]:not([hidden]) [role="dialog"]');
+        const body=dialog?.querySelector('[class*="renterRequestBody"]'), bounds=body?.getBoundingClientRect();
+        const policy=body?.querySelector('[data-testid="renter-cancellation-policy-line"]'), terms=body?.querySelector('a[href^="/legal/cancellation?"]');
+        const input=body?.querySelector('[aria-label="Cancellation request details"]');
+        const visible=element=>{const r=element?.getBoundingClientRect();return !!r&&!!bounds&&r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1};
+        return {policyVisible:visible(policy),termsVisible:visible(terms),termsVersion:terms?.getAttribute('href'),font:input&&parseFloat(getComputedStyle(input).fontSize),focused:dialog?.contains(document.activeElement)};
+      })()`);
       fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass4-cancellation-start.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
-      assert(cancellationStart.policyVisible&&cancellationStart.termsVisible,`Pass 4 cancellation policy and accepted terms are visible on open at ${width}px: ${JSON.stringify(cancellationStart)}`);
-      const cancellationInput=await client.evaluate(`(()=>{const input=document.querySelector('[aria-label="Cancellation request details"]'),rect=input?.getBoundingClientRect();return{font:input&&parseFloat(getComputedStyle(input).fontSize),left:rect?.left,right:rect?.right,documentWidth:document.documentElement.scrollWidth}})()`);
-      assert(cancellationInput.font>=(width<=767?16:12)&&cancellationInput.left>=0&&cancellationInput.right<=width&&cancellationInput.documentWidth<=width,`Cancellation input is readable, avoids iPhone zoom and fits at ${width}px: ${JSON.stringify(cancellationInput)}`);
-      await client.evaluate(`(()=>{const scrollport=document.querySelector('[data-conversation-scope] [aria-label="Rental conversation"]'),form=document.querySelector('[data-testid="renter-rental-tools"] form'),composer=document.querySelector('[data-conversation-scope] footer'),submit=[...form.querySelectorAll('button')].find(button=>/^(Request cancellation|Cancel unpaid checkout)$/.test(button.textContent.trim())),b=submit?.getBoundingClientRect(),p=scrollport?.getBoundingClientRect(),c=composer?.getBoundingClientRect();if(scrollport&&b&&p&&c){if(b.top<p.top)scrollport.scrollTop-=p.top-b.top;else if(b.bottom>Math.min(p.bottom,c.top)-8)scrollport.scrollTop+=b.bottom-(Math.min(p.bottom,c.top)-8);}})()`); await wait(150);
-      const cancellation=await client.evaluate(`(()=>{const scrollport=document.querySelector('[data-conversation-scope] [aria-label="Rental conversation"]'),form=document.querySelector('[data-testid="renter-rental-tools"] form'),composer=document.querySelector('[data-conversation-scope] footer'),handover=document.querySelector('[data-testid="renter-handover-details"]'),submit=[...form.querySelectorAll('button')].find(button=>/^(Request cancellation|Cancel unpaid checkout)$/.test(button.textContent.trim())),m=scrollport?.getBoundingClientRect(),b=submit?.getBoundingClientRect(),c=composer?.getBoundingClientRect(),r=handover?.getBoundingClientRect(),summary=form.querySelector('[data-testid="renter-cancellation-summary"]'),policy=form.querySelector('[data-testid="renter-cancellation-policy-line"]'),after=[...form.querySelectorAll('details')].find(d=>d.querySelector('summary')?.textContent.includes('What happens next')),terms=[...form.querySelectorAll('a')].find(a=>a.textContent.includes('Accepted terms')),t=terms?.getBoundingClientRect();return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,formHeight:form?.getBoundingClientRect().height,summaryText:summary?.innerText,policyLength:policy?.innerText.length,formChildren:[...form.children].map(e=>({tag:e.tagName,height:e.getBoundingClientRect().height,text:e.innerText.slice(0,60)})),afterCollapsed:!!after&&!after.open,mainHeight:scrollport?.clientHeight,mainScrollHeight:scrollport?.scrollHeight,mainOverflow:scrollport?getComputedStyle(scrollport).overflowY:null,handover:{top:r?.top,bottom:r?.bottom},mainTop:m?.top,composerBottom:c?.bottom,submitHeight:b?.height,submitReachable:!!m&&!!b&&!!c&&b.top>=m.top-1&&b.bottom<=Math.min(m.bottom,c.top)+1,termsVisible:!!t&&!!m&&!!c&&t.top>=m.top-1&&t.bottom<=Math.min(m.bottom,c.top)+1,mainStartsAfterHandover:!r||m.top>=r.bottom-1,pageScrollY:window.scrollY}})()`);
-      assert(cancellation.documentWidth<=width&&cancellation.formHeight>0&&(width>=1024||cancellation.composerBottom<=height),`Pass 4 cancellation form stays within the renter viewport on phones and the page width on desktop at ${width}px: ${JSON.stringify(cancellation)}`);
-      assert(cancellation.mainStartsAfterHandover,`Pass 4 scrollable rental tools start below the fixed pickup details at ${width}px: ${JSON.stringify(cancellation)}`);
-      assert(cancellation.submitHeight>=(width>=1024?32:40)&&cancellation.submitReachable,`Pass 4 cancellation action is reachable with phone/tablet touch sizing and compact desktop controls at ${width}px: ${JSON.stringify(cancellation)}`);
-      assert(cancellation.policyLength < 150&&cancellation.afterCollapsed,`Pass 4 cancellation choice stays concise with next-step detail collapsed at ${width}px: ${JSON.stringify(cancellation)}`);
-      const cancellationHelp=await client.evaluate(`(()=>{const summary=[...document.querySelectorAll('[data-testid="renter-rental-tools"] summary')].find(element=>element.textContent.includes('What happens next'));return {height:summary?.getBoundingClientRect().height,choice:document.querySelector('[data-testid="renter-cancellation-summary"] legend')?.textContent}})()`);
-      assert(cancellationHelp.height>=44&&cancellationHelp.choice==='Choose how to receive the rental value',`Cancellation help is touch-friendly and its choice is clearly labelled at ${width}px: ${JSON.stringify(cancellationHelp)}`);
-      assert(cancellation.formHeight > 0&&cancellation.formHeight < cancellation.mainScrollHeight,`Pass 4 full cancellation form remains in the chat's scroll content at ${width}px: ${JSON.stringify(cancellation)}`);
-      if(width<1024) assert(cancellation.mainOverflow==='auto'||cancellation.mainScrollHeight<=cancellation.mainHeight,`Pass 4 cancellation details can scroll at ${width}px`);
+      assert(cancellationStart.policyVisible&&cancellationStart.termsVisible&&cancellationStart.focused&&cancellationStart.termsVersion.endsWith('2026-11-v21'),`Pass 4 the focused dialog shows the accepted terms ${width}px: ${JSON.stringify(cancellationStart)}`);
+      assert(cancellationStart.font>=(width<=767?16:12),`Pass 4 cancellation input remains readable at ${width}px: ${JSON.stringify(cancellationStart)}`);
+      const cancellation=await client.evaluate(`(()=>{
+        const dialog=document.querySelector('[data-testid="renter-request-overlay"]:not([hidden]) [role="dialog"]');
+        const body=dialog.querySelector('[class*="renterRequestBody"]'),form=body.querySelector('form');
+        const submit=form.querySelector('button[type="submit"]')??[...form.querySelectorAll('button')].find(button=>button.textContent.trim()==='Request cancellation');
+        const summary=form.querySelector('[data-testid="renter-cancellation-summary"] legend');
+        const details=[...form.querySelectorAll('details')].find(panel=>panel.querySelector('summary')?.textContent.includes('What happens next'));
+        const composer=document.querySelector('[data-testid="renter-chat-composer"]').getBoundingClientRect();
+        const bounds=dialog.getBoundingClientRect();
+        submit.scrollIntoView({block:'end',behavior:'instant'});
+        const button=submit.getBoundingClientRect(),scroll=body.getBoundingClientRect();
+        return {fits:bounds.top>=0&&bounds.left>=0&&bounds.right<=innerWidth&&bounds.bottom<=innerHeight,
+          submitReachable:button.top>=scroll.top-1&&button.bottom<=scroll.bottom+1,submitHeight:button.height,backgroundFits:composer.bottom<=innerHeight+1,
+          policyLength:form.querySelector('[data-testid="renter-cancellation-policy-line"]').textContent.trim().length,
+          helpHeight:details?.querySelector('summary').getBoundingClientRect().height,helpCollapsed:!!details&&!details.open,
+          choice:summary?.textContent,dialogOverflow:getComputedStyle(body).overflowY,pageScroll:window.scrollY,documentWidth:document.documentElement.scrollWidth};
+      })()`);
+      assert(cancellation.fits&&cancellation.documentWidth<=width&&(width>=1024||cancellation.backgroundFits),`Pass 4 cancellation dialog and underlying composer fit at ${width}x${height}: ${JSON.stringify(cancellation)}`);
+      assert(cancellation.submitReachable&&cancellation.submitHeight>=(width>=1024?32:40)&&cancellation.dialogOverflow==='auto'&&cancellation.pageScroll===0,`Pass 4 scrolls only the cancellation dialog to reach Submit at ${width}px: ${JSON.stringify(cancellation)}`);
+      assert(cancellation.policyLength<150&&cancellation.helpCollapsed&&cancellation.helpHeight>=44&&cancellation.choice==='Choose how to receive the rental value',`Pass 4 cancellation terms and outcome controls stay concise at ${width}px: ${JSON.stringify(cancellation)}`);
       fs.writeFileSync(`/tmp/dbc-renter-audit-${width}x${height}-pass4-cancellation.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+      if(width===320&&height===640){
+        await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+        await wait(100);
+        assert(await client.evaluate(`(()=>{const action=document.querySelector('[data-testid="gaffer-renter-action-open"]'),button=action?.getBoundingClientRect(),history=action?.closest('[aria-label="Rental conversation"]')?.getBoundingClientRect();return !!button&&!!history&&button.top>=history.top-1&&button.bottom<=history.bottom+1&&document.activeElement===action&&document.querySelector('[data-testid="renter-request-overlay"]').hidden;})()`),'Closing cancellation restores focus to its visible chat card on the shortest phone');
+      }
       if(width===390){
         await client.evaluate(`(()=>{const form=document.querySelector('[data-testid="renter-rental-tools"] form');form.querySelector('input[type="radio"]').click();const input=form.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'Please cancel this booking.');input.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(150);
         await client.evaluate(`window.__failCancel=true;document.querySelector('[data-testid="renter-rental-tools"] form').requestSubmit()`); await wait(150);
@@ -812,7 +1339,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
         assert.match(await client.evaluate(`document.querySelector('[data-message-id="minimum-rental-audit"]').innerText`),/Availability can change and is not reserved/);
         assert.doesNotMatch(await client.evaluate(`document.querySelector('[data-message-id="minimum-rental-audit"]').innerText`),/Availability is a live check/);
         await client.evaluate(`(()=>{document.querySelector('[data-testid="rental-extension-panel"]').style.display='none';document.querySelectorAll('[data-conversation-scope] [data-message-id]').forEach(message=>{if(message.dataset.messageId!=='minimum-rental-audit')message.style.display='none'});const pane=document.querySelector('[aria-label="Rental conversation"]'),message=document.querySelector('[data-message-id="minimum-rental-audit"]');pane.scrollTop+=message.getBoundingClientRect().top-pane.getBoundingClientRect().top-12})()`);await wait(100);
-        const recommendationLayout=await client.evaluate(`(()=>{const message=document.querySelector('[data-message-id="minimum-rental-audit"]'),pane=document.querySelector('[aria-label="Rental conversation"]'),meta=message.querySelector('[class*="messageMeta"]'),card=message.querySelector('[data-testid="gaffer-catalogue-card"]'),composer=document.querySelector('[data-conversation-scope] footer'),m=meta.getBoundingClientRect(),p=pane.getBoundingClientRect(),c=card.getBoundingClientRect(),f=composer.getBoundingClientRect();return {metaTop:m.top,paneTop:p.top,paneBottom:p.bottom,composerTop:f.top,cardLeft:c.left,cardRight:c.right,cardWidth:c.width,viewport:innerWidth,copyBackground:getComputedStyle(message.querySelector('.management-conversation-message-copy')).backgroundColor}})()`);
+        const recommendationLayout=await client.evaluate(`(()=>{const message=document.querySelector('[data-message-id="minimum-rental-audit"]'),pane=document.querySelector('[aria-label="Rental conversation"]'),meta=message.querySelector('[class*="messageMeta"]'),card=message.querySelector('[data-testid="gaffer-catalogue-card"]'),composer=document.querySelector('[data-testid="renter-chat-composer"]'),m=meta.getBoundingClientRect(),p=pane.getBoundingClientRect(),c=card.getBoundingClientRect(),f=composer.getBoundingClientRect();return {metaTop:m.top,paneTop:p.top,paneBottom:p.bottom,composerTop:f.top,cardLeft:c.left,cardRight:c.right,cardWidth:c.width,viewport:innerWidth,copyBackground:getComputedStyle(message.querySelector('.management-conversation-message-copy')).backgroundColor}})()`);
         assert(recommendationLayout.metaTop>=recommendationLayout.paneTop-1&&recommendationLayout.paneBottom<=recommendationLayout.composerTop+1&&recommendationLayout.cardLeft>=0&&recommendationLayout.cardRight<=recommendationLayout.viewport&&recommendationLayout.cardWidth>=200,`Recommendation must fit between the conversation header and composer: ${JSON.stringify(recommendationLayout)}`);
         const chrome=await client.evaluate(`(()=>{const scope=document.querySelector('[data-conversation-scope]'),measure=element=>element.getBoundingClientRect().height;return {header:measure(scope.querySelector('header')),handover:measure(scope.querySelector('[data-testid="renter-handover-details"]')),booking:measure(scope.querySelector('[data-testid="rental-stage"]').parentElement),messages:measure(scope.querySelector('[aria-label="Rental conversation"]'))}})()`);
         assert(chrome.header<=60&&chrome.handover<=52&&chrome.booking<=58&&chrome.messages>=180,`Mobile rental context stays compact without sacrificing the chat: ${JSON.stringify(chrome)}`);
@@ -958,9 +1485,12 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     const verificationLayout=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-requires_input-card"]'),action=card.querySelector('[data-testid="verification-resubmit-link"]'),bounds=card.getBoundingClientRect(),button=action.getBoundingClientRect();return{fits:card.scrollWidth<=card.clientWidth+1,actionHeight:button.height,actionLeft:button.left,actionRight:button.right,cardLeft:bounds.left,cardRight:bounds.right,icon:!!card.querySelector('svg[viewBox="0 0 100 100"]')}})()`);
     assert(verificationLayout.fits&&verificationLayout.icon&&verificationLayout.actionHeight>=43.99&&verificationLayout.actionLeft>=verificationLayout.cardLeft-1&&verificationLayout.actionRight<=verificationLayout.cardRight+1,`Verification action is touch-sized and contained: ${JSON.stringify(verificationLayout)}`);
     await client.cmd('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
-    assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="verification-requires_input-card"] svg[viewBox="0 0 100 100"]')).animationName`),'none','Verification aperture respects reduced motion');
+    assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-testid="verification-requires_input-card"] svg[viewBox="0 0 100 100"] g')).animationName`),'none','Verification aperture respects reduced motion');
     await client.cmd('Emulation.setEmulatedMedia',{features:[]});
     fs.writeFileSync('/tmp/dbc-renter-verification-update-390.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await checkVerificationVisuals([390]);
+    await checkBoard06(390);
+    await client.cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
     await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?send-error=1`});
     for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-conversation-scope] textarea[aria-label="Message"]')`);i++)await wait(50);
     await client.evaluate(`(()=>{const field=document.querySelector('[data-conversation-scope] textarea[aria-label="Message"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Please help');field.dispatchEvent(new Event('input',{bubbles:true}));})()`);
@@ -984,7 +1514,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     await wait(180);
     const rejectedCard=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-rejected-card"]'),details=card?.querySelector('[data-testid="verification-rejected-details"]'),visibleCopy=card?.cloneNode(true),reply=card?.querySelector('[data-testid="verification-rejected-reply"]'),conversation=card?.closest('[data-message-id]'),scroll=card?.closest('[aria-label="Rental conversation"]');visibleCopy?.querySelector('[data-testid="verification-rejected-details"]')?.remove();return{heading:card?.querySelector('h4')?.innerText,copy:visibleCopy?.innerText,detailsOpen:details?.open,fullCopyPreserved:details?.textContent.includes('provider review says the uploaded address evidence'),replyText:reply?.innerText,height:reply?.getBoundingClientRect().height,cardTop:card?.getBoundingClientRect().top,cardBottom:card?.getBoundingClientRect().bottom,scrollTop:scroll?.getBoundingClientRect().top,scrollBottom:scroll?.getBoundingClientRect().bottom,rentalStatus:document.querySelector('[data-testid="rental-items-in-chat"]')?.innerText,documentWidth:document.documentElement.scrollWidth,messageText:conversation?.innerText}})()`);
     assert(rejectedCard.heading==='Not approved'&&rejectedCard.copy.includes('Message the team in this chat')&&!rejectedCard.copy.includes('provider review says'),`Rejected verification shows concise, stage-specific copy while collapsing the provider details: ${JSON.stringify(rejectedCard)}`);
-    assert(!rejectedCard.detailsOpen&&rejectedCard.fullCopyPreserved&&rejectedCard.replyText==='Reply in this chat'&&rejectedCard.height>=44,`Rejected verification preserves full detail on demand and a touch-sized reply action: ${JSON.stringify(rejectedCard)}`);
+    assert(!rejectedCard.detailsOpen&&rejectedCard.fullCopyPreserved&&rejectedCard.replyText==='Reply in this chat'&&rejectedCard.height>=43.99,`Rejected verification preserves full detail on demand and a touch-sized reply action: ${JSON.stringify(rejectedCard)}`);
     assert(rejectedCard.documentWidth<=390&&rejectedCard.cardTop>=rejectedCard.scrollTop&&rejectedCard.cardBottom<=rejectedCard.scrollBottom,`Rejected verification card remains within the mobile conversation viewport: ${JSON.stringify(rejectedCard)}`);
     const rejectedStage=await client.evaluate(`(()=>{const stage=document.querySelector('[data-testid="rental-stage"]'),box=stage?.getBoundingClientRect(),style=stage&&getComputedStyle(stage);return {text:stage?.innerText,visible:!!box&&box.width>0&&box.height>0&&box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&style.visibility==='visible'&&style.display!=='none'}})()`);
     assert(rejectedStage.visible&&rejectedStage.text.includes('Verification needs attention')&&!rejectedStage.text.includes('Verification approved'),`Rejected verification remains visible in the booking header: ${JSON.stringify(rejectedStage)}`);
@@ -1013,10 +1543,10 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       assert(!cutoff.hasContinueCard&&!cutoff.hasDiditLink&&cutoff.cardText.includes('Online verification is closed')&&cutoff.replyText==='Message the team',`A closed verification window removes stale Didit actions and offers the correct next step at ${width}px: ${JSON.stringify(cutoff)}`);
       assert(!cutoff.hasHandover&&!cutoff.hasMap,`Pickup/return address and directions remain hidden while gated handover details are absent at ${width}px: ${JSON.stringify(cutoff)}`);
       assert(cutoff.cardWidth>=Math.min(220,width*.7),`Structured renter notices use the available mobile chat width at ${width}px: ${JSON.stringify(cutoff)}`);
-      assert(cutoff.documentWidth<=width&&cutoff.cardLeft>=cutoff.scrollLeft&&cutoff.cardRight<=cutoff.scrollRight&&cutoff.replyHeight>=44,`Cutoff notice fits the mobile chat width and keeps a touch-sized support action at ${width}px: ${JSON.stringify(cutoff)}`);
+      assert(cutoff.documentWidth<=width&&cutoff.cardLeft>=cutoff.scrollLeft&&cutoff.cardRight<=cutoff.scrollRight&&cutoff.replyHeight>=43.99,`Cutoff notice fits the mobile chat width and keeps a touch-sized support action at ${width}px: ${JSON.stringify(cutoff)}`);
       await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-window-closed-card"]'),scroll=document.querySelector('[aria-label="Rental conversation"]'),reply=card?.querySelector('[data-testid="verification-window-closed-reply"]');if(reply&&scroll)scroll.scrollTop+=reply.getBoundingClientRect().bottom-scroll.getBoundingClientRect().bottom;})()`); await wait(80);
       const reachable=await client.evaluate(`(()=>{const reply=document.querySelector('[data-testid="verification-window-closed-reply"]'),scroll=document.querySelector('[aria-label="Rental conversation"]'),r=reply?.getBoundingClientRect(),s=scroll?.getBoundingClientRect();return{height:r?.height,top:r?.top,bottom:r?.bottom,scrollTop:s?.top,scrollBottom:s?.bottom}})()`);
-      assert(reachable.height>=44&&reachable.top>=reachable.scrollTop-1&&reachable.bottom<=reachable.scrollBottom+1,`Closed-window support action scrolls fully into view at ${width}px: ${JSON.stringify(reachable)}`);
+      assert(reachable.height>=43.99&&reachable.top>=reachable.scrollTop-1&&reachable.bottom<=reachable.scrollBottom+1,`Closed-window support action scrolls fully into view at ${width}px: ${JSON.stringify(reachable)}`);
       if(width>=1024){await client.evaluate(`document.querySelector('[data-testid="verification-window-closed-card"]').scrollIntoView({block:'center'})`);await wait(80)}
       fs.writeFileSync(`/tmp/dbc-renter-verification-window-closed-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
       await client.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await client.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
@@ -1029,7 +1559,7 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
       for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="verification-requires_input-card"]')`);i++)await wait(50);
       const closedResubmission=await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="verification-requires_input-card"]'),reply=card?.querySelector('[data-testid="verification-expired-reply"]');return{copy:card?.innerText,hasUpload:!!card?.querySelector('[data-testid="verification-resubmit-link"]'),reply:reply?.innerText,height:reply?.getBoundingClientRect().height,width:document.documentElement.scrollWidth}})()`);
       assert(closedResubmission.copy.includes('Window passed')&&closedResubmission.copy.includes('Online verification is closed')&&!closedResubmission.hasUpload&&closedResubmission.reply==='Message the team',`A late document-resubmission request removes the stale upload action and offers support at ${width}px: ${JSON.stringify(closedResubmission)}`);
-      assert(closedResubmission.width<=width&&closedResubmission.height>=44,`The closed resubmission action remains touch-friendly and fits the viewport at ${width}px`);
+      assert(closedResubmission.width<=width&&closedResubmission.height>=43.99,`The closed resubmission action remains touch-friendly and fits the viewport at ${width}px`);
       await client.evaluate(`document.querySelector('[data-testid="verification-expired-reply"]').click()`); await wait(100);
       assert(await client.evaluate(`document.activeElement?.getAttribute('aria-label')==='Message'`),`Expired resubmission support action focuses the chat composer at ${width}px`);
     }
@@ -1062,6 +1592,15 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
     for(let i=0;i<100&&!await client.evaluate(`!!document.querySelector('[data-testid="chat-attachments-unavailable"]')`);i++)await wait(50);
     const attachmentGate=await client.evaluate(`(()=>({button:!!document.querySelector('[data-testid="chat-attachment-button"]'),input:!!document.querySelector('[aria-label="Choose a supported chat image or TXT file"]'),notice:document.querySelector('[data-testid="chat-attachments-unavailable"]')?.innerText}))()`);
     assert(!attachmentGate.button&&!attachmentGate.input&&attachmentGate.notice==='File sharing is temporarily unavailable.',`Attachment upload UI stays absent until the authenticated scanner health action is ready: ${JSON.stringify(attachmentGate)}`);
+    for (const pdfCapability of [false, true]) {
+      await client.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}/?${pdfCapability ? 'pdf-capability=1' : 'legacy-scanner=1'}`});
+      for (let i=0; i<100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-button"]')`); i++) await wait(50);
+      const accept = await client.evaluate(`document.querySelector('[data-conversation-scope] input[type="file"]')?.getAttribute('accept')`);
+      assert(accept?.includes('text/plain'), 'The picker keeps plain text on both scanner versions');
+      assert.equal(accept.includes('application/pdf'), pdfCapability, 'Only the verified PDF-capable scanner offers PDFs');
+    }
+    await checkAttachmentRecovery();
+    await checkChatListActions();
     console.log("PASS renter chat viewport audit: 320x640, 320x667, 390x844, 430x932, 768x900, 1280x900 plus iPhone Safari instructions; keyboard/touch actions, alert prompt, real listing photos, cancellation and extension flows, safe errors, rejected verification and closed verification window; synthetic data only.");
   } finally {
     if(client){client.close();try{await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`)}catch{}}

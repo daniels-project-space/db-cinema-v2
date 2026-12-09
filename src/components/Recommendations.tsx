@@ -12,13 +12,14 @@ import { useCart } from "@/components/cart/CartProvider";
 import { useCheckoutStatus } from "@/components/cart/CheckoutStatus";
 import { useAccount } from "@/components/account/AccountProvider";
 import { addDaysIso, rentalDayMs as dayMs } from "@/lib/dates";
-import { rentalPricingDays } from "../../shared/rentalDuration";
+import { assertMinimumRentalDays, rentalPricingDays } from "../../shared/rentalDuration";
 import { IconCheck, IconPlus } from "@/components/icons";
 import { quoteWhileRentalCheckoutEnabled } from "../../shared/checkoutQuoteGate";
 import { checkoutQuoteError } from "../../shared/checkoutQuoteError";
+import { stockDisplayState } from "@/lib/stockDisplayState";
 
-type PricedRecommendation = { id: string; total: number; dailyRate: number };
-type RecommendationPreview = { key: string; items: PricedRecommendation[]; total: number; saving: number; days: number };
+type PricedRecommendation = { id: string; total: number; perDay: number };
+type RecommendationPreview = { key: string; items: PricedRecommendation[]; total: number; saving: number; days: number; usesMinimumRate: boolean };
 
 export function Recommendations({
   slug,
@@ -26,12 +27,14 @@ export function Recommendations({
   end,
   days,
   title = "Frequently rented together",
+  onChooseDates,
 }: {
   slug?: string;
   start: string | null;
   end: string | null;
   days: number;
   title?: string;
+  onChooseDates?: () => void;
 }) {
   const cart = useCart();
   const checkout = useCheckoutStatus("rental");
@@ -58,9 +61,8 @@ export function Recommendations({
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const listing=useQuery(api.catalog.getListingBySlug,slug?{slug}:"skip");
-  const reference=cart.items.find(item=>(!slug||item.slug===slug)&&item.start===start&&item.end===end&&item.pickupTime&&item.returnTime);
   const types=[...new Set(seeds.map(r=>r.itemType??"accessory"))];
-  const live:any=useLiveRecommendations(types.length?{groups:types.map(type=>({key:type,types:[type],...liveWindow({start,end,pickupTime:reference?.pickupTime,returnTime:reference?.returnTime})})),basket:stockLines(cart.items),selectedIds:listing&&!cartIds.includes(listing._id)?[listing._id]:[]}:null);
+  const live:any=useLiveRecommendations(types.length?{groups:types.map(type=>({key:type,types:[type],...liveWindow({start,end})})),basket:stockLines(cart.items),selectedIds:listing&&!cartIds.includes(listing._id)?[listing._id]:[]}:null);
   const recs:any[]=[];
   if(live){
     const groups=types.map(type=>live.groups[type]?.options??[]);
@@ -76,32 +78,42 @@ export function Recommendations({
 
   const haveDates = !!(start && end && days > 0);
   const offerEnd = haveDates ? addDaysIso(end!, extraDays) : null;
-  const offerDays = haveDates ? rentalPricingDays(dayMs(start!), dayMs(offerEnd!), reference?.pickupTime, reference?.returnTime) : days;
+  const offerDays = haveDates ? rentalPricingDays(dayMs(start!), dayMs(offerEnd!)) : days;
   const selectedRecs = recs.filter((r) => selected.has(r._id));
   const selectedKey = selectedRecs.map((r) => r._id).join(",");
   const basketAvailabilityLines = cart.items.map((item) => ({ listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), qty: 1, pickupTime: item.pickupTime || undefined, returnTime: item.returnTime || undefined }));
-  const selectedAvailability = useQuery(api.availability.forCart, haveDates && offerEnd && selectedRecs.length ? { items: [...basketAvailabilityLines, ...selectedRecs.map((r) => ({ listingId: r._id as any, start: dayMs(start!), end: dayMs(offerEnd), qty: 1, pickupTime: reference?.pickupTime, returnTime: reference?.returnTime }))] } : "skip");
-  const availabilityStamp = JSON.stringify(selectedAvailability ?? null);
-  const quoteKey = JSON.stringify({ checkoutEnabled, selectedKey, start, offerEnd, pickupTime: reference?.pickupTime, returnTime: reference?.returnTime, basket: cart.items.map((item) => [item.listingId, item.start, item.end, item.pickupTime, item.returnTime]), membership: cart.membership, promo: cart.promo, email: account.me?.email, token: account.token, availabilityStamp });
+  const kitHasRoom = cart.items.length + selectedRecs.length <= 100;
+  const selectedAvailability = useQuery(api.availability.forCartLines, haveDates && offerEnd && selectedRecs.length && kitHasRoom ? { items: [...basketAvailabilityLines, ...selectedRecs.map((r) => ({ listingId: r._id as any, start: dayMs(start!), end: dayMs(offerEnd), qty: 1 }))] } : "skip");
+  const availabilityStamp = JSON.stringify(selectedAvailability?.lines.slice(basketAvailabilityLines.length) ?? null);
+  const quoteKey = JSON.stringify({ checkoutEnabled, selected: selectedRecs.map(r => [r._id, r.minimumRentalDays]), start, offerEnd, basket: cart.items.map((item) => [item.listingId, item.start, item.end, item.pickupTime, item.returnTime]), membership: cart.membership, promo: cart.promo, email: account.me?.email, token: account.token, availabilityStamp });
   const latestQuoteKey = useRef(quoteKey);
   latestQuoteKey.current = quoteKey;
 
-  async function getPreview(items: any[], rentalEnd: string, requestKey: string, includeDailyBaseline: boolean) {
+  async function getPreview(items: any[], rentalEnd: string, requestKey: string, includeRateComparison: boolean) {
     await quoteWhileRentalCheckoutEnabled(checkout.enabled, async () => true);
-    const availabilityItems = [...cart.items.map((item) => ({ listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), qty: 1, pickupTime: item.pickupTime || undefined, returnTime: item.returnTime || undefined })), ...items.map((r) => ({
+    const rentalDays = rentalPricingDays(dayMs(start!), dayMs(rentalEnd));
+    const minimums = items.map(r => r.minimumRentalDays ?? 1);
+    items.forEach((r, index) => assertMinimumRentalDays(rentalDays, minimums[index], r.title));
+    if (basketAvailabilityLines.length + items.length > 100) throw new Error("Your kit has reached its item limit.");
+    const availabilityItems = [...basketAvailabilityLines, ...items.map((r) => ({
       listingId: r._id as any,
       start: dayMs(start!),
       end: dayMs(rentalEnd),
       qty: 1,
-      pickupTime: reference?.pickupTime,
-      returnTime: reference?.returnTime,
     }))];
     const checkAvailability = async () => {
-      const availability = await convex.query(api.availability.forCart, { items: availabilityItems });
-      const unavailable = items.find((r) => availability[String(r._id)]?.ok !== true);
-      if (unavailable) throw new Error(`${unavailable.title} is not available for those dates. Try another item or a shorter rental.`);
-      const unavailableBasketLine = cart.items.find((item) => availability[String(item.listingId)]?.ok !== true);
-      if (unavailableBasketLine) throw new Error(`Your basket availability changed for ${unavailableBasketLine.title}. Review your basket before adding more gear.`);
+      const availability = await convex.query(api.availability.forCartLines, { items: availabilityItems });
+      // Keep every cart line in the stock calculation, but evaluate the items
+      // being added. Checkout independently checks all retained requests.
+      for (const [index, item] of items.entries()) {
+        const state = stockDisplayState(availability.lines[basketAvailabilityLines.length + index]);
+        if (state === "checking" || state === "unknown") {
+          throw new Error("Stock check needs a refresh. Try again shortly.");
+        }
+        if (state !== "available") {
+          throw new Error(`${item.title} is not available for those dates. Try another item or a shorter rental.`);
+        }
+      }
     };
     await checkAvailability();
     const args = {
@@ -110,8 +122,6 @@ export function Recommendations({
         title: r.title,
         start: dayMs(start!),
         end: dayMs(rentalEnd),
-        pickupTime: reference?.pickupTime,
-        returnTime: reference?.returnTime,
         qty: 1,
         total: 0,
         deposit: r.depositAmount,
@@ -124,33 +134,36 @@ export function Recommendations({
       protection: "verify" as const,
     };
     const requestQuote = (quoteArgs: typeof args) => quoteWhileRentalCheckoutEnabled(checkout.enabled, () => priceQuote(quoteArgs));
-    const [quoted, daily] = await Promise.all([
+    const minimumItems = args.items.map((item, index) => ({ ...item, end: dayMs(addDaysIso(start!, minimums[index] - 1)) }));
+    const usesMinimumRate = minimums.some(minimum => minimum > 1);
+    const [quoted, baseline] = await Promise.all([
       requestQuote(args),
-      includeDailyBaseline
-        ? requestQuote({
-            ...args,
-            items: args.items.map((item) => ({ ...item, end: dayMs(start!), pickupTime: undefined, returnTime: undefined })),
-          })
+      includeRateComparison && minimums.some(minimum => minimum < rentalDays)
+        ? requestQuote({ ...args, items: minimumItems }).catch(() => null)
         : Promise.resolve(null),
     ]);
     const sameQuoteLines = (quoteItems: typeof quoted.items, requested: typeof args.items) =>
       quoteItems.length === requested.length && quoteItems.every((line, index) => {
         const input = requested[index];
         return String(line.listingId) === String(input.listingId) && line.start === input.start && line.end === input.end &&
-          (line.pickupTime ?? null) === (input.pickupTime ?? null) && (line.returnTime ?? null) === (input.returnTime ?? null) && !line.offerType;
+          !line.pickupTime && !line.returnTime && !line.offerType && Number.isFinite(line.total) && line.total >= 0 &&
+          Number.isFinite(line.dailyRate) && line.dailyRate >= 0;
       });
-    if (!sameQuoteLines(quoted.items, args.items) || (daily && !sameQuoteLines(daily.items, args.items.map((item) => ({ ...item, end: dayMs(start!), pickupTime: undefined, returnTime: undefined })))))
+    if (!sameQuoteLines(quoted.items, args.items))
       throw new Error("The live rental quote changed. Please select the items again.");
-    if (!includeDailyBaseline) await checkAvailability();
+    if (!includeRateComparison) await checkAvailability();
     const total = quoted.items.reduce((sum, item) => sum + item.total, 0);
-    const baseline = daily ? daily.items.reduce((sum, item) => sum + item.total, 0) * rentalPricingDays(dayMs(start!), dayMs(rentalEnd), reference?.pickupTime, reference?.returnTime) : total;
-    const saving = Math.max(0, Math.round((baseline - total) * 100) / 100);
+    const comparisonTotal = baseline && sameQuoteLines(baseline.items, minimumItems)
+      ? baseline.items.reduce((sum, item, index) => sum + item.total / minimums[index] * rentalDays, 0)
+      : total;
+    const saving = Math.max(0, Math.round((comparisonTotal - total) * 100) / 100);
     return {
       key: requestKey,
-      items: quoted.items.map((item, index) => ({ id: items[index]._id, total: item.total, dailyRate: item.dailyRate })),
+      items: quoted.items.map((item, index) => ({ id: items[index]._id, total: item.total, perDay: Math.round(item.total / rentalDays * 100) / 100 })),
       total,
       saving,
-      days: rentalPricingDays(dayMs(start!), dayMs(rentalEnd), reference?.pickupTime, reference?.returnTime),
+      days: rentalDays,
+      usesMinimumRate,
     } satisfies RecommendationPreview;
   }
 
@@ -185,7 +198,7 @@ export function Recommendations({
 
   useEffect(() => {
     setExtraDays(0);
-  }, [start, end, reference?.pickupTime, reference?.returnTime]);
+  }, [start, end]);
 
   if (recs.length === 0) return null;
 
@@ -208,7 +221,7 @@ export function Recommendations({
       if (result.items.length !== selectedRecs.length) throw new Error("The live quote could not be matched to all selected items.");
       const verifiedLines = selectedRecs.map((r) => {
         const line = result.items.find((item) => item.id === r._id);
-        if (!line || !Number.isFinite(line.total) || line.total < 0 || !Number.isFinite(line.dailyRate) || line.dailyRate < 0) throw new Error(`The price for ${r.title} could not be verified.`);
+        if (!line || !Number.isFinite(line.total) || line.total < 0 || !Number.isFinite(line.perDay) || line.perDay < 0) throw new Error(`The price for ${r.title} could not be verified.`);
         return {
           listingId: r._id,
           slug: r.slug,
@@ -216,17 +229,17 @@ export function Recommendations({
           heroImage: r.heroImage,
           start: start!,
           end: offerEnd,
-          pickupTime: reference?.pickupTime,
-          returnTime: reference?.returnTime,
           days: result.days,
-          perDay: line.dailyRate,
+          perDay: line.perDay,
           total: line.total,
           deposit: r.depositAmount,
+          minimumRentalDays: r.minimumRentalDays,
         };
       });
       if (!await cart.addManyAsync(verifiedLines)) throw new Error("Could not add these items. Check your basket and try again.");
       setSelected(new Set());
       setExtraDays(0);
+      if (slug) cart.open();
     } catch (reason) {
       if (mounted.current) setAddError(checkoutQuoteError(reason, "Could not add the selected items. Please try again."));
     } finally {
@@ -240,9 +253,10 @@ export function Recommendations({
       <div className="hud-label mb-2 !text-accent-400/90">Complete your kit</div>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="font-display text-2xl font-bold text-white/90">{title}</h2>
-        <button
-          onClick={() => void addSelected()}
-          disabled={!checkoutEnabled || selected.size === 0 || !haveDates || quoteLoading || adding || preview?.key !== quoteKey || !!quoteError}
+        <button type="button"
+          onClick={!haveDates ? onChooseDates : () => void addSelected()}
+          aria-controls={!haveDates && onChooseDates ? "rental-booking-panel" : undefined}
+          disabled={!checkoutEnabled || (!haveDates ? !onChooseDates : selected.size === 0 || quoteLoading || adding || preview?.key !== quoteKey || !!quoteError)}
           className="btn-primary px-5 py-2 text-sm"
         >
           {!checkoutEnabled ? "Checkout paused" : !haveDates ? "Pick dates to add" : adding ? "Checking & adding…" : quoteLoading && selected.size ? "Checking live price…" : `Add ${selected.size || ""} to kit`.trim()}
@@ -255,12 +269,12 @@ export function Recommendations({
           <p className="mt-0.5 text-[11px] text-white/50">Extend selected add-ons; live pricing and availability update together.</p>
         </div>
         <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/20 p-1">
-          <button type="button" aria-label="Shorten add-on rental by one day" data-testid="recommendation-day-minus" disabled={extraDays <= 0 || adding} onClick={() => setExtraDays((value) => Math.max(0, value - 1))} className="grid h-8 w-8 place-items-center rounded-full text-lg text-white/75 transition hover:bg-white/10 disabled:opacity-35">−</button>
+          <button type="button" aria-label="Shorten add-on rental by one day" data-testid="recommendation-day-minus" disabled={extraDays <= 0 || adding} onClick={() => setExtraDays((value) => Math.max(0, value - 1))} className="grid h-11 w-11 place-items-center rounded-full text-lg text-white/75 transition hover:bg-white/10 disabled:opacity-35">−</button>
           <span className="min-w-[5.5rem] text-center text-xs font-medium text-white" data-testid="recommendation-rental-days">{offerDays} day{offerDays === 1 ? "" : "s"}</span>
-          <button type="button" aria-label="Extend add-on rental by one day" data-testid="recommendation-day-plus" disabled={adding} onClick={() => setExtraDays((value) => value + 1)} className="grid h-8 w-8 place-items-center rounded-full text-lg text-accent-200 transition hover:bg-accent-300/10 disabled:opacity-35">+</button>
+          <button type="button" aria-label="Extend add-on rental by one day" data-testid="recommendation-day-plus" disabled={adding} onClick={() => setExtraDays((value) => value + 1)} className="grid h-11 w-11 place-items-center rounded-full text-lg text-accent-200 transition hover:bg-accent-300/10 disabled:opacity-35">+</button>
         </div>
         {selectedRecs.length > 0 && <div className="w-full border-t border-white/[.08] pt-2 text-xs" aria-live="polite" data-testid="recommendation-duration-quote" data-total={preview?.key === quoteKey ? preview.total : undefined} data-saving={preview?.key === quoteKey ? preview.saving : undefined}>
-          {quoteLoading ? <span className="text-white/55">Checking the live multi-day price…</span> : quoteError ? <span className="text-amber-200">{quoteError}</span> : preview?.key === quoteKey ? <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-white/70"><span>{preview.days}-day gear subtotal · <strong className="text-white">{formatGbp(preview.total)}</strong></span>{preview.saving > 0 && <span className="font-medium text-emerald-200">Save {formatGbp(preview.saving)} vs daily rate</span>}<span className="w-full text-white/50">Basket discounts and fees are calculated at checkout.</span></span> : <span className="text-white/55">Select an item to check its live price.</span>}
+          {quoteLoading ? <span className="text-white/55">Checking the live multi-day price…</span> : quoteError ? <span className="text-amber-200">{quoteError}</span> : preview?.key === quoteKey ? <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-white/70"><span>{preview.days}-day gear subtotal · <strong className="text-white">{formatGbp(preview.total)}</strong></span>{preview.saving > 0 && <span className="font-medium text-emerald-200">Save {formatGbp(preview.saving)} vs {preview.usesMinimumRate ? "the shortest hire rate" : "daily rate"}</span>}<span className="w-full text-white/50">Basket discounts and fees are calculated at checkout.</span></span> : <span className="text-white/55">Select an item to check its live price.</span>}
         </div>}
       </div>}
       {addError && <p role="alert" className="mt-3 text-xs text-amber-200">{addError}</p>}
@@ -294,7 +308,7 @@ export function Recommendations({
                 </span>
                 <span className="line-clamp-2 text-xs text-white/70">{r.title}</span>
                 <span className="mt-auto pt-1 text-sm text-accent-400">
-                  {quotedItem ? <>{formatGbp(quotedItem.dailyRate)}<span className="text-xs text-white/35">/day</span><span className="ml-1 text-xs text-white/55">· {formatGbp(quotedItem.total)} total</span></> : <>{formatRate(r.pricing.daily)}<span className="text-xs text-white/35">/day</span></>}
+                  {quotedItem ? <>{formatGbp(quotedItem.perDay)}<span className="text-xs text-white/35">/day</span><span className="ml-1 text-xs text-white/55">· {formatGbp(quotedItem.total)} total</span></> : <>{formatRate(r.pricing.daily)}<span className="text-xs text-white/35">/day</span></>}
                 </span>
               </div>
             </button>

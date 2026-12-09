@@ -720,6 +720,35 @@ function holdDamageSelection(booking, claimItemKey = "legacy:0:0") {
   assert.equal(cardHoldTransient.depositHoldStatus, "released");
   assert.equal(cardHoldTransient.lateFeeAmount, 0);
 
+  const holdAlerts = async booking => (await db.query("admin_notifications").collect())
+    .filter(notice => notice.bookingId === booking._id && notice.title === "Card hold release needs attention");
+  for (const version of [policy.CARD_HOLD_SECURITY_POLICY_VERSION, policy.LEGACY_TEN_PERCENT_HOLD_POLICY]) {
+    const stuck = manualHoldRental();
+    stuck.securityPolicyVersion = version;
+    const intent = intents.get(stuck.stripeDepositIntentId);
+    intent.status = "processing";
+    const providerWrites = { cancellations: cancelCalls.length, captures: captureCalls.length, refunds: refundCalls.length, claims: securityClaimCalls.length };
+    await assert.rejects(checkout.markReturned.handler(ctx, selection(stuck)), /still processing/);
+    assert(stuck.returnDecision);
+    assert(scheduled.some(([, ref, args]) => ref === "checkout.recoverDepositReturn" && args.bookingId === stuck._id && args.attempt === 0));
+    await checkout.recoverDepositReturn.handler(ctx, { bookingId: stuck._id, attempt: 0 });
+    assert.equal((await holdAlerts(stuck)).length, 0, `${version} keeps a transient hold stall in automatic recovery`);
+    const jobsBeforeExhaustion = scheduled.length;
+    for (let replay = 0; replay < 2; replay++) {
+      await checkout.recoverDepositReturn.handler(ctx, { bookingId: stuck._id, attempt: 5 });
+    }
+    const alerts = await holdAlerts(stuck);
+    assert.equal(alerts.length, 1, `${version} surfaces one owner alert when automatic hold recovery exhausts`);
+    assert.equal(alerts[0].accountId, stuck.accountId);
+    assert.equal(stuck.status, "active");
+    assert.equal(intent.status, "processing");
+    assert(!scheduled.slice(jobsBeforeExhaustion).some(([, ref]) => ref === "checkout.recoverDepositReturn"));
+    assert.deepEqual({ cancellations: cancelCalls.length, captures: captureCalls.length, refunds: refundCalls.length, claims: securityClaimCalls.length }, providerWrites);
+  }
+  const unavailableProjection = { ...ctx, runQuery: async () => { throw Error("Synthetic return projection unavailable"); } };
+  await checkout.recoverDepositReturn.handler(unavailableProjection, { bookingId: cardHoldTransient._id, attempt: 5 });
+  assert.equal((await holdAlerts(cardHoldTransient)).length, 0, "A stale retry cannot alert once the hold and return statement are settled");
+
   const savedCardClaimHold = rental(0);
   savedCardClaimHold.securityPolicyVersion = policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
   savedCardClaimHold.savedCardLimit = 50;

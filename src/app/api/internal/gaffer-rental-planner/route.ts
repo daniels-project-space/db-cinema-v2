@@ -60,7 +60,12 @@ export async function POST(request: Request) {
       channel: "rental-planner",
       messages: data.messages.map(message => ({ role: message.sender === "renter" ? "user" : "assistant", content: message.text })),
     }, { booking: { _id: data.bookingId, status: data.status, lineItems: data.lines } });
-    return Response.json({ enquiry: result.enquiry ?? null, cards: result.cards, generation: data.generation }, { headers: { "Cache-Control": "no-store" } });
+    return Response.json({
+      enquiry: result.enquiry ?? null,
+      cards: result.cards,
+      generation: data.generation,
+      ...(result.quoteClarification ? { quoteClarification: result.quoteClarification } : {}),
+    }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return Response.json({ error: "Planner unavailable" }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }

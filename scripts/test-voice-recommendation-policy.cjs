@@ -13,6 +13,7 @@ const canonicalVoicePricing=item=>item.pricing?Object.fromEntries(quote(item.pri
 const {rentalPricingDays}=load('shared/rentalDuration.ts');
 const {weekendDays}=load('shared/membership.ts');
 const rentalBenefits=load('shared/rentalBenefits.ts');
+const {cartReplacementSnapshot}=load('shared/cartReplacementSet.ts');
 const listing=data=>put('listings',{active:true,category:'Lenses',stockMappingStatus:'complete',pricing:{daily:20},r2Images:['https://example.invalid/item.jpg'],...data});
 const camera=listing({slug:'fx3',title:'Sony FX3 and 24–70mm GM lens',category:'Cameras',itemType:'camera-body',specs:{mount:'E',coverage:'ff',includesLens:true,lensFocal:'24-70'},components:[{inventoryUnitId:'body',qty:1},{inventoryUnitId:'gm',qty:1}]});
 const djiOne=listing({slug:'dji-mic-1',title:'DJI Mic 1 Wireless Set',category:'Audio',itemType:'wireless-mic',minimumRentalDays:2,inventoryFacts:{owned:true,contents:['1 × DJI Mic 1 wireless set']},components:[{inventoryUnitId:'dji1',qty:1}]});
@@ -22,19 +23,26 @@ listing({...wide,_id:'wide-alias',components:wide.components});
 listing({slug:'wrong',title:'Sony 16-35mm RF lens',itemType:'lens',demandScore:1000,specs:{mount:'RF',coverage:'ff'},components:[{inventoryUnitId:'wrong',qty:1}]});
 const recommend=load('convex/voiceCatalog.ts').recommend;
 const cart={items:[{key:'fx3-line',listingId:camera._id,title:camera.title,start:'2026-11-20',end:'2026-11-22',days:3,perDay:20,total:60,deposit:50}],membership:null,promo:null,count:1,subtotal:60,depositTotal:100,close(){},open(){},has(id){return this.items.some(i=>i.listingId===id)}};
-let stockCalls=[],cartStockCalls=[],recommendArgs,cartStockMode='available',listingStockMode='available',priceQuoteMode='available',searchMode='single',removed=[],added=[],cartShareCalls=[],accountSetupCalls=[],priceQuoteCalls=[],priceQuoteBenefits=[],accountState={};
+let stockCalls=[],cartStockCalls=[],recommendArgs,cartStockMode='available',listingStockMode='available',priceQuoteMode='available',searchMode='single',removed=[],added=[],cartShareCalls=[],accountSetupCalls=[],priceQuoteCalls=[],priceQuoteBenefits=[],accountState={},replacementReads=[],replacementSwitches=[],replacementEvents=[],replacementResults={status:'ready',results:{}},replacementQueryGate=null;
 cart.remove=key=>removed.push(key);
 cart.add=line=>added.push(line);
 cart.removeAsync=async key=>cart.remove(key);
 cart.removeManyAsync=async keys=>{for(const key of keys)cart.remove(key);};
 cart.addAsync=async line=>{cart.add(line);return true;};
+cart.switchItemAsync=async(key,replacement,expected)=>{
+ if(expected!==cartReplacementSnapshot(cart.items))throw Error('Your basket changed. Check the alternatives again.');
+ const original=cart.items.find(item=>item.key===key);
+ if(!original||original.start!==replacement.start||original.end!==replacement.end||original.pickupTime!==replacement.pickupTime||original.returnTime!==replacement.returnTime)throw Error('Your basket changed. Choose an alternative for the current dates.');
+ replacementSwitches.push({key,replacement:{...replacement},expected});
+ cart.items=cart.items.map(item=>item.key===key?{...replacement,key:`${replacement.listingId}|${replacement.start}|${replacement.days}||${replacement.pickupTime??''}|${replacement.returnTime??''}`}:item);
+};
 const convex={query:async(name,args)=>{
  if(name==='voiceCatalog.search'){const item=/dji/i.test(args.q)?djiOne:/16\s*-?\s*35|wide/i.test(args.q)?wide:camera;const items=searchMode==='mixed'?[camera,wide,gm]:[item];return{matches:items.map(row=>{const pricing=canonicalVoicePricing(row);return{id:row._id,slug:row.slug,title:row.title,daily:pricing?.daily,pricing,deal:row.quietDeal,minDays:row.minimumRentalDays??1};})};}
  if(name==='voiceCatalog.byCategory')return[{id:wide._id,title:wide.title,daily:wide.pricing.daily}];
  if(name==='voiceCatalog.recommend'){recommendArgs=args;return recommend.handler({db},args)}
  if(name==='availability.forListing'){stockCalls.push(args);if(listingStockMode==='missing')return {};return{available:1}}
  if(name==='availability.forCart'){cartStockCalls.push(args);if(cartStockMode==='error')throw Error('fixture outage');if(cartStockMode==='missing'||(cartStockMode==='mixed'&&String(args.items.at(-1).listingId)===String(wide._id)))return {};return Object.fromEntries((args.items??[]).map(item=>[String(item.listingId),{ok:cartStockMode!=='unavailable'&&!(cartStockMode==='existing-unavailable'&&String(item.listingId)===String(camera._id))&&!(cartStockMode==='mixed'&&String(item.listingId)===String(gm._id)),available:cartStockMode==='unavailable'||(cartStockMode==='existing-unavailable'&&String(item.listingId)===String(camera._id))||(cartStockMode==='mixed'&&String(item.listingId)===String(gm._id))?0:1,demanded:1}]));}
- if(name==='cartReplacements.forCart')return{};
+ if(name==='cartReplacements.forCart'){replacementReads.push(args);if(replacementQueryGate)await replacementQueryGate;return structuredClone(replacementResults);}
  throw Error('Unexpected query '+name);
 }};
 convex.action=async(name,args)=>{
@@ -84,11 +92,12 @@ setMock('@cvx/lib/gafferDiscount',load('convex/lib/gafferDiscount.ts'));
 setMock('react',{useRef:current=>({current}),useState:initial=>[initial,()=>{}],useCallback:fn=>fn,useMemo:fn=>fn(),useEffect:()=>{}});
 setMock('next/navigation',{useRouter:()=>({push(){}})});
 let rentalCheckoutEnabled=true, rentalCheckoutSettingsLoaded=true;
-setMock('convex/react',{useConvex:()=>convex,useQuery:(name)=>name==='settings.get'?(rentalCheckoutSettingsLoaded?{assessmentSecurityEnabled:true,rentalCheckoutEnabled}:undefined):name==='catalog.listListings'?[camera,gm,wide]:{}});
+setMock('convex/react',{useConvex:()=>convex,useQuery:(name)=>name==='settings.get'?(rentalCheckoutSettingsLoaded?{assessmentSecurityEnabled:true,rentalCheckoutEnabled}:undefined):name==='catalog.listListings'?[camera,gm,wide]:{},useMutation:()=>async()=>({})});
 setMock('@/components/cart/CartProvider',{useCart:()=>cart});
 setMock('@/components/account/AccountProvider',{useAccount:()=>accountState});
 setMock('@/components/account/useCreditBalance',{useCreditBalance:()=>undefined});
 setMock('@/components/gaffer/GafferFocus',{useGafferFocus:()=>({focus(){},suggest:async()=>false,suggestedIds:[],focusedId:null}),scrollToId:async()=>false});
+setMock('@/lib/demandTracking',{recordReplacement:(...args)=>replacementEvents.push(args)});
 const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
 (async()=>{
  const legacyTools={
@@ -174,6 +183,19 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  assert.equal(searched.matches.find(item=>item.id===bodyKit._id)?.heroImage,null,'an explicitly cleared reviewed gallery does not leak an old imported thumbnail');
  assert(!searched.matches.some(item=>[otherModel._id,comparison._id].includes(item.id)),'FX30 and comparison advertising cannot pass an FX3 identity check');
  assert(!searched.matches.some(item=>unavailableListings.some(row=>row._id===item.id)),'Gaffer search must exclude marketing, display-only, unowned, and unmapped stock');
+ const bodyTitle = bodyOnly.title;
+ bodyOnly.title += ' | Search tags: Sony FX6 Venice Canon';
+ bodyOnly.copyReview = { sourceTitle: 'Original Sony FX3 body | Search tags: Venice FX6 Canon' };
+ bodyOnly.marketingOnlySource = 'admin';
+ bodyOnly.marketingOnly = false;
+ for (const q of ['FX6', 'Sony Venice']) {
+  assert(!(await search.handler({db},{q,limit:8})).matches.some(item=>item.id===bodyOnly._id), 'Aliases cannot claim another camera model in the voice catalogue');
+ }
+ assert.equal((await search.handler({db},{q:'Sony FX3',limit:8})).matches.find(item=>item.id===bodyOnly._id)?.title,bodyTitle,'Voice results only show the clean equipment title');
+ bodyOnly.title = bodyTitle;
+ delete bodyOnly.copyReview;
+ delete bodyOnly.marketingOnlySource;
+ delete bodyOnly.marketingOnly;
  const browsed=await load('convex/voiceCatalog.ts').browse.handler({db},{q:'Sony cameras',limit:100});
  const specificBrowse=await load('convex/voiceCatalog.ts').browse.handler({db},{q:'Sony FX3 anamorphic camera',limit:100});
  assert.equal(specificBrowse.matchedSpecific,false,'matching the model alone must not claim an unlisted requested feature');
@@ -636,5 +658,144 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  failedPool=null;providerFailure=true;
  spoken=await webhook({item:'FX3',start:'2026-11-20',end:'2026-11-21',pickup_time:'10:00',return_time:'17:00'});
  assert.equal(spoken.needs,'availability');assert(!spoken.result.includes('already booked'));
+ const originalVoiceCart=[{...existingItems[0]}];
+ const voiceReplacement={listingId:wide._id,title:wide.title,slug:wide.slug,heroImage:'https://example.invalid/wide.jpg',imageSources:[],total:45.25,days:3,included:['Lens hood'],verifiedComponentContents:[]};
+ const resetVoiceSwitchFixture=()=>{cart.items=originalVoiceCart.map(item=>({...item}));cart.count=1;replacementResults={status:'ready',results:{'fx3-line':[structuredClone(voiceReplacement)]},lineStatusByKey:{'fx3-line':'unavailable'}};replacementSwitches.length=0;replacementEvents.length=0;tools=useGafferTools();};
+ const documentBeforeVoiceSwitch=global.document,cssBeforeVoiceSwitch=global.CSS;
+ global.document={querySelector:()=>null};global.CSS={escape:value=>value};
+ resetVoiceSwitchFixture();
+ const basketItem=cart.items[0].title;
+ replacementResults.results['fx3-line']=[];
+ replacementResults.lineStatusByKey['fx3-line']='available';
+ assert.match(await tools.clientTools.suggest_alternatives({item:basketItem}),/currently available/,'An empty alternatives row does not make an available item unavailable');
+ replacementResults.lineStatusByKey['fx3-line']='unconfirmed';
+ assert.match(await tools.clientTools.suggest_alternatives({item:basketItem}),/couldn.t confirm availability/i);
+ replacementResults.lineStatusByKey['fx3-line']='unavailable';
+ replacementResults.coverageByKey={'fx3-line':'review_required'};
+ cartStockMode='unavailable';
+ assert.match(await tools.clientTools.check_basket(),/team.*complete replacement/i);
+ assert.match(await tools.clientTools.suggest_alternatives({item:basketItem}),/team.*complete replacement/i);
+ assert.match(await tools.clientTools.switch_unavailable({item:basketItem,replacement:wide.title}),/team.*complete replacement/i);
+ assert.equal(replacementSwitches.length,0);
+ cartStockMode='available';
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Please switch ${basketItem} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:basketItem,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ tools.noteCustomerMessage('Yes, switch it.');
+ replacementResults.coverageByKey={'fx3-line':'review_required'};
+ assert.match(await tools.clientTools.switch_unavailable({item:basketItem,replacement:wide.title}),/team.*complete replacement/i,'A live coverage fence overrides an earlier confirmed proposal');
+ assert.equal(replacementSwitches.length,0);
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Please switch ${camera.title} to ${wide.title}`);
+ const firstReplacementProposal=await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ assert.match(firstReplacementProposal,/Sony 16-35mm GM lens.*£45\.25.*3 days/i,'the first tool call gives the exact current replacement and quote');
+ assert.match(firstReplacementProposal,/have not changed your basket/i);
+ assert.equal(replacementSwitches.length,0,'a model tool call may propose, but cannot switch the cart');
+ assert.equal(replacementEvents.length,0,'a model-only replacement proposal does not record a selected replacement');
+ const sameTurnReplay=await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ assert.match(sameTurnReplay,/have not changed your basket/i,'a second model call in the same caller turn is still not consent');
+ assert.equal(replacementSwitches.length,0);
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ assert.equal(replacementSwitches.length,0,'speaking the proposed quote still does not switch the basket');
+ tools.noteCustomerMessage('Yes, switch it.');
+ const confirmedReplacement=await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ assert.match(confirmedReplacement,/Switched .*Sony 16-35mm GM lens.*£45\.25/i,'a later clear caller yes applies only the proposed listing and price');
+ assert.equal(replacementSwitches.length,1);
+ assert.equal(replacementSwitches[0].replacement.listingId,wide._id,'confirmation applies the exact proposed listing');
+ assert.equal(replacementSwitches[0].replacement.total,45.25,'confirmation applies the price that was spoken');
+ assert.equal(replacementSwitches[0].replacement.start,'2026-11-20');
+ assert.equal(replacementSwitches[0].replacement.end,'2026-11-22');
+ assert.equal(replacementEvents.length,1,'replacement demand is recorded only after the renter confirms and the switch succeeds');
+
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ tools.noteCustomerMessage('No, keep the original.');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/kept the original basket unchanged/i);
+ assert.equal(replacementSwitches.length,0,'a decline clears the pending consent without modifying the basket');
+ assert.equal(replacementEvents.length,0);
+
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ cart.items[0].total += 1;
+ tools.noteCustomerMessage('Yes');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/basket changed after I offered/i);
+ assert.equal(replacementSwitches.length,0,'a cart change after proposal invalidates the consent');
+ assert.equal(replacementEvents.length,0);
+
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ replacementResults.results['fx3-line'][0].total=47.5;
+ tools.noteCustomerMessage('Yes');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/quote changed to £47\.50/i);
+ assert.equal(replacementSwitches.length,0,'a renter cannot approve an older quote after its price changes');
+ assert.equal(replacementEvents.length,0);
+ tools.noteAgentMessage(`The current quote for ${wide.title} is £47.50 across 3 days. Would you like me to switch it at that price?`);
+ tools.noteCustomerMessage('Yes, that works.');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/Switched .*Sony 16-35mm GM lens.*£47\.50/i);
+ assert.equal(replacementSwitches.length,1,'the refreshed quote can only be applied after it is presented and confirmed again');
+ assert.equal(replacementSwitches[0].replacement.total,47.5);
+ assert.equal(replacementEvents.length,1);
+
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ tools.noteCustomerMessage('Yes, what does it cost?');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/I found .*£45\.25/i);
+ assert.equal(replacementSwitches.length,0,'a broad yes-prefix followed by a question is not consent');
+ assert.equal(replacementEvents.length,0);
+
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days.`);
+ tools.noteCustomerMessage('Yes');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/I found .*£45\.25/i);
+ assert.equal(replacementSwitches.length,0,'a price mention without an approval question is not a presented proposal');
+ assert.equal(replacementEvents.length,0);
+
+ resetVoiceSwitchFixture();
+ cart.items=[...originalVoiceCart.map(item=>({...item})),{...originalVoiceCart[0],key:'fx3-line-second-window',start:'2026-12-01',end:'2026-12-03'}];
+ cart.count=2;tools=useGafferTools();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ const ambiguousSource=await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ assert.match(ambiguousSource,/multiple matching basket lines.*select the exact line/i);
+ assert.equal(replacementSwitches.length,0,'duplicate source titles require selecting a unique basket line');
+ assert.equal(replacementEvents.length,0);
+
+ voiceReplacement.total=120;
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £1200 across 3 days. Would you like me to switch it?`);
+ tools.noteCustomerMessage('Yes');
+ assert.match(await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title}),/I found .*£120/i);
+ assert.equal(replacementSwitches.length,0,'a £1,200 mention cannot be mistaken for a £120 proposal');
+ assert.equal(replacementEvents.length,0);
+ voiceReplacement.total=45.25;
+
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage(`Switch ${camera.title} to ${wide.title}`);
+ await tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ tools.noteAgentMessage(`I found ${wide.title} for £45.25 across 3 days. Would you like me to switch it?`);
+ tools.noteCustomerMessage('Yes, switch it.');
+ let releaseReplacementQuery;
+ replacementQueryGate=new Promise(resolve=>{releaseReplacementQuery=resolve;});
+ const delayedConfirmation=tools.clientTools.switch_unavailable({item:camera.title,replacement:wide.title});
+ await Promise.resolve();
+ tools.noteCustomerMessage('Wait, do not switch it.');
+ releaseReplacementQuery();
+ replacementQueryGate=null;
+ assert.match(await delayedConfirmation,/new request while checking stock/i);
+ assert.equal(replacementSwitches.length,0,'a changed caller turn while stock is refreshing cancels the pending consent');
+ assert.equal(replacementEvents.length,0,'a cancelled confirmation does not record replacement selection');
+ global.document=documentBeforeVoiceSwitch;global.CSS=cssBeforeVoiceSwitch;
  console.log('PASS Gaffer browser and phone quote paths: shared multi-item basket checks, one-day minimum enforcement, exact 24-hour billing, BOM context, alias deduplication, mount fit, incomplete-time gate and exact clock forwarding. Controlled catalogue transport; no call, messages or financial execution.');
 })().catch(error=>{console.error(error);process.exitCode=1});

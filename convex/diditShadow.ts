@@ -13,6 +13,8 @@ import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { queueShadowProjection, resumeReusedVerificationConfirmation } from "./diditShadowBatches";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
+import { verificationSourceReady } from "./lib/verificationSourceFence";
+import { diditProposedDateBinding } from "./lib/diditProposedDateBinding";
 import { conflictingDiditAccountClaim } from "./lib/diditAccountClaimBoundary";
 
 export const creationState = internalQuery({
@@ -74,11 +76,13 @@ export const renterState = internalQuery({
     if(!PROPOSED_DATE_REVERIFICATION_READY)return null;
     const account=await ctx.db.get(accountId),booking=await ctx.db.get(bookingId);
     if(!account||account.blockedAt!=null||!booking||!await rentalOwnedByAccount(ctx,booking,account)||!account.activeDiditShadow||
-        booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision||!await rentalVerificationSourceAllowed(ctx,booking))return null;
+        booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision||!renterRentalActionReady(booking)||
+        !verificationProposalStillValid(booking)||!await verificationSourceReady(ctx,booking))return null;
     const shadow=await ctx.db.get(account.activeDiditShadow);
-    if(!shadow||shadow.bookingId!==bookingId||shadow.accountId!==accountId||shadow.state!=="open"||!shadow.sessionId||
-        shadow.contactEmail!==booking.guestEmail||shadow.snapshot!==verificationProposalSnapshot(booking)||shadow.proposalStart!==booking.verificationRenewalProposal?.start)return null;
-    return {shadowId:shadow._id,sessionId:shadow.sessionId,email:shadow.contactEmail};
+    if(!shadow||shadow.bookingId!==bookingId||shadow.accountId!==accountId||shadow.state!=="open"||!shadow.sessionId||!shadow.attemptId||
+        shadow.contactEmail!==booking.guestEmail||shadow.snapshot!==verificationProposalSnapshot(booking)||shadow.proposalStart!==booking.verificationRenewalProposal?.start||
+        !shadow.candidateBinding||shadow.candidateBinding!==await diditProposedDateBinding(ctx,booking,shadow.proposalStart))return null;
+    return {shadowId:shadow._id,sessionId:shadow.sessionId,attemptId:shadow.attemptId,email:shadow.contactEmail};
   },
 });
 
@@ -88,21 +92,24 @@ export const claimCreation = internalMutation({
     if(!PROPOSED_DATE_REVERIFICATION_READY || !/^[0-9a-f-]{36}$/i.test(attemptId))return {kind:"unavailable" as const};
     const booking=await ctx.db.get(bookingId),account=await ctx.db.get(accountId),now=Date.now();
     if(!booking||!account||!booking.guestEmail||account.blockedAt!=null||!await rentalOwnedByAccount(ctx,booking,account)||booking.status!=="confirmed"||
-        !renterRentalActionReady(booking)||!await rentalVerificationSourceAllowed(ctx,booking)||!verificationProposalStillValid(booking,now)||booking.cancellationDecision||booking.returnDecision||
+        booking.cancellationDecision||booking.returnDecision||!renterRentalActionReady(booking)||!verificationProposalStillValid(booking,now)||!await verificationSourceReady(ctx,booking)||
         booking.diditSessionClaim||booking.diditCreationUnknown||booking.diditRecoveredUnusedSessionId)return {kind:"unavailable" as const};
     if(conflictingDiditAccountClaim(account,"shadow"))return {kind:"busy" as const};
+    const snapshot=verificationProposalSnapshot(booking);
+    const proposalStart=booking.verificationRenewalProposal!.start;
+    const candidateBinding=await diditProposedDateBinding(ctx,booking,proposalStart);
+    if(!snapshot||!candidateBinding)return {kind:"unavailable" as const};
     if(account.activeDiditShadow){
       const shadow=await ctx.db.get(account.activeDiditShadow);
-      if(shadow?.bookingId===bookingId&&shadow.attemptId===attemptId&&shadow.state==="reserved"&&(shadow.leaseUntil??0)>now)return {kind:"owner" as const,shadowId:shadow._id};
+      if(shadow?.bookingId===bookingId&&shadow.attemptId===attemptId&&shadow.state==="reserved"&&(shadow.leaseUntil??0)>now&&
+        shadow.snapshot===snapshot&&shadow.candidateBinding===candidateBinding)return {kind:"owner" as const,shadowId:shadow._id};
       if(shadow?.accountId===accountId&&shadow.state==="reserved"&&shadow.leaseUntil!==undefined&&shadow.leaseUntil<=now){
         await ctx.db.patch(accountId,{activeDiditShadow:undefined});
         await ctx.db.delete(shadow._id);
       }else return {kind:"busy" as const};
     }
     if(await guestDiditConflict(ctx,account,bookingId,true,true))return {kind:"busy" as const};
-    const snapshot=verificationProposalSnapshot(booking);
-    if(!snapshot)return {kind:"unavailable" as const};
-    const shadowId=await ctx.db.insert("didit_shadow_verifications",{bookingId,accountId,snapshot,createdAt:now,state:"reserved",attemptId,leaseUntil:now+5*60000,contactEmail:booking.guestEmail,proposalStart:booking.verificationRenewalProposal!.start});
+    const shadowId=await ctx.db.insert("didit_shadow_verifications",{bookingId,accountId,snapshot,candidateBinding,createdAt:now,state:"reserved",attemptId,leaseUntil:now+5*60000,contactEmail:booking.guestEmail,proposalStart});
     await ctx.db.patch(accountId,{activeDiditShadow:shadowId});
     await ctx.scheduler.runAfter(5*60000,(internal as any).diditShadow.expireReservedCreation,{shadowId,attemptId});
     return {kind:"owner" as const,shadowId};
@@ -130,7 +137,10 @@ export const markCreationDispatched = internalMutation({
     if(!shadow||shadow.state!=="reserved"||shadow.attemptId!==attemptId||(shadow.leaseUntil??0)<=now)return false;
     const booking=await ctx.db.get(shadow.bookingId),account=await ctx.db.get(shadow.accountId);
     if(!account||account.activeDiditShadow!==shadowId||account.blockedAt!=null||!booking||booking.guestEmail!==shadow.contactEmail||!await rentalOwnedByAccount(ctx,booking,account)||
-        !await rentalVerificationSourceAllowed(ctx,booking)||!verificationProposalStillValid(booking,now)||booking.verificationRenewalProposal?.start!==shadow.proposalStart||verificationProposalSnapshot(booking)!==shadow.snapshot)return false;
+        booking.status!=="confirmed"||booking.cancellationDecision||booking.returnDecision||!renterRentalActionReady(booking)||!verificationProposalStillValid(booking,now)||
+        booking.verificationRenewalProposal?.start!==shadow.proposalStart||booking.verificationRenewalProposal?.snapshot!==shadow.snapshot||
+        !await verificationSourceReady(ctx,booking)||!shadow.candidateBinding||
+        shadow.candidateBinding!==await diditProposedDateBinding(ctx,booking,shadow.proposalStart))return false;
     await ctx.db.patch(shadowId,{state:"unknown",dispatchedAt:now});
     await ctx.scheduler.runAfter(60000,(internal as any).didit.recoverShadowCreation,{shadowId,attemptId,attempt:0});
     return true;
@@ -174,8 +184,10 @@ export const bindCreatedSession = internalMutation({
     const matches=await ctx.db.query("didit_shadow_verifications").withIndex("by_session",q=>q.eq("sessionId",sessionId)).take(2);
     if(matches.some(row=>row._id!==shadowId)||booking?.diditSessionId===sessionId)return false;
     const valid=!!account&&account.activeDiditShadow===shadowId&&account.blockedAt==null&&!!booking&&
-      booking.guestEmail===shadow.contactEmail&&await rentalOwnedByAccount(ctx,booking,account)&&booking.status==="confirmed"&&!booking.cancellationDecision&&!booking.returnDecision&&await rentalVerificationSourceAllowed(ctx,booking)&&
-      booking.verificationRenewalProposal?.start===shadow.proposalStart&&verificationProposalSnapshot(booking)===shadow.snapshot;
+      booking.guestEmail===shadow.contactEmail&&await rentalOwnedByAccount(ctx,booking,account)&&booking.status==="confirmed"&&
+      !booking.cancellationDecision&&!booking.returnDecision&&renterRentalActionReady(booking)&&verificationProposalStillValid(booking)&&booking.verificationRenewalProposal?.start===shadow.proposalStart&&
+      booking.verificationRenewalProposal?.snapshot===shadow.snapshot&&await verificationSourceReady(ctx,booking)&&
+      !!shadow.candidateBinding&&shadow.candidateBinding===await diditProposedDateBinding(ctx,booking,shadow.proposalStart);
     await ctx.db.patch(shadowId,{sessionId,state:valid?"open":"stale",needsReconciliation:true});
     if(valid)await ctx.scheduler.runAfter(0,(internal as any).didit.reconcileShadowDecision,{shadowId,attempt:0});
     if(!valid)await queueOwnerNotification(ctx,{eventKey:`didit-shadow-stale:${shadowId}`,kind:"verification_failure",accountId:shadow.accountId,bookingId:shadow.bookingId,title:"Verification needs attention",body:"A proposed-date verification was created after its booking changed. Check the provider case before continuing."});
@@ -268,7 +280,7 @@ export const recordProviderSnapshot = internalMutation({
 });
 
 export const recordQualification = internalMutation({
-  args:{shadowId:v.id("didit_shadow_verifications"),evidence:v.object({archiveId:v.id("verification_archives"),generation:v.number(),proofGeneration:v.number(),readVerifiedAt:v.number(),eventRevision:v.number(),sessionId:v.string(),attemptId:v.string(),snapshot:v.string()}),checkedAt:v.number(),decisionAt:v.number(),personKey:v.optional(v.string()),documentExpiresAt:v.optional(v.number())},
+  args:{shadowId:v.id("didit_shadow_verifications"),evidence:v.object({archiveId:v.id("verification_archives"),generation:v.number(),proofGeneration:v.number(),readVerifiedAt:v.number(),eventRevision:v.number(),sessionId:v.string(),attemptId:v.string(),snapshot:v.string(),candidateBinding:v.string()}),checkedAt:v.number(),decisionAt:v.number(),personKey:v.optional(v.string()),documentExpiresAt:v.optional(v.number())},
   handler:async(ctx,args)=>{
     const now=Date.now(),shadow=await ctx.db.get(args.shadowId);
     if(!PROPOSED_DATE_REVERIFICATION_READY||!shadow||!Number.isSafeInteger(args.checkedAt)||args.checkedAt<args.evidence.readVerifiedAt||args.checkedAt>now||now-args.checkedAt>60000||
@@ -277,8 +289,9 @@ export const recordQualification = internalMutation({
     const current=await shadowArchiveEvidence(ctx,shadow);
     if(!current||current.archiveId!==args.evidence.archiveId||current.generation!==args.evidence.generation||current.proofGeneration!==args.evidence.proofGeneration||
       current.readVerifiedAt!==args.evidence.readVerifiedAt||current.eventRevision!==args.evidence.eventRevision||current.sessionId!==args.evidence.sessionId||
-      current.attemptId!==args.evidence.attemptId||current.snapshot!==args.evidence.snapshot)return false;
-    await ctx.db.patch(shadow._id,{qualification:{archiveId:current.archiveId,generation:current.generation,proofGeneration:current.proofGeneration,readVerifiedAt:current.readVerifiedAt,eventRevision:current.eventRevision,checkedAt:args.checkedAt,decisionAt:args.decisionAt,...(args.personKey?{personKey:args.personKey}:{}),...(args.documentExpiresAt?{documentExpiresAt:args.documentExpiresAt}:{})}});
+      current.attemptId!==args.evidence.attemptId||current.snapshot!==args.evidence.snapshot||
+      current.candidateBinding!==args.evidence.candidateBinding)return false;
+    await ctx.db.patch(shadow._id,{qualification:{archiveId:current.archiveId,generation:current.generation,proofGeneration:current.proofGeneration,readVerifiedAt:current.readVerifiedAt,eventRevision:current.eventRevision,checkedAt:args.checkedAt,decisionAt:args.decisionAt,candidateBinding:current.candidateBinding,...(args.personKey?{personKey:args.personKey}:{}),...(args.documentExpiresAt?{documentExpiresAt:args.documentExpiresAt}:{})}});
     return true;
   },
 });

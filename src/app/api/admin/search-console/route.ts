@@ -11,8 +11,6 @@ const GOOGLE_READ_ONLY_SCOPE = "https://www.googleapis.com/auth/webmasters.reado
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-type SearchConsoleResponse = { rows?: SearchConsoleRow[] };
-
 function json(body: unknown, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 }
@@ -76,8 +74,17 @@ async function querySearchConsole(accessToken: string, dimension: string, startD
   if (response.status === 403) throw new Error("google_property_forbidden");
   if (response.status === 429) throw new Error("google_rate_limited");
   if (!response.ok) throw new Error("google_search_unavailable");
-  const body = await response.json().catch(() => null) as SearchConsoleResponse | null;
-  return Array.isArray(body?.rows) ? body.rows : [];
+  const body = await response.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("google_search_unavailable");
+  if (body.rows === undefined) return [];
+  if (!Array.isArray(body.rows) || !body.rows.every(isSearchConsoleRow)) throw new Error("google_search_unavailable");
+  return body.rows as SearchConsoleRow[];
+}
+
+function isSearchConsoleRow(row: SearchConsoleRow | null) {
+  return typeof row?.keys?.[0] === "string" && Array.isArray(row.keys) &&
+    [row.clicks, row.impressions].every(value => typeof value === "number" && Number.isSafeInteger(value) && value >= 0) &&
+    [row.ctr, row.position].every(value => typeof value === "number" && Number.isFinite(value) && value >= 0);
 }
 
 function dimensionRows(rows: SearchConsoleRow[]) {
@@ -92,11 +99,14 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => ({} as Record<string, unknown>));
   if (!(await isAdmin(body?.token))) return json({ status: "unauthorized" }, 401);
 
-  const accessToken = await getGoogleAccessToken().catch(error => error instanceof Error ? error.message : "google_auth_failed");
-  if (accessToken === null) return json({ status: "not_configured", property: GOOGLE_SEARCH_CONSOLE_PROPERTY }, 200);
-  if (typeof accessToken !== "string") {
-    return json({ status: "error", reason: accessToken }, 502);
+  let accessToken: string | null;
+  try {
+    accessToken = await getGoogleAccessToken();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "google_auth_failed";
+    return json({ status: "error", reason }, 502);
   }
+  if (accessToken === null) return json({ status: "not_configured", property: GOOGLE_SEARCH_CONSOLE_PROPERTY }, 200);
 
   const days = typeof body.days === "number" ? body.days : 30;
   const range = buildSearchConsoleDateRange(days, Date.now());
@@ -106,17 +116,26 @@ export async function POST(request: NextRequest) {
       querySearchConsole(accessToken, "query", range.startDate, range.endDate, 50),
       querySearchConsole(accessToken, "page", range.startDate, range.endDate, 50),
     ]);
-    const daily = new Map(dateRows.flatMap(row => row.keys?.[0] ? [[row.keys[0], summarizeSearchConsoleRows([row])] as const] : []));
-    const series = Array.from({ length: range.days }, (_, index) => {
-      const [year, month, day] = range.startDate.split("-").map(Number);
+    const [year, month, day] = range.startDate.split("-").map(Number);
+    const daily = new Map<string, SearchConsoleRow | null>();
+    for (let index = 0; index < range.days; index++) {
       const date = new Date(Date.UTC(year, month - 1, day + index)).toISOString().slice(0, 10);
-      return { date, ...(daily.get(date) ?? { clicks: 0, impressions: 0, ctr: 0, position: 0 }) };
-    });
+      daily.set(date, null);
+    }
+    for (const row of dateRows) {
+      const date = row.keys?.[0];
+      if (row.keys?.length !== 1 || !date || daily.get(date) !== null) throw new Error("google_search_unavailable");
+      daily.set(date, row);
+    }
+    const series = Array.from(daily, ([date, row]) => ({ date, metrics: row ? summarizeSearchConsoleRows([row]) : null }));
+    const reported = Array.from(daily.values()).filter(row => row !== null);
+    const summary = reported.length ? summarizeSearchConsoleRows(reported) : null;
     return json({
       status: "connected",
       property: GOOGLE_SEARCH_CONSOLE_PROPERTY,
       range,
-      summary: summarizeSearchConsoleRows(dateRows),
+      summary,
+      coverage: { reportedDays: reported.length, requestedDays: range.days },
       series,
       topQueries: dimensionRows(queryRows),
       topPages: dimensionRows(pageRows),

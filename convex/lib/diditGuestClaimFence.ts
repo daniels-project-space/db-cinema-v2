@@ -41,3 +41,37 @@ export async function guestDiditConflict(ctx:any,account:any,exceptBookingId:any
 }
 import { assertVerificationArchive } from "../verificationArchive";
 import { verificationReuseOwnerMatches } from "./verificationReuse";
+import { verificationBookingOpen, verificationWindowClosed } from "../../shared/verificationProgress";
+
+export const DIDIT_SOURCE_SCAN_INCOMPLETE = Symbol("didit-source-scan-incomplete");
+export const ACTIVE_DIDIT_VERIFICATION_STATES = ["required","processing","requires_input","manual_review"] as const;
+// Rejected is queried separately because only an uncertain renter-resubmit
+// remains an active source; ordinary completed rejections must not block.
+const DIDIT_SOURCE_SCAN_STATES = [...ACTIVE_DIDIT_VERIFICATION_STATES,"rejected"] as const;
+
+export function paidVerificationSourceOpen(source:any,accountId:any,now:number) {
+  return !!source && source.accountId===accountId && source.accountAccessRequired===false &&
+    source.verificationProvider==="didit" && verificationBookingOpen(source.status) &&
+    ((["pending_verification","confirmed"].includes(source.status) && ACTIVE_DIDIT_VERIFICATION_STATES.some(status=>status===(source.idVerifyStatus??"required"))) ||
+      source.idVerifyStatus==="verified" && source.idVerificationSource==="didit" ||
+      source.idVerifyStatus==="rejected" && source.diditReviewClaim?.decision==="renter-resubmit" && source.diditReviewClaim.outcomeUnknown===true) &&
+    Number.isSafeInteger(source.checkoutPaidAt) && source.checkoutPaidAt>0 &&
+    !source.cancellationDecision && !source.returnDecision && !verificationWindowClosed(source,now) &&
+    source.idVerificationSource!=="manual" && source.diditManualDecisionAt==null &&
+    (!source.diditSessionId || source.verificationReuseBlockedSessionId!==source.diditSessionId);
+}
+
+/** Recover an account's in-flight paid Didit source when the account-level
+ * pointer is absent or stale. Every probe is indexed and capped; overflow is
+ * deliberately distinguishable so callers fail closed. */
+export async function findActiveDiditSource(ctx:any,accountId:any,now=Date.now(),exceptBookingId?:any) {
+  for(const bookingStatus of ["pending_verification","confirmed"] as const) for(const status of DIDIT_SOURCE_SCAN_STATES) {
+    const rows=await ctx.db.query("bookings").withIndex("by_account_verification_review",(q:any)=>
+      q.eq("accountId",accountId).eq("idVerifyStatus",status).eq("verificationProvider","didit").eq("status",bookingStatus))
+      .order("desc").take(51);
+    const source=rows.find((row:any)=>row._id!==exceptBookingId && !!row.diditSessionId && paidVerificationSourceOpen(row,accountId,now));
+    if(source)return source;
+    if(rows.length===51)return DIDIT_SOURCE_SCAN_INCOMPLETE;
+  }
+  return null;
+}

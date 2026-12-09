@@ -23,7 +23,7 @@ const listing = {
   slug: "date-only-fixture",
   title: "Sony FX3 Camera Kit",
   heroImage: null,
-  pricing: { daily: 100, day3: 90 },
+  pricing: { daily: 100, day3Total: 270 },
   depositAmount: 50,
   minimumRentalDays: 1,
   marketingOnly: false,
@@ -36,10 +36,19 @@ export function useFixtureQuery(path: any, args: any) {
   const key = String(path);
   (window as any).fixture.queryLog.push({ key, args });
   if (key === "settings.get") return { setupIntentSecurityEnabled: false, cardHoldSecurityEnabled: false, assessmentSecurityEnabled: false, refundableDepositEnabled: false };
-  if (key === "availability.forCart") {
-    const isThreeDayExtension = args.items.some((item: any) => item.end - item.start >= 2 * 86400000);
-    const available = !isThreeDayExtension || (window as any).fixture?.extensionAvailable !== false;
-    return { [listing._id]: { available: available ? 3 : 0, ok: available } };
+  if (key === "availability.forCart" || key === "availability.forCartLines") {
+    const lines = args.items.map((item: any) => {
+      if (item.start === Date.UTC(2035, 0, 1)) return { available: 0, ok: false };
+      const extendsToThreeDays = item.end - item.start >= 2 * 86400000;
+      const extensionState = (window as any).fixture.extensionAvailable;
+      if (extendsToThreeDays && extensionState === "refresh") {
+        return { available: 0, ok: null, stockStatus: "refresh_required" };
+      }
+      const ok = !extendsToThreeDays || extensionState !== false;
+      return { available: ok ? 3 : 0, ok };
+    });
+    const grouped = { [listing._id]: lines.find((line: any) => line.ok !== true) ?? lines.at(-1) };
+    return key === "availability.forCartLines" ? { lines, grouped } : grouped;
   }
   if (key === "availability.forTimeSlots") return {
     available: 3,
@@ -82,11 +91,16 @@ export function useFixtureCart() {
   events: [] as any[],
   extensionAvailable: true,
   setMinimumDays(value: number) { listing.minimumRentalDays = value; notify(); },
+  setThreeDayTotal(value: number) { listing.pricing = { ...listing.pricing, day3Total: value }; notify(); },
   setAddMode(value: "normal" | "fail" | "wait") { addMode = value; },
   releaseAdd() { releaseAdd?.(); releaseAdd = null; },
   setMarketingOnly(value: boolean) { listing.marketingOnly = value; listing.bookable = !value; notify(); },
   clearBasket() { basket = []; notify(); },
-  setExtensionAvailable(value: boolean) { this.extensionAvailable = value; notify(); },
+  setExtensionAvailable(value: boolean | "refresh") { this.extensionAvailable = value; notify(); },
+  addUnavailablePeriod() {
+    basket = [{ key: "prior-request", listingId: listing._id, start: "2035-01-01", end: "2035-01-01" }];
+    notify();
+  },
   getBasket: () => basket,
   getCart: () => ({
     items: basket,

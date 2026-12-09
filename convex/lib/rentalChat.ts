@@ -3,6 +3,7 @@ import { acknowledgeOwnerNotificationPage, queueOwnerNotification } from "./admi
 import { rentalOwnedByAccount } from "./rentalAccount";
 import { internal } from "../_generated/api";
 import { bookingHasCaseArchive } from "./chatCaseArchive";
+import { reopenThreadAttachmentRetention } from "./supportAttachmentRetention";
 
 export const GAFFER_AUTO_RESUME_MS = 4 * 60 * 60 * 1000;
 const rentalChangeRequestLabels = {
@@ -23,6 +24,14 @@ export async function accountForToken(ctx: any, token: string, requireExpiry = f
   if (!s || (requireExpiry && !Number.isFinite(s.expiresAt)) || (s.expiresAt != null && (!Number.isFinite(s.expiresAt) || s.expiresAt <= Date.now()))) return null;
   const account=await ctx.db.get(s.accountId);return !account||account.blockedAt!=null||account.emailVerificationRequired===true?null:account;
 }
+export async function enforceRenterMessageRate(ctx: any, accountId: any) {
+  const recent = await ctx.db.query("messages")
+    .withIndex("by_account_sender_at", (q: any) => q.eq("accountId", accountId).eq("sender", "renter").gt("at", Date.now() - 30_000))
+    .take(6);
+  if (recent.length >= 6)
+    throw new Error("You're sending messages a little too fast — give us a moment to catch up.");
+}
+
 export async function ownedBooking(ctx: any, account: any, bookingId: any) {
   const b = await ctx.db.get(bookingId);
   if (
@@ -75,12 +84,14 @@ export async function postRentalMessage(
     meta?: any;
     clientRequestId?: string;
     deferOwnerAlert?: boolean;
+    ownerAlertSource?: "email_inbox";
   },
 ) {
   if (a.bookingId)
     await ownedBooking(ctx, await ctx.db.get(a.accountId), a.bookingId);
   const thread = await rentalThread(ctx, a.accountId, a.bookingId);
-  const now = Math.max(Date.now(), (thread?.updatedAt ?? 0) + 1);
+  const clock = Date.now();
+  const now = Math.max(clock, (thread?.updatedAt ?? 0) + 1);
   const firstExistingRenterMessage = a.sender === "renter" && !thread?.firstRenterMessageId
     ? await ctx.db.query("messages")
         .withIndex("by_booking_account_sender_at", (q: any) => q.eq("bookingId", a.bookingId).eq("accountId", a.accountId).eq("sender", "renter"))
@@ -88,7 +99,7 @@ export async function postRentalMessage(
         .first()
     : null;
   const caseArchived = thread?.caseArchivedAt ? true : a.bookingId ? await bookingHasCaseArchive(ctx, a.bookingId) : false;
-  const { deferOwnerAlert, ...message } = a;
+  const { deferOwnerAlert, ownerAlertSource, ...message } = a;
   const id = await ctx.db.insert("messages", {
     ...message,
     at: now,
@@ -110,7 +121,7 @@ export async function postRentalMessage(
   const patch = {
     ...(a.sender === "renter" && !thread?.firstRenterMessageId ? { firstRenterMessageId: firstExistingRenterMessage?._id ?? id } : {}),
     ...(a.sender === "owner" && thread?.firstRenterMessageId && !thread.notificationPromptMessageId ? { notificationPromptMessageId: id } : {}),
-    closedAt: undefined,
+    ...reopenThreadAttachmentRetention(thread, clock),
     caseArchivedAt: thread?.caseArchivedAt ?? (caseArchived ? now : undefined),
     updatedAt: now,
     lastMessage: a.text.slice(0, 160),
@@ -140,8 +151,8 @@ export async function postRentalMessage(
       chatUnreadOwner: patch.unreadOwner,
       chatUnreadRenter: patch.unreadRenter,
     });
-  if (a.sender === "renter" && (!deferOwnerAlert || thread?.escalated)) {
-    const requestKind = a.meta?.kind === "extension_request" ? "Extension" : a.meta?.kind === "active_exchange_interest" ? "Equipment estimate" : a.meta?.type === "rental_change_request" && typeof a.meta.kind === "string" &&
+  if (a.sender === "renter" && ownerAlertSource !== "email_inbox" && (!deferOwnerAlert || thread?.escalated)) {
+    const requestKind = a.meta?.kind === "equipment_addition_enquiry" ? "Equipment enquiry" : a.meta?.kind === "extension_request" ? "Extension" : a.meta?.kind === "active_exchange_interest" ? "Equipment estimate" : a.meta?.type === "rental_change_request" && typeof a.meta.kind === "string" &&
       Object.prototype.hasOwnProperty.call(rentalChangeRequestLabels, a.meta.kind)
       ? rentalChangeRequestLabels[a.meta.kind as keyof typeof rentalChangeRequestLabels]
       : undefined;

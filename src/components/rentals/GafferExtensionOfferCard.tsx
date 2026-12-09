@@ -5,6 +5,8 @@ import { SmartImage } from "@/components/SmartImage";
 import { ChatAperture } from "./ChatAperture";
 import { rentalTitle } from "@/lib/rentalPresentation";
 
+import { matchesExtensionItems, type ExtensionItem } from "@/lib/rentalExtensionSelection";
+
 type OfferLine = {
   index?: number;
   lineIndex?: number;
@@ -48,6 +50,7 @@ type ExtensionOffer = {
   notSelectedItems?: OfferLine[];
   alternatives?: OfferLine[];
 };
+type ExtensionRequestStatus = "checking" | "available" | "existing" | "unavailable";
 type BookedItemPhoto = { index?: number; title: string; imageSources?: string[]; heroImage?: string | null };
 
 const pounds = (value: unknown) => {
@@ -84,18 +87,19 @@ function OfferItem({ item, bookingId, unavailable = false, notSelected = false, 
   const sources = lineImage(item);
   const title = rentalTitle(item.title ?? "Rental item");
   return <article data-testid="extension-offer-item" data-offer-status={notSelected ? "not-selected" : unavailable ? "unavailable" : unchecked ? "unchecked" : "available"} className={`min-w-0 rounded-[20px] border p-3 shadow-[inset_0_1px_rgba(255,255,255,.06)] ${unavailable ? "border-amber-200/20 bg-gradient-to-br from-amber-100/[0.07] to-white/[0.025]" : "border-white/10 bg-gradient-to-br from-white/[0.07] to-white/[0.025]"}`}>
-    <div className="flex min-w-0 items-start gap-3">
-      {sources.length > 0 && <SmartImage src={sources[0]} fallbackSources={sources.slice(1)} alt={`${title} listing photo`} className="h-[76px] w-[76px] shrink-0 rounded-xl border border-white/10 bg-black/25 object-contain sm:h-24 sm:w-32" />}
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5"><strong className="min-w-0 text-sm font-semibold leading-snug text-white/95 [overflow-wrap:anywhere] sm:text-base">{item.qty ? `${item.qty}× ` : ""}{title}</strong><span className={`rounded-full border px-2 py-0.5 text-[11px] ${unavailable ? "border-amber-200/20 bg-amber-100/[.06] text-amber-100/90" : unchecked || notSelected ? "border-white/15 text-white/75" : "border-emerald-200/20 bg-emerald-100/[.05] text-emerald-100/90"}`}>{notSelected ? "Not selected" : unavailable ? item.stockBlocked === true ? "Unavailable when checked" : item.selectionConflict === true ? "Choose one item at a time" : "Needs checking" : unchecked ? "Choose days" : "Available when checked"}</span></div>
-        <div className="mt-2 flex items-start gap-2"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="mt-0.5 h-4 w-4 shrink-0 text-[#e8c080]"><rect x="3.5" y="5.5" width="17" height="15" rx="2.5"/><path d="M7.5 3v5M16.5 3v5M4 10h16"/></svg>{unavailable || notSelected
+    <div className="flex min-w-0 items-center gap-2.5">
+      {sources.length > 0 && <SmartImage src={sources[0]} fallbackSources={sources.slice(1)} alt={`${title} listing photo`} className="aspect-square w-[clamp(2.5rem,27%,5rem)] shrink-0 rounded-xl border border-white/10 bg-black/25" />}
+      <strong className="min-w-0 text-sm font-semibold leading-snug text-white/95 [overflow-wrap:anywhere] sm:text-base">{item.qty ? `${item.qty}× ` : ""}{title}</strong>
+    </div>
+    <span className={`mt-2 inline-block max-w-full rounded-full border px-2 py-0.5 text-[11px] ${unavailable ? "border-amber-200/20 bg-amber-100/[.06] text-amber-100/90" : unchecked || notSelected ? "border-white/15 text-white/75" : "border-emerald-200/20 bg-emerald-100/[.05] text-emerald-100/90"}`}>{notSelected ? "Not selected" : unavailable ? item.stockBlocked === true ? "Unavailable when checked" : item.selectionConflict === true ? "Choose one item at a time" : "Needs checking" : unchecked ? "Choose days" : "Available when checked"}</span>
+    <div className="mt-2.5 border-t border-white/10 pt-2.5">
+        <div className="flex items-start gap-2"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="mt-0.5 h-4 w-4 shrink-0 text-[#e8c080]"><rect x="3.5" y="5.5" width="17" height="15" rx="2.5"/><path d="M7.5 3v5M16.5 3v5M4 10h16"/></svg>{unavailable || notSelected
           ? <p className="text-xs leading-relaxed text-amber-100/80">Return as planned · {due ?? "original return date"}{originalTime ? ` · ${originalTime}` : ""}</p>
           : unchecked
             ? <p className="text-xs leading-relaxed text-white/65">Original return · {due ?? "date to confirm"}{originalTime ? ` · ${originalTime}` : ""}</p>
           : <p className="text-xs leading-relaxed text-white/65">{due ? `${legacy || item.originalEnd !== undefined ? "Original" : "Current"} return ${due}${originalTime ? ` · ${originalTime}` : ""}` : "Current return unchanged"}{proposed ? ` · proposed ${proposed}${proposedTime ? ` at ${proposedTime}` : ""}` : ""}</p>}</div>
         {!unavailable && !unchecked && !notSelected && <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[10px] text-white/45">{item.days ? <span>{item.days} extra day{item.days === 1 ? "" : "s"}</span> : null}{showPrice && amount && <strong className="text-xs font-semibold text-white/85">{amount}</strong>}</div>}
         {unavailable && item.reason && <p className="mt-1 text-[10px] leading-relaxed text-white/40">{item.reason}</p>}
-      </div>
     </div>
     {alternatives.length > 0 && <div className="mt-3 border-t border-white/10 pt-3">
           <p className="mb-2 text-[10px] font-medium uppercase tracking-[.1em] text-amber-100/70">{alternatives.slice(0, 3).every(alternative => alternative.availability === "available") ? "Available when checked · not reserved" : "Alternative options · not reserved"}</p>
@@ -113,7 +117,7 @@ function OfferItem({ item, bookingId, unavailable = false, notSelected = false, 
   </article>;
 }
 
-export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, interactive = true, bookingItems = [] }: { offer: ExtensionOffer; bookingId?: string; legacy?: boolean; interactive?: boolean; bookingItems?: BookedItemPhoto[] }) {
+export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, interactive = true, bookingItems = [], requestStatus, currentItems }: { offer: ExtensionOffer; bookingId?: string; legacy?: boolean; interactive?: boolean; bookingItems?: BookedItemPhoto[]; requestStatus?: ExtensionRequestStatus; currentItems?: readonly ExtensionItem[] }) {
   const [showAllItems, setShowAllItems] = useState(false);
   const resolveBookedPhoto = (item: OfferLine) => {
     if (lineImage(item).length) return item;
@@ -155,7 +159,10 @@ export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, int
   const selectedOfferItems = unchecked ? items : availableItems;
   const expectedItems = selectedOfferItems.map(item => ({ index: item.lineIndex ?? item.index, listingId: item.listingId, qty: item.qty, end: item.originalEnd ?? item.end, returnTime: item.originalReturnTime }));
   const completeIdentity = expectedItems.every(item => Number.isSafeInteger(item.index) && typeof item.listingId === "string" && !!item.listingId && Number.isSafeInteger(item.qty) && item.qty! > 0 && typeof item.end === "number" && Number.isSafeInteger(item.end) && (item.returnTime === null || typeof item.returnTime === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.returnTime)));
-  const canOpenRequest = interactive && !!bookingId && completeIdentity && (unchecked ? items.length > 0 && lineItemIndexes.length === items.length : hasLiveQuote && availableItems.length > 0 && lineItemIndexes.length === availableItems.length && new Set(availableItemIndexes).size === availableItems.length && availableItemIndexes.every(index => Number.isSafeInteger(index) && lineItemIndexes.includes(index!)));
+  const ownOffer = !offer.bookingId || offer.bookingId === bookingId;
+  const canViewRequest = interactive && !!bookingId && ownOffer && requestStatus === "existing";
+  const matchesCurrentItems = !currentItems || matchesExtensionItems(currentItems, lineItemIndexes, expectedItems);
+  const canOpenRequest = interactive && !!bookingId && ownOffer && (requestStatus === undefined || requestStatus === "available") && completeIdentity && matchesCurrentItems && (unchecked ? items.length > 0 && lineItemIndexes.length === items.length : hasLiveQuote && availableItems.length > 0 && lineItemIndexes.length === availableItems.length && new Set(availableItemIndexes).size === availableItems.length && availableItemIndexes.every(index => Number.isSafeInteger(index) && lineItemIndexes.includes(index!)));
   return <section data-testid="gaffer-extension-card" aria-label="Extension options for your rental" className="mt-3 overflow-hidden rounded-[26px] border border-white/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(169,111,49,.2),transparent_42%),linear-gradient(145deg,rgba(43,44,48,.96),rgba(23,24,27,.97)_48%,rgba(28,27,27,.97))] p-4 shadow-[inset_0_1px_rgba(255,255,255,.12),0_16px_40px_rgba(0,0,0,.3)] backdrop-blur-xl sm:p-6">
     <div className="text-center"><div className="mx-auto flex h-20 items-center justify-center sm:h-24"><div className="scale-[.82] sm:scale-100"><ChatAperture /></div></div><p className="mt-1 text-[10px] font-medium uppercase tracking-[.15em] text-amber-100/65">Your rental · extension</p><h4 className="mt-2 text-xl font-semibold tracking-tight text-white">{legacy ? "Check extra time" : hasLiveQuote ? "Extension estimate" : "Extension check"}</h4><span className="mt-2 inline-flex rounded-full border border-amber-100/20 bg-amber-100/[.06] px-3 py-1 text-[11px] text-amber-50/85">{statusLabel}</span></div>
     {total && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-100/20 bg-gradient-to-r from-white/[.09] to-amber-100/[.05] px-4 py-3.5 shadow-[inset_0_1px_rgba(255,255,255,.06)]"><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.1em] text-amber-100/80">Proposed total · available items only</p>{benefit && <p className="mt-1 text-xs text-emerald-100/85">{benefit}{saving ? ` · saves ${saving}` : ""}</p>}{!benefit && saving && <p className="mt-1 text-xs text-emerald-100/85">Member saving · {saving}</p>}</div><strong className="text-2xl font-semibold tracking-tight text-amber-100">{total}</strong></div>}
@@ -171,22 +178,20 @@ export function GafferExtensionOfferCard({ offer, bookingId, legacy = false, int
     {(unavailableWithPhotos.length > 0 || notSelectedItems.length > 0) && <p className="mt-2 text-[11px] text-white/50">Return dates shown are from this check. See your rental for the latest deadlines.</p>}
     {hiddenItemCount > 0 && <button type="button" data-testid="extension-offer-expand-items" aria-expanded={showAllItems} onClick={() => setShowAllItems(value => !value)} className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-white/10 px-2.5 text-[10px] font-medium text-white/65 transition hover:border-sky-100/20 hover:bg-white/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-100/50">{showAllItems ? "Show fewer items" : `Show all items · ${hiddenItemCount} more`}</button>}
     {offer.quoteStatus === "unavailable" && unavailableItems.length === 0 && <p className="mt-3 text-[11px] text-amber-100/70">The extension could not be checked. Ask the team for help; your original return times still apply.</p>}
-    {offer.quoteStatus === "duration_required" && <p className="mt-3 text-[11px] text-white/55">Choose how many extra days in the request form to check current availability and price.</p>}
+    {offer.quoteStatus === "duration_required" && (!interactive || canOpenRequest) && <p className="mt-3 text-[11px] text-white/55">Choose how many extra days in the request form to check current availability and price.</p>}
     {legacy && unavailableItems.length === 0 && <p className="mt-3 text-[11px] leading-relaxed text-white/55">Choose days and items to check the live total.</p>}
     {!legacy && hasLiveQuote && <p className="mt-3 text-[11px] leading-relaxed text-white/55">Estimate only · return time may change the price. Team approval required.</p>}
-    {interactive && (hasLiveQuote && availableItems.length > 0 || unchecked && items.length > 0) && !canOpenRequest && <p className="mt-2 text-[11px] text-amber-100/70">Ask Gaffer or the team for a fresh extension check.</p>}
-    {canOpenRequest && <button type="button" data-testid="gaffer-extension-open" onClick={() => {
+    {interactive && (hasLiveQuote && availableItems.length > 0 || unchecked && items.length > 0) && !canOpenRequest && !canViewRequest && <p className="mt-2 text-[11px] text-amber-100/70">{requestStatus === "checking" ? "Checking your rental…" : requestStatus === "unavailable" ? "An extension is currently unavailable for this rental." : "Ask Gaffer or the team for a fresh extension check."}</p>}
+    {(canOpenRequest || canViewRequest) && <button type="button" data-testid="gaffer-extension-open" onClick={() => {
       const extraDays = typeof offer.extraDays === "number" && Number.isSafeInteger(offer.extraDays) && offer.extraDays >= 1 && offer.extraDays <= 30
         ? offer.extraDays
         : undefined;
       window.dispatchEvent(new CustomEvent("dbc:open-rental-extension", {
         detail: {
           bookingId,
-          ...(extraDays !== undefined ? { extraDays } : {}),
-          ...(lineItemIndexes.length ? { lineItemIndexes } : {}),
-          expectedItems,
+          ...(canOpenRequest ? { ...(extraDays !== undefined ? { extraDays } : {}), lineItemIndexes, expectedItems } : {}),
         },
       }));
-    }} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#17120d] shadow-[inset_0_1px_rgba(255,255,255,.35)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">Choose extension dates</button>}
+    }} className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#ffda90] to-[#c99452] px-4 py-2 text-sm font-semibold text-[#17120d] shadow-[inset_0_1px_rgba(255,255,255,.35)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">{canViewRequest ? "View extension request" : "Choose extension dates"}</button>}
   </section>;
 }

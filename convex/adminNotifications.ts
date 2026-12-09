@@ -145,7 +145,7 @@ export const priorityUnread = query({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
     if (!await notificationAdminRead(ctx, token)) return [];
-    const kinds = ["human_request", "verification_failure", "verification_archive", "identity_match", "checkout_failure", "deposit_refund_failure", "stripe_dispute", "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure", "membership_invoice_review", "membership_checkout_failure", "email_failure", "reminder_failure"];
+    const kinds = ["human_request", "verification_failure", "verification_archive", "identity_match", "checkout_failure", "deposit_refund_failure", "stripe_dispute", "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure", "rental_invoice_review", "membership_invoice_review", "membership_checkout_failure", "email_failure", "reminder_failure"];
     const batches = await Promise.all(kinds.map(kind => ctx.db.query("admin_notifications").withIndex("by_kind_read_created", q => q.eq("kind", kind).eq("read", false)).order("desc").take(3)));
     return presentNotifications(ctx, batches.flat().sort((left, right) => right.createdAt - left.createdAt));
   },

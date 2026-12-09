@@ -35,6 +35,7 @@ const inbox = load("convex/emailInbox.ts");
 accounts = load("convex/accounts.ts");
 const chat = load("convex/chat.ts");
 const { handleChat } = load("src/lib/gaffer.ts");
+const { formatGafferEmailReply } = load("src/lib/inboundEmail.ts");
 const renterEmail = "renter@example.invalid";
 const renter = put("accounts", { email: renterEmail, emailVerifiedAt: Date.now() - 1000, name: "Renter" });
 const start = Date.UTC(2030, 0, 10);
@@ -198,6 +199,100 @@ const inbound = put("email_messages", {
   const truncatedAnswer = await handleChat({ channel: "email", messages: oneHundredOneLines.sourceClaim.history }, oneHundredOneLines.sourceClaim.rentalContext);
   assert.equal(truncatedAnswer.booking, null,
     "truncation cannot turn the first 100 lines into a falsely complete single-period rental");
+
+  const exactPackage = put("listings", {
+    active: true, slug: "fx3-body-package", title: "Sony FX3 body package",
+    inventoryFacts: { version: 1, owned: true, reviewRequired: false, contents: ["2 × NP-FZ100 batteries"], optionalContents: ["Top handle on request"] },
+  });
+  put("listings", {
+    active: true, slug: "fx3-zoom-package", title: "Sony FX3 zoom package",
+    inventoryFacts: { version: 1, owned: true, reviewRequired: false, contents: ["24–70mm zoom lens"], optionalContents: [] },
+  });
+  const privatePackage = put("listings", {
+    active: true, suppressed: true, slug: "private-fx3-package", title: "Suppressed camera kit",
+    inventoryFacts: { version: 1, owned: true, reviewRequired: false, contents: ["Private accessory"], optionalContents: [] },
+  });
+  const legacyLine = { title: "Older recorder", qty: 1, start, end };
+  await db.patch(booking._id, { lineItems: [
+    { ...legacyLine, title: exactPackage.title, listingId: exactPackage._id },
+    { ...legacyLine, title: "Legacy FX3", listingId: "missing-listing" },
+    { ...legacyLine, title: privatePackage.title, listingId: privatePackage._id },
+  ] });
+  const contentsText = "What's included in my rental kit?";
+  const contentsInbound = put("email_messages", {
+    threadId: emailThread._id, bookingId: booking._id, direction: "in", state: "received",
+    replyCapabilityVerified: true, sender: renterEmail, text: contentsText, at: Date.now(),
+  });
+  const contentsClaim = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET, inboundId: contentsInbound._id, humanRequested: false,
+  });
+  const contentsReply = await handleChat({ channel: "email", messages: contentsClaim.history }, contentsClaim.rentalContext);
+  assert.match(contentsReply.reply, /2 × NP-FZ100 batteries/);
+  assert.match(contentsReply.reply, /https:\/\/dbcinemarentals\.com\/gear\/fx3-body-package/);
+  assert.match(contentsReply.reply, /current.*listing/i);
+  assert.match(contentsReply.reply, /confirm.*(?:packed|contents)/i);
+  assert.doesNotMatch(contentsReply.reply, /24–70mm|private-fx3-package|Private accessory|Top handle/);
+  assert.match(contentsReply.reply, /Legacy FX3|Suppressed camera kit/, "the answer distinguishes unsupported old lines");
+  assert.equal(contentsReply.booking, null, "explaining contents cannot attach or change the rental");
+  assert.match(formatGafferEmailReply(contentsReply.reply, [], undefined, undefined, undefined, "Renter", contentsText),
+    /\[View current listing\]\(https:\/\/dbcinemarentals\.com\/gear\/fx3-body-package\)/,
+    "the actual email formatter preserves the exact product link");
+  const contentsHistory = [
+    { role: "user", content: "Can you check my Sony FX3 rental?" },
+    { role: "assistant", content: "I found your rental." },
+    { role: "user", content: "And what's included in the kit?" },
+  ];
+  assert.match((await handleChat({ channel: "email", messages: contentsHistory }, contentsClaim.rentalContext)).reply, /2 × NP-FZ100 batteries/);
+  contentsHistory[1].content = "For your rental, I'd recommend the FX30 as an alternative.";
+  assert.doesNotMatch((await handleChat({ channel: "email", messages: contentsHistory }, contentsClaim.rentalContext)).reply, /NP-FZ100|fx3-body-package/);
+  assert.doesNotMatch((await handleChat({ channel: "email", messages: contentsClaim.history }, spoofedClaim.rentalContext)).reply, /NP-FZ100|fx3-body-package/);
+
+  const replyInput = { threadId: emailThread._id, inboundId: contentsInbound._id, text: contentsReply.reply, humanRequested: false };
+  await db.patch(exactPackage._id, { inventoryFacts: { ...exactPackage.inventoryFacts, contents: ["1 × NP-FZ100 battery"] } });
+  assert.equal((await inbox.claimAutomaticReply.handler({ db }, replyInput)).state, "regenerate", "a changed public kit cannot send an old packing answer");
+  const freshContents = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET, inboundId: contentsInbound._id, humanRequested: false,
+  });
+  const freshReply = await handleChat({ channel: "email", messages: freshContents.history }, freshContents.rentalContext);
+  assert.match(freshReply.reply, /1 × NP-FZ100 battery/);
+  const reserved = await inbox.claimAutomaticReply.handler({ db }, { ...replyInput, text: freshReply.reply });
+  const dispatch = { threadId: emailThread._id, inboundId: contentsInbound._id, outboundId: reserved.outboundId, text: reserved.text };
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, dispatch), true);
+  await db.patch(exactPackage._id, { suppressed: true });
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, dispatch), false, "dispatch checks the exact public listing again");
+
+  await db.patch(booking._id, { siteOnly: true, status: "active", activeAdditionId: "active-addition" });
+  const gearQuote = put("listings", { active: true, slug: "sixty-lens", title: "Sixty lens" });
+  const request = put("email_messages", {
+    threadId: emailThread._id, bookingId: booking._id, direction: "in", state: "received",
+    replyCapabilityVerified: true, sender: renterEmail, text: "Please add one lens to my existing rental.", at: Date.now(),
+  });
+  const additionClaim = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: request._id, humanRequested: false });
+  assert.deepEqual(additionClaim.equipmentAddition, { bookingId: booking._id, reviewAvailable: false }, "a locked rental routes to its chat without offering a new request");
+  const cartArgs = { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: request._id, shareKey: "a".repeat(43), lines: [{ listingId: gearQuote._id, start, end }] };
+  assert.deepEqual(await inbox.prepareQuotedCart.handler({ db }, cartArgs), { ok: false, existingRentalAddition: true });
+  const { _id: _requestId, _creationTime: _requestCreated, ...baseRequest } = request;
+  const otherRental = put("email_messages", { ...baseRequest, state: "received", text: "Please add a lens to my Sony FX6 rental." });
+  const otherRentalClaim = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: otherRental._id, humanRequested: false });
+  assert.deepEqual(otherRentalClaim.equipmentAddition, { bookingId: null, reviewAvailable: false }, "the earlier FX3 rental is not used for a different rental request");
+  put("email_messages", { ...baseRequest, state: "received", text: "Please add one lens to my existing rental." });
+  const followup = put("email_messages", { ...baseRequest, state: "received", text: "Return 12 January 2030 at 6pm." });
+  const followupClaim = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: followup._id, humanRequested: false });
+  assert.equal(followupClaim.equipmentAddition?.bookingId, booking._id, "a date answer retains the recent existing-rental request scope");
+  const separate = put("email_messages", { ...baseRequest, state: "received", text: "Actually, I want a new rental separately." });
+  const separateClaim = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: separate._id, humanRequested: false });
+  assert.equal(separateClaim.equipmentAddition, undefined, "a distinct hire in the same thread keeps standalone quoting");
+  assert.deepEqual(await inbox.prepareQuotedCart.handler({ db }, { ...cartArgs, inboundId: separate._id }), { ok: true });
+
+  await db.patch(booking._id, { activeAdditionId: undefined, verificationChecks: { identity: "approved", selfie: "approved", address: "approved" } });
+  const readyAddition = put("email_messages", { ...baseRequest, state: "received", text: "Please add one lens to my Sony FX3 rental." });
+  const readyClaim = await inbox.claimInbound.handler({ db }, { secret: process.env.INBOUND_EMAIL_SECRET, inboundId: readyAddition._id, humanRequested: false });
+  assert.deepEqual(readyClaim.equipmentAddition, { bookingId: booking._id, reviewAvailable: true }, "the exact verified account and ready rental expose their own chat");
+  const readyDraft = await inbox.claimAutomaticReply.handler({ db }, { ...replyInput, inboundId: readyAddition._id, text: "The team can review your equipment request.", humanRequested: false });
+  const readyDispatch = { threadId: emailThread._id, inboundId: readyAddition._id, outboundId: readyDraft.outboundId, text: readyDraft.text };
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, readyDispatch), true);
+  await db.patch(booking._id, { activeDateStockTransferId: "date-transfer-just-started" });
+  assert.equal(await inbox.automaticReplyDispatchSafe.handler({ db }, readyDispatch), false, "an older ready draft cannot dispatch after a booking change lock is set");
 
   chatAccount = put("accounts", { email: "chat-renter@example.invalid", name: "Chat renter" });
   put("sessions", { token: "chat-context-token", accountId: chatAccount._id, expiresAt: Date.now() + 60_000 });

@@ -20,14 +20,15 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
   const root = path.resolve(__dirname, "..");
   const { db, put, putFreshSharedStock, load } = harness;
   putFreshSharedStock();
+  const sourceUnit = put("inventory_units", { name: "Original stand-alone camera", active: true, quantityOwned: 0 });
   const source = put("listings", {
     title: "RED cinema camera request",
     slug: "red-cinema-camera-request",
     category: "Cameras",
     itemType: "camera-body",
     active: true,
-    stockMappingStatus: "incomplete",
-    components: [],
+    stockMappingStatus: "complete",
+    components: [{ inventoryUnitId: sourceUnit._id, qty: 1 }],
     pricing: { daily: 120 },
     depositAmount: 500,
   });
@@ -58,9 +59,51 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
   assert.equal(timedResult.options[0].items[0].days, 2, "timed replacements use the exact rental duration");
   assert.equal(timedResult.options[0].items[0].total, load("convex/lib/pricing.ts").quote(candidate.pricing, 2).total, "timed replacements use the server's duration price");
 
+  const incompleteSource = put("listings", {
+    title: source.title,
+    category: source.category,
+    itemType: source.itemType,
+    active: true,
+    pricing: source.pricing,
+    depositAmount: source.depositAmount,
+    slug: "unmapped-camera-request",
+    stockMappingStatus: "incomplete",
+    components: [],
+  });
+  const partialResult = await replacementQuery.handler({ db }, { ...args, items: [{ ...args.items[0], listingId: incompleteSource._id }] });
+  assert.equal(partialResult.coverage, "partial", "unmapped gear only offers stand-alone suggestions");
+  assert.equal(partialResult.options.length, 0);
+  assert.equal(partialResult.singles[0].listingId, candidate._id);
+  const priorRequest = { key: "prior-window", listingId: incompleteSource._id, start, end };
+  const later = { key: "later-window", listingId: incompleteSource._id, start: Date.UTC(2030, 1, 6), end: Date.UTC(2030, 1, 8) };
+  const checkOtherDate = (first, next) => replacementQuery.handler({ db }, { items: [first, next], sourceKey: next.key, limit: 3 });
+  const laterPartial = await checkOtherDate(priorRequest, later);
+  assert.equal(laterPartial.status, "ready", "An unmapped request on an earlier week must not suppress this week's independent alternatives");
+  assert.equal(laterPartial.coverage, "partial");
+  assert.deepEqual(laterPartial.keys, [later.key]);
+  assert.equal(laterPartial.singles[0].listingId, candidate._id);
+  const previousMorning = { ...priorRequest, end: start, pickupTime: "09:00", returnTime: "11:00" };
+  const newMorning = { ...later, start, end: start, pickupTime: "11:59", returnTime: "16:00" };
+  const overlappingMapping = await checkOtherDate(previousMorning, newMorning);
+  assert.deepEqual(overlappingMapping, { status: "refresh_required", reason: "retained_mapping" }, "Unknown demand still blocks during the full hour of turnaround");
+  const laterSameDay = { ...newMorning, pickupTime: "12:00" };
+  assert.equal((await checkOtherDate(previousMorning, laterSameDay)).status, "ready", "Confirmed same-day windows can meet exactly at the turn boundary");
+  assert.equal((await checkOtherDate(previousMorning, { ...laterSameDay, pickupTime: undefined })).status, "refresh_required", "Partial handover information cannot prove that windows are disjoint");
+  const syncState = putFreshSharedStock();
+  const preciseCursor = syncState.cursor;
+  await db.patch(syncState._id, { cursor: JSON.stringify({ ...JSON.parse(preciseCursor), version: 1 }) });
+  assert.equal((await checkOtherDate(previousMorning, laterSameDay)).status, "refresh_required", "A legacy day-level source cannot prove same-day disjointness");
+  await db.patch(syncState._id, { cursor: preciseCursor });
+  const directReplacements = load("convex/cartReplacements.ts").forCart;
+  const directLater = { ...later, listingId: candidate._id };
+  const independent = await directReplacements.handler({ db }, { items: [priorRequest, directLater] });
+  assert.equal(independent.lineStatusByKey?.[directLater.key], "available", "Cart status independently verifies a known item on disjoint dates");
+  const conflict = await directReplacements.handler({ db }, { items: [priorRequest, { ...directLater, start, end }] });
+  assert.equal(conflict.lineStatusByKey?.[directLater.key], "unconfirmed", "Overlapping unknown cart demand still prevents a verified switch or stock promise");
+  assert.deepEqual(conflict.results[directLater.key], []);
   const checkout = load("convex/checkoutCartData.ts");
   const shareKey = value => value.repeat(43).slice(0, 43);
-  await assert.rejects(checkout.create.handler({ db }, { email: "renter@example.test", shareKey: shareKey("a"), lines: [{ listingId: source._id }] }), /no longer available to rent/);
+  await assert.rejects(checkout.create.handler({ db }, { email: "renter@example.test", shareKey: shareKey("a"), lines: [{ listingId: incompleteSource._id }] }), /no longer available to rent/);
   await checkout.create.handler({ db }, { email: "renter@example.test", shareKey: shareKey("b"), lines: [{ listingId: candidate._id }] });
   assert.equal((harness.tables.get("checkout_carts") ?? []).length, 1, "the source stays blocked while the real alternative can enter ordinary checkout validation");
 
@@ -75,7 +118,7 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     tsconfig: path.join(root, "tsconfig.json"),
     plugins: [{ name: "gear-detail-alternatives-fixture", setup(build) {
       const aliases = new Map([
-        ["convex/react", `const client=window.__fixtureConvex||(window.__fixtureConvex={query:async(ref,args)=>{window.__queryArgs=args;const index=window.__replacementQueryIndex++;let value=window.__replacementResponses[Math.min(index,window.__replacementResponses.length-1)];if(value.status==='ready'){const source=args.items.find(item=>item.key===args.sourceKey);value={...value,keys:args.items.filter(item=>item.listingId===source.listingId&&item.start===source.start&&item.end===source.end&&item.pickupTime===source.pickupTime&&item.returnTime===source.returnTime).map(item=>item.key)}}if(window.__delayNextResponse){window.__delayNextResponse=false;return new Promise(resolve=>window.__releaseQuery=()=>resolve(value))}return value}});export const useConvex=()=>client`],
+        ["convex/react", `const client=window.__fixtureConvex||(window.__fixtureConvex={query:async(ref,args)=>{window.__queryArgs=args;const index=window.__replacementQueryIndex++;if(['?replace-later','?replace-partial-later','?replace-partial-overlap'].includes(location.search)){const wire=await fetch('/fixture-replacements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});if(!wire.ok)throw Error('Local fixture request failed');return wire.json()}let value=window.__replacementResponses[Math.min(index,window.__replacementResponses.length-1)];if(value.status==='ready'){const source=args.items.find(item=>item.key===args.sourceKey);value={...value,keys:args.items.filter(item=>item.listingId===source.listingId&&item.start===source.start&&item.end===source.end&&item.pickupTime===source.pickupTime&&item.returnTime===source.returnTime).map(item=>item.key)}}if(window.__delayNextResponse){window.__delayNextResponse=false;return new Promise(resolve=>window.__releaseQuery=()=>resolve(value))}return value}});export const useConvex=()=>client`],
         ["@cvx/_generated/api", `const path=a=>new Proxy({}, {get:(_,b)=>a+'.'+String(b)});export const api=new Proxy({}, {get:(_,a)=>path(String(a))})`],
         ["@/components/SmartImage", `import React from'react';export function SmartImage({src,alt,...props}){return <img src={src} alt={alt} {...props}/>} `],
         ["@/components/cart/CartProvider", `import React,{useState}from'react';export function useCart(){const[items,setItems]=useState(window.__initialCart);window.__cartItems=items;window.__externalCartUpdate=next=>setItems(()=>{window.__cartItems=next;return next});return{items,addManyAsync:async incoming=>{setItems(current=>{const next=[...current,...incoming.map((item,index)=>({...item,key:'alternative-'+(current.length+index)}))];window.__cartItems=next;return next});return true},switchSetAsync:async (expected,keys,replacements)=>setItems(current=>{if(JSON.stringify(current)!==expected)throw Error('Kit changed');const next=[...current.filter(item=>!keys.includes(item.key)),...replacements.map((item,index)=>({...item,key:'switched-'+index}))];window.__cartItems=next;return next})}}`],
@@ -92,13 +135,25 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     }}],
   });
   const css = await postcss([require("@tailwindcss/postcss")({ base: root })]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     const pathname = new URL(request.url, "http://fixture.local").pathname;
+    if (pathname === "/fixture-replacements" && request.method === "POST") {
+      try {
+        let body = "";
+        for await (const chunk of request) body += chunk;
+        const quote = await replacementQuery.handler({ db }, JSON.parse(body));
+        response.setHeader("content-type", "application/json");
+        return response.end(JSON.stringify(quote));
+      } catch {
+        response.writeHead(500);
+        return response.end();
+      }
+    }
     if (pathname === "/bundle.js") { response.setHeader("content-type", "text/javascript"); return response.end(bundle.outputFiles[0].text); }
     if (pathname === "/style.css") { response.setHeader("content-type", "text/css"); return response.end(css.css); }
     if (pathname === "/images/home/maintained-cinema-gear-20261028.webp") { response.setHeader("content-type", "image/webp"); return response.end(fs.readFileSync(path.join(root, "public/images/home/maintained-cinema-gear-20261028.webp"))); }
     response.setHeader("content-type", "text/html");
-    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#101112;color:white;font:14px Arial}</style><body><div id="root"></div><script>window.__source=${JSON.stringify({ _id: String(source._id), title: source.title, bookable: false })};window.__initialCart=location.search.startsWith('?replace')?[{key:'source-in-cart',listingId:window.__source._id,title:window.__source.title,start:'2030-02-01',end:'2030-02-03',days:3,total:120}]:[];if(location.search==='?replace-two')window.__initialCart.push({...window.__initialCart[0],key:'source-two'});if(location.search==='?replace-timed'||location.search==='?replace-mixed')Object.assign(window.__initialCart[0],{pickupTime:'10:00',returnTime:'16:00'});if(location.search==='?replace-mixed')window.__initialCart.push({...window.__initialCart[0],key:'source-two',returnTime:'17:00'});window.__replacementQueryIndex=0;const ready=${JSON.stringify(result)},empty={status:'ready',requested:1,options:[],singles:[],searchLimited:false};if(location.search==='?replace-two')ready.options[0]={...ready.options[0],items:[ready.options[0].items[0],ready.options[0].items[0]],total:ready.options[0].total*2};window.__replacementResponses=location.search==='?empty'?[empty,empty,empty]:location.search==='?race'||location.search.startsWith('?replace')?[ready,ready,ready,ready,ready]:[ready,ready,{status:'refresh_required'},ready,ready];</script><script src="/bundle.js"></script></body>`);
+    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#101112;color:white;font:14px Arial}</style><body><div id="root"></div><script>window.__source=${JSON.stringify({ _id: String(source._id), title: source.title, bookable: false })};if(location.search.startsWith('?replace-partial'))window.__source._id=${JSON.stringify(String(incompleteSource._id))};window.__initialCart=location.search.startsWith('?replace')?[{key:'source-in-cart',listingId:window.__source._id,title:window.__source.title,start:'2030-02-01',end:'2030-02-03',days:3,total:120}]:[];if(location.search==='?replace-two')window.__initialCart.push({...window.__initialCart[0],key:'source-two'});if(location.search==='?replace-timed'||location.search==='?replace-mixed')Object.assign(window.__initialCart[0],{pickupTime:'10:00',returnTime:'16:00'});if(location.search==='?replace-mixed')window.__initialCart.push({...window.__initialCart[0],key:'source-two',returnTime:'17:00'});window.__replacementQueryIndex=0;const ready=${JSON.stringify(result)},empty={status:'ready',requested:1,options:[],singles:[],searchLimited:false};if(location.search==='?replace-two')ready.options[0]={...ready.options[0],items:[ready.options[0].items[0],ready.options[0].items[0]],total:ready.options[0].total*2};const partial=${JSON.stringify(partialResult)};window.__replacementResponses=location.search==='?replace-partial'?[partial,partial,partial]:location.search==='?empty'?[empty,empty,empty]:location.search==='?race'||location.search.startsWith('?replace')?[ready,ready,ready,ready,ready]:[ready,ready,{status:'refresh_required'},ready,ready];</script><script src="/bundle.js"></script></body>`);
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gear-detail-alternatives-"));
   const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
@@ -139,6 +194,7 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
       for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('Live stock is refreshing.')"); attempt++) await wait(40);
       assert.equal(await browser.evaluate("window.__cartItems?.length ?? 0"), 0, "a shared-stock refresh does not add a stale quote");
       assert.match(await browser.evaluate("document.body.innerText"), /Live stock is refreshing/);
+      assert.equal(await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives] a[href=\"/contact\"]')"), false);
       await browser.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Check again'))?.click()");
       for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=add-available-alternative]')"); attempt++) await wait(40);
       await browser.evaluate("document.querySelector('[data-testid=add-available-alternative]').click()");
@@ -156,10 +212,11 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 768, height: 900, deviceScaleFactor: 1, mobile: false });
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?empty` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
-    const selectDates = async () => {
-      await browser.evaluate("[...document.querySelectorAll('[data-testid=calendar-day]')].find(node=>node.textContent.trim()==='1')?.click()");
-      await wait(50);
-      await browser.evaluate("[...document.querySelectorAll('[data-testid=calendar-day]')].find(node=>node.textContent.trim()==='3')?.click()");
+    const selectDates = async (startDay = 1, endDay = 3) => {
+      for (const day of [startDay, endDay]) {
+        await browser.evaluate(`[...document.querySelectorAll('[data-testid=calendar-day]')].find(node=>Number(node.textContent.trim())===${day})?.click()`);
+        await wait(50);
+      }
     };
     await selectDates();
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('No compatible alternatives are available')"); attempt++) await wait(40);
@@ -171,6 +228,99 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     fs.writeFileSync("/tmp/dbc-gear-detail-alternatives-empty-768.png", Buffer.from(emptyShot.data, "base64"));
 
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?replace-partial` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
+    await selectDates();
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=kit-coverage]')"); attempt++) await wait(40);
+    const partial = await browser.evaluate(`(() => {
+      const panel = document.querySelector('[data-testid=gear-detail-alternatives]');
+      return {text: panel.innerText, href: [...panel.querySelectorAll('a')].find(link => link.innerText === 'View gear')?.getAttribute('href'), items: window.__cartItems, buttons: [...panel.querySelectorAll('button')].map(button => button.innerText), fits: document.documentElement.scrollWidth <= innerWidth};
+    })()`);
+    assert.match(partial.text, /Available separately/);
+    assert.match(partial.text, /A complete replacement kit still needs a check/);
+    assert.equal(partial.href, `/gear/${candidate.slug}`);
+    assert(!partial.buttons.some(text => /^(Add|Replace)/.test(text)), "an incomplete recommendation cannot replace a kit");
+    assert.equal(partial.items[0].key, "source-in-cart", "the original cart line remains intact");
+    assert(partial.fits, "partial cards fit narrow viewports");
+    for (const width of [320, 390]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: true });
+      const dayGrid = await browser.evaluate(`(() => {
+        const calendar = document.querySelector('[data-testid=gear-alternative-calendar]');
+        const bounds = calendar.getBoundingClientRect();
+        const days = [...calendar.querySelectorAll('[data-testid=calendar-day]')];
+        const headings = [...calendar.querySelectorAll('.uppercase > div')];
+        return days.length > 0 && headings.length === 7 && days.every((day, index) => {
+          const box = day.getBoundingClientRect();
+          const heading = headings[(index + 4) % 7].getBoundingClientRect();
+          const centerDelta = Math.abs((box.left + box.right) - (heading.left + heading.right)) / 2;
+          return box.left >= bounds.left - 1 && box.right <= bounds.right + 1 && box.height >= 44 && centerDelta < 1;
+        });
+      })()`);
+      assert(dayGrid, `all calendar dates and headers stay aligned inside the card at ${width}px`);
+    }
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.querySelector('[data-testid=gear-detail-alternatives] img')?.naturalWidth > 0"); attempt++) await wait(40);
+    assert(await browser.evaluate("document.querySelector('[data-testid=gear-detail-alternatives] img')?.naturalWidth > 0"), "the available separate listing loads its actual photo");
+    await browser.evaluate("document.querySelector('[data-testid=kit-coverage]').scrollIntoView({block:'center'})");
+    const partialShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    fs.writeFileSync("/tmp/dbc-gear-detail-alternatives-partial-390.png", Buffer.from(partialShot.data, "base64"));
+
+    for (const [width, height] of [[390, 844], [1440, 900]]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+      await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?replace-later` });
+      for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
+      const original = await browser.evaluate("window.__cartItems[0]");
+      await selectDates(6, 8);
+      for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('Add alternative to kit')"); attempt++) await wait(40);
+      const prospect = await browser.evaluate("({text:document.body.innerText,args:window.__queryArgs,overflow:document.documentElement.scrollWidth>innerWidth})");
+      assert.match(prospect.text, /Your existing rental dates stay in your kit/);
+      assert.match(prospect.text, /Add alternative to kit/, "Different dates permit a separate addition");
+      assert.doesNotMatch(prospect.text, /Replace item in kit/);
+      assert.equal(prospect.args.items[0].key, original.key);
+      assert.equal(prospect.args.sourceKey, `detail-${source._id}`);
+      assert.equal(prospect.args.items.at(-1).start, later.start);
+      assert.equal(prospect.args.items.at(-1).end, later.end);
+      assert.equal(prospect.overflow, false);
+      const shot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-gear-detail-other-dates-${width}.png`, Buffer.from(shot.data, "base64"));
+      await browser.evaluate("document.querySelector('[data-testid=add-available-alternative]').click()");
+      for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.__cartItems.length === 2"); attempt++) await wait(40);
+      const addedLater = await browser.evaluate("window.__cartItems");
+      assert.deepEqual(addedLater[0], original, "The original rental is preserved byte for byte");
+      assert.equal(addedLater[1].listingId, candidate._id);
+      assert.equal(addedLater[1].start, "2030-02-06");
+      assert.equal(addedLater[1].end, "2030-02-08");
+      assert.equal(addedLater[1].pickupTime, undefined, "The new rental does not inherit the previous times");
+    }
+
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?replace-partial-later` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
+    await selectDates(6, 8);
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('Available separately')"); attempt++) await wait(40);
+    const laterUnmapped = await browser.evaluate("({text:document.body.innerText,items:window.__cartItems,quote:window.__queryArgs})");
+    assert.match(laterUnmapped.text, /Available separately/);
+    assert.doesNotMatch(laterUnmapped.text, /Replace item in kit|Add alternative to kit/);
+    assert.equal(laterUnmapped.items.length, 1);
+    assert.equal(laterUnmapped.items[0].key, "source-in-cart");
+    assert.equal(laterUnmapped.quote.items.at(-1).start, later.start);
+
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?replace-partial-overlap` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("location.search==='?replace-partial-overlap' && !!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
+    await selectDates(2, 4);
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('needs a team check')"); attempt++) await wait(40);
+    const overlapping = await browser.evaluate(`(() => {
+      const panel = document.querySelector('[data-testid=gear-detail-alternatives]');
+      return {copy:panel.innerText,contact:panel.querySelector('a[href="/contact"]')?.textContent,
+        canAdd:!!panel.querySelector('[data-testid=add-available-alternative]'),cartSize:window.__cartItems.length};
+    })()`);
+    assert.match(overlapping.copy, /Stock for another item in this rental window needs a team check/);
+    assert.doesNotMatch(overlapping.copy, /Check again/);
+    assert.equal(overlapping.contact, "Contact the team");
+    assert.equal(overlapping.canAdd, false);
+    assert.equal(overlapping.cartSize, 1, "The original request remains in the basket");
+    const overlapShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    fs.writeFileSync("/tmp/dbc-gear-detail-alternatives-overlapping-unknown-390.png", Buffer.from(overlapShot.data, "base64"));
+
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?race` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
     await selectDates();

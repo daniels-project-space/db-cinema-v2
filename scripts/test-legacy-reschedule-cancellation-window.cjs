@@ -4,6 +4,16 @@ const { load, db, put, setMock, tables } = require("./lib/rentalTestHarness.cjs"
 setMock("./lib/swapStockFence", { assertSwapStockReconciled: async () => {} });
 class FixtureUnavailableError extends Error {}
 let inventoryFailure;
+let stagedTransferArgs;
+let stagedTransferFailure;
+setMock("./rentalOperations", {
+  dateStockTransferRolloutConfigured: () => process.env.DBCINEMA_DATE_STOCK_TRANSFER_ENABLED === "true",
+  stageDateStockTransfer: async (_ctx, args) => {
+    if (stagedTransferFailure) throw stagedTransferFailure;
+    stagedTransferArgs = args;
+    return { status: "pending", operationId: "pending-date-move" };
+  },
+});
 setMock("./lib/rentalInventory", { RentalInventoryUnavailableError: FixtureUnavailableError, assertRentalInventory: async () => { if (inventoryFailure) throw inventoryFailure; } });
 setMock("./lib/rentalAllocation", { ...load("convex/lib/rentalAllocation.ts"), assertRentalAllocation: async () => "legacy" });
 setMock("./pickupSecurity", { schedulePickupHold: async () => {} });
@@ -123,6 +133,66 @@ const ctx = { db, scheduler: { runAfter: async () => {} } };
   assert.deepEqual(await changes._applyReschedule.handler(ctx, { requestId: retryRequest._id }), { ok: false, reason: "unavailable" });
   assert.equal(retryRequest.status, "declined", "a confirmed inventory conflict still declines the request");
   inventoryFailure = undefined;
+
+  const pendingRequest = put("booking_change_requests", {
+    bookingId: allocatedBooking._id, accountId: account._id, type: "reschedule", status: "pending",
+    requestedStart: requestedStart + 5 * day, requestedEnd: requestedEnd + 5 * day,
+  });
+  process.env.DBCINEMA_DATE_STOCK_TRANSFER_ENABLED = "true";
+  stagedTransferFailure = new Error("Rental Manager is unavailable");
+  await assert.rejects(changes._applyReschedule.handler(ctx, { requestId: pendingRequest._id }), /Manager is unavailable/);
+  assert.equal(allocatedBooking.lineItems[0].start, requestedStart, "Flagged legacy approval never falls back to a local move");
+  stagedTransferFailure = undefined;
+  assert.deepEqual(await changes._applyReschedule.handler(ctx, { requestId: pendingRequest._id }), { ok: false, status: "pending", operationId: "pending-date-move" });
+  assert.equal(stagedTransferArgs.legacyRequestId, pendingRequest._id);
+  assert.equal(stagedTransferArgs.lines[0].start, pendingRequest.requestedStart);
+  assert.equal(stagedTransferArgs.allocationMode, "legacy");
+  assert.equal(pendingRequest.status, "pending");
+  assert.equal(allocatedBooking.lineItems[0].start, requestedStart);
+  allocatedBooking.activeDateStockTransferId = "pending-date-move";
+  const transfer = put("rental_date_stock_transfers", {
+    operationId: "pending-date-move", bookingId: allocatedBooking._id, legacyRequestId: pendingRequest._id, status: "pending_prepare",
+  });
+  delete process.env.DBCINEMA_DATE_STOCK_TRANSFER_ENABLED;
+  assert.deepEqual(await changes._applyReschedule.handler(ctx, { requestId: pendingRequest._id }), { ok: false, status: "pending" });
+  transfer.status = "review";
+  assert.deepEqual(await changes._applyReschedule.handler(ctx, { requestId: pendingRequest._id }), { ok: false, status: "review" });
+  const competingRequest = put("booking_change_requests", {
+    bookingId: allocatedBooking._id, accountId: account._id, type: "reschedule", status: "pending",
+    requestedStart: pendingRequest.requestedStart + day, requestedEnd: pendingRequest.requestedEnd + day,
+  });
+  await assert.rejects(changes._applyReschedule.handler(ctx, { requestId: competingRequest._id }), /date change is still syncing stock/);
+  assert.equal(competingRequest.status, "pending");
+  await assert.rejects(changes._decline.handler(ctx, { requestId: pendingRequest._id }), /date change is still syncing stock/);
+  assert.equal(pendingRequest.status, "pending", "A competing legacy decline cannot change an operation with stock in flight");
+
+  const priorFetch = global.fetch;
+  const priorTelegram = process.env.TELEGRAM_BOT_TOKEN;
+  const messages = [];
+  process.env.TELEGRAM_BOT_TOKEN = "fixture-token";
+  global.fetch = async (url, init) => {
+    assert.match(url, /^https:\/\/api\.telegram\.org\/botfixture-token\//);
+    messages.push(JSON.parse(init.body));
+    return { ok: true };
+  };
+  try {
+    const resolveArgs = { requestId: pendingRequest._id, action: "approve", callbackQueryId: "fixture-callback" };
+    const runQuery = async () => ({ status: "pending", type: "reschedule" });
+    for (const [transferStatus, expected] of [["pending", "Stock check in progress"], ["review", "Review this date change in the admin panel"], ["needs_review", "Review this date change in the admin panel"], ["applied", "Rescheduled ✓"], ["committed", "Rescheduled ✓"]]) {
+      await changes.resolveChange.handler({
+        runQuery, runMutation: async () => ({ ok: transferStatus === "committed", status: transferStatus }),
+      }, resolveArgs);
+      assert.equal(messages.at(-1).text, expected);
+    }
+    await changes.resolveChange.handler({
+      runQuery, runMutation: async () => { throw Error("Stock coordinator temporarily unavailable"); },
+    }, resolveArgs);
+    assert.equal(messages.at(-1).text, "Review this date change in the admin panel");
+  } finally {
+    global.fetch = priorFetch;
+    if (priorTelegram === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
+    else process.env.TELEGRAM_BOT_TOKEN = priorTelegram;
+  }
   console.log("PASS legacy Telegram reschedule: approved date changes also move the cancellation window anchor.");
 })().catch(error => {
   console.error(error);

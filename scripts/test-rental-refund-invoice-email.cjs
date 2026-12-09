@@ -63,14 +63,17 @@ function callCtx(refund, bookingRecord = booking, sameDayFee = 0) {
 (async () => {
   const pending = refundFixture("refund-pending-001");
   await operations.recordRefundPart.handler(ctx, { id: pending._id, paymentIntentId: "pi_refund-pending-001", stripeRefundId: "re_pending", status: "pending" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "processing", amountPence: 1500 });
   assert.equal((await refundRows()).length, 0, "pending provider status creates no updated-invoice email");
 
   const failed = refundFixture("refund-failed-001");
   await operations.recordRefundPart.handler(ctx, { id: failed._id, paymentIntentId: "pi_refund-failed-001", stripeRefundId: "re_failed", status: "failed" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "failed", amountPence: 1500 });
   assert.equal((await refundRows()).length, 0, "failed provider status creates no updated-invoice email");
 
   const successful = refundFixture("refund-success-001");
   await operations.recordRefundPart.handler(ctx, { id: successful._id, paymentIntentId: "pi_refund-success-001", stripeRefundId: "re_success", status: "succeeded" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "provider_confirmed", amountPence: 1500 });
   const queued = await refundRows();
   assert.equal(queued.length, 1, "a fully confirmed, renter-bound refund queues one replacement invoice");
   assert.equal(queued[0].refundId, successful._id);
@@ -79,12 +82,65 @@ function callCtx(refund, bookingRecord = booking, sameDayFee = 0) {
   assert.equal((await refundRows()).length, 1, "a repeated Stripe success event cannot duplicate the invoice email");
 
   const single = refundFixture("refund-single-001");
+  single.allocations = undefined;
   await operations.recordRefund.handler(ctx, { id: single._id, stripeRefundId: "re_single", status: "pending" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "processing", amountPence: 1500 });
   assert.equal((await refundRows()).length, 1, "the single-payment pending webhook creates no invoice email");
   await operations.recordRefund.handler(ctx, { id: single._id, stripeRefundId: "re_single", status: "succeeded" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "provider_confirmed", amountPence: 1500 });
   assert.equal((await refundRows()).length, 2, "the single-payment success webhook queues its updated invoice");
   await operations.recordRefund.handler(ctx, { id: single._id, stripeRefundId: "re_single", status: "succeeded" });
   assert.equal((await refundRows()).length, 2, "replayed single-payment success remains idempotent");
+  const conflict = { id: single._id, stripeRefundId: "re_single", status: "failed", expectedPaymentIntentId: booking.stripePaymentIntentId, expectedAmountPence: 1500, verifiedProviderFailure: true };
+  await operations.recordRefund.handler(ctx, conflict);
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "needs_review", amountPence: 1500 });
+  const conflictMessageCount = posted.length;
+  await operations.recordRefund.handler(ctx, conflict);
+  assert.equal(posted.length, conflictMessageCount, "a verified reversal replay publishes the review status once");
+  const changedContact = refundFixture("refund-contact-changed", "succeeded");
+  Object.assign(changedContact, { allocations: undefined, expectedRecipientEmail: "old-owner@example.invalid", stripeRefundId: "re_previous_contact" });
+  await operations.recordRefund.handler(ctx, { ...conflict, id: changedContact._id, stripeRefundId: changedContact.stripeRefundId });
+  assert.equal((await db.get(changedContact._id)).refundStatusConflict, true, "the team's review fence still records the provider contradiction");
+  assert.equal(posted.length, conflictMessageCount, "a changed recipient cannot receive a prior renter's refund review");
+
+  const split = refundFixture("refund-split-001");
+  split.allocations = [{ paymentIntentId: "pi_split_one", amountPence: 800 }, { paymentIntentId: "pi_split_two", amountPence: 700 }];
+  const beforeSplit = posted.length;
+  await operations.recordRefundPart.handler(ctx, { id: split._id, paymentIntentId: "pi_split_one", stripeRefundId: "re_split_one", status: "succeeded" });
+  assert.equal(posted.length, beforeSplit, "settling one split cannot announce a completed refund");
+  await operations.recordRefundPart.handler(ctx, { id: split._id, paymentIntentId: "pi_split_two", stripeRefundId: "re_split_two", status: "pending" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "processing", amountPence: 1500, settledAmountPence: 800 });
+  await operations.recordRefundPart.handler(ctx, { id: split._id, paymentIntentId: "pi_split_two", stripeRefundId: "re_split_two", status: "failed" });
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "needs_review", amountPence: 1500, settledAmountPence: 800 });
+  assert.equal((await refundRows()).length, 2, "a partial refund never queues the full refund invoice");
+
+  const progressing = refundFixture("refund-progress-001");
+  progressing.allocations = [
+    { paymentIntentId: "pi_progress_one", amountPence: 400 },
+    { paymentIntentId: "pi_progress_two", amountPence: 500 },
+    { paymentIntentId: "pi_progress_three", amountPence: 600 },
+  ];
+  const observe = (part, status) => operations.recordRefundPart.handler(ctx, {
+    id: progressing._id, paymentIntentId: `pi_progress_${part}`, stripeRefundId: `re_progress_${part}`, status,
+  });
+  const progressBefore = posted.length;
+  await observe("one", "succeeded");
+  await observe("two", "pending");
+  await observe("three", "pending");
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "processing", amountPence: 1500, settledAmountPence: 400 });
+  const emailCountBeforeProgress = scheduled.filter(([, operation]) => operation === "notify.changeEmail").length;
+  await observe("two", "succeeded");
+  assert.equal((await db.get(progressing._id)).status, "pending");
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "processing", amountPence: 1500, settledAmountPence: 900 }, "a partial receipt must refresh chat even while the aggregate refund stays pending");
+  assert.match(posted.at(-1).text, /confirmed £9\.00 of your £15\.00.*remaining amount is still processing/i);
+  assert.equal(scheduled.filter(([, operation]) => operation === "notify.changeEmail").length, emailCountBeforeProgress, "progress-only updates are chat-only");
+  assert.equal((await refundRows()).length, 2, "a further partial receipt does not issue the final invoice");
+  await observe("two", "succeeded");
+  await observe("two", "pending");
+  assert.equal(posted.length, progressBefore + 2, "duplicate and older pending receipts cannot repeat or reverse a progress message");
+  await observe("three", "succeeded");
+  assert.deepEqual(posted.at(-1).meta, { kind: "rental_refund_status", status: "provider_confirmed", amountPence: 1500 });
+  assert.equal((await refundRows()).length, 3, "the terminal receipt sends the confirmed refund invoice once");
 
   const invoice = load("convex/invoice.ts");
   process.env.INVOICE_SECRET = "synthetic-invoice-secret";

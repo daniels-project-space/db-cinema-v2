@@ -16,6 +16,7 @@ import { rentalHandoverLabel } from "../../../shared/rentalHandover";
 import { rentalDate } from "@/lib/rentalPresentation";
 import { rentalAdditionResultMessage } from "@/lib/rentalAdditionStatus";
 import { RentalRequestHistory } from "@/components/rentals/RentalRequestHistory";
+import { RentalDateStockStatus } from "./RentalDateStockStatus";
 import { SavedCardCharges } from "@/components/rentals/SavedCardCharges";
 import {OperatorCancellationStatus} from "./OperatorCancellationStatus";
 import { RentalDeliveryQuotePanel } from "./RentalDeliveryQuotePanel";
@@ -28,7 +29,7 @@ import { RentalSwapProposal } from "./RentalSwapProposal";
 import { ActiveExchangeQuote } from "./ActiveExchangeQuote";
 import { InventoryConflictRefund } from "./InventoryConflictRefund";
 import { CompactRentalImages } from "./CompactRentalImages";
-import { AdminHandoverSummary } from "./AdminHandoverSummary";
+import { RentalFulfilmentDetails } from "./RentalFulfilmentDetails";
 import { RENTAL_TIME_SLOTS } from "../../../shared/rentalWindow";
 import { hasCashDepositPolicy } from "../../../shared/rentalSecurity";
 import { adminSecurityDisplay } from "@/lib/adminSecurityDisplay";
@@ -65,7 +66,9 @@ function RentalOrderToolsForScope({
   showSavedCardTools = true,
   compactControls = false,
   showPriceTools = false,
+  showBookingContext = true,
   initialMode,
+  equipmentEnquiry,
 }: {
   token: string;
   bookingId: string;
@@ -77,8 +80,11 @@ function RentalOrderToolsForScope({
   compactControls?: boolean;
   /** Show the existing renter-accepted price-change path beside rental payments. */
   showPriceTools?: boolean;
+  /** The full rental workspace presents its kit and handover plan alongside these tools. */
+  showBookingContext?: boolean;
   /** The exact extension request already shown by the adjacent live extension panel. */
   initialMode?:"reschedule"|"refund"|"add";
+  equipmentEnquiry?: { messageId: string; sequence: number };
 }) {
   const requestScope = `${token}:${bookingId}`;
   const [itemQuoteRequest, setItemQuoteRequest] = useState<{ requestId: string; lineIndexes: number[]; requestedAlternative?: { id: string; title: string } } | null>(null);
@@ -90,7 +96,6 @@ function RentalOrderToolsForScope({
     token,
     bookingId: bookingId as any,
   });
-  const pickupSettings = useQuery(api.settings.adminGet, { token });
   const noHandover = useQuery(noHandoverQuery, b?.status === "pending_verification" && b.verificationWindowClosed ? { token, bookingId: bookingId as Id<"bookings"> } : "skip");
   const importNoHandover = useAction(noHandoverImport);
   const [observationRequest, setObservationRequest] = useState("");
@@ -115,6 +120,7 @@ function RentalOrderToolsForScope({
     recoverAdditionPayment = useAction(api.rentalAdditions.recoverPayment),
     recoverLegacyRefund = useAction(api.checkout.recoverLegacyAddonRefund);
   const setStatus = useMutation(api.bookings.adminSetStatus);
+  const recheckInsuranceCapacity = useMutation(api.bookings.adminRecheckInsuranceCapacity);
   const [returnOpen, setReturnOpen] = useState(false);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [receiptSnapshot, setReceiptSnapshot] = useState("");
@@ -141,6 +147,7 @@ function RentalOrderToolsForScope({
     correctionRequest.current = null;
   }, [requestScope]);
   const reschedule = useMutation(api.rentalOperations.reschedule),
+    resumeDateStockTransfer = useMutation(api.rentalOperations.resumeDateStockTransfer),
     changeHandoverTimes = useMutation(api.rentalOperations.changeHandoverTimes),
     cancel = useAction(api.checkout.cancelByAdmin),
     refund = useAction(api.checkout.refundRental),
@@ -156,6 +163,19 @@ function RentalOrderToolsForScope({
     [refundLineIndex, setRefundLineIndex] = useState("");
   const [keepAgreedPrice, setKeepAgreedPrice] = useState(false);
   const [rescheduleSnapshot, setRescheduleSnapshot] = useState<string | undefined>();
+  const [dateTransferReceipt, setDateTransferReceipt] = useState<{ status: "pending" | "needs_review"; operationId: string; targetStart: number; targetEnd: number } | null>(null);
+  const stockCheckInFlight = useRef(false);
+  const [submittedDateTransferId, setSubmittedDateTransferId] = useState<string | null>(null);
+  const storedDateTransfer = b?.dateStockTransfer;
+  useEffect(() => {
+    if (dateTransferReceipt && (storedDateTransfer?.operationId === dateTransferReceipt.operationId ||
+      storedDateTransfer?.status === "pending" || storedDateTransfer?.status === "needs_review")) setDateTransferReceipt(null);
+  }, [dateTransferReceipt, storedDateTransfer]);
+  useEffect(() => {
+    if (mode !== "reschedule" || rescheduleSnapshot || !b?.controlsSnapshot || !b.lineItems.length) return;
+    setDate(new Date(Math.min(...b.lineItems.map(line => line.start))).toISOString().slice(0, 10));
+    setRescheduleSnapshot(b.controlsSnapshot);
+  }, [b, mode, rescheduleSnapshot]);
   const [handoverLines, setHandoverLines] = useState<number[]>([]), [handoverTime, setHandoverTime] = useState(""), [handoverSnapshot, setHandoverSnapshot] = useState("");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -183,12 +203,54 @@ function RentalOrderToolsForScope({
     return () => window.removeEventListener("storage", read);
   }, [bookingId]);
   const attemptStatus = useQuery(api.rentalOperations.refundAttemptStatus, refundMarker ? { token, bookingId: bookingId as any, requestId: refundMarker } : "skip");
+  const [enquiryMessageId, setEnquiryMessageId] = useState<Id<"messages"> | null>(null);
+  const [enquirySelection, setEnquirySelection] = useState<string | null>(null);
+  const lastEnquiry = useRef<typeof equipmentEnquiry>(undefined);
   useEffect(() => {
-    if (b?.activeAdditionId && mode === "add" && !busy) setMode(null);
-  }, [b?.activeAdditionId, mode, busy]);
+    if (busy) return;
+    if (!equipmentEnquiry) {
+      if (enquiryMessageId) {
+        setEnquiryMessageId(null);
+        setEnquirySelection(null);
+        setMode(current => current === "add" ? null : current);
+      }
+      lastEnquiry.current = undefined;
+      return;
+    }
+    if (equipmentEnquiry === lastEnquiry.current) return;
+    if (mode && mode !== "add") {
+      lastEnquiry.current = equipmentEnquiry;
+      setError("Close the current rental form before reviewing requested gear.");
+      return;
+    }
+    lastEnquiry.current = equipmentEnquiry;
+    request.current = null;
+    setError("");
+    setResult("");
+    setEnquirySelection(null);
+    setEnquiryMessageId(equipmentEnquiry.messageId as Id<"messages">);
+    setMode("add");
+  }, [equipmentEnquiry, enquiryMessageId, busy, mode]);
+  const enquiryOpen = mode === "add" && !!enquiryMessageId;
+  const enquiry = useQuery(api.rentalAdditionState.enquiryDraft, enquiryOpen
+    ? { token, bookingId: bookingId as Id<"bookings">, messageId: enquiryMessageId! } : "skip");
+  const enquiryKey = (item: { listingId: string; start: number; end: number }) => JSON.stringify([item.listingId, item.start, item.end]);
+  const availableEnquiryItems = enquiry?.items.filter(item => item.availableToReview) ?? [];
+  const selectedEnquiryItem = availableEnquiryItems.find(item => enquiryKey(item) === enquirySelection)
+    ?? (!enquirySelection && availableEnquiryItems.length === 1 ? availableEnquiryItems[0] : null);
+  const enquiryReason = "Equipment requested in the rental chat.";
+  const enquiryArgs = enquiryOpen && selectedEnquiryItem ? {
+    token, bookingId: bookingId as Id<"bookings">, enquiryMessageId: enquiryMessageId!,
+    listingId: selectedEnquiryItem.listingId, qty: selectedEnquiryItem.qty,
+    start: selectedEnquiryItem.start, end: selectedEnquiryItem.end, reason: enquiryReason,
+  } : null;
+  const enquiryPreview = useQuery(api.rentalAdditionState.preview, enquiryArgs ?? "skip");
+  useEffect(() => {
+    if (b?.activeAdditionId && mode === "add" && !busy && !enquiryOpen) setMode(null);
+  }, [b?.activeAdditionId, mode, busy, enquiryOpen]);
   const catalog = usePaginatedQuery(
     api.catalog.adminListListings,
-    mode === "add" ? { token, search: debouncedLookup } : "skip",
+    mode === "add" && !enquiryOpen ? { token, search: debouncedLookup } : "skip",
     { initialNumItems: 40 },
   );
   if (!b) return null;
@@ -198,9 +260,12 @@ function RentalOrderToolsForScope({
   const processing = b.rentalRefunds.find(
     (r) => r.status === "prepared" || r.status === "pending",
   );
+  const dateTransfer = dateTransferReceipt && storedDateTransfer?.operationId !== dateTransferReceipt.operationId &&
+    storedDateTransfer?.status !== "pending" && storedDateTransfer?.status !== "needs_review" ? dateTransferReceipt : storedDateTransfer;
+  const activeDateTransfer = dateTransfer?.status === "pending" || dateTransfer?.status === "needs_review" ? dateTransfer : null;
   const hasActiveRentalChange = Boolean(
-    b.activeAdditionId || b.activeDeliveryQuoteId || b.activeItemSwapId ||
-    b.activeExtensionId || b.activePriceAdjustmentId,
+    activeDateTransfer || b.activeAdditionId || b.activeDeliveryQuoteId || b.activeItemSwapId ||
+    b.activeExtensionId || b.activePriceAdjustmentId || b.activeExchangeProposalId,
   );
   const diditDeclinedPending = b.status === "pending_verification" && b.verificationProvider === "didit" && b.idVerifyStatus === "rejected";
   const refundSummary = rentalRefundSummary(b.total, b.depositAmount ?? 0, b.rentalRefunds ?? []);
@@ -231,6 +296,18 @@ function RentalOrderToolsForScope({
     setResult("");
     try {
       if (mode === "add") {
+        if (enquiryOpen) {
+          if (!enquiryArgs || !enquiryPreview?.ok || !enquiryPreview.quoteSnapshot || !enquiryPreview.snapshot ||
+            enquiryPreview.listingId !== enquiryArgs.listingId || enquiryPreview.qty !== enquiryArgs.qty ||
+            enquiryPreview.start !== enquiryArgs.start || enquiryPreview.end !== enquiryArgs.end)
+            throw Error("Check the current equipment quote before sending.");
+          await add({ ...enquiryArgs, requestId: crypto.randomUUID(), expectedQuote: enquiryPreview.quoteSnapshot,
+            expectedSnapshot: enquiryPreview.snapshot });
+          setResult("Equipment quote sent for the renter to review.");
+          setEnquiryMessageId(null);
+          setMode(null);
+          return;
+        }
         request.current ??= crypto.randomUUID();
         const r = await add({
           token,
@@ -245,7 +322,8 @@ function RentalOrderToolsForScope({
         request.current = null;
       }
       if (mode === "reschedule") {
-        await reschedule({
+        setSubmittedDateTransferId(null);
+        const changed = await reschedule({
           token,
           bookingId: bookingId as any,
           start: Date.parse(`${date}T00:00:00Z`),
@@ -254,9 +332,15 @@ function RentalOrderToolsForScope({
           reason,
           expectedSnapshot: rescheduleSnapshot,
         });
-        setResult(paidDiditDateCorrection
-          ? "Rental dates updated. Current availability is being checked before the paid booking can be confirmed."
-          : "Rental dates updated. An email task is scheduled; check the renter’s contact and delivery status.");
+        if (changed.status === "pending" || changed.status === "needs_review") {
+          setSubmittedDateTransferId(changed.operationId);
+          setDateTransferReceipt(changed);
+        } else if (changed.status === "applied") {
+          setDateTransferReceipt(null);
+          setResult(paidDiditDateCorrection
+            ? "Rental dates updated. The paid booking still awaits confirmation."
+            : "Rental dates updated. The renter’s update is queued.");
+        } else setError("The date change could not be confirmed. Check the saved status before trying again.");
       }
       if (mode === "pickup-time" || mode === "return-time") {
         request.current ??= crypto.randomUUID();
@@ -303,6 +387,19 @@ function RentalOrderToolsForScope({
       }
       setError(mode === "refund" ? "The refund outcome needs checking. Review the saved attempt and payment history before taking another action." : mode === "cancel" && /failed to fetch|network|timeout|timed out/i.test(e?.message ?? "") ? "The cancellation may have started. Check the rental and cancellation status before trying again." : mode === "add" && /failed to fetch|network|timeout|timed out/i.test(e?.message ?? "") ? "The item request may have been sent. Check the rental and chat before changing it; retry only with the same details." : mode === "reschedule" && /failed to fetch|network|timeout|timed out/i.test(e?.message ?? "") ? "The date change may have been saved. Check the rental dates and messages before trying again." : e.data?.message ?? e.message ?? "The action could not be completed.");
     } finally {
+      setBusy(false);
+    }
+  }
+  async function checkSavedDateChange(operationId: string) {
+    if (busy || stockCheckInFlight.current) return;
+    stockCheckInFlight.current = true;
+    setBusy(true); setError("");
+    try {
+      await resumeDateStockTransfer({ token, bookingId: bookingId as Id<"bookings">, operationId });
+    } catch {
+      setError("The saved date change could not be checked. Refresh its status before trying again.");
+    } finally {
+      stockCheckInFlight.current = false;
       setBusy(false);
     }
   }
@@ -396,7 +493,7 @@ function RentalOrderToolsForScope({
   }
   const compactButton = (base: string) => `${compactControls ? "w-full justify-start rounded-xl text-left" : "rounded-full"} ${base}`;
   const changeButtons = <>
-    {["pending_payment", "confirmed", "active"].includes(b.status) && <button data-testid="rental-action-add-item" aria-expanded={mode === "add"} disabled={busy || !!b.returnDecision || !!processing || hasActiveRentalChange || !!b.cancellationDecision} onClick={() => { if (mode === "add") { setMode(null); return; } request.current = null; setMode("add"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Add an item to this rental</button>}
+    {["pending_payment", "confirmed", "active"].includes(b.status) && <button data-testid="rental-action-add-item" aria-expanded={mode === "add"} disabled={busy || !!b.returnDecision || !!processing || hasActiveRentalChange || !!b.cancellationDecision} onClick={() => { if (mode === "add") { setMode(null); setEnquiryMessageId(null); return; } request.current = null; setEnquiryMessageId(null); setMode("add"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>Add an item to this rental</button>}
     {(b.status === "confirmed" || paidDiditDateCorrection) && blockingRequestStateReady && !blockingRequests.any && <button data-testid="rental-action-reschedule" aria-expanded={mode === "reschedule"} disabled={busy || !!b.returnDecision || !!processing || !!b.cancellationDecision || hasActiveRentalChange} onClick={() => { if (mode === "reschedule") { setMode(null); return; } setDate(new Date(Math.min(...b.lineItems.map(l => l.start))).toISOString().slice(0, 10)); setEndDate(""); setKeepAgreedPrice(false); setRescheduleSnapshot(b.controlsSnapshot); setMode("reschedule"); setError(""); }} className={compactButton("border border-white/10 px-3 py-2 text-white/65 disabled:opacity-35")}>{paidDiditDateCorrection ? "Update rental dates" : "Change dates without extra charge"}</button>}
     {blockingRequestStateReady && !blockingRequests.any
       ? (["pickup-time", "return-time"] as const)
@@ -431,7 +528,7 @@ function RentalOrderToolsForScope({
         </div>}
       </div>}
     </div>}
-    {b.status === "confirmed" && !b.lineItems.every(line => !!line.lineInstanceId) && <button data-testid="rental-action-pickup" disabled={!blockingRequestStateReady || blockingRequests.any || busy || !!processing || !!(b.activeAdditionId || b.activeDeliveryQuoteId || b.activeExtensionId) || !!b.cancellationDecision || !!b.returnDecision} onClick={async () => { setBusy(true); setError(""); setResult(""); try { await setStatus({ token, bookingId: bookingId as any, status: "active" }); setResult("Pickup recorded. Rental is now out."); } catch (e: any) { setError(/failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(String(e?.message ?? "")) ? "We couldn’t confirm pickup. Check the rental status before trying again." : e.message ?? "Check the rental status before trying again."); } finally { setBusy(false); } }} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>Mark picked up</button>}
+    {b.status === "confirmed" && !b.lineItems.every(line => !!line.lineInstanceId) && <button data-testid="rental-action-pickup" disabled={!blockingRequestStateReady || blockingRequests.any || busy || !!processing || hasActiveRentalChange || !!b.cancellationDecision || !!b.returnDecision} onClick={async () => { setBusy(true); setError(""); setResult(""); try { await setStatus({ token, bookingId: bookingId as any, status: "active" }); setResult("Pickup recorded. Rental is now out."); } catch (e: any) { setError(/failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(String(e?.message ?? "")) ? "We couldn’t confirm pickup. Check the rental status before trying again." : e.message ?? "Check the rental status before trying again."); } finally { setBusy(false); } }} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>Mark picked up</button>}
     {showReturn && (b.status === "active" || !!b.returnDecision && b.status !== "returned") && <button data-testid="rental-action-return" aria-expanded={returnOpen} aria-label={b.returnDecision ? "Continue recording this rental return" : "Review this rental return"} disabled={busy || !!processing || hasActiveRentalChange || !!b.cancellationDecision} onClick={() => setReturnOpen(v => !v)} className={compactButton("border border-accent-300/30 bg-accent-300/10 px-3 py-2 text-accent-200 disabled:opacity-35")}>{b.returnDecision ? "Continue recording return" : "Review equipment return"}</button>}
   </>;
   const paymentButtons = <>
@@ -444,23 +541,42 @@ function RentalOrderToolsForScope({
   const securityDisplay = adminSecurityDisplay(b);
   return (
     <div data-testid="owner-rental-tools" data-active-control={mode ? `rental-action-${mode === "add" ? "add-item" : mode}` : returnOpen ? "rental-action-return" : undefined}>
-      {b.verificationConfirmationIssue === "rental_window_expired" && <div role="alert" className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-xs text-amber-100">
+      {activeDateTransfer && <RentalDateStockStatus status={activeDateTransfer.status === "needs_review" ? "needs_review" : "pending"} start={activeDateTransfer.targetStart} end={activeDateTransfer.targetEnd} busy={busy} onCheck={storedDateTransfer?.operationId === activeDateTransfer.operationId ? () => void checkSavedDateChange(activeDateTransfer.operationId) : undefined} />}
+      {storedDateTransfer?.operationId === submittedDateTransferId && storedDateTransfer?.status === "applied" && <p role="status" data-testid="rental-date-stock-applied" className="mb-3 text-xs text-emerald-200">Rental dates updated. Rental Manager confirmed the stock move.</p>}
+      {dateTransfer?.status === "aborted" && <p role="status" data-testid="rental-date-stock-aborted" className="mb-3 rounded-xl border border-amber-200/20 bg-amber-200/5 p-3 text-xs text-amber-100">The proposed dates were not applied. Review availability before starting a new date change.</p>}
+      {b.verificationConfirmationIssue === "rental_window_expired" && !activeDateTransfer && <div role="alert" className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-xs text-amber-100">
         <p className="font-semibold">Paid rental dates have passed · booking not confirmed</p>
         <p className="mt-1">Update the dates through the normal reschedule workflow and check current availability before arranging pickup. No pickup confirmation was sent.</p>
+      </div>}
+      {b.verificationConfirmationIssue === "renter_exposure_review" && <div role="status" className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-xs text-amber-100">
+        <p className="font-semibold">Insurance capacity review</p>
+        <p className="mt-1 text-amber-100/70">Verification passed. Payment is recorded and the equipment remains reserved.</p>
+        <button type="button" disabled={busy} className={compactButton("mt-2 border border-amber-300/25 bg-amber-300/10 px-3 py-2 text-amber-100 disabled:opacity-40")}
+          onClick={async () => {
+            setBusy(true); setError(""); setResult("");
+            try {
+              const { status } = await recheckInsuranceCapacity({ token, bookingId: bookingId as Id<"bookings"> });
+              if (status === "queued") setResult("Capacity check passed. The normal confirmation checks are running.");
+              else setError(status === "limit_exceeded" ? "The overlapping bookings still exceed the £12,000 insurance limit." : "Insurance capacity could not be checked. Refresh the rental and check the equipment values.");
+            } catch { setError("Couldn’t recheck insurance capacity. Try again."); }
+            finally { setBusy(false); }
+          }}>Recheck insurance capacity</button>
       </div>}
       {(b.verificationConfirmationIssue === "inventory_unavailable" || b.verificationConfirmationIssue === "manager_capacity_conflict") && <div role="alert" className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/5 p-3 text-xs text-amber-100">
         <p className="font-semibold">Checkout completed · {b.verificationConfirmationIssue === "manager_capacity_conflict" ? "Manager could not reserve stock" : "equipment needs review"}</p>
         <p className="mt-1">This booking is not confirmed. Recheck live availability and payment, and contact the renter before offering alternatives. If it cannot be fulfilled, resolve the original payment through the approved settlement process. Do not mark it confirmed without an acknowledged stock reservation.</p>
       </div>}
       {diditDeclinedPending && <div role="alert" data-testid="didit-declined-rental-notice" className="mb-3 rounded-xl border border-rose-300/20 bg-rose-300/[.05] px-3 py-2.5 text-xs text-rose-100"><p className="font-medium">Didit declined · rental needs resolution</p><p className="mt-1 text-rose-100/70">{b.cancellationDecision ? "Retry the saved settlement." : "Cancel to begin settlement under the accepted terms."} No 130% bonus applies.</p></div>}
+      {showBookingContext && <>
       <section className={chatStyles.bookingFacts} aria-label="Booked equipment and handover">
         {b.lineItems.length > 0 && <div className="mb-3"><CompactRentalImages items={b.lineItems} /></div>}
         <div className={chatStyles.factsIdentity}><div className="min-w-0"><h5>{rentalTitle(b.lineItems[0]?.title ?? "Rental kit")}</h5><p>DBC-{bookingId.slice(-8).toUpperCase()} · {b.lineItems.length} listings</p></div></div>
         <dl><div><dt>Rental dates</dt><dd>{b.lineItems.length ? rentalDate(Math.min(...b.lineItems.map(l => l.start)), Math.max(...b.lineItems.map(l => l.end))) : "Dates need review"}</dd></div><div><dt>Customer</dt><dd>{b.guestName || b.guestEmail}</dd></div><div><dt>Verification</dt><dd data-verified={b.idVerifyStatus === "verified" && b.diditProviderPendingRevision == null}>{b.diditProviderPendingRevision != null ? "Checking latest result" : b.idVerifyStatus === "verified" ? "✓ Verified" : (b.idVerifyStatus ?? "Required").replaceAll("_", " ")}</dd></div></dl>
       </section>
-      <AdminHandoverSummary booking={b} pickupAddress={pickupSettings?.authorized ? pickupSettings.config.businessAddress : undefined} pickupInstructions={pickupSettings?.authorized ? pickupSettings.pickupInstructions : undefined} />
+      <RentalFulfilmentDetails booking={b} token={token} />
+      </>}
       <InventoryConflictRefund key={`inventory-conflict:${token}:${bookingId}`} token={token} bookingId={bookingId}/>
-      <RentalRequestHistory token={token} bookingId={bookingId} admin onPrepareItemChange={prepareItemChangeQuote} />
+      <RentalRequestHistory token={token} bookingId={bookingId} admin dateChangePending={!!activeDateTransfer} onPrepareItemChange={prepareItemChangeQuote} />
       <RentalSwapRecovery key={`swap-recovery:${token}:${bookingId}`} token={token} bookingId={bookingId} />
       <RentalSwapStockReview key={`swap-stock-review:${token}:${bookingId}`} token={token} bookingId={bookingId} />
       {b.status === "confirmed" && <RentalSwapProposal key={`swap-proposal:${token}:${bookingId}`} token={token} bookingId={bookingId} items={b.lineItems} itemChangeRequest={itemQuoteRequest} onItemChangeQuoteSent={clearItemChangeQuote} />}
@@ -520,7 +636,10 @@ function RentalOrderToolsForScope({
       {showReturn && !returnOpen && b.status === "returned" && !!b.returnDecision && (hasCashDepositPolicy(b.securityPolicyVersion) || b.returnDecision.legacyRefundTracked) && <DepositRefundStatus token={token} bookingId={bookingId} />}
       <ReturnInspectionHistory token={token} bookingId={bookingId} />
       <RentalManagerDelivery token={token} bookingId={bookingId} />
-      {showPriceTools && <details id="rental-price-adjustment" data-testid="rental-price-adjustment-tools" className="mt-3 rounded-xl border border-white/10 bg-white/[.025] p-3"><summary className="cursor-pointer text-xs font-medium text-white/75">Change rental total</summary><p className="mt-2 text-[11px] leading-4 text-white/45">An increase needs the renter’s acceptance and payment. A decrease submits a refund to the original payment method.</p><RentalPricePanel token={token} bookingId={bookingId} admin /></details>}
+      {showPriceTools && <details data-testid="rental-price-adjustment-tools" className="mt-3 rounded-xl border border-white/10 bg-white/[.025] p-3">
+        <summary className="cursor-pointer text-xs font-medium text-white/75">Change rental total</summary>
+        <RentalPricePanel token={token} bookingId={bookingId} admin />
+      </details>}
       {additions
         .filter(
           (r) =>
@@ -598,7 +717,7 @@ function RentalOrderToolsForScope({
           {processingApprovalUrl && <a aria-label="Review rental refund in Stripe" className="font-semibold underline" href={processingApprovalUrl} target="_blank" rel="noopener noreferrer">Review in Stripe</a>}
         </div>
       )}
-      {mode && !(mode === "refund" && refundMarker) && (
+      {mode && !activeDateTransfer && !(mode === "refund" && refundMarker) && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -617,7 +736,7 @@ function RentalOrderToolsForScope({
                   : mode === "return-time"
                     ? "Change return time"
                   : mode === "add"
-                    ? "Add another item"
+                    ? enquiryOpen ? "Review equipment quote" : "Add another item"
                     : "Refund rental charge"}
             </h4>
             <button
@@ -629,7 +748,7 @@ function RentalOrderToolsForScope({
               Close
             </button>
           </div>
-          <p className="mt-2 text-xs leading-relaxed text-white/45">
+          {!enquiryOpen && <p className="mt-2 text-xs leading-relaxed text-white/45">
             {mode === "cancel"
               ? "This starts a team-initiated cancellation. Depending on the booking and settings, it may send the renter a choice or begin settlement. Check the cancellation status before retrying."
               : mode === "add"
@@ -639,8 +758,27 @@ function RentalOrderToolsForScope({
                   : mode === "pickup-time" || mode === "return-time"
                     ? "Choose all items or select the affected items. Other items keep their times. We recheck availability before saving and notify the renter in chat and by email. Times are London local time."
                   : "Choose an item or the rental payment. Submitting requests a card refund; security is separate."}
-          </p>
-          {mode === "add" && (
+          </p>}
+          {enquiryOpen && <section data-testid="admin-equipment-enquiry-review" className="mt-3 grid gap-2 rounded-xl border border-amber-100/20 bg-white/[.04] p-3">
+            <h4 className="text-sm font-semibold text-amber-100">Requested equipment</h4>
+            {!enquiry ? <p role="status" className="text-xs text-white/60">Checking the enquiry…</p>
+              : !enquiry.ready ? <p role="status" className="text-xs text-white/65">{enquiry.reason}</p>
+              : enquiry.items.map(item => <button key={enquiryKey(item)} type="button" disabled={busy || !item.availableToReview}
+                aria-pressed={selectedEnquiryItem === item} onClick={() => {setEnquirySelection(enquiryKey(item));setError("");}}
+                className="flex items-center gap-2 rounded-lg border border-white/10 p-2 text-left text-xs text-white/80 aria-pressed:border-accent-300/50 disabled:opacity-65">
+                <SmartImage fit="contain" src={item.imageSources[0]} fallbackSources={item.imageSources} alt="" className="h-10 w-12 shrink-0 rounded bg-black/20" />
+                <span className="min-w-0 break-words"><strong>{item.qty}× {item.title}</strong><span className="block text-white/60">{rentalDate(item.start, item.end)}</span>
+                  {!item.availableToReview && <span className="block text-amber-100/80">{item.quoteStatus ? "Quote already issued" : !item.pickupCovered ? "Verification expires before pickup" : "Unavailable for this enquiry"}</span>}
+                </span>
+              </button>)}
+            {enquiryArgs && (!enquiryPreview ? <p role="status" className="text-xs text-white/60">Checking dates, stock and price…</p>
+              : enquiryPreview.ok ? <div data-testid="admin-equipment-enquiry-price" className="grid gap-1 border-t border-white/10 pt-2 text-xs text-white/75">
+                <p className="flex justify-between gap-2"><span>Rental charge</span><strong>{formatGbp(enquiryPreview.lineTotal ?? 0)}</strong></p>
+                {!!enquiryPreview.securityCharge && <p className="flex justify-between gap-2"><span>Security amount</span><strong>{formatGbp(enquiryPreview.securityCharge)}</strong></p>}
+                <p>The renter will review this quote before payment.</p>
+              </div> : <p role="status" className="text-xs text-amber-100/80">{enquiryPreview.reason}</p>)}
+          </section>}
+          {mode === "add" && !enquiryOpen && (
             <div className="mt-3">
               <input
                 aria-label="Search items to add"
@@ -751,8 +889,8 @@ function RentalOrderToolsForScope({
             </label>
             </>
           )}
-          {mode === "add" && b.status !== "pending_payment" && <p role="status" className="mt-3 rounded-xl border border-amber-300/30 bg-amber-300/10 p-3 text-xs leading-relaxed text-amber-100">Check that verification covers this item’s pickup before sending a payment request. This check is not automatic for item additions; handover still requires valid verification.</p>}
-          <label className="mt-3 block text-xs text-white/55">
+          {mode === "add" && !enquiryOpen && b.status !== "pending_payment" && <p role="status" className="mt-3 rounded-xl border border-amber-300/30 bg-amber-300/10 p-3 text-xs leading-relaxed text-amber-100">Check that verification covers this item’s pickup before sending a payment request. This check is not automatic for item additions; handover still requires valid verification.</p>}
+          {!enquiryOpen && <label className="mt-3 block text-xs text-white/55">
             {mode==="cancel"?"Note (optional)":mode==="refund"?"Reason (sent to renter)":"Reason · shared with the customer"}
             <textarea
               data-testid="rental-operation-reason"
@@ -764,14 +902,15 @@ function RentalOrderToolsForScope({
               onChange={(e) => {setReason(e.target.value);if(mode === "pickup-time" || mode === "return-time") request.current=null;}}
               className="mt-1 w-full rounded-xl bg-[#151515] p-3 text-sm text-white"
             />
-          </label>
+          </label>}
           <button
             data-testid="rental-change-submit"
-            disabled={busy || (mode === "add" && !listingId) || ((mode === "pickup-time" || mode === "return-time") && !handoverLines.length)}
+            disabled={busy || (mode === "reschedule" && (!rescheduleSnapshot || !blockingRequestStateReady || blockingRequests.any || hasActiveRentalChange)) || (mode === "add" && (enquiryOpen ? !enquiryPreview?.ok || !enquiryArgs || hasActiveRentalChange : !listingId)) || ((mode === "pickup-time" || mode === "return-time") && !handoverLines.length)}
             className={`mt-3 rounded-full px-4 py-2 text-xs font-semibold text-white ${mode === "cancel" ? "bg-rose-600" : "bg-accent-500"}`}
           >
             {busy
               ? "Processing…"
+              : enquiryOpen ? "Send equipment quote"
               : mode === "cancel"
                 ? "Start cancellation"
                 : mode === "reschedule"

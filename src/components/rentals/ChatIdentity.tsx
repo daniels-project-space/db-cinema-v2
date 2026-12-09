@@ -1,6 +1,5 @@
 "use client";
 import Image from "next/image";
-import { useState } from "react";
 import { useRecoverablePhoto } from "@/components/account/useRecoverablePhoto";
 
 export function GafferIcon({ className = "h-5 w-5" }: { className?: string }) {
@@ -24,12 +23,11 @@ export function ChatAvatar({ sender, name, photo, className = "" }: { sender: st
 }
 
 function RenterPhoto({ photo, name }: { photo?: string | null; name?: string | null }) {
-  const { failed, onError } = useRecoverablePhoto(photo);
-  const [loaded, setLoaded] = useState(false);
+  const { imageRef, loaded, failed, onLoad, onError } = useRecoverablePhoto(photo);
   return (
     <span className="relative grid h-full w-full place-items-center">
       {!loaded && <span aria-hidden={!!photo && !failed}>{name?.trim()[0]?.toUpperCase() ?? "R"}</span>}
-      {photo && !failed && <img src={photo} alt={name ?? "Renter"} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={() => setLoaded(true)} onError={() => { setLoaded(false); onError(); }} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: loaded ? 1 : 0 }} />}
+      {photo && !failed && <img ref={imageRef} src={photo} alt={name ?? "Renter"} loading="lazy" decoding="async" referrerPolicy="no-referrer" onLoad={onLoad} onError={onError} className="absolute inset-0 h-full w-full object-cover" style={{ opacity: loaded ? 1 : 0 }} />}
     </span>
   );
 }

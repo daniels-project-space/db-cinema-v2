@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { bump } from "./rateLimit";
 import { cartLine } from "./checkoutCartData";
+import { existingRentalEquipmentTarget } from "../shared/gafferBookingContext";
 
 /**
  * A lead captured by the Gaffer voice agent (phone or web call): a booking,
@@ -59,6 +60,10 @@ export const prepareQuotedCart = action({
     const lead = await ctx.runQuery(internal.voice.quoteLead, { leadId: args.leadId });
     const email = args.email.trim().toLowerCase();
     if (!lead || !lead.email || lead.email.trim().toLowerCase() !== email) throw Error("Voice quote recipient does not match the saved lead.");
+    const callNotes = lead.message.slice(lead.message.indexOf("\n") + 1);
+    if (existingRentalEquipmentTarget([{ role: "user", content: callNotes }])) {
+      throw Error("Existing rental equipment requests must be reviewed in the rental chat.");
+    }
     await ctx.runMutation(internal.checkoutCartData.create, { email, shareKey: args.shareKey, lines: args.lines });
     return { ok: true };
   },

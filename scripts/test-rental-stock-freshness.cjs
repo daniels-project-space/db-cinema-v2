@@ -22,7 +22,7 @@ const stockWindow = load("convex/lib/stockWindows.ts").stockWindow;
 const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end, pickupTime: "10:00", returnTime: "17:00" };
 
 (async () => {
-  const refresh = load('convex/sync.ts').refreshCartStock;
+  const { refreshCartStock: refresh, refreshCartDurationStock: refreshDuration } = load("convex/sync.ts");
   let sourceReads = 0;
   const refreshContext = { runAction: async () => { sourceReads++; return {checkedAt:1}; }, runQuery: async (_ref,args) => ({grouped:{[listing._id]:{available:1,demanded:1,ok:true}},lines:args.items.map(()=>({available:1,demanded:1,ok:true}))}) };
   const direct = [availability.forCart,availability.forCartLines];
@@ -88,6 +88,32 @@ const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end
   await assert.rejects(liveRecommendations.options.handler(ctx, { groups: [group], basket: [invalidOther] }), /UTC-midnight/, 'Recommendations validate unrelated basket dates');
   const unconfirmed = put("listings", { active: true, title: "Unmapped item", components: [] });
   const unmappedLine = { ...line, listingId: unconfirmed._id };
+  const nextWeek = start + 7 * 86400000;
+  const durationSelection = { ...line, end: end + 86400000 };
+  const disjointBasket = [
+    { ...unmappedLine, start: nextWeek, end: nextWeek },
+    durationSelection,
+    { ...line, listingId: otherListing._id, start: nextWeek, end: nextWeek },
+  ];
+  const actualRefreshContext = {
+    runAction: async () => ({ checkedAt: state.lastSyncedAt }),
+    runQuery: async (ref, args) => {
+      assert.equal(ref, "availability.forCartLines");
+      return availability.forCartLines.handler(ctx, args);
+    },
+  };
+  const unknownStock = error => error.data?.code === "STOCK_CHECK_UNAVAILABLE";
+  const projection = await availability.forCartLines.handler(ctx, { items: disjointBasket });
+  assert.deepEqual(projection.lines.map(stock => stock.ok), [false, true, null]);
+  assert.deepEqual(await refreshDuration.handler(actualRefreshContext, { items: disjointBasket, lineIndex: 1 }), {
+    checkedAt: state.lastSyncedAt, available: true, otherUnconfirmedIndices: [0, 2],
+  }, "an unrelated unknown period does not invalidate the selected item's stock");
+  await assert.rejects(refresh.handler(actualRefreshContext, { items: disjointBasket }), unknownStock,
+    "full-basket checkout stock remains blocked by the same unresolved lines");
+  const overlappingBasket = [unmappedLine, durationSelection, disjointBasket[2]];
+  await assert.rejects(refreshDuration.handler(actualRefreshContext, { items: overlappingBasket, lineIndex: 1 }), unknownStock,
+    "unknown overlapping demand prevents the duration offer from claiming stock");
+  await assert.rejects(refreshDuration.handler(actualRefreshContext, { items: disjointBasket, lineIndex: 3 }), /Invalid basket stock line/);
   assert.equal((await availability.nextAvailableForCart.handler(ctx, { items: [unmappedLine], lineIndices: [0] }))[0].stockStatus, "listing_unconfirmed", "an unsearchable listing does not claim a date search found no availability");
   assert.equal((await availability.nextAvailableForCart.handler(ctx, { items: [line, unmappedLine], lineIndices: [0, 1] }))[1].stockStatus, "listing_unconfirmed", "mixed results preserve the unconfirmed listing state");
   assert.equal((await availability.forCart.handler(ctx, { items: [line] }))[listing._id].ok, true);
@@ -108,6 +134,8 @@ const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end
     status: "confirmed",
   });
   assert.equal((await availability.forCart.handler(ctx, { items: [line] }))[listing._id].ok, false, "a fresh RM-imported conflict is reported as unavailable");
+  assert.equal((await refreshDuration.handler(actualRefreshContext, { items: disjointBasket, lineIndex: 1 })).available, false,
+    "rechecking the same offer detects stock that became unavailable before applying");
   assert.equal((await availability.forListing.handler(ctx, line)).available, 0);
   const conflictedRecommendation = await liveRecommendations.options.handler(ctx, { groups: [group], basket: [] });
   assert.equal(conflictedRecommendation.groups.lens.options[0].available, false);
@@ -117,5 +145,7 @@ const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end
   const staleAfterConflict = await availability.forCart.handler(ctx, { items: [line] });
   assert.equal(staleAfterConflict[listing._id].ok, null, "a stale RM view is retriable, not presented as a confirmed stock conflict");
   assert.equal(staleAfterConflict[listing._id].stockStatus, "refresh_required");
+  await assert.rejects(refreshDuration.handler(actualRefreshContext, { items: disjointBasket, lineIndex: 1 }), unknownStock,
+    "a stale shared snapshot never yields a scoped stock confirmation");
   console.log("Rental stock freshness: every public availability surface fails closed on missing/stale RM snapshots, while fresh availability and imported conflicts remain distinct.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

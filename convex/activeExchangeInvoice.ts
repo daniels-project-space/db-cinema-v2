@@ -3,6 +3,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { activeExchangeAdjustmentDocumentIdentity } from "../shared/activeExchangeAdjustmentDocument";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
+import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 const canonical=(value:any):any=>Array.isArray(value)?value.map(canonical):value&&typeof value==="object"?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 
 export const issueAdjustment=internalMutation({args:{settlementId:v.id("active_exchange_settlement_operations")},handler:async(ctx,{settlementId})=>{
@@ -10,18 +11,19 @@ export const issueAdjustment=internalMutation({args:{settlementId:v.id("active_e
   const settlement=await ctx.db.get(settlementId),proposal=settlement&&await ctx.db.get(settlement.proposalId),booking=settlement&&await ctx.db.get(settlement.bookingId);
   const payment=settlement?.checkoutAttemptId?await ctx.db.get(settlement.checkoutAttemptId):null;
   const account=proposal&&await ctx.db.get(proposal.accountId);
-  if(!settlement||settlement.state!=="applied"||!settlement.managerConversionReceipt||!settlement.accountingPlanSnapshot||settlement.restoredPence!==0||!proposal||!proposal.settlementPlan||JSON.stringify(canonical(proposal.settlementPlan))!==settlement.accountingPlanSnapshot||!booking||booking.status!=="active"||booking.returnDecision||booking.cancellationDecision||booking.rmv2Revision!==settlement.appliedBookingRevision||booking.activeExchangeProposalId!==undefined&&booking.activeExchangeProposalId!==proposal._id||!account||account.blockedAt!=null||!await rentalOwnedByAccount(ctx,booking,account)||proposal.bookingId!==booking._id||booking.invoiceSnapshot?.number===undefined||!payment||payment.state!=="paid"||payment.settlementDecision!=="apply"||payment.paymentIntentId!==settlement.paymentIntentId||payment.sessionId!==settlement.paymentSessionId||payment.amountPence!==settlement.deltaPence||payment.proposalId!==proposal._id||payment.bookingId!==booking._id)throw Error("Active exchange invoice needs review.");
+  const prior=proposal&&await ctx.db.query("active_exchange_adjustment_receipts").withIndex("by_proposal",q=>q.eq("proposalId",proposal._id)).unique();
+  if(!settlement||settlement.state!=="applied"||!settlement.managerConversionReceipt||!settlement.accountingPlanSnapshot||settlement.restoredPence!==0||!proposal||!proposal.settlementPlan||JSON.stringify(canonical(proposal.settlementPlan))!==settlement.accountingPlanSnapshot||!booking||booking.status!=="active"||booking.returnDecision||booking.cancellationDecision||(!prior&&booking.rmv2Revision!==settlement.appliedBookingRevision)||booking.activeExchangeProposalId!==undefined&&booking.activeExchangeProposalId!==proposal._id||!account||account.blockedAt!=null||!await rentalOwnedByAccount(ctx,booking,account)||proposal.bookingId!==booking._id||booking.invoiceSnapshot?.number===undefined||!payment||payment.state!=="paid"||payment.settlementDecision!=="apply"||payment.paymentIntentId!==settlement.paymentIntentId||payment.sessionId!==settlement.paymentSessionId||payment.amountPence!==settlement.deltaPence||payment.proposalId!==proposal._id||payment.bookingId!==booking._id)throw Error("Active exchange invoice needs review.");
   const oldLine=proposal.oldLine,newLine=proposal.newLine;
   const pence=(amount:unknown)=>typeof amount==="number"&&Number.isFinite(amount)&&amount>=0&&Math.abs(amount*100-Math.round(amount*100))<0.000001&&Number.isSafeInteger(Math.round(amount*100))?Math.round(amount*100):null;
   const oldLineTotalPence=pence(oldLine?.lineTotal),newLineTotalPence=pence(newLine?.lineTotal),quantity=oldLine?.qty;
   if(typeof oldLine?.title!=="string"||!oldLine.title||typeof newLine?.title!=="string"||!newLine.title||!Number.isSafeInteger(quantity)||quantity<1||newLine.qty!==quantity||oldLineTotalPence===null||newLineTotalPence===null||typeof booking.invoiceSnapshot.number!=="string"||!booking.invoiceSnapshot.number)throw Error("Active exchange invoice needs review.");
   const identity=activeExchangeAdjustmentDocumentIdentity(String(proposal._id),settlement.deltaPence);
   const expected={proposalId:proposal._id,settlementId,bookingId:booking._id,accountId:account._id,currency:"GBP" as const,cardChargePence:settlement.deltaPence,originalInvoiceNumber:booking.invoiceSnapshot.number,documentNumber:identity.documentNumber,oldTitle:oldLine.title,newTitle:newLine.title,quantity,oldLineTotalPence,newLineTotalPence,managerConversionReceipt:settlement.managerConversionReceipt};
-  const prior=await ctx.db.query("active_exchange_adjustment_receipts").withIndex("by_proposal",q=>q.eq("proposalId",proposal._id)).unique();
   if(prior){const {_id,_creationTime,issuedAt,emailState,lastAttemptAt,sentAt,...stored}=prior;if(JSON.stringify(canonical(stored))!==JSON.stringify(canonical(expected)))throw Error("Active exchange invoice needs review.");if(booking.activeExchangeProposalId===proposal._id)await ctx.db.patch(booking._id,{activeExchangeProposalId:undefined});return {id:_id,replayed:true};}
   if(booking.activeExchangeProposalId!==proposal._id)throw Error("Active exchange invoice needs review.");
   const id=await ctx.db.insert("active_exchange_adjustment_receipts",{...expected,issuedAt:Date.now(),emailState:"pending",lastAttemptAt:0});
   await ctx.db.patch(booking._id,{activeExchangeProposalId:undefined});
+  await queueRmv2Sync(ctx,booking._id,false);
   if(process.env.ACTIVE_EXCHANGE_INVOICE_EMAIL_ENABLED==="enabled")await ctx.scheduler.runAfter(0,(internal as any).invoice.activeExchangeAdjustmentEmail,{receiptId:id});
   return {id,replayed:false};
 }});

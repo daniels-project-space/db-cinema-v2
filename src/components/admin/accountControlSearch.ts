@@ -22,6 +22,7 @@ export const accountControls: AccountControl[] = [
   { id: "cancel", label: "Cancel rental", description: "Open cancellation options", terms: "cancellation cancel terminate booking", section: "rentals", view: "actions", rental: true, selector: "rental-action-cancel" },
   { id: "delivery", label: "Delivery quote", description: "Quote delivery or check an existing quote", terms: "delivery deliver collection courier shipping quote one way round trip", section: "rentals", view: "actions", rental: true, selector: "admin-delivery-panel", focusOnly: true },
   { id: "extension", label: "Extension requests", description: "Review requests to extend this rental", terms: "extend extension prolong longer extra days return request", section: "rentals", view: "actions", rental: true, selector: "rental-extension-panel", focusOnly: true },
+  { id: "price-adjustment", label: "Change rental total", description: "Open the extra payment or price adjustment form", terms: "adjustment additional payment extra charge request raise increase lower reduce price amount total", section: "rentals", view: "actions", rental: true, selector: "rental-price-adjustment-tools", focusOnly: true },
   { id: "late-offer", label: "Late rental offer", description: "Prepare a late charge and extension", terms: "late overdue fee extension quote charge days payment link", section: "rentals", view: "actions", rental: true, selector: "admin-late-extension-open" },
   { id: "swap", label: "Change equipment", description: "Prepare an item swap or downgrade", terms: "equipment item gear swap replace replacement exchange downgrade upgrade change quote", section: "rentals", view: "actions", rental: true, selector: "admin-equipment-change", focusOnly: true },
   { id: "review-request", label: "Request a review", description: "Open the renter feedback form", terms: "request send ask renter review rating feedback invitation", section: "rentals", view: "actions", rental: true, selector: "admin-review-request", focusOnly: true },
@@ -66,10 +67,14 @@ function hasNegatedAction(value: string) {
   return /\b(?:do not|don t|dont|never|avoid|without|no|not|stop)\b/.test(normalize(value).slice(0, 500));
 }
 
+const priceAdjustmentIntent = /\b(?:(?:additional|extra) (?:rental )?(?:payment|charge)|(?:change|adjust|raise|increase|lower|reduce|update) (?:the |this |its )?(?:rental |booking )?(?:price|total)|price adjustment)\b/;
+const distinctPaymentIntent = /\b(?:refund|reimburse\w*|cancel\w*|late fee|late charge|overdue|delivery|courier|saved card|card charge|account credit|extend|extension|swap|damage)\b/;
+
 export function findSuggestedAccountControls(query: string) {
   if (!searchTokens(query).length) return [];
   const text = normalize(query).slice(0, 500);
   if (hasNegatedAction(query)) return [];
+  if (priceAdjustmentIntent.test(text) && distinctPaymentIntent.test(text) && /\b(?:or|versus)\b/.test(text)) return [];
   const matches = findAccountControls(query);
   if (matches.length) return matches;
   const intents: Array<[string, RegExp]> = [
@@ -91,9 +96,19 @@ export function findAccountControls(query: string, controls = accountControls) {
   const normalized = normalize(query).slice(0, 100);
   if (!normalized) return controls;
   if (hasNegatedAction(query)) return [];
+  if (normalized === "return") {
+    return ["record-return", "return-time"]
+      .map(id => controls.find(control => control.id === id))
+      .filter((control): control is AccountControl => Boolean(control));
+  }
+  const distinctPayment = distinctPaymentIntent.test(normalized);
+  if (priceAdjustmentIntent.test(normalized) && !distinctPayment) {
+    const priceControl = controls.find(control => control.id === "price-adjustment");
+    if (priceControl) return [priceControl];
+  }
   const tokens = searchTokens(query);
   if (!tokens.length) return controls;
-  const results = controls.map(control => {
+  const results = controls.filter(control => control.id !== "price-adjustment" || (!distinctPayment && tokens.length >= 2)).map(control => {
     const label = normalize(control.label);
     const words = normalize(`${control.label} ${control.description} ${control.terms}`).split(" ");
     let score = label.includes(normalized) ? 20 : 0;

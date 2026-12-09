@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { load } = require('./lib/rentalTestHarness.cjs');
-const { groupRenterMessageAlerts, categoryAlertGroups, emailAlertReadiness, hideIdentityFailureDuplicates, visibleAdminAlertCount } = load('shared/adminNotificationPresentation.ts');
+const { adminPushNotice, groupRenterMessageAlerts, categoryAlertGroups, emailAlertReadiness, hideIdentityFailureDuplicates, visibleAdminAlertCount } = load('shared/adminNotificationPresentation.ts');
 
 const failures=[{kind:'identity_match',title:'Identity check needs attention',eventKey:'restricted-identity-check-failed:job:3'},{kind:'identity_match',title:'Restricted identity check needs attention',eventKey:'restricted-account-recheck-failed:accountjob:2'},{kind:'identity_match',title:'Possible match to a restricted account',eventKey:'match'},{kind:'identity_match',title:'Identity check needs attention',eventKey:'restricted-identity-check-failed:job:2'}];
 assert.deepEqual(hideIdentityFailureDuplicates(failures,[{id:'job',generation:3}],[{id:'accountjob',generation:2}]),failures.slice(2),'Only failures represented by a current retry card are hidden; actual matches and stale generations remain');
@@ -22,6 +22,9 @@ assert.equal(categoryAlertGroups([message('first')], 'Verification').length, 0, 
 const stockReview = message('stock-review', {kind: 'verification_failure', title: 'Paid booking needs stock review'});
 assert.equal(categoryAlertGroups([stockReview], 'Verification').length, 0, 'A stock issue is not described as a verification failure');
 assert.equal(categoryAlertGroups([stockReview], 'Bookings & payments').length, 1, 'The booking stock issue appears alongside other booking alerts');
+const invoiceReview = message('invoice-review', {kind: 'rental_invoice_review', title: 'Supplementary invoice needs review'});
+assert.equal(categoryAlertGroups([invoiceReview], 'Bookings & payments').length, 1);
+assert.equal(adminPushNotice(invoiceReview), 'payment_attention', 'An invoice issue is not a failed checkout');
 assert.equal(categoryAlertGroups([message('verification', {kind: 'verification_failure', title: 'Verification needs attention'})], 'Verification').length, 1, 'Real verification failures remain under verification');
 assert.equal(visibleAdminAlertCount([message('first'), message('second')]), 1, 'Inbox badge counts the same grouped conversation as the visible list');
 assert.equal(visibleAdminAlertCount(alerts), 6, 'Separate rentals, requests and email threads remain separate alerts');

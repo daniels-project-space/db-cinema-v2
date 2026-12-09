@@ -24,6 +24,22 @@ export type ItemType =
   | "battery"
   | "accessory";
 
+// Seller search keywords in these reviewed source titles name gear that is not included.
+// Only taxonomy consumes the corrected text. Listing names, slugs and stock stay independent.
+const REVIEWED_TAXONOMY_TITLES = new Map([
+  ["atlas orion 40mm 65mm 100mm 2x anamorphic cine cinema prime lens set pl camera", "Atlas Orion 40mm 65mm 100mm 2x Anamorphic Prime Lens Set PL"],
+  ["nanlite fc500b fc 500b bi color led video light | stand studio light monitor", "Nanlite FC500B Bi-Colour LED Light with Stand"],
+  ["2x nanlite 500b + 300 bi color led video light | stands studio light monitor", "2x Nanlite 500 Bi-Colour LED Lights + Forza 300 Light with Stands"],
+  ["sony 24-70mm f2.8 gm zoom lens | e mount mirrorless lens aputure nanlite camera", "Sony FE 24-70mm f/2.8 GM Zoom Lens E Mount"],
+  ["atomos ninja v ninjav 5 ninja5 4k monitor recorder 1tb ssd video camera", "Atomos Ninja V 5-inch 4K Monitor with 1TB SSD"],
+  ["atomos ninja v 5-inch 4k monitor recorder with 1tb ssd", "Atomos Ninja V 5-inch 4K Monitor with 1TB SSD"],
+]);
+
+function taxonomyTitle(title: string): string {
+  const key = title.trim().replace(/\s+/g, " ").toLowerCase();
+  return REVIEWED_TAXONOMY_TITLES.get(key) ?? title;
+}
+
 // A real camera BODY is named by a model token (fx3, a7, bmpcc, venice, red,
 // komodo, alexa, c70, …) — NOT merely the word "camera". This lets us catch
 // accessories/grip/service listings that only *mention* "camera" (tripods,
@@ -106,6 +122,7 @@ const RULES: [ItemType, RegExp][] = [
 ];
 
 export function deriveItemType(name: string): ItemType {
+  name = taxonomyTitle(name);
   // Drones win outright (a "Mavic + ND" bundle is a drone).
   if (RULES[0][1].test(name)) return "drone";
 
@@ -225,7 +242,7 @@ export const CATEGORY_OF: Record<ItemType, string> = {
 export function isGenuineBundle(title: string): boolean {
   // strip SEO "(like … Bundle)" / "(such as …)" comparisons first so a gimbal rig
   // described as '(like "RS2 Pro Ring Grip Bundle")' isn't read as a genuine bundle.
-  const t = String(title || "")
+  const t = taxonomyTitle(String(title || ""))
     .toLowerCase()
     .replace(/\bcannon\b/g, "canon")
     .replace(/\((?:like|such as|similar to|comparable to)[^)]*\)/g, " ");
@@ -280,8 +297,8 @@ const MAJOR_BUNDLE_TYPES = new Set<ItemType>([
   "projector", "drone",
 ]);
 export function bundleIncludes(title: string): ItemType[] {
-  const t = String(title || "");
-  const hero = deriveItemType(title);
+  const t = taxonomyTitle(String(title || ""));
+  const hero = deriveItemType(t);
   const found: ItemType[] = [];
   const cameraSearchText = modelGuardName(t);
   for (const [it, re] of INCLUDE_CUES) {
@@ -433,6 +450,7 @@ export function mountOf(title: string): string | null {
 }
 
 export function deriveSpecs(title: string, itemType: ItemType): Specs {
+  title = taxonomyTitle(title);
   const t = title.toLowerCase();
   // A lens or adapter named in a PYXIS kit does not establish its fixed body mount.
   // Keep the physical variant unknown unless the camera model itself names it.

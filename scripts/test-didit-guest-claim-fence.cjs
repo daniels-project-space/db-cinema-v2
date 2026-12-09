@@ -2,12 +2,64 @@ const assert = require('node:assert/strict');
 const { load, db, put } = require('./lib/rentalTestHarness.cjs');
 const bookings = load('convex/bookings.ts');
 const { recordGuestDiditFence } = load('convex/lib/diditGuestClaimFence.ts');
+const { diditCreationSnapshot } = load('shared/verificationProgress.ts');
 const now = Date.now(), account = put('accounts', { email: 'guest-fence@example.invalid', name: 'Alex Example', emailVerifiedAt: now });
 const rental = fields => put('bookings', { accountId: account._id, accountAccessRequired: false, guestEmail: account.email, agreementName: account.name, billingAddress: '1 Example Road SW1A 1AA', status: 'pending_verification', verificationProvider: 'didit', idVerifyStatus: 'required', checkoutPaidAt: now, lineItems: [{ start: now + 86400000, end: now + 2 * 86400000, pickupTime: '10:00' }], depositHoldAmount: 0, ...fields });
 const ctx = { db, scheduler: { runAfter: async () => {} } };
 
 (async () => {
   process.env.GUEST_VERIFICATION_REUSE_ENABLED = 'true';
+  const restricted = put('accounts', { email: 'restricted-dispatch@example.invalid', name: 'Restricted Test', emailVerifiedAt: now });
+  for (const guestOrigin of [true, false]) {
+    const target = rental({ accountId: restricted._id, accountAccessRequired: guestOrigin, guestEmail: restricted.email, agreementName: restricted.name });
+    const args = { bookingId: target._id, claimId: guestOrigin ? 'restricted-guest' : 'restricted-signed', protocolVersion: 1 };
+    const recoveryRequests = [];
+    const context = {...ctx, scheduler: { runAfter: async (...args) => recoveryRequests.push(args) }};
+    assert.equal((await bookings.claimDiditSessionSlot.handler(context, args)).kind, 'owner');
+    restricted.blockedAt = now;
+    assert.equal((await bookings.verificationAccess.handler(context, { bookingId: target._id })).verificationOwnerAllowed, false);
+    assert.equal(await bookings.markDiditSessionCreationUnknown.handler(context, { bookingId: target._id, claimId: args.claimId }), false,
+      `An account restriction that wins before dispatch prevents a verification request (${guestOrigin ? 'guest' : 'signed in'})`);
+    assert.equal(target.diditCreationUnknown, undefined);
+    assert.equal(recoveryRequests.length, 0, 'No provider recovery is queued for an attempt that did not start');
+    assert.equal(await bookings.releaseDiditSessionClaim.handler(context, { bookingId: target._id, claimId: args.claimId }), true);
+    assert.equal((await bookings.claimDiditSessionSlot.handler(context, args)).kind, 'unavailable', 'Restricted linked accounts cannot reserve a new claim');
+    restricted.blockedAt = undefined;
+    assert.equal((await bookings.claimDiditSessionSlot.handler(context, args)).kind, 'owner');
+    if (!guestOrigin) {
+      restricted.emailVerifiedAt = undefined;
+      restricted.emailVerificationRequired = true;
+      assert.equal(await bookings.markDiditSessionCreationUnknown.handler(context, { bookingId: target._id, claimId: args.claimId }), false,
+        'Revoking signed-in email proof before dispatch also prevents a verification request');
+      assert.equal(recoveryRequests.length, 0);
+      restricted.emailVerifiedAt = now;
+      restricted.emailVerificationRequired = false;
+    }
+    assert.equal(await bookings.markDiditSessionCreationUnknown.handler(context, { bookingId: target._id, claimId: args.claimId }), true,
+      'The same qualified claim can start after access is restored');
+    assert.equal(recoveryRequests.length, 1);
+    restricted.blockedAt = now;
+    assert.equal(await bookings.releaseDiditSessionClaim.handler(context, { bookingId: target._id, claimId: args.claimId }), false,
+      'A restriction after dispatch preserves the original claim for provider recovery');
+    restricted.blockedAt = undefined;
+    target.diditCreationUnknown = undefined;
+    if (guestOrigin) target.diditSessionClaim = undefined;
+    else restricted.activeDiditVerification = undefined;
+  }
+  const staleContact = rental({ accountAccessRequired: true });
+  const changing = { bookingId: staleContact._id, claimId: 'stale-contact', protocolVersion: 1 };
+  const authorizedContact = await bookings.verificationAccess.handler(ctx, { bookingId: staleContact._id });
+  const expectedSnapshot = await diditCreationSnapshot(authorizedContact);
+  assert.equal((await bookings.claimDiditSessionSlot.handler(ctx, changing)).kind, 'owner');
+  staleContact.billingAddress = '2 Updated Road SW1A 1AA';
+  const launch = { bookingId: staleContact._id, claimId: changing.claimId };
+  assert.equal(await bookings.markDiditSessionCreationUnknown.handler(ctx, {...launch, expectedSnapshot}), false,
+    'An address edit before dispatch cannot send the stale contact snapshot to Didit');
+  assert.equal(staleContact.diditCreationUnknown, undefined);
+  const updatedContact = await bookings.verificationAccess.handler(ctx, { bookingId: staleContact._id });
+  assert.equal(await bookings.markDiditSessionCreationUnknown.handler(ctx, {...launch, expectedSnapshot: await diditCreationSnapshot(updatedContact)}), true);
+  staleContact.diditCreationUnknown = undefined;
+  staleContact.diditSessionClaim = undefined;
   const legacyAccount = put('accounts', { email: 'legacy-flight@example.invalid', name: 'Legacy Flight', emailVerifiedAt: now });
   const legacyGuest = rental({ accountId: legacyAccount._id, accountAccessRequired: true, accountAccessEmailVerifiedAt: now, guestEmail: legacyAccount.email, agreementName: legacyAccount.name, diditSessionClaim: { claimId: 'old-worker', leaseUntil: now - 1 } });
   const legacySigned = rental({ accountId: legacyAccount._id, guestEmail: legacyAccount.email, agreementName: legacyAccount.name });

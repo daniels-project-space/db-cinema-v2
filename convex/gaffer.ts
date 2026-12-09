@@ -12,7 +12,7 @@ import { addRequestedHandoverDetails, bookingRecovery, cancellationEligibilityRe
 import { isPersonalReturnDueQuestion } from "../shared/gafferReturnIntent";
 import { stockReviewRecovery } from "../shared/gafferStockReview";
 import { gafferDeliveryLegExplanation } from "../shared/gafferDeliveryLeg";
-import { explicitlyRequestsHuman, explicitlyRequestsRentalCancellation, requiresUrgentHumanReview, requiresImmediateNonCancellationReview, hasImmediateSafetyRisk } from "./lib/gafferHumanIntent";
+import { explicitlyRequestsHuman, explicitlyRequestsRentalCancellation, explicitlyRequestsRentalRefund, requiresUrgentHumanReview, requiresImmediateNonCancellationReview, hasImmediateSafetyRisk } from "./lib/gafferHumanIntent";
 import { containsGafferHumanHandoffOffer, removeGafferHumanHandoffOffers } from "../shared/gafferHumanHandoff";
 import { catalogueRequestNeedsSelection, gafferCatalogIntent } from "./lib/gafferCatalogIntent";
 import { equipmentModelTokens, explicitEquipmentQuantityNearModel, normalizeEquipmentName } from "../shared/equipmentIdentity";
@@ -26,10 +26,10 @@ import { weekendDays } from "../shared/membership";
 import { dayMs } from "../src/lib/dates";
 import { rentalEnquiryWindow } from "../src/lib/rentalEnquiryWindow";
 import { alternativeBudgetNeedsBasis } from "../shared/gafferEmailQuote";
-import { plannerAlternativeCards, plannerServiceUrl, readPlannerResponse, shouldRunRentalPlanner } from "./lib/gafferRentalPlanner";
-import { eligibleGafferSuggestion, GAFFER_SUGGESTED_ACTIONS } from "./lib/gafferSuggestedAction";
+import { originalReturnDeadlineNote, plannerAlternativeCards, plannerClarificationQuestion, plannerServiceUrl, readPlannerResponse, shouldRunRentalPlanner } from "./lib/gafferRentalPlanner";
+import { eligibleGafferSuggestion, GAFFER_SUGGESTED_ACTIONS, multipleGafferRentalChanges, requestsReturnCollection } from "./lib/gafferSuggestedAction";
 
-import { parseRentalExtensionIntent, rentalExtensionItemSelection } from "../shared/rentalExtensionConversation";
+import { hasExplicitExtensionDate, parseRentalExtensionIntent, rentalExtensionItemSelection } from "../shared/rentalExtensionConversation";
 
 function currentFaqFacts(hours: string) {
   const currentImmediateClaimTerms = process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED === "true";
@@ -167,7 +167,17 @@ export const gafferReply = internalAction({
       : /^(?:(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+)get\s+(?:my|our)\s+money\s+back(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "refund"
       : /^(?:(?:i|we)\s+(?:want|need|would like)\s+to\s+cancel\s+(?:my|our|the)\s+(?:rental|booking)|(?:can|could|may|would)\s+(?:i|we)\s+(?:please\s+)?cancel\s+(?:my|our|the|this)\s+(?:rental|booking|reservation)(?:\s+please)?)\s*[?.!]*$/i.test(requestText) ? "cancel" : null;
     const actionAvailable = bookingId && typeof cx.replyEvidence === "string" && actionKind && (actionKind === "refund" || actionKind === "cancel" ? ["confirmed", "active", "pending_verification", "pending_payment"].includes(cx.booking?.stage) : cx.booking?.stage === "confirmed") && (actionKind !== "delivery" || cx.booking?.fulfilment === "pickup");
-    const directCancellationAction = !!bookingId && typeof cx.replyEvidence === "string" && !!cx.replyEvidence && ["confirmed", "active", "pending_verification", "pending_payment"].includes(cx.booking?.stage) && /^(?:please\s+(?:go ahead and\s+)?|(?:can|could|would)\s+you\s+(?:please\s+)?|i(?:'d| would)\s+like\s+to\s+)cancel\s+(?:(?:my|our|the|this)\s+(?:rental|booking|reservation)|it|this)(?:\s+please)?\s*[?.!]*$/i.test(requestText);
+    const requestEvidence = bookingId && typeof cx.replyEvidence === "string" && cx.replyEvidence
+      ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : null;
+    const financialAction = actionKind === "refund" || actionKind === "cancel" ? actionKind : null;
+    const cancelRequested = financialAction === "cancel" || explicitlyRequestsRentalCancellation(requestText, !!bookingId);
+    const refundRequested = financialAction === "refund" || explicitlyRequestsRentalRefund(requestText);
+    const reviewKind = cancelRequested === refundRequested ? null : cancelRequested ? "cancel" : "refund";
+    const reviewStages = reviewKind === "cancel" ? ["confirmed", "active", "pending_verification", "pending_payment"] : ["confirmed", "active"];
+    const reviewAction = reviewKind && requestEvidence && !cx.booking?.changeLocked && reviewStages.includes(cx.booking?.stage) && !hasImmediateSafetyRisk(requestText)
+      ? { kind: reviewKind } : null;
+    const canOfferReturnCollection = requestEvidence && ["confirmed", "active"].includes(cx.booking?.stage) && cx.booking?.returnCollectionEligible === true && !cx.booking?.changeLocked;
+    const returnCollectionReply = "You can request a return collection quote below. The team will review it. Your existing return arrangements have not changed.";
     if (latestRenter && requiresImmediateNonCancellationReview(latestRenter.text, !!bookingId)) {
       const message = latestRenter.text;
       const text = hasImmediateSafetyRisk(message)
@@ -177,11 +187,19 @@ export const gafferReply = internalAction({
           : /\b(?:damage|damaged|broke|broken|cracked|missing|stolen)\b/i.test(message)
             ? "I’m connecting you with the team to review the equipment issue. Nothing has been charged or changed."
             : "I’m connecting you with the team to review this safely. Nothing has been changed yet.";
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, handoff: true, ...(actionAvailable && (actionKind === "refund" || actionKind === "cancel") ? { meta: { renterAction: { kind: actionKind } }, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, handoff: true, ...(reviewAction ? { meta: { renterAction: reviewAction }, ...requestEvidence } : {}) });
       return;
     }
     if (latestRenter && explicitlyRequestsHuman(latestRenter.text)) {
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "I'll connect you with the team here.", handoff: true });
+      return;
+    }
+    if (requestEvidence && ["confirmed", "active"].includes(cx.booking?.stage) && multipleGafferRentalChanges(requestText)) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "Which change would you like me to help with first? Nothing has changed yet.", ...requestEvidence });
+      return;
+    }
+    if (canOfferReturnCollection && requestsReturnCollection(requestText)) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: returnCollectionReply, meta: { renterAction: { kind: "delivery" } }, ...requestEvidence });
       return;
     }
     if (bookingId && latestRenter && actionKind === "delivery" && cx.booking?.fulfilment === "delivery" && typeof cx.replyEvidence === "string") {
@@ -303,9 +321,10 @@ export const gafferReply = internalAction({
       const isShortAnswer = answerWords.length > 0 && answerWords.length <= 8 && !/[?]/.test(answer) &&
         (allItems || answerWords.every((word: string) => allowedWords.has(word)));
       const afterOffer = !/^Which item would you like to extend\?/i.test(precedingGafferText);
-      if (previousIntent.requested && (!afterOffer || previousIntent.extraDays !== null || /\b\d{4}-\d{2}-\d{2}\b/.test(precedingRenterText)) && isShortAnswer && (selected.kind === "selected" || allItems)) {
+      const previousHasDate = hasExplicitExtensionDate(precedingRenterText);
+      if (previousIntent.requested && (!afterOffer || previousIntent.extraDays !== null || previousHasDate) && isShortAnswer && (selected.kind === "selected" || allItems)) {
         extensionIntent = { requested: true, extraDays: previousIntent.extraDays };
-        if (/\b\d{4}-\d{2}-\d{2}\b/.test(precedingRenterText)) extensionDateRequestText = precedingRenterText;
+        if (previousHasDate) extensionDateRequestText = precedingRenterText;
       }
     }
     if (extensionIntent.requested && latestRenter && !requiresUrgentHumanReview(latestRenter.text, !!bookingId) && bookingId && cx.booking && ["confirmed", "active"].includes(cx.booking.stage) && Array.isArray(cx.booking.items) && cx.booking.items.length > 0) {
@@ -446,11 +465,11 @@ export const gafferReply = internalAction({
         ?? bookingAnswers
       : null;
     if (recovery) {
-      let reply = bookingId && latestRenter ? addRequestedHandoverDetails(recovery, latestRenter.text, cx.booking) : recovery;
+      const recoveryReply = bookingId && latestRenter ? addRequestedHandoverDetails(recovery, latestRenter.text, cx.booking) : recovery;
       const timeAction = !verificationAnswer && !cx.booking?.stockReviewPending && latestRenter && !requiresUrgentHumanReview(latestRenter.text, !!bookingId)
         ? eligibleGafferSuggestion("none", { bookingId, replyEvidence: cx.replyEvidence, renterText: latestRenter.text, booking: cx.booking }) : null;
-      if (timeAction) reply += "\n\nYou can request the time change below. Nothing changes until you submit it and the team approves it.";
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: reply, ...(verificationAnswer && typeof cx.replyEvidence === "string" ? { meta: { renterAction: { kind: "verification" } } } : timeAction ? { meta: { renterAction: timeAction } } : {}), ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+      const reply = timeAction ? `${recoveryReply}\n\nYou can request the time change below. Nothing changes until you submit it and the team approves it.` : recoveryReply;
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: reply, ...(verificationAnswer && typeof cx.replyEvidence === "string" ? { meta: { renterAction: { kind: "verification" } } } : timeAction ? { meta: { renterAction: timeAction }, unavailableActionText: recoveryReply } : {}), ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
       return;
     }
 
@@ -489,8 +508,8 @@ export const gafferReply = internalAction({
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: `You can request a ${clarifiedHandover} time change below. Choose the items and time; we’ll check availability and the team must approve your request. Nothing has changed yet.`, meta: { renterAction: { kind: "handover", handoverKind: clarifiedHandover } }, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 });
       return;
     }
-    if (bookingId && latestRenter && cx.booking?.stage === "confirmed" && cx.booking?.fulfilment === "delivery" && cx.booking?.delivery?.legs === "one_way" && /^(?:(?:can|could|would)\s+you\s+(?:please\s+)?add\s+it|please\s+add\s+it)\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && previousAnswer.text.startsWith("Return collection is not included in the recorded delivery option.") && previousQuestion?.sender === "renter" && /^(?:(?:and|also)\s+)?(?:is|was)\s+(?:the\s+)?return\s+collection\s+included\s*[?.!]*$/i.test(String(previousQuestion.text ?? "").trim())) {
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "I haven’t added return collection or sent a request. Please ask the team in this chat about arranging collection and its price. Your existing return arrangements have not changed.", ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+    if (bookingId && latestRenter && ["confirmed", "active"].includes(cx.booking?.stage) && cx.booking?.fulfilment === "delivery" && cx.booking?.delivery?.legs === "one_way" && /^(?:(?:can|could|would)\s+you\s+(?:please\s+)?add\s+it|please\s+add\s+it)\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && previousAnswer.text.startsWith("Return collection is not included in the recorded delivery option.") && previousQuestion?.sender === "renter" && /^(?:(?:and|also)\s+)?(?:is|was)\s+(?:the\s+)?return\s+collection\s+included\s*[?.!]*$/i.test(String(previousQuestion.text ?? "").trim())) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: canOfferReturnCollection ? returnCollectionReply : "I haven’t added return collection or sent a request. Please ask the team in this chat about arranging collection and its price. Your existing return arrangements have not changed.", ...(canOfferReturnCollection ? { meta: { renterAction: { kind: "delivery" } } } : {}), ...requestEvidence });
       return;
     }
     const directHandoverTimeRequest = latestRenter && /^(?:(?:hi|hello|please)\s*[,!.]?\s*)?(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)(?:'d|\s+would)?\s+(?:like|want|need)\s+to\s+|(?:is it possible|i'd like)\s+to\s+|please\s+)(?:change|move|adjust|reschedule)\s+(?:my|our|the)\s+(pickup|pick[ -]?up|return|drop[ -]?off)(?:\s+time)?(?:\s+(?:tomorrow|today|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)))?(?:\s+to\s+(?:(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:am|pm)?|(?:1[0-2]|0?[1-9])\s*(?:am|pm)))?(?:\s+(?:tomorrow|today|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)))?(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.exec(latestRenter.text.trim());
@@ -558,9 +577,26 @@ export const gafferReply = internalAction({
           const { latestRenterId: _latestRenterId, ...plannerPayload } = context;
           const response = await fetch(plannerUrl, { method: "POST", headers: { authorization: `Bearer ${plannerSecret}`, "content-type": "application/json" }, body: JSON.stringify(plannerPayload), signal: AbortSignal.timeout(25000) });
           if (response.ok) {
-            const cards = plannerAlternativeCards(await readPlannerResponse(response), context.generation);
+            const result = await readPlannerResponse(response);
+            const clarification = plannerClarificationQuestion(result, context.generation);
+            if (clarification) {
+              await ctx.runMutation(internal.chat._postBot, {
+                accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId,
+                text: clarification, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0,
+              });
+              return;
+            }
+            const cards = plannerAlternativeCards(result, context.generation);
             if (cards.length) {
-              await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "These are alternative options for your requested dates, not changes to your existing rental. Prices are for one unit and exclude delivery; availability can change. Choose an option to check it with the rest of your selection. Any change to your current rental requires team approval.", meta: { catalogueItems: cards }, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+              const hasRequestedItems = cards.some((card: any) => card.optionType === "requested");
+              const hasAlternatives = cards.some((card: any) => card.optionType === "alternative");
+              const bookingBoundary = `The team must approve any rental change; your existing rental stays unchanged until then. ${originalReturnDeadlineNote(context.lines)} No payment is taken and stock is not reserved here.`;
+              const intro = hasRequestedItems && hasAlternatives
+                ? `“Requested item” cards are available from your request; “Alternative” cards are substitutes. ${bookingBoundary} Prices are per unit and exclude delivery.`
+                : hasRequestedItems
+                  ? `These requested items are available for the selected dates. ${bookingBoundary} Prices are per unit and exclude delivery.`
+                  : `These alternatives are options for the selected dates, not a change to your rental. ${bookingBoundary} Prices are per unit and exclude delivery.`;
+              await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: intro, meta: { catalogueItems: cards }, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
               return;
             }
           }
@@ -570,7 +606,7 @@ export const gafferReply = internalAction({
 
     const fallback=async()=>{
       const urgent=!!latestRenter && requiresUrgentHumanReview(latestRenter.text, !!bookingId);
-      await ctx.runMutation(internal.chat._postBot,{accountId,bookingId,generation:cx.gafferGeneration,replyTo:messageId??cx.latestRenterId??undefined,providerFailure:true,...(urgent?{text:"I couldn't complete that answer. I'll connect you with the team here.",handoff:true}:{text:"I'm having trouble finishing that answer just now. Could you add a little detail or ask me again? I'll keep helping here."})});
+      await ctx.runMutation(internal.chat._postBot,{accountId,bookingId,generation:cx.gafferGeneration,replyTo:messageId??cx.latestRenterId??undefined,providerFailure:true,...(urgent && reviewAction ? { meta: { renterAction: reviewAction }, ...requestEvidence } : {}),...(urgent?{text:"I couldn't complete that answer. I'll connect you with the team here.",handoff:true}:{text:"I'm having trouble finishing that answer just now. Could you add a little detail or ask me again? I'll keep helping here."})});
     };
     if(!process.env.OPENROUTER_API_KEY){await fallback();return;}
     const or = createOpenRouter({ apiKey: process.env.OPENROUTER_API_KEY });
@@ -948,7 +984,7 @@ export const gafferReply = internalAction({
     }
     const substantiveReply = reply.replace(/[^?]{0,90}\b(?:anything else|anything more|further help|more help)\b[^?]{0,90}\?/gi, "");
     const answered = resolved && !handoff && !offerCredit && !substantiveReply.includes("?") && !/\b(?:can't|cannot|couldn't|unable|not sure|don't know)\b/i.test(reply);
-    const posted=await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation:cx.gafferGeneration,replyTo:messageId??cx.latestRenterId??undefined, text: reply, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}), ...(catalogueItems.length ? { meta: { catalogueItems } } : suggested ? { meta: { renterAction: suggested } } : directCancellationAction ? { meta: { renterAction: { kind: "cancel" } } } : {}), ...(handoff ? { handoff: true } : {}), ...(answered ? { answerComplete: true } : {}) });
+    const posted=await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation:cx.gafferGeneration,replyTo:messageId??cx.latestRenterId??undefined, text: reply, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}), ...(catalogueItems.length ? { meta: { catalogueItems } } : suggested ? { meta: { renterAction: suggested } } : reviewAction ? { meta: { renterAction: reviewAction } } : {}), ...(handoff ? { handoff: true } : {}), ...(answered ? { answerComplete: true } : {}) });
     if(!posted)return;
     if (offerCredit && bookingId) {
       try { await ctx.runAction(internal.checkout.offerFullCredit, { accountId, bookingId, sourceMessageId: messageId ?? cx.latestRenterId, expectedGeneration: cx.gafferGeneration + (handoff ? 1 : 0) }); } catch {

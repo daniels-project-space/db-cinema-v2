@@ -1,12 +1,20 @@
 const assert=require('node:assert/strict'),crypto=require('node:crypto'),fs=require('node:fs'),vm=require('node:vm');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
-let failure=0;const sent=[],attempts=[];
-setMock('web-push',{default:{sendNotification:async(s,payload,options)=>{attempts.push({payload:JSON.parse(payload),topic:options.topic});if(failure)throw Object.assign(Error('private endpoint/body must never appear in error'),{statusCode:failure});sent.push({endpoint:s.endpoint,payload:JSON.parse(payload),topic:options.topic});}}});
+const { WebPushError }=require('web-push');
+let failure=0,acceptThenLose=false,preflightFailure=false,beforeDispatch;const sent=[],attempts=[];
+setMock('web-push',{default:{WebPushError,generateRequestDetails:()=>{if(preflightFailure)throw Error('private configuration must never appear in error');return{};},sendNotification:async(s,payload,options)=>{
+ const accepted={endpoint:s.endpoint,payload:JSON.parse(payload),topic:options.topic};
+ attempts.push({payload:accepted.payload,topic:accepted.topic});
+ if(acceptThenLose){sent.push(accepted);throw Error('private accepted socket error must never appear in error');}
+ if(failure)throw typeof failure==='number'?new WebPushError('private endpoint/body must never appear in error',failure,{},'provider body',s.endpoint):failure;
+ sent.push(accepted);
+}}});
 const notifications=load('convex/renterNotifications.ts'),delivery=load('convex/renterPushDelivery.ts'),accounts=load('convex/accounts.ts');
+const requests=load('convex/rentalRequests.ts');
 const {postRentalMessage}=load('convex/lib/rentalChat.ts'),{queueRenterNotification,renterPushKeys,renterPushNotice,RENTER_PUSH_NOTICES}=load('convex/lib/renterPush.ts');
 const prior=Object.fromEntries(['RENTER_PUSH_PUBLIC_KEY','RENTER_PUSH_PRIVATE_KEY','ADMIN_PUSH_PUBLIC_KEY','ADMIN_PUSH_PRIVATE_KEY'].map(k=>[k,process.env[k]]));
 process.env.RENTER_PUSH_PUBLIC_KEY='fixture-public';process.env.RENTER_PUSH_PRIVATE_KEY='fixture-private';
-const scheduled=[];let serial=Promise.resolve();const ctx={db,scheduler:{runAfter:async(...a)=>scheduled.push(a)},runMutation:(ref,a)=>{const operation=serial.then(()=>notifications[ref.split('.')[1]].handler(ctx,a));serial=operation.catch(()=>{});return operation;},runQuery:(ref,a)=>notifications[ref.split('.')[1]].handler(ctx,a)};
+const scheduled=[];let serial=Promise.resolve();const ctx={db,scheduler:{runAfter:async(...a)=>scheduled.push(a)},runMutation:(ref,a)=>{const operation=serial.then(async()=>{if(ref==='renterNotifications.beginDispatch'&&beforeDispatch){const run=beforeDispatch;beforeDispatch=undefined;await run();}return notifications[ref.split('.')[1]].handler(ctx,a);});serial=operation.catch(()=>{});return operation;},runQuery:(ref,a)=>notifications[ref.split('.')[1]].handler(ctx,a)};
 const a=put('accounts',{email:'a@fixture.invalid'}),b=put('accounts',{email:'b@fixture.invalid'});
 const session=put('sessions',{accountId:a._id,token:'a-token',expiresAt:Date.now()+3600000});const bSession=put('sessions',{accountId:b._id,token:'b-token',expiresAt:Date.now()+3600000});
 const rental=put('bookings',{accountId:a._id,guestEmail:a.email,status:'confirmed',paidConfirmedAt:Date.now()-10000,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now()-10000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[{start:Date.now()+86400000,end:Date.now()+2*86400000,pickupTime:'10:00',returnTime:'10:00'}]});
@@ -102,7 +110,74 @@ async function scheduledReminder(kind,id,setClock){
  assert.equal(renterPushNotice('system',rental._id,{kind:'full_credit_offer'}), 'credit_offer');
  assert.equal(renterPushNotice('system',rental._id,{kind:'paylink'}), 'payment_link');
  assert.equal(renterPushNotice('system',rental._id,{type:'rental_change_decision'}), 'rental_update','Completed/declined request decisions do not falsely claim renter action is needed');
- assert.equal(renterPushNotice('system',rental._id,{kind:'delivery_paid'}), 'rental_update');
+ {
+  const requestBooking=put('bookings',{...rental,_id:'request-push-booking',lineItems:[{start:Date.now()+86400000,end:Date.now()+2*86400000,pickupTime:'10:00',returnTime:'10:00'}]});
+  const requestedStart=Date.now()+2*86400000,requestedEnd=requestedStart+86400000;
+  const reviewCtx={...ctx,runQuery:async()=>({ok:true,end:requestedEnd,controlsSnapshot:'fixture-request-stock'})};
+  const adminToken='fixture-renter-push-request-owner',originalToken=process.env.ADMIN_TOKEN;
+  process.env.ADMIN_TOKEN=adminToken;
+  const createRequest=()=>put('rental_change_requests',{accountId:a._id,bookingId:requestBooking._id,kind:'dates',status:'pending',requestedSnapshot:'fixture-request-stock',requestedStart,requestedEnd});
+  const details='Fixture note: £538 security amount, 123 Private Road.';
+  async function review(request,decision,notice) {
+   const result=await requests.review.handler(reviewCtx,{token:adminToken,bookingId:requestBooking._id,id:request._id,decision,note:details});
+   const event=tables.get('renter_notifications').find(row=>row.messageId===result.messageId);
+   assert.equal(event.notice,notice,'The actual review mutation queues the precise decision category');
+   return {event,push:tables.get('renter_push_deliveries').find(row=>row.notificationId===event._id)};
+  }
+  async function deliverDecision({push},notice) {
+   const before=sent.length;
+   await delivery.deliver.handler(ctx,{deliveryId:push._id});
+   assert.equal(push.status,'sent');
+   assert.equal(sent.length,before+1);
+   const payload=sent.at(-1).payload;
+   assert.deepEqual(Object.keys(payload).sort(),['notice','tag','url']);
+   assert.equal(payload.notice,notice);
+   assert.equal(payload.url,`/account?rental=${requestBooking._id}#chat`);
+   assert.doesNotMatch(JSON.stringify(payload),/£538|Private Road|Fixture note/);
+   return payload.tag;
+  }
+  try {
+   const request=createRequest();
+   const approved=await review(request,'approved','rental_request_approved');
+   await db.patch(approved.event._id,{notice:'rental_update'});
+   const approvedTag=await deliverDecision(approved,'rental_request_approved');
+   await review(request,'approved','rental_update');
+   assert.equal(tables.get('renter_notifications').filter(row=>row.messageId===request.decisionMessageId).length,1);
+   const closed=await review(request,'declined','rental_request_closed');
+   assert.equal(await deliverDecision(closed,'rental_request_closed'),approvedTag,'Closure replaces an earlier alert for that exact request');
+   const declined=await review(createRequest(),'declined','rental_request_declined');
+   assert.notEqual(await deliverDecision(declined,'rental_request_declined'),approvedTag,'Other requests in the same rental keep separate alerts');
+   const racingRequest=createRequest();
+   const pendingApproval=await review(racingRequest,'approved','rental_request_approved');
+   const before=attempts.length;
+   let closure;
+   beforeDispatch=async()=>{closure=await review(racingRequest,'declined','rental_request_closed');};
+   await delivery.deliver.handler(ctx,{deliveryId:pendingApproval.push._id});
+   assert.equal(pendingApproval.push.status,'skipped','A closure after claim fences the stale approval before dispatch');
+   assert.equal(attempts.length,before);
+   await deliverDecision(closure,'rental_request_closed');
+   const retryingRequest=createRequest();
+   const retrying=await review(retryingRequest,'approved','rental_request_approved');
+   failure=503;
+   await delivery.deliver.handler(ctx,{deliveryId:retrying.push._id});
+   failure=0;
+   assert.equal(retrying.push.status,'provider_retry');
+   const retryTag=attempts.at(-1).payload.tag;
+   const retryClosure=await review(retryingRequest,'declined','rental_request_closed');
+   const attemptsBeforeRetry=attempts.length;
+   await db.patch(retrying.push._id,{nextAttemptAt:0});
+   await delivery.deliver.handler(ctx,{deliveryId:retrying.push._id});
+   assert.equal(retrying.push.status,'skipped','A stale approval cannot retry after the request closes');
+   assert.equal(attempts.length,attemptsBeforeRetry);
+   assert.equal(await deliverDecision(retryClosure,'rental_request_closed'),retryTag);
+  } finally {
+   if(originalToken===undefined)delete process.env.ADMIN_TOKEN;
+   else process.env.ADMIN_TOKEN=originalToken;
+  }
+ }
+ assert.equal(renterPushNotice('system',rental._id,{kind:'delivery_paid'}), 'delivery_confirmed');
+ assert.equal(renterPushNotice('system',rental._id,{kind:'delivery_quote_declined'}), 'delivery_quote_declined');
+ assert.equal(renterPushNotice('system',rental._id,{kind:'rental_item_swap_unavailable'}), 'kit_change_unavailable');
  assert.equal(renterPushNotice('system',rental._id,{kind:'review_invitation'}), 'review_invitation');
  {
   const reviewFixture=()=>{const {_id,...fields}=rental;return {...fields,status:'returned',pickedUpAt:Date.now()-10000,returnedAt:Date.now()-5000,total:20,stripePaymentIntentId:'pi_review_fixture'};};
@@ -112,7 +187,7 @@ async function scheduledReminder(kind,id,setClock){
   const before=sent.length;await delivery.deliver.handler(ctx,{deliveryId:pendingReview._id});
   assert.equal(pendingReview.status,'skipped','A review submitted before scheduled delivery suppresses its stale request');assert.equal(sent.length,before);
   const retryRental=put('bookings',reviewFixture()),retryReview=await message('system',retryRental._id,{kind:'review_invitation'});
-  failure=503;await delivery.deliver.handler(ctx,{deliveryId:retryReview._id});assert.equal(retryReview.status,'retry');
+  failure=503;await delivery.deliver.handler(ctx,{deliveryId:retryReview._id});assert.equal(retryReview.status,'provider_retry');
   put('reviews',{verifiedBookingId:retryRental._id,source:'native'});await db.patch(retryReview._id,{nextAttemptAt:0});failure=0;
   await delivery.deliver.handler(ctx,{deliveryId:retryReview._id});assert.equal(retryReview.status,'skipped','A review submitted between attempts suppresses retry');assert.equal(sent.length,before);
   const otherRental=put('bookings',reviewFixture()),otherReview=await message('system',otherRental._id,{kind:'review_invitation'});
@@ -123,7 +198,7 @@ async function scheduledReminder(kind,id,setClock){
    await delivery.deliver.handler(ctx,{deliveryId:pending._id});assert.equal(pending.status,'skipped','a review push cannot outlive its rental eligibility');assert.equal(sent.length,beforeChange);
   }
   const changedRetryRental=put('bookings',reviewFixture()),changedRetry=await message('system',changedRetryRental._id,{kind:'review_invitation'});
-  failure=503;await delivery.deliver.handler(ctx,{deliveryId:changedRetry._id});assert.equal(changedRetry.status,'retry');
+  failure=503;await delivery.deliver.handler(ctx,{deliveryId:changedRetry._id});assert.equal(changedRetry.status,'provider_retry');
   await db.patch(changedRetryRental._id,{idVerifyStatus:'rejected'});await db.patch(changedRetry._id,{nextAttemptAt:0});failure=0;
   const beforeInvalidRetry=sent.length;await delivery.deliver.handler(ctx,{deliveryId:changedRetry._id});assert.equal(changedRetry.status,'skipped');assert.equal(sent.length,beforeInvalidRetry,'eligibility is rechecked after a failed push before retrying');
  }
@@ -142,9 +217,9 @@ async function scheduledReminder(kind,id,setClock){
   const realNow=Date.now;let clock=realNow();Date.now=()=>clock;
   try {
    const fresh=await scheduledReminder('pickup','push-retry-pickup',value=>clock=value);clock+=299999;
-   failure=503;await delivery.deliver.handler(ctx,{deliveryId:fresh.push._id});assert.equal(fresh.push.status,'retry');const before=sent.length;clock+=2;await db.patch(fresh.push._id,{nextAttemptAt:0});failure=0;await delivery.deliver.handler(ctx,{deliveryId:fresh.push._id});assert.equal(fresh.push.status,'skipped','A reminder retry past the original due-time grace does not send');assert.equal(sent.length,before);
+   failure=503;await delivery.deliver.handler(ctx,{deliveryId:fresh.push._id});assert.equal(fresh.push.status,'provider_retry');const before=sent.length;clock+=2;await db.patch(fresh.push._id,{nextAttemptAt:0});failure=0;await delivery.deliver.handler(ctx,{deliveryId:fresh.push._id});assert.equal(fresh.push.status,'skipped','A reminder retry past the original due-time grace does not send');assert.equal(sent.length,before);
    const current=await scheduledReminder('return','push-current-return',value=>clock=value);await delivery.deliver.handler(ctx,{deliveryId:current.push._id});assert.equal(current.push.status,'sent','A timely return reminder can be pushed');
-   const halfway=await scheduledReminder('halfway','push-retry-halfway',value=>clock=value);failure=503;await delivery.deliver.handler(ctx,{deliveryId:halfway.push._id});assert.equal(halfway.push.status,'retry');const beforeHalfway=sent.length;clock+=300001;await db.patch(halfway.push._id,{nextAttemptAt:0});failure=0;await delivery.deliver.handler(ctx,{deliveryId:halfway.push._id});assert.equal(halfway.push.status,'skipped','A delayed mid-rental check-in must not be pushed outside its scheduled grace period');assert.equal(sent.length,beforeHalfway);
+   const halfway=await scheduledReminder('halfway','push-retry-halfway',value=>clock=value);failure=503;await delivery.deliver.handler(ctx,{deliveryId:halfway.push._id});assert.equal(halfway.push.status,'provider_retry');const beforeHalfway=sent.length;clock+=300001;await db.patch(halfway.push._id,{nextAttemptAt:0});failure=0;await delivery.deliver.handler(ctx,{deliveryId:halfway.push._id});assert.equal(halfway.push.status,'skipped','A delayed mid-rental check-in must not be pushed outside its scheduled grace period');assert.equal(sent.length,beforeHalfway);
    for(const kind of ['pickup','return','halfway']){
     const missing=await scheduledReminder(kind,`push-missing-key-${kind}`,value=>clock=value),original=await db.get(missing.row.messageId);
     await db.patch(original._id,{meta:{...original.meta,reminderKey:undefined}});const count=attempts.length;
@@ -253,7 +328,66 @@ async function scheduledReminder(kind,id,setClock){
  await delivery.deliver.handler(ctx,{deliveryId:exactRead._id});assert.equal(exactRead.status,'skipped','the exact read marker suppresses the notification');
  const foreign=await message();const foreignNotice=tables.get('renter_notifications').at(-1);const foreignMessage=put('messages',{accountId:b._id,bookingId:rental._id,sender:'owner',text:'foreign',at:foreignNotice.messageAt});
  await db.patch(foreignNotice._id,{messageId:foreignMessage._id});await delivery.deliver.handler(ctx,{deliveryId:foreign._id});assert.equal(foreign.status,'skipped','a foreign message cannot authorize delivery');
- const retry=await message();failure=503;await delivery.deliver.handler(ctx,{deliveryId:retry._id});assert.equal(retry.status,'retry');assert.equal(retry.lastError,'Push delivery failed (503)');const stale=retry.claimId;await db.patch(retry._id,{nextAttemptAt:0});failure=0;await delivery.deliver.handler(ctx,{deliveryId:retry._id});assert.equal(retry.status,'sent');await notifications.finish.handler(ctx,{deliveryId:retry._id,claimId:stale,sent:false,expired:true});assert.equal(retry.status,'sent');
+ const maybeSent=await message(),beforeMaybeSent=sent.length,beforeMaybeScheduled=scheduled.length;
+ acceptThenLose=true;
+ await delivery.deliver.handler(ctx,{deliveryId:maybeSent._id});
+ acceptThenLose=false;
+ assert.equal(maybeSent.status,'delivery_unknown','An accepted push with a lost socket response must never be automatically retried');
+ assert.equal(scheduled.length,beforeMaybeScheduled,'An unknown provider outcome schedules no retry');
+ assert.equal(sent.length,beforeMaybeSent+1);
+ assert.doesNotMatch(maybeSent.lastError,/private|endpoint|socket/);
+ await db.patch(maybeSent._id,{nextAttemptAt:0});
+ await delivery.deliver.handler(ctx,{deliveryId:maybeSent._id});
+ assert.equal(sent.length,beforeMaybeSent+1,'A repeat worker cannot send an already maybe-delivered notification again');
+ const priorVersion=await message(),beforePriorSent=sent.length;
+ await db.patch(priorVersion._id,{status:'delivering',claimId:'old-version',claimedAt:0,nextAttemptAt:0,attempts:1});
+ await delivery.deliver.handler(ctx,{deliveryId:priorVersion._id});
+ assert.equal(priorVersion.status,'delivery_unknown','Existing in-flight leases have no reliable proof that they did not send');
+ assert.equal(sent.length,beforePriorSent);
+ const legacyRetry=await message();await db.patch(legacyRetry._id,{status:'retry',nextAttemptAt:0,lastError:'Push delivery failed'});
+ await delivery.deliver.handler(ctx,{deliveryId:legacyRetry._id});
+ assert.equal(legacyRetry.status,'delivery_unknown','Before the new worker, a queued retry lacked proof of provider rejection');
+ assert.equal(sent.length,beforePriorSent);
+ const forgedStatus=await message();failure=Object.assign(Error('no verified provider response'),{statusCode:503});
+ await delivery.deliver.handler(ctx,{deliveryId:forgedStatus._id});failure=0;
+ assert.equal(forgedStatus.status,'delivery_unknown','A thrown object with a statusCode is not an authenticated SDK response');
+ assert.equal(sent.length,beforePriorSent);
+ const endedAfterDispatch=await message();
+ assert(await notifications.claim.handler(ctx,{deliveryId:endedAfterDispatch._id,claimId:'lost-after-dispatch'}));
+ assert.equal(await notifications.beginDispatch.handler(ctx,{deliveryId:endedAfterDispatch._id,claimId:'wrong-worker'}),false,'A worker with a foreign claim cannot start dispatch');
+ assert.equal(await notifications.beginDispatch.handler(ctx,{deliveryId:endedAfterDispatch._id,claimId:'lost-after-dispatch'}),true);
+ assert.equal(await notifications.beginDispatch.handler(ctx,{deliveryId:endedAfterDispatch._id,claimId:'lost-after-dispatch'}),false,'A worker cannot start one dispatch twice');
+ await db.patch(endedAfterDispatch._id,{claimedAt:0,nextAttemptAt:0});
+ assert((await notifications.due.handler(ctx,{})).includes(endedAfterDispatch._id));
+ await delivery.deliver.handler(ctx,{deliveryId:endedAfterDispatch._id});
+ assert.equal(endedAfterDispatch.status,'delivery_unknown','The durable dispatch marker prevents a crash recovery from sending again');
+ assert(!(await notifications.due.handler(ctx,{})).includes(endedAfterDispatch._id));
+ assert.equal(sent.length,beforePriorSent);
+ const failedPreflight=await message();preflightFailure=true;
+ const attemptsBeforePreflight=attempts.length;await delivery.deliver.handler(ctx,{deliveryId:failedPreflight._id});preflightFailure=false;
+ assert.equal(failedPreflight.status,'permanent_failure','A local request-generation failure is known to have sent nothing');
+ assert.equal(attempts.length,attemptsBeforePreflight);
+ assert.doesNotMatch(failedPreflight.lastError,/private configuration/);
+ const raceAttempts=attempts.length;
+ const currentRead = {renterReadAt:thread.renterReadAt,renterReadCreationTime:thread.renterReadCreationTime};
+ for (const [label, change, restore] of [
+   ['notification preference', () => notifications.preferences.handler(ctx,{token:'a-token',deviceId:subscription.deviceId,messagesEnabled:false}), () => notifications.preferences.handler(ctx,{token:'a-token',deviceId:subscription.deviceId,messagesEnabled:true})],
+   ['rental ownership', () => db.patch(rental._id,{accountId:b._id}), () => db.patch(rental._id,{accountId:a._id})],
+   ['subscription generation', () => notifications.subscribe.handler(ctx,{token:'a-token',...subscription,auth:crypto.randomBytes(16).toString('base64url')}), enable],
+   ['renter read marker', async () => {
+     const notice=tables.get('renter_notifications').at(-1);
+     const readMessage=await db.get(notice.messageId);
+     await db.patch(thread._id,{renterReadAt:readMessage.at,renterReadCreationTime:readMessage._creationTime});
+   }, () => db.patch(thread._id,currentRead)],
+ ]) {
+   const race=await message();beforeDispatch=change;
+   await delivery.deliver.handler(ctx,{deliveryId:race._id});
+   assert.equal(race.status,'skipped',`A changed ${label} between claim and dispatch suppresses the event`);
+   assert.equal(attempts.length,raceAttempts);
+   await restore();
+ }
+
+ const retry=await message();failure=503;await delivery.deliver.handler(ctx,{deliveryId:retry._id});assert.equal(retry.status,'provider_retry');assert.equal(retry.lastError,'Push delivery failed (503)');const stale=retry.claimId;await db.patch(retry._id,{nextAttemptAt:0});failure=0;await delivery.deliver.handler(ctx,{deliveryId:retry._id});assert.equal(retry.status,'sent');await notifications.finish.handler(ctx,{deliveryId:retry._id,claimId:stale,sent:false,expired:true});assert.equal(retry.status,'sent');
  assert.equal(attempts.at(-1).payload.tag,attempts.at(-2).payload.tag,'A retried notification uses the same device tag');assert.equal(attempts.at(-1).topic,attempts.at(-2).topic,'A retry uses the same provider topic');
  const renewed=await message();await notifications.subscribe.handler(ctx,{token:'a-token',...subscription,auth:crypto.randomBytes(16).toString('base64url')});await delivery.deliver.handler(ctx,{deliveryId:renewed._id});assert.equal(renewed.status,'skipped','changed browser keys invalidate old queued work');await enable();
  const disabled=await message();await notifications.disable.handler(ctx,{token:'a-token',deviceId:subscription.deviceId});await delivery.deliver.handler(ctx,{deliveryId:disabled._id});assert.equal(disabled.status,'skipped');await enable();
@@ -262,7 +396,7 @@ async function scheduledReminder(kind,id,setClock){
  const exhausted=await message();for(let index=0;index<5;index++){await db.patch(exhausted._id,{claimedAt:0,nextAttemptAt:0});assert.ok(await notifications.claim.handler(ctx,{deliveryId:exhausted._id,claimId:`crashed-${index}`}));}
  await db.patch(exhausted._id,{claimedAt:0,nextAttemptAt:0});const sentBeforeExhausted=sent.length;await delivery.deliver.handler(ctx,{deliveryId:exhausted._id});assert.equal(sent.length,sentBeforeExhausted,'Five lost workers cannot trigger a sixth send');assert.equal(exhausted.status,'permanent_failure');
  await notifications.finish.handler(ctx,{deliveryId:exhausted._id,claimId:'crashed-4',sent:true,expired:false});assert.equal(exhausted.status,'permanent_failure','A late completion cannot undo exhaustion');
- for(const status of [400,401,403,413,429]){const row=await message();failure=status;await delivery.deliver.handler(ctx,{deliveryId:row._id});assert.equal(row.status,status===429?'retry':'permanent_failure',`Renter push HTTP ${status}`);assert.equal((await notifications.device.handler(ctx,{token:'a-token',deviceId:subscription.deviceId})).enabled,true,'Provider rejection alone does not expire the device');}failure=0;
+ for(const status of [400,401,403,413,429]){const row=await message();failure=status;await delivery.deliver.handler(ctx,{deliveryId:row._id});assert.equal(row.status,status===429?'provider_retry':'permanent_failure',`Renter push HTTP ${status}`);assert.equal((await notifications.device.handler(ctx,{token:'a-token',deviceId:subscription.deviceId})).enabled,true,'Provider rejection alone does not expire the device');}failure=0;
  const general=await message('owner',undefined); // default argument selects rental; invoke general explicitly below.
  await postRentalMessage(ctx,{accountId:a._id,sender:'owner',text:'General private support'});const generalDelivery=tables.get('renter_push_deliveries').at(-1);await delivery.deliver.handler(ctx,{deliveryId:generalDelivery._id});assert.equal(sent.at(-1).payload.url,'/account?conversation=general#chat');assert.equal(sent.at(-1).payload.notice,'support_reply');assert.notEqual(sent.at(-1).payload.tag,sent[0].payload.tag,'General support alerts use a separate replaceable notice from a rental');
  for(const [meta,notice] of [[actionCardMetas[1],'checkout_kit'],[actionCardMetas[2],'gear_recommendation']]){
@@ -330,10 +464,16 @@ async function scheduledReminder(kind,id,setClock){
   ['verification_declined','Verification update','Open your rental chat for next steps.'],
   ['rental_action','Rental action','Review your rental chat.'],
   ['rental_update','Rental update','Check your account.'],
+  ['rental_request_approved','Rental request approved','Open rental chat for next steps.'],
+  ['rental_request_declined','Rental request declined','Open rental chat to see why.'],
+  ['rental_request_closed','Rental request closed','This request won’t go ahead. See why in rental chat.'],
   ['delivery_quote','Delivery quote ready','Review it in your rental chat.'],
+  ['delivery_confirmed','Delivery confirmed','Your rental details are updated in chat.'],
+  ['delivery_quote_declined','Quote declined','Your rental is unchanged. Open chat for options.'],
   ['extension_options','Extension options','Review available items in your rental chat.'],
   ['extension_payment','Extension approved','Pay in your rental chat to confirm.'],
   ['kit_change','Kit change update','Review the items in your rental chat.'],
+  ['kit_change_unavailable','Kit change unavailable','Your original kit is unchanged. Open chat for options.'],
   ['rental_price','Rental price proposal','Review and accept in your rental chat.'],
   ['credit_offer','Credit offer ready','Review it in your rental chat.'],
   ['payment_link','Rental link ready','Open your rental chat to continue.'],

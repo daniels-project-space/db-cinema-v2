@@ -319,7 +319,7 @@ globalThis.fetch = async (input, init) => {
       const continueButton = 'document.querySelector(\'[data-testid="checkout-step-continue-01"]\')';
       await until(() => browser.evaluate(`${continueButton}?.disabled===false`), "Valid synthetic contact details did not unlock fulfilment");
       await browser.evaluate(`${continueButton}.click()`);
-      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.getAttribute('aria-expanded')==='true'`), "Fulfilment did not open");
+      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section').hidden===false`), "Fulfilment did not open");
     }
 
     async function signAndSubmit(signature, label, checkPaymentLayout) {
@@ -328,7 +328,7 @@ globalThis.fetch = async (input, init) => {
       const pay = 'document.querySelector(\'[data-testid="checkout-pay-button"]\')';
       await until(() => browser.evaluate(`${continueButton}?.disabled === false`), `${label} fulfilment did not unlock agreements`);
       await browser.evaluate(`${continueButton}.click()`);
-      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]')?.getAttribute('aria-expanded') === 'true' && ${terms}?.disabled === false`), `${label} did not receive signable terms`);
+      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]')?.closest('section').hidden === false && ${terms}?.disabled === false`), `${label} did not receive signable terms`);
       await browser.evaluate(`${terms}.click()`);
       assert.equal(await browser.evaluate(`${pay}.disabled`), true, `${label} cannot pay with unsigned terms`);
       await fillFields({ "co-sig": signature });

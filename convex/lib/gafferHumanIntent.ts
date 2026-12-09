@@ -60,6 +60,15 @@ export function hasImmediateSafetyRisk(text: string): boolean {
     /\b(?:there is an? (?:urgent|immediate) (?:safety )?(?:emergency|threat|risk|injury)|i(?:'m| am) (?:in danger|unsafe|injured|hurt|bleeding)|someone (?:has collapsed|is unconscious|is not breathing|isn't breathing)|i feel (?:unsafe|in danger|threatened)|someone (?:is|has been) (?:threatening|attacking|hurting) me|i need (?:the )?(?:police|ambulance|emergency help)|please (?:call|send) (?:the )?(?:police|ambulance)|(?:999|911) (?:now|please)|(?:the|my|our)\s+(?:battery|charger|camera|light|equipment|kit)\s+(?:is\s+(?:smoking|on fire)|(?:has\s+)?caught\s+fire))\b/i.test(clause));
 }
 
+export function explicitlyRequestsRentalRefund(message: string): boolean {
+  return message.replace(/[’‘]/g, "'").split(/\b(?:and|but|however)\b/i).some(part => {
+    if (/\b(?:do not|don't|dont|never|not|no longer|stop|avoid)\b.{0,40}\brefund\b/i.test(part)) return false;
+    const direct = /\b(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)refund\s+(?:my|the|this)\s+(?:booking|rental|reservation|payment)\b/i.test(part);
+    const information = /\b(?:eligible|eligibility|policy|terms|what if|what happens if|am i|can i|could i|would i|do i|can you explain|could you explain|please explain|how (?:does|do|can)|tell me (?:about|whether|if))\b/i.test(part);
+    return !/\b(?:what if|what happens if|suppose|imagine)\b/i.test(part) && (direct || (!information && /\b(?:please|can you|could you|i need you to|i want you to|i need|i want|i'd like you to)\b.{0,60}\brefund\b|\brefund (?:my|the|this) (?:booking|rental|reservation|payment)\b/i.test(part)));
+  });
+}
+
 function requiresUrgentHumanReviewInClause(text: string): boolean {
   text = text.replace(/[’‘]/g, "'");
 
@@ -69,13 +78,7 @@ function requiresUrgentHumanReviewInClause(text: string): boolean {
   const hypothetical = /\b(?:what if|what happens if|suppose|imagine)\b/i.test(text);
   if ((!hypothetical && (immediateSafetyRisk || activeDamageReport)) || activeDispute) return true;
 
-  const refundAction = text.replace(/[’‘]/g, "'").split(/\b(?:and|but|however)\b/i).some(part => {
-    if (/\b(?:do not|don't|dont|never|not|no longer|stop|avoid)\b.{0,40}\brefund\b/i.test(part)) return false;
-    const direct = /\b(?:please\s+|(?:can|could|would)\s+you\s+(?:please\s+)?)refund\s+(?:my|the|this)\s+(?:booking|rental|reservation|payment)\b/i.test(part);
-    const information = /\b(?:eligible|eligibility|policy|terms|what if|what happens if|am i|can i|could i|would i|do i|can you explain|could you explain|please explain|how (?:does|do|can)|tell me (?:about|whether|if))\b/i.test(part);
-    return !/\b(?:what if|what happens if|suppose|imagine)\b/i.test(part) && (direct || (!information && /\b(?:please|can you|could you|i need you to|i want you to|i need|i want|i'd like you to)\b.{0,60}\brefund\b|\brefund (?:my|the|this) (?:booking|rental|reservation|payment)\b/i.test(part)));
-  });
-  if (refundAction) return true;
+  if (explicitlyRequestsRentalRefund(text)) return true;
 
   return text.replace(/[’‘]/g, "'").split(/\b(?:and|but|however)\b/i).some(part => {
     if (/\b(?:do not|don't|dont|never|not|no longer|stop|avoid)\b.{0,40}\b(?:dispute|chargeback)\b/i.test(part)) return false;

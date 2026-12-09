@@ -55,10 +55,6 @@ async function main() {
       setup(build) {
         build.onResolve({ filter: /^convex\/react$/ }, () => ({ path: 'convex/react', namespace: 'fixture' }));
         build.onResolve({ filter: /^@cvx\/_generated\/api$/ }, () => ({ path: '@cvx/_generated/api', namespace: 'fixture' }));
-        build.onResolve({ filter: /^@\// }, args => {
-          const resolved = path.join(root, 'src', args.path.slice(2));
-          return { path: path.extname(resolved) ? resolved : `${resolved}.tsx` };
-        });
         build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => {
           if (args.path === 'convex/react') return { loader: 'js', resolveDir: root, contents: convexMock };
           if (args.path === '@cvx/_generated/api') return { loader: 'js', resolveDir: root, contents: apiMock };
@@ -90,7 +86,7 @@ async function main() {
   browser = await connect();
   await browser.cmd('Page.enable');
   await browser.cmd('Runtime.enable');
-  await browser.cmd('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>({active:{state:'activated'},pushManager:{getSubscription:async()=>null}})}});window.PushManager=function(){};window.Notification=function(){};Object.defineProperty(window.Notification,'permission',{configurable:true,get:()=> 'default'});window.Notification.requestPermission=async()=> 'default';" });
+  await browser.cmd('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>Object.assign(new EventTarget(),{active:{state:'activated'},pushManager:{getSubscription:async()=>null}})}});window.PushManager=function(){};window.Notification=function(){};Object.defineProperty(window.Notification,'permission',{configurable:true,get:()=> 'default'});window.Notification.requestPermission=async()=> 'default';" });
 
   async function render(width, height, mobile) {
     await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });

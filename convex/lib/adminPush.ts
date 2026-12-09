@@ -88,14 +88,25 @@ export async function queueOwnerNotification(ctx: any, args: {
   if (inboxOnly) return id;
   if (managerEnabled) await ctx.scheduler.runAfter(0, internal.managerNotifications.deliver, { notificationId: id });
   if (directTelegram) await ctx.scheduler.runAfter(0, internal.ownerTelegram.deliver, { notificationId: id });
+  await queueOwnerDeviceDeliveries(ctx, id, args.kind);
+  return id;
+}
+
+export async function queueOwnerDeviceDeliveries(ctx: any, notificationId: any, kind: string, existingEvent = false) {
   const subscriptions = await ctx.db.query("admin_push_subscriptions").withIndex("by_enabled", (q: any) => q.eq("enabled", true)).collect();
   for (const subscription of subscriptions) {
-    if (!ownerPushAllowed(subscription,args.kind)) continue;
-    const deliveryId = await ctx.db.insert("admin_push_deliveries", { notificationId: id, subscriptionId: subscription._id, subscriptionUpdatedAt: subscription.updatedAt,
-      status: "queued", attempts: 0, nextAttemptAt: Date.now(), updatedAt: Date.now() });
+    if (!ownerPushAllowed(subscription,kind)) continue;
+    const existing = existingEvent ? await ctx.db.query("admin_push_deliveries").withIndex("by_notification_subscription", (q: any) => q.eq("notificationId", notificationId).eq("subscriptionId", subscription._id)).first() : null;
+    const pending = { subscriptionUpdatedAt: subscription.updatedAt, status: "queued", attempts: 0, nextAttemptAt: Date.now(), updatedAt: Date.now() };
+    let deliveryId = existing?._id;
+    if (existing) {
+      if (existing.status !== "skipped" || existing.attempts !== 0) continue;
+      await ctx.db.patch(existing._id, { ...pending, lastError: undefined });
+    } else {
+      deliveryId = await ctx.db.insert("admin_push_deliveries", { notificationId, subscriptionId: subscription._id, ...pending });
+    }
     await ctx.scheduler.runAfter(0, internal.adminPushDelivery.deliver, { deliveryId });
   }
-  return id;
 }
 type ConversationMarker = { at: number; creationTime: number };
 type ConversationBatch = { accountId: any; bookingId?: any; through: number; kind: string; cursor?: string; marker?: ConversationMarker };
@@ -123,6 +134,6 @@ export async function acknowledgeOwnerNotificationPage(ctx: any, args: Conversat
 
 export async function acknowledgeOwnerNotifications(ctx: any, accountId: any, bookingId?: any, through = Date.now(), marker?: ConversationMarker) {
   const notificationThrough = marker ? Math.max(through, Date.now()) : through;
-  for (const kind of ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_provider_failure"])
+  for (const kind of ["renter_message", "human_request", "gaffer_resumed", "gaffer_handled", "gaffer_alert_failure", "gaffer_provider_failure"])
     await acknowledgeOwnerNotificationPage(ctx, { accountId, bookingId, through: notificationThrough, kind, marker });
 }

@@ -13,6 +13,11 @@ global.fetch=async(url,options={})=>{if(options.method==='POST'){postCount++;pos
  await assert.rejects(didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'other'}),/sign in/i);assert.equal(postCount,0);
  const result=await didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'owner'});assert.match(result.url,/shadow-session-123/);assert.equal(postCount,1);assert.equal(JSON.stringify(first.booking),before,'provider creation never changes the original booking');
  const resumed=await didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'owner'});assert.equal(resumed.url,result.url);assert.equal(postCount,1,'reopening reuses the exact provider session');
+ const exactCreationMetadata=postBody.metadata;
+ postBody.metadata={dbc_creation_attempt:'different-creation-attempt'};
+ await assert.rejects(didit.shadowBookingSession.handler(ctx,{bookingId:first.booking._id,accountToken:'owner'}),/changed/i,'the resumed provider verdict must belong to the exact creation attempt');
+ postBody.metadata=exactCreationMetadata;
+ assert.equal(postCount,1,'an unbound resume cannot start another provider session');
  let ownershipReads=0;const revokedResumeCtx={...ctx,runQuery:async(ref,args)=>ref==='accounts._ownsRental'?++ownershipReads===1:ctx.runQuery(ref,args)};
  await assert.rejects(didit.shadowBookingSession.handler(revokedResumeCtx,{bookingId:first.booking._id,accountToken:'owner'}),/changed/i,'a revoked account token cannot receive the resumed session');assert.equal(postCount,1);
  const firstPostBody=postBody,revoked=fixture('revoked@example.invalid');ownershipReads=0;const revokedCreateCtx={...ctx,runQuery:async(ref,args)=>ref==='accounts._ownsRental'?++ownershipReads===1:ctx.runQuery(ref,args)};

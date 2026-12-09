@@ -216,6 +216,20 @@ export async function assertRenterExposure(ctx: any, renter: any, lines = renter
   return exposure;
 }
 
+/** Recheck physical exposure once Didit links a paid rental to a known person. */
+export async function paidBookingExposureIssue(ctx: any, booking: any) {
+  if (booking.verificationProvider !== "didit" || !["pending_payment", "pending_verification"].includes(booking.status)) return null;
+  if (typeof booking.renterPersonKey !== "string" || !/^[a-f0-9]{64}$/.test(booking.renterPersonKey))
+    return booking.verificationConfirmationIssue === "renter_exposure_review" ? "unavailable" : null;
+  try {
+    const windows = booking.lineItems.map(({ start, end }: ExposureWindow) => ({ start, end }));
+    const exposure = await renterExposure(ctx, booking, booking.lineItems, windows);
+    return exposure.peakPence > RENTAL_VALUE_CAP_PENCE ? "limit_exceeded" : null;
+  } catch {
+    return "unavailable";
+  }
+}
+
 /** Attach only provider-attested identity to this account's unresolved rental allocations. */
 export async function attachRenterPerson(ctx: any, booking: any, personKey?: string) {
   if (!personKey) return;

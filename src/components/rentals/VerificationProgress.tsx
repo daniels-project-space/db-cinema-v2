@@ -69,22 +69,13 @@ export function VerificationBar({
   booking,
   now: providedNow,
   compact = false,
-  laterPickupNeedsVerification = false,
 }: {
   booking: VerificationBooking;
   now?: number;
   compact?: boolean;
-  laterPickupNeedsVerification?: boolean;
 }) {
   const clock = useVerificationClock(booking);
-  const journey = verificationJourney(booking, providedNow ?? clock);
-  const laterPickupStatus = laterPickupNeedsVerification ? "needs_verification" : booking.laterPickupStatus;
-  const steps = laterPickupStatus === "needs_verification" || laterPickupStatus === "unknown"
-    ? journey.steps.map((step, index) => index === journey.steps.length - 1
-      ? { ...step, label: laterPickupStatus === "unknown" ? "Handover status" : booking.fulfilment === "delivery" ? "Later delivery" : "Later pickup", detail: laterPickupStatus === "unknown" ? "Needs checking" : "Verification needed", done: false }
-      : step)
-    : journey.steps;
-  const current = laterPickupStatus === "needs_verification" || laterPickupStatus === "unknown" ? steps.findIndex((step) => !step.done) : journey.current;
+  const { steps, current } = verificationJourney(booking, providedNow ?? clock);
   return (
     <ol
       aria-label="Verification progress"
@@ -255,8 +246,18 @@ export function VerificationProgress({
         </Link>
       </div>
     );
-  const journey = verificationJourney(booking, now),
-    wide = presentation === "page";
+  const canContinueLaterPickup = !!account.token && !!laterHandoverAvailable &&
+    booking.status === "active" && !booking.returnPending && !booking.cancellationPending &&
+    booking.laterPickupStatus !== "unknown" && booking.diditProviderPendingRevision == null;
+  const journeyBooking = canContinueLaterPickup ? { ...booking, laterPickupStatus: "needs_verification" as const } : booking;
+  const journey = verificationJourney(journeyBooking, now);
+  const wide = presentation === "page";
+  const laterHandover = booking.fulfilment === "delivery" ? "delivery" : "pickup";
+  const laterPickupHeading = journey.laterPickupStatus === "unknown"
+    ? "Handover verification needs checking"
+    : journey.laterPickupStatus === "needs_verification"
+      ? `Later ${laterHandover} needs verification`
+      : null;
   const ready = booking.verificationAvailable && verificationCanStart(booking);
   const verificationWindowPassed = !!booking.verificationWindowClosed && booking.idVerifyStatus !== "verified";
   const approved = journey.reviewed;
@@ -280,6 +281,7 @@ export function VerificationProgress({
     address: "A recent bill, bank statement or official address document.",
   };
   const managerCapacityConflict = booking.verificationConfirmationIssue === "manager_capacity_conflict";
+  const exposureReview = booking.verificationConfirmationIssue === "renter_exposure_review";
   const localStockReview = booking.checkoutLocalStockStatus === "capacity_conflict" || booking.checkoutLocalStockStatus === "unknown";
   const stage =
     booking.status === "pending_verification" && (booking.verificationConfirmationIssue || localStockReview)
@@ -289,7 +291,7 @@ export function VerificationProgress({
           ? "Booking availability needs review"
           : booking.verificationConfirmationIssue === "rental_window_expired"
             ? "Rental dates need updating"
-            : "Booking confirmation needs review"
+            : exposureReview ? "Insurance capacity needs review" : "Booking confirmation needs review"
       : approvalUnknown && !journey.closed
         ? "Verification needs review"
         : booking.cancellationPending
@@ -314,7 +316,7 @@ export function VerificationProgress({
       {account.token && booking.idVerifyStatus === "verified" && <VerificationReuseClaim bookingId={bookingId} />}
       <div className={wide ? styles.layout : undefined}>
         <div className={styles.main}>
-          <VerificationBar booking={booking} now={now} laterPickupNeedsVerification={!!account.token && !!laterHandoverAvailable} />
+          <VerificationBar booking={journeyBooking} now={now} />
           {refreshError && (
             <p role="status" className={styles.refresh}>
               The latest check is delayed. Your saved progress is shown; we'll
@@ -346,6 +348,8 @@ export function VerificationProgress({
                     ? "Payment received — stock review"
                     : managerCapacityConflict
                     ? "Payment received — stock reservation needs review"
+                    : exposureReview
+                    ? "Payment received — insurance capacity review"
                     : booking.rentalManagerSyncPending
                     ? "Payment received — reservation syncing"
                     : booking.verificationConfirmationIssue
@@ -353,6 +357,8 @@ export function VerificationProgress({
                     : booking.idVerifyStatus === "verified"
                     ? "Didit approved — booking finalizing"
                     : "Payment received — complete verification"
+                : laterPickupHeading
+                  ? laterPickupHeading
                 : approvalUnknown
                   ? "Verification needs a team check"
                   : approved
@@ -394,6 +400,8 @@ export function VerificationProgress({
                     ? "Your rental is not confirmed yet. The team is checking equipment availability; please do not pay again. Any verification already started remains available."
                     : managerCapacityConflict
                     ? "Rental Manager could not reserve the selected equipment after payment. This rental is not confirmed; our team is checking stock and payment. Please do not pay again."
+                    : exposureReview
+                    ? "Your verification passed. We’re checking insurance capacity for the equipment across your rental dates. Your payment is recorded. Please do not pay again."
                     : booking.rentalManagerSyncPending
                     ? booking.idVerifyStatus === "verified"
                       ? "Didit approved your verification. We’re still syncing the paid reservation with our equipment system. This rental is not confirmed yet; please do not pay again."
@@ -413,8 +421,12 @@ export function VerificationProgress({
                         : booking.idVerifyStatus === "rejected"
                           ? customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote) ? "Didit has not approved verification, so this rental is not confirmed. Try again below or message the team for help." : "Didit has not approved verification, so this rental is not confirmed. Message the team for help."
                           : "Your payment is recorded, but this rental is not confirmed until Didit approves verification. Continue below; you do not need to pay again."
-                : account.token && laterHandoverAvailable
-                  ? "Complete a new check before your later pickup."
+                : journey.laterPickupStatus === "unknown"
+                  ? "The team needs to check which verification applies to your handover."
+                : journey.laterPickupStatus === "needs_verification"
+                  ? canContinueLaterPickup
+                    ? `Complete a new check before your later ${laterHandover}.`
+                    : "Message the team to arrange verification for your remaining equipment."
                 : !ready
                   ? booking.status === "pending_payment"
                     ? "Complete your rental payment before verification can begin."
@@ -470,10 +482,10 @@ export function VerificationProgress({
                 })}
               </div>
             )}
-            {account.token && laterHandoverAvailable && <div className={styles.action}>
+            {canContinueLaterPickup && <div className={styles.action}>
               <IdVerify bookingId={bookingId} compact status="requires_input" laterHandover />
             </div>}
-            {ready && !journey.closed && !(!pickupRenewalAvailable && pickupIssue) && !(account.token && laterHandoverAvailable) && (
+            {ready && !journey.closed && !(!pickupRenewalAvailable && pickupIssue) && !laterPickupHeading && (
               <div id="verification-upload" className={styles.action}>
                 <IdVerify
                   bookingId={bookingId}
@@ -655,6 +667,8 @@ export function VerificationProgress({
               ? "Rental not confirmed"
             : !journey.paid
               ? "Your payment is pending"
+              : laterPickupHeading
+                ? laterPickupHeading
               : journey.ready
                 ? "Your rental is ready"
                 : "Your kit is reserved"
@@ -670,6 +684,10 @@ export function VerificationProgress({
                 : "Payment is recorded. Complete verification; we will confirm the rental only after Didit approval."
             : pickupIssue
               ? "Your booking is reserved. Verification must cover the pickup time."
+            : journey.laterPickupStatus === "unknown"
+              ? "Check the remaining handover details with the team."
+            : journey.laterPickupStatus === "needs_verification"
+              ? "The new check applies to equipment still to be handed over."
             : approved
               ? isSavedCardRental(booking) ? `Your documents are approved. Check your ${booking.fulfilment === "delivery" ? "delivery" : "pickup"} and saved-card setup below.` : `Your documents are approved. Check your ${booking.fulfilment === "delivery" ? "delivery" : "pickup"} and card hold below.`
               : providerApproved

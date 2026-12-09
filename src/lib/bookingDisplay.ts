@@ -2,6 +2,7 @@
 // Pure/display only; no money is moved here.
 
 import { londonStartOfDay, cancelKind } from "./cancellationPolicy";
+import { rentalWindow } from "../../shared/rentalWindow";
 export { londonStartOfDay, cancelKind };
 
 export type EnrichedLine = {
@@ -50,6 +51,7 @@ export type EnrichedBooking = {
   pickupTime: string | null;
   returnTime: string | null;
   idVerifyStatus: string;
+  overlapDisplayEligible?: boolean;
   diditProviderPendingRevision?: number | null;
   laterPickupStatus?: "ready" | "needs_verification" | "unknown" | null;
   verificationNote?: string | null;
@@ -61,6 +63,48 @@ export type EnrichedBooking = {
   end: number | null;
   at: number;
 };
+
+/** Group related rows in the signed-in renter's list using saved item windows.
+ * The server qualifies account, identity and payment. Each original row stays intact. */
+export function groupOverlappingRentals(bookings: EnrichedBooking[]): EnrichedBooking[][] {
+  const parents = bookings.map((_, index) => index);
+  const root = (index: number) => {
+    while (parents[index] !== index) {
+      parents[index] = parents[parents[index]];
+      index = parents[index];
+    }
+    return index;
+  };
+  const windows = bookings.flatMap((booking, index) => {
+    if (!booking.overlapDisplayEligible || !["confirmed", "active"].includes(booking.status)) return [];
+    try {
+      return booking.lineItems.map(line => {
+        const pickupTime = line.pickupTime === undefined ? booking.pickupTime : line.pickupTime;
+        const returnTime = line.returnTime === undefined ? booking.returnTime : line.returnTime;
+        if (!pickupTime || !returnTime) throw Error("Rental times unavailable");
+        return { ...rentalWindow({ ...line, pickupTime, returnTime }), index };
+      });
+    } catch {
+      // Old or incomplete schedules still have their original individual row.
+      return [];
+    }
+  }).sort((a, b) => a.start - b.start);
+
+  let latest: typeof windows[number] | undefined;
+  for (const window of windows) {
+    if (latest && window.start < latest.end) parents[root(window.index)] = root(latest.index);
+    if (!latest || window.end > latest.end) latest = window;
+  }
+
+  const groups = new Map<number, EnrichedBooking[]>();
+  for (const [index, booking] of bookings.entries()) {
+    const key = root(index);
+    const group = groups.get(key);
+    if (group) group.push(booking);
+    else groups.set(key, [booking]);
+  }
+  return [...groups.values()];
+}
 
 export type BookingGroup = "pending" | "upcoming" | "active" | "past";
 

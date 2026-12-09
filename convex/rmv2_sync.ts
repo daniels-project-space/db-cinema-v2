@@ -24,7 +24,8 @@ import { securityReady, verificationValidUntil } from "../shared/verificationPro
 import { stockWindow } from "./lib/stockWindows";
 import { bookingStockLines } from "../shared/rentalWindow";
 import { swapAuthorityAvailable } from "./lib/rentalSwapAuthority";
-import { bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
+import { bookingRentalCashLedger, bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
+import { rentalCashTiming } from "./lib/rentalCashTiming";
 import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { listingRentalImages } from "./lib/catalogImages";
 import { bookingVerificationProvenance, checkoutLocalStockNeedsReview, isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid, renterRentalActionReady } from "../shared/renterRentalActionGate";
@@ -231,7 +232,7 @@ export const forRmv2Sync = query({
     }
 
     const rows = await ctx.db.query("bookings").order("desc").take(1000);
-    const paid = rows.filter((b) => PAID_STATUSES.has(b.status) || isPaidPendingVerificationBooking(b));
+    const paid = rows.filter((b) => !b.activeDateStockTransferId && (PAID_STATUSES.has(b.status) || isPaidPendingVerificationBooking(b)));
 
     const bookings = await Promise.all(paid.map(b => loadBookingProjection(ctx, b)));
 
@@ -254,13 +255,26 @@ export const forRmv2SyncOne = internalQuery({
   args: { bookingId: v.id("bookings") },
   handler: async (ctx, { bookingId }) => {
     const b = await ctx.db.get(bookingId);
-    if (!b || checkoutLocalStockNeedsReview(b)) return null;
+    if (!b || b.activeDateStockTransferId || checkoutLocalStockNeedsReview(b)) return null;
     const projection = await loadBookingProjection(ctx, b);
     return paidPendingVerificationTimestampInvalid(b) ? {...projection, paidPendingTimestampInvalid:true} : projection;
   },
 });
 
-async function loadBookingProjection(ctx: any, b: Doc<"bookings">) {
+export async function buildDateStockTransferBookingProjection(ctx: any, booking: Doc<"bookings">, lineItems: Doc<"bookings">["lineItems"], targetReservations: any[], revision: number, operationId: string) {
+  if (!Number.isSafeInteger(revision) || revision < 1 || !operationId || targetReservations.length > 500)
+    throw Error("Invalid date transfer projection.");
+  const rows = targetReservations.map((reservation, index) => ({
+    ...reservation,
+    _id: `date-transfer:${operationId}:target:${index}`,
+    bookingId: booking._id,
+    source: "site" as const,
+    status: reservation.status,
+  }));
+  return loadBookingProjection(ctx, { ...booking, lineItems, rmv2Revision: revision }, rows as any);
+}
+
+async function loadBookingProjection(ctx: any, b: Doc<"bookings">, reservationOverride?: Doc<"reservations">[]) {
     const listingById = new Map<string, Doc<"listings">>();
     const unitById = new Map<string, Doc<"inventory_units">>();
     for (const li of b.lineItems ?? []) {
@@ -275,7 +289,7 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">) {
       }
     }
 
-    const reservations: Doc<"reservations">[] = await ctx.db.query("reservations").withIndex("by_booking", (q: any) => q.eq("bookingId", b._id)).collect();
+    const reservations: Doc<"reservations">[] = reservationOverride ?? await ctx.db.query("reservations").withIndex("by_booking", (q: any) => q.eq("bookingId", b._id)).collect();
     for (const reservation of reservations) {
       const key = String(reservation.inventoryUnitId);
       if (!unitById.has(key)) {
@@ -294,7 +308,7 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">) {
       const unit = await ctx.db.get(record.inventoryUnitId);
       if (unit) unitById.set(String(unit._id), unit);
     }
-    const booking=await withRentalRevenueProjection(ctx,b,mapBookingForSync(b, listingById, unitById, custById, reservations, damageCases, await verificationReadiness(ctx,b)));
+    const booking=await withRentalRevenueProjection(ctx,b,mapBookingForSync(b, listingById, unitById, custById, reservations, damageCases, await verificationReadiness(ctx,b)), reservationOverride === undefined);
     const signed = readAgreementSnapshot(b.agreementSnapshot);
     const substituted = [...(b.lineItems ?? []), ...(signed?.particulars?.lineItems ?? [])].some((line: any) => !!line.physicalAllocation?.substitution);
     if (substituted && (b.status === "confirmed" || b.status === "active" || isPaidPendingVerificationBooking(b))) {
@@ -364,17 +378,19 @@ async function loadBookingProjection(ctx: any, b: Doc<"bookings">) {
     return {...booking,stockApplicationReceipt:{swapId:String(receipt.swapId),bookingId:String(receipt.bookingId),bookingRevision:receipt.bookingRevision,managerRequestId:receipt.managerRequestId,fingerprint:receipt.fingerprint,executionKey:receipt.executionKey,appliedAt:receipt.appliedAt,windows:receipt.windows.map((window:any)=>({...window,reservationId:String(window.reservationId),inventoryUnitId:String(window.inventoryUnitId)}))}};
 }
 
-async function withRentalRevenueProjection(ctx: any, booking: Doc<"bookings">, projection: any) {
+async function withRentalRevenueProjection(ctx: any, booking: Doc<"bookings">, projection: any, includeCashTiming: boolean) {
   const hasSettledCheckout = booking.checkoutPaymentStatus === "paid" || booking.checkoutPaymentStatus === "no_payment_required";
   if (!PAID_STATUSES.has(booking.status) && !isPaidPendingVerificationBooking(booking) && !hasSettledCheckout) return projection;
-  let breakdown;
-  try { breakdown = await bookingRentalRevenueBreakdown(ctx, booking); }
-  catch { breakdown = { complete: false as const }; }
+  const ledger = includeCashTiming ? await bookingRentalCashLedger(ctx, booking).catch(() => null) : null;
+  const breakdown = ledger?.complete ? ledger :
+    await bookingRentalRevenueBreakdown(ctx, booking).catch(() => ({ complete: false as const }));
+  const timing = ledger?.complete ? rentalCashTiming(ledger) : null;
   return {
     ...projection,
     rentalRevenue: breakdown.complete
       ? { version: 1 as const, complete: true as const, currency: "GBP" as const, cashPence: breakdown.cashPence, creditPence: breakdown.creditPence }
       : { version: 1 as const, complete: false as const, currency: "GBP" as const },
+    ...(timing ? { rentalCashTiming: timing } : {}),
   };
 }
 
@@ -396,7 +412,7 @@ export const forRmv2SyncPage = query({
     if (args.paginationOpts.numItems > 100) throw Error("Sync pages are limited to 100 rentals");
     const page = await ctx.db.query("bookings").order("desc").paginate(args.paginationOpts);
     const bookings = [];
-    for (const booking of page.page) if (booking.status !== "pending_payment" && !checkoutLocalStockNeedsReview(booking) && !paidPendingVerificationTimestampInvalid(booking)) bookings.push(await loadBookingProjection(ctx, booking));
+    for (const booking of page.page) if (!booking.activeDateStockTransferId && booking.status !== "pending_payment" && !checkoutLocalStockNeedsReview(booking) && !paidPendingVerificationTimestampInvalid(booking)) bookings.push(await loadBookingProjection(ctx, booking));
     return { authorized: true, bookings, isDone: page.isDone, continueCursor: page.continueCursor };
   },
 });
@@ -404,6 +420,6 @@ export const forRmv2SyncPage = query({
 export const forRmv2SyncBooking = query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args)=>{
   if(!checkAdminToken(args.token))throw Error("unauthorized");
   const booking=await ctx.db.get(args.bookingId);if(!booking)throw Error("Rental not found");
-  if(checkoutLocalStockNeedsReview(booking)||paidPendingVerificationTimestampInvalid(booking))return null;
+  if(booking.activeDateStockTransferId||checkoutLocalStockNeedsReview(booking)||paidPendingVerificationTimestampInvalid(booking))return null;
   return loadBookingProjection(ctx,booking);
 } });

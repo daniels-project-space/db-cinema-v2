@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 process.env.ADMIN_TOKEN = "component-preview-admin";
 const preview = load("convex/componentReplacementPreview.ts");
+const replacements = load("convex/cartReplacements.ts");
 const unit = (rmv2ItemId, replacementCost) => put("inventory_units", { rmv2ItemId, name: rmv2ItemId, active: true, quantityOwned: 2, replacementCost });
 const body = unit("body", 3000), old = unit("old", 1000), replacement = unit("new", 2000);
 const rule = { originalMasterItemId: "old", replacementMasterItemId: "new", quantityPerKit: 1, priceAdjustmentPence: 500, replacementSizeScore: 2, reviewedAt: 1,
@@ -155,5 +156,73 @@ const args = { token: "component-preview-admin", listingId: listing._id, origina
   await db.patch(replacement._id, { replacementCost: 2000 });
   await db.patch(state._id, { lastSyncedAt: now - 3600000 });
   await assert.rejects(preview.preview.handler({ db }, args), /fresh check/i);
+
+  await db.patch(state._id, { lastSyncedAt: now, cursor: JSON.stringify({ version: 2, checkedAt: now, turnaroundBufferMinutes: 60 }) });
+  const sonyBodies = unit("FX3 bodies", 3000);
+  const gmLenses = unit("24–70mm GM lenses", 1500);
+  const tripods = unit("tripods", 400);
+  const substituteTripods = unit("reviewed replacement tripods", 500);
+  const tripodRule = {
+    ...rule, originalMasterItemId: tripods.rmv2ItemId, replacementMasterItemId: substituteTripods.rmv2ItemId, quantityPerKit: 2,
+    weights: [sonyBodies, gmLenses, tripods, substituteTripods].map(item => ({ masterItemId: item.rmv2ItemId, weightGrams: 1000 })),
+    replacementInventory: { masterItemId: substituteTripods.rmv2ItemId, active: true, quantityOwned: 2, replacementCost: 500 },
+  };
+  const fx3Kit = put("listings", {
+    title: "2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods", hyggloProductId: 1048266, active: true, stockMappingStatus: "complete",
+    category: "FX3 kits", components: [sonyBodies, gmLenses, tripods].map(item => ({ inventoryUnitId: item._id, qty: 2 })), pricing: { daily: 129 },
+    componentReplacementEvidence: { version: 1, checkoutAvailable: false, reviewedSubstitutions: [tripodRule] },
+  });
+  const alternateFx3 = put("listings", {
+    title: "2x Sony FX3 cinema package", active: true, stockMappingStatus: "complete", category: "FX3 kits", components: fx3Kit.components, pricing: { daily: 132 },
+  });
+  put("reservations", { inventoryUnitId: tripods._id, start: args.start, end: args.end, qty: 2, status: "confirmed" });
+  const unknownKit = put("listings", {
+    title: "Kit with incomplete inventory", active: true, stockMappingStatus: "incomplete", category: "FX3 kits",
+    components: [{ inventoryUnitId: otherUnit._id, qty: 1 }], pricing: { daily: 45 },
+  });
+  const source = { key: "fx3-kit", listingId: fx3Kit._id, start: args.start, end: args.end, pickupTime: "09:00", returnTime: "12:00" };
+  const unknownLine = { key: "unknown-kit", listingId: unknownKit._id, start: source.start, end: source.end, pickupTime: "12:00", returnTime: "15:00" };
+  const baseline = await preview.basketPreview.handler({ db }, { items: [source], sourceKey: source.key });
+  assert.equal(baseline.options[0]?.replacement, substituteTripods.name);
+  for (const [retainedLine, expectedStatus] of [
+    [unknownLine, "refresh_required"],
+    [{ ...unknownLine, pickupTime: "12:59" }, "refresh_required"],
+    [{ ...unknownLine, pickupTime: "13:00" }, "ready"],
+    [{ ...unknownLine, pickupTime: undefined }, "refresh_required"],
+    [{ ...unknownLine, start: source.start + 2 * 86400000, end: source.end + 2 * 86400000 }, "ready"],
+  ]) {
+    const basket = { items: [source, retainedLine], sourceKey: source.key };
+    const sets = await replacements.sets.handler({ db }, basket);
+    assert.equal(sets.status, expectedStatus, "set preview and click-time recheck use the buffered stock window");
+    assert.equal(sets.reason, expectedStatus === "ready" ? undefined : "retained_mapping", "only unresolved overlapping demand needs a team check");
+    const singles = await replacements.forCart.handler({ db }, { items: basket.items });
+    assert.equal(singles.lineStatusByKey?.[source.key], expectedStatus === "ready" ? "unavailable" : "unconfirmed", "single-listing replacement uses the same stock window");
+    for (const scope of ["single", "group"]) {
+      const actual = await preview.basketPreview.handler({ db }, { ...basket, scope });
+      assert.deepEqual(actual, expectedStatus === "ready" ? baseline : { status: "refresh_required", reason: "retained_mapping", options: [] },
+        "component replacement must withhold only an option whose stock cannot be verified against retained demand");
+    }
+  }
+  const laterFx3 = { ...source, key: "later-fx3", start: source.start + 4 * 86400000, end: source.end + 4 * 86400000 };
+  await db.patch(fx3Kit._id, { unavailableDates: [new Date(laterFx3.start).toISOString().slice(0, 10)] });
+  for (const items of [[source, unknownLine, laterFx3], [laterFx3, unknownLine, source]]) {
+    const singles = await replacements.forCart.handler({ db }, { items });
+    assert.equal(singles.status, "ready");
+    assert.equal(singles.lineStatusByKey[source.key], "unconfirmed");
+    assert.deepEqual(singles.results[source.key], []);
+    assert.equal(singles.lineStatusByKey[laterFx3.key], "unavailable");
+    assert.deepEqual(singles.results[laterFx3.key].map(choice => choice.listingId), [alternateFx3._id],
+      "retained unknown demand cannot erase a checked offer for a provably disjoint basket line");
+  }
+  const { key: _key, ...retainedItem } = unknownLine;
+  const pricing = await preview.resolveForPricing.handler({ db }, {
+    listingId: fx3Kit._id, start: source.start, end: source.end, pickupTime: source.pickupTime, returnTime: source.returnTime, quantity: 1,
+    originalMasterItemId: tripods.rmv2ItemId, replacementMasterItemId: substituteTripods.rmv2ItemId, otherItems: [retainedItem],
+  });
+  assert.equal(pricing.providedBasketStockAvailable, false, "full pricing must keep rejecting an unresolved retained line");
+  await db.patch(state._id, { lastSyncedAt: 0 });
+  const staleBasket = { items: [source, unknownLine], sourceKey: source.key };
+  assert.deepEqual(await replacements.sets.handler({ db }, staleBasket), { status: "refresh_required" }, "sync staleness has retry guidance even if a mapping check is pending");
+  assert.deepEqual(await preview.basketPreview.handler({ db }, staleBasket), { status: "refresh_required", options: [] });
   console.log("PASS owner-only replacement preview: actual mapped units and price, stale stock/value rejected; checkout and availability remain disabled");
 })().catch(error => { console.error(error); process.exitCode = 1; });

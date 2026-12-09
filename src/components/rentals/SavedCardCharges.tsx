@@ -28,6 +28,12 @@ function ScopedCharges({token,bookingId,admin}:{token:string;bookingId:string;ad
   const resolved=data?.rows?.find((row:any)=>String(row.id)===uncertainClaimId&&["paid","failed","requires_action"].includes(row.state));
   if(resolved){setError("");setUncertainClaimId(null);}
  },[data?.rows,error,uncertainClaimId]);
+ const adminStatus=(copy:string)=><p className={styles.adminStatus} role="status" aria-live="polite" data-testid="admin-card-claims-status">{copy}</p>;
+ if(admin&&booking===undefined)return adminStatus("Loading card claim details…");
+ if(admin&&booking===null)return adminStatus("Rental details unavailable.");
+ if(admin&&booking&&!isSavedCardRental(booking))return adminStatus("Saved-card claims aren’t available for this rental.");
+ if(admin&&data===undefined)return adminStatus("Loading card claim status…");
+ if(admin&&data===null)return adminStatus("Card claim status unavailable.");
  function clearResolvedClaimMessage(id:string,status:string){
   if(id===uncertainClaimId&&error.startsWith("Stripe is still confirming the payment.")&&["paid","failed","requires_action"].includes(status)){
    setError("");
@@ -49,7 +55,7 @@ function ScopedCharges({token,bookingId,admin}:{token:string;bookingId:string;ad
  }catch(e:any){setError(e?.data?.message??e?.message??"The assessment could not be submitted. Check its history before retrying.");}finally{setBusy(false);}}
  return <section className={styles.panel} aria-label={admin?"Saved-card damage and late-fee controls":"Your damage and late-fee assessments"}>
   <header><div><p className={styles.eyebrow}>Saved-card security</p><h3>{admin?"Damage & late-fee collections":"Your card-payment permission"}</h3></div><span>{data.cardStatus==="saved"?"Card saved":data.cardStatus==="closed"?"Permission closed · no amount due":data.cardStatus==="awaiting_payment"?"Awaiting checkout payment":"Card setup needs attention"}</span></header>
-  <div className={styles.metrics}>{!assessmentOnly&&<div><small>Agreed combined limit</small><strong>{formatGbp(data.limit??0)}</strong></div>}<div><small>Net collected</small><strong>{formatGbp(data.paid)}</strong></div>{!assessmentOnly&&<div><small>Available permission</small><strong>{formatGbp(remaining!)}</strong></div>}</div>
+  <div className={styles.metrics}>{!assessmentOnly&&<div><small>Agreed limit</small><strong>{formatGbp(data.limit??0)}</strong></div>}<div><small>Net collected</small><strong>{formatGbp(data.paid)}</strong></div>{!assessmentOnly&&<div><small>Remaining limit</small><strong>{formatGbp(remaining!)}</strong></div>}</div>
   <div className={styles.policyNote}>{data.depositPaid>0?<span>Deposit {formatGbp(data.depositPaid)} · kept {formatGbp(data.depositRetained)}{data.depositRefunded>0&&<> · {data.depositRefundConfirmed ? "refund confirmed" : "refund not yet confirmed"} {formatGbp(data.depositRefunded)}</>}</span>:<span>No upfront card hold</span>}{data.reserved>0&&<span>{formatGbp(data.reserved)} in assessment</span>}<details><summary>How saved-card claims work</summary><p>No money is held at checkout. A return claim needs documented evidence, your recorded agreement and an explicit owner decision. Any kept deposit reduces the combined assessed loss; a clean return makes no card attempt.</p></details></div>
   {data.cardStatus==="needs_setup"&&<button disabled={busy} type="button" onClick={async()=>{setBusy(true);setError("");try{await retryCard({token,bookingId:bookingId as any,admin});}catch(e:any){const detail=typeof e?.message==="string"?e.message:"";setError(!detail||/failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(detail)?"Could not confirm the card setup outcome. Check the current card status before retrying.":detail);}finally{setBusy(false);}}}>Retry confirming the checkout card</button>}
   {admin&&data.returnedAt&&data.cardStatus==="saved"&&!data.rows.some((row:any)=>row.returnAssessment)&&<details><summary>Start a damage or late-fee claim</summary><form onSubmit={submit}>
