@@ -219,7 +219,18 @@ const plugin = {
   let browser;
   try{
     let port;
-    for(let i=0;i<100;i++){try{port=fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0];break}catch{await wait(100)}}
+    for (let attempt = 0; attempt < 100; attempt++) {
+      try {
+        const reported = Number(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").match(/^(\d+)\r?\n/)?.[1]);
+        if (Number.isInteger(reported) && reported > 0 && reported <= 65535) {
+          port = reported;
+          break;
+        }
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      await wait(100);
+    }
     assert(port,"Synthetic Chrome starts");
     process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     browser=await connect();
@@ -230,12 +241,32 @@ const plugin = {
     assert(await browser.evaluate(`document.querySelector('[data-testid="renter-rental-history"]')?.textContent.includes('Sony 24–70mm')`),"Synthetic listing titles preserve their UTF-8 punctuation");
     const origin=`http://127.0.0.1:${server.address().port}`;
     if(savedPlansOnly){
+      const waitForDocument = async (check, label) => {
+        for (let attempt = 0; attempt < 100; attempt++) {
+          try {
+            if (await browser.evaluate(`document.readyState !== 'loading' && (${check})`)) return;
+          } catch (error) {
+            if (!/^(Inspected target navigated or closed|Execution context was destroyed\.?|Cannot find context with specified id)$/.test(error.message)) throw error;
+          }
+          await wait(50);
+        }
+        throw Error(`Timed out: ${label}`);
+      };
+      const followDocumentLink = async (lookup) => {
+        const found = await browser.evaluate(`(() => {
+          const link = ${lookup};
+          if (!link) return false;
+          setTimeout(() => link.click(), 0);
+          return true;
+        })()`, { awaitPromise: false });
+        assert(found, `The document link exists: ${lookup}`);
+      };
       let historyPage=0;
       const readAccountLocation=()=>browser.evaluate(`({pathname:location.pathname,search:location.search,hash:location.hash,view:document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen,chat:document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus??null})`);
       const openBareAccount=async()=>{
         const search=`?history-fixture=${++historyPage}`;
         await browser.cmd('Page.navigate',{url:`${origin}/account${search}`});
-        await until(`location.search===${JSON.stringify(search)}&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='rentals'`,'A fresh account document starts at My Rentals');
+        await waitForDocument(`location.search===${JSON.stringify(search)}&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='rentals'`,'A fresh account document starts at My Rentals');
         await browser.evaluate(`history.replaceState(history.state,'','/account')`);
       };
       const expectRentalBack=async()=>{
@@ -268,11 +299,11 @@ const plugin = {
         console.log(`PASS renter history at ${width}px: Profile, exact rental Messages, Back/Forward, and attachment guard.`);
 
         await browser.cmd('Page.navigate',{url:`${origin}/cart`});
-        await until(`!!document.querySelector('input[aria-label="Shoot list name"]')`,'The actual basket save form renders');
+        await waitForDocument(`location.pathname==='/cart'&&!!document.querySelector('input[aria-label="Shoot list name"]')`,'The actual basket save form renders');
         await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Save shoot list').click()`);
         await until(`!!document.querySelector('[role="status"] a')`,'Successful local save offers a destination');
-        await browser.evaluate(`document.querySelector('[role="status"] a').click()`);
-        await until(`location.pathname==='/plan'&&[...document.querySelectorAll('h2')].some(heading=>heading.textContent==='My shoot kit')`,'The basket link opens the authenticated library with the saved private kit');
+        await followDocumentLink(`document.querySelector('[role="status"] a')`);
+        await waitForDocument(`location.pathname==='/plan'&&[...document.querySelectorAll('h2')].some(heading=>heading.textContent==='My shoot kit')`,'The basket link opens the authenticated library with the saved private kit');
         const layout=await browser.evaluate(`(async()=>{
           const fontSheet=document.createElement('link');fontSheet.rel='stylesheet';fontSheet.href='/site-fonts.css';
           await new Promise((resolve,reject)=>{fontSheet.onload=resolve;fontSheet.onerror=reject;document.head.append(fontSheet)});
@@ -282,17 +313,17 @@ const plugin = {
         })()`);
         assert(layout.path==='/plan'&&layout.brand==='DB Cinema'&&layout.title==='Shoot lists'&&layout.bodyFont.includes('Inter')&&layout.titleFont.includes('Space Grotesk')&&layout.fonts.includes('Inter')&&layout.fonts.includes('Space Grotesk')&&layout.width===width,JSON.stringify(layout));
         fs.writeFileSync(`/tmp/dbc-26-saved-shoot-lists-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
-        await browser.evaluate(`document.querySelector('a[href="/plan?plan=synthetic-owned-shoot-list"]').click()`);
-        await until(`document.querySelector('h1')?.textContent==='My shoot kit'`,'The actual editor opens the exact saved kit');
-        await browser.evaluate(`[...document.querySelectorAll('a')].find(link=>link.textContent.includes('← Shoot lists')).click()`);
-        await until(`location.search==='?view=saved'&&[...document.querySelectorAll('h2')].some(heading=>heading.textContent==='My shoot kit')`,'Returning from the editor restores the library');
+        await followDocumentLink(`document.querySelector('a[href="/plan?plan=synthetic-owned-shoot-list"]')`);
+        await waitForDocument(`document.querySelector('h1')?.textContent==='My shoot kit'`,'The actual editor opens the exact saved kit');
+        await followDocumentLink(`[...document.querySelectorAll('a')].find(link=>link.textContent.includes('← Shoot lists'))`);
+        await waitForDocument(`location.search==='?view=saved'&&[...document.querySelectorAll('h2')].some(heading=>heading.textContent==='My shoot kit')`,'Returning from the editor restores the library');
         await browser.cmd('Page.navigate',{url:`${origin}/account#plans`});
-        await until(`location.pathname==='/plan'&&location.search==='?view=saved'`,'A retired account bookmark redirects to the private library');
+        await waitForDocument(`location.pathname==='/plan'&&location.search==='?view=saved'`,'A retired account bookmark redirects to the private library');
         console.log(`PASS saved shoot list at ${width}px: basket save opens owned library, exact editor and old bookmark.`);
       }
       await browser.evaluate(`sessionStorage.setItem('synthetic-signed-out','1')`);
       await browser.cmd('Page.reload');
-      await until(`!!document.querySelector('a[href="/account#plans"]')`,'The signed-out library offers its matching sign-in return');
+      await waitForDocument(`!!document.querySelector('a[href="/account#plans"]')`,'The signed-out library offers its matching sign-in return');
       assert(!await browser.evaluate(`document.body.innerText.includes('My shoot kit')`),'A signed-out library does not expose a saved title');
       return;
     }
