@@ -3,7 +3,7 @@ import { assertChatSendNotAbandoned, validateChatSendAttempt, markChatSendAttemp
 import { cancellationCreditIssue } from "./lib/cancellationCreditIssue";
 import {availableCreditRows} from "./lib/checkoutCredit";
 import {operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
-import { accountForToken, enforceRenterMessageRate, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
+import { accountForToken, activeChatNotificationPrompt, enforceRenterMessageRate, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
 import { reopenThreadAttachmentRetention } from "./lib/supportAttachmentRetention";
 import { accountForRental } from "./lib/rentalAccount";
 import { oneWayCollectionRequestEligible } from "../shared/collectionQuoteEligibility";
@@ -259,13 +259,14 @@ export const myThread = query({
       .query("messages")
       .withIndex("by_booking_account_at", (q) => q.eq("bookingId", bookingId).eq("accountId", a._id))
       .order("desc").take(100);
-    const promptOutsidePage = !!thread?.notificationPromptMessageId && !msgs.some(message => message._id === thread.notificationPromptMessageId);
+    const notificationPrompt = activeChatNotificationPrompt(thread);
+    const promptOutsidePage = !!notificationPrompt && !msgs.some(message => message._id === notificationPrompt);
     return Promise.all(msgs
       .sort((x, y) => x.at - y.at)
       .map(async (m) => {
         const safe = renterSafeMessage(m, effectiveBooking, handoverReady, pickupBlocked);
         const projected = await paymentLinkSafeMessage(ctx, safe, booking);
-        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? null : projected.meta ?? null, at: projected.at, gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: thread?.notificationPromptMessageId === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}) };
+        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? null : projected.meta ?? null, at: projected.at, gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: notificationPrompt === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}) };
       }));
   },
 });
@@ -371,7 +372,7 @@ export const recordGafferReply = mutation({
       gafferReplyTo: renterMessageId,
       gafferProviderFailureFirstMessageId: undefined,
       gafferProviderFailureAlerted: undefined,
-      ...(updatedThread.firstRenterMessageId && !updatedThread.notificationPromptMessageId ? { notificationPromptMessageId: messageId } : {}),
+      ...(updatedThread.firstRenterMessageId && !activeChatNotificationPrompt(updatedThread) ? { notificationPromptMessageId: messageId } : {}),
     });
     if (previousProviderFailure) await acknowledgeOwnerNotificationPage(ctx, {accountId:account._id,through:Date.now(),kind:"gaffer_provider_failure"});
     if(resolved)await scheduleGafferInquiry(ctx,account._id,undefined,renterMessageId,messageId,thread?.gafferGeneration??0);
@@ -736,7 +737,7 @@ export const _postBot = internalMutation({
     const providerFailureAlerted=updated?.gafferProviderFailureAlerted;
     if(updated && replyTo)await ctx.db.patch(updated._id,{
       gafferReplyTo:replyTo,
-      ...(updated.firstRenterMessageId && !updated.notificationPromptMessageId ? { notificationPromptMessageId: botMessageId } : {}),
+      ...(!providerFailure && updated.firstRenterMessageId && !activeChatNotificationPrompt(updated) ? { notificationPromptMessageId: botMessageId } : {}),
       ...(providerFailure && !handoff ? {gafferProviderFailureFirstMessageId:updated.gafferProviderFailureFirstMessageId??botMessageId,gafferProviderFailureAlerted:!!updated.gafferProviderFailureFirstMessageId||updated.gafferProviderFailureAlerted} : {gafferProviderFailureFirstMessageId:undefined,gafferProviderFailureAlerted:undefined}),
     });
     if(updated && replyTo && (!providerFailure || handoff) && firstProviderFailure) await acknowledgeOwnerNotificationPage(ctx,{accountId,bookingId,through:Date.now(),kind:"gaffer_provider_failure"});

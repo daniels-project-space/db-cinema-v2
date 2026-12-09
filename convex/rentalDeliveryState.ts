@@ -12,7 +12,7 @@ import { listingRentalImages } from "./lib/catalogImages";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { refreshConfirmationAfterFulfilmentChange, verificationConfirmationSchedule } from "./lib/rentalEmailQueue";
 import { DELIVERY_TERMS_VERSION, readAgreementSnapshot } from "../shared/rentalAgreement";
-import { deliveryQuoteTerms, deliveryQuoteTermsVersion, rentalDeliveryBookingFingerprint, rentalDeliveryFingerprintMatches } from "../shared/rentalDeliveryQuote";
+import { deliveryQuoteTerms, deliveryQuoteTermsVersion, hasUnconfirmedDeliveryHandover, rentalDeliveryBookingFingerprint, rentalDeliveryFingerprintMatches } from "../shared/rentalDeliveryQuote";
 import { supportsDeliveryQuoteTerms } from "./lib/legacyDeliveryTerms";
 import { DELIVERY_ACCEPTANCE_TEXT } from "../shared/rentalAgreement";
 import { londonMonth, studioDeliveryAvailable } from "./lib/memberDelivery";
@@ -20,6 +20,7 @@ import { availableRentalCreditPence, reserveRentalCredit, releaseRentalCredit, c
 import { membershipDeliveryBenefit } from "../shared/rentalBenefits";
 import { renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
+import { activeDeliveryPaymentUrl } from "./lib/deliveryPaymentMessage";
 import { collectionQuoteStatusEligible } from "../shared/collectionQuoteEligibility";
 
 const deliveryLegs = v.union(v.literal("one_way"), v.literal("round_trip"), v.literal("collection_only"));
@@ -34,7 +35,7 @@ async function assertQuoteStillCurrent(ctx: any, b: any, quote: any) {
   const currentLegMatches = quote.deliveryLegs === "collection_only"
     ? b.fulfilment === "delivery" && b.deliveryLegs === "one_way" && !!quote.priorDeliveryEvidence && JSON.stringify(await paidOneWayEvidence(ctx, b, owner)) === quote.priorDeliveryEvidence
     : b.fulfilment === "pickup" && !b.deliveryLegs;
-  if (!owner || owner._id !== quote.accountId || !await renterRentalActionReadyWithSource(ctx,b) || (quote.deliveryLegs === "collection_only" ? !collectionQuoteStatusEligible(b) : b.status !== "confirmed") || !currentLegMatches || hasBlockingRentalOperation(b,{ownDeliveryId:quote._id}) || !rentalDeliveryFingerprintMatches(b, quote.bookingFingerprint))
+  if (!owner || owner._id !== quote.accountId || !await renterRentalActionReadyWithSource(ctx,b) || (quote.deliveryLegs === "collection_only" ? !collectionQuoteStatusEligible(b) : b.status !== "confirmed") || !currentLegMatches || hasBlockingRentalOperation(b,{ownDeliveryId:quote._id}) || !rentalDeliveryFingerprintMatches(b, quote.bookingFingerprint, quote.deliveryLegs))
     throw Error("This rental changed or is no longer eligible for a delivery quote. Ask the team to prepare a fresh quote.");
   if (quote.deliveryRequestSnapshot === undefined)
     throw Error("This earlier delivery quote needs review before it can continue. Ask the team to prepare a fresh quote.");
@@ -263,6 +264,8 @@ export const prepareQuote = internalMutation({
       throw Error("The renter's delivery request changed while the price was being calculated. Review it and create a fresh quote.");
     if ((collectionOnly && !latestRequest) || latestRequest && (latestRequest.status !== "approved" || latestRequest.requestedDeliveryLegs !== a.deliveryLegs))
       throw Error("Review the renter’s latest delivery request and quote its approved delivery type before sending a price.");
+    if (hasUnconfirmedDeliveryHandover(booking, a.deliveryLegs))
+      throw Error("Confirm the item handover times before preparing a delivery quote.");
     if (rentalDeliveryBookingFingerprint(booking) !== a.expectedFingerprint) throw Error("This rental changed while the delivery price was being calculated. Refresh and try again.");
     const studioBenefitMonth = londonMonth();
     const studioBenefitAvailable = a.isStudioBenefit && a.benefitMonth === studioBenefitMonth
@@ -307,9 +310,8 @@ export const authorizePaymentUrl = internalMutation({
     await assertQuoteStillCurrent(ctx, booking, quote);
     await assertDeliveryRefundsResolved(ctx, booking._id);
     if (!supportsDeliveryQuoteTerms(DELIVERY_TERMS_VERSION, DELIVERY_ACCEPTANCE_TEXT, quote.termsVersion, quote.termsText, quote.deliveryLegs)) throw Error("The payment status needs checking. Please contact the team.");
-    const url = approvedStripeCheckoutUrl(args.url);
-    if (quote.status !== "checkout_open" || !quote.acceptedAt || quote.paymentReviewRequired || quote.checkoutSessionId !== args.sessionId || !url || quote.paymentUrl !== url || new URL(url).pathname !== `/c/pay/${args.sessionId}` ||
-        (quote.checkoutExpiresAt ?? quote.expiresAt) <= Date.now() || booking.activeDeliveryQuoteId !== quote._id || quote.amountPence !== args.amountPence ||
+    const url = activeDeliveryPaymentUrl(booking, quote, args.sessionId, args.url, Date.now());
+    if (!url || quote.amountPence !== args.amountPence ||
         (quote.cardDuePence ?? quote.amountPence) !== args.cardDuePence || (quote.creditAppliedPence ?? 0) !== args.creditAppliedPence || !!quote.creditOptIn !== args.creditOptIn)
       throw Error("The payment status needs checking. Please contact the team.");
     if (quote.creditOptIn) {

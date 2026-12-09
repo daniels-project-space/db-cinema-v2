@@ -91,19 +91,33 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
     attemptEvent('payment_redirect', 'legacy', 119),
   ], now);
   assert.deepEqual(exact.observedAttempts, {
-    checkoutSessions: 2, paymentHandoffs: 1, inactiveBeforePayment: 1, exitStages: [['Payment could not start', 1]],
+    checkoutSessions: 2, paymentHandoffs: 1, recoveredPayments: 0, recentBeforePayment: 0, inactiveBeforePayment: 1, exitStages: [['Payment could not start', 1]],
   });
-  assert.deepEqual(exact.legacySessions, { checkoutSessions: 1, paymentHandoffs: 1, inactiveBeforePayment: 0, exitStages: [] });
+  assert.deepEqual(exact.legacySessions, { checkoutSessions: 1, paymentHandoffs: 1, recoveredPayments: 0, recentBeforePayment: 0, inactiveBeforePayment: 0, exitStages: [] });
   assert.equal(exact.checkoutSessions, 3, 'Existing aggregate consumers retain combined counts');
+  const recentId = 'checkout-attempt:22222222-2222-4222-8222-222222222222';
   const receivedOutOfOrder = checkoutDemand([
     attemptEvent('payment_redirect', firstId, 121),
     attemptEvent('checkout_opened', firstId, 120),
+    attemptEvent('checkout_payment_recovered', firstId, 118),
     attemptEvent('checkout_opened', cloneId, 119),
     attemptEvent('checkout_payment_recovered', cloneId, 118),
+    attemptEvent('checkout_payment_recovered', cloneId, 117),
+    attemptEvent('checkout_opened', recentId, 29),
   ], now);
   assert.deepEqual(receivedOutOfOrder.observedAttempts, {
-    checkoutSessions: 2, paymentHandoffs: 1, inactiveBeforePayment: 0, exitStages: [],
-  }, 'Late open delivery and existing-payment recovery do not invent inactive checkouts or provider handoffs');
+    checkoutSessions: 3, paymentHandoffs: 1, recoveredPayments: 1, recentBeforePayment: 1, inactiveBeforePayment: 0, exitStages: [],
+  }, 'Each observed checkout has one outcome even when recovery replays or follows its handoff');
+  const legacyRecovery = checkoutDemand([
+    attemptEvent('checkout_opened', 'legacy-recovered', 60),
+    attemptEvent('checkout_payment_recovered', 'legacy-recovered', 50),
+    attemptEvent('checkout_payment_recovered', 'legacy-recovered', 49),
+    attemptEvent('checkout_opened', 'legacy-recovered', 28),
+    attemptEvent('checkout_opened', 'legacy-inactive', 30),
+  ], now);
+  assert.deepEqual(legacyRecovery.legacySessions, {
+    checkoutSessions: 3, paymentHandoffs: 0, recoveredPayments: 1, recentBeforePayment: 1, inactiveBeforePayment: 1, exitStages: [['Checkout opened', 1]],
+  }, 'The legacy episode separates a resumed paid checkout, a recent return and the exact inactivity cutoff');
 
   const human = browser();
   assert.equal(human.get(), '', 'The browser has no usable analytics ID before a choice');
@@ -151,6 +165,9 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   for (const type of types) await analytics.track.handler({db},{type,path:type==='view'?'/gear':'test lens',sessionId:human.get(),qty:2});
   await analytics.track.handler({db},{type:'checkout_opened',sessionId:firstId});
   await analytics.track.handler({db},{type:'payment_redirect',sessionId:firstId});
+  await analytics.track.handler({db},{type:'checkout_opened',sessionId:cloneId});
+  await analytics.track.handler({db},{type:'checkout_payment_recovered',sessionId:cloneId});
+  await analytics.track.handler({db},{type:'checkout_opened',sessionId:recentId});
   const beforeInvalid = tables.get('events').length;
   await analytics.track.handler({db},{type:'view',sessionId:firstId});
   await analytics.track.handler({db},{type:'checkout_opened',sessionId:'checkout-attempt:invalid'});
@@ -181,7 +198,9 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   assert.deepEqual(await snapshot(),before,'Future events cannot enter any report or displace current events in the bounded insights sample');
   assert.equal(before.insights.pageViews,1); assert.equal(before.insights.searchCount,1);
   assert.equal(before.insights.gaffer,1); assert.equal(before.insights.purchases,1);
-  assert.equal(before.insights.journey.observedAttempts.paymentHandoffs,1);
+  assert.deepEqual(before.insights.journey.observedAttempts, {
+    checkoutSessions: 3, paymentHandoffs: 1, recoveredPayments: 1, recentBeforePayment: 1, inactiveBeforePayment: 0, exitStages: [],
+  }, 'The production Insights handler reports the observed attempt outcomes independently of paid receipt counts');
   await analytics.track.handler({db},{type:'purchase',sessionId:human.get()});
   const replay = await snapshot();
   assert.equal(replay.summary.purchases24,1,'Public purchase events cannot inflate paid bookings');

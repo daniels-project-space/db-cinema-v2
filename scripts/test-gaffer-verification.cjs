@@ -43,6 +43,44 @@ const facts={escalated:false,latestRenterId:'message',gafferGeneration:0,replyEv
  facts.booking.paymentConfirmationRecorded=true;
  const ctx={runQuery:async()=>facts,runAction:async(ref,args)=>{calls.push({ref,args});if(response instanceof Error)throw response;return response;},runMutation:async(ref,args)=>{calls.push({ref,args});return true;},scheduler:{runAfter:async()=>{}}};
  const initialMessages=facts.messages;
+ const initialBooking = {...facts.booking};
+ const scheduledUpdate = {sender:'system',text:'Reminder: your rental starts in an hour.'};
+ for (const scenario of [
+   {question:'When is my pickup?', answer:'Recorded scheduled pickup details (not confirmation that the rental can proceed):', followUp:'Can I move it to 2pm?', action:{kind:'handover',handoverKind:'pickup'}},
+   {question:'When is my return?', answer:'Recorded scheduled return details (not confirmation that the rental can proceed):', followUp:'Could you make it later please?', stage:'active', action:{kind:'handover',handoverKind:'return'}},
+   {question:'When is my pickup?', answer:'Recorded scheduled pickup details (not confirmation that the rental can proceed):', followUp:'And the return?', match:/Camera: 2026-11-04 at 17:00 London time/},
+   {question:'What did I rent?', answer:'Here are the items on your rental.', followUp:'How many of each?', match:/Camera: 2/},
+   {question:'Is return collection included?', answer:'Return collection is not included in the recorded delivery option.', followUp:'Can you add it?', action:{kind:'delivery'}, delivery:true},
+ ]) {
+   const {question, answer, followUp, action, match, stage, delivery} = scenario;
+   facts.booking = {
+     ...initialBooking, stage:stage ?? 'confirmed', fulfilment:delivery ? 'delivery' : 'pickup',
+     items:[{title:'Camera',qty:2,start:'2026-11-01',pickupTime:'10:30',end:'2026-11-04',returnTime:'17:00'}],
+     lineItemsComplete:true, ...(delivery ? {delivery:{legs:'one_way',recordedFee:10},returnCollectionEligible:true} : {}),
+   };
+   facts.messages = [
+     {sender:'renter',text:question}, scheduledUpdate, {sender:'bot',text:answer},
+     scheduledUpdate, {sender:'renter',text:followUp}, scheduledUpdate,
+   ];
+   calls=[];
+   await gafferReply.handler(ctx,{accountId:'owner',bookingId:'booking',messageId:'message'});
+   const reply=calls.find(call=>call.ref==='chat._postBot')?.args;
+   if (action) assert.deepEqual(reply?.meta?.renterAction,action,followUp);
+   if (match) assert.match(reply?.text ?? '',match,followUp);
+   assert.equal(reply.replyEvidence,'fixture-evidence');
+   assert(calls.every(call=>call.ref==='chat._postBot'),'The follow-up never submits a request');
+   for (const sender of ['owner','renter','bot']) {
+     facts.messages.splice(4,0,{sender,text:'A separate question about camera recommendations.'});
+     calls=[];
+     await gafferReply.handler(ctx,{accountId:'owner',bookingId:'booking',messageId:'message'});
+     const interrupted=calls.find(call=>call.ref==='chat._postBot')?.args;
+     assert.equal(interrupted?.meta?.renterAction,undefined,'An intervening dialogue turn must not revive an earlier action');
+     if (match) assert.doesNotMatch(interrupted?.text ?? '',match);
+     facts.messages.splice(4,1);
+   }
+ }
+ facts.booking = initialBooking;
+ facts.messages = initialMessages;
  for(const status of ['processing','manual_review','rejected','verified']){facts.booking.verification={status,source:'didit',lateApprovalBlocked:status==='rejected'};facts.messages=[{sender:'renter',text:'Can I open my verification page?'}];calls=[];await gafferReply.handler(ctx,{accountId:'owner',bookingId:'booking',messageId:'message'});const post=calls.find(call=>call.ref==='chat._postBot')?.args;assert.equal(post?.meta?.renterAction?.kind,'verification',`A ${status} rental can open its current verification page`);assert.equal(post?.replyEvidence,'fixture-evidence');assert.doesNotMatch(post?.text??'',/approved|session.*created|ready for collection/i);}
  facts.booking.verification={status:'processing',source:'didit',checks:{identity:'approved',selfie:'approved',address:'waiting'},expired:false};facts.messages=initialMessages;calls=[];await gafferReply.handler(ctx,{accountId:'owner',bookingId:'booking',messageId:'message'});assert.equal(calls.find(call=>call.ref==='chat._postBot')?.args?.meta?.renterAction?.kind,'verification','Verification troubleshooting offers its current page after answering');
  for (const text of ['Where can I upload my passport?', 'How do I submit my driving licence?', 'Where should I upload my utility bill?']) { facts.messages=[{sender:'renter',text}];calls=[];await gafferReply.handler(ctx,{accountId:'owner',bookingId:'booking',messageId:'message'});const post=calls.find(call=>call.ref==='chat._postBot')?.args;assert.equal(post?.meta?.renterAction?.kind,'verification',text);assert.equal(post?.replyEvidence,'fixture-evidence');assert.match(post?.text??'',/don’t send ID documents in chat/); }

@@ -10,6 +10,7 @@ import { expandKitCart, mergeKitLines } from "../../../shared/kitCart";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { dayMs } from "@/lib/dates";
+import { SAVED_SHOOT_LISTS_PATH } from "@/lib/siteNavigation";
 const iso = (n: number) => new Date(n).toISOString().slice(0, 10);
 function today() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -162,7 +163,7 @@ export function KitPlanner({
       <SiteHeader />
       <main className="section-window mx-auto max-w-4xl px-6 py-12">
         <Link
-          href={shareKey ? "/gear" : "/account#plans"}
+          href={shareKey ? "/gear" : SAVED_SHOOT_LISTS_PATH}
           className="text-xs text-white/45"
         >
           ← {shareKey ? "Browse gear" : "Shoot lists"}

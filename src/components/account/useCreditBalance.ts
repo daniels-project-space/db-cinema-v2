@@ -1,24 +1,71 @@
 "use client";
-import {useEffect,useState} from "react";
-import {useConvex,useQuery} from "convex/react";
-import {api} from "@cvx/_generated/api";
-/** A distinct refresh key bypasses an already subscribed cached result.
- * Financial checks use the server clock; refreshAt is never an expiry input. This also refreshes a visible wallet
- * at its next expiry, because a reactive query alone is not a ticking clock. */
-export function useCreditBalance(token:string|null){
- const client=useConvex(),live=useQuery(api.accountCredits.balance,token?{token}:"skip");
- const key=JSON.stringify([token,live]);
- const [read,setRead]=useState<{key:string;value:typeof live}|null>(null);
- const balance=read?.key===key?read.value:live;
- useEffect(()=>{
-  if(!token||!balance?.nextExpiry)return;
-  let alive=true;
-  const expiry=balance.nextExpiry;
-  const refresh=async()=>{if(Date.now()<expiry)return;try{const value=await client.query(api.accountCredits.balance,{token,refreshAt:Date.now()});if(alive)setRead({key,value});}catch{if(alive)setRead({key,value:undefined});}};
-  let timer:ReturnType<typeof setTimeout>;
-  const schedule=()=>{timer=setTimeout(()=>{if(Date.now()<expiry)schedule();else void refresh()},Math.min(2147483647,Math.max(1,expiry-Date.now()+1)))};schedule();
-  const visible=()=>{if(document.visibilityState==="visible")void refresh()};document.addEventListener("visibilitychange",visible);
-  return()=>{alive=false;clearTimeout(timer);document.removeEventListener("visibilitychange",visible)};
- },[token,key,balance?.nextExpiry,client]);
- return balance;
+
+import { useEffect, useState } from "react";
+import { useConvex, useQuery } from "convex/react";
+import { api } from "@cvx/_generated/api";
+
+const expiryRetryDelays = [1000, 2000, 4000];
+
+/** A distinct refresh key bypasses the subscription cache. Expiry is still
+ * decided by the server, because a reactive query alone has no ticking clock. */
+export function useCreditBalance(token: string | null) {
+  const client = useConvex();
+  const live = useQuery(api.accountCredits.balance, token ? { token } : "skip");
+  const key = JSON.stringify([token, live]);
+  const [read, setRead] = useState<{ key: string; value: typeof live; retryExpiry?: number } | null>(null);
+  const currentRead = read?.key === key ? read : null;
+  const balance = currentRead ? currentRead.value : live;
+  const expiry = currentRead?.retryExpiry ?? balance?.nextExpiry;
+
+  useEffect(() => {
+    if (!token || !expiry) return;
+    let active = true;
+    let refreshing = false;
+    let attempt = 0;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const refresh = async () => {
+      if (!active || refreshing || Date.now() < expiry) return;
+      clearTimeout(timer);
+      refreshing = true;
+      let value: typeof live;
+      try {
+        value = await client.query(api.accountCredits.balance, { token, refreshAt: Date.now() });
+      } catch {
+        value = undefined;
+      }
+      refreshing = false;
+      if (!active) return;
+
+      const needsRetry = !value || value.status === "unavailable" || value.nextExpiry === expiry;
+      setRead({ key, value, retryExpiry: needsRetry ? expiry : undefined });
+      if (needsRetry && attempt < expiryRetryDelays.length) {
+        timer = setTimeout(() => void refresh(), expiryRetryDelays[attempt++]);
+      }
+    };
+
+    const scheduleExpiry = () => {
+      timer = setTimeout(() => {
+        if (Date.now() < expiry) scheduleExpiry();
+        else void refresh();
+      }, Math.min(2147483647, Math.max(1, expiry - Date.now() + 1)));
+    };
+    scheduleExpiry();
+
+    const resume = () => {
+      if (document.visibilityState !== "visible" || refreshing || Date.now() < expiry) return;
+      attempt = 0;
+      void refresh();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+    };
+  }, [token, key, expiry, client]);
+
+  return balance;
 }

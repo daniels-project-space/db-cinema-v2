@@ -17,7 +17,7 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { assertAdmin } from "./adminAuth";
 import { hasRentalFinanceReadAccess, assertRentalFinanceWriteAccess } from "./lib/adminRentalFinanceAccess";
 import { accountForToken, ownedBooking, postRentalMessage, startRentalRequestHandoff } from "./lib/rentalChat";
@@ -546,10 +546,11 @@ export const quote = query({
 });
 
 export const adminLatePreview = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), lineItemIndexes: v.optional(v.array(v.number())) },
-  handler: async (ctx, { token, bookingId, lineItemIndexes }) => {
+  args: { token: v.string(), bookingId: v.id("bookings"), lineItemIndexes: v.optional(v.array(v.number())), draftSnapshot: v.optional(v.string()) },
+  handler: async (ctx, { token, bookingId, lineItemIndexes, draftSnapshot }) => {
     if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
     const booking = await ctx.db.get(bookingId);
+    if (draftSnapshot && (!booking || await lateOfferDraftSnapshot(booking) !== draftSnapshot)) return null;
     await mutableRental(ctx, booking);
     const selected = indexes(booking, lineItemIndexes);
     const lines = selected.map(index => booking!.lineItems[index]);
@@ -569,7 +570,7 @@ export const adminLatePreview = query({
   },
 });
 
-type AdminLateQuoteInput = { bookingId:Id<"bookings">; lineItemIndexes?:number[]; lateDays:number; targetEnd:number; requestedReturnTime:string; manualRates?:{lineIndex:number;dailyPence:number;confirmed:true}[]; customFee?:{description:string;amountPence:number} };
+type AdminLateQuoteInput = { bookingId:Id<"bookings">; draftSnapshot?:string; lineItemIndexes?:number[]; lateDays:number; targetEnd:number; requestedReturnTime:string; manualRates?:{lineIndex:number;dailyPence:number;confirmed:true}[]; customFee?:{description:string;amountPence:number} };
 
 function lateOfferSendAvailable() {
   const stripeKey = process.env.STRIPE_SECRET_KEY ?? "";
@@ -581,8 +582,17 @@ async function lateOfferFingerprint(value: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function lateOfferDraftSnapshot(booking: Doc<"bookings">) {
+  return lateOfferFingerprint(JSON.stringify([
+    booking._id, booking.accountId ?? null, booking.status, booking.lineItems,
+    booking.pickupTime ?? null, booking.returnTime ?? null, booking.discount ?? 0,
+  ]));
+}
+
 async function adminLateQuoteFor(ctx: any, args: AdminLateQuoteInput) {
       const booking = await ctx.db.get(args.bookingId);
+      if (args.draftSnapshot && (!booking || await lateOfferDraftSnapshot(booking) !== args.draftSnapshot))
+        throw Error("The rental items or return details changed. Reopen the late offer to review them.");
       await mutableRental(ctx, booking);
       await assertFreshSharedStock(ctx);
       if (booking!.lateFeeStatus || booking!.lateFeeIntentId || booking!.lateFeeChargingAt || (booking!.lateFeeAmount ?? 0) > 0 || (booking!.lateFeePaidFromHold ?? 0) > 0 || (booking!.lateFeePaidFromCard ?? 0) > 0) throw Error("An existing late charge needs reconciliation first.");
@@ -635,7 +645,7 @@ async function adminLateQuoteFor(ctx: any, args: AdminLateQuoteInput) {
 }
 
 export const adminLateQuote = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), lineItemIndexes: v.optional(v.array(v.number())), lateDays: v.number(), targetEnd: v.number(), requestedReturnTime: v.string(), manualRates: v.optional(v.array(v.object({ lineIndex:v.number(), dailyPence:v.number(), confirmed:v.literal(true) }))), customFee: v.optional(v.object({ description: v.string(), amountPence: v.number() })) },
+  args: { token: v.string(), bookingId: v.id("bookings"), draftSnapshot: v.optional(v.string()), lineItemIndexes: v.optional(v.array(v.number())), lateDays: v.number(), targetEnd: v.number(), requestedReturnTime: v.string(), manualRates: v.optional(v.array(v.object({ lineIndex:v.number(), dailyPence:v.number(), confirmed:v.literal(true) }))), customFee: v.optional(v.object({ description: v.string(), amountPence: v.number() })) },
   handler: async (ctx, args) => {
     if (!await hasRentalFinanceReadAccess(ctx, args.token)) throw Error("unauthorized");
     try {
@@ -785,7 +795,7 @@ export const state = query({
       const listing = await ctx.db.get(li.listingId);
       return { index: i, listingId: li.listingId, slug: listing?.slug ?? null, title: li.title, qty: li.qty, start: li.start, end: li.end, returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime, imageSources: listingRentalImages(listing) };
     })) : [];
-    return { serverNow: Date.now(), status: b.status, lineItemsComplete, actionReady: lineItemsComplete && gafferBookingLineItemsHaveValidQuantities(b.lineItems) && sourceReady, locked, pickupTime: b.pickupTime ?? null, returnTime: b.returnTime ?? null, items, requests: rows.filter(r => r.type === "extend" && (admin || r.accountId === renterAccountId)).map(r => ({ id: r._id, ...(admin ? { decisionSnapshot: extensionDecisionSnapshot(r) } : {}), status: r.status, adminLateOffer: !!r.adminLateTerms, items: r.quoteItems ?? [], amount: r.priceDelta ?? null,creditAppliedPence:r.creditAppliedPence??0,cardDuePence:extensionCardDuePence(r), useAccountCredit:!!r.useAccountCredit, benefitKind: r.benefitKind, benefitLabel: r.benefitLabel, benefitSaving: r.benefitSaving ?? 0, days: r.extraDays, requestedReturnTime: r.requestedReturnTime, approvedReturnTime: r.approvedReturnTime, url: r.status === "awaiting_payment" && !r.ownershipInvalidatedAt ? r.paymentLinkUrl : undefined, expiresAt: r.expiresAt, reason: admin ? r.approvalReason : undefined, createdAt: r.createdAt, ...(admin && r.ownershipInvalidatedAt && !r.stripePaymentLinkId ? { discoveryInvalidated:true, discoveryRecovery:!!r.invalidatedDiscoveryAttention, discoverySessionId:r.invalidatedDiscoveryCandidate ?? null } : {}), ...(admin && r.status === "refunded" && !r.refundEvidence ? { historicalRefundNeedsCheck:true } : {}), ...(admin && (r.status === "refund_pending" || r.status === "awaiting_payment" && r.refundCreateAttemptAt) ? { refundRecovery:true, refundId:r.refundId ?? null } : {}) })), paymentsEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" || /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "") };
+    return { serverNow: Date.now(), status: b.status, ...(admin && lineItemsComplete ? { adminLateDraftSnapshot: await lateOfferDraftSnapshot(b) } : {}), lineItemsComplete, actionReady: lineItemsComplete && gafferBookingLineItemsHaveValidQuantities(b.lineItems) && sourceReady, locked, pickupTime: b.pickupTime ?? null, returnTime: b.returnTime ?? null, items, requests: rows.filter(r => r.type === "extend" && (admin || r.accountId === renterAccountId)).map(r => ({ id: r._id, ...(admin ? { decisionSnapshot: extensionDecisionSnapshot(r) } : {}), status: r.status, adminLateOffer: !!r.adminLateTerms, items: r.quoteItems ?? [], amount: r.priceDelta ?? null,creditAppliedPence:r.creditAppliedPence??0,cardDuePence:extensionCardDuePence(r), useAccountCredit:!!r.useAccountCredit, benefitKind: r.benefitKind, benefitLabel: r.benefitLabel, benefitSaving: r.benefitSaving ?? 0, days: r.extraDays, requestedReturnTime: r.requestedReturnTime, approvedReturnTime: r.approvedReturnTime, url: r.status === "awaiting_payment" && !r.ownershipInvalidatedAt ? r.paymentLinkUrl : undefined, expiresAt: r.expiresAt, reason: admin ? r.approvalReason : undefined, createdAt: r.createdAt, ...(admin && r.ownershipInvalidatedAt && !r.stripePaymentLinkId ? { discoveryInvalidated:true, discoveryRecovery:!!r.invalidatedDiscoveryAttention, discoverySessionId:r.invalidatedDiscoveryCandidate ?? null } : {}), ...(admin && r.status === "refunded" && !r.refundEvidence ? { historicalRefundNeedsCheck:true } : {}), ...(admin && (r.status === "refund_pending" || r.status === "awaiting_payment" && r.refundCreateAttemptAt) ? { refundRecovery:true, refundId:r.refundId ?? null } : {}) })), paymentsEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" || /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "") };
   },
 });
 

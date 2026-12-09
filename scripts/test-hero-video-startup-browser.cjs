@@ -116,7 +116,11 @@ async function main() {
       }
       if (pathname === "/fixture.css") {
         response.setHeader("Content-Type", "text/css");
-        return response.end(`${globalCss.css}\nbody{margin:0;background:#08080a;color:#fff}`);
+        return response.end(`${globalCss.css}\n:root{--font-inter:Inter,sans-serif;--font-instrument:"Instrument Serif",serif}body{margin:0;background:#08080a;color:#fff;font-family:var(--font-inter)}`);
+      }
+      if (pathname === "/site-fonts.css") {
+        response.setHeader("Content-Type", "text/css");
+        return response.end(fs.readFileSync(path.join(root, "src/app/fonts.css")));
       }
       if (pathname === "/gear") {
         response.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -127,7 +131,7 @@ async function main() {
         response.setHeader("Cache-Control", "no-store");
         const options = new URL(request.url, "http://localhost").searchParams;
         const unsupported = options.has("unsupported") ? `<script>window.__unsupportedAttempts=0;HTMLMediaElement.prototype.play=function(){window.__unsupportedAttempts++;return Promise.reject(new DOMException('Unsupported video format','NotSupportedError'));};</script>` : "";
-        return response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root">${markup}</div>${unsupported}${options.has("static") ? "" : '<script src="/fixture.js"></script>'}</body></html>`);
+        return response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema Rentals opening film</title><link rel="stylesheet" href="/site-fonts.css"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root">${markup}</div>${unsupported}${options.has("static") ? "" : '<script src="/fixture.js"></script>'}</body></html>`);
       }
       const filename = path.resolve(root, "public", `.${pathname}`);
       if (!filename.startsWith(path.resolve(root, "public") + path.sep) || !fs.existsSync(filename)) {
@@ -135,7 +139,7 @@ async function main() {
         return;
       }
       const stat = fs.statSync(filename);
-      const type = filename.endsWith(".mp4") ? "video/mp4" : filename.endsWith(".webm") ? "video/webm" : filename.endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
+      const type = filename.endsWith(".mp4") ? "video/mp4" : filename.endsWith(".webm") ? "video/webm" : filename.endsWith(".jpg") ? "image/jpeg" : filename.endsWith(".woff2") ? "font/woff2" : "application/octet-stream";
       response.setHeader("Accept-Ranges", "bytes");
       response.setHeader("Content-Type", type);
       response.setHeader("Cache-Control", "public, max-age=600");
@@ -165,6 +169,38 @@ async function main() {
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
     await browser.cmd("Network.enable");
+    async function verifyShotRecovery(shotIndex, width, time) {
+      const proof = await browser.evaluate(`(async()=>{
+        await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('italic 24px "Instrument Serif"')]);
+        const button=document.querySelector('[data-testid="hero-video-play"]'),book=document.querySelector('a[href="/gear"]');
+        const rect=button.getBoundingClientRect(),bookRect=book.getBoundingClientRect();
+        return {title:document.title,path:location.pathname,viewport:innerWidth,label:button.textContent.trim(),
+          x:(rect.left+rect.right)/2,y:(rect.top+rect.bottom)/2,height:rect.height,
+          ctaHit:book.contains(document.elementFromPoint((bookRect.left+bookRect.right)/2,(bookRect.top+bookRect.bottom)/2)),
+          controlFont:getComputedStyle(button).fontFamily,titleFont:getComputedStyle(document.querySelector('.serif-accent')).fontFamily,
+          loaded:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))]};
+      })()`);
+      assert(proof.title === "DB Cinema Rentals opening film" && proof.path === "/" && proof.viewport === width && proof.height >= 44 && proof.ctaHit && proof.controlFont.includes("Inter") && proof.titleFont.includes("Instrument Serif") && proof.loaded.includes("Inter") && proof.loaded.includes("Instrument Serif"), JSON.stringify(proof));
+      const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-45-hero-shot-retry-${width}.png`, Buffer.from(screenshot.data, "base64"));
+      await browser.evaluate(`(()=>{
+        const videos=[...document.querySelectorAll('video')];window.__retryShots=[];
+        window.setTimeout=window.__heroOriginalTimeout;
+        Object.defineProperty(videos[${shotIndex}],'currentTime',{configurable:true,value:${time},writable:true});
+        videos.forEach((video,index)=>{video.play=()=>{window.__retryShots.push({index,time:video.currentTime});return new Promise(()=>{});};});
+      })()`);
+      for (const type of ["mousePressed", "mouseReleased"]) await browser.cmd("Input.dispatchMouseEvent", { x: proof.x, y: proof.y, button: "left", clickCount: 1, type });
+      const retried = await browser.evaluate("window.__retryShots");
+      assert.deepEqual(retried, [{ index: shotIndex, time }], "Manual recovery retries only the interrupted shot at its current position");
+      assert.equal(await browser.evaluate(stillOnTop), true, "Retrying playback cannot expose a stale frame while the browser is starting again");
+      await browser.evaluate(`document.querySelector('video').dispatchEvent(new Event('playing'))`);
+      assert.equal(await browser.evaluate(stillOnTop), true, "A late playing event from the earlier shot cannot uncover it");
+      await browser.evaluate(`document.querySelectorAll('video')[${shotIndex}].dispatchEvent(new Event('playing'))`);
+      for (let attempt = 0; attempt < 30 && await browser.evaluate(`getComputedStyle(document.querySelectorAll('video')[${shotIndex}]).opacity!=='1'`); attempt++) await wait(40);
+      assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('video')].map(video=>getComputedStyle(video).opacity)`), [0, 1, 2].map(index => index === shotIndex ? "1" : "0"), "Only the recovered shot is visible after its playing event");
+      assert.equal(await browser.evaluate(stillOnTop), false, "The dedicated still drops behind the recovered shot");
+      console.log(JSON.stringify({ proof, retried }));
+    }
     if (process.env.DBC_TEST_OPERA_UA === "1") await browser.cmd("Network.setUserAgentOverride", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 OPR/115.0.0.0" });
     for (const width of [390, 1440]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
@@ -320,18 +356,22 @@ async function main() {
     assert.equal(landscapeState.fit, "cover");assert.equal(landscapeState.position, "50% 50%", "The compact source preserves centered cover framing");
     const landscapeShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-startup-landscape.png", Buffer.from(landscapeShot.data, "base64"));
-    await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);window.__secondPlayAttempts=0;videos[1].play=()=>{window.__secondPlayAttempts++;return new Promise(()=>{})};videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('playing'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('playing'));})()`);
+    await browser.cmd("Page.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?second-transition=1` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0`); attempt++) await wait(50);
+    await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.__heroOriginalTimeout=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);window.__secondPlayAttempts=0;videos[1].play=()=>{window.__secondPlayAttempts++;return new Promise(()=>{})};videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('playing'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('playing'));})()`);
     assert.equal(await browser.evaluate(`window.__secondPlayAttempts`), 1, "A repeated ended event from the previous shot cannot restart the next handoff");
     await wait(150);
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), true, "A late playing event from the previous shot cannot hide a stalled handoff to the second shot");
+    await verifyShotRecovery(1, 390, 0);
+    await browser.cmd("Page.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?loop-transition=1` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0`); attempt++) await wait(50);
-    await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);videos[1].play=()=>new Promise(()=>{});videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));videos[1].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));})()`);
+    await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.__heroOriginalTimeout=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);videos[1].play=()=>new Promise(()=>{});videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));videos[1].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));})()`);
     await wait(150);
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), true, "A stalled handoff to the looping shot also exposes the fallback");
     assert.equal(await browser.evaluate(stillOnTop), true, "A stalled handoff uses the same dedicated still");
-    await browser.evaluate(`(()=>{const first=document.querySelector('video');first.play=()=>new Promise(()=>{});document.querySelector('[data-testid="hero-video-play"]').click()})()`);
-    assert.equal(await browser.evaluate(stillOnTop), true, "Retrying playback cannot expose a stale first frame while the browser is starting again");
+    await verifyShotRecovery(2, 1440, 1.25);
     console.log(`PASS HeroCinematic startup, slow-network recovery, source-selection, and matching-resolution media checks; assets=${JSON.stringify(assetMetadata)}; throttled=${JSON.stringify(slowNetworkState)}; c1 time=${recoveredState.phase.toFixed(2)}s. Screenshots: /tmp/dbc-hero-video-startup-network-wait.png, /tmp/dbc-hero-video-startup-slow-network.png, /tmp/dbc-hero-video-startup-recovery.png, /tmp/dbc-hero-video-stall-fallback.png, /tmp/dbc-hero-video-startup-mobile.png`);
   } finally {
     browser?.close();

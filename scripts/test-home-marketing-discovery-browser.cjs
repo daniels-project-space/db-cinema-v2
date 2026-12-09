@@ -178,7 +178,6 @@ async function main() {
     "@/lib/analytics": `export function trackGenerateLead(){throw new Error("Unexpected fixture tracking")}`,
     "@/components/CategoryIcon": `export function CategoryIcon(){return null}`,
     "@/components/Reveal": `import React from "react";export function Reveal({children,className}){return <div className={className}>{children}</div>}`,
-    "@/lib/homeGearSearchEvents": `export const HOME_GEAR_CATEGORY_EVENT="dbc:home-gear-category-select";export function selectHomeGearCategory(category){window.dispatchEvent(new CustomEvent(HOME_GEAR_CATEGORY_EVENT,{detail:{category}}))}`,
     "@/components/booking/BookingPanel": `import React from "react";export function BookingPanel({listing}){return <div data-testid="fixture-rental-options">{listing.title}</div>}`,
     "@/lib/dateSelection": `export function pickRentalDates(){return{start:null,end:null}}`,
     "@/lib/pricing": `export function formatRate(value){return String(value)}export function quote(){return{perDay:0}}`,
@@ -201,10 +200,12 @@ async function main() {
   const moduleCss = fs.readFileSync(path.join(root, "src/components/HomeGearSearch.module.css"), "utf8");
   const server = http.createServer((request, response) => {
     if (request.url === "/fixture.js") { response.setHeader("Content-Type", "application/javascript"); return response.end(fs.readFileSync(path.join(dir, "fixture.js"))); }
-    if (request.url === "/fixture.css") { response.setHeader("Content-Type", "text/css"); return response.end(`${globalCss.css}\n${moduleCss}\nbody{margin:0;background:#08080a;color:#fff}`); }
+    if (request.url === "/fixture.css") { response.setHeader("Content-Type", "text/css"); return response.end(`${globalCss.css}\n${moduleCss}\n:root{--font-inter:Inter,sans-serif;--font-grotesk:"Space Grotesk",sans-serif}body{margin:0;background:#08080a;color:#fff;font-family:var(--font-inter)}`); }
+    if (request.url === "/site-fonts.css") { response.setHeader("Content-Type", "text/css"); return response.end(fs.readFileSync(path.join(root, "src/app/fonts.css"))); }
+    if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) { response.setHeader("Content-Type", "font/woff2"); return response.end(fs.readFileSync(path.join(root, "public", request.url))); }
     if (request.url === redListing.heroImage) { response.setHeader("Content-Type", "image/webp"); return fs.createReadStream(path.join(root, "public", redListing.heroImage.slice(1))).pipe(response); }
     response.setHeader("Content-Type", "text/html");
-    response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script>window.__searchRequests=[]</script><script src="/fixture.js"></script></body></html>`);
+    response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema rental gear search</title><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"></head><body><div id="root"></div><script>window.__searchRequests=[]</script><script src="/fixture.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-marketing-chrome-"));
@@ -274,7 +275,10 @@ async function main() {
       }
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('[data-testid="home-category-select"]')`); attempt++) await wait(40);
-      await browser.evaluate(`document.querySelector('[data-testid="home-category-select"][data-category="Cameras"]')?.click()`);
+      const lowerCard = '[data-testid="home-category-select"][data-category="Cameras"]';
+      await browser.evaluate(`document.querySelector(${JSON.stringify(lowerCard)}).focus()`);
+      await browser.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r"});
+      await browser.cmd("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
       for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelector('input[type="search"]')?.value==="Cameras"&&document.querySelector('[aria-label="Gear search results carousel"]')?.textContent.includes('2x Sony FX3 Cameras')`); attempt++) await wait(40);
       const categoryCardBrowse = await browser.evaluate(`(()=>({path:location.pathname,input:document.querySelector('input[type="search"]')?.value,carousel:!!document.querySelector('[aria-label="Gear search results carousel"]'),listing:document.querySelector('[aria-label="Gear search results carousel"]')?.textContent.includes('2x Sony FX3 Cameras'),cardIsButton:document.querySelector('[data-testid="home-category-select"][data-category="Cameras"]')?.tagName==='BUTTON'}))()`);
       assert.equal(categoryCardBrowse.path, "/", `Choosing a lower department card does not navigate away at ${width}px`);
@@ -282,8 +286,26 @@ async function main() {
       assert.equal(categoryCardBrowse.carousel, true, `A lower department card reveals the in-place results carousel at ${width}px`);
       assert.equal(categoryCardBrowse.listing, true, `The in-place department carousel contains real matching inventory at ${width}px: ${JSON.stringify(categoryCardBrowse)}`);
       assert.equal(categoryCardBrowse.cardIsButton, true, `A category selector is keyboard-activatable rather than a navigation link at ${width}px`);
+      const focusedResults=await browser.evaluate(`(async()=>{
+        await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('24px "Space Grotesk"')]);
+        const search=document.querySelector('#home-gear-search'),input=search.querySelector('input');
+        return {focused:document.activeElement===input,title:document.title,bodyFont:getComputedStyle(input).fontFamily,titleFont:getComputedStyle(search.querySelector('h2')).fontFamily,
+          loaded:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))]};
+      })()`);
+      assert(focusedResults.focused&&focusedResults.title==='DB Cinema rental gear search'&&focusedResults.bodyFont.includes('Inter')&&focusedResults.titleFont.includes('Space Grotesk')&&focusedResults.loaded.includes('Inter')&&focusedResults.loaded.includes('Space Grotesk'),JSON.stringify(focusedResults));
       const lowerCategoryShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       fs.writeFileSync(`/tmp/dbc-home-category-grid-${width}.png`, Buffer.from(lowerCategoryShot.data, "base64"));
+      await browser.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+      await browser.cmd("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+      assert.equal(await browser.evaluate(`document.activeElement?.getAttribute('aria-label')`),'Clear gear search',`Tab continues to the revealed search controls at ${width}px`);
+      const point=await browser.evaluate(`(()=>{
+        const card=document.querySelector(${JSON.stringify(lowerCard)});card.scrollIntoView({block:'center',behavior:'instant'});
+        card.addEventListener('click',event=>{window.__categoryClickDetail=event.detail},{once:true});
+        const box=card.getBoundingClientRect();return {x:(box.left+box.right)/2,y:(box.top+box.bottom)/2};
+      })()`);
+      await browser.cmd("Input.dispatchMouseEvent",{type:"mousePressed",...point,button:"left",clickCount:1});
+      await browser.cmd("Input.dispatchMouseEvent",{type:"mouseReleased",...point,button:"left",clickCount:1});
+      assert.deepEqual(await browser.evaluate(`({clickDetail:window.__categoryClickDetail,inputFocused:document.activeElement?.matches('#home-gear-search input'),path:location.pathname})`),{clickDetail:1,inputFocused:false,path:'/'});
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('input[type="search"]')`); attempt++) await wait(40);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'RED cameras');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);

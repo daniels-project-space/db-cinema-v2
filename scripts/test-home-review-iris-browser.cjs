@@ -65,8 +65,11 @@ async function screenshot(browser, name) {
     plugins: [{
       name: "isolated-next-navigation",
       setup(build) {
-        build.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "fixture" }));
-        build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({
+        build.onResolve({ filter: /^(next\/navigation|convex\/react)$/ }, args => ({ path: args.path, namespace: "fixture" }));
+        build.onLoad({ filter: /.*/, namespace: "fixture" }, args => args.path === "convex/react" ? {
+          loader: "js", resolveDir: root,
+          contents: `import{getFunctionName}from"convex/server";const calls=[];window.__apertureQueries=calls;const client={prewarmQuery({query,args}){calls.push([getFunctionName(query),args])}};export function useConvex(){return client}`,
+        } : ({
           loader: "tsx",
           resolveDir: root,
           contents: `
@@ -132,6 +135,7 @@ async function screenshot(browser, name) {
       let point = await browser.evaluate(`(()=>{const r=document.querySelector('[data-testid="home-aperture-button"]').getBoundingClientRect();return{x:r.left+r.width/2,y:r.top+r.height/2}})()`);
 
       await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y });
+      assert.equal(await browser.evaluate("window.__apertureQueries?.length"),3,`Charging warms the catalogue before the hold finishes at ${width}px`);
       await delay(1500);
       assert(await browser.evaluate(`!!document.querySelector('[role="progressbar"]')`), `The hold progress appears at ${width}px`);
       await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
@@ -195,7 +199,15 @@ async function screenshot(browser, name) {
     await delay(250);
     assert.equal(await browser.evaluate(`location.pathname`), "/", "Reduced-motion hover never navigates without explicit activation");
     assert.equal(await browser.evaluate(`window.__apertureRouterCalls.push.length`), 0, "Reduced-motion hover does not push a route");
-    await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="home-aperture-button"]');button.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'touch',pointerId:1}));button.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerType:'touch',pointerId:1}));button.dispatchEvent(new MouseEvent('click',{bubbles:true}))})()`);
+    await browser.cmd("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+    await waitFor(browser,`!!document.querySelector('[data-testid="home-aperture-button"]')`,"the fresh mobile pointer fixture");
+    assert.equal(await browser.evaluate("window.__apertureQueries.length"),0,"There is no catalogue prefetch before mobile intent");
+    await browser.evaluate(`document.querySelector('[data-testid="home-aperture-button"]').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'touch',pointerId:1}))`);
+    await waitFor(browser,"window.__apertureQueries?.length===3","catalogue prefetch on mobile pointer-down");
+    assert.equal(await browser.evaluate(`location.pathname`), "/", "Reduced-motion touch warms the gear catalogue before activation");
+    assert.equal(await browser.evaluate(`window.__apertureRouterCalls.push.length`), 0, "Reduced-motion pointer-down does not push a route");
+    await browser.evaluate(`(()=>{const button=document.querySelector('[data-testid="home-aperture-button"]');button.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerType:'touch',pointerId:1}));button.dispatchEvent(new MouseEvent('click',{bubbles:true}))})()`);
     await waitFor(browser, `location.pathname === '/gear'`, "reduced-motion explicit activation", 1000);
     assert.deepEqual(await browser.evaluate(`window.__apertureRouterCalls.push`), ["/gear"], "Reduced-motion touch activation navigates exactly once");
     assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="gear-page"]').length`), 1, "Reduced-motion activation still renders a single gear page");

@@ -259,6 +259,8 @@ export function VerificationProgress({
       ? `Later ${laterHandover} needs verification`
       : null;
   const ready = booking.verificationAvailable && verificationCanStart(booking);
+  const linkedVerificationBookingId = ready && !journey.closed ? booking.verificationWaitingForBookingId : null;
+  const linkedVerificationIntro = "Continue with the check you started on your other rental. This rental will update once Didit’s result is applied.";
   const verificationWindowPassed = !!booking.verificationWindowClosed && booking.idVerifyStatus !== "verified";
   const approved = journey.reviewed;
   const approvalUnknown =
@@ -356,7 +358,11 @@ export function VerificationProgress({
                     ? "Payment received — booking not confirmed"
                     : booking.idVerifyStatus === "verified"
                     ? "Didit approved — booking finalizing"
-                    : "Payment received — complete verification"
+                    : linkedVerificationBookingId
+                      ? "Verification already in progress"
+                      : "Payment received — complete verification"
+                : linkedVerificationBookingId
+                  ? "Verification already in progress"
                 : laterPickupHeading
                   ? laterPickupHeading
                 : approvalUnknown
@@ -405,7 +411,9 @@ export function VerificationProgress({
                     : booking.rentalManagerSyncPending
                     ? booking.idVerifyStatus === "verified"
                       ? "Didit approved your verification. We’re still syncing the paid reservation with our equipment system. This rental is not confirmed yet; please do not pay again."
-                      : "Your payment is recorded. We’re syncing the paid reservation with our equipment system. This rental is not confirmed yet; continue verification below and please do not pay again."
+                      : linkedVerificationBookingId
+                        ? "Your payment is recorded. We’re syncing the reservation while verification finishes on your other rental."
+                        : "Your payment is recorded. We’re syncing the paid reservation with our equipment system. This rental is not confirmed yet; continue verification below and please do not pay again."
                     : booking.verificationConfirmationIssue === "inventory_unavailable"
                     ? "Didit approved your verification, but equipment availability needs a team check. This rental is not confirmed yet. We will update you here; please do not pay again."
                     : booking.verificationConfirmationIssue === "rental_window_expired"
@@ -414,6 +422,8 @@ export function VerificationProgress({
                       ? "Didit approved your verification, but the booking could not be finalized automatically. The team has been alerted. This rental is not confirmed yet; please do not pay again."
                       : booking.idVerifyStatus === "verified"
                     ? "Didit has approved your verification. We are finishing booking confirmation; this rental is not confirmed yet. Please do not pay again."
+                    : linkedVerificationBookingId
+                      ? linkedVerificationIntro
                     : booking.idVerifyStatus === "manual_review"
                       ? "Your payment is recorded, but Didit has paused verification for review. This rental is not confirmed yet; we will update you here."
                       : booking.idVerifyStatus === "requires_input"
@@ -427,6 +437,8 @@ export function VerificationProgress({
                   ? canContinueLaterPickup
                     ? `Complete a new check before your later ${laterHandover}.`
                     : "Message the team to arrange verification for your remaining equipment."
+                : linkedVerificationBookingId
+                  ? linkedVerificationIntro
                 : !ready
                   ? booking.status === "pending_payment"
                     ? "Complete your rental payment before verification can begin."
@@ -451,7 +463,7 @@ export function VerificationProgress({
                             ? customerDiditRetryAvailable(booking.idVerifyStatus, booking.verificationNote) ? "Verification could not be completed. Try again below or message the team for help." : "Verification could not be completed. Message the team for help."
                       : "Have your photo ID and proof of address ready."}
             </p>
-            {ready && !journey.closed && (
+            {ready && !journey.closed && !linkedVerificationBookingId && (
               <div className={styles.checks}>
                 {(
                   [
@@ -498,6 +510,7 @@ export function VerificationProgress({
                       : booking.verificationNote
                   }
                   checkoutSessionId={checkoutSessionId}
+                  linkedVerificationBookingId={linkedVerificationBookingId}
                   shadowProposal={proposedRenewal}
                   autoStart={autoStart && !approved && !expired}
                 />
@@ -681,7 +694,9 @@ export function VerificationProgress({
             : booking.status === "pending_verification"
               ? booking.idVerifyStatus === "verified"
                 ? "Didit approval is recorded. We will confirm the rental after final checks."
-                : "Payment is recorded. Complete verification; we will confirm the rental only after Didit approval."
+                : linkedVerificationBookingId
+                  ? "Your payment is recorded. This rental is waiting for verification."
+                  : "Payment is recorded. Complete verification; we will confirm the rental only after Didit approval."
             : pickupIssue
               ? "Your booking is reserved. Verification must cover the pickup time."
             : journey.laterPickupStatus === "unknown"

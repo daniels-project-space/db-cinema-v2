@@ -14,7 +14,7 @@ assert.equal(stockDisplayState({ available: 1, ok: true }), "available");
 
 const bookingPanel = fs.readFileSync("src/components/booking/BookingPanel.tsx", "utf8");
 const cartDates = fs.readFileSync("src/components/cart/CartItemDates.tsx", "utf8");
-assert.match(bookingPanel, /stockDisplayState\(cand\)/, "booking availability uses the shared state classifier");
+assert.match(bookingPanel, /const candidateState = stockDisplayState\(fit\?\.lines\.at\(-1\)\)/, "booking availability classifies the exact candidate line through the shared state classifier");
 assert.match(bookingPanel, /candidateState === "unavailable" && \(/, "waitlist is offered only for confirmed zero stock");
 assert.match(cartDates, /stockDisplayState\(itemIndex < 0 \? undefined : fit\?\.lines\[itemIndex\]\)/, "cart date editor classifies the selected line rather than another period for the same listing");
 assert.match(cartDates, /checkedState === "unknown" \|\| checkedState === "checking"/, "date changes reject unknown stock without claiming the item is unavailable");

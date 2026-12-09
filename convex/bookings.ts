@@ -124,7 +124,7 @@ import { hasAmbiguousBookingLateRate, lateFeeQuote } from "./lib/lateFee";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { VERIFICATION_REUSE_DAYS, validReuse, verificationDetail, verificationRecordMatchesSource, verificationUpdateMessage, verificationReuseOwnerMatches, verificationReuseTargetAttested, resubmissionChecksChanged, diditSourceRotationPending } from "./lib/verificationReuse";
 import { conflictingDiditAccountClaim } from "./lib/diditAccountClaimBoundary";
-import { ACTIVE_DIDIT_VERIFICATION_STATES, DIDIT_SOURCE_SCAN_INCOMPLETE, findActiveDiditSource, guestDiditConflict, paidVerificationSourceOpen, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
+import { ACTIVE_DIDIT_VERIFICATION_STATES, DIDIT_SOURCE_SCAN_INCOMPLETE, findActiveDiditSource, guestDiditConflict, linkedPaidDiditSourceOpen, paidVerificationSourceOpen, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
 import { assertCreditOffer } from "./lib/rentalCreditPolicy";
 import { assertCancellationRequestCurrent, rentalCancellationStart, bookingCancelKind,cancellationTimingBasis,CANCELLATION_CREDIT_DAYS,isNoRefundWithin48HoursCancellationVersion } from "../src/lib/cancellationPolicy";
 import { LEGAL_VERSION, REFUNDABLE_DEPOSIT_LEGAL_VERSION, ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, CARD_HOLD_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
@@ -3499,15 +3499,7 @@ export const claimDiditSessionSlot = internalMutation({
       return { kind: "unavailable" as const };
 
     const linkedSource = booking.verificationInProgressFrom ? await ctx.db.get(booking.verificationInProgressFrom) : null;
-    const linkedClaim = account.activeDiditVerification?.bookingId === linkedSource?._id
-      ? account.activeDiditVerification : undefined;
-    const linkedCreationPending = linkedSource?.diditCreationUnknown === true || !!linkedSource?.diditRecoveredUnusedSessionId ||
-      (!!linkedClaim && !linkedClaim.sessionId && typeof linkedClaim.claimId === "string" &&
-        Number.isSafeInteger(linkedClaim.leaseUntil) && linkedClaim.leaseUntil! > now);
-    if (linkedSource && paidVerificationSourceOpen(linkedSource, account._id, now) &&
-        (linkedSource.diditSessionId
-          ? (!account.activeDiditVerification?.sessionId || account.activeDiditVerification.sessionId === linkedSource.diditSessionId)
-          : linkedCreationPending))
+    if (linkedSource && linkedPaidDiditSourceOpen(linkedSource, account, now))
       return { kind: "waiting" as const, sourceBookingId: linkedSource._id };
     if (booking.verificationInProgressFrom)
       await ctx.db.patch(bookingId, { verificationInProgressFrom: undefined });
@@ -4834,13 +4826,22 @@ export const verificationProgress = query({
   handler: async (ctx, a) => {
     const b = await ctx.db.get(a.bookingId);
     if (!b) return null;
-    let allowed = false;
+    let authorizedAccount: Doc<"accounts"> | null = null;
     if (a.token) {
       const account = await accountForToken(ctx, a.token);
-      if (account) { try { await ownedBooking(ctx, account, b._id); allowed = true; } catch {} }
+      if (account) { try { await ownedBooking(ctx, account, b._id); authorizedAccount = account; } catch {} }
     }
-    if (!allowed && a.checkoutSessionId && a.checkoutSessionId === b.stripeCheckoutSessionId && verificationBookingOpen(b.status)) allowed = true;
-    if (!allowed) return null;
+    const checkoutAccess = a.checkoutSessionId && a.checkoutSessionId === b.stripeCheckoutSessionId && verificationBookingOpen(b.status);
+    if (!authorizedAccount && !checkoutAccess) return null;
+    let verificationWaitingForBookingId: Id<"bookings"> | null = null;
+    if (authorizedAccount && b.accountId === authorizedAccount._id && b.verificationInProgressFrom &&
+        b.verificationInProgressFrom !== b._id && b.idVerifyStatus !== "verified" &&
+        b.verificationProvider === "didit" && verificationBookingOpen(b.status) && verificationCanStart(b)) {
+      const source = await ctx.db.get(b.verificationInProgressFrom);
+      if (source && linkedPaidDiditSourceOpen(source, authorizedAccount, Date.now()) &&
+          await rentalOwnedByAccount(ctx, source, authorizedAccount))
+        verificationWaitingForBookingId = source._id;
+    }
     const documentProjection = await verificationDocumentProjection(ctx, b);
     let verificationArchiveReady = false;
     if (b.idVerifyStatus === "verified") { try { await assertVerificationArchive(ctx, b); verificationArchiveReady = true; } catch {} }
@@ -4848,7 +4849,7 @@ export const verificationProgress = query({
     for (const line of b.lineItems) if (!images.has(String(line.listingId))) images.set(String(line.listingId), listingRentalImages(await ctx.db.get(line.listingId)));
     return { _id: b._id, status: b.status, idVerifyStatus: b.idVerifyStatus ?? "required", laterPickupStatus: await laterPickupProjection(ctx, b),
       paidConfirmedAt: b.paidConfirmedAt ?? null,
-      checkoutPaidAt: b.checkoutPaidAt ?? null,
+      checkoutPaidAt: b.checkoutPaidAt ?? null, verificationWaitingForBookingId,
       verificationAvailable: verificationCanStart(b) && (!checkoutLocalStockNeedsReview(b) || !!b.diditSessionId || !!b.diditRecoveredUnusedSessionId || !!b.diditCreationUnknown || !!b.verificationInProgressFrom),
       verificationRestartRequested: hasCurrentDiditRestartIntent(b),
       verificationRenewalProposalReady: b.status === "confirmed" && verificationProposalStillValid(b),

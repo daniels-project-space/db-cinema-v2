@@ -113,14 +113,17 @@ export function BookingPanel({
   const calendarStock=useCalendarStock(listing._id,month,cart.items,!!listing.marketingOnly,start&&!end?start:null);
   const validOrder = !start || !end || start <= end;
   const blockedDays=new Set([...unavailable,...calendarStock.unavailable]);
+  const minimumDays = listing.minimumRentalDays ?? 1;
+  const validMinimum = Number.isSafeInteger(minimumDays) && minimumDays > 0;
   const days = start && end && validOrder ? rentalPricingDays(dayMs(start), dayMs(end)) : 0;
+  const meetsMinimum = validMinimum && days >= minimumDays;
   const q = useMemo(
-    () => (days ? computeQuote(listing.pricing, days) : null),
-    [listing.pricing, days],
+    () => meetsMinimum ? computeQuote(listing.pricing, days) : null,
+    [listing.pricing, days, meetsMinimum],
   );
   const rateLadder = useMemo(
-    () => computeQuote(listing.pricing, 1).ladder.filter((tier) => tier.days === 3 || tier.days === 7),
-    [listing.pricing],
+    () => validMinimum ? computeQuote(listing.pricing, 1).ladder.filter((tier) => tier.days >= minimumDays && (tier.days === 3 || tier.days === 7)) : [],
+    [listing.pricing, minimumDays, validMinimum],
   );
   const securitySummary = policy === undefined
     ? "Checking"
@@ -158,11 +161,13 @@ export function BookingPanel({
   );
   const extensionState = stockDisplayState(durationExtensionAvailability?.lines.at(-1));
   const canExtendDuration = extensionState === "available";
-  const threeDayQuote = days === 2 ? computeQuote(listing.pricing, 3) : null;
+  const threeDayQuote = days === 2 && validMinimum && minimumDays <= 3 ? computeQuote(listing.pricing, 3) : null;
   const thirdDayCost = threeDayQuote && q ? Math.round((threeDayQuote.total - q.total) * 100) / 100 : null;
-  const thirdDayPrice = thirdDayCost === null ? "" : thirdDayCost > 0
-    ? `£${formatRate(thirdDayCost)} more`
-    : thirdDayCost < 0 ? `£${formatRate(-thirdDayCost)} less` : "the same price";
+  const thirdDayPrice = thirdDayCost === null ? null : thirdDayCost > 0
+    ? `£${formatRate(thirdDayCost)} more in total`
+    : thirdDayCost < 0 ? `£${formatRate(-thirdDayCost)} less in total` : "the same total";
+  const minimumTotal = threeDayQuote && minimumDays === 3 ? `£${formatRate(threeDayQuote.total)} total` : null;
+  const extendLabel = canExtendDuration ? minimumTotal ?? thirdDayPrice : null;
   // Keep the entire basket as stock input. Use the result for this candidate
   // so an unavailable rental in a different period cannot hide this offer.
   const fit = useQuery(
@@ -175,10 +180,7 @@ export function BookingPanel({
   // Marketing requests are recorded by cart.add; the basket checks stock and
   // offers replacements before checkout rather than blocking demand collection.
   const needsRequestReview = !!(listing.marketingOnly || listing.bookable === false || candidateState === "unavailable" || candidateState === "kit-limit");
-  const minimumDays = listing.minimumRentalDays ?? 1;
-  const validMinimum = Number.isSafeInteger(minimumDays) && minimumDays > 0;
-  const meetsMinimum = validMinimum && days >= minimumDays;
-  const canAdd = !!(start && end && q && validOrder && meetsMinimum && !kitFull && (listing.marketingOnly || listing.bookable !== false));
+  const canAdd = !!(start && end && q && validOrder && !kitFull && (listing.marketingOnly || listing.bookable !== false));
 
   async function addToKit() {
     if (!canAdd || !q || !start || !end || addPending.current) return;
@@ -256,24 +258,28 @@ export function BookingPanel({
           </div>
         )}
 
-        {q ? (
+        {days > 0 ? (
           <div className="mt-4 border-t border-white/5 pt-4">
-            <div className="flex items-baseline justify-between">
-              <span className="text-sm text-white/60">
-                Estimated gear · {days} day{days > 1 ? "s" : ""}
-                <span className="ml-2 rounded bg-accent-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-accent-300">
-                  {q.tier.label}
-                </span>
-              </span>
-              <span key={q.total} data-testid="booking-rental-total" className="price-pop font-display text-3xl font-bold text-white">
-                £{q.total}
-              </span>
-            </div>
-            <p className="mt-1 text-right text-[11px] text-white/50">Discounts and fees are confirmed at checkout.</p>
-            {q.saved > 0 && (
-              <div className="mt-1.5 text-right text-xs font-medium text-emerald-300" role="status" data-testid="booking-duration-saving">
-                ✓ {q.tier.label} discount applied · save £{formatRate(q.saved)}{(q.days === 3 && listing.pricing.day3Total !== undefined) || (q.days === 7 && listing.pricing.day7Total !== undefined) ? "" : ` (${q.discountPercent}% before whole-pound rounding)`}
-              </div>
+            {q && (
+              <>
+                <div className="flex items-baseline justify-between">
+                  <span className="text-sm text-white/60">
+                    Estimated gear · {days} day{days > 1 ? "s" : ""}
+                    <span className="ml-2 rounded bg-accent-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-accent-300">
+                      {q.tier.label}
+                    </span>
+                  </span>
+                  <span key={q.total} data-testid="booking-rental-total" className="price-pop font-display text-3xl font-bold text-white">
+                    £{q.total}
+                  </span>
+                </div>
+                <p className="mt-1 text-right text-[11px] text-white/50">Discounts and fees are confirmed at checkout.</p>
+                {q.saved > 0 && (
+                  <div className="mt-1.5 text-right text-xs font-medium text-emerald-300" role="status" data-testid="booking-duration-saving">
+                    ✓ {q.tier.label} discount applied · save £{formatRate(q.saved)}{(q.days === 3 && listing.pricing.day3Total !== undefined) || (q.days === 7 && listing.pricing.day7Total !== undefined) ? "" : ` (${q.discountPercent}% before whole-pound rounding)`}
+                  </div>
+                )}
+              </>
             )}
             {start && end && !listing.marketingOnly && listing.bookable !== false && (
               <div className="mt-3 rounded-xl border border-white/[0.08] bg-black/20 p-2.5" data-testid="booking-duration-control">
@@ -282,16 +288,18 @@ export function BookingPanel({
                   <div className="inline-flex items-center gap-2">
                     <button type="button" data-testid="booking-duration-decrease" aria-label="Remove one rental day" onClick={() => days > 1 && onEndChange(addDaysIso(end, -1))} disabled={days <= 1} className="grid h-8 w-8 place-items-center rounded-full border border-white/10 text-base text-white/75 transition hover:border-accent-300/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">−</button>
                     <span className="min-w-14 text-center text-xs font-medium text-white/80">{days} day{days === 1 ? "" : "s"}</span>
-                    <button type="button" data-testid="booking-duration-increase" aria-label={thirdDayPrice ? `Add one day for ${thirdDayPrice}` : "Add one rental day"} onClick={() => nextEnd && canExtendDuration && onEndChange(nextEnd)} disabled={!canExtendDuration} className="grid h-8 w-8 place-items-center rounded-full border border-accent-200/25 bg-accent-200/[.08] text-base text-accent-100 transition hover:bg-accent-200/[.16] disabled:cursor-not-allowed disabled:opacity-35">+</button>
+                    <button type="button" data-testid="booking-duration-increase" aria-label={extendLabel ? `Add one day for ${extendLabel}` : "Add one rental day"} onClick={() => nextEnd && canExtendDuration && onEndChange(nextEnd)} disabled={!canExtendDuration} className="grid h-8 w-8 place-items-center rounded-full border border-accent-200/25 bg-accent-200/[.08] text-base text-accent-100 transition hover:bg-accent-200/[.16] disabled:cursor-not-allowed disabled:opacity-35">+</button>
                   </div>
                 </div>
-                {days === 2 && threeDayQuote && thirdDayCost !== null && (
+                {threeDayQuote && (
                   <p className="mt-2 border-t border-white/[.07] pt-2 text-[11px] leading-4 text-white/65" role="status" data-testid="booking-third-day-offer">
                     {kitFull ? "Your kit has reached its item limit."
                       : extensionState === "checking" ? "Checking the extra day…"
                       : extensionState === "unknown" ? <>Stock check needs a refresh. <button type="button" className="underline text-accent-300" onClick={() => void calendarStock.retry()}>Retry</button></>
                       : canExtendDuration
-                        ? <>Add one day for <span className="font-medium text-white">{thirdDayPrice}</span>{threeDayQuote.saved > 0 && <> and save <span className="font-medium text-emerald-200">£{formatRate(threeDayQuote.saved)}</span> on the 3-day rate</>}.</>
+                        ? minimumTotal
+                          ? <>3-day minimum · <span className="font-medium text-white">{minimumTotal}</span></>
+                          : <>Add one day for <span className="font-medium text-white">{thirdDayPrice}</span>{thirdDayCost !== null && thirdDayCost > 0 && threeDayQuote.saved > 0 && <> and save <span className="font-medium text-emerald-200">£{formatRate(threeDayQuote.saved)}</span> against three daily rates</>}.</>
                         : "This item can’t be extended by one day on these dates."}
                   </p>
                 )}
@@ -355,7 +363,7 @@ export function BookingPanel({
           <WaitlistForm listingId={listing._id} start={startMs} end={endMs} />
         )}
 
-        {start && end && validOrder && !meetsMinimum && <p role="status" className="mt-3 text-center text-xs text-amber-200">{validMinimum ? `Choose at least ${minimumDays} rental days for this item.` : "This item's minimum rental period needs a fresh check."}</p>}
+        {start && end && validOrder && !meetsMinimum && !(minimumTotal && canExtendDuration) && <p role="status" className="mt-3 text-center text-xs text-amber-200">{validMinimum ? `Choose at least ${minimumDays} rental days for this item.` : "This item's minimum rental period needs a fresh check."}</p>}
         <button
           onClick={addToKit}
           disabled={!canAdd || adding}

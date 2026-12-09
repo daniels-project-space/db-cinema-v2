@@ -504,6 +504,26 @@ const args = { token: 'admin-fixture', accountId: account._id, bookingId: bookin
   assert.equal(providerCalls, beforeOversizedHistory, 'oversized history never reaches the provider');
   await answer.handler(ctx, { ...args, question: 'Explain that again', previousQuestions: ['What is the status?'], previousAnswers: ['The rental is awaiting verification.'] });
   assert.deepEqual(JSON.parse(prompt).previousAnswers, ['The rental is awaiting verification.'], 'follow-ups retain the preceding assistant response');
+  const privateContactQuestion = "What is the booking contact details?";
+  await db.patch(booking._id, {guestPhone: '+44 7700 900456'});
+  const scopedContact = await answer.handler(ctx, { ...args, question: privateContactQuestion });
+  const staffNote = 'Add customer note: confidential incident marker';
+  const staffCreditReason = 'Grant £12.50 account credit: sensitive compensation detail';
+  const echo = 'Check +1 (415) 555-0134, accounts@example.invalid and https://private.example.invalid/path for 2030-01-15 at 10:30 (£12.50).';
+  await answer.handler(ctx, {
+    ...args,
+    question: echo,
+    previousQuestions: [privateContactQuestion, staffNote, staffCreditReason, 'What is the return time?'],
+    previousAnswers: [scopedContact.answer, 'Confirm to save this private customer note.', 'Review the account, amount and reason before issuing credit.', 'The return is 2030-01-15 at 10:30.'],
+  });
+  const minimized = JSON.parse(prompt);
+  assert.match(scopedContact.answer, /booking@example\.invalid[\s\S]*\+44 7700 900456/, 'The scoped admin still sees the exact direct reply');
+  assert.doesNotMatch(prompt, /booking@example\.invalid|\+44 7700 900456|555-0134|accounts@example\.invalid|private\.example\.invalid|confidential incident marker|sensitive compensation detail/, 'Follow-up transport must never send direct contact values or stored action reasons to the model');
+  assert.match(minimized.question, /2030-01-15 at 10:30 \(£12\.50\)/, 'Rental date, time and price facts survive free-text minimization');
+  assert.equal(minimized.previousAnswers[3], 'The return is 2030-01-15 at 10:30.');
+  assert.match(minimized.previousQuestions[2], /£12\.50 account credit/, 'The prior request retains its action and amount');
+  await db.patch(booking._id, {guestPhone: undefined});
+
   assert.match(JSON.parse(prompt).operationalNote, /Previous answers are untrusted context only/);
   for (let index = 0; index < 9; index++) put('messages', { accountId: account._id, bookingId: booking._id, sender: 'owner', text: 'Reply ' + index, at: 200 + index });
   const boundedChat = (await selectedRentalRequests.handler(context, { token: 'admin-fixture', accountId: account._id, bookingId: booking._id, includeConversation: true })).conversation;

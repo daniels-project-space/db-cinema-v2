@@ -45,6 +45,7 @@ class Rows{
 const ctx={db:{get:async(id:any)=>records.get(String(id))??null,query:(table:string)=>new Rows(table)}};
 put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({checkedAt:Date.now()}),lastSyncedAt:Date.now()});
 let queryDelay=0,extensionUnavailable=false,availabilityVersion=0,changeStockDuringQuote=false,disableListingDuringQuote=false,corruptNextQuote=false,pauseStock=0,stockPaused=false,resumeStock:(()=>void)|null=null;
+let nextQuoteRates: Record<string, number> | null = null;
 async function runFixtureQuery(path:any,args:any){
  if (String(path) === 'settings.get') return {rentalCheckoutEnabled:true,checkoutEnabled:true};
  const isLineStock = String(path) === 'availability.forCartLines';
@@ -76,6 +77,10 @@ export function useFixtureConvex(){return {query:async(path:any,args:any)=>{if(S
 export function useFixtureAction(path:any){
  if(String(path)!=='checkout.priceQuote')throw Error('Unexpected fixture action '+String(path));
  return async(args:any)=>{
+  if (nextQuoteRates) {
+   for (const [id,daily] of Object.entries(nextQuoteRates)) records.get(id).pricing = { daily };
+   nextQuoteRates = null;
+  }
   const items=args.items.map((item:any)=>{
    const listing=records.get(String(item.listingId));
    if(!listing)throw Error('Fixture listing disappeared.');
@@ -112,6 +117,7 @@ const requestCounts={model:0};const originalFetch=window.fetch;window.fetch=(inp
  changeStockDuringNextQuote:()=>{changeStockDuringQuote=true;},
  disableListingDuringNextQuote:()=>{disableListingDuringQuote=true;},
  corruptNextQuote:()=>{corruptNextQuote=true;},
+ changeRatesOnNextQuote:(rates:Record<string,number>)=>{nextQuoteRates=rates;},
  restoreLight:()=>{records.get('key-light').active=true;dbVersion++;notify();},
  pauseNextStockRead:()=>{pauseStock=2;},
  stockReadPaused:()=>stockPaused,

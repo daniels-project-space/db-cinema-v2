@@ -135,11 +135,17 @@ function wasReplacementProposalPresented(message: string, proposal: { choice: { 
   return !!title && normalized.includes(title) && priceWasSaid && approvalWasAsked;
 }
 
+const BASKET_REQUEST_CHANGED = "Your request changed before the basket could be updated.";
+
 export function useGafferTools() {
   const checkoutSettings = useQuery(api.settings.get, {});
   const router = useRouter();
   const priceRequested = useRef(false);
   const callerTurn = useRef(0);
+  const basketActionGuard = useCallback((sessionIsCurrent?: () => boolean) => {
+    const turn = callerTurn.current;
+    return () => turn === callerTurn.current && (sessionIsCurrent?.() ?? true);
+  }, []);
   const latestCallerMessage = useRef("");
   const pendingVoiceReplacement = useRef<null | {
     sourceKey: string;
@@ -171,7 +177,7 @@ export function useGafferTools() {
   }, []);
   const resetPriceRequest = useCallback(() => {
     priceRequested.current = false;
-    callerTurn.current = 0;
+    callerTurn.current += 1;
     latestCallerMessage.current = "";
     pendingVoiceReplacement.current = null;
   }, []);
@@ -498,17 +504,22 @@ export function useGafferTools() {
 
   const clientTools = useMemo(
     () => ({
-      request_better_price: async () => {
+      request_better_price: async (_args?: unknown, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         if (!priceRequested.current) return "No discount applied: the caller has not asked for a better price. Do not offer this proactively.";
         const args = { eligibleSubtotal: cart.eligibleSubtotal, rentalSubtotal: cart.subtotal,
           tier: account.me?.membershipTier ?? undefined, membershipActive: !!account.me?.membershipActive, email: account.me?.email };
         const deal = await convex.query(api.promo.validate, { ...args, code: GAFFER_PRICE_CODE });
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         if (!deal.valid) return `No discount applied: ${deal.reason}.`;
         if (cart.promo && cart.promo !== GAFFER_PRICE_CODE) {
           const current = await convex.query(api.promo.validate, { ...args, code: cart.promo });
+          if (!isCurrent()) return BASKET_REQUEST_CHANGED;
           if (current.valid && current.discount >= deal.discount) return `Your existing code already saves £${current.discount}; kept the better price.`;
         }
-        try { await cart.setPromoAsync(GAFFER_PRICE_CODE); } catch { return "I couldn’t update the code safely. Please review your basket and try again."; }
+        try { await cart.setPromoAsync(GAFFER_PRICE_CODE, isCurrent); }
+        catch { return isCurrent() ? "I couldn’t update the code safely. Please review your basket and try again." : BASKET_REQUEST_CHANGED; }
         return `Applied 10% to the eligible rental lines: saving £${deal.discount}, rental total £${cart.subtotal - deal.discount}. Already-discounted add-ons keep their existing price. Deposits and delivery are unchanged; checkout keeps any better membership discount.`;
       },
       /** "Show me your lighting" / "take me to the basket". */
@@ -718,14 +729,18 @@ export function useGafferTools() {
        * page gates checkout on the same availability data, so an unavailable
        * line is a dead end the customer would only discover later.
        */
-      add_to_basket: async ({ item, start, end }: { item: string; start?: string; end?: string }) => {
+      add_to_basket: async ({ item, start, end }: { item: string; start?: string; end?: string }, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const hit = await findOne(item);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         if (!hit) return `Couldn't find ${item} to add.`;
         if (cart.has(hit.id)) return `${hit.title} is already in the basket.`;
 
         // Wrong-lens guard: don't book the 28-70 body when they asked for the
         // 24-70 one. Check before anything goes in the basket.
         const lens = await lensMismatch(item, hit);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         if (lens) {
           return lens.better
             ? `Careful — "${hit.title}" comes with the ${hit.lensFocal ?? "kit"} lens, not the ` +
@@ -762,6 +777,7 @@ export function useGafferTools() {
           return `${hit.title} has a ${minimumDays}-day minimum. These dates cover ${days} rental day${days === 1 ? "" : "s"}, so I haven't added it or changed your dates. Would you like to choose dates covering at least ${minimumDays} days?`;
         }
         const stock = await availabilityFor(hit.id, startIso, endIso);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
 
         if (stock.unknown || stock.unknownBasket)
           return "I couldn't confirm availability for every item in the proposed basket, so I haven't added anything. Please try again.";
@@ -771,6 +787,7 @@ export function useGafferTools() {
 
         if (!stock.unknown && stock.available < 1) {
           const alternatives = await alternativesFor(hit, startIso, endIso);
+          if (!isCurrent()) return BASKET_REQUEST_CHANGED;
           const line = `${hit.title} is booked out ${startIso} to ${endIso}, so I haven't added it.`;
           return alternatives.items.length
             ? `${line} Free instead: ${alternatives.items.map((a) => `${a.title} at £${a.daily} a day`).join("; ")}. ${alternatives.unknown ? "I couldn't confirm other alternatives just now." : "Want one of those?"}`
@@ -829,13 +846,15 @@ export function useGafferTools() {
               !Number.isFinite(sameDayFee) || sameDayFee < 0 || !Number.isFinite(basketRentalTotal) || basketRentalTotal < 0)
             throw new Error("Invalid complete basket quote.");
         } catch {
-          return "I couldn't confirm the complete basket price, so I haven't added anything. Please try again.";
+          return isCurrent() ? "I couldn't confirm the complete basket price, so I haven't added anything. Please try again." : BASKET_REQUEST_CHANGED;
         }
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const q = { total: quotedLineTotal, perDay: Math.round((quotedLineTotal / days) * 100) / 100 };
 
         // the pick lands on screen first, the basket a moment later
         focus(hit.id);
         await new Promise((r) => setTimeout(r, 1000));
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
 
         const added = await cart.addAsync({
           listingId: hit.id,
@@ -848,7 +867,7 @@ export function useGafferTools() {
           perDay: q.perDay,
           total: q.total,
           deposit: hit.deposit ?? 0,
-        });
+        }, isCurrent);
         if (!added) return "I couldn’t add that item. Check your basket and try again.";
         if (catalogOnlyLines.current.some(line => line.listingId === hit.id)) {
           const next = catalogOnlyLines.current.filter(line => line.listingId !== hit.id);
@@ -863,7 +882,7 @@ export function useGafferTools() {
          * the glow (2.6s total) is still visible once the drawer slides over.
          */
         await new Promise((r) => setTimeout(r, 450));
-        cart.open();
+        if (isCurrent()) cart.open();
         return (
           `Added ${hit.title}` +
           (hit.includesLens && hit.lensFocal ? ` (includes the ${hit.lensFocal} lens)` : "") +
@@ -896,7 +915,9 @@ export function useGafferTools() {
         return `Instead of ${hit.title}: ${alternatives.items.map((a) => `${a.title} at £${a.daily} a day`).join("; ")}.${alternatives.unknown ? " I couldn't confirm other alternatives just now." : ""}`;
       },
 
-      remove_from_basket: async ({ item }: { item: string }) => {
+      remove_from_basket: async ({ item }: { item: string }, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const needle = String(item ?? "").toLowerCase();
         const line = cart.items.find(
           (i) => i.title.toLowerCase().includes(needle) || i.slug.includes(needle),
@@ -909,7 +930,7 @@ export function useGafferTools() {
           setCatalogOnlyLinesView(next);
           return `Removed ${proposed.title} from the proposed kit.`;
         }
-        await cart.removeAsync(line.key);
+        await cart.removeAsync(line.key, isCurrent);
         return `Removed ${line.title}. Basket is now ${cart.count - 1} items.`;
       },
 
@@ -1013,7 +1034,9 @@ export function useGafferTools() {
             : `The discussed cart was emailed to ${to}. Its private link restores the items and selected dates; availability is rechecked and unavailable items show replacements. It does not reserve gear or take payment.`;
         }catch(e){return e instanceof Error?e.message:"The cart email could not be sent.";}
       },
-      switch_unavailable: async ({item,replacement}:{item:string;replacement:string}) => {
+      switch_unavailable: async ({item,replacement}:{item:string;replacement:string}, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const sourceTitle = String(item ?? "").trim().toLocaleLowerCase();
         const replacementTitle = String(replacement ?? "").trim().toLocaleLowerCase();
         const currentItems = currentCart.current.items;
@@ -1053,9 +1076,11 @@ export function useGafferTools() {
             limit: 100,
           });
         } catch {
+          if (!isCurrent()) return BASKET_REQUEST_CHANGED;
           if (isCurrentConfirmation && pending) pending.confirmedTurn = null;
           return "Rental Manager stock could not be refreshed. I did not change the basket; check again before switching.";
         }
+        if (!isCurrent()) return "I heard a new request while checking stock, so I kept the original basket unchanged.";
         if (rows?.status !== "ready") {
           if (isCurrentConfirmation && pending) pending.confirmedTurn = null;
           return "Rental Manager stock is refreshing. I did not change the basket; check again when availability has refreshed.";
@@ -1114,7 +1139,7 @@ export function useGafferTools() {
         pendingVoiceReplacement.current = null;
         await currentCart.current.switchItemAsync(source.key, {
           ...choice, start: freshSource.start, end: freshSource.end, pickupTime: freshSource.pickupTime, returnTime: freshSource.returnTime,
-        }, expected);
+        }, expected, isCurrent);
         recordReplacement(track, freshSource, [choice]);
         return `Switched ${freshSource.title} to ${choice.title} at ${formatGbp(choice.total)} for ${choice.days} days, keeping ${freshSource.start} to ${freshSource.end} and the selected return times. The basket is updated; availability is checked again at checkout.`;
       },
@@ -1234,7 +1259,9 @@ export function useGafferTools() {
        * have changed since — and carries offerType through so checkout
        * applies the real discount rather than the full price.
        */
-      add_addon: async ({ type }: { type: string }) => {
+      add_addon: async ({ type }: { type: string }, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         if (!cart.count) return "Basket is empty — nothing to add an offer to yet.";
         let offers: any[] = [];
         try {
@@ -1242,8 +1269,9 @@ export function useGafferTools() {
             items: cart.items.map((i) => ({ listingId: i.listingId as any, start: dayMs(i.start), end: dayMs(i.end), total: i.total })),
           });
         } catch {
-          return "Couldn't check that offer just now.";
+          return isCurrent() ? "Couldn't check that offer just now." : BASKET_REQUEST_CHANGED;
         }
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const want = String(type ?? "").toLowerCase().replace(/[^a-z-]/g, "");
         const hit = offers.find((o: any) => o.offerType.startsWith(want)) ?? offers.find((o: any) => o.title.toLowerCase().includes(want));
         if (!hit) return `That offer isn't available for what's in the basket right now.`;
@@ -1252,6 +1280,7 @@ export function useGafferTools() {
         const iso = (m: number) => new Date(m).toISOString().slice(0, 10);
         focus(hit.listingId);
         await new Promise((r) => setTimeout(r, 1000));
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const added = await cart.addAsync({
           listingId: hit.listingId,
           slug: hit.slug,
@@ -1264,19 +1293,22 @@ export function useGafferTools() {
           total: hit.total,
           deposit: hit.deposit ?? 0,
           offerType: hit.offerType,
-        });
+        }, isCurrent);
         if (!added) return "I couldn’t add that offer. Check your basket and try again.";
         await new Promise((r) => setTimeout(r, 450));
-        cart.open();
+        if (isCurrent()) cart.open();
         return `Added ${hit.title} at ${hit.pct}% off — £${hit.total} for ${hit.days} day${hit.days > 1 ? "s" : ""}. Basket is now ${cart.count + 1} items.`;
       },
 
       /** "Just take the ones that aren't available off." */
-      remove_unavailable: async () => {
+      remove_unavailable: async (_args?: unknown, sessionIsCurrent?: () => boolean) => {
+        const isCurrent = basketActionGuard(sessionIsCurrent);
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         const bad = await basketProblems();
+        if (!isCurrent()) return BASKET_REQUEST_CHANGED;
         if (!bad) return "Availability could not be confirmed, so nothing was removed. Check the selected dates again; exact times are selected at checkout.";
         if (!bad.length) return "Nothing in the basket needs removing — it looks available for the selected dates.";
-        await cart.removeManyAsync(bad.map(line => line.key));
+        await cart.removeManyAsync(bad.map(line => line.key), undefined, isCurrent);
         const left = cart.items.length - bad.length;
         return (
           `Took ${bad.map((b) => b.title).join(" and ")} off. ` +
@@ -1336,7 +1368,7 @@ export function useGafferTools() {
         return `Taking them to checkout, ${summary}. ${securitySummary()} Choose exact pickup and return times there; stock and the final price are rechecked before payment.`;
       },
     }),
-    [router, cart, account, convex, findOne, findMany, focus, availabilityFor, resolveWindow, alternativesFor, basketProblems, lensMismatch, suggest, rentalSummary, replacementBrief, securitySummary, catalogOnlyLinesView],
+    [router, cart, account, convex, basketActionGuard, findOne, findMany, focus, availabilityFor, resolveWindow, alternativesFor, basketProblems, lensMismatch, suggest, rentalSummary, replacementBrief, securitySummary, catalogOnlyLinesView],
   );
 
   /**

@@ -30,16 +30,17 @@ type IdVerifyProps = {
   shadowProposal?: boolean;
   laterHandover?: boolean;
   uploadAttemptKey?: string;
+  linkedVerificationBookingId?: string | null;
 };
 
 export function IdVerify(props: IdVerifyProps) {
   const account = useAccount();
   // A provider URL belongs to one renter, rental and upload attempt. Remount
   // before showing a different context, including replacement documents.
-  return <IdVerifySession key={JSON.stringify([props.bookingId, account.token, props.checkoutSessionId, !!props.shadowProposal, !!props.laterHandover, props.uploadAttemptKey])} {...props} accountToken={account.token} />;
+  return <IdVerifySession key={JSON.stringify([props.bookingId, account.token, props.checkoutSessionId, !!props.shadowProposal, !!props.laterHandover, props.uploadAttemptKey, props.linkedVerificationBookingId])} {...props} accountToken={account.token} />;
 }
 
-function IdVerifySession({ bookingId, status, note, compact, autoStart = false, checkoutSessionId, accountToken, shadowProposal = false, laterHandover = false }: IdVerifyProps & {accountToken: string | null}) {
+function IdVerifySession({ bookingId, status, note, compact, autoStart = false, checkoutSessionId, accountToken, shadowProposal = false, laterHandover = false, linkedVerificationBookingId }: IdVerifyProps & {accountToken: string | null}) {
   const getSession = useAction(api.didit.bookingSession);
   const getShadowSession = useAction((api.didit as any).shadowBookingSession);
   const getLaterSession = useAction((api.didit as any).laterHandoverSession);
@@ -50,7 +51,8 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
   const [err, setErr] = useState<string | null>(null);
   const [retryAllowed, setRetryAllowed] = useState(true);
   const [reused, setReused] = useState(false);
-  const [waitingForBookingId, setWaitingForBookingId] = useState<string | null>(null);
+  const [openingWaitingForBookingId, setWaitingForBookingId] = useState<string | null>(null);
+  const waitingForBookingId = linkedVerificationBookingId ?? openingWaitingForBookingId;
   const [updated, setUpdated] = useState(false);
   const [showFrameOptions, setShowFrameOptions] = useState(false);
   const mounted = useRef(false);
@@ -121,8 +123,8 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
 
   useEffect(() => {
     const key = bookingId;
-    if (autoStart && attempted.current !== key && !["verified", "rejected", "manual_review"].includes(status)) { attempted.current = key; void open(); }
-  }, [autoStart, status, bookingId, open]);
+    if (autoStart && !linkedVerificationBookingId && attempted.current !== key && !["verified", "rejected", "manual_review"].includes(status)) { attempted.current = key; void open(); }
+  }, [autoStart, linkedVerificationBookingId, status, bookingId, open]);
 
   if (status === "verified")
     return <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs text-emerald-300"><IconCheck className="h-3 w-3" /> Identity and address verified</span>;
@@ -140,12 +142,12 @@ function IdVerifySession({ bookingId, status, note, compact, autoStart = false, 
       {status === "rejected" && canRetry && <p className="mt-1 text-xs text-white/60">Try the unsuccessful steps again. Approved steps stay saved; some results may need a team review. If a retry is available, we’ll also email you a secure link.</p>}
       {reused && <p role="status" className="mt-2 text-sm text-emerald-300">Your recent verification has been reused. We’re updating your rental progress.</p>}
       {updated && <p role="status" className="mt-2 text-sm text-emerald-300">We checked your existing verification. Your rental progress is updating.</p>}
-      {waitingForBookingId && <div role="status" className="mt-2 rounded-xl border border-white/10 bg-white/[.04] p-3 text-sm text-white/75">
-        <p>Your identity check is underway for another paid rental. This booking is still waiting for Didit approval; it has not been approved by the in-progress check.</p>
-        <Link href={`/account?rental=${encodeURIComponent(waitingForBookingId)}#verification`} className="mt-2 inline-block underline underline-offset-4">Open that rental’s verification</Link>
+      {waitingForBookingId && <div className="mt-3">
+        {!linkedVerificationBookingId && <p role="status" className="mb-3 text-sm text-white/70">Your verification is in progress on another rental.</p>}
+        <Link href={`/account?rental=${encodeURIComponent(waitingForBookingId)}#verification`} className="btn-primary text-sm">Open that rental’s verification</Link>
       </div>}
       {status !== "manual_review" && canRetry && !sessionUrl && !reused && retryAllowed && (
-        <button onClick={() => void open()} disabled={busy} className="btn-primary mt-2 px-5 py-2 text-sm">
+        <button onClick={() => void open()} disabled={busy} className={waitingForBookingId ? "mt-3 min-h-11 text-sm text-accent-200 underline underline-offset-4 disabled:opacity-50" : "btn-primary mt-2 px-5 py-2 text-sm"}>
           {busy ? "Opening…" : waitingForBookingId ? "Check status" : err === DIDIT_RECOVERY_PENDING_MESSAGE ? "Check again" : status === "rejected" ? "Try verification again" : err ? "Try again" : updated ? "Check again" : restart ? "Restart verification" : "Continue verification"}
         </button>
       )}

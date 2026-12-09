@@ -30,6 +30,11 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
     const customerMessage = "Can you check this kit?\\n\\n- Sony FX3 — £54\\n- Lens f/2.8\\n\\nhttps://malicious.example/my-rental";
     const staffMessage = "[Open staff workspace](/admin/customers)\\n[Open API endpoint](/api/chat)";
     const numberedMessage = "3. Check the camera\\n5. Return the lens";
+    const nestedQuote = [
+      '1. Camera package', '', '   - Sony FX3 body — £54', '   - [View equipment](/gear/sony-fx3)',
+      '   - [Untrusted link](https://malicious.example/pickup)',
+      '2. Lens package', '\\t1. Sony 24–70mm — £29', '\\t2. [View lens](/gear/sony-24-70)',
+    ].join(String.fromCharCode(10));
     const destinationMessage = "https://dbcinemarentals.com/gear/sony-fx3\\nhttps://dbcinemarentals.com/cart/quote/example\\nhttps://dbcinemarentals.com/checkout\\nhttps://dbcinemarentals.com/legal/delivery-disclaimer";
     function RentalMessage({ sender }) {
       return <article className='sample-card' data-testid={sender + '-message'}><header>{sender === 'admin' ? 'DB Cinema team' : 'Renter'}</header><div className='message-copy'><FormattedChatMessage text={message} resolveLink={(rawUrl, label) => resolveRentalChatLink(rawUrl, label)} tone='rental'/></div></article>;
@@ -43,6 +48,11 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
     createRoot(document.getElementById('terms-probe')).render(<>
       <article className='sample-card' data-testid='delivery-terms-prose'><header>Delivery terms</header><div className='message-copy'><FormattedChatMessage text={'Please read the [delivery terms](/legal/delivery-disclaimer) before accepting.'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></article>
       <section className='sample-card' data-testid='gaffer-list-actions'><ChatBubble role='assistant' text={['1. Read the [delivery terms](/legal/delivery-disclaimer) before continuing.', '2. [Continue verification](https://verify.didit.me/session/chat-listed)'].join(String.fromCharCode(10))}/></section>
+    </>);
+    createRoot(document.getElementById('nested-probe')).render(<>
+      <article className='sample-card' data-testid='nested-quote-gaffer'><header>Gaffer widget</header><ChatBubble role='assistant' text={nestedQuote}/></article>
+      <article className='sample-card' data-testid='nested-quote-renter'><header>Renter Messages</header><div className='message-copy'><FormattedChatMessage text={nestedQuote} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label)}/></div></article>
+      <article className='sample-card' data-testid='nested-quote-owner'><header>Admin Messages</header><div className='message-copy'><FormattedChatMessage text={nestedQuote} resolveLink={(raw,label)=>resolveRentalChatLink(raw,label,{allowAdminNavigation:true})}/></div></article>
     </>);
   `;
   await esbuild.build({
@@ -59,10 +69,12 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
   const server = http.createServer((request, response) => {
     if (request.url === "/fixture.js") { response.setHeader("content-type", "application/javascript"); return response.end(fs.readFileSync(path.join(directory, "fixture.js"))); }
     if (request.url === "/fixture.css") { response.setHeader("content-type", "text/css"); return response.end(css); }
+    if (request.url === "/site-fonts.css") { response.setHeader("content-type", "text/css"); return response.end(fs.readFileSync(path.join(root, "src/app/fonts.css"))); }
+    if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) { response.setHeader("content-type", "font/woff2"); return response.end(fs.readFileSync(path.join(root, "public", request.url))); }
     if (request.url === "/contact") contactNavigations++;
     response.setHeader("content-type", "text/html");
-    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="stylesheet" href="/fixture.css"><style>
-      body{margin:0;background:#101111;color:#f4efe8;font:14px/1.55 system-ui,sans-serif}
+    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>DB Cinema message formatting</title><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"><style>
+      :root{--font-inter:Inter,sans-serif}body{margin:0;background:#101111;color:#f4efe8;font:14px/1.55 Inter,sans-serif}
       .presentation-fixture{display:grid;gap:14px;width:min(100%,1000px);margin:0 auto;padding:16px;box-sizing:border-box}
       .presentation-fixture h1{margin:0 0 4px;font:600 18px Georgia,serif;color:#e5c69f}
       .sample-card{min-width:0;padding:14px;border:1px solid #ffffff20;border-radius:16px;background:linear-gradient(145deg,#202221,#141515);box-shadow:0 12px 28px #0004}
@@ -70,7 +82,7 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       .message-copy{min-width:0;max-width:100%;overflow-wrap:anywhere;border:1px solid #ffffff17;border-radius:15px;background:#242626;padding:12px}
       .msg-left{min-width:0}.msg-left>div:last-child{min-width:0}
       @media(max-width:600px){.presentation-fixture{padding:10px;gap:10px}.sample-card{padding:10px;border-radius:14px}.message-copy{padding:10px}}
-    </style><div id="root"></div><div id="terms-probe" style="max-width:500px;margin:16px auto"></div><div id="link-probe" hidden></div><script src="/fixture.js"></script>`);
+    </style><div id="root"></div><div id="terms-probe" style="max-width:500px;margin:16px auto"></div><div id="nested-probe" class="presentation-fixture"></div><div id="link-probe" hidden></div><script src="/fixture.js"></script>`);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let client;
@@ -92,6 +104,34 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       await client.cmd("Page.navigate", { url: origin });
       for (let attempt = 0; attempt < 100 && !await client.evaluate("!!document.querySelector('[data-testid=gaffer-message] .msg-left')"); attempt++) await wait(50);
       await wait(150);
+      const nestedReports = await client.evaluate(`(async()=>{
+        await document.fonts.load('14px Inter');
+        return ['gaffer','renter','owner'].map(surface=>{
+          const box=document.querySelector('[data-testid="nested-quote-'+surface+'"]');
+          const list=box.querySelector('ol');
+          const steps=[...list.querySelectorAll(':scope > li')].map(step=>{
+            const nested=step.querySelector(':scope > :is(ul,ol)');
+            return {number:step.value,kind:nested?.tagName??null,details:[...(nested?.children??[])].map(child=>child.textContent.trim())};
+          });
+          return {surface,steps,font:getComputedStyle(box).fontFamily,title:document.title,
+            interLoaded:[...document.fonts].some(font=>font.family==='Inter'&&font.status==='loaded'),
+            links:[...box.querySelectorAll('li a')].map(link=>({path:new URL(link.href).pathname,height:link.getBoundingClientRect().height})),
+            overflow:box.scrollWidth>box.clientWidth};
+        });
+      })()`);
+      for (const report of nestedReports) {
+        assert.deepEqual(report.steps,[
+          {number:1,kind:'UL',details:['Sony FX3 body — £54','View equipment','Untrusted link · unavailable']},
+          {number:2,kind:'OL',details:['Sony 24–70mm — £29','View lens']},
+        ], `${report.surface} keeps nested prices and actions with their numbered package at ${device.name}`);
+        assert.deepEqual(report.links.map(link=>link.path),['/gear/sony-fx3','/gear/sony-24-70']);
+        assert(report.links.every(link=>link.height>=44)&&!report.overflow&&report.interLoaded&&report.font.includes('Inter')&&report.title==='DB Cinema message formatting',JSON.stringify(report));
+      }
+      if (process.env.DBC_NESTED_CHAT_EVIDENCE && device.width !== 360) {
+        await client.evaluate(`document.querySelector('[data-testid="nested-quote-gaffer"]').scrollIntoView({block:'start',behavior:'instant'})`);
+        const screenshot=await client.cmd('Page.captureScreenshot',{format:'png'});
+        fs.writeFileSync(path.join(process.env.DBC_NESTED_CHAT_EVIDENCE,`dbc-18-nested-chat-${device.width}.png`),Buffer.from(screenshot.data,'base64'));
+      }
       const terms = await client.evaluate(`(()=>{const box=document.querySelector('[data-testid="delivery-terms-prose"]');const link=box.querySelector('a');return {text:box.innerText,label:link?.innerText,href:link?.getAttribute('href'),display:link&&getComputedStyle(link).display,decoration:link&&getComputedStyle(link).textDecorationLine,overflow:box.scrollWidth>box.clientWidth}})()`);
       assert.equal(terms.label, 'delivery terms', `Delivery terms retain their natural inline label at ${device.name}`);
       assert.equal(new URL(terms.href, origin).pathname, '/legal/delivery-disclaimer', `Delivery terms open the full policy at ${device.name}`);

@@ -1,7 +1,7 @@
 "use client";
 
 import { convertProfilePhoto, profilePhotoConversionError, profilePhotoFileHint, profilePhotoPreparation } from "@/lib/profilePhoto";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
@@ -27,19 +27,40 @@ function ProfilePhoto({ url, name, email }: { url?: string | null; name?: string
   );
 }
 
+type ProfileAccount = NonNullable<ReturnType<typeof useAccount>["me"]>;
+
 export function AvatarUpload() {
-  const account = useAccount();
-  const me = account.me;
+  const { me, token } = useAccount();
+  if (!me || !token) return null;
+  return <AvatarControls key={JSON.stringify([token, me._id])} me={me} token={token} />;
+}
+
+function AvatarControls({ me, token }: { me: ProfileAccount; token: string }) {
   const setAvatar = useMutation(api.accounts.setAvatar);
   const inputRef = useRef<HTMLInputElement>(null);
+  const request = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const url = me?.avatarUrl;
+  const url = me.avatarUrl;
 
-  async function onPick(e: React.ChangeEvent<HTMLInputElement>) {
+  useLayoutEffect(() => () => request.current?.abort(), []);
+
+  function startOperation() {
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    return controller;
+  }
+
+  function finishOperation(controller: AbortController) {
+    request.current = null;
+    if (!controller.signal.aborted) setBusy(false);
+  }
+
+  async function onPick(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || request.current) return;
     setErr(null);
     setNotice(null);
     const preparation = profilePhotoPreparation(file);
@@ -48,37 +69,45 @@ export function AvatarUpload() {
       e.target.value = "";
       return;
     }
-    setBusy(true);
+
+    const controller = startOperation();
     try {
       let upload = file;
       if (preparation === "convert") {
         try { upload = await convertProfilePhoto(file); }
         catch { throw new Error(profilePhotoConversionError); }
       }
+      if (controller.signal.aborted) return;
       const origin = convexHttpSiteUrl();
       if (!origin) throw new Error("Photo upload is unavailable.");
-      const res = await fetch(`${origin}/renter-avatar`, { method: "POST", headers: { "Content-Type": upload.type, Authorization: `Bearer ${account.token!}` }, body: upload });
+      const res = await fetch(`${origin}/renter-avatar`, {
+        method: "POST",
+        headers: { "Content-Type": upload.type, Authorization: `Bearer ${token}` },
+        body: upload,
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error("Upload failed");
-      setNotice("Photo saved to your account.");
-    } catch (e: any) {
-      setErr(e?.message ?? "Upload failed");
+      if (!controller.signal.aborted) setNotice("Photo saved to your account.");
+    } catch (error) {
+      if (!controller.signal.aborted) setErr(error instanceof Error ? error.message : "Upload failed");
     } finally {
-      setBusy(false);
       if (inputRef.current) inputRef.current.value = "";
+      finishOperation(controller);
     }
   }
 
   async function remove() {
+    if (request.current) return;
     setErr(null);
     setNotice(null);
-    setBusy(true);
+    const controller = startOperation();
     try {
-      await setAvatar({ token: account.token! });
-      setNotice("Photo removed from your account.");
+      await setAvatar({ token });
+      if (!controller.signal.aborted) setNotice("Photo removed from your account.");
     } catch {
-      setErr("Could not remove your photo. Please try again.");
+      if (!controller.signal.aborted) setErr("Could not remove your photo. Please try again.");
     } finally {
-      setBusy(false);
+      finishOperation(controller);
     }
   }
 
@@ -91,7 +120,7 @@ export function AvatarUpload() {
         className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-full ring-2 ring-white/10"
         aria-label="Change profile photo"
       >
-        <ProfilePhoto key={url ?? ""} url={url} name={me?.name} email={me?.email} />
+        <ProfilePhoto key={url ?? ""} url={url} name={me.name} email={me.email} />
         <span data-testid="profile-photo-hover-cue" aria-hidden="true" className="pointer-events-none absolute bottom-0.5 right-0.5 grid h-5 w-5 place-items-center rounded-full border border-white/40 bg-black/80 text-white shadow-[0_2px_8px_#000a] transition-transform duration-200 group-hover:scale-110 group-focus-visible:scale-110">
           <svg viewBox="0 0 20 20" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6.5h3l1-2h5l1 2h4v9H3z"/><circle cx="10" cy="11" r="2.8"/></svg>
         </span>

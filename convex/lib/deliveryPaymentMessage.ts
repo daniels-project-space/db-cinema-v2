@@ -1,4 +1,36 @@
+import type { Doc } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
+import { approvedStripeCheckoutUrl } from "../../src/lib/chatLinks";
 import { renterRentalActionReadyWithSource } from "./renterRentalActionGate";
+
+export function activeDeliveryPaymentUrl(
+  booking: Pick<Doc<"bookings">, "activeDeliveryQuoteId"> | null,
+  quote: Doc<"rental_delivery_quotes">,
+  sessionId: string | undefined,
+  rawUrl: unknown,
+  now: number,
+) {
+  const expiry = quote.checkoutExpiresAt ?? quote.expiresAt;
+  const url = approvedStripeCheckoutUrl(rawUrl);
+  return quote.status === "checkout_open" && !!quote.acceptedAt && !quote.paymentReviewRequired &&
+    !!sessionId && quote.checkoutSessionId === sessionId && !!url && quote.paymentUrl === url &&
+    new URL(url).pathname === `/c/pay/${sessionId}` && Number.isFinite(expiry) && expiry > now &&
+    booking?.activeDeliveryQuoteId === quote._id ? url : null;
+}
+
+type DeliveryMessageContext = Pick<MutationCtx, "db">;
+
+export async function deliveryQuoteForPaymentMessage(ctx: DeliveryMessageContext, message: Doc<"messages">) {
+  const explicit = message.meta?.deliveryQuoteId;
+  if (explicit !== undefined) {
+    const id = typeof explicit === "string" ? ctx.db.normalizeId("rental_delivery_quotes", explicit) : null;
+    return { delivery: true, quote: id ? await ctx.db.get(id) : null };
+  }
+  if (message.meta?.additionId) return { delivery: false, quote: null };
+  const matches = await ctx.db.query("rental_delivery_quotes")
+    .withIndex("by_payment_message", q => q.eq("paymentMessageId", message._id)).take(2);
+  return { delivery: matches.length > 0, quote: matches.length === 1 ? matches[0] : null };
+}
 
 export async function paymentLinkSafeMessage(ctx: any, message: any, booking: any) {
   if (message?.meta?.kind === "extension_payment" && !await renterRentalActionReadyWithSource(ctx, booking)) {
@@ -7,8 +39,8 @@ export async function paymentLinkSafeMessage(ctx: any, message: any, booking: an
     return { ...message, text: "Your extension payment is paused while the rental is checked. Your original return time remains unchanged.", meta };
   }
   if (!booking || message?.meta?.kind !== "paylink") return message;
-  const matches = await ctx.db.query("rental_delivery_quotes").withIndex("by_payment_message", (q: any) => q.eq("paymentMessageId", message._id)).take(2);
-  if (!matches.length && !message.meta.deliveryQuoteId) {
+  const { delivery } = await deliveryQuoteForPaymentMessage(ctx, message);
+  if (!delivery) {
     let addition = message.meta.additionId ? await ctx.db.get(message.meta.additionId) : null;
     if (!addition && typeof message.meta.url === "string") {
       let sessionId = "";

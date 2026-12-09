@@ -467,6 +467,49 @@ const runDue = () => mail.processDue.handler(worker, {});
   assert.equal(leased.leaseUntil,now+10*60000,'Readiness failure keeps the claimed lease instead of creating a competing worker');
   assert.equal(await recovery._claim.handler(ctx,{id:readyFailureId}),null,'The leased reminder cannot be claimed concurrently');
 
+  now += 9 * 86400000;
+  await runDue();
+  assert.deepEqual(await recovery._due.handler(ctx, {}), [], "The preceding fixture rows have exhausted their recovery windows");
+  const pausedFutureDay = Math.floor(now / 86400000) * 86400000 + 30 * 86400000;
+  const queuedReminder = {
+    state: "waiting",
+    followupStage: "day_one",
+    lines: [{ ...lines[0], start: pausedFutureDay, end: pausedFutureDay + 86400000 }],
+    emailFollowupConsentAt: now - 86400000,
+    updatedAt: now - 86400000,
+    consentAt: now - 86400000,
+    dueAt: now - 1000,
+    expiresAt: now + 7 * 86400000,
+    attempts: 0,
+  };
+  const incompleteGuest = h.put("checkout_recoveries", { ...queuedReminder });
+  const pausedGuests = Array.from({ length: 99 }, (_, index) => h.put("checkout_recoveries", {
+    ...queuedReminder,
+    guestEmail: `paused-${index}@example.invalid`,
+    guestSessionId: `22222222-2222-4222-8222-${String(index).padStart(12, "0")}`,
+  }));
+  const queuedAccount = h.put("accounts", { email: "queued-account@example.invalid" });
+  const accountReminder = h.put("checkout_recoveries", { ...queuedReminder, accountId: queuedAccount._id, dueAt: now });
+  const beforePausedBatch = deliveries.length;
+  delete process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS;
+  assert.equal((await recovery._due.handler(ctx, {})).length, 100, "The initial batch is bounded to 100 due rows");
+  assert.deepEqual(await runDue(), { sent: 0 }, "Paused guest delivery sends no email");
+  now += 60 * 1000;
+  assert.deepEqual(await runDue(), { sent: 1 }, "Paused guest rows cannot starve the next eligible signed-in reminder");
+  assert.equal(deliveries.length, beforePausedBatch + 1);
+  assert.equal(deliveries.at(-1).to, queuedAccount.email);
+  assert(!deliveries.at(-1).html.includes("DBC10OFF"), "The unrelated day-one reminder is still offered without a code");
+  assert.equal(accountReminder.followupStage, "week_one");
+  assert.equal(incompleteGuest.state, "stopped", "An incomplete legacy guest cannot block the queue indefinitely");
+  assert(pausedGuests.every(row => row.state === "waiting" && row.emailFollowupConsentAt === queuedReminder.emailFollowupConsentAt && row.attempts === 0));
+  const [resumedGuest] = pausedGuests;
+  now = resumedGuest.dueAt;
+  process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS = "vercel-direct";
+  process.env.INVOICE_SECRET = "test-only-key-not-a-provider-secret";
+  const resumedClaim = await recovery._claim.handler(ctx, { id: resumedGuest._id });
+  assert.equal(resumedClaim?.email, resumedGuest.guestEmail, "A paused guest becomes eligible once the switch returns without losing consent");
+  assert.equal(await recovery._claim.handler(ctx, { id: resumedGuest._id }), null, "The resumed reminder still allows only one active lease");
+
   console.log("PASS opt-in day-one/week-one basket recovery: explicit consent, exact stages, unsubscribe, idempotent retry and stage keys, activity/lease fencing, conversion and pending-payment suppression, blocked/unverified account suppression, checkout pause, ownership and private resume. No provider writes.");
 })().catch((error) => {
   console.error(error);

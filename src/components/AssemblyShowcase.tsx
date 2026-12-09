@@ -16,7 +16,7 @@ import styles from "./AssemblyShowcase.module.css";
 type PreviewListing = GearListing & Omit<RecommendationItem, "_id" | "title" | "displayOnly">;
 type PreviewItem = PreviewListing & { displayOnly: boolean };
 type ExampleKit = { items: PreviewItem[]; total: number };
-type PreferenceKind = "lens" | "lighting" | "audio" | "stabilisation";
+type PreferenceKind = "lens" | "lighting" | "audio" | "wirelessMic" | "stabilisation";
 type ShowcaseBrief = {
   id: "interview" | "commercial" | "documentary";
   label: string;
@@ -50,7 +50,7 @@ const showcaseBriefs: ShowcaseBrief[] = [
     crewLabel: "Large production",
     cameraCount: 1,
     notes: ["PRODUCT SHOTS", "LIGHTING & SOUND"],
-    preferences: ["lighting", "audio"],
+    preferences: ["lighting", "wirelessMic"],
     description: "studio commercial with one camera, dedicated lighting and wireless audio",
   },
   {
@@ -60,7 +60,7 @@ const showcaseBriefs: ShowcaseBrief[] = [
     crewLabel: "Solo",
     cameraCount: 1,
     notes: ["ON LOCATION", "TRAVEL LIGHT"],
-    preferences: ["lens", "stabilisation", "audio"],
+    preferences: ["lens", "stabilisation", "wirelessMic"],
     description: "solo field documentary with one camera, a zoom lens and wireless audio",
   },
 ];
@@ -68,6 +68,7 @@ const preferenceItemTypes: Record<PreferenceKind, readonly string[]> = {
   lens: ["lens"],
   lighting: ["light"],
   audio: ["wireless-mic", "boom-mic", "recorder"],
+  wirelessMic: ["wireless-mic"],
   stabilisation: ["gimbal", "tripod", "slider"],
 };
 export const assemblyShowcaseListingTypes = ["camera-body", ...new Set(Object.values(preferenceItemTypes).flat())];
@@ -183,7 +184,7 @@ function PreferenceGlyph({ kind }: { kind: PreferenceKind }) {
       <path d="M11 22h6M11.8 24h4.4" />
     </svg>
   );
-  if (kind === "audio") return (
+  if (kind === "audio" || kind === "wirelessMic") return (
     <svg viewBox="0 0 28 28" fill="none" aria-hidden="true">
       <path className={styles.audioWave} d="M2 15h3l2-6 3 12 3-17 3 20 3-13 2 7h5" />
       <path d="M4 4.5h20M4 23.5h20" opacity=".35" />
@@ -443,6 +444,7 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
     lens: "Optics",
     lighting: "Light",
     audio: "Sound",
+    wirelessMic: "Wireless mic",
     stabilisation: "Movement",
   };
   const matchedPreferences = [...selectedPreferences];

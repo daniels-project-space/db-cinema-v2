@@ -6,14 +6,23 @@ const INACTIVE_MS = 30 * 60_000;
 
 function summarizeCheckoutEpisodes(episodes: Episode[], now: number) {
   const exits = new Map<string, number>();
+  let paymentHandoffs = 0;
+  let recoveredPayments = 0;
+  let recentBeforePayment = 0;
   for (const episode of episodes) {
-    if (episode.redirected || episode.recovered || episode.at > now - INACTIVE_MS) continue;
-    const label = checkoutStages[episode.stage];
-    exits.set(label, (exits.get(label) ?? 0) + 1);
+    if (episode.redirected) paymentHandoffs++;
+    else if (episode.recovered) recoveredPayments++;
+    else if (episode.at > now - INACTIVE_MS) recentBeforePayment++;
+    else {
+      const label = checkoutStages[episode.stage];
+      exits.set(label, (exits.get(label) ?? 0) + 1);
+    }
   }
   return {
     checkoutSessions: episodes.length,
-    paymentHandoffs: episodes.filter(episode => episode.redirected).length,
+    paymentHandoffs,
+    recoveredPayments,
+    recentBeforePayment,
     inactiveBeforePayment: [...exits.values()].reduce((total, count) => total + count, 0),
     exitStages: [...exits],
   };
@@ -47,16 +56,18 @@ export function checkoutDemand(events: Event[], now: number) {
     }
     let current = sessions.get(e.sessionId);
     if (!current && e.type !== "checkout_opened") continue;
-    if (!current || (e.type === "checkout_opened" && (current.redirected || e.at - current.at > INACTIVE_MS))) {
+    const finished = current?.redirected || current?.recovered;
+    if (!current || (e.type === "checkout_opened" && (finished || e.at - current.at > INACTIVE_MS))) {
       current = { at: e.at, stage: e.type, redirected: false };
       episodes.push(current);
       sessions.set(e.sessionId, current);
-    } else if (current.redirected && e.at - current.at > INACTIVE_MS) {
+    } else if (finished && e.at - current.at > INACTIVE_MS) {
       continue;
     }
     current.at = e.at;
     current.stage = e.type;
     current.redirected ||= e.type === "payment_redirect";
+    current.recovered ||= e.type === "checkout_payment_recovered";
   }
   const observed = [...attempts.values()].filter(attempt => attempt.opened);
   return {

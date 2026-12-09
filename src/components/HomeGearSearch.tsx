@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useId, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useId, type KeyboardEvent } from "react";
 import Link from "next/link";
 import { useQueries, useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
@@ -70,10 +70,10 @@ export function HomeGearSearch({ categories, featured, initialRevision }: { cate
   const [selected, setSelected] = useState<GearListing | null>(null);
   const query = value.trim();
 
-  function selectSearch(next: string, keyboard: boolean) {
+  const selectSearch = useCallback((next: string, keyboard: boolean) => {
     setValue(next);
     if (keyboard) searchInput.current?.focus({ preventScroll: true });
-  }
+  }, []);
 
   useEffect(() => {
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -85,16 +85,16 @@ export function HomeGearSearch({ categories, featured, initialRevision }: { cate
   useEffect(() => {
     if (featured) return;
     const selectCategory = (event: Event) => {
-      const category = (event as CustomEvent<{ category?: unknown }>).detail?.category;
+      const { category, focusSearch } = (event as CustomEvent<{ category?: unknown; focusSearch?: boolean }>).detail ?? {};
       if (typeof category !== "string" || !categories.some(item => item.name === category)) return;
-      setValue(category);
+      selectSearch(category, focusSearch === true);
       const target = document.getElementById("home-gear-search");
       const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
       window.requestAnimationFrame(() => target?.scrollIntoView({ behavior, block: "start" }));
     };
     window.addEventListener(HOME_GEAR_CATEGORY_EVENT, selectCategory);
     return () => window.removeEventListener(HOME_GEAR_CATEGORY_EVENT, selectCategory);
-  }, [featured, categories]);
+  }, [featured, categories, selectSearch]);
   useEffect(() => { const timer = window.setTimeout(() => setSettledValue(query), 280); return () => window.clearTimeout(timer); }, [query]);
   useEffect(() => {
     if (featured || value.length > 0) {

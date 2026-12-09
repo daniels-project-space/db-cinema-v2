@@ -116,9 +116,40 @@ export function AdminGafferCalls({ token }: { token: string }) {
   const [settingsToken, setSettingsToken] = useState(token);
   const settingsGeneration = useRef(0);
 
-  const load = useCallback(async () => {
+  const loadCallDetail = useCallback(async (id: string) => {
+    const generation = ++detailGeneration.current;
+    const isCurrent = () => detailGeneration.current === generation && currentToken.current === token;
+    setDetailError(null);
+    setDetail(null);
+    setDetailBusy(true);
+    try {
+      const r = await fetch("/api/admin/gaffer-calls", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token, conversationId: id }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j?.error ?? "Transcript unavailable.");
+      if (j?.id !== id) throw new Error("Transcript does not match the selected call.");
+      if (!isCurrent()) return;
+      setDetailToken(token);
+      setDetail(j);
+    } catch (e: any) {
+      if (isCurrent()) setDetailError(e?.message ?? "Transcript unavailable.");
+    } finally {
+      if (isCurrent()) setDetailBusy(false);
+    }
+  }, [token]);
+
+  const load = useCallback(async (refreshId?: string) => {
     const generation = ++listGeneration.current;
     const isCurrent = () => listGeneration.current === generation && currentToken.current === token;
+    if (refreshId) {
+      detailGeneration.current += 1;
+      setDetail(null);
+      setDetailBusy(false);
+      setDetailError(null);
+    }
     setListToken(token);
     setData(null);
     setLoading(true);
@@ -131,13 +162,19 @@ export function AdminGafferCalls({ token }: { token: string }) {
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error ?? `Request failed (${r.status})`);
-      if (isCurrent()) setData(j);
+      if (!Array.isArray(j?.calls) || !j?.metrics) throw new Error("Could not read the call list.");
+      if (!isCurrent()) return;
+      setData(j);
+      if (refreshId) {
+        if (j.calls.some((call: Call) => call.id === refreshId)) void loadCallDetail(refreshId);
+        else setOpenId(null);
+      }
     } catch (e: any) {
       if (isCurrent()) setError(e?.message ?? "Could not load calls.");
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [token]);
+  }, [token, loadCallDetail]);
 
   useEffect(() => { void load(); return () => { listGeneration.current += 1; }; }, [load]);
 
@@ -174,31 +211,17 @@ export function AdminGafferCalls({ token }: { token: string }) {
     }
   }
 
-  async function openCall(id: string) {
-    const generation = ++detailGeneration.current;
-    const isCurrent = () => detailGeneration.current === generation && currentToken.current === token;
-    setDetailError(null);
-    if (openId === id) { setOpenId(null); setDetail(null); setDetailBusy(false); return; }
-    setOpenId(id);
-    setDetail(null);
-    setDetailBusy(true);
-    try {
-      const r = await fetch("/api/admin/gaffer-calls", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token, conversationId: id }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j?.error ?? "Transcript unavailable.");
-      if (j?.id !== id) throw new Error("Transcript does not match the selected call.");
-      if (!isCurrent()) return;
-      setDetailToken(token);
-      setDetail(j);
-    } catch (e: any) {
-      if (isCurrent()) setDetailError(e?.message ?? "Transcript unavailable.");
-    } finally {
-      if (isCurrent()) setDetailBusy(false);
+  function openCall(id: string) {
+    if (openId === id) {
+      detailGeneration.current += 1;
+      setOpenId(null);
+      setDetail(null);
+      setDetailError(null);
+      setDetailBusy(false);
+      return;
     }
+    setOpenId(id);
+    void loadCallDetail(id);
   }
 
   if (listToken !== token || loading) return <div className="mt-6 text-sm text-white/35">Loading Gaffer calls…</div>;
@@ -207,7 +230,7 @@ export function AdminGafferCalls({ token }: { token: string }) {
     return (
       <div className="mt-6 rounded-xl border border-rose-400/25 bg-rose-500/[0.06] px-4 py-3 text-sm text-rose-200/90">
         {error}
-        <button onClick={() => void load()} className="ml-3 underline underline-offset-2 hover:text-white">
+        <button onClick={() => void load(openId ?? undefined)} className="ml-3 underline underline-offset-2 hover:text-white">
           Retry
         </button>
       </div>
@@ -242,7 +265,7 @@ export function AdminGafferCalls({ token }: { token: string }) {
             <span><b className="text-rose-300">{m.failed}</b> failed</span>
           </>
         )}
-        <button onClick={() => void load()} className="ml-auto text-white/40 underline underline-offset-2 hover:text-white/80">
+        <button onClick={() => void load(openId ?? undefined)} className="ml-auto text-white/40 underline underline-offset-2 hover:text-white/80">
           Refresh
         </button>
         <button onClick={() => void loadVoiceSettings()} aria-expanded={settingsToken === token && voiceSettings !== null} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/30 hover:text-white">

@@ -267,18 +267,20 @@ function InboxAttention({ token, pendingId, onOpen }: { token: string; pendingId
   const identityFailures = useQuery(api.restrictedIdentityAlerts.attention, { token });
   const identityRechecks = useQuery(api.restrictedIdentityAlerts.recheckAttention, { token });
   const notifications = hideIdentityFailureDuplicates([...new Map([...priorityAlerts, ...alertPages.results].map(alert => [alert._id, alert])).values()], identityFailures, identityRechecks);
-  const alertCountLabel = String(visibleAdminAlertCount(notifications));
+  const alertCount = visibleAdminAlertCount(notifications);
+  const canLoadOlder = alertPages.status === "CanLoadMore";
+  const loadingOlder = alertPages.status === "LoadingMore";
   const [showAttention, setShowAttention] = useState(false);
-  if (!notifications.length) return null;
+  if (!alertCount && !canLoadOlder && !loadingOlder) return null;
   return <div className={chatStyles.attentionPanel}>
-    <button type="button" onClick={() => setShowAttention(v => !v)} aria-expanded={showAttention} aria-controls="rental-attention-list" className={chatStyles.attentionToggle}><span>Needs your attention</span><span className="rounded-full bg-[#b98160]/15 px-2 py-1">{alertCountLabel} loaded</span></button>
+    <button type="button" onClick={() => setShowAttention(v => !v)} aria-expanded={showAttention} aria-controls="rental-attention-list" className={chatStyles.attentionToggle}><span>Needs your attention</span>{alertCount > 0 && <span className="rounded-full bg-[#b98160]/15 px-2 py-1">{alertCount} loaded</span>}</button>
     {showAttention && <div id="rental-attention-list" className={chatStyles.attentionList}>{ADMIN_NOTIFICATION_CATEGORIES.map(category => {
       const groups = categoryAlertGroups(notifications, category);
       if (!groups.length) return null;
       return <section key={category} aria-label={category}><h3 className="px-3 pt-3 text-xs font-semibold text-white/65">{category} · {groups.length}</h3>{groups.map(({alert:n,ids}) => <button key={n._id} type="button" onClick={() => onOpen(n, ids)} aria-busy={pendingId===n._id} className={chatStyles.attentionItem}>
       <span className="block text-xs font-medium text-white/85">{ids.length > 1 ? `${ids.length} new messages` : n.title}{(n.bookingId || n.accountId) && ` · ${n.renterName}`}</span><span className="mt-1 block text-[10px] text-[#d7b49b]">{n.emailThreadId ? "Email conversation" : n.bookingId ? RENTAL_STAGE_LABELS[n.rentalStage] ?? "Rental conversation" : n.accountId ? "General support" : "System alert · Select to mark read"}</span><span className="mt-2 block text-[11px] leading-5 text-white/50">{n.conversationSummary ? <>Asked: {n.conversationSummary.question}<br />Gaffer: {n.conversationSummary.answer}</> : ids.length > 1 ? "Open the conversation to read and reply." : n.body}</span>
     </button>)}</section>;
-    })}{alertPages.status === "CanLoadMore" && <button type="button" className={chatStyles.attentionItem} onClick={() => alertPages.loadMore(30)}>Load older alerts</button>}{alertPages.status === "LoadingMore" && <p role="status" className="px-3 py-2 text-xs text-white/55">Loading older alerts…</p>}</div>}
+    })}{canLoadOlder && <button type="button" className={chatStyles.attentionItem} onClick={() => alertPages.loadMore(30)}>Load older alerts</button>}{loadingOlder && <p role="status" className="px-3 py-2 text-xs text-white/55">Loading older alerts…</p>}</div>}
   </div>;
 }
 

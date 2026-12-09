@@ -65,6 +65,42 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await client.evaluate(`document.body.textContent.includes('Old private')`),false,'old-session list and settings never render');
     await client.evaluate(`window.controlled[2].resolve({calls:[],metrics:{total:0,connected:0,last24h:0,last7d:0,last30d:0,web:0,phone:0,totalSecs:0,avgSecs:0,successful:0,failed:0,truncated:false}})`);await wait(60);
     assert.equal(await client.evaluate(`document.body.textContent.includes('No calls yet.')`),true,'new session list remains usable');
+
+    await client.evaluate(`window.captureAll=false;document.querySelector('#token').click()`);
+    for(let attempt=0;attempt<100&&!await client.evaluate(`document.body.textContent.includes('Call B')`);attempt++)await wait(30);
+    let nextDetail = await client.evaluate('window.pending.length');
+    await click('B');
+    await resolve(nextDetail++, 'B', 'Older finished summary');
+    assert.match(await callButtonText('B'), /Older finished summary/);
+    await client.evaluate('window.captureAll=true');
+
+    async function refreshCallList(calls) {
+      const index = await client.evaluate('window.controlled.length');
+      await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent.trim()==='Refresh').click()`);
+      for(let attempt=0;attempt<100&&!await client.evaluate(`window.controlled.length>${index}`);attempt++)await wait(30);
+      const entry = {
+        calls: calls.map(([id, summary]) => ({ id, title: 'Call '+id, summary, startedAt: 0, durationSecs: 1, messageCount: 1, channel: 'web', source: 'web', callSuccessful: 'unknown' })),
+        metrics: { total: calls.length, connected: calls.length, last24h: calls.length, last7d: calls.length, last30d: calls.length, web: calls.length, phone: 0, totalSecs: calls.length, avgSecs: 1, successful: 0, failed: 0, truncated: false },
+      };
+      await client.evaluate(`window.controlled[${index}].resolve(${JSON.stringify(entry)})`);
+      for(let attempt=0;attempt<100&&!await client.evaluate(`Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='Refresh')`);attempt++)await wait(30);
+    }
+
+    await refreshCallList([['B', 'New provider list summary']]);
+    assert.match(await callButtonText('B'), /New provider list summary/, 'Refresh uses the new list summary while revalidating the open transcript');
+    assert.doesNotMatch(await callButtonText('B'), /Older finished summary/, 'The stale open detail must no longer override the refreshed list');
+    assert.equal(await client.evaluate('window.pending.length'), nextDetail + 1, 'Refresh reloads the still selected transcript');
+    await refreshCallList([['B', 'Latest provider list summary']]);
+    assert.equal(await client.evaluate('window.pending.length'), nextDetail + 2, 'A second refresh issues its own current transcript request');
+    await resolve(nextDetail++, 'B', 'Late reply from the previous refresh');
+    assert.doesNotMatch(await callButtonText('B'), /Late reply from the previous refresh/, 'An old refresh cannot put an earlier transcript back');
+    await resolve(nextDetail++, 'B', 'Newest provider transcript summary');
+    assert.match(await callButtonText('B'), /Newest provider transcript summary/);
+    assert.equal(await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent.includes('Call B')).getAttribute('aria-expanded')`), 'true');
+
+    await refreshCallList([['A', 'Remaining call A']]);
+    assert.equal(await client.evaluate('window.pending.length'), nextDetail, 'Refresh does not fetch a call missing from the new list');
+    assert.equal(await client.evaluate(`document.body.textContent.includes('Newest provider transcript summary')`), false, 'A removed call cannot keep a stale transcript open');
     console.log('Gaffer call transcript selection, close, token and response identity race tests passed.');
   } finally {
     client?.close();

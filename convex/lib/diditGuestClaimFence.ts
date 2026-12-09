@@ -1,3 +1,5 @@
+import type { Doc } from "../_generated/dataModel";
+
 export async function recordGuestDiditFence(ctx:any,accountId:any,bookingId:any) {
   const existing=await ctx.db.query("didit_guest_claim_fences").withIndex("by_account_booking",(q:any)=>q.eq("accountId",accountId).eq("bookingId",bookingId)).unique();
   if(!existing)await ctx.db.insert("didit_guest_claim_fences",{accountId,bookingId,createdAt:Date.now()});
@@ -59,6 +61,17 @@ export function paidVerificationSourceOpen(source:any,accountId:any,now:number) 
     !source.cancellationDecision && !source.returnDecision && !verificationWindowClosed(source,now) &&
     source.idVerificationSource!=="manual" && source.diditManualDecisionAt==null &&
     (!source.diditSessionId || source.verificationReuseBlockedSessionId!==source.diditSessionId);
+}
+
+/** A stored dependency may survive a source lease or session replacement. */
+export function linkedPaidDiditSourceOpen(source: Doc<"bookings">, account: Doc<"accounts">, now: number) {
+  if (!paidVerificationSourceOpen(source, account._id, now)) return false;
+  const active = account.activeDiditVerification;
+  if (source.diditSessionId) return !active?.sessionId || active.sessionId === source.diditSessionId;
+  const claim = active?.bookingId === source._id ? active : null;
+  return source.diditCreationUnknown === true || !!source.diditRecoveredUnusedSessionId ||
+    (!!claim && !claim.sessionId && typeof claim.claimId === "string" &&
+      Number.isSafeInteger(claim.leaseUntil) && claim.leaseUntil! > now);
 }
 
 /** Recover an account's in-flight paid Didit source when the account-level

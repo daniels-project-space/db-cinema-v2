@@ -10,6 +10,18 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
   } }] });
   const server = http.createServer((req, res) => {
     if (req.url === '/fixture.js' || req.url === '/fixture.css') { res.setHeader('Content-Type', req.url.endsWith('.css') ? 'text/css' : 'application/javascript'); res.end(fs.readFileSync(dir + req.url)); return; }
+    if (req.url === '/site-fonts.css') { res.setHeader('Content-Type', 'text/css'); return res.end(fs.readFileSync(path.join(root, 'src/app/fonts.css'))); }
+    if (/^\/fonts\/[\w.-]+\.woff2$/.test(req.url)) { res.setHeader('Content-Type', 'font/woff2'); return res.end(fs.readFileSync(path.join(root, 'public', req.url))); }
+    if (new URL(req.url, 'http://localhost').searchParams.has('wireless-brief')) {
+      res.setHeader('Content-Type', 'text/html');
+      res.end(`<!doctype html><title>DB Cinema Rentals assembly showcase</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"><style>:root{--font-display:"Space Grotesk",sans-serif;--font-sans:Inter,sans-serif;--font-mono:"JetBrains Mono",monospace}body{margin:0;background:#101114;color:white;font-family:var(--font-sans)}#root{width:min(1280px,95vw);margin:40px auto}</style><div id="root"></div><script>
+        const interval=window.setInterval;window.setInterval=(callback,delay,...args)=>{
+          if(delay===3800){window.__advanceShowcase=callback;return interval(()=>{},2147483647);}
+          return interval(callback,delay,...args);
+        };
+      </script><script src="/fixture.js"></script>`);
+      return;
+    }
     res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>:root{--font-display:Arial;--font-mono:monospace}body{margin:0;background:#101114;color:white;font-family:Arial,sans-serif}#root{width:min(1280px,95vw);margin:40px auto}</style></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -28,6 +40,59 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
       }
       throw new Error(`Navigation did not commit a fresh assembly fixture document: ${url}`);
     };
+    async function verifyWirelessBrief() {
+      await navigateToFreshDocument('http://127.0.0.1:' + server.address().port + '/gear?wireless-brief=1');
+      const card = `document.querySelector('a[aria-labelledby="assembly-showcase-title"]')`;
+      const turnTo = async (scene, stage) => {
+        for (let count = 0; count < 10; count++) {
+          if (await browser.evaluate(`(${card})?.dataset.scene === ${JSON.stringify(scene)} && (${card})?.dataset.stage === '${stage}'`)) return;
+          for (let attempt = 0; attempt < 30 && !await browser.evaluate(`typeof window.__advanceShowcase==='function'`); attempt++) await wait(50);
+          await browser.evaluate(`window.__advanceShowcase()`);
+          await wait(650);
+        }
+        assert.fail(`The real showcase did not reach ${scene} stage ${stage}`);
+      };
+      await turnTo('interview', 1);
+      assert.match(await browser.evaluate(`(${card}).innerText`), /MATCHED: SOUND/i, 'The general interview audio option retains its existing recorder coverage');
+      await turnTo('commercial', 1);
+      const needs = await browser.evaluate(`(${card}).innerText`);
+      assert.match(needs, /MATCHED: LIGHT\s*·\s*REFINE WIRELESS MIC/i, `A recorder cannot satisfy the studio brief's wireless microphone: ${needs}`);
+      await turnTo('commercial', 3);
+      assert.match(await browser.evaluate(`(${card}).innerText`), /£200[\s\S]*Still needs wireless mic/i, 'The kit excludes the unmatched recorder from the price');
+      for (const width of [390, 1440]) {
+        await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width === 390 });
+        await wait(600);
+        const proof = await browser.evaluate(`(async()=>{
+          await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('20px "Space Grotesk"')]);
+          const card=${card},fit=card.querySelector('[data-stage="3"]');
+          const bounds=card.getBoundingClientRect();
+          return {title:document.title,path:location.pathname,tag:card.querySelector('h2').innerText,
+            viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,left:bounds.left,right:bounds.right,
+            copy:fit.innerText,bodyFont:getComputedStyle(card).fontFamily,titleFont:getComputedStyle(card.querySelector('h2')).fontFamily,
+            loaded:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))]};
+        })()`);
+        assert(proof.title === 'DB Cinema Rentals assembly showcase' && proof.path === '/gear' && proof.tag.includes('ASSEMBLY') && proof.viewport === width && proof.scrollWidth === width && proof.left >= 0 && proof.right <= width && proof.bodyFont.includes('Inter') && proof.titleFont.includes('Space Grotesk') && proof.loaded.includes('Inter') && proof.loaded.includes('Space Grotesk'), JSON.stringify(proof));
+        assert.match(proof.copy, /£200[\s\S]*Still needs wireless mic/i);
+        const screenshot = await browser.cmd('Page.captureScreenshot', { format: 'png' });
+        fs.writeFileSync(`/tmp/dbc-9-wireless-brief-${width}.png`, Buffer.from(screenshot.data, 'base64'));
+        console.log(JSON.stringify(proof));
+      }
+      await browser.evaluate('window.__setWirelessMicAvailable(true)');
+      await wait(150);
+      const fulfilled = await browser.evaluate(`(${card}).innerText`);
+      assert.match(fulfilled, /£215/, 'The matching wireless microphone enters the priced kit');
+      assert.doesNotMatch(fulfilled, /Still needs wireless mic/i);
+      await turnTo('documentary', 1);
+      assert.match(await browser.evaluate(`(${card}).innerText`), /MATCHED: WIRELESS MIC/i, 'The documentary brief recognizes a real wireless microphone');
+      await browser.evaluate('window.__setWirelessMicAvailable(false)');
+      await wait(150);
+      assert.doesNotMatch(await browser.evaluate(`(${card}).innerText`), /MATCHED: (?:WIRELESS MIC|SOUND)/i, 'The recorder cannot replace it in the documentary brief');
+      console.log('PASS studio and documentary briefs require actual wireless microphones, with accurate kit totals');
+    }
+    if (process.env.DBC_ASSEMBLY_WIRELESS_BRIEF_ONLY === '1') {
+      await verifyWirelessBrief();
+      return;
+    }
     if (process.env.DBC_ASSEMBLY_COMPARISON_ONLY === '1') {
       await navigateToFreshDocument('http://127.0.0.1:' + server.address().port + '/?comparison=1');
       const panel = `document.querySelector('a[aria-labelledby="assembly-showcase-title"][data-stage="3"] [data-stage="3"]')`;
@@ -149,6 +214,7 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     for (let count = 0; count < 70 && !(await browser.evaluate(`document.querySelector('a[aria-labelledby="assembly-showcase-title"]').dataset.stage === '1'`)); count++) await wait(100);
     assert.equal(await browser.evaluate(`document.querySelector('a[aria-labelledby="assembly-showcase-title"]').dataset.stage`), '1', 'The showcase resumes rotating once live catalogue data is ready');
     console.log('PASS showcase keeps four truthful stages, reflects catalogue rates, fades across use cases, and fits 320/390/768/1440px');
+    await verifyWirelessBrief();
   } finally {
     if (browser) { browser.close(); await fetch((process.env.DBC_CDP_URL || 'http://localhost:9224') + '/json/close/' + browser.tabId).catch(() => {}); }
     await new Promise(resolve => server.close(resolve)); fs.rmSync(dir, { recursive: true, force: true });

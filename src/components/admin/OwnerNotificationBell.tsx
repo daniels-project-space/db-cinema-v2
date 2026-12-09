@@ -8,6 +8,8 @@ import { prepareNotificationSubscription } from "@/lib/prepareNotificationSubscr
 import { reserveNotificationOperation, runNotificationOperation } from "@/lib/notificationOperationQueue";
 import { waitForActiveNotificationWorker } from "@/lib/waitForActiveNotificationWorker";
 
+const DEVICE_CHECK_ERROR = "Could not check this device’s phone alerts. Try again.";
+
 function pushDetails(subscription: PushSubscription | null) {
   const data = subscription?.toJSON();
   return data?.endpoint && data.keys?.p256dh && data.keys.auth
@@ -45,12 +47,13 @@ export function OwnerNotificationBell({token}:{token:string}) {
 
     async function readSubscription() {
       const currentRegistration = registration.current;
-      if (!currentRegistration) return;
+      if (!currentRegistration) return false;
       const existing = await prepareNotificationSubscription(currentRegistration, applicationKey(publicKey!), isCurrent);
-      if (!isCurrent() || existing === undefined) return;
+      if (!isCurrent() || existing === undefined) return false;
       const details = pushDetails(existing);
       setBrowserSubscription(details);
       setConnected(!!details && Notification.permission === "granted");
+      return true;
     }
 
     void runNotificationOperation(async () => {
@@ -60,8 +63,7 @@ export function OwnerNotificationBell({token}:{token:string}) {
         await waitForActiveNotificationWorker(registered, controller.signal);
         if (!isCurrent()) return;
         registration.current = registered;
-        await readSubscription();
-        if (isCurrent()) {
+        if (await readSubscription() && isCurrent()) {
           setReady(true);
           setError(null);
         }
@@ -72,27 +74,46 @@ export function OwnerNotificationBell({token}:{token:string}) {
       }
     });
 
+    let checking = false;
+    let permissionStatus: PermissionStatus | undefined;
     function onReturn() {
-      if (document.visibilityState !== "visible" || operationBusy.current) return;
+      if (document.visibilityState !== "visible" || operationBusy.current || checking) return;
+      checking = true;
       void runNotificationOperation(async () => {
-        if (!isCurrent() || operationBusy.current) return;
         try {
-          await readSubscription();
+          if (!isCurrent() || operationBusy.current) return;
+          const checked = await readSubscription();
+          if (!checked || !isCurrent()) return;
+          setReady(true);
+          setSetupFailed(false);
+          setError(previous => previous === DEVICE_CHECK_ERROR ? null : previous);
         } catch {
           if (!isCurrent()) return;
           setBrowserSubscription(null);
           setConnected(false);
+          setSetupFailed(true);
+          setError(DEVICE_CHECK_ERROR);
+        } finally {
+          checking = false;
         }
       });
     }
 
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("pageshow", onReturn);
+    window.addEventListener("focus", onReturn);
+    void Promise.resolve().then(() => navigator.permissions?.query({ name: "notifications" })).then(status => {
+      if (!isCurrent() || !status) return;
+      permissionStatus = status;
+      status.addEventListener("change", onReturn);
+    }).catch(() => {});
     return () => {
       ++epoch.current;
       controller.abort();
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("focus", onReturn);
+      permissionStatus?.removeEventListener("change", onReturn);
     };
   }, [token, supported, device?.configured, publicKey, setupAttempt]);
 

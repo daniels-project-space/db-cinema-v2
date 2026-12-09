@@ -26,6 +26,7 @@ const notificationCopy = {
   rental_request_declined: {title:"Rental request declined",body:"Open rental chat to see why."},
   rental_request_closed: {title:"Rental request closed",body:"This request won’t go ahead. See why in rental chat."},
   delivery_quote: {title:"Delivery quote ready",body:"Review it in your rental chat."},
+  delivery_payment: {title:"Confirm your delivery",body:"Pay from your rental chat."},
   delivery_confirmed: {title:"Delivery confirmed",body:"Your rental details are updated in chat."},
   delivery_quote_declined: {title:"Quote declined",body:"Your rental is unchanged. Open chat for options."},
   extension_options: {title:"Extension options",body:"Review available items in your rental chat."},

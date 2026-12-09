@@ -20,7 +20,14 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
  const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,sourcefile:'fixture.tsx',loader:'tsx'},bundle:true,write:false,outdir:'/tmp/dbc-resume-header-bundle',platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(root,'tsconfig.json'),plugins:[plugin],define:{'process.env.NODE_ENV':'"production"','process.env':'{}'}});
  const css=await require('postcss')([require('@tailwindcss/postcss')({base:root})]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
  const photoRequests={};const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=','base64');
- const server=http.createServer((req,res)=>{if(req.url?.startsWith('/avatar-')){photoRequests[req.url]=(photoRequests[req.url]??0)+1;res.setHeader('Cache-Control','no-store');if(req.url==='/avatar-fail.png'||(req.url==='/avatar-retry.png'&&photoRequests[req.url]===1)){res.statusCode=503;return res.end()}res.setHeader('Content-Type','image/png');return res.end(png)}if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles.find(file=>file.path.endsWith('.js')).text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css+'\n'+(bundle.outputFiles.find(file=>file.path.endsWith('.css'))?.text??''))}res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#08090a;color:white;font-family:Arial}</style><div id="root"></div><script src="/bundle.js"></script>')});
+ const server=http.createServer((req,res)=>{
+  if(req.url?.startsWith('/avatar-')){photoRequests[req.url]=(photoRequests[req.url]??0)+1;res.setHeader('Cache-Control','no-store');if(req.url==='/avatar-fail.png'||(req.url==='/avatar-retry.png'&&photoRequests[req.url]===1)){res.statusCode=503;return res.end()}res.setHeader('Content-Type','image/png');return res.end(png)}
+  if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles.find(file=>file.path.endsWith('.js')).text)}
+  if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css+'\n'+(bundle.outputFiles.find(file=>file.path.endsWith('.css'))?.text??''))}
+  if(req.url==='/site-fonts.css'){res.setHeader('content-type','text/css');return res.end(fs.readFileSync(path.join(root,'src/app/fonts.css')))}
+  if(/^\/fonts\/[\w.-]+\.woff2$/.test(req.url)){res.setHeader('content-type','font/woff2');return res.end(fs.readFileSync(path.join(root,'public',req.url)))}
+  res.end('<!doctype html><title>DB Cinema Rentals header</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site-fonts.css"><link rel="stylesheet" href="/style.css"><style>:root{--font-inter:Inter,sans-serif;--font-grotesk:"Space Grotesk",sans-serif}body{margin:0;background:#08090a;color:white;font-family:var(--font-inter)}</style><div id="root"></div><script src="/bundle.js"></script>');
+ });
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-resume-header-'));
  const browserPath=process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||'/usr/bin/google-chrome';
@@ -43,7 +50,7 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
   assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),false,'an unresolved token cannot expose a guest resume');
   await run(`fixture.path='/checkout';renderFixture()`);
   assert.equal(await browser.evaluate(`sessionStorage.getItem('dbc_checkout_resume_v1')===window.resumeBeforePending`),true,'an unresolved token cannot rewrite the guest marker');
-  await run(`fixture.pendingToken=false;fixture.path='/gear';renderFixture()`);
+  await run(`fixture.pendingToken=false;fixture.path='/gear';history.replaceState(null,'','/gear');renderFixture()`);
   assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="continue-checkout"]')`),true,'the correct guest resume returns after the token clears');
   for(const width of [320,390,768,1024,1440]){
    await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});await wait(200);
@@ -52,11 +59,31 @@ const plugin = {name:'header-fixture',setup(build){for(const [specifier] of alia
     assert(geometry.adjacent&&geometry.sameRow&&geometry.visible&&geometry.brandFits&&geometry.left>=0&&geometry.right<=width&&geometry.scroll<=width,JSON.stringify({width,geometry}));
    }else{
     assert.equal(await browser.evaluate(`document.querySelector('[data-resume-placement="desktop-nav"]')?.getClientRects().length??0`),0,'The desktop resume link stays out of the phone header');
+    const headerResume=await browser.evaluate(`(async()=>{
+     await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('20px "Space Grotesk"')]);
+     const header=document.querySelector('header'),menu=document.querySelector('[aria-label="Open menu"]');
+     const link=header.querySelector('[data-resume-placement="mobile-header"]'),brand=header.querySelector('a[href="/"]');
+     const rect=link?.getBoundingClientRect();
+     return {title:document.title,route:location.pathname,menuOpen:menu.getAttribute('aria-expanded'),
+      links:document.querySelectorAll('[data-testid="continue-checkout"]').length,href:link?.getAttribute('href'),
+      left:rect?.left,right:rect?.right,height:rect?.height,scrollWidth:document.documentElement.scrollWidth,
+      belowMenu:rect?.top>=menu.getBoundingClientRect().bottom,brand:brand.textContent.trim(),
+      bodyFont:link&&getComputedStyle(link).fontFamily,titleFont:getComputedStyle(brand).fontFamily,
+      loaded:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))]};
+    })()`);
+    assert(headerResume.title==='DB Cinema Rentals header'&&headerResume.route==='/gear'&&headerResume.brand.includes('CINEMA')&&headerResume.menuOpen==='false'&&headerResume.links===1&&headerResume.href==='/checkout'&&headerResume.left>=0&&headerResume.right<=width&&headerResume.height>=44&&headerResume.belowMenu&&headerResume.scrollWidth===width&&headerResume.bodyFont.includes('Inter')&&headerResume.titleFont.includes('Space Grotesk')&&headerResume.loaded.includes('Inter')&&headerResume.loaded.includes('Space Grotesk'),`Continue checkout is usable in the closed phone header at ${width}px: ${JSON.stringify(headerResume)}`);
+    console.log(JSON.stringify({width,headerResume}));
+    const headerShot=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-93-mobile-checkout-topbar-${width}.png`,Buffer.from(headerShot.data,'base64'));
+    await browser.evaluate(`document.querySelector('[aria-label="Open menu"]').focus()`);
+    await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    await browser.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
+    assert.equal(await browser.evaluate(`document.activeElement?.dataset.resumePlacement`),'mobile-header','Tab reaches the public resume link with the drawer closed');
     await run(`document.querySelector('[aria-label="Open menu"]').click()`);
     for(let attempt=0;attempt<30&&!await browser.evaluate(`!!document.querySelector('[data-resume-placement="mobile-menu"]')`);attempt++)await wait(50);
     await wait(650);
     const geometry=await browser.evaluate(`(()=>{const menu=document.querySelector('[data-testid="mobile-site-menu"]'),button=menu?.querySelector('[data-resume-placement="mobile-menu"]'),gear=menu?.querySelector('a[href="/gear"]'),rect=e=>e.getBoundingClientRect();return{adjacent:gear?.nextElementSibling===button,afterGear:!!button&&!!gear&&rect(button).top>=rect(gear).bottom,left:rect(button).left,right:rect(button).right,height:rect(button).height,scroll:document.documentElement.scrollWidth}})()`);
     assert(geometry.adjacent&&geometry.afterGear&&geometry.left>=0&&geometry.right<=width&&geometry.height>=56&&geometry.scroll<=width,JSON.stringify({width,geometry}));
+    assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid="continue-checkout"]').length`),1,'Opening the drawer replaces the header link with one drawer link');
    }
    const image=await browser.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync(`/tmp/dbc-resume-header-${width}.png`,Buffer.from(image.data,'base64'));
    if(width<768) {

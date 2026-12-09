@@ -544,11 +544,14 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           k,
           async (args: any) => {
             const toolCallerTurn = callerTurnNumber.current;
+            const belongsToCurrentTurn = () => toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current;
+            const isCurrent = () => mine() && belongsToCurrentTurn();
             const toolTurnKey = `${myGen}:${toolCallerTurn}`;
             // Work counts as activity, at both ends: the caller is owed the
             // full silence window from when the answer lands, not from before
             // they asked for it.
             if (!mine()) return "This connection is no longer active; no action taken.";
+            if (!belongsToCurrentTurn()) return "The caller interrupted this request. Wait for their latest question.";
             agentResponsePending.current = true;
             agentResponseTextFinished.current = false;
             agentResponseComplete.current = false;
@@ -558,9 +561,8 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             memory.current.add("tool", JSON.stringify(voicePublicContext({ name: k, args, status: "in progress; do not repeat until its outcome is known" })));
             lastActivity.current = Date.now();
             try {
-              const result = await (toolsRef.current as any)[k](args);
-              const belongsToCurrentTurn = toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current;
-              if (myCall === callGeneration.current && belongsToCurrentTurn) {
+              const result = await (toolsRef.current as any)[k](args, isCurrent);
+              if (myCall === callGeneration.current && belongsToCurrentTurn()) {
                 const outcome = JSON.stringify(voicePublicContext({ name: k, args, result }));
                 memory.current.add("tool", outcome);
                 if (!mine()) {
@@ -568,7 +570,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
                 }
               }
               if (!mine()) return "This connection is no longer active; the result is unavailable in this session.";
-              if (!belongsToCurrentTurn) {
+              if (!belongsToCurrentTurn()) {
                 const latestQuestion = latestCallerMessage.current;
                 return latestQuestion
                   ? `This lookup is outdated because the caller has since asked: “${voicePublicContext(latestQuestion)}”. Do not use the old result. Answer only the latest question and run a fresh lookup if needed.`
@@ -576,27 +578,24 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
               }
               return voicePublicContext(result);
             } catch {
-              const belongsToCurrentTurn = toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current;
               const outcome = JSON.stringify(voicePublicContext({ name: k, args, status: "outcome unknown; do not repeat an action until its result is checked" }));
-              if (myCall === callGeneration.current && belongsToCurrentTurn) {
+              if (myCall === callGeneration.current && belongsToCurrentTurn()) {
                 memory.current.add("tool", outcome);
                 if (!mine()) queueContextEvent("[Previous connection tool outcome unknown] " + outcome, true);
               }
               if (!mine()) return "This connection is no longer active; the result is unavailable in this session.";
-              if (!belongsToCurrentTurn) return "This request is outdated. Answer the caller's latest question instead.";
+              if (!belongsToCurrentTurn()) return "This request is outdated. Answer the caller's latest question instead.";
               return "The result could not be confirmed. Do not repeat any action without checking its status. Tell the caller you could not confirm it and offer the team help.";
             } finally {
               if (myCall === callGeneration.current) {
                 const remainingForTurn = Math.max(0, (toolsInFlightByCallerTurn.current.get(toolTurnKey) ?? 1) - 1);
                 if (remainingForTurn === 0) toolsInFlightByCallerTurn.current.delete(toolTurnKey);
                 else toolsInFlightByCallerTurn.current.set(toolTurnKey, remainingForTurn);
-                if (mine() && toolCallerTurn === callerTurnNumber.current && !callerTurnInterrupted.current) {
-                  // Only the current caller turn may authorize its continuation.
+                if (isCurrent()) {
+                  // Only the current caller turn may authorize or release a continuation.
                   toolResponsePending.current = remainingForTurn === 0;
                   lastActivity.current = Date.now();
-                }
-                if (mine()) {
-                  if (currentTurnToolsInFlight() === 0 && awaitingAgent.current) flushContextUpdates(true);
+                  if (remainingForTurn === 0 && awaitingAgent.current) flushContextUpdates(true);
                   else settleAgentResponse();
                 }
               }

@@ -6,17 +6,11 @@ import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { rentalRequestStillOpen, RENTAL_EXTENSION_REQUEST_OPEN_STATUSES } from "./lib/rentalRequestStatus";
 import { customerDiditFailureNote } from "../shared/diditFailureReason";
 import { emailSafeMessage } from "./lib/emailHistoryDisclosure";
+import { redactAdminGafferModelText } from "./lib/adminGafferModelText";
 
 const LIMIT = 25;
 const CUSTOMER_EMAIL_KINDS = ["payment", "receipt", "cancellation", "cancellation_choice", "time_change", "refund_invoice", "verification_reminder", "pickup_reminder", "return_reminder", "review"] as const;
 const CHAT_LIMIT = 8;
-
-function safeMessageExcerpt(text: string) {
-  return text.replace(/https?:\/\/\S+/gi, "[link removed]")
-    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email removed]")
-    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, "[number removed]")
-    .slice(0, 600);
-}
 
 export const selectedRentalRequests = internalQuery({
   args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings"), includeConversation: v.optional(v.boolean()) },
@@ -51,7 +45,7 @@ export const selectedRentalRequests = internalQuery({
         source: "selected_rental_saved_chat",
         incomplete: recentMessages.length > CHAT_LIMIT,
         messages: recentMessages.slice(0, CHAT_LIMIT).reverse().map(row => ({
-          sender: row.sender, channel: row.meta?.channel === "email" ? "email" : "website", at: row.at, excerpt: safeMessageExcerpt(emailSafeMessage(row).text), truncated: row.text.length > 600,
+          sender: row.sender, channel: row.meta?.channel === "email" ? "email" : "website", at: row.at, excerpt: redactAdminGafferModelText(emailSafeMessage(row).text).slice(0, 600), truncated: row.text.length > 600,
         })),
       } : null,
       chatReminders: {

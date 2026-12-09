@@ -31,6 +31,7 @@ const DAY_MS = 86400000;
 const WEEK_MS = 7 * DAY_MS;
 const ACTIVITY_WRITE_INTERVAL_MS = 5 * 60000;
 const EMAIL_RETRY_WINDOW_MS = 23 * 60 * 60000;
+const RECOVERY_RECHECK_DELAY_MS = 15 * 60000;
 
 function recoveryWindowElapsed(lines: {start:number;pickupTime?:string}[], now:number) {
   const today = londonDay(now);
@@ -492,7 +493,7 @@ export const _deferFailedClaim = internalMutation({
     const row = await ctx.db.get(args.id), now = Date.now();
     if (!row || row.state !== "waiting" || row.dueAt !== args.dueAt || row.updatedAt !== args.updatedAt ||
       row.leaseUntil !== args.leaseUntil || (row.leaseUntil ?? 0) > now || row.dueAt > now) return false;
-    await ctx.db.patch(args.id, { dueAt: now + 15 * 60000 });
+    await ctx.db.patch(args.id, { dueAt: now + RECOVERY_RECHECK_DELAY_MS });
     return true;
   },
 });
@@ -538,7 +539,15 @@ export const _claim = internalMutation({
     if (r.accountId && (!account || account.blockedAt != null || account.emailVerificationRequired && !account.emailVerifiedAt)) {
       await ctx.db.patch(id,{state:"stopped",leaseUntil:undefined});return null;
     }
-    if (!account && (!r.guestEmail || !r.guestSessionId || process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS !== "vercel-direct")) return null;
+    if (!account && (!r.guestEmail || !r.guestSessionId)) {
+      await stopGuestRecovery(ctx, r, now);
+      return null;
+    }
+    if (!account && process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS !== "vercel-direct") {
+      // Move paused rows out of the bounded due batch without taking a send attempt.
+      await ctx.db.patch(id, { dueAt: now + RECOVERY_RECHECK_DELAY_MS });
+      return null;
+    }
     if (!account && await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", r.guestEmail!)).first()) {
       await stopGuestRecovery(ctx, r, now);
       return null;
@@ -551,7 +560,7 @@ export const _claim = internalMutation({
       return null;
     }
     if (related.some((b: any) => recoveryBookingState(b) === "waiting")) {
-      await ctx.db.patch(id, { dueAt: now + 15 * 60000 });
+      await ctx.db.patch(id, { dueAt: now + RECOVERY_RECHECK_DELAY_MS });
       return null;
     }
     // Unavailable/marketing items still deserve recovery; the live quote supplies alternatives.

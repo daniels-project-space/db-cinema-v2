@@ -1,4 +1,14 @@
 export type DeliveryQuoteLeg = { oneWayFee: number; roundTripFee: number };
+type DeliveryLegs = "one_way" | "round_trip" | "collection_only";
+type DeliveryHandover = { lineItems: Array<{ pickupTime?: string | null; returnTime?: string | null }> };
+
+// Missing item clocks on legacy rentals can inherit the booking schedule.
+// An explicitly unknown clock must not be used to agree a timed courier trip.
+export function hasUnconfirmedDeliveryHandover(booking: DeliveryHandover, legs: DeliveryLegs) {
+  return booking.lineItems.some(line => line.returnTime === null ||
+    (legs !== "collection_only" && line.pickupTime === null));
+}
+
 export const CHAT_DELIVERY_TERMS_VERSION = "2026-11-chat-delivery-v3";
 
 export function deliveryLineItemLabel(deliveryLegs: "one_way" | "round_trip" | undefined) {
@@ -29,7 +39,8 @@ export function rentalDeliveryBookingFingerprint(b: any) {
   });
 }
 
-export function rentalDeliveryFingerprintMatches(b: any, saved: string) {
+export function rentalDeliveryFingerprintMatches(b: any, saved: string, legs: DeliveryLegs) {
+  if (hasUnconfirmedDeliveryHandover(b, legs)) return false;
   if (rentalDeliveryBookingFingerprint(b) === saved) return true;
   return JSON.stringify(rentalDeliveryFingerprintFields(b)) === saved;
 }

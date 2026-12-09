@@ -11,6 +11,7 @@ import { renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } fr
 import { reminderContext, reminderDeadline } from "./rentalChatReminders";
 import { verificationPickupIssue } from "../shared/verificationProgress";
 import { renterSafeMessage } from "./lib/renterMessageDisclosure";
+import { activeDeliveryPaymentUrl, deliveryQuoteForPaymentMessage } from "./lib/deliveryPaymentMessage";
 import { customerReviewGate } from "./lib/reviewEligibility";
 
 async function identity(ctx:any,token:string) {
@@ -86,9 +87,23 @@ async function qualifyPushDelivery(ctx: MutationCtx, d: Doc<"renter_push_deliver
   const staleReview=n?.notice==="review_invitation"&&(!booking||booking.returnDecision?.sendReviewRequest===false||!!customerReviewGate(booking)||!await rentalVerificationSourceAllowed(ctx,booking));
   const invalidMessage=!!n?.messageId&&(!message||message.accountId!==n.accountId||message.bookingId!==n.bookingId||message.at!==n.messageAt||message.sender==="renter");
   const verificationNotice=["verification_approved","verification_review","verification_action","verification_declined","verification_progress"].includes(n?.notice ?? "");
-  const deliveryQuoteId=n?.notice==="delivery_quote"&&typeof message?.meta?.quoteId==="string"?ctx.db.normalizeId("rental_delivery_quotes",message.meta.quoteId):null;
-  const deliveryQuote=deliveryQuoteId?await ctx.db.get(deliveryQuoteId):null;
-  const staleDeliveryQuote=n?.notice==="delivery_quote"&&(!deliveryQuote||deliveryQuote.accountId!==n.accountId||deliveryQuote.bookingId!==n.bookingId||deliveryQuote.status!=="awaiting_acceptance"||!Number.isFinite(deliveryQuote.expiresAt)||deliveryQuote.expiresAt<=now);
+  const deliveryStage = n.notice === "delivery_quote" || n.notice === "delivery_confirmed" || n.notice === "delivery_quote_declined" ? n.notice : null;
+  const paymentLink = (n.notice === undefined || n.notice === "payment_link" || n.notice === "delivery_payment") &&
+    message?.sender === "system" && message.meta?.kind === "paylink"
+    ? await deliveryQuoteForPaymentMessage(ctx, message) : null;
+  const deliveryPayment = n.notice === "delivery_payment" || paymentLink?.delivery === true;
+  const deliveryMetaKind = deliveryStage === "delivery_confirmed" ? "delivery_paid" : deliveryStage;
+  const rawDeliveryQuoteId = deliveryStage && message?.sender === "system" && message.meta?.kind === deliveryMetaKind
+    ? deliveryStage === "delivery_quote" ? message.meta.quoteId : message.meta.deliveryQuoteId : null;
+  const deliveryQuoteId = typeof rawDeliveryQuoteId === "string" ? ctx.db.normalizeId("rental_delivery_quotes", rawDeliveryQuoteId) : null;
+  const deliveryQuote = deliveryPayment ? paymentLink?.quote : deliveryQuoteId ? await ctx.db.get(deliveryQuoteId) : null;
+  const staleDeliveryQuote = (deliveryStage || deliveryPayment) &&
+    (!deliveryQuote || deliveryQuote.accountId !== n.accountId || deliveryQuote.bookingId !== n.bookingId ||
+      (deliveryStage === "delivery_quote" && (deliveryQuote.status !== "awaiting_acceptance" || !Number.isFinite(deliveryQuote.expiresAt) || deliveryQuote.expiresAt <= now)) ||
+      (deliveryStage === "delivery_confirmed" && (deliveryQuote.status !== "paid" || booking?.fulfilment !== "delivery" || booking.deliveryQuoteId !== deliveryQuote._id)) ||
+      (deliveryStage === "delivery_quote_declined" && deliveryQuote.status !== "declined") ||
+      (deliveryPayment && (!paymentLink?.delivery || deliveryQuote.paymentMessageId !== message?._id ||
+        !activeDeliveryPaymentUrl(booking, deliveryQuote, deliveryQuote.checkoutSessionId, message?.meta?.url, now))));
   const extensionId=n?.notice==="extension_payment"&&typeof message?.meta?.requestId==="string"?ctx.db.normalizeId("booking_change_requests",message.meta.requestId):null;
   const extension=extensionId?await ctx.db.get(extensionId):null;
   const staleExtensionPayment=n?.notice==="extension_payment"&&(!extension||extension.accountId!==n.accountId||extension.bookingId!==n.bookingId||extension.type!=="extend"||extension.status!=="awaiting_payment"||!!extension.ownershipInvalidatedAt||!extension.paymentLinkUrl||extension.paymentLinkUrl!==message?.meta?.url||!Number.isFinite(extension.expiresAt)||extension.expiresAt!<=now);
@@ -122,8 +137,9 @@ async function qualifyPushDelivery(ctx: MutationCtx, d: Doc<"renter_push_deliver
       invalidReminderTime || staleReminder || closedReminder || changedReminder || alreadyRead) return null;
   return {
     subscription: s,
-    notification: requestNotice ? { ...n, notice: requestNotice } : n,
+    notification: requestNotice ? { ...n, notice: requestNotice } : deliveryPayment ? { ...n, notice: "delivery_payment" as const } : n,
     requestDecisionId: requestDecision?._id ?? null,
+    deliveryQuoteId: deliveryQuote?._id ?? null,
   };
 }
 

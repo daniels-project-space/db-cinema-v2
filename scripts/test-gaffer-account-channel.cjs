@@ -42,7 +42,11 @@ const saveReply = async (question, text, resolved = false) => {
     assert.equal((tables.get("messages") ?? []).length, messageCountBeforeUnauthorized, "unauthenticated requests cannot persist a renter question");
     assert.equal(scheduled.length, queuedBeforeUnauthorized, "unauthenticated requests cannot enqueue Gaffer work");
     setMock("@openrouter/ai-sdk-provider", { createOpenRouter: () => () => ({}) });
-    setMock("ai", { generateObject: async () => { throw new Error("No provider call expected in fallback test."); } });
+    let fixtureSuccessfulReply = false;
+    setMock("ai", { generateObject: async () => {
+      if (!fixtureSuccessfulReply) throw new Error("No provider call expected in fallback test.");
+      return { object: { reply: "Open My account to check your profile settings.", handoff: false, offerCredit: false, resolved: false, suggestedAction: "none" } };
+    } });
     const { gafferReply } = load("convex/gaffer.ts");
     const originalOpenRouterKey = process.env.OPENROUTER_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
@@ -86,7 +90,7 @@ const saveReply = async (question, text, resolved = false) => {
     else process.env.OPENROUTER_API_KEY = originalOpenRouterKey;
 
     const firstRequestId = "account-support-request-first-0001";
-    const first = await recordQuestion("renter", "Can you help me choose a lens?", firstRequestId);
+    const first = await recordQuestion("renter", "Where can I see my account settings?", firstRequestId);
     assert.equal(first.handledByHuman, false);
     assert.equal(first.duplicate, false);
     const firstGafferSchedule = scheduled.find((entry) => entry[1] === "gaffer.gafferReply" && entry[2]?.messageId === first.messageId);
@@ -113,7 +117,7 @@ const saveReply = async (question, text, resolved = false) => {
     assert.equal(await chat._postBot.handler(ctx, ownerWatchdog[2]), false, "a human answer suppresses the watchdog even without a handoff flag");
     const messageCountBeforeReplay = tables.get("messages").length;
     const scheduleCountBeforeReplay = scheduled.length;
-    const firstReplay = await recordQuestion("renter", "Can you help me choose a lens?", firstRequestId);
+    const firstReplay = await recordQuestion("renter", "Where can I see my account settings?", firstRequestId);
     assert.equal(String(firstReplay.messageId), String(first.messageId), "a request replay returns the original account-support message");
     assert.equal(firstReplay.duplicate, true);
     assert.equal(tables.get("messages").length, messageCountBeforeReplay, "replaying a question does not insert it twice");
@@ -124,7 +128,7 @@ const saveReply = async (question, text, resolved = false) => {
       escalated: false,
       gafferGeneration: supportThread.gafferGeneration ?? 0,
       latestRenterId: first.messageId,
-      messages: [{ sender: "renter", text: "Can you help me choose a lens?" }],
+      messages: [{ sender: "renter", text: "Where can I see my account settings?" }],
     };
     let loseCommittedReply = true;
     const durableGafferCtx = {
@@ -142,10 +146,20 @@ const saveReply = async (question, text, resolved = false) => {
         return committed;
       },
     };
-    await assert.rejects(gafferReply.handler(durableGafferCtx, { accountId: account._id, messageId: first.messageId }), /response lost/);
+    fixtureSuccessfulReply = true;
+    const savedProviderKey = process.env.OPENROUTER_API_KEY;
+    process.env.OPENROUTER_API_KEY = "synthetic-provider-only";
+    try {
+      await assert.rejects(gafferReply.handler(durableGafferCtx, { accountId: account._id, messageId: first.messageId }), /response lost/);
+      assert.match(tables.get("messages").find(message => message._id === supportThread.notificationPromptMessageId)?.text ?? "", /check your profile settings/, "the fixture lost the acknowledgement of a successful answer, not an outage notice");
+      await gafferReply.handler(durableGafferCtx, { accountId: account._id, messageId: first.messageId });
+    } finally {
+      fixtureSuccessfulReply = false;
+      if (savedProviderKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = savedProviderKey;
+    }
     const firstReplies = () => tables.get("messages").filter((message) => message.accountId === account._id && message.bookingId == null && message.sender === "bot" && message._id === supportThread.notificationPromptMessageId);
     assert.equal(firstReplies().length, 1, "a persisted question still gets its answer when the worker loses its acknowledgement");
-    await gafferReply.handler(durableGafferCtx, { accountId: account._id, messageId: first.messageId });
     assert.equal(firstReplies().length, 1, "replaying after a committed reply does not duplicate it");
     const answer = { saved: true, messageId: firstReplies()[0]._id, offerHuman: firstReplies()[0].meta?.offerHuman === true };
     assert.equal(String(supportThread.gafferReplyTo), String(first.messageId), "the persisted answer is fenced to the question it answers");

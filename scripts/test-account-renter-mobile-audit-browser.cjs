@@ -88,11 +88,17 @@ export const getRenterNotificationStatus=()=>"unavailable";
 export const notificationDeniedHelp=()=>"Allow notifications in your device settings.";
 export function dismissChatNotificationOffer(){}
 export function clearChatNotificationOfferDismissal(){}
-export function useQuery(ref,args){if(args==='skip')return undefined;const name=String(ref);if(name.includes('getConversation'))return window.__syntheticBookings.find(booking=>booking._id===args.bookingId)||null;if(name.includes('unreadTotals'))return 2;if(name.includes('referrals.mine'))return{code:'ALEXFILM10',reward:null,rewardUsed:false,rewardGranted:false,waiting:false};if(name.includes('listingsByIds'))return window.__syntheticListings;return[]}
+const storedPlan=JSON.parse(sessionStorage.getItem('synthetic-saved-shoot-list')||'null');
+const fixtureDay=new Date(Date.now()+4*86400000).toISOString().slice(0,10);
+export const dayMs=value=>Date.parse(value+'T00:00:00Z');
+export const useRouter=()=>({push:url=>location.assign(url),replace:url=>location.replace(url)});
+export const useCart=()=>({items:[{listingId:'synthetic-favorite-20261112',start:fixtureDay,end:fixtureDay}]});
+export const BasketRecoveryConsent=()=>null;
+export function useQuery(ref,args){if(args==='skip')return undefined;const name=String(ref);if(name==='kitPlans.list')return args.token==='synthetic-account-token'&&storedPlan?[storedPlan]:[];if(name==='kitPlans.source')return args.token==='synthetic-account-token'&&args.planId===storedPlan?._id?storedPlan:null;if(name==='kitPlans.preview')return undefined;if(name.includes('getConversation'))return window.__syntheticBookings.find(booking=>booking._id===args.bookingId)||null;if(name.includes('unreadTotals'))return 2;if(name.includes('referrals.mine'))return{code:'ALEXFILM10',reward:null,rewardUsed:false,rewardGranted:false,waiting:false};if(name.includes('listingsByIds'))return window.__syntheticListings;return[]}
 export function useAction(ref){return async args=>{if(String(ref).includes('changePassword')){window.__passwordChange=args;window.__passwordChangeCount=(window.__passwordChangeCount||0)+1;if(window.__deferPasswordChange)await new Promise(resolve=>{window.__resolvePasswordChange=resolve})}return {ok:true}}}
-export function useMutation(ref){return async(args)=>{if(String(ref).includes('removeFavorites')){window.__syntheticAccount={...window.__syntheticAccount,favorites:window.__syntheticAccount.favorites.filter(id=>!args.listingIds.includes(id))};window.dispatchEvent(new Event('synthetic-account-update'))}if(String(ref).includes('deleteAccount')){window.__deleteAccountCount=(window.__deleteAccountCount||0)+1;if(window.__deferDeleteAccount)await new Promise(resolve=>{window.__resolveDeleteAccount=resolve})}return {ok:true}}}
+export function useMutation(ref){return async(args)=>{if(String(ref)==='kitPlans.save'){const id='synthetic-owned-shoot-list';sessionStorage.setItem('synthetic-saved-shoot-list',JSON.stringify({...args,_id:id,items:[{listingId:args.lines[0].listingId,title:'Sony 24–70mm GM lens',qty:1,heroImage:'/arri-deconstruct-poster.jpg'}]}));return id}if(String(ref).includes('removeFavorites')){window.__syntheticAccount={...window.__syntheticAccount,favorites:window.__syntheticAccount.favorites.filter(id=>!args.listingIds.includes(id))};window.dispatchEvent(new Event('synthetic-account-update'))}if(String(ref).includes('deleteAccount')){window.__deleteAccountCount=(window.__deleteAccountCount||0)+1;if(window.__deferDeleteAccount)await new Promise(resolve=>{window.__resolveDeleteAccount=resolve})}return {ok:true}}}
 export function usePaginatedQuery(ref){return {status:'Exhausted',results:String(ref)==='accountCredits.history'?[]:window.__syntheticBookings,loadMore:()=>{}}}
-export function useAccount(){const [me,setMe]=React.useState(window.__syntheticAccount);React.useEffect(()=>{const update=()=>setMe(window.__syntheticAccount);window.addEventListener('synthetic-account-update',update);return()=>window.removeEventListener('synthetic-account-update',update)},[]);return {loading:false,me,token:window.__syntheticToken||'synthetic-account-token',signOut:async()=>{window.__signOutCount=(window.__signOutCount||0)+1},updateProfile:async patch=>{window.__profilePatch=patch;if(window.__deferProfileSave)await new Promise((resolve,reject)=>{window.__resolveProfileSave=resolve;window.__rejectProfileSave=reject})},toggleFavorite:async()=>{}}}
+export function useAccount(){const [me,setMe]=React.useState(window.__syntheticAccount);React.useEffect(()=>{const update=()=>setMe(window.__syntheticAccount);window.addEventListener('synthetic-account-update',update);return()=>window.removeEventListener('synthetic-account-update',update)},[]);const signedOut=sessionStorage.getItem('synthetic-signed-out')==='1';return {loading:false,me:signedOut?null:me,token:signedOut?null:(window.__syntheticToken||'synthetic-account-token'),signOut:async()=>{window.__signOutCount=(window.__signOutCount||0)+1},updateProfile:async patch=>{window.__profilePatch=patch;if(window.__deferProfileSave)await new Promise((resolve,reject)=>{window.__resolveProfileSave=resolve;window.__rejectProfileSave=reject})},toggleFavorite:async()=>{}}}
 export function useCreditBalance(){return window.__syntheticCreditBalance}
 export function useSearchParams(){return new URLSearchParams(window.location.search)}
 export function Link({href='#',children,...props}){return React.createElement('a',{href,...props},children)}
@@ -163,6 +169,9 @@ const actualAliases = new Map([
   ["@/components/account/AccountCreditReceipts", actual.creditReceipts],
   ["@/components/rentals/RentalKit", actual.rentalKit],
   ["@/components/rentals/ChatIdentity", actual.chatIdentity],
+  ["@/components/plans/KitPlanner", path.join(root,"src/components/plans/KitPlanner.tsx")],
+  ["@/components/plans/RecoveryBasket", path.join(root,"src/components/plans/RecoveryBasket.tsx")],
+  ["@/components/plans/ShootLists", path.join(root,"src/components/plans/ShootLists.tsx")],
 ]);
 const plugin = {
   name: "synthetic-signed-in-account-mobile-audit",
@@ -172,15 +181,18 @@ const plugin = {
       return real ? {path:real} : {path:"stubs",namespace:"synthetic"};
     });
     build.onResolve({filter:/^@\/lib\//},args=>["@/lib/bookingDisplay", "@/lib/chatSwitchGuard", "@/lib/chatImageCopy", "@/lib/convexHttpSite", "@/lib/profilePhoto", "@/lib/siteNavigation"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
-    build.onResolve({filter:/^\.\.\/\.\.\/(?:\.\.\/)?shared\/(chatAttachmentPolicy|rentalWindow)$/},args=>({path:path.join(root,"shared",`${args.path.split("/").pop()}.ts`)}));
+    build.onResolve({filter:/^\.\.\/\.\.\/(?:\.\.\/)?shared\/(chatAttachmentPolicy|kitCart|rentalHandover|rentalWindow)$/},args=>({path:path.join(root,"shared",`${args.path.split("/").pop()}.ts`)}));
     build.onResolve({filter:/^@cvx\/_generated\/|^convex\/react$|^convex-helpers\/react$|^next\/link$|^next\/image$|^next\/navigation$|^\.\.\/\.\.\/shared\/|^\.\.\/\.\.\/\.\.\/shared\//},()=>({path:"stubs",namespace:"synthetic"}));
     build.onLoad({filter:/^stubs$/,namespace:"synthetic"},()=>({loader:"jsx",resolveDir:root,contents:stubs}));
   },
 };
 
 (async()=>{
+  const savedPlansOnly=process.env.DBC_SAVED_SHOOT_LISTS_ONLY==='1';
+  const planFixture=savedPlansOnly?`import PlanPage from './src/app/plan/page';import{CartPlanning}from'./src/components/plans/CartPlanning';` : "";
+  const route=savedPlansOnly?`location.pathname==='/plan'?<PlanPage/>:location.pathname==='/cart'?<CartPlanning/>:<AccountPage/>` : `<AccountPage/>`;
   const bundle=await esbuild.build({
-    stdin:{contents:`import React from 'react';import{createRoot}from'react-dom/client';import AccountPage from './src/app/account/page';createRoot(document.getElementById('root')).render(<AccountPage/>);`,resolveDir:root,loader:"tsx"},
+    stdin:{contents:`import React from 'react';import{createRoot}from'react-dom/client';import AccountPage from './src/app/account/page';${planFixture}createRoot(document.getElementById('root')).render(${route});`,resolveDir:root,loader:"tsx"},
     bundle:true,write:false,outdir:"/fixture",platform:"browser",format:"iife",jsx:"automatic",tsconfig:path.join(root,"tsconfig.json"),plugins:[plugin],
     define:{"process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID":'"synthetic-client-id"',"process.env.NEXT_PUBLIC_CONVEX_SITE_URL":JSON.stringify(""),"process.env.NEXT_PUBLIC_CONVEX_URL":'"https://synthetic.invalid"'},
   });
@@ -190,11 +202,12 @@ const plugin = {
   const globalCss=await require("postcss")([require("@tailwindcss/postcss")({base:root})]).process(fs.readFileSync(path.join(root,"src/app/globals.css"),"utf8"),{from:path.join(root,"src/app/globals.css")});
   const server=http.createServer((req,res)=>{
     if(req.url==="/bundle.js"){res.setHeader("Content-Type","application/javascript; charset=utf-8");return res.end(js)}
+    if(req.url==="/site-fonts.css"){res.setHeader("Content-Type","text/css; charset=utf-8");return res.end(fs.readFileSync(path.join(root,"src/app/fonts.css")))}
     if(req.url==="/fixture-worker.js"){res.setHeader("Content-Type","application/javascript");return res.end(`self.addEventListener('install',event=>event.waitUntil(self.skipWaiting()));self.addEventListener('activate',event=>event.waitUntil(self.clients.claim()));self.addEventListener('message',event=>event.source?.postMessage(event.data,event.ports));`)}
     const pathname=new URL(req.url,"http://fixture.local").pathname;
     const asset=path.resolve(root,"public",`.${decodeURIComponent(pathname)}`);
     if(asset.startsWith(`${path.resolve(root,"public")}${path.sep}`)&&fs.existsSync(asset)&&fs.statSync(asset).isFile()){
-      const contentType={".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",".webp":"image/webp",".svg":"image/svg+xml",".mp4":"video/mp4"}[path.extname(asset).toLowerCase()]??"application/octet-stream";
+      const contentType={".jpg":"image/jpeg",".jpeg":"image/jpeg",".png":"image/png",".webp":"image/webp",".svg":"image/svg+xml",".mp4":"video/mp4",".woff2":"font/woff2"}[path.extname(asset).toLowerCase()]??"application/octet-stream";
       res.setHeader("Content-Type",contentType);return res.end(fs.readFileSync(asset));
     }
     res.setHeader("Content-Type","text/html; charset=utf-8");
@@ -216,6 +229,73 @@ const plugin = {
     await until(`!!document.querySelector('[data-management-role="renter"] [data-testid="renter-overview"]')`,"signed-in synthetic renter dashboard renders");
     assert(await browser.evaluate(`document.querySelector('[data-testid="renter-rental-history"]')?.textContent.includes('Sony 24–70mm')`),"Synthetic listing titles preserve their UTF-8 punctuation");
     const origin=`http://127.0.0.1:${server.address().port}`;
+    if(savedPlansOnly){
+      let historyPage=0;
+      const readAccountLocation=()=>browser.evaluate(`({pathname:location.pathname,search:location.search,hash:location.hash,view:document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen,chat:document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus??null})`);
+      const openBareAccount=async()=>{
+        const search=`?history-fixture=${++historyPage}`;
+        await browser.cmd('Page.navigate',{url:`${origin}/account${search}`});
+        await until(`location.search===${JSON.stringify(search)}&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='rentals'`,'A fresh account document starts at My Rentals');
+        await browser.evaluate(`history.replaceState(history.state,'','/account')`);
+      };
+      const expectRentalBack=async()=>{
+        await browser.evaluate('history.back()');
+        await until(`!location.hash&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='rentals'`,'Back restores My Rentals at the bare account URL');
+        assert.deepEqual(await readAccountLocation(),{pathname:'/account',search:'',hash:'',view:'rentals',chat:null},'Back restores the original URL and removes the later conversation scope');
+      };
+      for(const width of [390,1440]){
+        await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await openBareAccount();
+        await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]').click()`);
+        await until(`!!document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')`,'The top bar account menu opens');
+        await browser.evaluate(`document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]').click()`);
+        await until(`location.hash==='#profile'&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='profile'`,'The top bar opens Profile');
+        await expectRentalBack();
+        await browser.evaluate('history.forward()');
+        await until(`location.hash==='#profile'&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='profile'`,'Forward restores Profile');
+        await openBareAccount();
+        await browser.evaluate(`[...document.querySelectorAll('[data-testid="renter-rental-shortcuts"] button')].find(button=>button.textContent.startsWith('Messages')).click()`);
+        await until(`location.hash==='#chat'&&document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus`,'The actual rental shortcut opens its booking conversation');
+        const chat=await readAccountLocation();
+        assert.equal(chat.search,`?rental=${chat.chat}`,'The new history entry includes the selected rental');
+        await expectRentalBack();
+        await browser.evaluate('history.forward()');
+        await until(`location.hash==='#chat'&&document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus===${JSON.stringify(chat.chat)}`,'Forward restores the same booking');
+        assert.deepEqual(await readAccountLocation(),chat);
+        await browser.evaluate(`window.__blockedBack=0;window.addEventListener('dbc:check-unsaved-chat',event=>{if(event.detail.attachmentsOnly)event.detail.blocked=true});window.addEventListener('dbc:chat-switch-blocked',()=>window.__blockedBack++);history.back()`);
+        await until(`window.__blockedBack===1`,'Back during an upload still uses the attachment guard');
+        assert.deepEqual(await readAccountLocation(),chat,'The blocked Back attempt keeps the current chat and URL');
+        console.log(`PASS renter history at ${width}px: Profile, exact rental Messages, Back/Forward, and attachment guard.`);
+
+        await browser.cmd('Page.navigate',{url:`${origin}/cart`});
+        await until(`!!document.querySelector('input[aria-label="Shoot list name"]')`,'The actual basket save form renders');
+        await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Save shoot list').click()`);
+        await until(`!!document.querySelector('[role="status"] a')`,'Successful local save offers a destination');
+        await browser.evaluate(`document.querySelector('[role="status"] a').click()`);
+        await until(`location.pathname==='/plan'&&[...document.querySelectorAll('h2')].some(heading=>heading.textContent==='My shoot kit')`,'The basket link opens the authenticated library with the saved private kit');
+        const layout=await browser.evaluate(`(async()=>{
+          const fontSheet=document.createElement('link');fontSheet.rel='stylesheet';fontSheet.href='/site-fonts.css';
+          await new Promise((resolve,reject)=>{fontSheet.onload=resolve;fontSheet.onerror=reject;document.head.append(fontSheet)});
+          const style=document.createElement('style');style.textContent=':root{--font-inter:Inter,sans-serif;--font-grotesk:"Space Grotesk",sans-serif}body{font-family:var(--font-inter)}';document.head.append(style);
+          await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('24px "Space Grotesk"')]);
+          return {path:location.pathname,brand:document.querySelector('header')?.textContent,title:document.querySelector('h1')?.textContent,bodyFont:getComputedStyle(document.body).fontFamily,titleFont:getComputedStyle(document.querySelector('h1')).fontFamily,fonts:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))],width:document.documentElement.scrollWidth};
+        })()`);
+        assert(layout.path==='/plan'&&layout.brand==='DB Cinema'&&layout.title==='Shoot lists'&&layout.bodyFont.includes('Inter')&&layout.titleFont.includes('Space Grotesk')&&layout.fonts.includes('Inter')&&layout.fonts.includes('Space Grotesk')&&layout.width===width,JSON.stringify(layout));
+        fs.writeFileSync(`/tmp/dbc-26-saved-shoot-lists-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        await browser.evaluate(`document.querySelector('a[href="/plan?plan=synthetic-owned-shoot-list"]').click()`);
+        await until(`document.querySelector('h1')?.textContent==='My shoot kit'`,'The actual editor opens the exact saved kit');
+        await browser.evaluate(`[...document.querySelectorAll('a')].find(link=>link.textContent.includes('← Shoot lists')).click()`);
+        await until(`location.search==='?view=saved'&&[...document.querySelectorAll('h2')].some(heading=>heading.textContent==='My shoot kit')`,'Returning from the editor restores the library');
+        await browser.cmd('Page.navigate',{url:`${origin}/account#plans`});
+        await until(`location.pathname==='/plan'&&location.search==='?view=saved'`,'A retired account bookmark redirects to the private library');
+        console.log(`PASS saved shoot list at ${width}px: basket save opens owned library, exact editor and old bookmark.`);
+      }
+      await browser.evaluate(`sessionStorage.setItem('synthetic-signed-out','1')`);
+      await browser.cmd('Page.reload');
+      await until(`!!document.querySelector('a[href="/account#plans"]')`,'The signed-out library offers its matching sign-in return');
+      assert(!await browser.evaluate(`document.body.innerText.includes('My shoot kit')`),'A signed-out library does not expose a saved title');
+      return;
+    }
     if(process.env.DBC_ACCOUNT_CREDIT_GUARD_ONLY==='1') {
       const testBooking='synthetic-rental-upcoming-20261112';
       const resumed=JSON.stringify(testBooking);

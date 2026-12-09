@@ -30,7 +30,7 @@ export function HomeCategoryGrid({ categories }: { categories: Category[] }) {
                 data-testid="home-category-select"
                 data-category={category.name}
                 aria-label={`Show ${category.count} ${category.name.toLowerCase()} listings on this page`}
-                onClick={() => selectHomeGearCategory(category.name)}
+                onClick={event => selectHomeGearCategory(category.name, event.detail === 0)}
                 className="ci-host spot lift group flex h-full w-full flex-col rounded-2xl p-5 text-left"
               >
                 <span className="flex items-start justify-between">

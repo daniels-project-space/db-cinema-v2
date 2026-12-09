@@ -7,6 +7,7 @@ import { useCart } from "@/components/cart/CartProvider";
 import Link from "next/link";
 import { dayMs } from "@/lib/dates";
 import { BasketRecoveryConsent } from "@/components/cart/BasketRecoveryConsent";
+import { SAVED_SHOOT_LISTS_PATH } from "@/lib/siteNavigation";
 export function BasketRecoveryStatus() {
   const cart = useCart();
   return cart.recoveryError ? <p role="alert" className="mt-2 text-xs text-rose-300">{cart.recoveryError}</p> : null;
@@ -40,9 +41,7 @@ export function CartPlanning() {
           ? { start: dayMs(cart.items[0].start), end: dayMs(cart.items[0].end) }
           : {}),
       });
-      setMessage(
-        "Saved. Open Shoot lists in your account to edit or share it.",
-      );
+      setMessage("Shoot list saved.");
     } catch (e) {
       setMessage((e as Error).message);
     } finally {
@@ -82,7 +81,7 @@ export function CartPlanning() {
       {message && (
         <p role="status" className="mt-3 text-xs text-white/65">
           {message}{" "}
-          <Link className="underline" href="/account#plans">
+          <Link className="underline" href={SAVED_SHOOT_LISTS_PATH}>
             Shoot lists ↗
           </Link>
         </p>

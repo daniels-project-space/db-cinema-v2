@@ -796,6 +796,89 @@ const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts');
  assert.match(await delayedConfirmation,/new request while checking stock/i);
  assert.equal(replacementSwitches.length,0,'a changed caller turn while stock is refreshing cancels the pending consent');
  assert.equal(replacementEvents.length,0,'a cancelled confirmation does not record replacement selection');
+
+ const originalQuery=convex.query,originalAction=convex.action,originalDelay=global.setTimeout;
+ const timedWindow={start:'2026-11-20',end:'2026-11-22'};
+ const fixtureOffer={listingId:djiOne._id,slug:djiOne.slug,title:djiOne.title,offerType:'fixture-mic',pct:30,start:Date.parse(timedWindow.start),end:Date.parse(timedWindow.end),days:3,perDay:15,total:45};
+ const gate=()=>{let entered,release;return{
+   entered:new Promise(resolve=>{entered=resolve;}),done:new Promise(resolve=>{release=resolve;}),
+   markEntered:()=>entered(),release:()=>release(),
+ };};
+ const gateLookup=(source,name,pending,replacement)=>async (...args)=>{
+   if(args[0]!==name)return source(...args);
+   pending.markEntered();
+   await pending.done;
+   return replacement===undefined?source(...args):replacement;
+ };
+ const cancelled=/heard a new request|request changed|interrupted/i;
+ resetVoiceSwitchFixture();
+ tools.noteCustomerMessage('Add the DJI microphones to the basket.');
+ const stockGate=gate();
+ convex.query=gateLookup(originalQuery,'availability.forCart',stockGate);
+ const addedBeforeRaces=added.length;
+ const obsoleteStockAdd=tools.clientTools.add_to_basket({item:'DJI Mic 1',...timedWindow});
+ await stockGate.entered;
+ tools.noteCustomerMessage('Wait, leave the basket as it is.');
+ stockGate.release();
+ assert.match(await obsoleteStockAdd,cancelled,'A newer utterance cancels an add waiting for stock');
+ assert.equal(added.length,addedBeforeRaces);
+ convex.query=originalQuery;
+
+ tools.noteCustomerMessage('Please add the DJI microphones.');
+ const priceGate=gate();
+ convex.action=gateLookup(originalAction,'checkout.priceQuote',priceGate);
+ let connectedToOriginalTurn=true;
+ const interruptedQuote=tools.clientTools.add_to_basket({item:'DJI Mic 1',...timedWindow},()=>connectedToOriginalTurn);
+ await priceGate.entered;
+ connectedToOriginalTurn=false;
+ priceGate.release();
+ assert.match(await interruptedQuote,cancelled,'A provider interruption invalidates the action before its new caller transcript arrives');
+ assert.equal(added.length,addedBeforeRaces);
+ convex.action=originalAction;
+
+ tools.noteCustomerMessage('Add the DJI microphones.');
+ const animationGate=gate();
+ global.setTimeout=(callback,delay,...args)=>{
+   if(delay!==1000)return originalDelay(callback,delay,...args);
+   animationGate.markEntered();
+   return animationGate.done.then(()=>callback(...args));
+ };
+ const duringAnimation=tools.clientTools.add_to_basket({item:'DJI Mic 1',...timedWindow});
+ await animationGate.entered;
+ tools.noteCustomerMessage('Do not add it. Remove the unavailable camera instead.');
+ cartStockMode='unavailable';
+ const newRemoval=tools.clientTools.remove_unavailable();
+ animationGate.release();
+ assert.match(await duringAnimation,cancelled,'The visual beat must not let an abandoned action add an item');
+ assert.match(await newRemoval,/Took/,'The older completion does not cancel the newest action');
+ assert.equal(added.length,addedBeforeRaces);
+ global.setTimeout=originalDelay;
+ cartStockMode='available';
+
+ tools.noteCustomerMessage('Add that microphone offer.');
+ const offerGate=gate();
+ convex.query=gateLookup(originalQuery,'offers.forCart',offerGate,[fixtureOffer]);
+ const obsoleteOffer=tools.clientTools.add_addon({type:fixtureOffer.offerType});
+ await offerGate.entered;
+ tools.noteCustomerMessage('Skip the microphone offer.');
+ offerGate.release();
+ assert.match(await obsoleteOffer,cancelled,'An add-on lookup cannot add the option following an interruption');
+ assert.equal(added.length,addedBeforeRaces);
+ convex.query=originalQuery;
+
+ tools.noteCustomerMessage('Remove unavailable items.');
+ const removalGate=gate();
+ const removedBeforeRace=removed.length;
+ cartStockMode='unavailable';
+ convex.query=gateLookup(originalQuery,'availability.forCart',removalGate);
+ const obsoleteRemoval=tools.clientTools.remove_unavailable();
+ await removalGate.entered;
+ tools.noteCustomerMessage('Actually, keep them in the basket.');
+ removalGate.release();
+ assert.match(await obsoleteRemoval,cancelled,'An earlier stock response cannot remove items after a changed request');
+ assert.equal(removed.length,removedBeforeRace);
+ convex.query=originalQuery;
+ cartStockMode='available';
  global.document=documentBeforeVoiceSwitch;global.CSS=cssBeforeVoiceSwitch;
  console.log('PASS Gaffer browser and phone quote paths: shared multi-item basket checks, one-day minimum enforcement, exact 24-hour billing, BOM context, alias deduplication, mount fit, incomplete-time gate and exact clock forwarding. Controlled catalogue transport; no call, messages or financial execution.');
 })().catch(error=>{console.error(error);process.exitCode=1});
