@@ -314,6 +314,83 @@ async function scheduledReminder(kind,id,setClock){
  await db.patch(quote._id,{status:'awaiting_acceptance',expiresAt:Date.now()+60000,accountId:b._id});const foreignQuote=await message('system',rental._id,{kind:'delivery_quote',quoteId:quote._id});await delivery.deliver.handler(ctx,{deliveryId:foreignQuote._id});assert.equal(foreignQuote.status,'skipped','Another account’s quote cannot authorize a notification');
  await db.patch(quote._id,{accountId:a._id,bookingId:'another-booking'});const wrongRentalQuote=await message('system',rental._id,{kind:'delivery_quote',quoteId:quote._id});await delivery.deliver.handler(ctx,{deliveryId:wrongRentalQuote._id});assert.equal(wrongRentalQuote.status,'skipped','A quote for another rental cannot authorize a notification');
  const missingQuote=await message('system',rental._id,{kind:'delivery_quote'});await delivery.deliver.handler(ctx,{deliveryId:missingQuote._id});assert.equal(missingQuote.status,'skipped','A quote notification without a quote cannot be delivered');
+ {
+  const priorBooking={...rental}, deadline=Date.now()+60000;
+  const checkoutUrl="https://checkout.stripe.com/c/pay/cs_test_delivery_fixture";
+  const openQuote={accountId:a._id,bookingId:rental._id,status:"checkout_open",
+    acceptedAt:Date.now(),checkoutSessionId:"cs_test_delivery_fixture",paymentUrl:checkoutUrl,
+    expiresAt:Date.now()-1,checkoutExpiresAt:deadline,paymentReviewRequired:undefined};
+  const paymentMeta={kind:"paylink",deliveryQuoteId:quote._id,url:checkoutUrl,title:"Delivery"};
+  const quoteAlert=sent.findLast(row=>row.payload.notice==="delivery_quote");
+  const postPayment=async(meta=paymentMeta)=>{
+    const push=await message("system",rental._id,meta);
+    await db.patch(quote._id,{paymentMessageId:tables.get("renter_notifications").at(-1).messageId});
+    return push;
+  };
+
+  await db.patch(quote._id,openQuote);
+  await db.patch(rental._id,{activeDeliveryQuoteId:quote._id});
+  const ready=await postPayment();
+  assert.equal(tables.get("renter_notifications").at(-1).notice,"delivery_payment");
+  await delivery.deliver.handler(ctx,{deliveryId:ready._id});
+  assert.equal(ready.status,"sent","A bound, live delivery payment session wins over the expired original quote deadline");
+  assert.equal(sent.at(-1).payload.notice,"delivery_payment");
+  assert.equal(sent.at(-1).payload.tag,quoteAlert.payload.tag,"Accepting the quote replaces its prior alert");
+  assert.equal(sent.at(-1).topic,quoteAlert.topic);
+  assert.ok(!JSON.stringify(sent.at(-1)).includes(checkoutUrl),"The push links to the conversation and keeps the payment link private");
+
+  const legacy=await postPayment({kind:"paylink",url:checkoutUrl});
+  assert.equal(tables.get("renter_notifications").at(-1).notice,"payment_link");
+  await delivery.deliver.handler(ctx,{deliveryId:legacy._id});
+  assert.equal(legacy.status,"sent","The indexed payment-message binding also recognizes older rows without quote metadata");
+  assert.equal(sent.at(-1).payload.tag,quoteAlert.payload.tag);
+  assert.equal(sent.at(-1).payload.notice,"delivery_payment");
+
+  const mismatched=await message("system",rental._id,paymentMeta);
+  await delivery.deliver.handler(ctx,{deliveryId:mismatched._id});
+  assert.equal(mismatched.status,"skipped","Cloned payment metadata cannot stand in for the quote's recorded message");
+  for (const change of [{status:"expired"},{checkoutExpiresAt:Date.now()-1},{status:"declined"},
+    {paymentReviewRequired:true},{paymentUrl:"https://checkout.stripe.com/c/pay/cs_test_other"},{accountId:b._id}]) {
+    const obsolete=await postPayment();
+    await db.patch(quote._id,change);
+    await delivery.deliver.handler(ctx,{deliveryId:obsolete._id});
+    assert.equal(obsolete.status,"skipped",`Obsolete payment link is skipped after ${Object.keys(change)[0]} changed`);
+    await db.patch(quote._id,openQuote);
+  }
+  const staleFence=await postPayment();
+  await db.patch(rental._id,{activeDeliveryQuoteId:undefined});
+  await delivery.deliver.handler(ctx,{deliveryId:staleFence._id});
+  assert.equal(staleFence.status,"skipped","An obsolete quote cannot alert for payment after the booking releases its operation");
+  await db.patch(rental._id,{activeDeliveryQuoteId:quote._id});
+
+  const paidDuringDispatch=await postPayment();
+  beforeDispatch=async()=>{
+    await db.patch(quote._id,{status:"paid"});
+    await db.patch(rental._id,{activeDeliveryQuoteId:undefined,deliveryQuoteId:quote._id,fulfilment:"delivery"});
+  };
+  const attemptsBeforePayment=attempts.length;
+  await delivery.deliver.handler(ctx,{deliveryId:paidDuringDispatch._id});
+  assert.equal(paidDuringDispatch.status,"skipped","Settlement before the outbound call suppresses the payment reminder");
+  assert.equal(attempts.length,attemptsBeforePayment,"The paid rental never reaches the notification transport with a pay prompt");
+  const completed=await message("system",rental._id,{kind:"delivery_paid",deliveryQuoteId:quote._id});
+  await delivery.deliver.handler(ctx,{deliveryId:completed._id});
+  assert.equal(completed.status,"sent");
+  assert.equal(sent.at(-1).payload.notice,"delivery_confirmed");
+  assert.equal(sent.at(-1).payload.tag,quoteAlert.payload.tag,"Confirmation replaces the quote and payment alerts");
+  assert.equal(sent.at(-1).topic,quoteAlert.topic);
+
+  const subsequent=put("rental_delivery_quotes",{...openQuote,status:"awaiting_acceptance",expiresAt:deadline});
+  const subsequentAlert=await message("system",rental._id,{kind:"delivery_quote",quoteId:subsequent._id});
+  await delivery.deliver.handler(ctx,{deliveryId:subsequentAlert._id});
+  const nextQuoteTag=sent.at(-1).payload.tag;
+  assert.notEqual(nextQuoteTag,quoteAlert.payload.tag,"Distinct quotes on the same rental are separate");
+  await db.patch(subsequent._id,{status:"declined"});
+  const declined=await message("system",rental._id,{kind:"delivery_quote_declined",deliveryQuoteId:subsequent._id});
+  await delivery.deliver.handler(ctx,{deliveryId:declined._id});
+  assert.equal(sent.at(-1).payload.notice,"delivery_quote_declined");
+  assert.equal(sent.at(-1).payload.tag,nextQuoteTag,"A decline replaces only that quote");
+  await db.patch(rental._id,{...priorBooking,activeDeliveryQuoteId:undefined,deliveryQuoteId:undefined,fulfilment:priorBooking.fulfilment});
+ }
  const extension=put('booking_change_requests',{accountId:a._id,bookingId:rental._id,type:'extend',status:'awaiting_payment',paymentLinkUrl:'https://checkout.stripe.com/c/pay/cs_test_fixture',expiresAt:Date.now()+60000});
  const extensionMeta={kind:'extension_payment',requestId:extension._id,url:extension.paymentLinkUrl};
  const extensionNotice=await message('system',rental._id,extensionMeta);await delivery.deliver.handler(ctx,{deliveryId:extensionNotice._id});assert.equal(extensionNotice.status,'sent','An unpaid current extension can notify the renter');
@@ -469,6 +546,7 @@ async function scheduledReminder(kind,id,setClock){
   ['rental_request_closed','Rental request closed','This request won’t go ahead. See why in rental chat.'],
   ['delivery_quote','Delivery quote ready','Review it in your rental chat.'],
   ['delivery_confirmed','Delivery confirmed','Your rental details are updated in chat.'],
+  ['delivery_payment','Confirm your delivery','Pay from your rental chat.'],
   ['delivery_quote_declined','Quote declined','Your rental is unchanged. Open chat for options.'],
   ['extension_options','Extension options','Review available items in your rental chat.'],
   ['extension_payment','Extension approved','Pay in your rental chat to confirm.'],

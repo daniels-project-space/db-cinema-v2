@@ -231,6 +231,69 @@ const message = {
   assert.deepEqual(await mailer.sendRentalContextEmail(ctx,booking._id,"rental-return:swap-gmail-uncertain",gmailMessage),{sent:false,state:"uncertain"});
   assert.equal(gmailSends.length,beforeGmail+1,"an ambiguous Gmail send is never repeated or switched to Resend");
 
+  process.env.RESEND_API_KEY = "local-fixture";
+  process.env.RESEND_FROM = "info@dbcinemarentals.com";
+  const manualSends = [];
+  let manualResult = "sent";
+  let replaceRecipientBeforeDispatch = false;
+  const manualCtx = {
+    db: h.db,
+    scheduler: { runAfter: async () => {} },
+    runMutation: (ref, args) => inbox[ref.split(".").at(-1)].handler(manualCtx, args),
+    runQuery: async (ref, args) => {
+      if (replaceRecipientBeforeDispatch) {
+        await h.db.patch(otherAccount._id, { email:"updated@example.invalid", normalizedEmail:"updated@example.invalid" });
+      }
+      return inbox[ref.split(".").at(-1)].handler(manualCtx, args);
+    },
+    runAction: async (ref, args) => {
+      assert.equal(ref, "emailMailer.sendBusinessReply");
+      manualSends.push(args);
+      if (manualResult === "uncertain") return { sent:false, ambiguous:true };
+      return { sent:true, messageId:"<manual-rental@example.invalid>" };
+    },
+  };
+  const draft = { token:"fixture-admin", bookingId:otherBooking._id, accountId:otherAccount._id, expectedEmail:otherAccount.email, replyId:crypto.randomUUID(), text:"Please call us about <your rental>." };
+  const scope = { token:draft.token, bookingId:draft.bookingId, accountId:draft.accountId };
+  const send = options => inbox.sendRentalOwnerEmail.handler(manualCtx, { ...draft, ...options });
+  assert.deepEqual(await inbox.rentalOwnerEmailTarget.handler(manualCtx, scope), { email:draft.expectedEmail });
+  assert.equal(await inbox.rentalOwnerEmailTarget.handler(manualCtx, { ...scope, token:"renter" }), null);
+  assert.equal(await inbox.rentalOwnerEmailTarget.handler(manualCtx, { ...scope, accountId:account._id }), null);
+  await assert.rejects(() => send({ token:"renter" }), /unauthorized/);
+  await assert.rejects(() => send({ accountId:account._id }), /verified rental email changed/i);
+  await assert.rejects(() => send({ expectedEmail:"supplied@example.invalid" }), /verified rental email changed/i);
+  await assert.rejects(() => send({ bookingId:guestOnlyBooking._id }), /verified rental email changed/i);
+  assert.equal(manualSends.length, 0);
+
+  assert.deepEqual(await send(), { ok:true });
+  assert.deepEqual(await send(), { ok:true, duplicate:true });
+  assert.equal(manualSends.length, 1, "an exact replay sends no second email");
+  assert.equal(manualSends[0].to, draft.expectedEmail);
+  assert.match(manualSends[0].html, /&lt;your rental&gt;/);
+  assert(manualSends[0].html.includes(`href="https://dbcinemarentals.com/account?rental=${otherBooking._id}#chat"`));
+  assert.match(manualSends[0].replyTo, /^gaffer\+[a-f0-9]{24}@resend-inbox\.example\.invalid$/);
+  const manualOutbound = h.tables.get("email_messages").find(row => row.providerId === `out:${manualSends[0].deliveryKey}`);
+  const manualThread = h.docs.get(manualOutbound.threadId);
+  assert.equal(manualThread.bookingId, otherBooking._id);
+  assert.equal(manualThread.accountId, otherAccount._id);
+  const mirror = h.docs.get(manualOutbound.profileMessageId);
+  assert.deepEqual({ sender:mirror.sender, bookingId:mirror.bookingId, text:mirror.text, channel:mirror.meta.channel },
+    { sender:"owner", bookingId:otherBooking._id, text:draft.text, channel:"email" });
+  await assert.rejects(() => send({ text:"Changed the draft after sending." }), /retry the same/i);
+
+  replaceRecipientBeforeDispatch = true;
+  await assert.rejects(() => send({ replyId:crypto.randomUUID(), text:"Address change during reserve." }), /verified rental email changed/i);
+  replaceRecipientBeforeDispatch = false;
+  assert.equal(manualSends.length, 1, "a recipient change during reservation is caught before provider dispatch");
+  await h.db.patch(otherAccount._id, { email:draft.expectedEmail, normalizedEmail:draft.expectedEmail });
+  manualResult = "uncertain";
+  const uncertainDraft = { replyId:crypto.randomUUID(), text:"Please confirm by Friday." };
+  assert.deepEqual(await send(uncertainDraft), { ok:false, uncertain:true });
+  assert.deepEqual(await send(uncertainDraft), { ok:false, uncertain:true });
+  assert.deepEqual(await send({ ...uncertainDraft, replyId:crypto.randomUUID() }), { ok:false, uncertain:true });
+  assert.equal(manualSends.length, 2, "an ambiguous email also fences a new send key");
+  assert.equal(manualSends[1].inReplyTo, "<manual-rental@example.invalid>", "follow-ups preserve the tracked email thread");
+
   console.log("PASS rental-context transactional email: exact booking/address binding, inbound reply routing, retry idempotency, and uncertain-send protection. Mock transport only; no email sent.");
 })().catch(error => {
   console.error(error);

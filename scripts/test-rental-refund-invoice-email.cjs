@@ -161,6 +161,16 @@ function callCtx(refund, bookingRecord = booking, sameDayFee = 0) {
     assert.equal(fetches,0,'no invoice PDF is requested while refund status is conflicted');
     delete successful.refundStatusConflict;
 
+    const changedEmail = "current-renter@example.invalid";
+    const changedEmailCtx = callCtx(successful);
+    const defaultRunQuery = changedEmailCtx.runQuery;
+    changedEmailCtx.runQuery = async (ref, args) => {
+      const value = await defaultRunQuery(ref, args);
+      return ref === "bookings.receiptContext" ? { ...value, guestEmail: changedEmail } : value;
+    };
+    const originalInvoice = await invoice.invoiceEmail.handler(changedEmailCtx, { bookingId: booking._id, prepareOnly: true });
+    assert.equal(originalInvoice.to, changedEmail, "a historical invoice is delivered to the verified rental contact supplied by receiptContext");
+    assert.equal(originalInvoice.attachments.length, 1, "the current email still receives the original invoice PDF");
     const payload = await invoice.invoiceEmail.handler(callCtx(successful), { bookingId: booking._id, refundId: successful._id, deliveryKey: queued[0].key, prepareOnly: true });
     const reference = `DBC-R-${String(successful._id).slice(-8).toUpperCase()}`;
     assert.equal(payload.to, account.email);
@@ -178,11 +188,12 @@ function callCtx(refund, bookingRecord = booking, sameDayFee = 0) {
     assert.match(feePayload.html, /£8\.00/);
     assert.match(feePayload.html, /£88\.00/);
 
+    const fetchesBeforeUnsettled = fetches;
     for (const status of ["pending", "failed"]) {
       const unsettled = { ...successful, status };
       await assert.rejects(invoice.invoiceEmail.handler(callCtx(unsettled), { bookingId: booking._id, refundId: successful._id, prepareOnly: true }), /provider-confirmed/);
     }
-    assert.equal(fetches, 2, "unsettled refunds cannot render or deliver an invoice");
+    assert.equal(fetches, fetchesBeforeUnsettled, "unsettled refunds cannot render or deliver an invoice");
   } finally {
     global.fetch = priorFetch;
     delete process.env.INVOICE_SECRET;

@@ -35,6 +35,7 @@ import { createClientRequestId } from "@/lib/clientRequestId";
 import { clearCompletedChatAttempt, recoveredDraftMatches, sendDirectChat } from "@/lib/chatSendRecovery";
 import { approvedCheckoutCartPath, approvedStripeCheckoutUrl, removeRedundantBusinessEmailLines, resolveRentalChatLink, stripeCheckoutDeadline } from "@/lib/chatLinks";
 import { useConservativeServerClock } from "@/lib/useConservativeServerClock";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { GafferCatalogueCards } from "./GafferCatalogueCards";
 import { GafferSelectionSummary } from "./GafferSelectionControls";
 import { BUSINESS_CONTACT_EMAIL } from "../../../shared/businessEmail";
@@ -235,6 +236,8 @@ function RentalConversationContent({
     : null;
   const emailReplyStatusLoading = !!(admin && emailReplyContext && emailThreadStatus === undefined);
   const emailReplyPaused = !!(admin && emailReplyContext && (emailReplyStatusLoading || emailReplyDeliveryStatus));
+  const { data: rentalEmailTarget } = useOptionalConvexQuery(api.emailInbox.rentalOwnerEmailTarget,
+    admin && bookingId && accountId && !emailReplyContext ? { token, bookingId: bookingId as any, accountId: accountId as any } : "skip");
   const extensionState = useQuery(api.rentalExtensions.state, bookingId
     ? { token, bookingId: bookingId as any, admin }
     : "skip");
@@ -399,6 +402,7 @@ function RentalConversationContent({
   const [error, setError] = useState<string | null>(null);
   const draftReplies = useAction(api.gaffer.ownerDrafts);
   const sendEmailOwnerReply = useAction(api.emailInbox.sendChatOwnerReply);
+  const sendRentalOwnerEmail = useAction(api.emailInbox.sendRentalOwnerEmail);
   const [drafting, setDrafting] = useState(false);
   const [drafts, setDrafts] = useState<{ messageId: string | null; drafts: { label: string; text: string }[] } | null>(null);
   const emailReplyAttempt = useRef<{ key: string; context: string; text: string; forceRepeat: boolean } | null>(null);
@@ -718,6 +722,36 @@ function RentalConversationContent({
         setSeparateSend({ scope: scopeKey, context: sendContext, text: submitted, channel: data.channel, id: data.channel === "chat" ? data.requestId : data.messageId, forceRepeat });
         setError(null);
       } else if (scope.current === requestedScope) setError(admin && emailReplyContext ? e.message ?? "The email reply could not be confirmed. Check before sending again." : "We couldn’t confirm whether your message was sent. Check the conversation before sending again.");
+    } finally {
+      if (scope.current === requestedScope) setBusy(false);
+    }
+  }
+  async function submitRentalEmail() {
+    const submitted = text.trim();
+    if (!admin || !bookingId || !accountId || !rentalEmailTarget || !submitted || busy || emailReplyContext || crossPending || directAttempt === undefined) return;
+    const requestedScope = scope.current;
+    const context = JSON.stringify([scopeKey, rentalEmailTarget.email]);
+    let attempt = emailReplyAttempt.current;
+    if (!attempt || attempt.context !== context || attempt.text !== submitted) {
+      attempt = { key: createClientRequestId(), context, text: submitted, forceRepeat: false };
+      emailReplyAttempt.current = attempt;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await sendRentalOwnerEmail({
+        token, bookingId: bookingId as any, accountId: accountId as any,
+        expectedEmail: rentalEmailTarget.email, replyId: attempt.key, text: submitted,
+      });
+      if (scope.current !== requestedScope) return;
+      if (result.alreadySent) throw Error("This message was already accepted by email.");
+      if (!result.ok) throw Error(result.busy ? "An email is already sending. Wait before trying again." : "Email delivery is unclear. Check the email thread before trying again.");
+      clearCompletedChatAttempt(emailReplyAttempt, attempt);
+      setText(current => current.trim() === submitted ? "" : current);
+    } catch (failure) {
+      if (scope.current !== requestedScope) return;
+      const error = failure as { message?: string; data?: { code?: string } };
+      setError(error.data?.code === "OWNER_CROSS_CHANNEL_REVIEW" ? "Check the earlier chat send before emailing this message." : error.message ?? "The email could not be confirmed.");
     } finally {
       if (scope.current === requestedScope) setBusy(false);
     }
@@ -1503,6 +1537,13 @@ function RentalConversationContent({
             {busy ? "…" : workspacePresentation ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M21 3 3 10l7 3 3 8 8-18ZM10 13l11-10"/></svg> : "Send"}
           </button>
         </form>
+        {rentalEmailTarget && text.trim() && <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <span className="min-w-0 break-all text-[11px] text-white/55">{rentalEmailTarget.email}</span>
+          <button type="button" data-testid="admin-rental-send-email" onClick={() => void submitRentalEmail()} disabled={busy || crossPending || directAttempt === undefined} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-sky-200/20 bg-sky-200/[.055] px-3 text-xs font-medium text-sky-100 transition hover:bg-sky-200/[.12] disabled:opacity-40">
+            <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 8 8 5 8-5"/></svg>
+            Email renter
+          </button>
+        </div>}
       </footer>}
       </div>
       {tools && admin && (

@@ -15,12 +15,13 @@ export const deliver = internalAction({
     const attempt = { deliveryId, claimId };
     const data = await ctx.runMutation(internal.renterNotifications.claim, attempt);
     if (!data) return;
-    const { subscription: s, notification: n, requestDecisionId } = data;
+    const { subscription: s, notification: n, requestDecisionId, deliveryQuoteId } = data;
     const { publicKey, privateKey } = renterPushKeys();
     const subscription = { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } };
     const url = n.bookingId ? `/account?rental=${encodeURIComponent(n.bookingId)}#chat` : "/account?conversation=general#chat";
     const notice = n.notice ?? (n.kind === "messages" ? "chat_message" : "rental_update");
-    const group = requestDecisionId ? `rental-request:${requestDecisionId}`
+    const group = deliveryQuoteId ? `delivery-quote:${deliveryQuoteId}`
+      : requestDecisionId ? `rental-request:${requestDecisionId}`
       : notice === "chat_message" || notice === "support_reply" ? "chat"
       : notice.startsWith("verification_") ? "verification"
       : `event:${n._id}`;

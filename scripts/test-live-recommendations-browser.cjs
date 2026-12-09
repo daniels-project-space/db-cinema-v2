@@ -12,7 +12,15 @@ module.exports=async function(){
   build.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path.endsWith('_generated/api')?mockAPI:args.path.endsWith('_generated/server')?'export const query=x=>x,mutation=x=>x,internalQuery=x=>x,internalMutation=x=>x,action=x=>x,internalAction=x=>x;':provider,loader:'tsx',resolveDir:root}));
  }}]});
  const postcss=require('postcss'),css=await postcss([require('@tailwindcss/postcss')({base:root})]).process(fs.readFileSync(root+'/src/app/globals.css','utf8'),{from:root+'/src/app/globals.css'}).then(result=>result.css);
- const server=http.createServer((req,res)=>{if(req.url==='/fixture.js'){res.setHeader('Content-Type','application/javascript');res.end(fs.readFileSync(dir+'/fixture.js'));}else if(req.url==='/fixture.css'){res.setHeader('Content-Type','text/css');res.end(css);}else if(req.url==='/images/home/maintained-cinema-gear-20261028.webp'){res.setHeader('Content-Type','image/webp');res.end(fs.readFileSync(root+'/public/images/home/maintained-cinema-gear-20261028.webp'));}else{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><main id="root"></main><script src="/fixture.js"></script></body></html>');}});
+ const server=http.createServer((req,res)=>{
+  if(req.url==='/fixture.js'){res.setHeader('Content-Type','application/javascript');return res.end(fs.readFileSync(dir+'/fixture.js'));}
+  if(req.url==='/fixture.css'){res.setHeader('Content-Type','text/css');return res.end(`${css}\n:root{--font-inter:Inter,sans-serif;--font-grotesk:"Space Grotesk",sans-serif}`);}
+  if(req.url==='/site-fonts.css'){res.setHeader('Content-Type','text/css');return res.end(fs.readFileSync(root+'/src/app/fonts.css'));}
+  if(/^\/fonts\/[\w.-]+\.woff2$/.test(req.url)){res.setHeader('Content-Type','font/woff2');return res.end(fs.readFileSync(path.join(root,'public',req.url)));}
+  if(req.url==='/images/home/maintained-cinema-gear-20261028.webp'){res.setHeader('Content-Type','image/webp');return res.end(fs.readFileSync(root+'/public/images/home/maintained-cinema-gear-20261028.webp'));}
+  res.setHeader('Content-Type','text/html');
+  res.end('<!doctype html><html><head><title>DB Cinema rental recommendations</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/site-fonts.css"><link rel="stylesheet" href="/fixture.css"></head><body class="font-sans antialiased bg-charcoal-950 text-white/90"><main id="root"></main><script src="/fixture.js"></script></body></html>');
+ });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));const origin='http://127.0.0.1:'+server.address().port;
  let c;const errors=[],wait=ms=>new Promise(r=>setTimeout(r,ms));
  try{
@@ -83,15 +91,38 @@ module.exports=async function(){
     if(!await c.evaluate(`(${card('Nanlite key light')})?.getAttribute('aria-pressed')==='true'`))await click(card('Nanlite key light'));
     await until(`document.querySelector('[data-testid="recommendation-duration-quote"]')?.dataset.total!==undefined`,`Quote refreshes after ${kind} reset`);
    }
+   await c.evaluate('fixture.changeRatesOnNextQuote({"key-light":55})');
+   await click(exact('Add 1 to kit'));
+   await until(`!!document.querySelector('[role="alert"]') || fixture.getBasket().length === 3`,'Final price check settles');
+   assert.equal(await c.evaluate('fixture.getBasket().length'),2,'A higher final price must wait for the renter to review it');
+   const revised=await c.evaluate('fixture.expected("key-light",3)');
+   assert.equal(await c.evaluate(`Number(document.querySelector('[data-testid="recommendation-duration-quote"]').dataset.total)`),revised.total,'The renter sees the new authoritative total before confirming');
+   assert(await c.evaluate(has('Review the updated price')),'The price change explains why another confirmation is required');
+   assert.equal(await c.evaluate(`Number(document.querySelector('[data-testid="recommendation-duration-quote"]').dataset.saving)`),0,'Savings from the previous quote do not carry over to the revised price');
+   for(const width of [390,1440]){
+    await c.cmd('Emulation.setDeviceMetricsOverride',{width,height:width===390?844:1000,deviceScaleFactor:1,mobile:width===390});
+    const proof=await c.evaluate(`(async()=>{
+     await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('24px "Space Grotesk"')]);
+     const quote=document.querySelector('[data-testid="recommendation-duration-quote"]'),section=quote.closest('section');
+     section.querySelector('h2').scrollIntoView({block:'start',behavior:'instant'});
+     return {title:document.title,route:location.pathname,viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,
+      bodyFont:getComputedStyle(quote).fontFamily,titleFont:getComputedStyle(section.querySelector('h2')).fontFamily,
+      loaded:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))],
+      total:Number(quote.dataset.total),notice:section.querySelector('[role="alert"]').innerText};
+    })()`);
+    assert(proof.title==='DB Cinema rental recommendations'&&proof.route==='/'&&proof.viewport===width&&proof.scrollWidth===width&&proof.total===revised.total&&proof.bodyFont.includes('Inter')&&proof.titleFont.includes('Space Grotesk')&&proof.loaded.includes('Inter')&&proof.loaded.includes('Space Grotesk'),JSON.stringify(proof));
+    fs.writeFileSync(`/tmp/dbc-56-price-review-${width}.png`,Buffer.from((await c.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    console.log(JSON.stringify(proof));
+   }
    await click(exact('Add 1 to kit'));
    await until(`fixture.getBasket().length===3`,'The server-priced selected item is added to the basket');
    const added=await c.evaluate(`fixture.getBasket().find(item=>item.listingId==='key-light')`);
    const period=await c.evaluate('fixture.period');
    assert.equal(added.end,new Date(Date.parse(period.end+'T00:00:00Z')+86400000).toISOString().slice(0,10),'The chosen extra rental day reaches the new basket line');
-   assert.equal(added.total,expected.total,'The basket stores the current server-quoted total');
-   assert.equal(added.perDay,expected.perDay,'The basket stores the current server-quoted daily rate');
+   assert.equal(added.total,revised.total,'The basket stores the accepted server-quoted total');
+   assert.equal(added.perDay,revised.perDay,'The basket stores the accepted server-quoted daily rate');
    assert.deepEqual(errors,[],'The related-item flow has no React or browser errors');
-   console.log('PASS related-item flow: selection, live multi-day quote/savings, extended-date availability fence, and server-priced basket insertion.');
+   console.log('PASS related-item flow: selection, live multi-day quote/savings, extended-date availability fence, explicit revised-price confirmation, and server-priced basket insertion.');
    return;
   }
   await c.evaluate(`fixture.patch('key-light',{pricing:{daily:55}})`);await until(`(${card('Nanlite key light')})?.textContent.includes('55/day')`,'Current price replaces original');

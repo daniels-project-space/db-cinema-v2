@@ -17,12 +17,12 @@ import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { assertAdmin } from "./adminAuth";
 import { hasRentalFinanceReadAccess, assertRentalFinanceWriteAccess } from "./lib/adminRentalFinanceAccess";
 import { accountForToken, ownedBooking, postRentalMessage, startRentalRequestHandoff } from "./lib/rentalChat";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
-import { assertRenterExposure } from "./lib/rentalExposure";
+import { assertRenterExposure, extensionExposureWindows } from "./lib/rentalExposure";
 import { assertRentalInventory, RentalCapacityConflictError, RentalInventoryUnavailableError } from "./lib/rentalInventory";
 import { assertFreshSharedStock } from "./lib/shared_stock_sync";
 import { bookingLineLateDailyRate, lateFeeQuote } from "./lib/lateFee";
@@ -115,7 +115,7 @@ function indexes(b: any, selected?: number[]) {
 }
 
 /** A server-owned duration-tier quote; no deposits, delivery charges or stacked promotions. */
-async function quoteFor(ctx: any, b: any, extraDays: number, selected?: number[], accountOverride?: any, requestedReturnTime?: string) {
+async function quoteFor(ctx: any, b: any, extraDays: number, selected?: number[], accountOverride?: any, requestedReturnTime?: string, newLineIndex?: number) {
   if (requestedReturnTime !== undefined && !isAllowedReturnTime(requestedReturnTime)) throw Error(`Choose a return time within ${HOURS_LABEL} (London time).`);
   await assertFreshSharedStock(ctx);
   if (!Number.isSafeInteger(extraDays) || extraDays < 1 || extraDays > 30) throw Error("Choose between 1 and 30 extra days.");
@@ -167,7 +167,7 @@ async function quoteFor(ctx: any, b: any, extraDays: number, selected?: number[]
   const pricedItems = items.map(({weekendSavingPence: _weekendSavingPence,...item}, index) => ({ ...item, lineTotal: discountedLineTotals[index] }));
   const benefitSaving = benefit.savingPence / 100;
   const proposed = bookingStockLines<any>(b).map((li: any, i: number) => chosen.includes(i) ? { ...li, end: li.end + extraDays * DAY, ...(requestedReturnTime ? { returnTime: requestedReturnTime } : {}) } : li);
-  await assertRenterExposure(ctx, b, proposed, items.map(item => ({ start: item.start, end: item.end })));
+  await assertRenterExposure(ctx, b, proposed, extensionExposureWindows(b, proposed, chosen, newLineIndex));
   const cache = { records: new Map(), reservations: new Map() };
   await assertRentalInventory(ctx, proposed, b._id, cache);
   return { items: pricedItems, proposed, priceDelta: Math.round(pricedItems.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100, benefitKind: benefit.kind, benefitLabel: benefitSaving > 0 ? benefit.label : undefined, benefitSaving };
@@ -445,10 +445,10 @@ async function buildGafferPreview(ctx: any, { accountId, bookingId, extraDays, r
             lineItems: replacementIndexes.map((index: number) => index === unavailable.lineIndex ? alternativeLine : b.lineItems[index]),
           };
           try {
-            const combinedQuote = await quoteFor(ctx, alternativeRental, extraDays!, alternativeRental.lineItems.map((_: any, index: number) => index), account, requestedReturnTime);
             const alternativeIndex = replacementIndexes.indexOf(unavailable.lineIndex);
+            const combinedQuote = await quoteFor(ctx, alternativeRental, extraDays!, alternativeRental.lineItems.map((_: any, index: number) => index), account, requestedReturnTime, alternativeIndex);
             if (!combinedQuote.items.some((item: any) => item.lineIndex === alternativeIndex)) continue;
-            const quote = await quoteFor(ctx, { ...alternativeRental, lineItems: [alternativeLine] }, extraDays!, [0], account, requestedReturnTime);
+            const quote = await quoteFor(ctx, { ...alternativeRental, lineItems: [alternativeLine] }, extraDays!, [0], account, requestedReturnTime, 0);
             const imageSources = listingRentalImages(candidate).slice(0, 4);
             if (!imageSources.length) continue;
             alternatives.push({
@@ -546,10 +546,11 @@ export const quote = query({
 });
 
 export const adminLatePreview = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), lineItemIndexes: v.optional(v.array(v.number())) },
-  handler: async (ctx, { token, bookingId, lineItemIndexes }) => {
+  args: { token: v.string(), bookingId: v.id("bookings"), lineItemIndexes: v.optional(v.array(v.number())), draftSnapshot: v.optional(v.string()) },
+  handler: async (ctx, { token, bookingId, lineItemIndexes, draftSnapshot }) => {
     if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
     const booking = await ctx.db.get(bookingId);
+    if (draftSnapshot && (!booking || await lateOfferDraftSnapshot(booking) !== draftSnapshot)) return null;
     await mutableRental(ctx, booking);
     const selected = indexes(booking, lineItemIndexes);
     const lines = selected.map(index => booking!.lineItems[index]);
@@ -569,7 +570,7 @@ export const adminLatePreview = query({
   },
 });
 
-type AdminLateQuoteInput = { bookingId:Id<"bookings">; lineItemIndexes?:number[]; lateDays:number; targetEnd:number; requestedReturnTime:string; manualRates?:{lineIndex:number;dailyPence:number;confirmed:true}[]; customFee?:{description:string;amountPence:number} };
+type AdminLateQuoteInput = { bookingId:Id<"bookings">; draftSnapshot?:string; lineItemIndexes?:number[]; lateDays:number; targetEnd:number; requestedReturnTime:string; manualRates?:{lineIndex:number;dailyPence:number;confirmed:true}[]; customFee?:{description:string;amountPence:number} };
 
 function lateOfferSendAvailable() {
   const stripeKey = process.env.STRIPE_SECRET_KEY ?? "";
@@ -581,8 +582,17 @@ async function lateOfferFingerprint(value: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function lateOfferDraftSnapshot(booking: Doc<"bookings">) {
+  return lateOfferFingerprint(JSON.stringify([
+    booking._id, booking.accountId ?? null, booking.status, booking.lineItems,
+    booking.pickupTime ?? null, booking.returnTime ?? null, booking.discount ?? 0,
+  ]));
+}
+
 async function adminLateQuoteFor(ctx: any, args: AdminLateQuoteInput) {
       const booking = await ctx.db.get(args.bookingId);
+      if (args.draftSnapshot && (!booking || await lateOfferDraftSnapshot(booking) !== args.draftSnapshot))
+        throw Error("The rental items or return details changed. Reopen the late offer to review them.");
       await mutableRental(ctx, booking);
       await assertFreshSharedStock(ctx);
       if (booking!.lateFeeStatus || booking!.lateFeeIntentId || booking!.lateFeeChargingAt || (booking!.lateFeeAmount ?? 0) > 0 || (booking!.lateFeePaidFromHold ?? 0) > 0 || (booking!.lateFeePaidFromCard ?? 0) > 0) throw Error("An existing late charge needs reconciliation first.");
@@ -624,7 +634,7 @@ async function adminLateQuoteFor(ctx: any, args: AdminLateQuoteInput) {
       const benefit = bestBenefit(benefitCandidates);
       const discountPence = benefit.savingPence;
       const proposed = bookingStockLines<any>(booking!).map((line: any, index: number) => chosen.includes(index) ? { ...line, end: args.targetEnd, returnTime: args.requestedReturnTime } : line);
-      await assertRenterExposure(ctx, booking, proposed, entries.map(item => ({ start: booking!.lineItems[item.lineIndex].end + DAY, end: item.targetEnd })));
+      await assertRenterExposure(ctx, booking, proposed, extensionExposureWindows(booking, proposed, chosen));
       await assertRentalInventory(ctx, proposed, booking!._id);
       const latePence = entries.reduce((sum, item) => sum + item.latePence, 0), extensionPence = entries.reduce((sum, item) => sum + item.extensionPence, 0), customPence = args.customFee?.amountPence ?? 0;
       const totalPence = latePence + extensionPence - discountPence + customPence;
@@ -635,7 +645,7 @@ async function adminLateQuoteFor(ctx: any, args: AdminLateQuoteInput) {
 }
 
 export const adminLateQuote = query({
-  args: { token: v.string(), bookingId: v.id("bookings"), lineItemIndexes: v.optional(v.array(v.number())), lateDays: v.number(), targetEnd: v.number(), requestedReturnTime: v.string(), manualRates: v.optional(v.array(v.object({ lineIndex:v.number(), dailyPence:v.number(), confirmed:v.literal(true) }))), customFee: v.optional(v.object({ description: v.string(), amountPence: v.number() })) },
+  args: { token: v.string(), bookingId: v.id("bookings"), draftSnapshot: v.optional(v.string()), lineItemIndexes: v.optional(v.array(v.number())), lateDays: v.number(), targetEnd: v.number(), requestedReturnTime: v.string(), manualRates: v.optional(v.array(v.object({ lineIndex:v.number(), dailyPence:v.number(), confirmed:v.literal(true) }))), customFee: v.optional(v.object({ description: v.string(), amountPence: v.number() })) },
   handler: async (ctx, args) => {
     if (!await hasRentalFinanceReadAccess(ctx, args.token)) throw Error("unauthorized");
     try {
@@ -785,7 +795,7 @@ export const state = query({
       const listing = await ctx.db.get(li.listingId);
       return { index: i, listingId: li.listingId, slug: listing?.slug ?? null, title: li.title, qty: li.qty, start: li.start, end: li.end, returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime, imageSources: listingRentalImages(listing) };
     })) : [];
-    return { serverNow: Date.now(), status: b.status, lineItemsComplete, actionReady: lineItemsComplete && gafferBookingLineItemsHaveValidQuantities(b.lineItems) && sourceReady, locked, pickupTime: b.pickupTime ?? null, returnTime: b.returnTime ?? null, items, requests: rows.filter(r => r.type === "extend" && (admin || r.accountId === renterAccountId)).map(r => ({ id: r._id, ...(admin ? { decisionSnapshot: extensionDecisionSnapshot(r) } : {}), status: r.status, adminLateOffer: !!r.adminLateTerms, items: r.quoteItems ?? [], amount: r.priceDelta ?? null,creditAppliedPence:r.creditAppliedPence??0,cardDuePence:extensionCardDuePence(r), useAccountCredit:!!r.useAccountCredit, benefitKind: r.benefitKind, benefitLabel: r.benefitLabel, benefitSaving: r.benefitSaving ?? 0, days: r.extraDays, requestedReturnTime: r.requestedReturnTime, approvedReturnTime: r.approvedReturnTime, url: r.status === "awaiting_payment" && !r.ownershipInvalidatedAt ? r.paymentLinkUrl : undefined, expiresAt: r.expiresAt, reason: admin ? r.approvalReason : undefined, createdAt: r.createdAt, ...(admin && r.ownershipInvalidatedAt && !r.stripePaymentLinkId ? { discoveryInvalidated:true, discoveryRecovery:!!r.invalidatedDiscoveryAttention, discoverySessionId:r.invalidatedDiscoveryCandidate ?? null } : {}), ...(admin && r.status === "refunded" && !r.refundEvidence ? { historicalRefundNeedsCheck:true } : {}), ...(admin && (r.status === "refund_pending" || r.status === "awaiting_payment" && r.refundCreateAttemptAt) ? { refundRecovery:true, refundId:r.refundId ?? null } : {}) })), paymentsEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" || /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "") };
+    return { serverNow: Date.now(), status: b.status, ...(admin && lineItemsComplete ? { adminLateDraftSnapshot: await lateOfferDraftSnapshot(b) } : {}), lineItemsComplete, actionReady: lineItemsComplete && gafferBookingLineItemsHaveValidQuantities(b.lineItems) && sourceReady, locked, pickupTime: b.pickupTime ?? null, returnTime: b.returnTime ?? null, items, requests: rows.filter(r => r.type === "extend" && (admin || r.accountId === renterAccountId)).map(r => ({ id: r._id, ...(admin ? { decisionSnapshot: extensionDecisionSnapshot(r) } : {}), status: r.status, adminLateOffer: !!r.adminLateTerms, items: r.quoteItems ?? [], amount: r.priceDelta ?? null,creditAppliedPence:r.creditAppliedPence??0,cardDuePence:extensionCardDuePence(r), useAccountCredit:!!r.useAccountCredit, benefitKind: r.benefitKind, benefitLabel: r.benefitLabel, benefitSaving: r.benefitSaving ?? 0, days: r.extraDays, requestedReturnTime: r.requestedReturnTime, approvedReturnTime: r.approvedReturnTime, url: r.status === "awaiting_payment" && !r.ownershipInvalidatedAt ? r.paymentLinkUrl : undefined, expiresAt: r.expiresAt, reason: admin ? r.approvalReason : undefined, createdAt: r.createdAt, ...(admin && r.ownershipInvalidatedAt && !r.stripePaymentLinkId ? { discoveryInvalidated:true, discoveryRecovery:!!r.invalidatedDiscoveryAttention, discoverySessionId:r.invalidatedDiscoveryCandidate ?? null } : {}), ...(admin && r.status === "refunded" && !r.refundEvidence ? { historicalRefundNeedsCheck:true } : {}), ...(admin && (r.status === "refund_pending" || r.status === "awaiting_payment" && r.refundCreateAttemptAt) ? { refundRecovery:true, refundId:r.refundId ?? null } : {}) })), paymentsEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" || /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "") };
   },
 });
 
@@ -1203,7 +1213,7 @@ export const applyPaid = fencedInternalMutation({
     const byIndex = new Map(r.quoteItems.map(i => [i.lineIndex, i]));
     const lines = bookingStockLines(b).map((li, i) => byIndex.has(i) ? { ...li, end: byIndex.get(i)!.end, returnTime: r.approvedReturnTime } : { ...li, returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime });
     // External reservations or calendar blocks may have changed while approval was being recorded.
-    const extensionWindows = r.quoteItems.map((item: any) => ({ start: item.start, end: item.end }));
+    const extensionWindows = extensionExposureWindows(b, lines, [...byIndex.keys()]);
     await assertRenterExposure(ctx, b, lines, extensionWindows);
     try { await assertRentalInventory(ctx, lines, b._id); }
     catch (error) {

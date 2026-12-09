@@ -487,9 +487,12 @@ export const gafferReply = internalAction({
       }
     }
 
-    const recentMessages = Array.isArray(cx.messages) ? cx.messages : [];
-    const previousAnswer = recentMessages[recentMessages.length - 2];
-    const previousQuestion = recentMessages[recentMessages.length - 3];
+    const latestRenterIndex = cx.messages.lastIndexOf(latestRenter);
+    // Scheduled updates can land between any two turns without changing who said what.
+    const priorTurns = cx.messages.slice(0, Math.max(0, latestRenterIndex))
+      .filter((message: { sender: string }) => message.sender !== "system");
+    const previousAnswer = priorTurns.at(-1);
+    const previousQuestion = priorTurns.at(-2);
     const ambiguousTimeRequest = /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)?(?:change|move|adjust|reschedule)\s+(?:my|our|the|this)\s+(?:(?:rental|booking)\s+)?time(?:\s+please)?\s*[?.!]*$/i;
     const timeClarification = "Do you mean the pickup time or the return time? Nothing has changed yet.";
     const activeTimeClarification = "Do you mean the return time? Pickup time changes aren’t available after the rental starts. Nothing has changed yet.";
@@ -619,15 +622,13 @@ export const gafferReply = internalAction({
     let catalogueIntent = rentalContentsQuestion ? null : initialCatalogueIntent;
     let catalogueFollowUpStart: number | null = null;
     let namedAlternativeFollowUp = false;
-    const latestCatalogueIndex = cx.messages.lastIndexOf(latestRenter);
-    const previousCatalogueMessage = latestCatalogueIndex > 0 ? cx.messages[latestCatalogueIndex - 1] : null;
-    if (!catalogueIntent && previousCatalogueMessage?.sender === "bot" && /^Which alternative model would you like me to check\?/i.test(String(previousCatalogueMessage.text ?? ""))) {
+    if (!catalogueIntent && previousAnswer?.sender === "bot" && /^Which alternative model would you like me to check\?/i.test(String(previousAnswer.text ?? ""))) {
       const model = String(latestRenter?.text ?? "").trim();
       if (/^(?:(?:the|a|an)\s+)?(?:(?:sony|canon|blackmagic|dji|nanlite|aputure)\s+)?[a-z]+[\s-]*\d[a-z0-9\s-]*(?:\s+please)?[.!]?$/i.test(model)) {
         catalogueIntent = gafferCatalogIntent(`What about ${model}?`);
         if (catalogueIntent?.search) {
           namedAlternativeFollowUp = true;
-          for (let index = latestCatalogueIndex - 2; index >= 0; index--) {
+          for (let index = latestRenterIndex - 2; index >= 0; index--) {
             if (cx.messages[index].sender === "owner") break;
             if (cx.messages[index].sender === "renter" && gafferCatalogIntent(String(cx.messages[index].text ?? ""))?.search) {
               catalogueFollowUpStart = index;
@@ -685,7 +686,7 @@ export const gafferReply = internalAction({
         if (!gafferAskedForDates(priorContext, message) && !gafferAskedForExactTimes(priorContext, message)) break;
       }
     }
-    const historicalItemPriceFollowUp = !!bookingId && !!cx.booking && latestRenter && /\b(?:did|was|were|paid|charged)\b/i.test(latestRenter.text) && /\b(?:pay|paid|charged|cost|price|total)\b/i.test(latestRenter.text) && !/\b(?:compare|current|now|today|instead|new|another|additional|difference|refund|cancel|dispute)\b/i.test(latestRenter.text) && ((/\b(?:my|our)\b/i.test(latestRenter.text) && (equipmentModelTokens(latestRenter.text).length > 0 || /\b(?:cameras?|lens|lenses|lights?|microphones?|mics?|gimbals?|tripods?|batter(?:y|ies)|monitors?)\b/i.test(latestRenter.text))) || (previousCatalogueMessage?.sender === "bot" && /\b(?:rental|booking|rented|booked)\b/i.test(String(previousCatalogueMessage.text ?? "")) && !/\b(?:alternative|recommend\w*|instead)\b/i.test(String(previousCatalogueMessage.text ?? "")) && previousQuestion?.sender === "renter" && /^(?:what|which\s+items)\s+(?:did|have)\s+(?:i|we)\s+(?:rent|rented|book|booked|hire|hired)\s*[?.!]*$/i.test(String(previousQuestion.text ?? "").trim())));
+    const historicalItemPriceFollowUp = !!bookingId && !!cx.booking && latestRenter && /\b(?:did|was|were|paid|charged)\b/i.test(latestRenter.text) && /\b(?:pay|paid|charged|cost|price|total)\b/i.test(latestRenter.text) && !/\b(?:compare|current|now|today|instead|new|another|additional|difference|refund|cancel|dispute)\b/i.test(latestRenter.text) && ((/\b(?:my|our)\b/i.test(latestRenter.text) && (equipmentModelTokens(latestRenter.text).length > 0 || /\b(?:cameras?|lens|lenses|lights?|microphones?|mics?|gimbals?|tripods?|batter(?:y|ies)|monitors?)\b/i.test(latestRenter.text))) || (previousAnswer?.sender === "bot" && /\b(?:rental|booking|rented|booked)\b/i.test(String(previousAnswer.text ?? "")) && !/\b(?:alternative|recommend\w*|instead)\b/i.test(String(previousAnswer.text ?? "")) && previousQuestion?.sender === "renter" && /^(?:what|which\s+items)\s+(?:did|have)\s+(?:i|we)\s+(?:rent|rented|book|booked|hire|hired)\s*[?.!]*$/i.test(String(previousQuestion.text ?? "").trim())));
     if (historicalItemPriceFollowUp) {
       const items = cx.booking?.items;
       const models = [...new Set(equipmentModelTokens(latestRenter.text))];

@@ -211,6 +211,7 @@ export function Recommendations({
 
   async function addSelected() {
     if (!checkoutEnabled || !haveDates || !offerEnd || selectedRecs.length === 0 || addInFlight.current) return;
+    if (preview?.key !== quoteKey) return;
     addInFlight.current = true;
     setAdding(true);
     setAddError(null);
@@ -219,6 +220,15 @@ export function Recommendations({
       if (!mounted.current) return;
       if (latestQuoteKey.current !== quoteKey) throw new Error("Your dates or basket changed. Review the updated quote and try again.");
       if (result.items.length !== selectedRecs.length) throw new Error("The live quote could not be matched to all selected items.");
+      const priceChanged = result.items.some((item, index) => {
+        const shown = preview.items[index];
+        return shown?.id !== item.id || shown.total !== item.total;
+      });
+      if (priceChanged) {
+        setPreview(result);
+        setAddError("The live price changed. Review the updated price before adding to your kit.");
+        return;
+      }
       const verifiedLines = selectedRecs.map((r) => {
         const line = result.items.find((item) => item.id === r._id);
         if (!line || !Number.isFinite(line.total) || line.total < 0 || !Number.isFinite(line.perDay) || line.perDay < 0) throw new Error(`The price for ${r.title} could not be verified.`);

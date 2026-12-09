@@ -39,6 +39,7 @@ export function SiteHeader() {
   const pathname = usePathname();
   const [menu, setMenu] = useState(false);
   const [mobile, setMobile] = useState(false);
+  const [compactHeader, setCompactHeader] = useState(false);
   const [menuPortalTarget, setMenuPortalTarget] = useState<HTMLElement | null>(null);
   const mobileMenuRef = useRef<HTMLDivElement>(null);
   const mobileMenuTriggerRef = useRef<HTMLButtonElement>(null);
@@ -102,6 +103,14 @@ export function SiteHeader() {
   }, []);
 
   useEffect(() => setMenuPortalTarget(document.body), []);
+
+  useEffect(() => {
+    const desktop = window.matchMedia("(min-width: 48rem)");
+    const update = () => setCompactHeader(!desktop.matches);
+    update();
+    desktop.addEventListener("change", update);
+    return () => desktop.removeEventListener("change", update);
+  }, []);
 
   useEffect(() => {
     window.dispatchEvent(new CustomEvent("dbc:mobile-menu-open", { detail: { open: mobile } }));
@@ -288,7 +297,7 @@ export function SiteHeader() {
                     >
                       {n.label}
                     </Link>
-                    {n.href === "/gear" && <CheckoutResumeControl placement="desktop-nav" />}
+                    {!mobile && !compactHeader && n.href === "/gear" && <CheckoutResumeControl placement="desktop-nav" />}
                   </Fragment>
                 );
               })}
@@ -465,6 +474,7 @@ export function SiteHeader() {
             </button>
           </nav>
         </div>
+        {!mobile && compactHeader && <CheckoutResumeControl placement="mobile-header" />}
       </header>
 
       {/* mobile menu — full-screen sheet with staggered links */}

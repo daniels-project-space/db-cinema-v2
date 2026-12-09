@@ -31,7 +31,7 @@ export function ShootLists() {
     <div className="mt-6 space-y-8">
       <div>
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl text-white">Shoot lists</h2>
+          <h1 className="font-display text-2xl text-white">Shoot lists</h1>
           <Link href="/gear" className="text-sm text-white/50">
             Build a kit ↗
           </Link>
@@ -52,8 +52,8 @@ export function ShootLists() {
               className="rounded-2xl border border-white/10 bg-white/[0.025] p-5"
             >
               <div className="mb-4 flex items-start justify-between gap-3">
-                <h3 className="font-medium text-white">{p.title}</h3>
-                <span className="text-xs text-white/35">
+                <h2 className="min-w-0 break-words font-medium text-white">{p.title}</h2>
+                <span className="shrink-0 text-xs text-white/35">
                   {p.start && p.end
                     ? `${day(p.start)} – ${day(p.end)}`
                     : "Dates to choose"}
@@ -120,6 +120,7 @@ export function ShootLists() {
             </article>
           ))}
         </div>
+        {plans === undefined && <p role="status" className="mt-4 text-sm text-white/55">Loading your shoot lists…</p>}
         {plans?.length === 0 && (
           <p className="mt-5 rounded-2xl border border-dashed border-white/10 p-8 text-sm text-white/40">
             Your next shoot starts with a saved kit. Add gear to your basket,

@@ -13,8 +13,10 @@ const connect = new Function("require", helper.slice(0, helper.indexOf("const { 
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-aperture-prefetch-"));
   const entry = path.join(dir, "fixture.tsx");
-  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeApertureTransitionProvider,useHomeApertureTransition}from${JSON.stringify(path.join(root, "src/components/HomeApertureTransition.tsx"))};function Driver(){const{phase,begin}=useHomeApertureTransition();return <><button id="start" data-testid="start" onClick={event=>begin(event.currentTarget)}>Open catalogue</button><output data-testid="phase">{phase}</output></>}createRoot(document.getElementById("root")).render(<HomeApertureTransitionProvider><Driver/></HomeApertureTransitionProvider>);`);
+  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeApertureTransitionProvider,useHomeApertureTransition}from${JSON.stringify(path.join(root, "src/components/HomeApertureTransition.tsx"))};function Driver(){const{phase,begin,cancel}=useHomeApertureTransition();return <><button id="start" data-testid="start" onClick={event=>begin(event.currentTarget)}>Open catalogue</button><button data-testid="cancel" onClick={cancel}>Leave aperture</button><output data-testid="phase">{phase}</output></>}createRoot(document.getElementById("root")).render(<HomeApertureTransitionProvider><Driver/></HomeApertureTransitionProvider>);`);
   const modules = {
+    "convex/react": "export const useConvex=()=>window.__convex",
+    "@cvx/_generated/api": "export const api={catalog:{categories:'catalog:categories',listListings:'catalog:listListings',bestSellers:'catalog:bestSellers'}}",
     "next/navigation": `export function useRouter(){return window.__mockRouter}export function usePathname(){return window.location.pathname}`,
     "./HomeApertureArt": `import React from "react";export function HomeApertureArt(){return <svg viewBox="0 0 1 1"/>}`,
     "./HomeClosingAperture.module.css": `export default new Proxy({}, {get:(_target,key)=>String(key)})`,
@@ -57,7 +59,7 @@ async function main() {
         return fs.createReadStream(path.join(root, "public/gear-loop-poster.jpg")).pipe(response);
       }
       response.setHeader("Content-Type", "text/html");
-      response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#090a0b;color:#f6f0e7;font:16px Arial}#root{min-height:100vh;display:grid;place-items:center}button{padding:14px 24px;border:1px solid #c08f62;border-radius:999px;background:#171513;color:#fff}</style></head><body><div id="root"></div><script>window.__prefetches=[];window.__mockRouter={prefetch:path=>window.__prefetches.push(path),push:path=>window.__pushes=(window.__pushes||[]).concat(path)}</script><script src="/fixture.js"></script></body></html>`);
+      response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#090a0b;color:#f6f0e7;font:16px Arial}#root{min-height:100vh;display:grid;place-items:center}button{padding:14px 24px;border:1px solid #c08f62;border-radius:999px;background:#171513;color:#fff}</style></head><body><div id="root"></div><script>window.__prefetches=[];window.__prewarmed=[];window.__convex={prewarmQuery:input=>window.__prewarmed.push([input.query,input.args,input.extendSubscriptionFor])};window.__mockRouter={prefetch:path=>window.__prefetches.push(path),push:path=>window.__pushes=(window.__pushes||[]).concat(path)}</script><script src="/fixture.js"></script></body></html>`);
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-aperture-prefetch-chrome-"));
@@ -84,6 +86,13 @@ async function main() {
     await browser.evaluate(`document.querySelector('[data-testid="start"]').click()`);
     for (let attempt = 0; attempt < 60 && !await browser.evaluate(`!!document.querySelector('[data-testid="home-aperture-portal"]')`); attempt++) await wait(50);
     const preload = await browser.evaluate(`(()=>{const link=document.querySelector('link[data-home-gear-preload="poster"]');return{path:window.__prefetches[0],count:document.querySelectorAll('link[data-home-gear-preload="poster"]').length,href:link?.getAttribute('href'),as:link?.as,priority:link?.getAttribute('fetchpriority'),phase:document.querySelector('[data-testid="home-aperture-portal"]')?.dataset.transitionPhase}})()`);
+    const warmRequests = [
+      ['catalog:categories', {}, 12000],
+      ['catalog:listListings', {}, 12000],
+      ['catalog:bestSellers', { limit: 6 }, 12000],
+    ];
+    assert.deepEqual(await browser.evaluate("window.__prewarmed"),warmRequests,"Each initial catalogue subscription is started on intent, before pushing the route");
+    assert.deepEqual(await browser.evaluate("window.__pushes ?? []"),[],"Warming the catalogue does not navigate");
     assert.equal(preload.path, "/gear", "The actual hover transition asks Next to prefetch the gear route before navigation");
     assert.equal(preload.count, 1, "Hover preloading inserts a single gear poster hint");
     assert.equal(preload.href, "/gear-loop-poster.jpg", "The reveal poster is the asset warmed on hover");
@@ -94,7 +103,20 @@ async function main() {
     assert(response && response.status === 200, "The hover-triggered poster preload completes successfully from the local asset server");
     const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-home-aperture-gear-prefetch.png", Buffer.from(screenshot.data, "base64"));
-    console.log("PASS gear-route and poster prefetch on aperture hover; poster response=200. Screenshot: /tmp/dbc-home-aperture-gear-prefetch.png");
+    await browser.evaluate(`document.querySelector('[data-testid="cancel"]').click()`);
+    await wait(450);
+    await browser.evaluate(`document.querySelector('[data-testid="start"]').click()`);
+    assert.deepEqual(await browser.evaluate("window.__prewarmed"),warmRequests,"Brief hover exits rejoin the existing cache window without duplicate subscriptions");
+    assert.deepEqual(await browser.evaluate("window.__prefetches"),["/gear"]);
+    assert.equal(await browser.evaluate(`document.querySelectorAll('link[data-home-gear-preload="poster"]').length`),1);
+
+    await browser.evaluate(`document.querySelector('[data-testid="cancel"]').click()`);
+    await wait(450);
+    await browser.evaluate("const currentWarmClock=performance.now();performance.now=()=>currentWarmClock+12001");
+    await browser.evaluate(`document.querySelector('[data-testid="start"]').click()`);
+    assert.deepEqual(await browser.evaluate("window.__prewarmed"),warmRequests.concat(warmRequests),"A later intent can warm again after the bounded lease");
+    assert.deepEqual(await browser.evaluate("window.__pushes ?? []"),[],"Repeating the preload never pushes the route before commitment");
+    console.log("PASS gear route, poster and catalogue queries prewarm before navigation with a bounded reusable window; poster response=200. Screenshot: /tmp/dbc-home-aperture-gear-prefetch.png");
   } finally {
     browser?.close();
     if (chrome?.exitCode === null) {

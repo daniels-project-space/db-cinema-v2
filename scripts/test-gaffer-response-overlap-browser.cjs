@@ -17,7 +17,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     '@cvx/_generated/api': `export const api={analytics:{track:'track',recordGafferCallTelemetry:'recordGafferCallTelemetry'}};`,
     '@/lib/session': `export const getSessionId=()=> 'synthetic';`,
     'next/navigation': `export const usePathname=()=>'/gear';`,
-    '@/components/gaffer/useGafferTools': `export const useGafferTools=()=>({clientTools:{lookup:async()=>window.lookupFactory?window.lookupFactory():'synthetic tool result'},dynamicVariables:{},noteCustomerMessage:value=>window.customerMessages.push(value),resetPriceRequest(){},noteAgentAlignment(){},noteAgentMessage:value=>window.agentAnswers.push(value),resetSpokenFocus(){}});`,
+    '@/components/gaffer/useGafferTools': `export const useGafferTools=()=>({clientTools:{lookup:async(_args,isCurrent)=>window.lookupFactory?window.lookupFactory(isCurrent):'synthetic tool result'},dynamicVariables:{},noteCustomerMessage:value=>window.customerMessages.push(value),resetPriceRequest(){},noteAgentAlignment(){},noteAgentMessage:value=>window.agentAnswers.push(value),resetSpokenFocus(){}});`,
     '@/components/gaffer/callContext': `export const pageBrief=()=>({intent:'gear',mode:'sales',brief:'synthetic page',opening:'Hello'});export const isSignOff=()=>false;`,
     '@/components/gaffer/hintTiming': `export const createHintController=()=>({reset(){},noteTalking(){}});`,
     '@/components/gaffer/micPermission': `export const micState=async()=> 'granted';export const requestMic=async()=>({ok:true});`,
@@ -215,18 +215,24 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     // Reproduce a real interruption/tool race: the caller cuts in while a
     // lookup is running, asks a new question, receives its answer, then the
     // old tool finally returns and tries to continue its previous conclusion.
-    await client.evaluate(`(()=>{window.lookupResolvers=[];window.lookupFactory=()=>new Promise(resolve=>window.lookupResolvers.push(resolve));const c=window.voiceConfig;c.onMessage({source:'user',event_id:260,message:'Is the old pickup slot available?'});window.supersededLookup=c.clientTools.lookup({})})()`);
+    await client.evaluate(`(()=>{window.lookupResolvers=[];window.lookupGuards=[];window.lookupFactory=isCurrent=>new Promise(resolve=>{window.lookupResolvers.push(resolve);window.lookupGuards.push(isCurrent)});const c=window.voiceConfig;c.onMessage({source:'user',event_id:260,message:'Is the old pickup slot available?'});window.supersededLookup=c.clientTools.lookup({})})()`);
     for (let attempt = 0; attempt < 30 && await client.evaluate('window.lookupResolvers.length < 1'); attempt++) await wait(10);
     assert.equal(await client.evaluate('window.lookupResolvers.length'), 1, 'The first caller turn has one pending lookup');
+    assert.equal(await client.evaluate('window.lookupGuards[0]?.()'), true, 'An active voice tool can perform work for its caller turn');
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onInterruption({event_id:261});c.onAgentChatResponsePart({type:'start',event_id:262});c.onAgentChatResponsePart({type:'delta',event_id:263,text:'A: The old pickup slot is available.'});c.onMessage({source:'ai',event_id:264,message:'A: The old pickup slot is available.'});c.onModeChange({mode:'speaking'});const audio=Uint8Array.of(9,8,7);c.onAudio(btoa(String.fromCharCode(...audio)));window.interruptedToolAudioStart=window.voiceSession.output.played.length;window.voiceSession.output.playAudio(audio.buffer)})()`);
     assert.equal(await client.evaluate('window.agentAnswers.at(-1)'), 'L: I can check the current pickup time.', 'An interrupted lookup cannot publish an old conclusion before the new caller turn arrives');
     assert.equal(await client.evaluate('window.voiceSession.output.played.length'), await client.evaluate('window.interruptedToolAudioStart'), 'Audio from an interrupted tool response is suppressed');
-    await client.evaluate(`window.voiceConfig.onMessage({source:'user',event_id:270,message:'Actually, how do I cancel my rental?'})`);
-    await client.evaluate(`(()=>{const c=window.voiceConfig;c.onAgentChatResponsePart({type:'start',event_id:271,response_id:'cancellation-answer'});c.onAgentChatResponsePart({type:'delta',event_id:272,response_id:'cancellation-answer',text:'C: You can cancel from your rental page.'});c.onAgentChatResponsePart({type:'stop',event_id:273,response_id:'cancellation-answer'});c.onMessage({source:'ai',event_id:274,response_id:'cancellation-answer',message:'C: You can cancel from your rental page.'});c.onModeChange({mode:'listening'})})()`);
+    assert.equal(await client.evaluate('window.lookupGuards[0]?.()'), false, 'A real interruption immediately revokes the basket action guard before the next transcript');
+    await client.evaluate(`(()=>{const c=window.voiceConfig;c.onMessage({source:'user',event_id:270,message:'Actually, how do I cancel my rental?'});window.newLookup=c.clientTools.lookup({})})()`);
+    assert.equal(await client.evaluate('window.lookupGuards[1]?.()'), true, 'The next caller turn gets an independent action guard');
     await client.evaluate('window.lookupResolvers.shift()("The old pickup slot is available")');
     const supersededToolResult = await client.evaluate('window.supersededLookup');
     assert.match(supersededToolResult, /outdated|superseded|latest question/i,
       'A completed lookup from a superseded caller turn is explicitly marked stale instead of returning old facts');
+    assert.equal(await client.evaluate('window.lookupGuards[1]?.()'), true, 'An older tool completion cannot revoke the current caller turn');
+    await client.evaluate('window.lookupResolvers.shift()("Cancellation options are available on the rental page.")');
+    assert.equal(await client.evaluate('window.newLookup'), 'Cancellation options are available on the rental page.');
+    await client.evaluate(`(()=>{const c=window.voiceConfig;c.onAgentChatResponsePart({type:'start',event_id:271,response_id:'cancellation-answer'});c.onAgentChatResponsePart({type:'delta',event_id:272,response_id:'cancellation-answer',text:'C: You can cancel from your rental page.'});c.onAgentChatResponsePart({type:'stop',event_id:273,response_id:'cancellation-answer'});c.onMessage({source:'ai',event_id:274,response_id:'cancellation-answer',message:'C: You can cancel from your rental page.'});c.onModeChange({mode:'listening'})})()`);
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onAgentChatResponsePart({type:'start',event_id:275,response_id:'stale-tool-continuation'});c.onAgentChatResponsePart({type:'delta',event_id:276,response_id:'stale-tool-continuation',text:'D: The old pickup slot is available.'});c.onAgentChatResponsePart({type:'stop',event_id:277,response_id:'stale-tool-continuation'});c.onMessage({source:'ai',event_id:278,response_id:'stale-tool-continuation',message:'D: The old pickup slot is available.'})})()`);
     assert.deepEqual((await client.evaluate('window.agentAnswers')).slice(-1),
       ['C: You can cancel from your rental page.'],

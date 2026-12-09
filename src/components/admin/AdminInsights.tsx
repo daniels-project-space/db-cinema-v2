@@ -27,6 +27,17 @@ function Trend({values}:{values:(number|null)[]}){
  const max=Math.max(1,...values.map(value=>value??0));
  return <svg viewBox="0 0 120 34" aria-hidden="true"><DailyLine values={values} left={2} bottom={32} width={116} height={30} max={max}/></svg>;
 }
+
+function checkoutOutcomeRows(report: { paymentHandoffs: number; inactiveBeforePayment: number; recoveredPayments?: number; recentBeforePayment?: number }): [string, number][] {
+ const rows: [string, number | undefined][] = [
+   ["Payment handoffs", report.paymentHandoffs],
+   ["Existing payments recovered", report.recoveredPayments],
+   ["Recent without outcome", report.recentBeforePayment],
+   ["Inactive before handoff", report.inactiveBeforePayment],
+ ];
+ return rows.filter((row): row is [string, number] => typeof row[1] === "number");
+}
+
 export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>void}){
  const [days,setDays]=useState(30),[now,setNow]=useState(()=>Date.now()),[allEquipment,setAllEquipment]=useState(false),[allSearches,setAllSearches]=useState(false);
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),60000);return()=>clearInterval(timer)},[]);
@@ -44,8 +55,7 @@ export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>
  const exportReport=()=>{
    const checkoutRows = ([["Checkout attempts", checkoutAttempts], ["Earlier browser-based checkout estimates", legacyCheckouts]] as const).flatMap(([label, report]) => report ? [
      [label,"Opened",report.checkoutSessions,""],
-     [label,"Payment handoffs",report.paymentHandoffs,""],
-     [label,"Inactive before handoff",report.inactiveBeforePayment,""],
+     ...checkoutOutcomeRows(report).map(([outcome,count])=>[label,outcome,count,""]),
      ...report.exitStages.map(([stage,count])=>[label,stage,count,""]),
    ] : []);
    const dailyRows = trafficDays.flatMap(day => day.coverage === "complete" ? [
@@ -102,12 +112,12 @@ export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>
     <section><h3>Unavailable equipment requested</h3><p>One request per equipment, dates and quantity per browser day.</p>{rankings(journey.unavailable.map(row=>[row.title,row.requests]),"No unavailable requests recorded yet.")}<button className={styles.link} onClick={onInventory}>Review inventory →</button></section>
     <section><h3>Accepted alternatives</h3><p>Recorded after a successful basket switch or separate addition.</p>{rankings(journey.replacements.map(row=>[row.title+' → '+row.replacementTitle,row.count]),"No accepted alternatives recorded yet.")}</section>
     <section><h3>Checkout drop-off</h3>
-      {checkoutAttempts && <div className={styles.journeyTotals}><div><strong>{checkoutAttempts.checkoutSessions}</strong><span>Checkout attempts</span></div><div><strong>{checkoutAttempts.paymentHandoffs}</strong><span>Payment handoffs</span></div><div><strong>{checkoutAttempts.inactiveBeforePayment}</strong><span>Inactive before handoff</span></div></div>}
+      {checkoutAttempts && <div className={styles.journeyTotals}><div><strong>{checkoutAttempts.checkoutSessions}</strong><span>Checkout attempts</span></div>{checkoutOutcomeRows(checkoutAttempts).map(([label,count])=><div key={label}><strong>{count}</strong><span>{label}</span></div>)}</div>}
       {checkoutAttempts && rankings(checkoutAttempts.exitStages,"No attempts inactive before handoff.")}
-      <p>Last recorded step after 30 minutes of inactivity. Use Paid bookings above for completed payments.</p>
+      <p>After 30 minutes, attempts without a payment outcome are grouped by their last recorded step. Use Paid bookings above for completed payments.</p>
       {!!legacyCheckouts?.checkoutSessions && <details className={styles.legacyCheckouts}>
         <summary>Earlier browser-based estimates</summary>
-        <p>{legacyCheckouts.checkoutSessions.toLocaleString("en-GB")} checkouts · {legacyCheckouts.paymentHandoffs.toLocaleString("en-GB")} handoffs · {legacyCheckouts.inactiveBeforePayment.toLocaleString("en-GB")} inactive</p>
+        <p>{legacyCheckouts.checkoutSessions.toLocaleString("en-GB")} checkouts · {checkoutOutcomeRows(legacyCheckouts).map(([label,count])=>`${count.toLocaleString("en-GB")} ${label.toLowerCase()}`).join(" · ")}</p>
       </details>}
     </section>
   </div></section>}

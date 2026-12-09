@@ -49,6 +49,7 @@ import { assertVerificationArchive } from "./verificationArchive";
 import { redactPickupDisclosureText } from "../shared/pickupLocation";
 import {
   accountForToken,
+  activeChatNotificationPrompt,
   ownedBooking,
   postRentalMessage,
   rentalThread,
@@ -366,7 +367,7 @@ export const messages = query({
       ...page,
       page: safePage,
       notificationScope: admin ? null : String(a._id),
-      notificationPromptMessageId: admin ? null : thread?.notificationPromptMessageId ?? null,
+      notificationPromptMessageId: admin ? null : activeChatNotificationPrompt(thread) ?? null,
       escalated: !!thread?.escalated,
       caseArchivedAt: admin ? thread?.caseArchivedAt ?? null : null,
       replyState: admin ? await conversationReplyState(ctx, a._id, bookingId, !!thread?.escalated) : null,

@@ -4,7 +4,8 @@ import type { Id } from "./_generated/dataModel";
 import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
-import { deliveryAmountPence, deliveryQuoteTerms, deliveryQuoteTermsVersion, rentalDeliveryBookingFingerprint, rentalDeliveryFingerprintMatches } from "../shared/rentalDeliveryQuote";
+import { deliveryAmountPence, deliveryQuoteTerms, deliveryQuoteTermsVersion, hasUnconfirmedDeliveryHandover, rentalDeliveryBookingFingerprint } from "../shared/rentalDeliveryQuote";
+import { bookingStockLines } from "../shared/rentalWindow";
 import { DELIVERY_ACCEPTANCE_TEXT, DELIVERY_TERMS_VERSION } from "../shared/rentalAgreement";
 import { groupDeliveryItems, groupReturnCollectionItems } from "../shared/deliveryGroups";
 import { membershipDeliveryBenefit } from "../shared/rentalBenefits";
@@ -50,15 +51,17 @@ export const createQuote = action({
       throw Error("The existing delivery needs checking before collection can be quoted.");
     if (!renterHandoverDetailsReady(booking) || (collectionOnly ? !collectionQuoteStatusEligible(booking) : booking.status !== "confirmed") || (collectionOnly ? booking.fulfilment !== "delivery" || booking.deliveryLegs !== "one_way" : booking.fulfilment !== "pickup" || booking.deliveryLegs) || hasBlockingRentalOperation(booking))
       throw Error("Only a paid, verified, confirmed rental with pickup selected can receive a delivery quote.");
-    const items: { listingId: Id<"listings">; start: number; end: number; pickupTime?: string; returnTime?: string }[] =
-      booking.lineItems.flatMap((line: any) => {
+    if (hasUnconfirmedDeliveryHandover(booking, args.deliveryLegs))
+      throw Error("Confirm the item handover times before preparing a delivery quote.");
+    const items = bookingStockLines<{ listingId: Id<"listings">; qty: number; start: number; end: number; pickupTime?: string | null; returnTime?: string | null }>(booking)
+      .flatMap(line => {
         if (!Number.isSafeInteger(line.qty) || line.qty < 1 || line.qty > 20) throw Error("The rental item list needs review before delivery can be quoted.");
         return Array.from({ length: line.qty }, () => ({
           listingId: line.listingId,
           start: line.start,
           end: line.end,
-          pickupTime: line.pickupTime ?? booking.pickupTime,
-          returnTime: line.returnTime ?? booking.returnTime,
+          pickupTime: line.pickupTime ?? undefined,
+          returnTime: line.returnTime ?? undefined,
         }));
       });
     const groups = collectionOnly ? groupReturnCollectionItems(items) : groupDeliveryItems(items, true);

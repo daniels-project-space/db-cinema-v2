@@ -56,7 +56,7 @@ export function renterPushNotice(sender: string, bookingId: unknown, meta: any =
   if (kind === "rental_item_swap" || type === "rental_item_swap" || kind === "active_exchange_estimate") return "kit_change";
   if (kind === "rental_price_proposal" || type === "rental_price_proposal") return "rental_price";
   if (kind === "full_credit_offer") return "credit_offer";
-  if (kind === "paylink") return "payment_link";
+  if (kind === "paylink") return sender === "system" && typeof meta?.deliveryQuoteId === "string" ? "delivery_payment" : "payment_link";
   if (type === "rental_change_decision") return renterRequestDecisionNotice(meta) ?? "rental_update";
   if (sender === "bot") return "chat_message";
   return "rental_update";

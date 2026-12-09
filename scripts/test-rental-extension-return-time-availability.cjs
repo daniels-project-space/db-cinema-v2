@@ -9,6 +9,7 @@ const unit = put("inventory_units", { name: "Single camera", quantityOwned: 1 })
 const listing = put("listings", {
   active: true,
   title: "Single camera",
+  depositAmount: 1000,
   pricing: { daily: 25 },
   components: [{ inventoryUnitId: unit._id, qty: 1 }],
 });
@@ -70,7 +71,6 @@ setMock("./lib/rentalChat", {
 });
 setMock("./lib/swapStockFence", { assertSwapStockReconciled: async () => {} });
 setMock("./lib/rentalAllocation", { assertRentalAllocation: async () => "precise" });
-setMock("./lib/rentalExposure", { assertRenterExposure: async () => {} });
 setMock("./lib/lateFee", { lateFeeQuote: () => ({ breakdown: [] }) });
 setMock("./lib/catalogImages", { listingRentalImages: () => [] });
 setMock("./lib/rentalBenefitAccount", { rentalBenefitAccount: async owner => owner });

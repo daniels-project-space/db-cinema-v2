@@ -101,7 +101,7 @@ function rentalPickerLabel(rental: {title:string;start:number|null}) {
 }
 function AccountPayments({token,rentals,preferredBookingId}:{token:string;rentals:AccountRentalOption[];preferredBookingId?:string}) {
   const [pickedBookingId,setPickedBookingId]=useState<string | null>(null);
-  const requestedBookingId=pickedBookingId ?? preferredBookingId ?? rentals[0]?.id;
+  const requestedBookingId=pickedBookingId ?? preferredBookingId ?? (rentals.length === 1 ? rentals[0].id : undefined);
   const selectedBookingId=rentals.find(rental=>rental.id===requestedBookingId)?.id ?? "";
   return <section className={styles.card} aria-label="Customer card claims" data-testid="admin-account-payments">
     {!rentals.length?<p className={styles.empty}>No rentals are linked to this account.</p>:<>
@@ -109,8 +109,8 @@ function AccountPayments({token,rentals,preferredBookingId}:{token:string;rental
         {!selectedBookingId && <option value="" disabled>Choose a rental</option>}
         {rentals.map(r=>{const option=rentalPickerLabel(r);return <option key={r.id} value={r.id} title={option.fullLabel}>{option.label}</option>})}
       </select></label>
-      {selectedBookingId?<SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/>:
-        <p className={styles.empty} role="status">That rental is outside this account’s loaded history. Select a rental to view its card claims.</p>}
+      {selectedBookingId ? <SavedCardCharges key={selectedBookingId} token={token} bookingId={selectedBookingId} admin/> :
+        requestedBookingId ? <p className={styles.empty} role="status">That rental is outside this account’s loaded history. Choose a listed rental.</p> : null}
     </>}
   </section>;
 }
@@ -144,6 +144,7 @@ export function AccountAdmin({
   const [selectedId, setSelectedIdState] = useState<string | null>(initialControlFocus?.accountId ?? null);
   function setSelectedId(id: string | null) {
     window.dispatchEvent(new Event("dbc:chat-scope-changing"));
+    setCardClaimShortcut(null);
     setSelectedIdState(id);
   }
   const [level, setLevel] = useState<Level>("automatic"),
@@ -177,6 +178,7 @@ export function AccountAdmin({
   const [rentalView, setRentalView] = useState<"history" | "actions">("history");
   const [managedRentalSelection, setManagedRentalSelection] = useState<{ accountId: string; bookingId: string } | null>(null);
   const [billingView, setBillingView] = useState<"payments" | "invoices" | "credits">("payments");
+  const [cardClaimShortcut, setCardClaimShortcut] = useState<{ accountId: string; bookingId: string } | null>(null);
   const [safetyView, setSafetyView] = useState<"notes" | "restriction">("notes");
   const [controlNotice, setControlNotice] = useState("");
   const [controlIntent, setControlIntent] = useState<{accountId:string; bookingId:string; selector:string; sequence:number; focusOnly?:boolean} | null>(null);
@@ -579,11 +581,8 @@ export function AccountAdmin({
   const activeRental = activeConversation?.bookingId
     ? detail?.rentals.find(rental => rental.id === activeConversation.bookingId) ?? null
     : null;
-  const cardClaimBookingId = activeConversation?.bookingId ?? (
-    initialControlFocus?.accountId === selected?.id && initialControlFocus?.controlId === "payments"
-      ? initialControlFocus.bookingId
-      : undefined
-  );
+  const cardClaimBookingId = activeConversation?.bookingId ??
+    (cardClaimShortcut?.accountId === selected?.id ? cardClaimShortcut?.bookingId : undefined);
   const upcomingRental = detail?.rentals
     .filter(rental => typeof rental.start === "number" && rental.start >= Date.now() && !["cancelled", "declined", "rejected", "expired", "failed"].includes(rental.status))
     .sort((left, right) => (left.start ?? 0) - (right.start ?? 0))[0] ?? null;
@@ -661,7 +660,10 @@ export function AccountAdmin({
         if (control.selector) setControlIntent({accountId:selected.id, bookingId:targetRental.id, selector:control.selector, focusOnly:control.focusOnly, sequence:Date.now()});
       }
     }
-    if (control.section === "billing" && (control.view === "payments" || control.view === "invoices" || control.view === "credits")) setBillingView(control.view);
+    if (control.section === "billing" && (control.view === "payments" || control.view === "invoices" || control.view === "credits")) {
+      if (control.view === "payments") setCardClaimShortcut(selected && targetBookingId ? { accountId: selected.id, bookingId: targetBookingId } : null);
+      setBillingView(control.view);
+    }
     if (control.section === "safety" && (control.view === "notes" || control.view === "restriction")) setSafetyView(control.view);
     setPanelClosed(false);
     setSection(control.section);
@@ -871,13 +873,13 @@ export function AccountAdmin({
             <button type="button" onClick={openMobileProfile}>Profile</button>
           </div>
           <nav className={styles.threadTabs} aria-label="Customer conversations" aria-description="Scroll horizontally to see every rental">
-            <button type="button" aria-pressed={!activeConversationId} onClick={() => { if (activeConversationId) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setActiveConversationId(null); }}>
+            <button type="button" aria-pressed={!activeConversationId} onClick={() => { if (activeConversationId) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setCardClaimShortcut(null); setActiveConversationId(null); }}>
               <span>Account support</span>
               {supportConversation?.unread ? <span>{supportConversation.unread}</span> : null}
             </button>
             {detail?.conversations.filter(thread => !!thread.bookingId).map(thread => {
               const rental = detail.rentals.find(row => row.id === thread.bookingId);
-              return <button key={thread.id} type="button" aria-pressed={activeConversationId === thread.id} onClick={() => { if (activeConversationId !== thread.id) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setActiveConversationId(thread.id); }}>
+              return <button key={thread.id} type="button" aria-pressed={activeConversationId === thread.id} onClick={() => { if (activeConversationId !== thread.id) window.dispatchEvent(new Event("dbc:chat-scope-changing")); setCardClaimShortcut(null); setActiveConversationId(thread.id); }}>
                 <span>{rental?.title ?? `Rental ${thread.bookingId!.slice(-8)}`}</span>
                 {thread.unread > 0 && <span>{thread.unread}</span>}
               </button>;

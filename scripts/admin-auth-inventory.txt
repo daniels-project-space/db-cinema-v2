@@ -168,6 +168,9 @@ call src/components/GearCard.tsx:analytics.track
 call src/components/HireProfessionals.tsx:catalog.categories
 call src/components/HireProfessionals.tsx:operators.list
 call src/components/HireProfessionals.tsx:operators.requestQuote
+call src/components/HomeApertureTransition.tsx:catalog.bestSellers
+call src/components/HomeApertureTransition.tsx:catalog.categories
+call src/components/HomeApertureTransition.tsx:catalog.listListings
 call src/components/HomeGearSearch.tsx:catalog.getListingBySlug
 call src/components/HomeGearSearch.tsx:catalog.searchHomeGear
 call src/components/IdVerify.tsx:didit
@@ -489,7 +492,9 @@ call src/components/rentals/RentalConversation.tsx:chat.resumeGaffer
 call src/components/rentals/RentalConversation.tsx:chat.send
 call src/components/rentals/RentalConversation.tsx:chatAttachments.availability
 call src/components/rentals/RentalConversation.tsx:emailInbox.adminThread
+call src/components/rentals/RentalConversation.tsx:emailInbox.rentalOwnerEmailTarget
 call src/components/rentals/RentalConversation.tsx:emailInbox.sendChatOwnerReply
+call src/components/rentals/RentalConversation.tsx:emailInbox.sendRentalOwnerEmail
 call src/components/rentals/RentalConversation.tsx:gaffer.ownerDrafts
 call src/components/rentals/RentalConversation.tsx:rentalChat.ackSendAttempt
 call src/components/rentals/RentalConversation.tsx:rentalChat.beginSendAttempt
@@ -1370,6 +1375,8 @@ export convex/emailInbox.ts:prepareReturnStatementEmail
 export convex/emailInbox.ts:reconcileGmailSent
 export convex/emailInbox.ts:recordResendDeliveryEvent
 export convex/emailInbox.ts:recordVerificationNotice
+export convex/emailInbox.ts:rentalOwnerEmailRecipientCurrent
+export convex/emailInbox.ts:rentalOwnerEmailTarget
 export convex/emailInbox.ts:replyContext
 export convex/emailInbox.ts:reserveChatOwnerReply
 export convex/emailInbox.ts:reserveCheckoutCartEmail
@@ -1382,6 +1389,7 @@ export convex/emailInbox.ts:sendChatOwnerReply
 export convex/emailInbox.ts:sendCheckoutCartEmail
 export convex/emailInbox.ts:sendGafferFollowUp
 export convex/emailInbox.ts:sendOwnerReply
+export convex/emailInbox.ts:sendRentalOwnerEmail
 export convex/emailMailer.ts:sendBusinessReply
 export convex/fencedMutations.ts:internalMutation
 export convex/fencedMutations.ts:mutation
@@ -1601,6 +1609,7 @@ export convex/lib/accountVerificationReady.ts:accountVerificationReady
 export convex/lib/activeExchangeLineReservations.ts:assertExchangeStockConservation
 export convex/lib/activeExchangeLineReservations.ts:planActiveExchangeLineReservations
 export convex/lib/additionRequestIdentity.ts:assertSameAdditionRequest
+export convex/lib/adminGafferModelText.ts:redactAdminGafferModelText
 export convex/lib/adminGoogleProvider.ts:adminGoogleProvider
 export convex/lib/adminLateLedger.ts:adminLateBillingLines
 export convex/lib/adminPush.ts:acknowledgeOwnerNotificationPage
@@ -1717,6 +1726,8 @@ export convex/lib/creditLedger.ts:creditDebit
 export convex/lib/creditLedger.ts:creditRemainingPence
 export convex/lib/creditLedger.ts:membershipCreditDebt
 export convex/lib/creditLedger.ts:usableCredit
+export convex/lib/deliveryPaymentMessage.ts:activeDeliveryPaymentUrl
+export convex/lib/deliveryPaymentMessage.ts:deliveryQuoteForPaymentMessage
 export convex/lib/deliveryPaymentMessage.ts:paymentLinkSafeMessage
 export convex/lib/deliverySettings.ts:deliveryPricingSettings
 export convex/lib/depositReturnReceipt.ts:depositReturnReceipt
@@ -1726,6 +1737,7 @@ export convex/lib/diditGuestClaimFence.ts:ACTIVE_DIDIT_VERIFICATION_STATES
 export convex/lib/diditGuestClaimFence.ts:DIDIT_SOURCE_SCAN_INCOMPLETE
 export convex/lib/diditGuestClaimFence.ts:findActiveDiditSource
 export convex/lib/diditGuestClaimFence.ts:guestDiditConflict
+export convex/lib/diditGuestClaimFence.ts:linkedPaidDiditSourceOpen
 export convex/lib/diditGuestClaimFence.ts:paidVerificationSourceOpen
 export convex/lib/diditGuestClaimFence.ts:recordGuestDiditFence
 export convex/lib/diditInboxCrypto.ts:chunkDiditInboxPayload
@@ -1915,6 +1927,7 @@ export convex/lib/rentalBillingLines.ts:rentalBillingLines
 export convex/lib/rentalCashTiming.ts:rentalCashTiming
 export convex/lib/rentalChat.ts:GAFFER_AUTO_RESUME_MS
 export convex/lib/rentalChat.ts:accountForToken
+export convex/lib/rentalChat.ts:activeChatNotificationPrompt
 export convex/lib/rentalChat.ts:enforceRenterMessageRate
 export convex/lib/rentalChat.ts:ownedBooking
 export convex/lib/rentalChat.ts:postRentalMessage
@@ -1953,6 +1966,7 @@ export convex/lib/rentalEmailQueue.ts:verificationConfirmationScheduleChanged
 export convex/lib/rentalExposure.ts:assertRenterExposure
 export convex/lib/rentalExposure.ts:attachRenterPerson
 export convex/lib/rentalExposure.ts:authorizeCheckoutRetryExposure
+export convex/lib/rentalExposure.ts:extensionExposureWindows
 export convex/lib/rentalExposure.ts:paidBookingExposureIssue
 export convex/lib/rentalExposure.ts:physicalAllocationValuePence
 export convex/lib/rentalExposure.ts:renterExposure

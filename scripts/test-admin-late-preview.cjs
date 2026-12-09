@@ -20,6 +20,18 @@ for(const line of lines)put('reservations',{bookingId:booking._id,listingId:list
   const tomorrow=load('src/lib/cancellationPolicy.ts').londonStartOfDay(Date.now())+86400000;
   const quoteArgs={token:process.env.ADMIN_TOKEN,bookingId:booking._id,lineItemIndexes:[1],lateDays:1,targetEnd:tomorrow,requestedReturnTime:'17:00',customFee:{description:'Additional handling',amountPence:250}};
   const quote=await extensions.adminLateQuote.handler({db},quoteArgs);assert.equal(quote.available,true,quote.reason);
+  const adminArgs={token:process.env.ADMIN_TOKEN,bookingId:booking._id,admin:true};
+  const originalDraft=(await extensions.state.handler({db},adminArgs)).adminLateDraftSnapshot;
+  assert.match(originalDraft,/^[a-f0-9]{64}$/,'The admin sees an opaque current booking snapshot');
+  assert.equal((await extensions.adminLateQuote.handler({db},{...quoteArgs,draftSnapshot:originalDraft})).available,true);
+  const oldLines=booking.lineItems;
+  await db.patch(booking._id,{lineItems:[oldLines[0],{...oldLines[1],returnTime:"18:00"}]});
+  const replacementDraft=(await extensions.state.handler({db},adminArgs)).adminLateDraftSnapshot;
+  assert.notEqual(replacementDraft,originalDraft,'Changing a line return slot advances the draft snapshot');
+  assert.equal(await extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id,draftSnapshot:originalDraft}),null,'An old subscription sees no preview of the new terms');
+  assert.equal((await extensions.adminLateQuote.handler({db},{...quoteArgs,draftSnapshot:originalDraft})).available,false,'A late quote rejects the old snapshot even before client subscriptions refresh');
+  assert.equal((await extensions.adminLateQuote.handler({db},{...quoteArgs,draftSnapshot:replacementDraft})).available,true,'A freshly reviewed draft can still get a quote');
+  await db.patch(booking._id,{lineItems:oldLines});
   const savedAccountId=booking.accountId;await db.patch(booking._id,{accountId:undefined});
   const guestQuote=await extensions.adminLateQuote.handler({db},quoteArgs);assert.equal(guestQuote.available,true,guestQuote.reason);assert.equal(guestQuote.offerSendAvailable,false);assert.match(guestQuote.offerUnavailableReason,/renter account/i);
   const guestPreview=await extensions.adminLatePreview.handler({db},{token:process.env.ADMIN_TOKEN,bookingId:booking._id,lineItemIndexes:[1]});assert.equal(guestPreview.offerSendAvailable,false);assert.match(guestPreview.offerUnavailableReason,/renter account/i);
@@ -110,6 +122,8 @@ for(const line of lines)put('reservations',{bookingId:booking._id,listingId:list
   const acceptArgs={token:'late-renter',requestId:created.requestId,expectedFingerprint:publicFingerprint,accepted:true};
   await assert.rejects(extensions.acceptAdminLateOffer.handler({db},acceptArgs),/sign in/i);
   put('sessions',{token:'late-renter',accountId:account._id,expiresAt:Date.now()+60000});
+  const renterView=await extensions.state.handler({db},{token:'late-renter',bookingId:booking._id});
+  assert.equal(Object.hasOwn(renterView,'adminLateDraftSnapshot'),false,'The new snapshot stays on the admin state response');
   const stranger=put('accounts',{email:'stranger@example.invalid'});put('sessions',{token:'late-stranger',accountId:stranger._id,expiresAt:Date.now()+60000});
   await assert.rejects(extensions.acceptAdminLateOffer.handler({db},{...acceptArgs,token:'late-stranger'}),/not available/i);
   await assert.rejects(extensions.acceptAdminLateOffer.handler({db},{...acceptArgs,expectedFingerprint:'tampered'}),/expired or changed/i);

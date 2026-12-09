@@ -4,6 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
+import { useConvex } from "convex/react";
+import { api } from "@cvx/_generated/api";
 import { HomeApertureArt } from "./HomeApertureArt";
 import irisStyles from "./HomeClosingAperture.module.css";
 import styles from "./HomeApertureTransition.module.css";
@@ -15,22 +17,30 @@ const TransitionContext = createContext<TransitionContextValue | null>(null);
 const CHARGE_MS = 2500;
 const REVEAL_MS = 2600;
 const REVEAL_EDGE_GAP_PX = 48;
+const CATALOGUE_WARM_MS = 12_000;
 
 export function HomeApertureTransitionProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
+  const convex = useConvex();
   const [phase, setPhase] = useState<TransitionPhase>("idle");
   const [origin, setOrigin] = useState<Origin>({ x: 0, y: 0, size: 132 });
   const [run, setRun] = useState(0);
   const phaseRef = useRef<TransitionPhase>("idle");
   const timers = useRef<number[]>([]);
-  const gearPrefetchStarted = useRef(false);
+  const gearWarmUntil = useRef(0);
   const clearTimers = useCallback(() => { timers.current.forEach(window.clearTimeout); timers.current = []; }, []);
   const setCurrentPhase = useCallback((next: TransitionPhase) => { phaseRef.current = next; setPhase(next); }, []);
   const prefetchGear = useCallback(() => {
-    if (!gearPrefetchStarted.current) {
-      gearPrefetchStarted.current = true;
+    const now = performance.now();
+    if (now >= gearWarmUntil.current) {
+      gearWarmUntil.current = now + CATALOGUE_WARM_MS;
       router.prefetch("/gear");
+      // The route shell does not start the client-side catalogue subscriptions.
+      // Keep these identical to the default GearCatalogueClient queries.
+      convex.prewarmQuery({ query: api.catalog.categories, args: {}, extendSubscriptionFor: CATALOGUE_WARM_MS });
+      convex.prewarmQuery({ query: api.catalog.listListings, args: {}, extendSubscriptionFor: CATALOGUE_WARM_MS });
+      convex.prewarmQuery({ query: api.catalog.bestSellers, args: { limit: 6 }, extendSubscriptionFor: CATALOGUE_WARM_MS });
     }
     if (!document.head.querySelector('link[data-home-gear-preload="poster"]')) {
       const poster = document.createElement("link");
@@ -41,7 +51,7 @@ export function HomeApertureTransitionProvider({ children }: { children: React.R
       poster.dataset.homeGearPreload = "poster";
       document.head.append(poster);
     }
-  }, [router]);
+  }, [convex, router]);
 
   const begin = useCallback((source?: HTMLElement | null) => {
     if (phaseRef.current !== "idle" && phaseRef.current !== "canceling") return;
@@ -109,7 +119,6 @@ export function HomeApertureTransitionProvider({ children }: { children: React.R
 
   useLayoutEffect(() => {
     if (phase === "idle") {
-      gearPrefetchStarted.current = false;
       delete document.body.dataset.apertureTransition;
       document.body.style.removeProperty("--aperture-main-x");
       document.body.style.removeProperty("--aperture-main-y");

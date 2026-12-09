@@ -17,7 +17,14 @@ function validFee(value: string) {
   return Number.isSafeInteger(pence) && pence >= 1 && pence <= 100000000;
 }
 
-export function AdminLateExtensionPreview({ token, bookingId, items }: { token: string; bookingId: string; items: Item[] }) {
+type LateOfferProps = { token: string; bookingId: string; items: Item[]; bookingSnapshot?: string };
+
+export function AdminLateExtensionPreview(props: LateOfferProps) {
+  const snapshot = props.bookingSnapshot ?? JSON.stringify(props.items);
+  return <LateOfferForm key={JSON.stringify([props.token, props.bookingId, snapshot])} {...props} />;
+}
+
+function LateOfferForm({ token, bookingId, items, bookingSnapshot }: LateOfferProps) {
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<number[] | null>(null);
   const [lateDays, setLateDays] = useState(1);
@@ -33,7 +40,7 @@ export function AdminLateExtensionPreview({ token, bookingId, items }: { token: 
   const request = useRef<{ fingerprint: string; key: string } | null>(null);
   const sendOffer = useAction((api as any).rentalExtensionPayments.sendLateOffer);
   const indexes = selected ?? items.map(item => item.index);
-  const preview = useQuery((api as any).rentalExtensions.adminLatePreview, open && indexes.length ? { token, bookingId: bookingId as any, lineItemIndexes: indexes } : "skip");
+  const preview = useQuery((api as any).rentalExtensions.adminLatePreview, open && indexes.length ? { token, bookingId: bookingId as any, lineItemIndexes: indexes, ...(bookingSnapshot ? {draftSnapshot:bookingSnapshot} : {}) } : "skip");
   const rates = preview?.oneDayRates ?? [];
   const manualRequired = rates.filter((rate: any) => rate.requiresManualRate);
   const manualReady = manualRequired.every((rate: any) => validFee(manualRates[rate.lineIndex] ?? "") && confirmedRates[rate.lineIndex]);
@@ -41,7 +48,7 @@ export function AdminLateExtensionPreview({ token, bookingId, items }: { token: 
   const hasCustom = !!description.trim() || !!fee.trim();
   const validCustom = !hasCustom || description.trim().length >= 3 && validFee(fee);
   const targetEnd = returnDate ? Date.parse(`${returnDate}T00:00:00Z`) : NaN;
-  const quote = useQuery((api as any).rentalExtensions.adminLateQuote, open && indexes.length && preview && manualReady && Number.isSafeInteger(targetEnd) && returnTime && validCustom ? { token, bookingId: bookingId as any, lineItemIndexes: indexes, lateDays, targetEnd, requestedReturnTime: returnTime, ...(manualRequired.length ? {manualRates:manualRequired.map((rate: any) => ({lineIndex:rate.lineIndex,dailyPence:Math.round(Number(manualRates[rate.lineIndex])*100),confirmed:true}))} : {}), ...(hasCustom ? {customFee:{description:description.trim(),amountPence:Math.round(Number(fee)*100)}} : {}) } : "skip");
+  const quote = useQuery((api as any).rentalExtensions.adminLateQuote, open && indexes.length && preview && manualReady && Number.isSafeInteger(targetEnd) && returnTime && validCustom ? { token, bookingId: bookingId as any, lineItemIndexes: indexes, lateDays, targetEnd, requestedReturnTime: returnTime, ...(bookingSnapshot ? {draftSnapshot:bookingSnapshot} : {}), ...(manualRequired.length ? {manualRates:manualRequired.map((rate: any) => ({lineIndex:rate.lineIndex,dailyPence:Math.round(Number(manualRates[rate.lineIndex])*100),confirmed:true}))} : {}), ...(hasCustom ? {customFee:{description:description.trim(),amountPence:Math.round(Number(fee)*100)}} : {}) } : "skip");
 
   async function sendQuote() {
     if (sending || !quote?.available || quote.offerSendAvailable !== true || typeof quote.quoteFingerprint !== "string" || !quote.quoteFingerprint || sentFingerprint === quote.quoteFingerprint) return;
@@ -75,6 +82,7 @@ export function AdminLateExtensionPreview({ token, bookingId, items }: { token: 
         <div><p className="text-xs text-white/75">Suggested late charge</p><p className="mt-1 text-sm font-semibold text-amber-100">{preview && manualReady && !rates.some((rate: any) => rate.missingReturnTime) ? formatGbp(suggestedOneDayPence * lateDays / 100) : "Review rates"}</p></div>
         <div className="flex items-center gap-2"><button type="button" aria-label="Remove one late day" disabled={lateDays <= 1} onClick={() => setLateDays(days => days - 1)} className="h-11 w-11 rounded-lg border border-white/15 disabled:opacity-30">−</button><span className="min-w-12 text-center text-xs">{lateDays} {lateDays === 1 ? "day" : "days"}</span><button type="button" aria-label="Add one late day" disabled={lateDays >= 30} onClick={() => setLateDays(days => days + 1)} className="h-11 w-11 rounded-lg border border-white/15 disabled:opacity-30">+</button></div>
       </div>
+      {preview === null && <p role="status" className="text-xs text-amber-200">Rental details changed. The late offer is being refreshed.</p>}
       {preview?.needsReconciliation && <p role="alert" className="text-xs text-amber-200">An existing late charge needs checking before another payment can be requested.</p>}
       {preview && !preview.overdue && <p className="text-xs text-white/50">The selected items are not currently overdue.</p>}
       <div className="grid gap-2 sm:grid-cols-2"><label className="text-xs text-white/60">New return date<input type="date" value={returnDate} onChange={event => setReturnDate(event.target.value)} className="mt-1 block w-full rounded-xl border border-white/10 bg-black/20 p-2 text-white" /></label><label className="text-xs text-white/60">Return time<select value={returnTime} onChange={event => setReturnTime(event.target.value)} className="mt-1 block w-full rounded-xl border border-white/10 bg-black/20 p-2 text-white"><option value="">Choose a time</option>{PICKUP_SLOTS.map(slot => <option key={slot} value={slot}>{slot}</option>)}</select></label></div>

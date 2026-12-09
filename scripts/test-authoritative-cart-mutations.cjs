@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { load } = require('./lib/rentalTestHarness.cjs');
-const { createAuthoritativeCartMutations } = load('src/lib/authoritativeCartMutations.ts');
+const { assertCartMutationCurrent, createAuthoritativeCartMutations } = load('src/lib/authoritativeCartMutations.ts');
 const { assertCheckoutPricingSnapshot, checkoutPaymentFingerprint } = load('src/lib/checkoutResume.ts');
 let basket = { revision:1, fingerprint:'first', snapshot:{items:[{key:'camera'},{key:'lens'}],promo:'PROMO',membership:null} };
 let installed = [], sequence = 0, calls = [];
@@ -52,5 +52,63 @@ const mutate = createAuthoritativeCartMutations({
   assert.equal(writeCount,0,'stale pricing never reaches a basket commit');
   const failing = createAuthoritativeCartMutations({prepare:async()=>({capability:'session',basket,items:[]}),execute:async()=>{throw Error('uncertain response')},line:item=>item,install:()=>{throw Error('must not install')},requestId:()=> 'failure-request'});
   await assert.rejects(()=>failing(()=>({items:[{key:'new'}],result:true})),/uncertain response/,'an uncertain commit must never install a guessed result');
+  let startPreparation, finishPreparation;
+  const preparing = new Promise(resolve => { startPreparation = resolve; });
+  const heldPreparation = new Promise(resolve => { finishPreparation = resolve; });
+  let preparations = 0;
+  let commits = [];
+  let activeTurn = 'old';
+  const deferred = createAuthoritativeCartMutations({
+    prepare: async () => {
+      if (++preparations === 1) {
+        startPreparation();
+        await heldPreparation;
+      }
+      return { capability: 'session', basket, items: basket.snapshot.items };
+    },
+    execute: async (_capability, revision, _requestId, command) => {
+      assert.equal(revision, basket.revision);
+      commits.push(command.snapshot.items.at(-1)?.key);
+      basket = { revision: revision + 1, fingerprint: String(revision + 1), snapshot: command.snapshot };
+      return { basket, items: basket.snapshot.items };
+    },
+    line: item => item,
+    install: () => {},
+    requestId: () => 'guarded-request',
+  });
+  const old = deferred(items => ({ items: [...items, { key: 'old' }], result: true }), () => activeTurn === 'old');
+  const oldRejected = assert.rejects(old, /request changed/i, 'Refreshing an earlier basket cannot write after interruption');
+  await preparing;
+  activeTurn = 'new';
+  const newer = deferred(items => ({ items: [...items, { key: 'new' }], result: true }), () => activeTurn === 'new');
+  finishPreparation();
+  await oldRejected;
+  assert.equal(await newer, true, 'An older cancellation does not poison the newer action in the same queue');
+  assert.deepEqual(commits, ['new']);
+
+  let startDispatch, finishDispatch;
+  const dispatchQueued = new Promise(resolve => { startDispatch = resolve; });
+  const heldDispatch = new Promise(resolve => { finishDispatch = resolve; });
+  let current = true;
+  const queuedDispatch = createAuthoritativeCartMutations({
+    prepare: async () => ({ capability: 'session', basket, items: basket.snapshot.items }),
+    execute: async (_capability, _revision, _requestId, _command, isCurrent) => {
+      startDispatch();
+      await heldDispatch;
+      assertCartMutationCurrent(isCurrent);
+      commits.push('obsolete queued dispatch');
+    },
+    line: item => item,
+    install: () => { throw Error('A cancelled dispatch cannot install a result'); },
+    requestId: () => 'queued-dispatch',
+  });
+  const dispatch = queuedDispatch(items => ({ items, result: true }), () => current);
+  const dispatchRejected = assert.rejects(dispatch, /request changed/i, 'The same guard must reach the transport queue');
+  await dispatchQueued;
+  current = false;
+  finishDispatch();
+  await dispatchRejected;
+  assert.deepEqual(commits, ['new'], 'An action cancelled while waiting to send never reaches the transport');
+
   console.log('PASS gated authoritative cart adapter: queued operations use fresh revisions and preserve basket fields.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

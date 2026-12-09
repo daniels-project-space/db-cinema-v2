@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {load,db,put}=require('./lib/rentalTestHarness.cjs');
+const {load,db,put,setMock,tables}=require('./lib/rentalTestHarness.cjs');
 const consent=load('convex/activeExchangeConsent.ts');
 const settlement=load('convex/activeExchangeSettlement.ts');
 const checkout=load('convex/activeExchangeCheckoutState.ts');
@@ -169,7 +169,39 @@ const args={token:'consent-renter',bookingId:booking._id,id:proposal._id,quoteSn
   const emailClaim=await exchangeInvoice.claimAdjustmentEmail.handler(ctx,{receiptId:invoice._id});
   assert.equal(emailClaim.recipientEmail,account.email);assert.equal(await exchangeInvoice.claimAdjustmentEmail.handler(ctx,{receiptId:invoice._id}),null,'the email claim cannot be concurrently reused');
   await assert.rejects(exchangeInvoice.markAdjustmentEmailSent.handler(ctx,{receiptId:invoice._id,claimAt:emailClaim.claimAt-1}),/expired/);
-  assert.equal(await exchangeInvoice.markAdjustmentEmailSent.handler(ctx,{receiptId:invoice._id,claimAt:emailClaim.claimAt}),true);
+  invoice.lastAttemptAt=0;
+  account.emailVerifiedAt=Date.now();
+  account.normalizedEmail=account.email;
+  put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
+  process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';
+  delete process.env.GMAIL_TRANSACTIONAL_ENABLED;
+  const mail=[];
+  setMock('./mailer',{sendBusinessMailTracked:async payload=>{mail.push(payload);return {sent:true,resendEmailId:'synthetic-exchange-invoice'};}});
+  const invoiceActions=load('convex/invoice.ts');
+  const emailInbox=load('convex/emailInbox.ts');
+  const invoiceWorker={...ctx,runMutation:(ref,args)=>(ref.startsWith('activeExchangeInvoice.')?exchangeInvoice:emailInbox)[ref.split('.').at(-1)].handler(ctx,args)};
+  const fetchBefore=global.fetch;
+  const pdf=Buffer.from('%PDF-1.4\nSynthetic exchange invoice\n%%EOF');
+  global.fetch=async (url,options)=>{
+    const parsed=new URL(url);
+    assert.equal(parsed.pathname,`/api/invoice/${booking._id}`);
+    assert.equal(parsed.searchParams.get('phase'),'active-exchange-adjustment');
+    assert.equal(parsed.searchParams.get('receiptId'),invoice._id);
+    assert.equal(options.headers['x-invoice-key'],process.env.INVOICE_SECRET);
+    return new Response(pdf,{headers:{'content-type':'application/pdf'}});
+  };
+  try{
+    assert.deepEqual(await invoiceActions.activeExchangeAdjustmentEmail.handler(invoiceWorker,{receiptId:invoice._id}),{sent:true});
+    assert.deepEqual(await invoiceActions.activeExchangeAdjustmentEmail.handler(invoiceWorker,{receiptId:invoice._id}),{sent:false});
+  }finally{global.fetch=fetchBefore;}
+  assert.equal(mail.length,1,'an accepted tracked invoice is not sent again');
+  assert.equal(mail[0].to,account.email);
+  assert.equal(mail[0].attachments[0].filename,`${invoice.documentNumber}.pdf`);
+  assert.deepEqual(Buffer.from(mail[0].attachments[0].content,'base64'),pdf);
+  assert(mail[0].html.includes(`/account?rental=${booking._id}#chat`));
+  const trackedInvoice=tables.get('email_messages').find(row=>row.providerId===mail[0].deliveryKey);
+  assert.equal(trackedInvoice?.bookingId,booking._id);
+  assert.equal(trackedInvoice?.state,'sent');
   assert.equal(await exchangeInvoice.markAdjustmentEmailSent.handler(ctx,{receiptId:invoice._id,claimAt:emailClaim.claimAt}),false);
   invoice.managerConversionReceipt='changed';assert.equal(await exchangeInvoice.adjustmentInvoiceData.handler(ctx,invoiceArgs),null,'invoice requires the exact manager conversion acknowledgment');invoice.managerConversionReceipt=managerConversion;
   paidAttempt.paymentIntentId='pi_other';assert.equal(await exchangeInvoice.adjustmentInvoiceData.handler(ctx,invoiceArgs),null,'invoice requires the exact paid attempt');paidAttempt.paymentIntentId='pi_fixture';

@@ -16,9 +16,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const workerPolicy = nextConfig.match(/"(worker-src [^"]+)"/)?.[1];
   assert(workerPolicy, 'production declares the policy for the phone-photo worker');
   const realHeic = fs.readFileSync(path.join(__dirname, 'fixtures', 'profile-photo.heic')).toString('base64');
-  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {AvatarUpload} from './src/components/account/AvatarUpload';createRoot(document.getElementById('root')).render(<AvatarUpload/>);`, resolveDir: root, loader: 'tsx' }, define: { 'process.env.NEXT_PUBLIC_CONVEX_URL': JSON.stringify('https://fixture.convex.cloud'), 'process.env.NEXT_PUBLIC_CONVEX_SITE_URL': JSON.stringify(`${avatarSite}/`) }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'mocks', setup(build) {
+  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import {createRoot} from 'react-dom/client';import {AvatarUpload} from './src/components/account/AvatarUpload';const root=createRoot(document.getElementById('root'));window.renderAvatar=()=>root.render(window.photoToken?<AvatarUpload/>:null);window.renderAvatar();`, resolveDir: root, loader: 'tsx' }, define: { 'process.env.NEXT_PUBLIC_CONVEX_URL': JSON.stringify('https://fixture.convex.cloud'), 'process.env.NEXT_PUBLIC_CONVEX_SITE_URL': JSON.stringify(`${avatarSite}/`) }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'mocks', setup(build) {
     build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|@\/components\/account\/AccountProvider|@\/lib\/chatImageCopy)$/ }, args => ({ path: args.path, namespace: 'mock' }));
-    build.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ loader: 'js', resolveDir: root, contents: args.path === 'convex/react' ? `export const useMutation=()=>async()=>{window.calls++;await new Promise(r=>setTimeout(r,100));if(window.fail)throw Error('failed')}` : args.path === '@cvx/_generated/api' ? `export const api={accounts:{setAvatar:'setAvatar'}}` : args.path === '@/lib/chatImageCopy' ? `import {createCleanChatImage as clean} from './src/lib/chatImageCopy';export const createCleanChatImage=async(...args)=>{if(window.realConvert)return clean(...args);if(window.failConvert)throw Error('unsupported');return new File(['converted'],'photo.png',{type:'image/png'})}` : `export const useAccount=()=>({token:'synthetic',me:{name:'Test Renter',email:'test@example.invalid',avatarUrl:'https://example.invalid/photo'}})` }));
+    build.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ loader: 'js', resolveDir: root, contents: args.path === 'convex/react' ? `export const useMutation=()=>async()=>{window.calls++;if(window.blockRemoval)await new Promise(resolve=>window.resumeAvatarRemoval=resolve);else await new Promise(r=>setTimeout(r,100));if(window.fail)throw Error('failed')}` : args.path === '@cvx/_generated/api' ? `export const api={accounts:{setAvatar:'setAvatar'}}` : args.path === '@/lib/chatImageCopy' ? `import {createCleanChatImage as clean} from './src/lib/chatImageCopy';export const createCleanChatImage=async(...args)=>{if(window.realConvert)return clean(...args);if(window.blockConvert)await new Promise(resolve=>window.resumeAvatarConversion=resolve);if(window.failConvert)throw Error('unsupported');return new File(['converted'],'photo.png',{type:'image/png'})}` : `export const useAccount=()=>({token:window.photoToken,me:{_id:window.photoToken,name:'Test Renter',email:'test@example.invalid',avatarUrl:'https://example.invalid/photo'}})` }));
   } }] });
   const server = http.createServer((request, response) => {
     response.setHeader('Content-Security-Policy', `script-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; ${workerPolicy}`);
@@ -27,7 +27,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       return response.end(fs.readFileSync(path.join(root, 'node_modules/heic-to/dist/csp/heic-to.min.js')));
     }
     if (request.url === '/bundle.js') return response.end(bundle.outputFiles[0].text);
-    response.end('<div id="root"></div><script>window.fail=true;window.calls=0;window.uploads=[];window.fetch=async(url,options)=>{window.uploads.push({url,type:options.headers["Content-Type"],bodyType:options.body.type});window.lastUpload=options.body;return {ok:true}}</script><script src="/bundle.js"></script>');
+    response.end('<div id="root"></div><script>window.photoToken="synthetic";window.fail=true;window.calls=0;window.uploads=[];window.fetch=async(url,options)=>{window.uploads.push({url,type:options.headers["Content-Type"],bodyType:options.body.type});window.lastUpload=options.body;window.lastUploadSignal=options.signal;if(window.blockUpload)await new Promise(resolve=>window.resumeAvatarUpload=resolve);return {ok:true}}</script><script src="/bundle.js"></script>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-avatar-'));
@@ -75,7 +75,29 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const image = await createImageBitmap(file);
       return [file.type, image.width, image.height];
     })()`), ['image/png', 64, 48], 'the upload contains a valid converted image');
-    console.log('PASS avatar removal, retry, and supported or unsupported phone-photo conversion in a synthetic browser.');
+    await client.evaluate(`window.realConvert=false;window.blockConvert=true;${choosePhonePhoto}`);await wait(100);
+    assert.equal(await client.evaluate("typeof window.resumeAvatarConversion"),"function");
+    await client.evaluate("window.photoToken='second-renter';window.renderAvatar()");await wait(100);
+    await client.evaluate("window.resumeAvatarConversion()");await wait(100);
+    assert.equal(await client.evaluate("window.uploads.length"),3,"A pending conversion must not upload to the previous account after switching");
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="profile-photo-saved"]')`),null);
+
+    await client.evaluate(`window.blockConvert=false;window.blockUpload=true;${choosePhonePhoto}`);await wait(100);
+    assert.equal(await client.evaluate("window.uploads.length"),4,"The new account can start its own upload");
+    assert.equal(await client.evaluate("window.lastUploadSignal.aborted"),false);
+    await client.evaluate("window.photoToken='third-renter';window.renderAvatar()");await wait(100);
+    assert.equal(await client.evaluate("window.lastUploadSignal.aborted"),true,"An account switch aborts a pending upload request");
+    await client.evaluate("window.blockUpload=false;window.resumeAvatarUpload()");await wait(100);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="profile-photo-saved"]')`),null,"A late upload receipt does not update the new renter");
+
+    await client.evaluate(`window.blockRemoval=true;window.fail=true;Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Remove').click()`);await wait(50);
+    await client.evaluate("window.photoToken='fourth-renter';window.renderAvatar()");await wait(50);
+    await client.evaluate("window.resumeAvatarRemoval()");await wait(100);
+    assert.equal(await client.evaluate(`document.querySelector('[role="alert"]')`),null,"A late removal failure does not affect the current renter");
+    await client.evaluate(choosePhonePhoto);await wait(120);
+    assert.equal(await client.evaluate("window.uploads.length"),5,"The current renter can upload normally after the prior work completes");
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="profile-photo-saved"]')?.textContent`),"Photo saved to your account.");
+    console.log('PASS avatar removal, retry, phone-photo conversion and session-scoped cancellation in a synthetic browser.');
   } finally {
     if (client) client.close(); if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once('exit', resolve)); chrome.kill(); await done; } server.close(); await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }

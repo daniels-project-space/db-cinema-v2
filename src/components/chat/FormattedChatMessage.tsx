@@ -20,6 +20,16 @@ export type FormattedChatLinkResolver = (
 
 const LINK_RE = /\[([^\]\n]+)\]\(((?:https?:\/\/|mailto:|javascript:|\/(?!\/)|\/\/)(?:[^\s()]|\([^()\s]*\))+)\)|(https?:\/\/[^\s<>"']+|mailto:[^\s<>"']+|javascript:[^\s<>"']+|(?<![\w.])\/(?!\/)[^\s<>"']+|\/\/[^\s<>"']+|[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/gi;
 const HEADING_RE = /^\s{0,3}(#{1,3})\s+(.+?)\s*#*\s*$/;
+const LIST_ITEM_RE = /^([ \t]*)(?:[-*•]\s+|(\d+)[.)]\s+)(.*)$/;
+
+function chatListItem(line: string | undefined) {
+  const match = line?.match(LIST_ITEM_RE);
+  return match ? {
+    indent: match[1].replace(/\t/g, "    ").length,
+    number: match[2] === undefined ? undefined : Number(match[2]),
+    text: match[3],
+  } : null;
+}
 
 function isStandaloneActionLine(text: string) {
   const links = new RegExp(LINK_RE.source, LINK_RE.flags);
@@ -230,6 +240,42 @@ export function FormattedChatMessage({
   const seenLinks = new Set<string>();
   let index = 0;
 
+  function nextListItem() {
+    let line = index;
+    while (line < lines.length && !lines[line].trim()) line += 1;
+    const item = chatListItem(lines[line]);
+    return item ? { item, line } : null;
+  }
+
+  function renderList(first: NonNullable<ReturnType<typeof chatListItem>>, depth = 0): ReactNode {
+    const start = index;
+    const ordered = first.number !== undefined;
+    const items: ReactNode[] = [];
+    let item = first;
+    while (true) {
+      const line = index++;
+      const nodes = inlineNodes(item.text, `item-${line}`, resolveLink, linkMode, actionClassName, inlineClassName, seenLinks, isStandaloneActionLine(item.text.trim()));
+      const children: ReactNode[] = [];
+      let next = nextListItem();
+      while (next && next.item.indent > first.indent) {
+        index = next.line;
+        const child = renderList(next.item, depth + 1);
+        if (child) children.push(child);
+        next = nextListItem();
+      }
+      if (children.length || nodes.some((node) => typeof node !== "string" || node.trim().length > 0)) {
+        items.push(<li key={`item-${line}`} value={item.number} className={depth === 0 ? "min-w-0 border-b border-white/[.07] py-2 pl-0.5 last:border-0 [overflow-wrap:anywhere]" : "min-w-0 py-1 [overflow-wrap:anywhere]"}>{nodes}{children}</li>);
+      }
+      if (!next || next.item.indent !== first.indent || (next.item.number !== undefined) !== ordered) break;
+      index = next.line;
+      item = next.item;
+    }
+    if (!items.length) return null;
+    const List = ordered ? "ol" : "ul";
+    const spacing = depth === 0 ? "rounded-xl border border-white/10 bg-black/15 py-1 pl-8 pr-3" : depth <= 2 ? "mt-1 pl-5" : "mt-1 list-inside";
+    return <List key={`list-${start}`} className={`${ordered ? "list-decimal" : "list-disc"} ${spacing} marker:text-[#e1b97f]`}>{items}</List>;
+  }
+
   while (index < lines.length) {
     const line = lines[index];
     if (!line.trim()) {
@@ -246,32 +292,16 @@ export function FormattedChatMessage({
       continue;
     }
 
-    const listItem = line.match(/^\s*(?:[-*•]\s+|\d+[.)]\s+)(.*)$/);
+    const listItem = chatListItem(line);
     if (listItem) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const items: { text: string; line: number; number?: number }[] = [];
-      while (index < lines.length) {
-        const current = lines[index].match(/^\s*(?:([-*•])\s+|(\d+)[.)]\s+)(.*)$/);
-        if (!current || Boolean(current[2]) !== ordered) break;
-        items.push({ text: current[3], line: index, number: current[2] === undefined ? undefined : Number(current[2]) });
-        index += 1;
-      }
-      const List = ordered ? "ol" : "ul";
-      const renderedItems = items.map((item) => ({
-        ...item,
-        nodes: inlineNodes(item.text, `item-${item.line}`, resolveLink, linkMode, actionClassName, inlineClassName, seenLinks, isStandaloneActionLine(item.text.trim())),
-      })).filter((item) => item.nodes.some((node) => typeof node !== "string" || node.trim().length > 0));
-      if (renderedItems.length) {
-        blocks.push(<List key={`list-${items[0]?.line ?? index}`} className={`${ordered ? "list-decimal" : "list-disc"} rounded-xl border border-white/10 bg-black/15 py-1 pl-8 pr-3 marker:text-[#e1b97f]`}>
-          {renderedItems.map((item) => <li key={`item-${item.line}`} value={item.number} className="min-w-0 border-b border-white/[.07] py-2 pl-0.5 last:border-0 [overflow-wrap:anywhere]">{item.nodes}</li>)}
-        </List>);
-      }
+      const list = renderList(listItem);
+      if (list) blocks.push(list);
       continue;
     }
 
     const paragraph: { text: string; line: number }[] = [];
     while (index < lines.length && lines[index].trim()) {
-      if (index > 0 && /^\s*(?:[-*•]\s+|\d+[.)]\s+)/.test(lines[index])) break;
+      if (chatListItem(lines[index])) break;
       if (HEADING_RE.test(lines[index])) break;
       paragraph.push({ text: lines[index], line: index });
       index += 1;

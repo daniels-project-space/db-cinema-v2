@@ -40,6 +40,7 @@ import { useCreditBalance } from "@/components/account/useCreditBalance";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { GuestRentalRecovery } from "@/components/account/GuestRentalRecovery";
 import { canSwitchRenterConversation } from "@/lib/chatSwitchGuard";
+import { SAVED_SHOOT_LISTS_PATH } from "@/lib/siteNavigation";
 
 export default function AccountPage() {
   const account = useAccount();
@@ -346,11 +347,14 @@ function Dashboard() {
   function openRentalChat(bookingId?: string | null) {
     if (!canSwitchRenterConversation()) return;
     const url = new URL(window.location.href);
+    const alreadyInMessages = url.hash.toLowerCase() === "#chat";
     url.searchParams.delete("rental");
     url.searchParams.delete("conversation");
     if (bookingId === "general") url.searchParams.set("conversation", "general");
     else if (bookingId) url.searchParams.set("rental", bookingId);
-    window.history.replaceState(window.history.state, "", url);
+    url.hash = "chat";
+    if (alreadyInMessages) window.history.replaceState(window.history.state, "", url);
+    else window.history.pushState(window.history.state, "", url);
     setChatBooking(bookingId ?? null);
     navigateToTab("chat");
     lastSafeAccountUrl.current = window.location.href;
@@ -385,20 +389,23 @@ function Dashboard() {
     const openCredit = () => openCreditSection("credits");
     const openFavourites=()=>{setTab("rentals");requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!["#favorites","#favourites"].includes(window.location.hash.toLowerCase()))return;const target=document.getElementById("favorites");if(target){target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("h2")?.focus({preventScroll:true})}}))};
     const openProfileSection=(section:"membership"|"security")=>{setTab("profile");if(window.location.hash!==`#${section}`)window.location.hash=section;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(window.location.hash.toLowerCase()!==`#${section}`)return;const target=document.getElementById(`profile-${section}`) as HTMLDetailsElement|null;if(target){target.open=true;target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("summary")?.focus({preventScroll:true})}}))};
-    const openFromHash = () => {
+    const openFromLocation = () => {
+      const currentUrl = window.location.href;
+      if (currentUrl === lastSafeAccountUrl.current) return;
       const section=window.location.hash.slice(1).toLowerCase();
-      if (activeTab.current === "chat" && lastSafeAccountUrl.current && window.location.href !== lastSafeAccountUrl.current && !canSwitchRenterConversation()) {
+      if (activeTab.current === "chat" && lastSafeAccountUrl.current && !canSwitchRenterConversation()) {
         window.history.replaceState(window.history.state, "", lastSafeAccountUrl.current);
         return;
       }
-      lastSafeAccountUrl.current = window.location.href;
+      lastSafeAccountUrl.current = currentUrl;
       if (section === "credits" || section === "credit-history") {
         setTab(section === "credits" ? "rentals" : "invoices");
         focusCreditSection(section);
       }
       if(section==="favorites"||section==="favourites")openFavourites();
       if(section==="membership"||section==="security")openProfileSection(section);
-      else if(section==="plans")navigateToTab("rentals");
+      else if(section==="plans")window.location.replace(SAVED_SHOOT_LISTS_PATH);
+      else if (!section) setTab("rentals");
       else if (["rentals", "calendar", "invoices", "chat", "profile"].includes(section)) setTab(section as typeof tab);
       if (window.location.hash.replace("#", "").toLowerCase() === "chat") {
         setTab("chat");
@@ -409,7 +416,7 @@ function Dashboard() {
         else setChatBooking(new URLSearchParams(window.location.search).get("conversation")==="general" ? "general" : null);
       }
     };
-    openFromHash();
+    openFromLocation();
     const currentUrl = new URL(window.location.href);
     const legacyTab = currentUrl.searchParams.get("tab");
     if (legacyTab === "membership" || legacyTab === "security") {
@@ -441,10 +448,11 @@ function Dashboard() {
       } catch { return; }
     };
     window.addEventListener("dbc:open-account-credit",openCredit);
-    window.addEventListener("hashchange", openFromHash);
+    window.addEventListener("hashchange", openFromLocation);
+    window.addEventListener("popstate", openFromLocation);
     window.addEventListener("dbc:open-rental-chat", openChat);
     navigator.serviceWorker?.addEventListener("message", fromPush);
-    return () => { window.removeEventListener("dbc:open-account-credit",openCredit);window.removeEventListener("hashchange", openFromHash); window.removeEventListener("dbc:open-rental-chat", openChat); navigator.serviceWorker?.removeEventListener("message", fromPush); };
+    return () => { window.removeEventListener("dbc:open-account-credit",openCredit); window.removeEventListener("hashchange", openFromLocation); window.removeEventListener("popstate", openFromLocation); window.removeEventListener("dbc:open-rental-chat", openChat); navigator.serviceWorker?.removeEventListener("message", fromPush); };
   }, []);
 
   async function save() {

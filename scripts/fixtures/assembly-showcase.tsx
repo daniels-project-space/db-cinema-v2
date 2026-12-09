@@ -13,6 +13,7 @@ const listing = (id: string, title: string, daily: number) => ({
 function Fixture() {
   const params = new URLSearchParams(location.search);
   const [loading, setLoading] = useState(params.has('loading'));
+  const [wirelessMicAvailable, setWirelessMicAvailable] = useState(false);
   const listings = loading || params.has('empty')
     ? []
     : [listing('camera-low', 'Sony A7 III body', 55), listing('camera-high', 'Sony FX3 body', 180)];
@@ -23,7 +24,15 @@ function Fixture() {
       { ...listing('mic', 'RØDE Wireless Pro mic', 15), itemType: 'wireless-mic', category: 'Audio' },
     );
   }
+  if (params.has('wireless-brief') && !loading) {
+    listings.push(
+      { ...listing('studio-light', 'Nanlite studio light', 20), itemType: 'light', category: 'Lighting' },
+      { ...listing('recorder', 'Zoom H6 recorder', 5), itemType: 'recorder', category: 'Audio' },
+    );
+    if (wirelessMicAvailable) listings.push({ ...listing('mic', 'RØDE Wireless Pro mic', 15), itemType: 'wireless-mic', category: 'Audio' });
+  }
   (window as any).__setAssemblyLoading = setLoading;
+  (window as any).__setWirelessMicAvailable = setWirelessMicAvailable;
   return <AssemblyShowcase listings={listings as any} loading={loading} />;
 }
 

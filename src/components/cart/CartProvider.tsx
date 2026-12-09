@@ -34,7 +34,7 @@ import { recoveryConsentVersion } from "../../../shared/recoveryConsentVersion";
 import { recoveryBasketSnapshot, recoveryBasketVersion } from "../../../shared/recoveryBasketVersion";
 import { assertCheckoutPricingSnapshot, checkoutBasketFingerprint, checkoutPaymentFingerprint } from "@/lib/checkoutResume";
 import { createCartMutationQueue } from "@/lib/cartMutationQueue";
-import { createAuthoritativeCartMutations } from "@/lib/authoritativeCartMutations";
+import { assertCartMutationCurrent, createAuthoritativeCartMutations } from "@/lib/authoritativeCartMutations";
 import { hydrateVersionedBasket } from "@/lib/hydrateVersionedBasket";
 import { ensureVersionedBasketSession, existingVersionedBasketCapability } from "@/lib/versionedBasketSession";
 import { readLegacyBasketState, runLegacyFencedBasketOperation } from "@/lib/guestBasketLegacyFence";
@@ -85,13 +85,13 @@ type CartCtx = {
   setMembership: (selection: MembershipSelection | null) => void;
   items: CartItem[];
   add: (item: Omit<CartItem, "key">) => boolean;
-  addAsync: (item: Omit<CartItem, "key">) => Promise<boolean>;
+  addAsync: (item: Omit<CartItem, "key">, isCurrent?: () => boolean) => Promise<boolean>;
   addMany: (items: Omit<CartItem, "key">[]) => boolean;
-  addManyAsync: (items: Omit<CartItem, "key">[]) => Promise<boolean>;
+  addManyAsync: (items: Omit<CartItem, "key">[], isCurrent?: () => boolean) => Promise<boolean>;
   replace: (items: CartItem[]) => void;
   replaceAsync: (items: CartItem[], options?: { clearMembership?: boolean }) => Promise<void>;
   switchItem: (key: string, item: Omit<CartItem, "key">, expected?: string) => void;
-  switchItemAsync: (key: string, item: Omit<CartItem, "key">, expected?: string) => Promise<void>;
+  switchItemAsync: (key: string, item: Omit<CartItem, "key">, expected?: string, isCurrent?: () => boolean) => Promise<void>;
   switchSet: (expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => void;
   switchSetAsync: (expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => Promise<void>;
   addReplacement: (expected: string, sourceKey: string, replacement: Omit<CartItem, "key">) => void;
@@ -115,13 +115,13 @@ type CartCtx = {
   setRecoveryFollowupConsent: (enabled: boolean) => void;
   resolveRecoveryConflict: () => void;
   remove: (key: string) => void;
-  removeAsync: (key: string) => Promise<void>;
-  removeManyAsync: (keys: string[], expected?: ScopedCartSnapshot) => Promise<void>;
+  removeAsync: (key: string, isCurrent?: () => boolean) => Promise<void>;
+  removeManyAsync: (keys: string[], expected?: ScopedCartSnapshot, isCurrent?: () => boolean) => Promise<void>;
   clear: () => void;
   clearAsync: () => Promise<void>;
   loadVersionedBasket: (capability: string, options?: { restoreMembership?: boolean }) => Promise<{ basket: VersionedBasket; items: CartItem[] }>;
   prepareVersionedBasket: (options?: { restoreMembership?: boolean }) => Promise<{ capability: string; basket: VersionedBasket; items: CartItem[] }>;
-  executeVersionedBasket: (capability: string, revision: number, requestId: string, command: VersionedCommand) => Promise<{ basket: VersionedBasket; items: CartItem[] }>;
+  executeVersionedBasket: (capability: string, revision: number, requestId: string, command: VersionedCommand, isCurrent?: () => boolean) => Promise<{ basket: VersionedBasket; items: CartItem[] }>;
   clearIfCheckoutFingerprint: (expectedBasket: string) => boolean;
   clearIfCheckoutFingerprintAsync: (expectedBasket: string, isCurrent: () => boolean, sessionId: string) => Promise<boolean>;
   has: (listingId: string) => boolean;
@@ -131,7 +131,7 @@ type CartCtx = {
   depositTotal: number | null;
   promo: string | null;
   setPromo: (code: string | null) => void;
-  setPromoAsync: (code: string | null) => Promise<void>;
+  setPromoAsync: (code: string | null, isCurrent?: () => boolean) => Promise<void>;
   isOpen: boolean;
   open: () => void;
   close: () => void;
@@ -348,7 +348,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
     const result = acceptMatchingBaseline(await loadVersionedBasket(capability, options));
     return { capability, ...result };
   }, [hydrated, account.loading, account.token, account.me, loadVersionedBasket, readAccountBasket, executeAccountBasket]);
-  const executeVersionedBasket = useCallback((capability: string, revision: number, requestId: string, command: VersionedCommand) => mutationQueue.current!(async () => {
+  const executeVersionedBasket = useCallback((capability: string, revision: number, requestId: string, command: VersionedCommand, isCurrent?: () => boolean) => mutationQueue.current!(async () => {
+    assertCartMutationCurrent(isCurrent);
     if (account.loading || (account.token && (!account.me || capability !== "")) || (!account.token && !capability)) throw Error("Your basket account is not ready.");
     let committed: VersionedBasket;
     try {
@@ -765,15 +766,20 @@ export function CartProvider({ children }: { children: ReactNode }) {
       }
     }
   }, []);
-  const authoritativeMutation = <Result,>(operation: (items: CartItem[], snapshot: VersionedBasket["snapshot"]) => { items: CartItem[]; result: Result; unchanged?: boolean; clearBasket?: boolean; clearMembership?: boolean; promo?: string | null }) => createAuthoritativeCartMutations<VersionedLine, CartItem, VersionedBasket["snapshot"]["membership"]>({
+  const authoritativeMutation = <Result,>(operation: (items: CartItem[], snapshot: VersionedBasket["snapshot"]) => { items: CartItem[]; result: Result; unchanged?: boolean; clearBasket?: boolean; clearMembership?: boolean; promo?: string | null }, isCurrent?: () => boolean) => createAuthoritativeCartMutations<VersionedLine, CartItem, VersionedBasket["snapshot"]["membership"]>({
     prepare: () => prepareVersionedBasket({ restoreMembership: false }),
     execute: executeVersionedBasket,
     line: item => ({ key: item.key, listingId: item.listingId, start: item.start, end: item.end, ...(item.pickupTime ? { pickupTime: item.pickupTime } : {}), ...(item.returnTime ? { returnTime: item.returnTime } : {}), ...(item.offerType ? { offerType: item.offerType } : {}) }),
     install: result => { latestItems.current = result.items; setItems(result.items); latestPromo.current = result.basket.snapshot.promo; setPromoState(result.basket.snapshot.promo); if (!result.basket.snapshot.membership) setMembership(null); },
     requestId: () => crypto.randomUUID(),
     enqueue: authoritativeQueue.current!,
-  })(operation);
-  const setPromoAsync = useCallback((code: string | null) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({ items, promo: code, result: undefined })) : mutationQueue.current!(() => setPromo(code)), [setPromo, prepareVersionedBasket, executeVersionedBasket]);
+  })(operation, isCurrent);
+  const setPromoAsync = useCallback((code: string | null, isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER
+    ? authoritativeMutation(items => ({ items, promo: code, result: undefined }), isCurrent)
+    : mutationQueue.current!(() => {
+        assertCartMutationCurrent(isCurrent);
+        setPromo(code);
+      }), [setPromo, prepareVersionedBasket, executeVersionedBasket]);
   const replaceAsync = useCallback((items: CartItem[], options?: { clearMembership?: boolean }) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(() => ({ items, promo:null, clearMembership:options?.clearMembership, result:undefined })) : mutationQueue.current!(() => { replace(items); if (options?.clearMembership) setMembership(null); }), [replace, prepareVersionedBasket, executeVersionedBasket]);
 
   const addMany = useCallback(
@@ -802,12 +808,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [track, refreshStoredBasket],
   );
   const add = useCallback((item: Omit<CartItem, "key">) => addMany([item]), [addMany]);
-  const addManyAsync = useCallback((incoming: Omit<CartItem, "key">[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
-    const plan = planCartAdditions(items, incoming);
-    if (!plan.ok) return { items, result: false, unchanged: true };
-    return { items: [...items, ...plan.lines], result: true };
-  }) : mutationQueue.current!(() => addMany(incoming)), [addMany, prepareVersionedBasket, executeVersionedBasket]);
-  const addAsync = useCallback((item: Omit<CartItem, "key">) => addManyAsync([item]), [addManyAsync]);
+  const addManyAsync = useCallback((incoming: Omit<CartItem, "key">[], isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER
+    ? authoritativeMutation(items => {
+        const plan = planCartAdditions(items, incoming);
+        if (!plan.ok) return { items, result: false, unchanged: true };
+        return { items: [...items, ...plan.lines], result: true };
+      }, isCurrent)
+    : mutationQueue.current!(() => {
+        assertCartMutationCurrent(isCurrent);
+        return addMany(incoming);
+      }), [addMany, prepareVersionedBasket, executeVersionedBasket]);
+  const addAsync = useCallback((item: Omit<CartItem, "key">, isCurrent?: () => boolean) => addManyAsync([item], isCurrent), [addManyAsync]);
 
   const switchItem = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string) => {
     if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
@@ -833,14 +844,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
     setMembership(null);
     setToast("Replacement set added — your rental dates are unchanged");
   }, [refreshStoredBasket]);
-  const switchItemAsync = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
+  const switchItemAsync = useCallback((key: string, replacement: Omit<CartItem, "key">, expected?: string, isCurrent?: () => boolean) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
     if (expected !== undefined) assertReplacementSnapshot(items, expected);
     const original = items.find(item => item.key === key);
     if (!original || original.start !== replacement.start || original.end !== replacement.end || original.pickupTime !== replacement.pickupTime || original.returnTime !== replacement.returnTime) throw Error("Your basket changed. Choose an alternative for the current dates.");
     if (items.some(item => item.key !== key && item.listingId === replacement.listingId && item.start === replacement.start && item.end === replacement.end && item.pickupTime === replacement.pickupTime && item.returnTime === replacement.returnTime)) throw Error("That alternative is already in your basket for these dates.");
     const nextKey = `${replacement.listingId}|${replacement.start}|${replacement.days}||${replacement.pickupTime??""}|${replacement.returnTime??""}`;
     return {items:items.map(item=>item.key===key?{...replacement,key:nextKey}:item),result:undefined,clearMembership:true};
-  }) : mutationQueue.current!(() => switchItem(key,replacement,expected)), [switchItem, prepareVersionedBasket, executeVersionedBasket]);
+  }, isCurrent) : mutationQueue.current!(() => {
+    assertCartMutationCurrent(isCurrent);
+    switchItem(key, replacement, expected);
+  }), [switchItem, prepareVersionedBasket, executeVersionedBasket]);
   const switchSetAsync = useCallback((expected: string, keys: string[], replacements: Omit<CartItem, "key">[]) => AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => ({items:switchCartSet(items,expected,keys,replacements.map(item=>({...item,key:`${item.listingId}|${item.start}|${item.days}|${crypto.randomUUID()}`}))),result:undefined,clearMembership:true})) : mutationQueue.current!(() => switchSet(expected,keys,replacements)), [switchSet, prepareVersionedBasket, executeVersionedBasket]);
   const duplicateItem = useCallback((key: string) => {
     if (!refreshStoredBasket()) return;
@@ -870,7 +884,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
     latestItems.current = next;
     setItems(next);
   }, [refreshStoredBasket]);
-  const removeManyAsync = useCallback((keys: string[], expected?: ScopedCartSnapshot) => {
+  const removeManyAsync = useCallback((keys: string[], expected?: ScopedCartSnapshot, isCurrent?: () => boolean) => {
     const removeKeys = (items: CartItem[]) => {
       if (expected) {
         if (latestCheckoutScope.current !== expected.scope) throw Error("Your checkout session changed. Review your basket and try again.");
@@ -882,14 +896,15 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return AUTHORITATIVE_CART_MUTATION_CUTOVER ? authoritativeMutation(items => {
       const next = removeKeys(items);
       return { items: next, result: undefined, unchanged: next.length === items.length };
-    }) : mutationQueue.current!(() => {
+    }, isCurrent) : mutationQueue.current!(() => {
+      assertCartMutationCurrent(isCurrent);
       if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Review it and try again.");
       const next = removeKeys(latestItems.current);
       latestItems.current = next;
       setItems(next);
     });
   }, [prepareVersionedBasket, executeVersionedBasket, refreshStoredBasket]);
-  const removeAsync = useCallback((key: string) => removeManyAsync([key]), [removeManyAsync]);
+  const removeAsync = useCallback((key: string, isCurrent?: () => boolean) => removeManyAsync([key], undefined, isCurrent), [removeManyAsync]);
   const updateDates = useCallback((key: string, start: string, end: string, total: number, pickupTime?: string, returnTime?: string, notice?: string, options?: DateUpdateOptions) => {
     if (!refreshStoredBasket()) throw Error("Your saved basket could not be refreshed. Check the dates again.");
     const current = latestItems.current;

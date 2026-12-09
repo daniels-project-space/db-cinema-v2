@@ -2,6 +2,7 @@ import { queueRenterNotification, renterPushNotice } from "./renterPush";
 import { acknowledgeOwnerNotificationPage, queueOwnerNotification } from "./adminPush";
 import { rentalOwnedByAccount } from "./rentalAccount";
 import { internal } from "../_generated/api";
+import type { Doc } from "../_generated/dataModel";
 import { bookingHasCaseArchive } from "./chatCaseArchive";
 import { reopenThreadAttachmentRetention } from "./supportAttachmentRetention";
 
@@ -48,6 +49,11 @@ export async function rentalThread(ctx: any, accountId: any, bookingId?: any) {
     )
     .first();
 }
+export function activeChatNotificationPrompt(thread?: Pick<Doc<"chat_threads">, "notificationPromptMessageId" | "gafferProviderFailureFirstMessageId"> | null) {
+  const anchor = thread?.notificationPromptMessageId;
+  return anchor === thread?.gafferProviderFailureFirstMessageId ? undefined : anchor;
+}
+
 export async function scheduleGafferAutoResume(ctx: any, accountId: any, bookingId?: any) {
   let thread = await rentalThread(ctx, accountId, bookingId);
   if (!thread?.escalated) return;
@@ -120,7 +126,7 @@ export async function postRentalMessage(
   let threadId=thread?._id;
   const patch = {
     ...(a.sender === "renter" && !thread?.firstRenterMessageId ? { firstRenterMessageId: firstExistingRenterMessage?._id ?? id } : {}),
-    ...(a.sender === "owner" && thread?.firstRenterMessageId && !thread.notificationPromptMessageId ? { notificationPromptMessageId: id } : {}),
+    ...(a.sender === "owner" && thread?.firstRenterMessageId && !activeChatNotificationPrompt(thread) ? { notificationPromptMessageId: id } : {}),
     ...reopenThreadAttachmentRetention(thread, clock),
     caseArchivedAt: thread?.caseArchivedAt ?? (caseArchived ? now : undefined),
     updatedAt: now,

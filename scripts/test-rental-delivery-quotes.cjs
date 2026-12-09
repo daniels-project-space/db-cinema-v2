@@ -342,6 +342,29 @@ async function assertPendingSwapBlocksQuoteAction() {
       assert.equal(timedQuote.acceptedAt, undefined, "stale delivery terms do not start payment or reserve credit");
     }
   }
+  const unknownAfterQuote = makeBooking();
+  const earlierClockQuote = await prepare(unknownAfterQuote, "return-became-explicitly-unknown", "round_trip");
+  unknownAfterQuote.lineItems[0].returnTime = null;
+  const unknownQuoteState = await state.customerQuote.handler(context, { token: account.sessionToken, id: earlierClockQuote._id });
+  assert.equal(unknownQuoteState.items[0].returnTime, null, "The renter sees that the recorded return time needs confirmation");
+  assert.equal(unknownQuoteState.stale, true, "The previously quoted return slot is no longer authoritative");
+  await assert.rejects(state.accept.handler(context, { token: account.sessionToken, id: earlierClockQuote._id, accepted: true }), /rental changed/i,
+    "An explicit unknown return time cannot inherit the old booking-level clock at acceptance");
+  assert.equal(earlierClockQuote.acceptedAt, undefined);
+
+  const paymentWithChangedClock = makeBooking();
+  const openClockQuote = await prepare(paymentWithChangedClock, "open-delivery-clock-changed", "round_trip");
+  const acceptedClockQuote = await state.accept.handler(context, { token: account.sessionToken, id: openClockQuote._id, accepted: true });
+  await state.bindSession.handler(context, {id:openClockQuote._id,sessionId:"cs_test_delivery_clock_change",url:"https://checkout.stripe.com/c/pay/cs_test_delivery_clock_change",sessionParams:checkoutParams(acceptedClockQuote)});
+  paymentWithChangedClock.lineItems[0].returnTime = null;
+  const changedClockState = await state.customerQuote.handler(context, { token: account.sessionToken, id: openClockQuote._id });
+  assert.equal(changedClockState.stale, true);
+  assert.equal(changedClockState.paymentUrl, undefined, "A stale payment link disappears from the delivery card");
+  await assert.rejects(state.markPaid.handler(context, {id:openClockQuote._id,sessionId:"cs_test_delivery_clock_change",paymentIntentId:"pi_test_delivery_clock_change",amountPence:4400}), /rental changed/i,
+    "A paid provider event cannot silently apply a stale delivery schedule");
+  assert.equal(paymentWithChangedClock.activeDeliveryQuoteId,openClockQuote._id,"The payment lock stays attached for reconciliation");
+  assert.equal(paymentWithChangedClock.fulfilment,"pickup");
+
   const previouslyUntimed = makeBooking();
   const previouslyUntimedQuote = await prepare(previouslyUntimed, "previously-untimed-delivery");
   previouslyUntimed.lineItems[0].pickupTime = "09:00";
@@ -459,6 +482,17 @@ async function assertPendingSwapBlocksQuoteAction() {
     },
   };
   const createAdminQuote = load("convex/rentalDelivery.ts").createQuote;
+  const explicitlyUnscheduled = makeBooking();
+  explicitlyUnscheduled.lineItems[0].returnTime = null;
+  let unknownClockPriceCalls = 0;
+  const noKnownClockQuoteContext = { ...adminQuoteContext, runAction: async (...args) => { unknownClockPriceCalls++; return adminQuoteContext.runAction(...args); } };
+  await assert.rejects(createAdminQuote.handler(noKnownClockQuoteContext, {
+    token: process.env.ADMIN_TOKEN, bookingId: explicitlyUnscheduled._id, requestId: "explicit-unknown-return-quote",
+    deliveryLegs: "round_trip", deliveryAddress: "10 Example Street, London, WC2N 5EJ",
+  }), /confirm.*handover/i, "The admin action does not quote courier collection at a time that the rental explicitly marks unknown");
+  assert.equal(unknownClockPriceCalls, 0, "No delivery price is requested using inferred clocks");
+  await assert.rejects(prepare(explicitlyUnscheduled, "explicit-unknown-return-prepare", "round_trip"), /confirm.*handover/i,
+    "The authoritative quote writer must also reject the omitted courier time");
   const requestedBooking = makeBooking();
   const pendingDeliveryRequest = put("rental_change_requests", {
     bookingId: requestedBooking._id, accountId: account._id, requestId: "delivery-renter-request-01", kind: "delivery", detail: "Please quote delivery.",

@@ -112,9 +112,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     ],
     membership: { active: 0, new: 0, scheduledCancellations: 0, tiers: [] },
     journey: {
-      unavailable: [], replacements: [], exitStages: [], checkoutSessions: 22, paymentHandoffs: 15, inactiveBeforePayment: 7,
-      observedAttempts: { checkoutSessions: 12, paymentHandoffs: 9, inactiveBeforePayment: 3, exitStages: [["Checkout opened",2],["Payment could not start",1]] },
-      legacySessions: { checkoutSessions: 10, paymentHandoffs: 6, inactiveBeforePayment: 4, exitStages: [["Checkout opened",4]] },
+      unavailable: [], replacements: [], exitStages: [], checkoutSessions: 25, paymentHandoffs: 15, recoveredPayments: 2, recentBeforePayment: 1, inactiveBeforePayment: 7,
+      observedAttempts: { checkoutSessions: 15, paymentHandoffs: 9, recoveredPayments: 2, recentBeforePayment: 1, inactiveBeforePayment: 3, exitStages: [["Checkout opened",2],["Payment could not start",1]] },
+      legacySessions: { checkoutSessions: 10, paymentHandoffs: 6, recoveredPayments: 0, recentBeforePayment: 0, inactiveBeforePayment: 4, exitStages: [["Checkout opened",4]] },
     },
   };
   const mocks = {
@@ -153,6 +153,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const script = Object.keys(files).find(file => file.endsWith(".js"));
   const css = Object.keys(files).find(file => file.endsWith(".css"));
   const server = http.createServer(async (request, response) => {
+    if (request.url === "/site-fonts.css") {
+      response.setHeader("Content-Type", "text/css");
+      return response.end(fs.readFileSync(path.join(root, "src/app/fonts.css")));
+    }
+    if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) {
+      response.setHeader("Content-Type", "font/woff2");
+      return response.end(fs.readFileSync(path.join(root, "public", request.url)));
+    }
     if (files[request.url]) {
       response.setHeader("Content-Type", request.url === script ? "text/javascript" : "text/css");
       return response.end(files[request.url]);
@@ -171,7 +179,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       }
     }
     response.setHeader("Content-Type", "text/html");
-    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema Rentals Insights</title><style>body{margin:0;background:#111515;font-family:Arial,sans-serif}*{box-sizing:border-box}</style><link rel="stylesheet" href="${css}"><div id="root"></div><script>
+    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema Rentals Insights</title><style>:root{--font-inter:Inter}body{margin:0;background:#111515;font-family:Inter,sans-serif}*{box-sizing:border-box}</style><link rel="stylesheet" href="/site-fonts.css"><link rel="stylesheet" href="${css}"><div id="root"></div><script>
       URL.createObjectURL = blob => { window.exportedCsv = blob.text(); return "blob:fixture"; };
       HTMLAnchorElement.prototype.click = function () { window.exportFilename = this.download; };
     </script><script src="${script}"></script>`);
@@ -194,6 +202,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const url = `http://127.0.0.1:${server.address().port}/admin`;
     await browser.cmd("Page.navigate",{url});
     for (let attempt=0;attempt<80&&!await browser.evaluate(`!!document.querySelector('[aria-label="Website insights"]')`);attempt++) await wait(50);
+    assert(await browser.evaluate(`(async()=>{
+      await document.fonts.load('14px Inter');
+      const page=document.querySelector('[aria-label="Website insights"]');
+      return document.title==='DB Cinema Rentals Insights'&&getComputedStyle(page).fontFamily.includes('Inter')&&getComputedStyle(page.querySelector('h1')).fontFamily.includes('Georgia')&&[...document.fonts].some(font=>font.family==='Inter'&&font.status==='loaded');
+    })()`), "The exact Insights surface loads its site text and heading font roles");
     const panel = 'document.querySelector(\'[aria-label="Google Search Console performance"]\')';
     const waitForSearch = async selector => {
       for (let attempt = 0; attempt < 80; attempt++) {
@@ -209,12 +222,13 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const state = await browser.evaluate(`(() => {
         const page=document.querySelector('[aria-label="Website insights"]');
         const paid=[...page.querySelectorAll('span')].find(label=>label.textContent==='Paid bookings').parentElement;
-        const handoff=[...page.querySelectorAll('span')].find(label=>label.textContent==='Payment handoffs').parentElement;
+        const outcomes=[...page.querySelectorAll('[aria-label="Unmet demand and checkout journey"] span')].filter(label=>label.previousElementSibling?.tagName==='STRONG');
         const box=paid.getBoundingClientRect();
-        return {route:location.pathname,paid:paid.querySelector('strong').textContent,handoffs:handoff.querySelector('strong').textContent,
+        return {route:location.pathname,paid:paid.querySelector('strong').textContent,outcomes:Object.fromEntries(outcomes.map(label=>[label.textContent,label.previousElementSibling.textContent])),
+          outcomesFit:outcomes.every(label=>{const cell=label.parentElement.getBoundingClientRect();return cell.left>=0&&cell.right<=innerWidth}),
           legacy:page.textContent.includes('Earlier browser-based estimates'),warning:page.textContent.includes('count may be incomplete'),fits:box.left>=0&&box.right<=innerWidth};
       })()`);
-      assert.deepEqual(state,{route:"/admin",paid:"7",handoffs:"9",legacy:true,warning:true,fits:true});
+      assert.deepEqual(state,{route:"/admin",paid:"7",outcomes:{"Checkout attempts":"15","Payment handoffs":"9","Existing payments recovered":"2","Recent without outcome":"1","Inactive before handoff":"3"},outcomesFit:true,legacy:true,warning:true,fits:true});
       const trend = await browser.evaluate(`(() => {
         const panel=${panel};
         const [clicks,impressions]=panel.querySelectorAll('[data-metric]');
@@ -276,6 +290,8 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(csv, /"Daily visitors","2026-10-27","0",""/);
     assert.doesNotMatch(csv, /"Daily visitors","2026-10-2[56]"/);
     assert.match(csv, /"Checkout attempts","Payment handoffs","9",""/);
+    assert.match(csv, /"Checkout attempts","Existing payments recovered","2",""/);
+    assert.match(csv, /"Checkout attempts","Recent without outcome","1",""/);
     assert.match(csv, /"Earlier browser-based checkout estimates","Payment handoffs","6",""/);
     assert.doesNotMatch(csv, /"Summary","Paid bookings","9",""/);
     assert.equal(await browser.evaluate("window.exportFilename"),"db-cinema-insights-30days.csv");

@@ -28,6 +28,14 @@ async function main() {
     } }]
   });
   server = http.createServer((request, response) => {
+    if (request.url === '/site-fonts.css') {
+      response.setHeader('content-type', 'text/css');
+      return response.end(fs.readFileSync(path.join(root, 'src/app/fonts.css')));
+    }
+    if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) {
+      response.setHeader('content-type', 'font/woff2');
+      return response.end(fs.readFileSync(path.join(root, 'public', request.url)));
+    }
     if (request.url === '/bundle.js' || request.url === '/style.css') {
       const css = request.url === '/style.css';
       response.setHeader('content-type', css ? 'text/css' : 'text/javascript');
@@ -35,7 +43,7 @@ async function main() {
       return;
     }
     response.setHeader('content-type', 'text/html');
-    response.end('<meta name="viewport" content="width=device-width, initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font-family:Arial,sans-serif}#root{width:100%;padding:12px}main{max-width:440px;margin:auto}h1{font-size:20px}button[aria-label*=alerts]{min-height:44px;padding:9px 12px;border:1px solid #e5c29a66;border-radius:11px;background:linear-gradient(135deg,#d5a574,#a57750);color:#21170e;font-size:12px;font-weight:600}button svg{width:16px;height:16px} [role=alert]{max-width:360px;color:#ffe0a8;font-size:12px}</style><link rel="stylesheet" href="/style.css"><div id="root"></div><script src="/bundle.js"></script>');
+    response.end('<title>DB Cinema Rentals owner alerts</title><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/site-fonts.css"><style>*{box-sizing:border-box}body{margin:0;background:#111;color:#eee;font-family:Inter,sans-serif}#root{width:100%;padding:12px}main{max-width:440px;margin:auto}h1{font:600 20px "Space Grotesk",sans-serif}button[aria-label*=alerts]{min-height:44px;padding:9px 12px;border:1px solid #e5c29a66;border-radius:11px;background:linear-gradient(135deg,#d5a574,#a57750);color:#21170e;font:600 12px Inter,sans-serif}button svg{width:16px;height:16px} [role=alert]{max-width:360px;color:#ffe0a8;font-size:12px}</style><link rel="stylesheet" href="/style.css"><div id="root"></div><script src="/bundle.js"></script>');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = path.join(directory, 'chrome');
@@ -55,10 +63,12 @@ async function main() {
     window.__deviceEnabled=location.search.includes('mismatch=1')||rotated;window.__serverSubscription=window.__deviceEnabled?{endpoint:'https://fcm.googleapis.com/old',p256dh:'old',auth:'old'}:null;window.__calls=[];window.__events=[];window.__browserSubscription=null;
     if(window.__deviceEnabled)window.__browserSubscription={options:{applicationServerKey:new Uint8Array([rotated?2:1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/current',keys:{p256dh:'new-key',auth:'new-auth'}}),unsubscribe:async()=>{window.__events.push('unsubscribe');window.__browserSubscription=null;return true}};
     Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>Object.assign(new EventTarget(),{active:{state:'activated'},installing:rotated?{state:'installing'}:null,pushManager:{
-      getSubscription:async()=>window.__browserSubscription,
+      getSubscription:async()=>{if(window.__failSubscriptionRead){window.__failSubscriptionRead=false;throw Error('Temporary push subscription check failure');}return window.__browserSubscription;},
       subscribe:async()=>{window.__events.push('subscribe');window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/fcm/send/synthetic',keys:{p256dh:'synthetic-key',auth:'synthetic-auth'}}),unsubscribe:async()=>{window.__browserSubscription=null;return true}};return window.__browserSubscription}
     }})}});
     window.PushManager=function(){};window.Notification=function(){};
+    window.__notificationPermissionStatus=new EventTarget();
+    Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>window.__notificationPermissionStatus}});
     window.__permission=new URLSearchParams(location.search).has('granted')?'granted':'default';
     Object.defineProperty(window.Notification,'permission',{configurable:true,get:()=>window.__permission});
     window.Notification.requestPermission=async()=>{window.__events.push('permission');window.__permission=location.search.includes('denied')?'denied':'granted';document.dispatchEvent(new Event('visibilitychange'));return window.__permission};
@@ -66,7 +76,7 @@ async function main() {
 
   async function open(width, query = '') {
     await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
-    await browser.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/${query}` });
+    await browser.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/admin${query}` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate('!!document.querySelector("button[aria-label*=alerts]")'); attempt++) await sleep(50);
     for (let attempt = 0; attempt < 100 && !await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.disabled === false'); attempt++) await sleep(50);
     const layout = await browser.evaluate(`(()=>{const button=document.querySelector('button[aria-label*=alerts]');return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,buttonHeight:button?.getBoundingClientRect().height,disabled:button?.disabled,label:button?.innerText}})()`);
@@ -86,6 +96,34 @@ async function main() {
   assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.innerText'), 'Phone alerts on');
   assert.equal(await browser.evaluate('!!document.querySelector("[role=alert]")'), false, 'A valid VAPID subscription does not leave a stale error in the phone control');
   fs.writeFileSync('/tmp/dbc-owner-notification-permission-320.png', Buffer.from((await browser.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await browser.evaluate(`window.__failSubscriptionRead=true;document.dispatchEvent(new Event('visibilitychange'))`);
+  for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
+  const afterFailure=await browser.evaluate(`({label:document.querySelector('button[aria-label*=alerts]').innerText,warning:document.querySelector('[role=alert]')?.innerText??null})`);
+  for (const width of [320, 1440]) {
+    await browser.cmd('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width === 320 });
+    const proof = await browser.evaluate(`(async()=>{
+      await Promise.all([document.fonts.load('14px Inter'),document.fonts.load('20px "Space Grotesk"')]);
+      const button=document.querySelector('button[aria-label*=alerts]'),heading=document.querySelector('h1'),rect=button.getBoundingClientRect();
+      return {title:document.title,path:location.pathname,viewport:innerWidth,label:button.innerText,warning:document.querySelector('[role=alert]')?.innerText,
+        fits:rect.left>=0&&rect.right<=innerWidth&&rect.height>=44&&document.documentElement.scrollWidth===innerWidth,
+        buttonFont:getComputedStyle(button).fontFamily,titleFont:getComputedStyle(heading).fontFamily,
+        loaded:[...new Set([...document.fonts].filter(font=>font.status==='loaded').map(font=>font.family))]};
+    })()`);
+    assert(proof.title === 'DB Cinema Rentals owner alerts' && proof.path === '/admin' && proof.viewport === width && proof.fits && proof.buttonFont.includes('Inter') && proof.titleFont.includes('Space Grotesk') && proof.loaded.includes('Inter') && proof.loaded.includes('Space Grotesk'), JSON.stringify(proof));
+    console.log(JSON.stringify(proof));
+    fs.writeFileSync(`/tmp/dbc-urgent-owner-notification-retry-${width}.png`, Buffer.from((await browser.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  }
+  await browser.evaluate(`window.dispatchEvent(new Event('focus'))`);
+  for (let attempt=0;attempt<20&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')!=='true'`);attempt++) await sleep(50);
+  const afterFocus=await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`);
+  assert.deepEqual({afterFailure,afterFocus},{afterFailure:{label:'Retry alerts',warning:'Could not check this device’s phone alerts. Try again.'},afterFocus:'true'},'A transient browser read stays separate from a real disable, and returning focus restores the matching subscription');
+  await browser.evaluate(`window.__permission='denied';window.dispatchEvent(new Event('focus'))`);
+  for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','Returning from same-tab browser settings exposes removed browser permission');
+  await browser.evaluate(`window.__permission='granted';window.__notificationPermissionStatus.dispatchEvent(new Event('change'))`);
+  for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')!=='true'`);attempt++) await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'true','Changing permission on a visible page restores the previously matched device');
+  assert.deepEqual(await browser.evaluate(`window.__calls.map(call=>call.key)`),['subscribe'],'Passive browser checks do not change any server setting');
   await browser.evaluate(`window.__retainedSubscription=window.__browserSubscription;window.__browserSubscription=null;document.dispatchEvent(new Event('visibilitychange'))`);
   for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
   assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','Returning to admin exposes a lost subscription even while permission remains granted');

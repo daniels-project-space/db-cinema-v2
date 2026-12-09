@@ -44,6 +44,7 @@ function pluginForAccountPage() {
     const realGoogleSignIn = path.join(root, "src/components/account/GoogleSignIn.tsx");
     build.onResolve({ filter: /^@\/components\/account\/GoogleSignIn$/ }, () => ({ path: realGoogleSignIn }));
     build.onResolve({ filter: /^@\/lib\/chatSwitchGuard$/ }, () => ({ path: path.join(root, "src/lib/chatSwitchGuard.ts") }));
+    build.onResolve({ filter: /^@\/lib\/siteNavigation$/ }, () => ({ path: path.join(root, "src/lib/siteNavigation.ts") }));
     build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/shared\/accountAccess$/ }, () => ({ path: path.join(root, "shared/accountAccess.ts") }));
     build.onResolve({ filter: /^\.\/AccountProvider$/ }, () => ({ path: "account-provider", namespace: "fixture" }));
     build.onResolve({ filter: /^convex\/react$|^convex-helpers\/react$|^@cvx\/_generated\/api$/ }, () => ({ path: "shared-stub", namespace: "fixture" }));

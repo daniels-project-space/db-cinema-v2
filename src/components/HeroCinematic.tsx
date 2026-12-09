@@ -111,6 +111,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         return;
       }
       if (event.currentTarget === c1) setFirstShotReady(true);
+      setPhase(event.currentTarget === c1 ? "c1" : event.currentTarget === c2 ? "c2" : "loop");
       setPlaybackBlocked(false);
       setReduce(false);
     };
@@ -160,7 +161,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       // On a slow connection `play()` can wait for enough data to decode.
       armStartupWatchdog();
       activeVideoRef.current = c2;
-      void c2.play().then(() => { if (activeVideoRef.current === c2) setPhase("c2"); }).catch(error => { if (activeVideoRef.current === c2) failPlayback(error); });
+      void c2.play().catch(error => { if (activeVideoRef.current === c2) failPlayback(error); });
       if (!loopQueued) {
         loopQueued = true;
         loopV.preload = "auto";
@@ -176,7 +177,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       // The same buffer-safe handoff applies to the final looping shot.
       armStartupWatchdog();
       activeVideoRef.current = loopV;
-      void loopV.play().then(() => { if (activeVideoRef.current === loopV) setPhase("loop"); }).catch(error => { if (activeVideoRef.current === loopV) failPlayback(error); });
+      void loopV.play().catch(error => { if (activeVideoRef.current === loopV) failPlayback(error); });
     };
     c1.addEventListener("timeupdate", onTime);
     c1.addEventListener("ended", toC2);
@@ -260,11 +261,8 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
   }, [mobile, phase, reduce]);
 
   const playFilm = () => {
-    const first = c1Ref.current;
-    const second = c2Ref.current;
-    const loop = loopRef.current;
-    if (!first) return;
-    activeVideoRef.current = first;
+    const video = activeVideoRef.current;
+    if (!video) return;
     userRequestedFilm.current = true;
     playbackStartedRef.current = false;
     if (startupWatchdogRef.current !== null) window.clearTimeout(startupWatchdogRef.current);
@@ -278,18 +276,13 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         setReduce(true);
       }
     }, STARTUP_PLAYBACK_TIMEOUT_MS);
-    second?.pause();
-    loop?.pause();
-    first.muted = true;
-    first.playsInline = true;
-    if (first.ended && first.readyState >= 2) first.currentTime = 0;
-    setFirstShotReady(false);
-    setPhase("c1");
-    setT(0);
-    setReduce(false);
+    video.muted = true;
+    video.playsInline = true;
+    if (video.ended && video.readyState >= 2) video.currentTime = 0;
+    // Keep the still on top until the active shot reports that it is playing.
     setPlaybackBlocked(false);
-    void first.play().catch(error => {
-      if (activeVideoRef.current !== first || playbackStartedRef.current) return;
+    void video.play().catch(error => {
+      if (activeVideoRef.current !== video || playbackStartedRef.current) return;
       if (startupWatchdogRef.current !== null) window.clearTimeout(startupWatchdogRef.current);
       startupWatchdogRef.current = null;
       setReduce(true);
