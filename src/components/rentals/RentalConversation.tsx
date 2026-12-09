@@ -207,6 +207,7 @@ function RentalConversationContent({
   onStar,
 }: RentalConversationProps) {
   const workspaceIdentity = admin ? providedWorkspaceIdentity : undefined;
+  const adminRentalChatUnlinked = admin && !!bookingId && !accountId;
   const thread = useQuery(api.rentalChat.messages, {
     token,
     bookingId: bookingId as any,
@@ -349,6 +350,7 @@ function RentalConversationContent({
     setAttachmentsAvailable(false);
     setPdfAttachmentsAvailable(false);
     setAttachmentsAvailabilityChecked(false);
+    if (adminRentalChatUnlinked) return;
     const refresh = () => {
       if (pending || document.visibilityState === "hidden") return;
       pending = true;
@@ -373,7 +375,7 @@ function RentalConversationContent({
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [checkAttachmentsAvailability, token, admin, bookingId, accountId]);
+  }, [checkAttachmentsAvailability, token, admin, bookingId, accountId, adminRentalChatUnlinked]);
   useEffect(() => {
     const prefill = (event: Event) => {
       const detail = (event as CustomEvent<{ text?: string; bookingId?: string }>).detail;
@@ -1111,7 +1113,7 @@ function RentalConversationContent({
               {workspaceIdentity?.phone && <span data-testid="admin-chat-phone" className={styles.workspacePhone}>{workspaceIdentity.phone}</span>}
             </div>
             {workspaceIdentity && <div className={styles.identityBadges}>{workspaceIdentity.membershipLabel && <span>{workspaceIdentity.membershipLabel}</span>}{workspaceIdentity.encoreLabel && <span>{workspaceIdentity.encoreLabel}</span>}</div>}
-            {!workspaceIdentity && <p className={styles.supportStatus}><span />{teamHandling ? "Team handling your conversation" : "Gaffer available · team can join"}</p>}
+            {!workspaceIdentity && <p className={styles.supportStatus}><span />{adminRentalChatUnlinked ? "Waiting for a linked renter account" : teamHandling ? "Team handling your conversation" : "Gaffer available · team can join"}</p>}
             {!admin && teamHandling && <p className="mt-1 max-w-sm text-xs leading-relaxed text-white/45">The team has your enquiry. Add any other details here; replies will appear in this conversation.</p>}
           </div>
         </div>
@@ -1126,9 +1128,9 @@ function RentalConversationContent({
             </button>}
           </div>}
           {workspaceIdentity && onStar && <button type="button" onClick={onStar} disabled={starDisabled} aria-pressed={starred} aria-label={starred ? "Remove customer from starred" : "Star customer"} className={styles.starButton}><svg viewBox="0 0 24 24" fill={starred ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><path d="m12 2.5 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5-5.8-3.1-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9L12 2.5Z"/></svg></button>}{renterPhone && dialablePhone && /^\+?\d+$/.test(dialablePhone) && <a className={workspaceIdentity ? styles.workspaceCall : styles.phone} href={`tel:${dialablePhone}`} aria-label={`Call ${workspaceIdentity?.name || (thread && "renter" in thread ? thread.renter?.name : null) || "renter"} at ${renterPhone}`} title={renterPhone}>{workspaceIdentity ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M5 3h3l2 5-2 1.5a14 14 0 0 0 6.5 6.5l1.5-2 5 2v3a2 2 0 0 1-2 2C10.2 20.5 3.5 13.8 3 5a2 2 0 0 1 2-2Z" /></svg> : <>{renterPhone} <span aria-hidden="true">·</span></>}<span className={workspaceIdentity ? styles.workspaceCallLabel : undefined}>Call</span></a>}
-        {workspaceIdentity ? <details className={styles.headerMenu}><summary aria-label="Conversation actions" title="Conversation actions">•••</summary><div><p>{teamHandling ? "Gaffer is paused; this chat is with the team." : "Gaffer can reply to this chat."}</p><p>Switching posts a status update, not a reply. Gaffer may resume after four hours without team activity.</p><button type="button" onClick={handoff} disabled={handoffBusy} className={styles.handoff}>{handoffBusy ? "Updating…" : teamHandling ? "Resume Gaffer replies" : "Pause Gaffer for the team"}</button></div></details> : (admin || teamHandling) && <button onClick={handoff} disabled={handoffBusy} className={styles.handoff}>
+        {!adminRentalChatUnlinked && (workspaceIdentity ? <details className={styles.headerMenu}><summary aria-label="Conversation actions" title="Conversation actions">•••</summary><div><p>{teamHandling ? "Gaffer is paused; this chat is with the team." : "Gaffer can reply to this chat."}</p><p>Switching posts a status update, not a reply. Gaffer may resume after four hours without team activity.</p><button type="button" onClick={handoff} disabled={handoffBusy} className={styles.handoff}>{handoffBusy ? "Updating…" : teamHandling ? "Resume Gaffer replies" : "Pause Gaffer for the team"}</button></div></details> : (admin || teamHandling) && <button onClick={handoff} disabled={handoffBusy} className={styles.handoff}>
           {handoffBusy ? "Updating…" : admin ? teamHandling ? "Resume Gaffer replies" : "Pause Gaffer for the team" : "Return chat to Gaffer"}
-        </button>}</div>
+        </button>)}</div>
       </header>
       {!admin && bookingId && pickupBlocked && (
         <a
@@ -1402,7 +1404,7 @@ function RentalConversationContent({
         </div>, requestPortalRoot)}
       </div>
       </div>
-      <footer ref={composer} data-testid={!admin ? "renter-chat-composer" : undefined} className={styles.composer}>
+      {adminRentalChatUnlinked ? <footer className={styles.composer}><p role="status" data-testid="admin-rental-chat-unlinked" className="text-xs text-white/65">Messaging will be available when the renter links a verified account.</p></footer> : <footer ref={composer} data-testid={!admin ? "renter-chat-composer" : undefined} className={styles.composer}>
         {admin && replyState && <p className={styles.replyStatus} data-waiting={replyState.awaitingTeam || replyState.awaitingReply} role="status">{replyState.awaitingTeam ? "Renter is waiting for the team" : replyState.awaitingReply ? "Renter is waiting for a reply" : "No unanswered renter message"}{(replyState.awaitingTeam || replyState.awaitingReply) && replyState.renterAt && <span>Since {new Date(replyState.renterAt).toLocaleString("en-GB", {timeZone:"Europe/London",day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})} · London time</span>}</p>}
         {admin && <div className="mb-3 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -1501,7 +1503,7 @@ function RentalConversationContent({
             {busy ? "…" : workspacePresentation ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M21 3 3 10l7 3 3 8 8-18ZM10 13l11-10"/></svg> : "Send"}
           </button>
         </form>
-      </footer>
+      </footer>}
       </div>
       {tools && admin && (
         <aside aria-label="Rental management controls" className={`management-conversation-tools ${styles.tools}`}><div className={styles.toolsHeading}><p className={styles.eyebrow}>Operations</p><h4>Booking details</h4></div>{tools}{bookingId && <><details className={styles.operationDetails}><summary>Verification progress</summary><RentalVerificationSummary bookingId={bookingId} token={token} admin /></details><details data-testid="rental-price-adjustment-tools" className={styles.operationDetails}><summary>Rental price</summary><RentalPricePanel token={token} bookingId={bookingId} admin /></details><details className={styles.operationDetails}><summary>Extension requests</summary><RentalExtensionPanel token={token} bookingId={bookingId} admin /></details></>}</aside>

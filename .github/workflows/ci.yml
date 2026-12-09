@@ -252,6 +252,7 @@ jobs:
       - name: Customer workspace browser regression
         run: |
           node scripts/test-optional-convex-query-browser.cjs
+          DBC_INBOX_LAYOUT_FIT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
           node scripts/test-customer-workspace-browser.cjs
   isolated-membership-browser:
     runs-on: ubuntu-latest
