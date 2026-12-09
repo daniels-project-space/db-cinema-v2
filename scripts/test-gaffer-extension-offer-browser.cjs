@@ -37,7 +37,7 @@ root.render(<Fixture/>);`;
   });
   const offer = {
     version: 1,
-    bookingId: "fixture-booking",
+    bookingId: "booking-camera",
     quoteStatus: "partial",
     extraDays: 2,
     total: 24.68,
@@ -177,7 +177,7 @@ root.render(<Fixture/>);`;
     assert.equal(await client.evaluate(`document.querySelectorAll('[data-testid="extension-offer-unavailable-items"] img').length`), 0, "duplicate booked titles without a line index never pick an arbitrary photo");
     const largeOffer = {
       version: 1,
-      bookingId: "fixture-large-basket",
+      bookingId: "booking-camera",
       quoteStatus: "partial",
       total: 8,
       availableItems: [0, 1].map(index => ({ index, listingId:`listing-${index}`, qty:1, originalEnd:Date.UTC(2030,0,4), originalReturnTime:'17:00', title: `Available kit ${index + 1}`, total: 4, imageSources: [photos.camera] })),
@@ -203,16 +203,19 @@ root.render(<Fixture/>);`;
     await client.evaluate(`window.renderOffer({quoteStatus:'duration_required',items:[{title:'Unidentified item'}]})`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-open"]')`),null,'A duration-only offer without a stable item index cannot silently select the first booking line');
     assert.match(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-card"]').textContent`),/fresh extension check/,'An unidentified duration-only item offers a safe next step');
-    await client.evaluate(`window.renderOffer({version:1,bookingId:'fixture-booking',quoteStatus:'unavailable',total:99,availableIndexes:[0],items:[{index:0,title:'Sony FX3 camera',lineTotal:99,imageSources:[${JSON.stringify(photos.camera)}]}],unavailableItems:[],approvalRequired:true,paymentLinkAfterApprovalOnly:true,datesChanged:false})`);
+    await client.evaluate(`window.renderOffer({version:1,bookingId:'booking-camera',quoteStatus:'unavailable',total:99,availableIndexes:[0],items:[{index:0,title:'Sony FX3 camera',lineTotal:99,imageSources:[${JSON.stringify(photos.camera)}]}],unavailableItems:[],approvalRequired:true,paymentLinkAfterApprovalOnly:true,datesChanged:false})`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-open"]')`), null, "an unavailable quote with no extendable items does not invite an impossible extension request");
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-card"]')?.textContent.includes('£99.00')`), false, "unavailable quote metadata never exposes stale totals or line prices");
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-offer-available-items"]')`), null, "unavailable quote metadata cannot relabel a line as extendable");
-    await client.evaluate(`window.renderOffer({version:1,bookingId:'fixture-booking',quoteStatus:'duration_required',total:404,availableIndexes:[],items:[{index:0,listingId:'camera-listing',title:'Sony FX3 camera',qty:1,lineTotal:404,originalEnd:${Date.UTC(2030,0,4)},originalReturnTime:'17:00',imageSources:[${JSON.stringify(photos.camera)}],availability:'unchecked'}],unavailableItems:[],approvalRequired:true,paymentLinkAfterApprovalOnly:true,datesChanged:false})`);
+    await client.evaluate(`window.renderOffer({version:1,bookingId:'booking-camera',quoteStatus:'duration_required',total:404,availableIndexes:[],items:[{index:0,listingId:'camera-listing',title:'Sony FX3 camera',qty:1,lineTotal:404,originalEnd:${Date.UTC(2030,0,4)},originalReturnTime:'17:00',imageSources:[${JSON.stringify(photos.camera)}],availability:'unchecked'}],unavailableItems:[],approvalRequired:true,paymentLinkAfterApprovalOnly:true,datesChanged:false})`);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-offer-unchecked-items"]')?.textContent.includes('Choose days')&&document.querySelector('[data-testid="extension-offer-unchecked-items"]')?.textContent.includes('Original return · 4 Jan 2030 · 17:00')`), true, "duration-required offers show original dates without claiming a quote or availability");
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-card"]')?.textContent.includes('Proposed total')`), false, "duration-required offers do not show a price");
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-card"]')?.textContent.includes('£404.00')`), false, "duration-required offers hide stale total and line-price fields");
     await client.evaluate(`window.requests=0;window.requestDetails=null;document.querySelector('[data-testid="gaffer-extension-open"]').click()`);
     assert.deepEqual(await client.evaluate(`window.requestDetails`), { bookingId: "booking-camera", lineItemIndexes: [0], expectedItems:[{index:0,listingId:'camera-listing',qty:1,end:Date.UTC(2030,0,4),returnTime:'17:00'}] }, "a duration clarification preserves the exact matched booking item without inventing days");
+    await client.evaluate(`window.renderOffer({...window.fixture.offer,bookingId:'unrelated-booking'})`);
+    for (let attempt = 0; attempt < 50 && !await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-card"]').textContent.includes('fresh extension check')`); attempt++) await wait(50);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="gaffer-extension-open"]')`), false, "an offer from another rental cannot open this rental's request form");
     console.log("PASS Gaffer extension offer browser: real item and alternative photos, quoted available subset, accurate large-basket expansion with every original return deadline, duration-required state, and request-form-only action. Synthetic data only.");
   } finally {
     if (client) { client.close(); try { await fetch(`${process.env.DBC_CDP_URL}/json/close/${client.tabId}`); } catch {} }

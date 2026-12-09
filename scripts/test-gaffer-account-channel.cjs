@@ -422,7 +422,7 @@ const saveReply = async (question, text, resolved = false) => {
       const cardToken = `card-fence-${index}`;
       put('sessions', { token: cardToken, accountId: cardAccount._id, expiresAt: now + 60000 });
       const pickup = Math.floor(now / 86_400_000) * 86_400_000 + 86_400_000;
-      const cardBooking = put('bookings', { accountId: cardAccount._id, status: stage, lineItems: [], ...(index === 2 ? {
+      const cardBooking = put('bookings', { accountId: cardAccount._id, status: stage, lineItems: [], ...(index === 2 || index === 3 ? {
         fulfilment: "pickup", pickupTime: "10:00", returnTime: "18:00", paidConfirmedAt: now - 1000,
         idVerifyStatus: "verified", idVerificationSource: "didit", verificationProvider: "didit", idVerifiedAt: now - 1000,
         verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },

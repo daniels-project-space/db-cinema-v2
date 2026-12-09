@@ -450,6 +450,45 @@ const mocks = {
     let port = process.env.CHROME_DEBUG_PORT || (attachedBrowser ? new URL(process.env.DBC_CDP_URL).port : undefined); for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
     assert(port, "A headless Chrome endpoint is available for the isolated UI fixture"); if (!attachedBrowser) process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect(); await client.cmd("Page.enable"); await client.cmd("Runtime.enable");
+    async function checkListingPhotos(selector, sources, label) {
+      assert.deepEqual(await client.evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(image=>image.getAttribute('src'))`), sources, `${label} uses the exact listing photos`);
+      for (const [index, source] of sources.entries()) {
+        // Listing photos lazy-load once their own row is visible inside the message scroller.
+        await client.evaluate(`document.querySelectorAll(${JSON.stringify(selector)})[${index}].scrollIntoView({block:'center',behavior:'instant'})`);
+        await waitForBrowserState(() => client.evaluate(`(()=>{
+          const image=document.querySelectorAll(${JSON.stringify(selector)})[${index}];
+          return { src:image?.getAttribute('src'), loaded:!!image?.complete&&image.naturalWidth>100&&image.naturalHeight>50 };
+        })()`), state => state.src === source && state.loaded, `${label} listing photo ${source} after scrolling its row into view`);
+      }
+    }
+    async function checkRenterExtensionPhotos() {
+      await client.cmd("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
+      await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?renter=1&extension=1&request-cards=1` });
+      for (let attempt = 0; attempt < 100 && !await client.evaluate('!!document.querySelector("[data-testid=gaffer-extension-card]")'); attempt++) await wait(100);
+      assert.equal(await client.evaluate('!!document.querySelector("[data-testid=gaffer-extension-card]")'), true, `Gaffer presents the image-rich extension action in the renter chat: ${await client.evaluate('JSON.stringify({errors:window.__errors,targets:window.__rentalTargets,text:document.body.textContent.slice(-1200)})')}`);
+      assert.equal(await client.evaluate('document.querySelector("[data-testid=gaffer-extension-card]").textContent.includes("Original return 4 Jan 2030")'), true, 'The Gaffer card formats the original due date for renters');
+      assert.equal(await client.evaluate(`window.__extensionImageSources?.[0] === ${JSON.stringify(cameraListingPhoto)}`), true, `The renter message fixture carries the original FX3 listing image: ${await client.evaluate('JSON.stringify({sources:window.__extensionImageSources,errors:window.__errors,targets:window.__rentalTargets})')}`);
+      await checkListingPhotos('[data-testid="gaffer-extension-card"] img', [cameraListingPhoto, lensListingPhoto], "Gaffer extension");
+      for (const width of [320, 390]) {
+        await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: true });
+        await client.evaluate('document.querySelector("[data-testid=gaffer-extension-card]")?.scrollIntoView({block:"center"})');
+        const mobileOffer = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="gaffer-extension-card"]'),images=[...(card?.querySelectorAll('img')??[])],rect=card?.getBoundingClientRect();return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,card:rect?.toJSON(),cardScrollWidth:card?.scrollWidth,cardClientWidth:card?.clientWidth,images:images.map(image=>({src:image.getAttribute('src'),loaded:image.complete&&image.naturalWidth>100&&image.naturalHeight>50})),copy:card?.innerText}})()`);
+        assert(mobileOffer.documentWidth <= width && mobileOffer.card?.right <= width && mobileOffer.cardScrollWidth <= mobileOffer.cardClientWidth, `The Gaffer extension offer fits at ${width}px without horizontal overflow: ${JSON.stringify(mobileOffer)}`);
+        assert.deepEqual(mobileOffer.images.map(image => image.src), [cameraListingPhoto, lensListingPhoto]);
+        assert(mobileOffer.images.every(image => image.loaded), `Both photographic listing fixtures decode at ${width}px: ${JSON.stringify(mobileOffer.images)}`);
+        assert.match(mobileOffer.copy, /£24\.68/);
+        assert.match(mobileOffer.copy, /Return as planned · 4 Jan 2030 · 17:00/);
+        assert.match(mobileOffer.copy, /Available when checked/);
+        assert.match(mobileOffer.copy, /Choose extension dates/);
+        fs.writeFileSync(`/tmp/dbc-renter-extension-offer-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
+      }
+      await client.cmd("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
+    }
+    if (process.env.DBC_RENTER_EXTENSION_PHOTOS_ONLY === "1") {
+      await checkRenterExtensionPhotos();
+      console.log("PASS Gaffer extension photos in actual renter chat at desktop and mobile widths.");
+      return;
+    }
     async function checkOwnerConversationHeader() {
       const cameraChat = `[...document.querySelectorAll('[aria-label="Customer conversations"] button')].find(button=>button.textContent.includes('Sony FX3 camera'))`;
       const sendKey = async (key, code, windowsVirtualKeyCode) => {
@@ -2470,42 +2509,15 @@ const mocks = {
     assert.doesNotMatch(safeDeliveryMessage.copy, /link unavailable/i);
     assert.equal(safeDeliveryMessage.deliveryLinks, 0, "delivery uses its live quote card, not an independent stale message link");
     assert.equal(safeDeliveryMessage.otherLink, "https://checkout.stripe.com/c/pay/cs_test_addition", "other chat payment links stay actionable");
-    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?renter=1&extension=1&request-cards=1` });
-    for (let attempt = 0; attempt < 100 && !await client.evaluate('!!document.querySelector("[data-testid=gaffer-extension-card]")'); attempt++) await wait(100);
-    assert.equal(await client.evaluate('!!document.querySelector("[data-testid=gaffer-extension-card]")'), true, `Gaffer presents the image-rich extension action in the renter chat: ${await client.evaluate('JSON.stringify({errors:window.__errors,targets:window.__rentalTargets,text:document.body.textContent.slice(-1200)})')}`);
-    assert.equal(await client.evaluate('document.querySelector("[data-testid=gaffer-extension-card]").textContent.includes("Original return 4 Jan 2030")'), true, 'The Gaffer card formats the original due date for renters');
-    assert.equal(await client.evaluate(`window.__extensionImageSources?.[0] === ${JSON.stringify(cameraListingPhoto)}`), true, `The renter message fixture carries the original FX3 listing image: ${await client.evaluate('JSON.stringify({sources:window.__extensionImageSources,errors:window.__errors,targets:window.__rentalTargets})')}`);
-    for (let attempt = 0; attempt < 50 && !await client.evaluate('document.querySelector("[data-testid=gaffer-extension-card] img")?.naturalWidth > 0'); attempt++) await wait(100);
-    assert.equal(await client.evaluate('document.querySelector("[data-testid=gaffer-extension-card] img")?.naturalWidth > 0'), true, `The Gaffer extension card loads the listing image: ${await client.evaluate('JSON.stringify({images:[...document.querySelectorAll("[data-testid=gaffer-extension-card] img")].map(image=>({src:image.src,alt:image.alt,complete:image.complete,width:image.naturalWidth})),card:document.querySelector("[data-testid=gaffer-extension-card]")?.innerHTML.slice(0,900)})')}`);
-    assert.deepEqual(await client.evaluate('Array.from(document.querySelectorAll("[data-testid=gaffer-extension-card] img")).map(image=>image.getAttribute("src"))'),[cameraListingPhoto,lensListingPhoto],"The Gaffer extension offer uses the exact listing photos for the available and unavailable rental items");
-    for (let attempt = 0; attempt < 50 && !await client.evaluate('Array.from(document.querySelectorAll("[data-testid=gaffer-extension-card] img")).every(image=>image.complete&&image.naturalWidth>0)'); attempt++) await wait(100);
-    assert.equal(await client.evaluate('Array.from(document.querySelectorAll("[data-testid=gaffer-extension-card] img")).every(image=>image.complete&&image.naturalWidth>0)'),true,"Every real listing image in the Gaffer extension card loads successfully");
-    for (const width of [320, 390]) {
-      await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: true });
-      await client.evaluate('document.querySelector("[data-testid=gaffer-extension-card]")?.scrollIntoView({block:"center"})');
-      const mobileOffer = await client.evaluate(`(()=>{const card=document.querySelector('[data-testid="gaffer-extension-card"]'),images=[...(card?.querySelectorAll('img')??[])],rect=card?.getBoundingClientRect();return{width:innerWidth,documentWidth:document.documentElement.scrollWidth,card:rect?.toJSON(),cardScrollWidth:card?.scrollWidth,cardClientWidth:card?.clientWidth,images:images.map(image=>({src:image.getAttribute('src'),loaded:image.complete&&image.naturalWidth>100&&image.naturalHeight>50})),copy:card?.innerText}})()`);
-      assert(mobileOffer.documentWidth <= width && mobileOffer.card?.right <= width && mobileOffer.cardScrollWidth <= mobileOffer.cardClientWidth, `The Gaffer extension offer fits at ${width}px without horizontal overflow: ${JSON.stringify(mobileOffer)}`);
-      assert.deepEqual(mobileOffer.images.map(image => image.src), [cameraListingPhoto, lensListingPhoto]);
-      assert(mobileOffer.images.every(image => image.loaded), `Both photographic listing fixtures decode at ${width}px: ${JSON.stringify(mobileOffer.images)}`);
-      assert.match(mobileOffer.copy, /£24\.68/);
-      assert.match(mobileOffer.copy, /Return as planned · 4 Jan 2030 · 17:00/);
-      assert.match(mobileOffer.copy, /Available when checked/);
-      assert.match(mobileOffer.copy, /Choose extension dates/);
-      fs.writeFileSync(`/tmp/dbc-renter-extension-offer-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
-    }
-    await client.cmd("Emulation.setDeviceMetricsOverride", { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
+    await checkRenterExtensionPhotos();
     assert.equal(await client.evaluate('document.querySelectorAll("[data-testid=rental-items-in-chat] [data-rental-item-title]").length'),2,"The renter chat shows a separate photo tile for each booked listing");
-    assert.deepEqual(await client.evaluate('Array.from(document.querySelectorAll("[data-testid=rental-items-in-chat] img")).map(image=>image.getAttribute("src"))'),[cameraListingPhoto,lensListingPhoto],"The renter receives each exact rented listing photo rather than a camera or lens drawing");
-    for (let attempt = 0; attempt < 50 && !await client.evaluate('Array.from(document.querySelectorAll("[data-testid=rental-items-in-chat] img")).every(image=>image.complete&&image.naturalWidth>0)'); attempt++) await wait(100);
-    assert.equal(await client.evaluate('Array.from(document.querySelectorAll("[data-testid=rental-items-in-chat] img")).every(image=>image.complete&&image.naturalWidth>0)'),true,"Every renter rental-photo tile loads its real listing image");
+    await checkListingPhotos('[data-testid="rental-items-in-chat"] img', [cameraListingPhoto, lensListingPhoto], "Renter chat");
     const renterRentalScreenshot=await client.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync("/tmp/dbc-renter-rental-thread-photos.png",Buffer.from(renterRentalScreenshot.data,"base64"));
     await client.evaluate('document.querySelector("[data-message-id=request-dates] button").click()');
     for (let attempt = 0; attempt < 100 && !await client.evaluate('!!document.querySelector("[data-testid=renter-reschedule-items]")'); attempt++) await wait(100);
     assert.equal(await client.evaluate('!!document.querySelector("[data-testid=renter-reschedule-items]")'),true,`The reschedule request identifies the exact items that will move: ${await client.evaluate('JSON.stringify({tools:!!document.querySelector("[data-testid=renter-rental-tools]"),buttons:[...document.querySelectorAll("button")].map(button=>button.textContent.trim()).filter(Boolean),errors:window.__errors,targets:window.__rentalTargets})')}`);
     assert.equal(await client.evaluate('document.querySelectorAll("[data-testid=renter-reschedule-items] article img").length'),2,"Every item in a multi-listing reschedule has its own real listing image");
-    assert.deepEqual(await client.evaluate('Array.from(document.querySelectorAll("[data-testid=renter-reschedule-items] img")).map(image=>image.getAttribute("src"))'),[cameraListingPhoto,lensListingPhoto],"Reschedule uses the photo for each actual listing, not camera/lens drawings");
-    for (let attempt = 0; attempt < 50 && !await client.evaluate('Array.from(document.querySelectorAll("[data-testid=renter-reschedule-items] img")).every(image=>image.complete&&image.naturalWidth>0)'); attempt++) await wait(100);
-    assert.equal(await client.evaluate('Array.from(document.querySelectorAll("[data-testid=renter-reschedule-items] img")).every(image=>image.complete&&image.naturalWidth>0)'),true,"Every actual rental photo loads in the reschedule control");
+    await checkListingPhotos('[data-testid="renter-reschedule-items"] img', [cameraListingPhoto, lensListingPhoto], "Reschedule");
     const rescheduleImages = await client.cmd("Page.captureScreenshot", { format: "png" }); fs.writeFileSync("/tmp/dbc-renter-reschedule-photos.png", Buffer.from(rescheduleImages.data, "base64"));
     await client.evaluate(`(()=>{const set=(element,value)=>{const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element),'value').set;setter.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}))};set(document.querySelector('[aria-label="New rental start date"]'),'2030-01-05');set(document.querySelector('[aria-label="Reschedule reason"]'),'The shoot moved by one day')})()`);
     for (let attempt = 0; attempt < 100 && await client.evaluate('document.querySelector("[data-testid=renter-rental-tools] form button:not([type=button])")?.disabled !== false'); attempt++) await wait(100);
