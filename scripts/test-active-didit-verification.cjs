@@ -289,6 +289,53 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
  const previousGuestReuse=process.env.GUEST_VERIFICATION_REUSE_ENABLED;
  process.env.GUEST_VERIFICATION_REUSE_ENABLED='true';
  try {
+  const parallelOwner=account('parallel-guest@example.invalid');
+  put('sessions',{token:'parallel-guest',accountId:parallelOwner._id,expiresAt:now+600000});
+  const guestProof={accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000};
+  const parallelSource=pendingRental(parallelOwner,{...guestProof,diditSessionId:'parallel-guest-existing',idVerifyStatus:'processing'});
+  const parallelTarget=pendingRental(parallelOwner,guestProof);
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:parallelTarget._id,claimId:'parallel-guest-blocked',protocolVersion:1}),{kind:'waiting',sourceBookingId:parallelSource._id});
+  assert.equal(parallelTarget.verificationInProgressFrom,parallelSource._id,'an attested paid guest stores the shared source so it survives reload');
+  const statusArgs={bookingId:parallelTarget._id,token:'parallel-guest'};
+  assert.equal((await bookings.verificationProgress.handler(ctx,statusArgs)).verificationWaitingForBookingId,parallelSource._id,'the verified account can continue its existing guest-origin session after reload');
+  assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:parallelTarget._id,checkoutSessionId:parallelTarget.stripeCheckoutSessionId})).verificationWaitingForBookingId,null,'a payment session cannot disclose a different rental');
+  assert.equal(parallelTarget.diditSessionClaim,undefined,'waiting does not claim another provider session');
+  parallelSource.accountAccessEmailVerifiedAt=undefined;
+  assert.equal((await bookings.verificationProgress.handler(ctx,statusArgs)).verificationWaitingForBookingId,null,'changed ownership hides the shared case');
+  parallelSource.accountAccessEmailVerifiedAt=guestProof.accountAccessEmailVerifiedAt;
+  parallelSource.idVerifyStatus='rejected';
+  await bookings.releaseVerificationDependents.handler(ctx,{sourceBookingId:parallelSource._id,sessionId:parallelSource.diditSessionId,cursor:null});
+  assert.equal(parallelTarget.verificationInProgressFrom,undefined,'a genuine provider decline clears the waiting link');
+  assert.equal((await bookings.verificationProgress.handler(ctx,statusArgs)).verificationWaitingForBookingId,null);
+  parallelSource.idVerifyStatus='processing';
+  const dependents=[parallelTarget,pendingRental(parallelOwner,guestProof),pendingRental(parallelOwner,guestProof)];
+  for(const dependent of dependents) {
+   assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:dependent._id,claimId:`busy-${dependent._id}`,protocolVersion:1}),{kind:'waiting',sourceBookingId:parallelSource._id});
+   assert.equal(dependent.verificationInProgressFrom,parallelSource._id);
+  }
+  const checks={identity:'approved',selfie:'approved',address:'approved'}, personKey='b'.repeat(64), approvedAt=Date.now()-1;
+  assert.equal(await bookings.setDiditResult.handler(ctx,{bookingId:parallelSource._id,sessionId:parallelSource.diditSessionId,eventId:'parallel-approved',eventAt:approvedAt,decisionAt:approvedAt,status:'verified',providerStatus:'Approved',poaPostcodes:[],checks,personKey}),true);
+  assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:parallelTarget._id}),null,'Didit approval without readable copies never grants reuse');
+  const parallelArchive=put('verification_archives',{accountId:parallelOwner._id,bookingId:parallelSource._id,sessionId:parallelSource.diditSessionId,status:'complete',generation:1,readProofGeneration:1,readProofActiveGeneration:1,readProofDueAt:Date.now()+60000});
+  require('./lib/verificationFiles.cjs').seedVerificationFiles(put,parallelArchive);
+  delete parallelArchive.readVerifiedAt;
+  const parallelArchiveApi=load('convex/verificationArchive.ts');
+  const parallelProof=await parallelArchiveApi.readProofCandidate.handler(ctx,{archiveId:parallelArchive._id,proofGeneration:1});
+  const beforeProof=scheduledJobs.length;
+  assert.equal(await parallelArchiveApi.recordReadProof.handler(ctx,{archiveId:parallelArchive._id,generation:1,proofGeneration:1,snapshot:load('convex/lib/verificationReadProof.ts').verificationReadSnapshot(parallelProof.documents)}),true);
+  const resume=scheduledJobs.slice(beforeProof).find(([,job])=>job==='verificationArchive.resumeReuses');
+  assert(resume,'guest-origin approval propagates even without a signed-in account-level session pointer');
+  const beforeResume=scheduledJobs.length;
+  await parallelArchiveApi.resumeReuses.handler(ctx,{...resume[2],cursor:'1|'});
+  const resumed=scheduledJobs.slice(beforeResume).filter(([,job])=>job==='didit.reuseVerification').map(([, ,args])=>args.bookingId);
+  for(const dependent of dependents) {
+   assert(resumed.includes(dependent._id),'the archive continuation schedules every paid waiting guest rental');
+   assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:dependent._id,sourceBookingId:parallelSource._id,personKey}),true);
+   assert.equal(dependent.verificationInProgressFrom,undefined);
+   assert.equal(dependent.diditSessionId,undefined);
+   assert.equal(dependent.idVerifiedAt,approvedAt);
+   assert.equal(dependent.verificationExpiresAt,approvedAt+90*day);
+  }
   const guestOwner=account('guest-retry-race@example.invalid');
   const guestSource=pendingRental(guestOwner,{accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000,idVerifyStatus:'rejected',diditSessionId:'guest-retry-session',diditEventId:'guest-declined',diditEventAt:now});
   const guestOther=pendingRental(guestOwner,{accountAccessRequired:true});

@@ -29,6 +29,55 @@ const freshCheck=put('bookings',{...next,_id:'admin-required-fresh-check',idVeri
 function providerContext(runMutation,sourceSnapshot=source){return {runMutation,runQuery:async(ref,args)=>ref==='verificationArchive.reuseReadCandidate'?load('convex/verificationArchive.ts').reuseReadCandidate.handler(ctx,args):({source:sourceSnapshot}),storage:{get:async id=>{const document=(tables.get('verification_documents')??[]).find(row=>row.storageId===id);if(!document)return null;return document.kind.startsWith('identity-')?new Blob([Buffer.from([255,216,255,217])],{type:'image/jpeg'}):new Blob([Buffer.from('%PDF-1.7\nQA fixture\n%%EOF')],{type:'application/pdf'})}}};}
 (async()=>{
  {
+  const flag=process.env.GUEST_VERIFICATION_REUSE_ENABLED;
+  const start=Math.floor(now/86400000)*86400000+10*86400000;
+  const owner=put('accounts',{email:'multi-paid-guest@example.invalid',name:account.name,address:account.address,emailVerifiedAt:now-1000});
+  put('sessions',{token:'multi-paid-guest',accountId:owner._id,expiresAt:now+600000});
+  const key='f'.repeat(64);
+  const { _id, _creationTime, ...sourceFields }=source;
+  const original=put('bookings',{...sourceFields,accountId:owner._id,guestEmail:owner.email,accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000,checkoutPaidAt:now-1000,diditSessionId:'multi-paid-original-approval',renterPersonKey:key});
+  makeReadableArchive(original);
+  owner.rentalVerification={...record,sourceBookingId:original._id,sourceSessionId:original.diditSessionId};
+  function paidRental(label,value,date=start,attested=true) {
+   const unit=put('inventory_units',{quantityOwned:1,active:true,rmv2ItemId:label});
+   const listing=put('listings',{title:label,active:true,depositAmount:value,components:[{inventoryUnitId:unit._id,qty:1}]});
+   return put('bookings',{accountId:owner._id,guestEmail:owner.email,accountAccessRequired:true,...(attested?{accountAccessEmailVerifiedAt:now}:{}),
+    agreementName:owner.name,billingAddress:owner.address,status:'pending_verification',verificationProvider:'didit',idVerifyStatus:'required',
+    lineItems:[{title:label,listingId:listing._id,qty:1,start:date,end:date,pickupTime:'10:00',returnTime:'17:00',lineTotal:100}],
+    checkoutPaidAt:now,checkoutPaymentStatus:'paid',checkoutPaymentAmountPence:10000,checkoutExpectedAmountPence:10000,checkoutPaymentCurrency:'GBP',
+    currency:'GBP',total:100,stripeCheckoutSessionId:`cs_${label}`,stripePaymentIntentId:`pi_${label}`});
+  }
+  const rentals=Array.from({length:4},(_,index)=>paidRental(`verified-guest-${index}`,3000));
+  delete process.env.GUEST_VERIFICATION_REUSE_ENABLED;
+  assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:rentals[0]._id}),null,'production without the rollout flag skips a fully attested, paid guest rental');
+  process.env.GUEST_VERIFICATION_REUSE_ENABLED='true';
+  const confirmRental=row=>bookings.confirm.handler(ctx,{bookingId:row._id,paymentIntentId:row.stripePaymentIntentId});
+  async function reuse(row) {
+   assert.equal((await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:row._id}))?.source._id,original._id);
+   assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:row._id,sourceBookingId:original._id,personKey:key,documentExpiresAt:original.documentExpiresAt}),true);
+   assert.equal(row.idVerifiedAt,original.idVerifiedAt);
+   assert.equal(row.verificationExpiresAt,original.idVerifiedAt+90*86400000);
+   assert.equal(row.diditSessionId,undefined,'reuse does not launch a new Didit session');
+  }
+  for(const rental of rentals) await reuse(rental);
+  for(const rental of rentals) {
+   assert.deepEqual(await confirmRental(rental),{already:false},'four paid rentals can confirm with exactly £12,000 of concurrent equipment');
+   assert.equal(rental.status,'confirmed');
+  }
+  const aboveCap=paidRental('verified-guest-above-cap',1);
+  await reuse(aboveCap);
+  assert.equal((await confirmRental(aboveCap)).awaitingExposureReview,true,'only the overlapping amount above £12,000 triggers the equipment value review');
+  assert.equal(aboveCap.idVerifyStatus,'verified','the exposure decision does not remove identity approval');
+  assert.equal(aboveCap.status,'pending_verification');
+  const separate=paidRental('verified-guest-separate',3000,start+86400000);
+  await reuse(separate);
+  assert.deepEqual(await confirmRental(separate),{already:false},'equipment on a separate day is not added to the concurrent total');
+  const unclaimed=paidRental('unattested-guest-separate',100,start+2*86400000,false);
+  assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:unclaimed._id}),null,'a checkout address alone never attests an additional booking');
+  assert.equal((await accounts.me.handler(ctx,{token:'multi-paid-guest'})).verificationValidUntil,original.idVerifiedAt+90*86400000,'the renter badge keeps the original Didit expiry after every booking');
+  if(flag===undefined)delete process.env.GUEST_VERIFICATION_REUSE_ENABLED;else process.env.GUEST_VERIFICATION_REUSE_ENABLED=flag;
+ }
+ {
   const key = "e".repeat(64), start = Math.floor(now / 86400000) * 86400000 + 4 * 86400000;
   const owner = put("accounts", { email: "exposure-reuse@example.invalid", name: account.name, address: account.address, emailVerifiedAt: now - 1000, renterPersonKey: key });
   const { _id, _creationTime, ...sourceFields } = source;

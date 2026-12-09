@@ -1966,6 +1966,7 @@ export convex/lib/rentalEmailQueue.ts:verificationConfirmationScheduleChanged
 export convex/lib/rentalExposure.ts:assertRenterExposure
 export convex/lib/rentalExposure.ts:attachRenterPerson
 export convex/lib/rentalExposure.ts:authorizeCheckoutRetryExposure
+export convex/lib/rentalExposure.ts:extensionExposureWindows
 export convex/lib/rentalExposure.ts:paidBookingExposureIssue
 export convex/lib/rentalExposure.ts:physicalAllocationValuePence
 export convex/lib/rentalExposure.ts:renterExposure

@@ -1,9 +1,10 @@
 import { londonStartOfDay } from "../../src/lib/cancellationPolicy";
 import { assertDistinctComponentAllocations, authorizeCompleteAllocationLines, createBookingAllocationReader, storedBookingAllocation, transactionComponentAllocation } from "./bookingComponentAllocation";
-import { peakRentalValue, RENTAL_VALUE_CAP_PENCE, type ValueInterval } from "../../shared/rentalExposure";
+import { peakRentalValue, RENTAL_VALUE_CAP_PENCE } from "../../shared/rentalExposure";
 import { queueCaseIdentityBooking } from "./caseIdentity";
 import { replacementValueForLine } from "../../shared/replacementValueSnapshot";
 import { agreementRequestFingerprint } from "../../shared/rentalAgreement";
+import { bookingStockLines, dateLabel, londonRentalInstant, type RentalWindowInput } from "../../shared/rentalWindow";
 const statuses = ["pending_payment", "pending_verification", "confirmed", "active"];
 const BOUND = 200;
 const DAY = 86400000;
@@ -29,36 +30,95 @@ function retryExcludedBooking(ctx:any, renter:any, lines:any[], capability?:obje
       record.linesFingerprint !== agreementRequestFingerprint(lines)) throw Error("Invalid checkout retry exposure authorization.");
   return record.bookingId;
 }
-type ExposureWindow = { start: number; end: number };
+type ExactWindow = { start: number; end: number; endExclusive: true };
+type ExposureWindow = RentalWindowInput | ExactWindow;
+type ExactValueInterval = ExactWindow & { valuePence: number };
+
+function scheduledWindow(line: RentalWindowInput, booking?: { pickupTime?: string | null; returnTime?: string | null }): ExactWindow {
+  const first = dateLabel(line.start), last = dateLabel(line.end);
+  if (line.end < line.start) throw Error("Rental exposure dates need a team check.");
+  const pickup = line.pickupTime === undefined ? booking?.pickupTime : line.pickupTime;
+  const returned = line.returnTime === undefined ? booking?.returnTime : line.returnTime;
+  try {
+    const start = londonRentalInstant(first, pickup || "00:00");
+    const end = returned ? londonRentalInstant(last, returned) : londonRentalInstant(last + DAY, "00:00");
+    if (end > start) return { start, end, endExclusive: true };
+  } catch {
+    // Historical ambiguous or invalid clocks cannot narrow the exposure.
+  }
+  return { start: londonRentalInstant(first, "00:00"), end: londonRentalInstant(last + DAY, "00:00"), endExclusive: true };
+}
+
+function lineWindow(line: RentalWindowInput, booking: any): ExactWindow {
+  const window = scheduledWindow(line, booking);
+  const now = Date.now();
+  // Collected overdue equipment remains exposed through the current London day.
+  if (booking.status === "active" && window.end <= now) {
+    window.end = londonRentalInstant(londonStartOfDay(now) + DAY, "00:00");
+  }
+  return window;
+}
+
+export function extensionExposureWindows(booking: any, lines: RentalWindowInput[], indexes: number[], newLineIndex?: number): ExactWindow[] {
+  return indexes.map(index => {
+    const proposed = scheduledWindow(lines[index], booking);
+    if (index === newLineIndex) return proposed;
+    const before = booking.lineItems[index];
+    const previous = scheduledWindow(before, booking);
+    const returnTime = before.returnTime === undefined ? booking.returnTime : before.returnTime;
+    let start = londonRentalInstant(dateLabel(before.end), "00:00");
+    if (returnTime) {
+      try {
+        if (previous.end === londonRentalInstant(before.end, returnTime)) start = previous.end;
+      } catch {
+        // Missing or ambiguous prior return terms reserve their whole day.
+      }
+    }
+    if (proposed.end <= start) throw Error("Rental exposure dates need a team check.");
+    return { start, end: proposed.end, endExclusive: true };
+  });
+}
+
 function normalizedWindows(windows?: ExposureWindow[]) {
   if (!windows) return undefined;
   const sorted = windows.map(window => {
-    if (!Number.isSafeInteger(window.start) || !Number.isSafeInteger(window.end) || window.end < window.start)
+    if (!("endExclusive" in window)) return scheduledWindow(window);
+    if (!Number.isSafeInteger(window.start) || !Number.isSafeInteger(window.end) || window.end <= window.start)
       throw Error("Rental exposure dates need a team check.");
     return { ...window };
   }).sort((a, b) => a.start - b.start);
   if (!sorted.length) throw Error("Rental exposure dates need a team check.");
-  const merged: ExposureWindow[] = [];
+  const merged: ExactWindow[] = [];
   for (const window of sorted) {
     const last = merged.at(-1);
-    if (last && window.start <= last.end + DAY) last.end = Math.max(last.end, window.end);
+    if (last && window.start <= last.end) last.end = Math.max(last.end, window.end);
     else merged.push(window);
   }
   return merged;
 }
-function overlapsWindows(line: any, windows?: ExposureWindow[], active = false) {
+function overlapsWindows(line: RentalWindowInput | undefined, windows: ExactWindow[] | undefined, booking: any) {
   if (!windows) return true;
   if (!line) return false;
-  const end = active ? Math.max(line.end, londonStartOfDay(Date.now())) : line.end;
-  return windows.some(window => line.start <= window.end && end >= window.start);
+  const { start, end } = lineWindow(line, booking);
+  return windows.some(window => start < window.end && end > window.start);
 }
-function clipIntervals(intervals: ValueInterval[], windows?: ExposureWindow[]) {
+function clipIntervals(intervals: ExactValueInterval[], windows?: ExactWindow[]) {
   if (!windows) return intervals;
   return intervals.flatMap(interval => windows.flatMap(window => {
     const start = Math.max(interval.start, window.start);
-    const endExclusive = Math.min(interval.end + DAY, window.end + DAY);
-    return endExclusive > start ? [{ ...interval, start, end: endExclusive - DAY }] : [];
+    const end = Math.min(interval.end, window.end);
+    return end > start ? [{ ...interval, start, end }] : [];
   }));
+}
+
+// A swap can reserve either allocation until stock acknowledges it. For each
+// part of the window, count the larger alternative without adding both.
+function alternativeIntervals(alternatives: ExactValueInterval[]): ExactValueInterval[] {
+  const boundaries = [...new Set(alternatives.flatMap(({ start, end }) => [start, end]))].sort((a, b) => a - b);
+  return boundaries.slice(0, -1).flatMap((start, index) => {
+    const valuePence = Math.max(0, ...alternatives.filter(line => line.start <= start && line.end > start).map(line => line.valuePence));
+    return valuePence ? [{ start, end: boundaries[index + 1], endExclusive: true, valuePence }] : [];
+  });
 }
 /** Bounded indexed reads; unknown/processing payments keep their allocation until closed. */
 export async function renterValueBookings(ctx: any, renter: any) {
@@ -90,7 +150,7 @@ export async function physicalAllocationValuePence(ctx: any, allocation: { repla
   return valuePence;
 }
 
-export async function valueIntervals(ctx: any, booking: any, lines = booking.lineItems, transactionAllocation?: object, originalIndexes?: number[]): Promise<ValueInterval[]> {
+export async function valueIntervals(ctx: any, booking: any, lines = booking.lineItems, transactionAllocation?: object, originalIndexes?: number[]): Promise<ExactValueInterval[]> {
   if (transactionAllocation && (booking._id || originalIndexes && originalIndexes.length !== lines.length)) throw Error("Invalid transaction component allocation.");
   if (!Array.isArray(lines) || lines.some((line: any) => !line || typeof line !== "object")) throw Error("Rental equipment details need a team check.");
   assertDistinctComponentAllocations(lines);
@@ -103,7 +163,7 @@ export async function valueIntervals(ctx: any, booking: any, lines = booking.lin
     const allocation = transactionAllocation ? transactionComponentAllocation(ctx, transactionAllocation, originalIndexes?.[index] ?? index, line) : await storedBookingAllocation(ctx, line, booking._id, allocationReader);
     if (allocation) {
       const valuePence = await physicalAllocationValuePence(ctx, allocation, line.qty);
-      return { start: line.start, end: booking.status === "active" ? Math.max(line.end, londonStartOfDay(Date.now())) : line.end, valuePence };
+      return { ...lineWindow(line, booking), valuePence };
     }
     const listing = await ctx.db.get(line.listingId);
     const saved = replacementValueForLine(booking.replacementValues, line);
@@ -111,8 +171,7 @@ export async function valueIntervals(ctx: any, booking: any, lines = booking.lin
     if (saved === undefined && (!Number.isFinite(current) || current < 0)) throw Error("Equipment replacement value needs a team check.");
     const unitPence = Math.max(saved ?? 0, Number.isFinite(current) && current >= 0 ? Math.round(current * 100) : 0);
     if (!Number.isSafeInteger(line.qty) || line.qty < 1) throw Error("Invalid rental quantity");
-    // Collected equipment remains exposed until its return is recorded, including overdue kit.
-    return { start: line.start, end: booking.status === "active" ? Math.max(line.end, londonStartOfDay(Date.now())) : line.end, valuePence: unitPence * line.qty };
+    return { ...lineWindow(line, booking), valuePence: unitPence * line.qty };
   }));
 }
 export async function replacementValues(ctx: any, booking: any, lines = booking.lineItems, transactionAllocation?: object) {
@@ -152,10 +211,27 @@ export async function renterExposure(ctx: any, renter: any, lines = renter.lineI
     if (b.activeExtensionId) {
       const extension = await ctx.db.get(b.activeExtensionId);
       if (!extension || String(extension.bookingId) !== String(b._id)) throw Error("The pending rental extension needs review.");
-      if (extension?.quoteItems && ["approved", "awaiting_payment", "refund_pending"].includes(extension.status)) proposed = proposed.map((line: any, i: number) => { const extra = extension.quoteItems.find((q: any) => q.lineIndex === i); return extra ? { ...line, end: Math.max(line.end, extra.end) } : line; });
+      if (extension.quoteItems && ["approved", "awaiting_payment", "refund_pending"].includes(extension.status)) {
+        proposed = proposed.map((line: any, index: number) => {
+          const extra = extension.quoteItems.find((item: any) => item.lineIndex === index);
+          if (!extra || extra.end < line.end) return line;
+          const candidate = { ...line, end: extra.end, returnTime: extension.approvedReturnTime ?? line.returnTime };
+          return scheduledWindow(candidate, b).end >= scheduledWindow(line, b).end ? candidate : line;
+        });
+      }
     }
-    const scopedEntries: { line: any; index: number }[] = proposed.map((line: any, index: number) => ({ line, index })).filter(({ line }: any) => overlapsWindows(line, windows, b.status === "active"));
+    const scopedEntries: { line: any; index: number }[] = proposed.map((line: any, index: number) => ({ line, index })).filter(({ line }: any) => overlapsWindows(line, windows, b));
     const intervals = await valueIntervals(ctx, b, scopedEntries.map(({ line }: any) => line));
+    const swapIntervals: ExactValueInterval[] = [];
+    const replacedEntries = new Set<number>();
+    const reserveAlternatives = (index: number, alternatives: ExactValueInterval[]) => {
+      const scopedIndex = scopedEntries.findIndex(entry => entry.index === index);
+      if (scopedIndex >= 0) {
+        alternatives.push(intervals[scopedIndex]);
+        replacedEntries.add(scopedIndex);
+      }
+      swapIntervals.push(...alternativeIntervals(alternatives));
+    };
     if (b.activeItemSwapId) {
       const swap = await ctx.db.get(b.activeItemSwapId);
       if (!swap || String(swap.bookingId) !== String(b._id)) {
@@ -164,8 +240,8 @@ export async function renterExposure(ctx: any, renter: any, lines = renter.lineI
         const applied = swap.status === "applied";
         for (const change of swap.changes) {
           const proposedIndex = Number.isSafeInteger(change.lineIndex) ? change.lineIndex : -1;
-          const isRelevant = !windows || overlapsWindows(change.oldLine, windows, b.status === "active") || overlapsWindows(change.newLine, windows, b.status === "active")
-            || proposedIndex >= 0 && overlapsWindows(proposed[proposedIndex], windows, b.status === "active");
+          const isRelevant = !windows || overlapsWindows(change.oldLine, windows, b) || overlapsWindows(change.newLine, windows, b)
+            || proposedIndex >= 0 && overlapsWindows(proposed[proposedIndex], windows, b);
           if (!isRelevant) continue;
           if (!change.oldLine || !Number.isSafeInteger(change.lineIndex) || !["replace", "remove"].includes(change.action ?? "replace"))
             throw Error("The pending equipment change needs review.");
@@ -173,7 +249,7 @@ export async function renterExposure(ctx: any, renter: any, lines = renter.lineI
           if ((change.action ?? "replace") === "remove") {
             // Until Rental Manager acknowledges the stock conversion, keep
             // removed equipment in the exposure total as well.
-            if (applied) intervals.push(oldValue);
+            if (applied) swapIntervals.push(oldValue);
             continue;
           }
           if (!change.newLine) throw Error("The pending equipment change needs review.");
@@ -184,31 +260,29 @@ export async function renterExposure(ctx: any, renter: any, lines = renter.lineI
           const line = proposed[index];
           if (!line || !applied && String(line.listingId) !== String(change.oldLine.listingId))
             throw Error("The pending equipment change needs review.");
-          const scopedIndex = scopedEntries.findIndex(entry => entry.index === index);
-          if (scopedIndex >= 0) intervals[scopedIndex] = { ...intervals[scopedIndex], valuePence: Math.max(intervals[scopedIndex].valuePence, oldValue.valuePence, nextValue.valuePence) };
+          reserveAlternatives(index, [oldValue, nextValue]);
         }
       } else {
         const proposedIndex = Number.isSafeInteger(swap.lineIndex) ? swap.lineIndex : -1;
-        const isRelevant = !windows || overlapsWindows(proposed[proposedIndex], windows, b.status === "active") || overlapsWindows(swap.newLine, windows, b.status === "active");
+        const isRelevant = !windows || overlapsWindows(proposed[proposedIndex], windows, b) || overlapsWindows(swap.newLine, windows, b);
         if (isRelevant) {
           if (!swap.newLine || proposedIndex < 0 || !proposed[proposedIndex]) throw Error("The pending equipment change needs review.");
           const replacement = await valueIntervals(ctx, b, [swap.newLine]);
-          const scopedIndex = scopedEntries.findIndex(entry => entry.index === proposedIndex);
-          if (scopedIndex >= 0) intervals[scopedIndex] = { ...intervals[scopedIndex], valuePence: Math.max(intervals[scopedIndex].valuePence, replacement[0].valuePence) };
+          reserveAlternatives(proposedIndex, replacement);
         }
       }
     }
-    return intervals;
+    return [...intervals.filter((_, index) => !replacedEntries.has(index)), ...swapIntervals];
   }));
   if (!Array.isArray(lines) || lines.some((line: any) => !line || typeof line !== "object")) throw Error("Rental equipment details need a team check.");
-  const ownEntries = lines.map((line: any, index: number) => ({ line, index })).filter(({ line }: any) => overlapsWindows(line, windows, renter.status === "active"));
+  const ownEntries = lines.map((line: any, index: number) => ({ line, index })).filter(({ line }: any) => overlapsWindows(line, windows, renter));
   const own = await valueIntervals(ctx, renter, ownEntries.map(({ line }: any) => line), transactionAllocation, ownEntries.map(({ index }: any) => index));
-  const scopedOther = all.flat().flatMap(interval => clipIntervals([interval], windows));
+  const scopedOther = clipIntervals(all.flat(), windows);
   const scopedOwn = clipIntervals(own, windows);
   const intervals = [...scopedOther, ...scopedOwn];
-  const now = Date.now(), today = londonStartOfDay(now);
-  const currentPence = intervals.filter(i => i.start <= today && i.end >= today).reduce((n, i) => n + i.valuePence, 0);
-  return { personKey, currentPence, peakPence: peakRentalValue(intervals, windows ? undefined : today), bookingPeakPence: peakRentalValue(scopedOwn), capPence: RENTAL_VALUE_CAP_PENCE };
+  const now = Date.now();
+  const currentPence = intervals.filter(i => i.start <= now && i.end > now).reduce((n, i) => n + i.valuePence, 0);
+  return { personKey, currentPence, peakPence: peakRentalValue(intervals, windows ? undefined : now), bookingPeakPence: peakRentalValue(scopedOwn), capPence: RENTAL_VALUE_CAP_PENCE };
 }
 export async function assertRenterExposure(ctx: any, renter: any, lines = renter.lineItems, windows?: ExposureWindow[], transactionAllocation?: object, retryCapability?: object) {
   const exposure = await renterExposure(ctx, renter, lines, windows, transactionAllocation, retryCapability);
@@ -222,7 +296,7 @@ export async function paidBookingExposureIssue(ctx: any, booking: any) {
   if (typeof booking.renterPersonKey !== "string" || !/^[a-f0-9]{64}$/.test(booking.renterPersonKey))
     return booking.verificationConfirmationIssue === "renter_exposure_review" ? "unavailable" : null;
   try {
-    const windows = booking.lineItems.map(({ start, end }: ExposureWindow) => ({ start, end }));
+    const windows = bookingStockLines(booking);
     const exposure = await renterExposure(ctx, booking, booking.lineItems, windows);
     return exposure.peakPence > RENTAL_VALUE_CAP_PENCE ? "limit_exceeded" : null;
   } catch {

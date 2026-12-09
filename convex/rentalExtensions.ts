@@ -22,7 +22,7 @@ import { assertAdmin } from "./adminAuth";
 import { hasRentalFinanceReadAccess, assertRentalFinanceWriteAccess } from "./lib/adminRentalFinanceAccess";
 import { accountForToken, ownedBooking, postRentalMessage, startRentalRequestHandoff } from "./lib/rentalChat";
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
-import { assertRenterExposure } from "./lib/rentalExposure";
+import { assertRenterExposure, extensionExposureWindows } from "./lib/rentalExposure";
 import { assertRentalInventory, RentalCapacityConflictError, RentalInventoryUnavailableError } from "./lib/rentalInventory";
 import { assertFreshSharedStock } from "./lib/shared_stock_sync";
 import { bookingLineLateDailyRate, lateFeeQuote } from "./lib/lateFee";
@@ -115,7 +115,7 @@ function indexes(b: any, selected?: number[]) {
 }
 
 /** A server-owned duration-tier quote; no deposits, delivery charges or stacked promotions. */
-async function quoteFor(ctx: any, b: any, extraDays: number, selected?: number[], accountOverride?: any, requestedReturnTime?: string) {
+async function quoteFor(ctx: any, b: any, extraDays: number, selected?: number[], accountOverride?: any, requestedReturnTime?: string, newLineIndex?: number) {
   if (requestedReturnTime !== undefined && !isAllowedReturnTime(requestedReturnTime)) throw Error(`Choose a return time within ${HOURS_LABEL} (London time).`);
   await assertFreshSharedStock(ctx);
   if (!Number.isSafeInteger(extraDays) || extraDays < 1 || extraDays > 30) throw Error("Choose between 1 and 30 extra days.");
@@ -167,7 +167,7 @@ async function quoteFor(ctx: any, b: any, extraDays: number, selected?: number[]
   const pricedItems = items.map(({weekendSavingPence: _weekendSavingPence,...item}, index) => ({ ...item, lineTotal: discountedLineTotals[index] }));
   const benefitSaving = benefit.savingPence / 100;
   const proposed = bookingStockLines<any>(b).map((li: any, i: number) => chosen.includes(i) ? { ...li, end: li.end + extraDays * DAY, ...(requestedReturnTime ? { returnTime: requestedReturnTime } : {}) } : li);
-  await assertRenterExposure(ctx, b, proposed, items.map(item => ({ start: item.start, end: item.end })));
+  await assertRenterExposure(ctx, b, proposed, extensionExposureWindows(b, proposed, chosen, newLineIndex));
   const cache = { records: new Map(), reservations: new Map() };
   await assertRentalInventory(ctx, proposed, b._id, cache);
   return { items: pricedItems, proposed, priceDelta: Math.round(pricedItems.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100, benefitKind: benefit.kind, benefitLabel: benefitSaving > 0 ? benefit.label : undefined, benefitSaving };
@@ -445,10 +445,10 @@ async function buildGafferPreview(ctx: any, { accountId, bookingId, extraDays, r
             lineItems: replacementIndexes.map((index: number) => index === unavailable.lineIndex ? alternativeLine : b.lineItems[index]),
           };
           try {
-            const combinedQuote = await quoteFor(ctx, alternativeRental, extraDays!, alternativeRental.lineItems.map((_: any, index: number) => index), account, requestedReturnTime);
             const alternativeIndex = replacementIndexes.indexOf(unavailable.lineIndex);
+            const combinedQuote = await quoteFor(ctx, alternativeRental, extraDays!, alternativeRental.lineItems.map((_: any, index: number) => index), account, requestedReturnTime, alternativeIndex);
             if (!combinedQuote.items.some((item: any) => item.lineIndex === alternativeIndex)) continue;
-            const quote = await quoteFor(ctx, { ...alternativeRental, lineItems: [alternativeLine] }, extraDays!, [0], account, requestedReturnTime);
+            const quote = await quoteFor(ctx, { ...alternativeRental, lineItems: [alternativeLine] }, extraDays!, [0], account, requestedReturnTime, 0);
             const imageSources = listingRentalImages(candidate).slice(0, 4);
             if (!imageSources.length) continue;
             alternatives.push({
@@ -634,7 +634,7 @@ async function adminLateQuoteFor(ctx: any, args: AdminLateQuoteInput) {
       const benefit = bestBenefit(benefitCandidates);
       const discountPence = benefit.savingPence;
       const proposed = bookingStockLines<any>(booking!).map((line: any, index: number) => chosen.includes(index) ? { ...line, end: args.targetEnd, returnTime: args.requestedReturnTime } : line);
-      await assertRenterExposure(ctx, booking, proposed, entries.map(item => ({ start: booking!.lineItems[item.lineIndex].end + DAY, end: item.targetEnd })));
+      await assertRenterExposure(ctx, booking, proposed, extensionExposureWindows(booking, proposed, chosen));
       await assertRentalInventory(ctx, proposed, booking!._id);
       const latePence = entries.reduce((sum, item) => sum + item.latePence, 0), extensionPence = entries.reduce((sum, item) => sum + item.extensionPence, 0), customPence = args.customFee?.amountPence ?? 0;
       const totalPence = latePence + extensionPence - discountPence + customPence;
@@ -1213,7 +1213,7 @@ export const applyPaid = fencedInternalMutation({
     const byIndex = new Map(r.quoteItems.map(i => [i.lineIndex, i]));
     const lines = bookingStockLines(b).map((li, i) => byIndex.has(i) ? { ...li, end: byIndex.get(i)!.end, returnTime: r.approvedReturnTime } : { ...li, returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime });
     // External reservations or calendar blocks may have changed while approval was being recorded.
-    const extensionWindows = r.quoteItems.map((item: any) => ({ start: item.start, end: item.end }));
+    const extensionWindows = extensionExposureWindows(b, lines, [...byIndex.keys()]);
     await assertRenterExposure(ctx, b, lines, extensionWindows);
     try { await assertRentalInventory(ctx, lines, b._id); }
     catch (error) {
