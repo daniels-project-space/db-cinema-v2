@@ -43,8 +43,10 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await until(`document.querySelector('#profile img')?.naturalWidth>0 && document.querySelector('#chat img')?.naturalWidth>0`);
     assert.equal(counts['/profile.png'], 2); assert.equal(counts['/chat.png'], 2);
     await until(`document.querySelector('#review img[src="/review.png"]')?.naturalWidth>0`);assert.equal(counts['/review.png'],2,'Public reviewer photo retries a temporary failure');
+    const initialFailureCount = counts['/failing.png'];
     await browser.evaluate(`window.showShared('/failing.png')`);
-    await until(`document.querySelector('#shared img')?.getAttribute('src')==='/failing.png'`);
+    for (let attempt = 0; attempt < 120 && counts['/failing.png'] === initialFailureCount; attempt++) await wait(50);
+    assert.ok(counts['/failing.png'] > initialFailureCount, 'The shared photo requested the failing source');
     await until(`!!document.querySelector('#shared span')`);
     await browser.evaluate(`window.showShared('/other.png')`);
     await wait(100);
