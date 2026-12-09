@@ -12,8 +12,11 @@ export function useOptionalConvexQuery<Query extends FunctionReference<"query">>
 ) {
   const queryName = getFunctionName(query);
   const serializedArgs = args === "skip" ? null : JSON.stringify(convexToJson(args));
-  const queries = useMemo<RequestForQueries>(
-    () => args === "skip" ? {} : { current: { query, args } },
+  const queries = useMemo(
+    (): RequestForQueries => {
+      if (args === "skip") return {};
+      return { current: { query, args } };
+    },
     // Convex API references and caller arguments can be recreated on each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [queryName, serializedArgs],
