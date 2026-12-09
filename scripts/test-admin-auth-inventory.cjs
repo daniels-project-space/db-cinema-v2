@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, "..");
 for (const [filename, names] of [
   ["convex/rentalAdditionState.ts", {acceptAdditionQuote:"mutation"}],
   ["convex/rentalAdditions.ts", {continueAcceptedQuote:"action"}],
+  ["convex/rentalOperationPaymentReceipts.ts", {deliveryTarget:"internalQuery",recordDeliverySuccess:"internalMutation"}],
   ["convex/noHandoverEvidence.ts", {fetchObservation:"action",request:"internalQuery",ingest:"internalMutation"}],
   ["convex/activeExchangeApply.ts", {apply:"internalMutation"}],
   ["convex/activeExchangeDowngrade.ts", {prepare:"internalMutation",handoverRequest:"internalQuery",recordHandover:"internalMutation",fetchHandover:"internalAction",planRefund:"internalMutation",decisionRequest:"internalQuery",recordDecision:"internalMutation",fetchDecision:"internalAction",prepareAttempt:"internalMutation",prepareAttemptWithManager:"internalAction",armAttempt:"internalMutation",armAttemptWithManager:"internalAction",managerExecutionRequest:"internalQuery",recordManagerExecution:"internalMutation",fetchManagerExecution:"internalAction",managerExecutionRecoveryRequest:"internalQuery",recoverManagerExecution:"internalAction"}],
@@ -21,11 +22,18 @@ for (const [filename, names] of [
   ["convex/guestBasketIngress.ts", {issue:"mutation",read:"mutation",execute:"mutation"}],
   ["convex/guestBasketRevision.ts", {read:"internalQuery",commit:"internalMutation"}],
   ["convex/guestBasketSnapshot.ts", {read:"internalQuery",initialize:"internalMutation",execute:"internalMutation",reserveValidatedCheckout:"internalMutation",releaseUnboundLease:"internalMutation",bindPendingBooking:"internalMutation",bindCheckout:"internalMutation",reconcileCheckout:"internalMutation",reconcileBooking:"internalMutation",alertRecovery:"internalMutation",recoverBooking:"internalAction"}],
+  ["convex/rentalOperations.ts", {claimDateStockTransfer:"internalMutation",recordDateStockTransferPrepared:"internalMutation",beginDateStockTransferAbortAfterConflict:"internalMutation",applyPreparedDateStockTransfer:"internalMutation",validateDateStockTransferBeforeCommit:"internalMutation",retryDateStockTransfer:"internalMutation",finishDateStockTransferCommit:"fencedInternalMutation",finishDateStockTransferAbort:"fencedInternalMutation",markDateStockTransferReview:"internalMutation",processDateStockTransfer:"internalAction"}],
+  ["convex/renterNotifications.ts", {beginDispatch:"internalMutation"}],
 ]) {
   const source=fs.readFileSync(path.join(root,filename),"utf8");
   for (const [name,kind] of Object.entries(names)) assert.match(source,new RegExp(`export const ${name}\\s*=\\s*${kind}\\(`),`${filename}:${name} must remain ${kind}.`);
 }
 const additionConsentSource=fs.readFileSync(path.join(root,"convex/rentalAdditionState.ts"),"utf8");
+const dateOperationsSource = fs.readFileSync(path.join(root, "convex/rentalOperations.ts"), "utf8");
+assert.match(dateOperationsSource, /export const previewAdminGafferDate = internalQuery\(\{[\s\S]*?await assertAdminGafferRentalScope\(ctx, \{ token, accountId, bookingId, includeArchive: true \}\)/,
+  "Admin Gaffer's proposed date preview must remain internal and check the exact authorized rental.");
+assert.match(dateOperationsSource, /export const resumeDateStockTransfer = fencedMutation\(\{[^\n]+\n\s*await authorizeScheduleWrite\(ctx, args\.token, "rentalOperations\.resumeDateStockTransfer"\)/,
+  "Date transfer recovery must authorize the admin before accessing the booking or retrying stock changes.");
 assert.match(additionConsentSource,/ADDITION_QUOTE_ACCEPTANCE_ENABLED[\s\S]*?accountForToken\(ctx, args.token, true\)[\s\S]*?ownedBooking\(ctx, account, args.bookingId\)/,"Addition quote acceptance must remain gated and owner-scoped.");
 assert.match(additionConsentSource,/export const customerState\s*=\s*query\([\s\S]*?accountForToken\(ctx, token, true\)[\s\S]*?ownedBooking\(ctx, account, bookingId\)/,"Addition customer status must authenticate an expiring owner session.");
 const accountBasketSource=fs.readFileSync(path.join(root,"convex/accountBasketRevision.ts"),"utf8");
@@ -83,6 +91,7 @@ for (const [filename, names] of [
   ["convex/diditShadowBatches.ts", ["queueShadowProjection", "queueShadowRevocation"]],
   ["convex/lib/adminPush.ts", ["currentGafferResumeFailure", "gafferHandledStillCurrent", "isOwnerChatNotification", "managerPrimaryAlert"]],
   ["convex/lib/cancellationCheckoutCreditIntegrity.ts", ["assertCancellationCheckoutCreditIntegrity"]],
+  ["convex/lib/diditProposedDateBinding.ts", ["diditProposedDateBinding"]],
   ["convex/lib/diditProviderBinding.ts", ["matchesDiditProviderBinding"]],
   ["convex/lib/pendingSourceCheckoutRecovery.ts", ["recoverPaidCheckoutReadOnly"]],
   ["convex/lib/rentalCreditFunding.ts", ["assertRentalCreditAllocationSources"]],
@@ -129,6 +138,10 @@ assert.match(fs.readFileSync(path.join(root, "convex/bookings.ts"), "utf8"), /aw
 assert.match(manualDecision, /!MANUAL_BOOKING_VERIFICATION_READY\s*\|\|\s*!adminSessionMigrationReady\(\)/, "Manual booking decisions remain disabled until both release gates are ready");
 assert.match(manualDecisionHandler, /assertAdminScopeSession\(ctx, input\.token, "verification:write"\)/, "Manual booking decisions require scoped admin authorization");
 const expected = fs.readFileSync(path.join(__dirname, "admin-auth-inventory.txt"), "utf8").trimEnd().split("\n");
+const ownerRenterActionsQuery = fs.readFileSync(path.join(root, "convex/rentalChat.ts"), "utf8").split("export const ownerRenterActions = query({")[1]?.split("export const beginSendAttempt")[0] ?? "";
+assert.match(ownerRenterActionsQuery, /ownerCustomerReadAuthorized\(ctx, token\)/, "Only authorized staff can read the action card picker");
+assert.match(ownerRenterActionsQuery, /await ownerAccount\(ctx, bookingId, accountId\)[\s\S]*accountId !== account\._id/, "The picker remains bound to the rental's resolved account");
+
 const deliveryStateSource = fs.readFileSync(path.join(root, "convex/rentalDeliveryState.ts"), "utf8");
 assert.match(fs.readFileSync(path.join(root, "convex/rentalPriceState.ts"), "utf8"), /export const adminHistory\s*=\s*query\([\s\S]*?hasRentalFinanceReadAccess\(ctx,a\.token\)/, "Paginated price recovery history remains admin-only.");
 assert.match(fs.readFileSync(path.join(root, "convex/rentalPriceState.ts"), "utf8"), /export const adminOrphanRefunds\s*=\s*query\([\s\S]*?hasRentalFinanceReadAccess\(ctx,a\.token\)/, "Orphan refund review remains admin-only.");
@@ -161,6 +174,12 @@ assert.match(renterPushFieldsSource, /export const RENTER_PUSH_NOTICES\s*=\s*\[/
 assert.match(renterPushFieldsSource, /export type RenterPushNotice\s*=/);
 assert.match(renterPushFieldsSource, /export const renterPushNoticeValidator\s*=\s*v\.union\(/,
   "Push notice exports are schema constants and types, not callable Convex functions.");
+const titleReviewSource = fs.readFileSync(path.join(root, "convex/rentalContents.ts"), "utf8");
+for (const name of ["titleReviewTargets", "applyTitles"]) {
+  const section = titleReviewSource.split(`export const ${name} = `)[1]?.split("export const ")[0] ?? "";
+  assert.match(section, /if \(!checkAdminToken\(token\)\) throw Error\('Unauthorized'\)/, `${name} must authenticate the admin before accessing seller records.`);
+}
+assert.match(titleReviewSource, /await assertAdmin\(ctx, token, 'rentalContents\.applyTitles'/, "Publishing reviewed titles must record an authenticated admin write.");
 const actual = inventory();
 const voiceFollowUpSource = fs.readFileSync(path.join(root, "convex/followUp.ts"), "utf8");
 assert.match(voiceFollowUpSource, /export const sendVoice\s*=\s*action\([\s\S]*?process\.env\.VOICE_WEBHOOK_SECRET[\s\S]*?!expected\s*\|\|\s*secret\s*!==\s*expected[\s\S]*?throw Error\("Unauthorized voice follow-up\."\)/,
@@ -183,7 +202,7 @@ for (const [filename, names, kind] of [
   ["convex/accountCodeClaims.ts", ["expirePendingAvatar", "finishDelivery", "releaseAvatar", "reserveAvatar", "stageAvatar"], "internalMutation"],
   ["convex/accountCodeClaims.ts", ["pendingAvatar", "normalizeReturnBooking"], "internalQuery"],
   ["convex/adminGafferRequests.ts", ["selectedRentalRequests"], "internalQuery"],
-  ["convex/adminGafferPayment.ts", ["checkoutEvidence"], "internalQuery"],
+  ["convex/adminGafferPayment.ts", ["checkoutEvidence", "selectedRentalCash"], "internalQuery"],
   ["convex/adminGafferArchive.ts", ["selectedRentalArchive"], "internalQuery"],
   ["convex/adminGafferScope.ts", ["recheck", "creditAction", "customerContact", "encoreAction", "starAction", "findCustomerByEmail", "findCustomerByBookingId"], "internalQuery"],
   ["convex/adminGafferHistory.ts", ["accountRentalHistory"], "internalQuery"],

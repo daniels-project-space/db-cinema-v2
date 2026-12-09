@@ -164,7 +164,14 @@ export function AccountDocuments({
     [busy, setBusy] = useState(false);
   const [originalOpen,setOriginalOpen]=useState(false);
   const originalDialog=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{if(originalOpen && preview)originalDialog.current?.showModal();else originalDialog.current?.close();},[originalOpen,preview]);
+  const originalTrigger = useRef<{ button: HTMLButtonElement; scope: number } | null>(null);
+  useEffect(() => {
+    const dialog = originalDialog.current;
+    if (!dialog) return;
+    const open = originalOpen && preview?.accountId === accountId && preview.token === token;
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
+  }, [originalOpen, preview, accountId, token]);
   const activeUrl = useRef<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const scope = useRef(0);
@@ -192,7 +199,7 @@ export function AccountDocuments({
   useEffect(()=>{
     if(!preview || !archives)return;
     const archive=archives.find(a=>a.documents.some(d=>d.id===preview.documentId));
-    const clear=()=>{scope.current++;request.current?.abort();setPreview(null);setBusy(false);if(activeUrl.current)URL.revokeObjectURL(activeUrl.current);activeUrl.current=null;};
+    const clear=()=>{scope.current++;request.current?.abort();originalTrigger.current=null;setOriginalOpen(false);setPreview(null);setBusy(false);if(activeUrl.current)URL.revokeObjectURL(activeUrl.current);activeUrl.current=null;};
     if(!archive || archive.status==="deleted" || !archive.retention.viewable || !archive.documents.find(d=>d.id===preview.documentId)?.available){clear();return;}
     const expiresAt=archive.retention.expiresAt;if(expiresAt===null)return;
     let timer:ReturnType<typeof setTimeout>;
@@ -203,6 +210,8 @@ export function AccountDocuments({
     scope.current++;
     request.current?.abort();
     request.current = null;
+    originalTrigger.current = null;
+    setOriginalOpen(false);
     setPreview(null);
     setError("");
     setNotice("");
@@ -230,7 +239,7 @@ export function AccountDocuments({
     kind: string;
     contentType: string;
     archive: { generation?: number };
-  }, download: boolean | "open" = false) {
+  }, download: boolean | "open" = false, expandButton?: HTMLButtonElement) {
     const currentScope = scope.current;
     let reportArchiveFailure = false;
     request.current?.abort();
@@ -272,7 +281,10 @@ export function AccountDocuments({
         anchor.href = url; anchor.download = documentTitle(document.kind) + (document.contentType === "application/pdf" ? ".pdf" : document.contentType === "image/png" ? ".png" : document.contentType === "image/webp" ? ".webp" : ".jpg");
         anchor.click();
       }
-      if (download === "open")setOriginalOpen(true);
+      if (download === "open") {
+        if (expandButton) originalTrigger.current = { button: expandButton, scope: currentScope };
+        setOriginalOpen(true);
+      }
       setPreview({ url, type: document.contentType, title: documentTitle(document.kind),documentId:document.id,accountId,token });
     } catch (e) {
       if (!controller.signal.aborted && currentScope === scope.current) {
@@ -299,6 +311,12 @@ export function AccountDocuments({
   function failedPreview() {
     if (!selectedFile || preview?.documentId !== selectedFile.id) return;
     setError("The browser could not preview this file. Try opening or downloading the saved original; the archive has not been changed.");
+  }
+  function restoreOriginalFocus() {
+    setOriginalOpen(false);
+    const trigger = originalTrigger.current;
+    originalTrigger.current = null;
+    if (trigger?.scope === scope.current && trigger.button.isConnected) trigger.button.focus({ preventScroll: true });
   }
   return (
     <section className={`${styles.page} ${embedded ? styles.embedded : ""}`} aria-label="Account documents" data-testid="retained-documents-page">
@@ -342,7 +360,7 @@ export function AccountDocuments({
           <div className={styles.previewCanvas}>
             {preview && preview.accountId === accountId && preview.token === token && preview.documentId === selectedFile?.id ? preview.type === "application/pdf" ? <iframe src={preview.url} title={preview.title} onError={failedPreview} /> : <img src={preview.url} alt={preview.title} onError={failedPreview} /> : <div className={styles.previewEmpty}><DocumentIcon /><strong>{busy ? "Opening private document…" : selectedFile?.available ? "Open the saved original" : "No available preview"}</strong><p>{selectedFile?.available ? "Select a document to securely view its saved copy." : "Files become viewable once their private archive is complete."}</p></div>}
           </div>
-          {selectedFile && <div className={styles.original}><div><strong>{selectedFile.available ? "Original file saved" : "Copy unavailable"}</strong><small>{selectedFile.contentType === "application/pdf" ? "PDF" : "Image"} · {Math.ceil(selectedFile.size / 1024)} KB</small><small>Linked to {customer?.name ?? "this account"} · {selectedFile.archive.bookingId.slice(-8)}</small></div>{selectedFile.available && <div><button type="button" disabled={busy} onClick={() => void view(selectedFile,"open")}>↗ Expand preview</button><button type="button" disabled={busy} className={styles.primary} aria-label={`Download ${documentTitle(selectedFile.kind)}`} onClick={() => void view(selectedFile,true)}>↓ Download copy</button></div>}</div>}
+          {selectedFile && <div className={styles.original}><div><strong>{selectedFile.available ? "Original file saved" : "Copy unavailable"}</strong><small>{selectedFile.contentType === "application/pdf" ? "PDF" : "Image"} · {Math.ceil(selectedFile.size / 1024)} KB</small><small>Linked to {customer?.name ?? "this account"} · {selectedFile.archive.bookingId.slice(-8)}</small></div>{selectedFile.available && <div><button type="button" disabled={busy} onClick={event => void view(selectedFile, "open", event.currentTarget)}>↗ Expand preview</button><button type="button" disabled={busy} className={styles.primary} aria-label={`Download ${documentTitle(selectedFile.kind)}`} onClick={() => void view(selectedFile,true)}>↓ Download copy</button></div>}</div>}
           <div className={styles.retention}><h4>Retention</h4>{selectedArchive ? <>
             <dl><div><dt>Current rental</dt><dd>{selectedArchive.retention.permanent ? "Identity-safety hold" : "needsReview" in selectedArchive.retention && selectedArchive.retention.needsReview ? "Needs review" : selectedArchive.retention.activeRentals ? "Active" : selectedArchive.retention.status === "unknown-closure" ? "Closure not recorded" : "Closed"}</dd></div><div><dt>Deletion date</dt><dd>{selectedArchive.retention.permanent ? "Permanent admin archive" : "reviewWindowEligible" in selectedArchive.retention && selectedArchive.retention.reviewWindowEligible ? selectedArchive.retention.expiresAt ? `Review until ${shortDate(selectedArchive.retention.expiresAt)}` : "Starts at next retention sweep" : "needsReview" in selectedArchive.retention && selectedArchive.retention.needsReview ? "Paused for review" : selectedArchive.retention.expiresAt ? shortDate(selectedArchive.retention.expiresAt) : selectedArchive.retention.activeRentals ? "Set after return" : selectedArchive.retention.openCases ? "After open case closes" : "Awaiting closure"}</dd></div></dl>
             {selectedArchive.retention.permanent && <p>Kept for repeat-identity review. Admin access only; matches still require human review.</p>}
@@ -353,7 +371,7 @@ export function AccountDocuments({
           </> : <p>No document archive is linked to this account yet.</p>}</div>
         </section>
       </div>
-      <dialog ref={originalDialog} className={styles.originalDialog} aria-label="Saved original document" onCancel={()=>setOriginalOpen(false)} onClose={()=>setOriginalOpen(false)}>
+      <dialog ref={originalDialog} className={styles.originalDialog} aria-label="Saved original document" onCancel={event => { event.preventDefault(); setOriginalOpen(false); }} onClose={restoreOriginalFocus}>
         {preview && preview.accountId===accountId && preview.token===token && <><header><h3>{preview.title}</h3><button type="button" onClick={()=>setOriginalOpen(false)} aria-label="Close original document">×</button></header>{preview.type==="application/pdf" ? <iframe src={preview.url} title={preview.title} onError={failedPreview} /> : <img src={preview.url} alt={preview.title} onError={failedPreview} />}</>}
       </dialog>
       <footer className={styles.activity}><h3>◷ Recent activity</h3>{[...allFiles].sort((a,b)=>b.savedAt-a.savedAt).slice(0,3).map(d => <div key={d.id}><DocumentIcon /><span><strong>Document saved</strong><small>{documentTitle(d.kind)} · {shortDate(d.savedAt)}</small></span></div>)}<span className={styles.private}><DocumentIcon type="lock" /> Admin access only · Downloads are logged</span></footer>
@@ -402,10 +420,11 @@ function RetentionReviewControls({token,accountId,archive,onRental}:{token:strin
   const status=review?.state??"not_started";
   const canStart=status!=="running"&&status!=="needs_link"&&status!=="complete";
   const progress=review?`${review.linkedRentals} rentals · ${review.casesScanned} cases`:"Checks every linked rental and case in pages of 25.";
+  const caseDetails = archive.retention.reviewDetails;
+  const canRecordCaseClosure = review?.state === "complete" && archive.retention.invalidCaseClosure;
   return <section className={`${styles.repair} ${styles.retentionReview}`} aria-label="Full verification retention history review">
     <details className={styles.retentionReviewDisclosure}><summary className={styles.retentionReviewHeader}><span className={styles.retentionReviewIcon}><DocumentIcon type="shieldCheck" /></span><span><strong>Retention review</strong></span><span className={styles.retentionReviewStatus} data-state={status === "running" ? "scanning" : status === "complete" && !archive.retention.missingRentalClosure && !archive.retention.invalidCaseClosure ? "complete" : "attention"}>{status === "running" ? "Scanning" : status === "needs_link" ? "Link needed" : status === "complete" && (archive.retention.missingRentalClosure || archive.retention.invalidCaseClosure) ? "Dates needed" : status === "complete" ? "Scan complete" : "Review needed"}</span></summary>
     <div className={styles.retentionReviewBody}>
-    {archive.retention.reviewDetails&&<details className={`${styles.retentionTask} ${styles.reviewDetails}`}><summary><strong>Case dates need investigation</strong><span>Details</span></summary><p>Copies stay protected while dates are unresolved.</p><dl><div><dt>Rental ID</dt><dd>{archive.retention.reviewDetails.bookingId}</dd></div><div><dt>Case ID</dt><dd>{archive.retention.reviewDetails.caseId}</dd></div><div><dt>Opened</dt><dd>{reviewTimestamp(archive.retention.reviewDetails.openedAt)}</dd></div><div><dt>Closed</dt><dd>{reviewTimestamp(archive.retention.reviewDetails.closedAt)}</dd></div></dl>{onRental&&<button type="button" onClick={()=>onRental(archive.retention.reviewDetails.bookingId)}>Open linked rental →</button>}</details>}
     <p>{status==="running"?`Scanning safely · ${progress}`:status==="complete"?`History checked · ${progress}`:status==="needs_link"?"A linked rental record is missing. Link the exact same-account rental to continue.":status==="attention"?review?.error??"History could not be reconciled safely. Documents remain protected.":status==="stale"?"Rental or case history changed. Restart the scan to refresh it.":archive.retention.reviewReason??"History exceeds the quick review limit. Start a full paginated scan."}</p>
     {review?.state==="running"&&<p role="status">The scan resumes automatically. Documents stay protected until all pages finish.</p>}
     {review?.state==="complete"&&<p role="status">Verified dates and open cases determine retention. Use exact times, not estimates.</p>}
@@ -415,16 +434,28 @@ function RetentionReviewControls({token,accountId,archive,onRental}:{token:strin
       {missingClosures?.more&&<button type="button" onClick={()=>setClosureCursor(missingClosures.cursor)}>More rentals</button>}
       <label>Verified closure time (your device’s time zone)<input type="datetime-local" value={closureTime} onChange={event=>setClosureTime(event.target.value)} /></label>
       <label>Evidence for this time<input value={closureEvidence} minLength={10} maxLength={400} onChange={event=>setClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
-      <button type="button" disabled={savingClosure||!closureBooking||!closureTime||closureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setClosureError("");setSavingClosure(true);void recordClosure({token,archiveId:archive._id,generation:review.generation,bookingId:closureBooking as any,closedAt:new Date(closureTime).getTime(),reason:closureEvidence}).catch(error=>{if(scope===closureScope.current)setClosureError(error instanceof Error?error.message:"Could not save closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save and rescan</button>
+      <button type="button" disabled={savingClosure||!closureBooking||!closureTime||closureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setClosureError("");setSavingClosure(true);void recordClosure({token,archiveId:archive._id,generation:review.generation,bookingId:closureBooking as any,closedAt:new Date(closureTime).getTime(),reason:closureEvidence}).catch(error=>{if(scope===closureScope.current)setClosureError(error instanceof Error?error.message:"Could not save closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save rental closure</button>
       {closureError&&<p role="alert">{closureError}</p>}
     </details>}
-    {review?.state==="complete"&&archive.retention.invalidCaseClosure&&archive.retention.reviewDetails&&<details className={`${styles.retentionTask} ${styles.caseClosureTask}`}>
-      <summary><strong>Case closure evidence</strong><span>Check dates</span></summary>
-      <p>Case {String(archive.retention.reviewDetails.caseId).slice(-8)} · verify its opening and closure dates.</p>
-      <label>Verified case closure time (your device’s time zone)<input type="datetime-local" value={caseClosureTime} onChange={event=>setCaseClosureTime(event.target.value)} /></label>
-      <label>Evidence for this time<input value={caseClosureEvidence} minLength={10} maxLength={400} onChange={event=>setCaseClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
-      <button type="button" disabled={savingClosure||!caseClosureTime||caseClosureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setCaseClosureError("");setSavingClosure(true);void recordCaseClosure({token,archiveId:archive._id,generation:review.generation,caseId:archive.retention.reviewDetails.caseId,closedAt:new Date(caseClosureTime).getTime(),reason:caseClosureEvidence}).catch(error=>{if(scope===closureScope.current)setCaseClosureError(error instanceof Error?error.message:"Could not save case closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save and rescan</button>
-      {caseClosureError&&<p role="alert">{caseClosureError}</p>}
+    {caseDetails && <details className={`${styles.retentionTask} ${styles.reviewDetails}`}>
+      <summary>
+        <strong>{canRecordCaseClosure ? "Case closure evidence" : "Case dates need investigation"}</strong>
+        <span>{canRecordCaseClosure ? "Check dates" : "Details"}</span>
+      </summary>
+      <p>Copies stay protected while dates are unresolved.</p>
+      <dl>
+        <div><dt>Rental ID</dt><dd>{caseDetails.bookingId}</dd></div>
+        <div><dt>Case ID</dt><dd>{caseDetails.caseId}</dd></div>
+        <div><dt>Opened</dt><dd>{reviewTimestamp(caseDetails.openedAt)}</dd></div>
+        <div><dt>Closed</dt><dd>{reviewTimestamp(caseDetails.closedAt)}</dd></div>
+      </dl>
+      {onRental && <button type="button" onClick={() => onRental(caseDetails.bookingId)}>Open linked rental →</button>}
+      {canRecordCaseClosure && <>
+        <label>Verified case closure time (your device’s time zone)<input type="datetime-local" value={caseClosureTime} onChange={event=>setCaseClosureTime(event.target.value)} /></label>
+        <label>Evidence for this time<input value={caseClosureEvidence} minLength={10} maxLength={400} onChange={event=>setCaseClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
+        <button type="button" disabled={savingClosure||!caseClosureTime||caseClosureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setCaseClosureError("");setSavingClosure(true);void recordCaseClosure({token,archiveId:archive._id,generation:review.generation,caseId:caseDetails.caseId,closedAt:new Date(caseClosureTime).getTime(),reason:caseClosureEvidence}).catch(error=>{if(scope===closureScope.current)setCaseClosureError(error instanceof Error?error.message:"Could not save case closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save case closure</button>
+        {caseClosureError&&<p role="alert">{caseClosureError}</p>}
+      </>}
     </details>}
     {review?.state==="needs_link"&&<div>
       <label>Same-account rental<select aria-label="Replacement rental" value={replacementBookingId} onChange={event=>setReplacementBookingId(event.target.value)}><option value="">Choose a matching rental</option>{candidateRows.map(row=><option key={row.bookingId} value={row.bookingId}>{row.title} · {String(row.bookingId).slice(-8)} · {row.status}</option>)}</select></label>

@@ -31,7 +31,13 @@ const writers = {
   "convex/marketingAdmin.ts": { save: "fencedMutation", finishSave: "fencedInternalMutation", seedIdentified: "fencedInternalMutation" },
   "convex/rentalExtensions.ts": { prepare: "fencedInternalMutation", close: "fencedInternalMutation", applyPaid: "fencedInternalMutation" },
   "convex/changes.ts": { _applyReschedule: "fencedInternalMutation" },
-  "convex/rentalOperations.ts": { changePickupTime: "fencedMutation", changeHandoverTimes: "fencedMutation", reschedule: "fencedMutation" },
+  "convex/rentalOperations.ts": {
+    changePickupTime: "fencedMutation",
+    changeHandoverTimes: "fencedMutation",
+    reschedule: "fencedMutation",
+    finishDateStockTransferCommit: "fencedInternalMutation",
+    finishDateStockTransferAbort: "fencedInternalMutation",
+  },
 };
 
 for (const [file, expected] of Object.entries(writers)) {

@@ -21,9 +21,15 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  const sharedStock=h.put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',lastSyncedAt:Date.now()-360000,cursor:JSON.stringify({checkedAt:Date.now()-360000})});
  const stale=fixture(),staleArgs={token:process.env.ADMIN_TOKEN,bookingId:stale.b._id,start:start+10*day,reason:'Move collection',expectedSnapshot:controlsSnapshot(stale)},staleBefore=snapshot(stale);
  const stalePreview=await operations.previewReschedule.handler(ctx,staleArgs);assert.equal(stalePreview.ok,false);assert.match(stalePreview.reason,/fresh check/);
+ const gafferArgs={token:process.env.ADMIN_TOKEN,accountId:owner._id,bookingId:stale.b._id,start:staleArgs.start};
+ assert.equal((await operations.previewAdminGafferDate.handler(ctx,gafferArgs)).outcome,'stock_stale');
+ await assert.rejects(operations.previewAdminGafferDate.handler(ctx,{...gafferArgs,token:'renter'}),/unauthorized/i);
+ await assert.rejects(operations.previewAdminGafferDate.handler(ctx,{...gafferArgs,accountId:other._id}),/Conversation unavailable/);
  await assert.rejects(operations.reschedule.handler(ctx,staleArgs),/fresh check/);assert.equal(snapshot(stale),staleBefore,'Stale stock cannot change rentals, allocations or notifications');
  sharedStock.lastSyncedAt=Date.now();sharedStock.cursor=JSON.stringify({checkedAt:Date.now()});
  const freshPreview=await operations.previewReschedule.handler(ctx,staleArgs);assert.equal(freshPreview.ok,true);
+ const unevidenced=await operations.previewAdminGafferDate.handler(ctx,gafferArgs);
+ assert.equal(unevidenced.outcome,'available');assert.equal(unevidenced.verificationCoversPickup,false);assert.equal(snapshot(stale),staleBefore);
  sharedStock.lastSyncedAt=Date.now()-360000;sharedStock.cursor=JSON.stringify({checkedAt:sharedStock.lastSyncedAt});
  await assert.rejects(operations.reschedule.handler(ctx,{...staleArgs,expectedSnapshot:freshPreview.controlsSnapshot}),/fresh check/,'A stock snapshot expiring after preview cannot be used to apply the change');
  assert.equal(snapshot(stale),staleBefore);sharedStock.lastSyncedAt=Date.now();sharedStock.cursor=JSON.stringify({checkedAt:Date.now()});
@@ -56,6 +62,36 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  for(const row of expiring.reservations)Object.assign(row,expiryWindow(expiring.b.lineItems.find(line=>line.listingId===row.listingId)));
  const expiringBefore=snapshot(expiring),expiryArgs={token:process.env.ADMIN_TOKEN,bookingId:expiring.b._id,start:start+10*day,reason:'Agreed later collection',expectedSnapshot:controlsSnapshot(expiring)};
  const expiryPreview=await operations.previewReschedule.handler(ctx,expiryArgs);assert.equal(expiryPreview.ok,false);assert.match(expiryPreview.reason,/after verification expires/);
+ const expiryGafferArgs={token:process.env.ADMIN_TOKEN,accountId:owner._id,bookingId:expiring.b._id,start:expiryArgs.start};
+ assert.equal((await operations.previewAdminGafferDate.handler(ctx,expiryGafferArgs)).outcome,'verification_expired');
+ assert.equal(snapshot(expiring),expiringBefore,'An admin date check does not change stock, chat or verification');
+ const oldVerifiedAt=expiring.b.idVerifiedAt,nowForCoverage=Date.now;
+ try {
+   Date.now=()=>start-2*day;
+   expiring.b.idVerifiedAt=Date.now()-day;
+   sharedStock.lastSyncedAt=Date.now();sharedStock.cursor=JSON.stringify({checkedAt:Date.now()});
+   const beforeGaffer=snapshot(expiring);
+   const covered=await operations.previewAdminGafferDate.handler(ctx,expiryGafferArgs);
+   assert.equal(covered.outcome,'available');assert.equal(covered.verificationCoversPickup,true);
+   assert.equal(covered.start,expiryArgs.start);assert.equal(covered.end,end+12*day);
+   assert.equal(snapshot(expiring),beforeGaffer);
+   const pickupWindow=expiryWindow({...expiring.b.lineItems[0],start:expiryArgs.start,end:expiryArgs.start+day});
+   const conflict=h.put('reservations',{bookingId:'conflicting-gaffer-fixture',inventoryUnitId:expiring.u._id,qty:8,status:'confirmed',source:'site',...pickupWindow});
+   assert.equal((await operations.previewAdminGafferDate.handler(ctx,expiryGafferArgs)).outcome,'stock_conflict');
+   await h.db.delete(conflict._id);
+   const lastPickup=Math.max(...expiring.b.lineItems.map(line=>expiryWindow({...line,start:line.start+10*day,end:line.end+10*day}).start));
+   const coverageVerifiedAt=expiring.b.idVerifiedAt;
+   expiring.b.idVerifiedAt=lastPickup-90*day;
+   assert.equal((await operations.previewAdminGafferDate.handler(ctx,expiryGafferArgs)).outcome,'verification_expired','Pickup exactly at expiry is outside the verified period');
+   expiring.b.idVerifiedAt+=1;
+   assert.equal((await operations.previewAdminGafferDate.handler(ctx,expiryGafferArgs)).verificationCoversPickup,true,'Pickup one millisecond before expiry is covered');
+   expiring.b.idVerifiedAt=coverageVerifiedAt;
+   assert.equal(snapshot(expiring),beforeGaffer);
+ } finally {
+   Date.now=nowForCoverage;
+   expiring.b.idVerifiedAt=oldVerifiedAt;
+   sharedStock.lastSyncedAt=Date.now();sharedStock.cursor=JSON.stringify({checkedAt:Date.now()});
+ }
  await assert.rejects(operations.reschedule.handler(ctx,expiryArgs),/after verification expires/);assert.equal(snapshot(expiring),expiringBefore,'Expired verification cannot be bypassed by date reschedule');
  const expirySnapshot=h.load('convex/lib/rentalControlsSnapshot.ts').rentalControlsSnapshot(expiring.b,[]);
  await assert.rejects(operations.changePickupTime.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:expiring.b._id,requestId:'expiry-pickup-000001',lineIndex:0,pickupTime:'11:00',expectedSnapshot:expirySnapshot,reason:'Change pickup time'}),/after verification expires/);
@@ -100,6 +136,14 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  const result=await operations.changePickupTime.handler(ctx,timeArgs);assert.match(result.detail,/10:00 to 11:00/);assert.equal(timeChange.b.pickupTime,'11:00');assert.equal(timeChange.b.lineItems[1].pickupTime,'12:00','other item time is preserved');
  const changedReservations=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',timeChange.b._id)).collect();await guard.assertRentalAllocation(ctx,timeChange.b,changedReservations);
  const changeMessages=(h.tables.get('messages')??[]).filter(m=>m.bookingId===timeChange.b._id);assert.equal(changeMessages.length,1);assert.match(changeMessages[0].text,/10:00 to 11:00/);
+ assert.deepEqual(changeMessages[0].meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'}],changeCount:1});
+ h.put('sessions',{token:'allocation-renter-session',accountId:owner._id,expiresAt:Date.now()+60_000});
+ h.put('sessions',{token:'allocation-other-session',accountId:other._id,expiresAt:Date.now()+60_000});
+ const messages=h.load('convex/rentalChat.ts').messages;
+ const messageArgs={bookingId:timeChange.b._id,paginationOpts:{numItems:10,cursor:null}};
+ const visibleChange=await messages.handler(ctx,{...messageArgs,token:'allocation-renter-session'});
+ assert.deepEqual(visibleChange.page[0].meta,changeMessages[0].meta,'The authorized renter receives the saved handover evidence through the conversation API');
+ await assert.rejects(messages.handler(ctx,{...messageArgs,token:'allocation-other-session'}),/not available to your account/,'A former email match cannot read another renter’s applied change');
  assert.doesNotMatch(result.detail,/tags: internal camera/i);assert.doesNotMatch(changeMessages[0].text,/tags: internal camera/i,'Pickup change chat hides internal search tags');assert.match(timeChange.b.lineItems[0].title,/tags: internal camera/,'Booking title remains unchanged');
  const changeEmails=(h.tables.get('rental_email_deliveries')??[]).filter(m=>m.bookingId===timeChange.b._id&&m.kind==='time_change');assert.equal(changeEmails.length,1);assert.equal(changeEmails[0].state,'pending');
  await operations.changePickupTime.handler(ctx,timeArgs);assert.equal((h.tables.get('rental_email_deliveries')??[]).filter(m=>m.bookingId===timeChange.b._id).length,1,'retry does not send twice');
@@ -110,12 +154,21 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...multiArgs,token:'wrong'}),/unauthorized/);
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...multiArgs,lineIndexes:[0,0]}),/valid items/);
  const multiResult=await operations.changeHandoverTimes.handler(ctx,multiArgs);assert.match(multiResult.detail,/Camera kit/);assert.match(multiResult.detail,/Lens/);assert(multi.b.lineItems.every(line=>line.pickupTime==='11:00'));
+ const multiMessage=(h.tables.get('messages')??[]).find(m=>m.bookingId===multi.b._id);
+ assert.deepEqual(multiMessage.meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'},{title:'Lens',qty:1,date:'2030-10-03',fromTime:'10:00',toTime:'11:00'}],changeCount:2});
  assert.doesNotMatch(multiResult.detail,/tags: internal camera/i,'Multi-item handover details hide internal search tags');assert.match(multi.b.lineItems[0].title,/tags: internal camera/,'Handover preserves the original title');
  await operations.changeHandoverTimes.handler(ctx,multiArgs);assert.equal((h.tables.get('rental_time_changes')??[]).filter(row=>row.bookingId===multi.b._id).length,1,'Retry is idempotent');
  const afterMulti=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',multi.b._id)).collect();await guard.assertRentalAllocation(ctx,multi.b,afterMulti);
  const returnArgs={...multiArgs,requestId:'multi-return-time-0001',lineIndexes:[1],kind:'return',time:'19:00',expectedSnapshot:snapshotOf(multi.b,[]),reason:'One item later return'};
  fence.state='locked';const lockedHandover=snapshot(multi);await assert.rejects(operations.changeHandoverTimes.handler(ctx,returnArgs),/recovery is in progress/);assert.equal(snapshot(multi),lockedHandover);fence.state='open';
  await operations.changeHandoverTimes.handler(ctx,returnArgs);assert.equal(multi.b.lineItems[0].returnTime,'18:00');assert.equal(multi.b.lineItems[1].returnTime,'19:00');
+ assert.deepEqual((h.tables.get('messages')??[]).filter(m=>m.bookingId===multi.b._id).at(-1).meta,{kind:'rental_handover_applied',leg:'return',changes:[{title:'Lens',qty:1,date:'2030-10-04',fromTime:'18:00',toTime:'19:00'}],changeCount:1});
+ const oneAlreadySet=fixture();
+ Object.assign(oneAlreadySet.b.lineItems[0],{pickupTime:'10:00',returnTime:'18:00'});
+ Object.assign(oneAlreadySet.b.lineItems[1],{pickupTime:'11:00',returnTime:'18:00'});
+ for(const row of oneAlreadySet.reservations)Object.assign(row,window(oneAlreadySet.b.lineItems.find(line=>line.listingId===row.listingId)));
+ await operations.changeHandoverTimes.handler(ctx,{...multiArgs,bookingId:oneAlreadySet.b._id,requestId:'multi-one-change-0001',expectedSnapshot:snapshotOf(oneAlreadySet.b,[])});
+ assert.deepEqual((h.tables.get('messages')??[]).find(m=>m.bookingId===oneAlreadySet.b._id).meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'}],changeCount:1},'An already matching item is not listed as a changed clock');
  const approvedTimeChange=fixture();for(const line of approvedTimeChange.b.lineItems){line.pickupTime='10:00';line.returnTime='18:00';}for(const row of approvedTimeChange.reservations)Object.assign(row,window(approvedTimeChange.b.lineItems.find(line=>line.listingId===row.listingId)));
  const approvedTimeSnapshot=snapshotOf(approvedTimeChange.b,[]),approvedTimeRequest=h.put('rental_change_requests',{requestId:'approved-handover-request',accountId:owner._id,bookingId:approvedTimeChange.b._id,kind:'handover',detail:'A work call ends after the current slot.',requestedHandover:{lineIndexes:[1],kind:'return',time:'19:00'},requestedSnapshot:approvedTimeSnapshot,messageId:'approved-handover-message',createdAt:Date.now(),status:'approved'});
  const approvedTimeArgs={token:process.env.ADMIN_TOKEN,bookingId:approvedTimeChange.b._id,requestId:approvedTimeRequest.requestId,changeRequestId:approvedTimeRequest._id,lineIndexes:[1],kind:'return',time:'19:00',expectedSnapshot:approvedTimeSnapshot,reason:'Approved for 19:00 return'};
@@ -195,6 +248,33 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  await operations.reschedule.handler(ctx,{...structuredArgs,expectedSnapshot:renterProposal.controlsSnapshot,changeRequestId:approvedDateRequest._id});
  assert.equal(Math.min(...structured.b.lineItems.map(line=>line.start)),structuredArgs.start,'The approved exact renter proposal is applied');
  assert.equal(approvedDateRequest.execution.status,'applied');
+ const staged = fixture();
+ const stagedArgs = {
+   token: process.env.ADMIN_TOKEN, bookingId: staged.b._id, start: start + 10 * day,
+   reason: 'Reviewed date change', expectedSnapshot: controlsSnapshot(staged),
+ };
+ const originalStaged = snapshot(staged);
+ process.env.DBCINEMA_DATE_STOCK_TRANSFER_ENABLED = "true";
+ try {
+   await assert.rejects(operations.reschedule.handler(ctx, stagedArgs), /shared stock authority is not ready/);
+   assert.equal(snapshot(staged), originalStaged, "An explicitly enabled but unavailable handoff cannot take the old local-only route");
+ } finally { delete process.env.DBCINEMA_DATE_STOCK_TRANSFER_ENABLED; }
+ const { rescheduleRequestKey } = h.load("convex/lib/rentalRequestExecution.ts");
+ const operationId = "fixture-staged-date-change";
+ staged.b.activeDateStockTransferId = operationId;
+ const stagedTransfer = h.put("rental_date_stock_transfers", {
+   operationId, bookingId: staged.b._id, targetStart: stagedArgs.start, targetEnd: stagedArgs.start + 3 * day,
+   sourceSnapshot: stagedArgs.expectedSnapshot, status: "preparing",
+   changeOperationKey: rescheduleRequestKey(stagedArgs.start, undefined, undefined, stagedArgs.reason),
+ });
+ const stagedBeforeReplay = snapshot(staged);
+ assert.deepEqual(await operations.reschedule.handler(ctx, stagedArgs), {
+   status: "pending", operationId, targetStart: stagedTransfer.targetStart, targetEnd: stagedTransfer.targetEnd,
+ });
+ await assert.rejects(operations.reschedule.handler(ctx, { ...stagedArgs, start: stagedArgs.start + day }), /Another date change is still syncing/);
+ stagedTransfer.status = "review";
+ assert.equal((await operations.reschedule.handler(ctx, stagedArgs)).status, "needs_review");
+ assert.equal(snapshot(staged), stagedBeforeReplay, "Only the exact previously saved operation can be checked; neither check modifies stock, dates or messages");
  const unavailablePreview=fixture();h.put('reservations',{bookingId:'preview-other',inventoryUnitId:unavailablePreview.u._id,start:start+10*day,end:end+10*day,qty:8,status:'confirmed',source:'site'});const blockedBefore=snapshot(unavailablePreview);const blocked=await operations.previewReschedule.handler(ctx,{...reviewArgs,bookingId:unavailablePreview.b._id});assert.equal(blocked.ok,false);assert.match(blocked.reason,/reserved/);assert.equal(snapshot(unavailablePreview),blockedBefore);
 
  process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';const mail=[];h.setMock('./mailer',{sendBusinessMailTracked:async message=>{mail.push(message);return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`}}});h.setMock('./lib/mailer',{sendMail:async(...args)=>mail.push(args.at(-1)),OWNER_EMAIL:()=> 'owner@qa.invalid'});const notify=h.load('convex/notify.ts'),emailInbox=h.load('convex/emailInbox.ts');const emailCtx={...ctx,runQuery:async(ref,a)=>{assert.equal(ref,'rentalOperations.changeRecipient');return operations.changeRecipient.handler(ctx,a)},runMutation:async(ref,a)=>{if(ref==='emailInbox.prepareRentalContextEmail')return emailInbox.prepareRentalContextEmail.handler(emailCtx,a);if(ref==='emailInbox.finishRentalContextEmail')return emailInbox.finishRentalContextEmail.handler(emailCtx,a);throw Error(`Unexpected email mutation ${ref}`)}};

@@ -3,6 +3,7 @@ import { isSavedCardRental } from "./savedCardSecurity";
 import { dateLabel, londonRentalInstant, verificationPickupInstants } from "./rentalWindow";
 import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp, hasValidPaidConfirmationTimestamp } from "./renterRentalActionGate";
 import { verificationCoversPickups, verificationValidUntil } from "./verificationPickupValidity";
+import { projectDiditAddressMismatchNote } from "./diditFailureReason";
 export { verificationCoversPickups, verificationValidUntil } from "./verificationPickupValidity";
 export const VERIFICATION_FEATURES = ["identity", "selfie", "address"] as const;
 export function validDiditEventTimestamp(value: unknown, now = Date.now()): value is number {
@@ -184,6 +185,20 @@ export function hasCurrentDiditRestartIntent(booking: {status:string;diditSessio
   const intent=booking.diditRestartIntent;
   return booking.status === "pending_verification" && ["manual_review","rejected"].includes(booking.idVerifyStatus ?? "") && !!intent && intent.sessionId === booking.diditSessionId && intent.eventId === (booking.diditEventId ?? null) && intent.eventAt === (booking.diditEventAt ?? null) && intent.reason.trim().length >= 5 && Number.isSafeInteger(intent.requestedAt) && intent.requestedAt > 0;
 }
+/** Bind a Didit creation request to the contact and session snapshot that was authorized. */
+export async function diditCreationSnapshot(booking: {
+  accountId?: string | null;
+  guestEmail?: string | null;
+  renterName?: string | null;
+  billingAddress?: string | null;
+  diditSessionId?: string | null;
+}) {
+  const values = [booking.accountId, booking.guestEmail, booking.renterName, booking.billingAddress, booking.diditSessionId];
+  const bytes = new TextEncoder().encode(JSON.stringify(values.map(value => value ?? null)));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function verificationSessionCanOpen(booking: Parameters<typeof verificationCanStart>[0] & { paidConfirmedAt?: number | null; verificationRenewalProposal?: {start:number;snapshot:string;createdAt:number} | null; idVerifyStatus?: string | null; idVerificationSource?: string | null; verificationChecks?: Record<string, string> | null; verificationExpiresAt?: number | null; idVerifiedAt?: number | null; documentExpiresAt?: number | null; diditSessionId?:string|null;diditEventId?:string|null;diditEventAt?:number|null;diditRestartIntent?:{sessionId:string;eventId:string|null;eventAt:number|null;reason:string;requestedAt:number}|null }, now = Date.now()) {
   if (booking.idVerifyStatus === "verified" && booking.idVerificationSource === "didit" &&
       verificationChecksApproved(booking.verificationChecks) && booking.idVerifiedAt == null) return false;
@@ -199,9 +214,9 @@ export function verificationSessionCanOpen(booking: Parameters<typeof verificati
 }
 
 /** Internal allocation policies stay private, including notes saved before this release. */
-export function renterVerificationNote(note?: string | null) {
+export function renterVerificationNote(note?: string | null, status?: string | null) {
   if (!note) return null;
   if (/^Didit requested a team review(?:\s*[:(])/i.test(note)) return "Didit has referred your verification to the team for review.";
   return /£(?:12|15),?000|per-person (?:equipment )?limit|equipment allocation|renterPersonKey/i.test(note)
-    ? "Your rental needs a team review before handover. Message us for an update." : note;
+    ? "Your rental needs a team review before handover. Message us for an update." : projectDiditAddressMismatchNote(note, status);
 }

@@ -31,7 +31,8 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  const selectSlugs=h.load('src/lib/discoveryOfferSelection.ts').discoveryOfferSlugs;
  assert.equal(selectSlugs(Array.from({length:10000},(_,index)=>({slug:`large-${index}`}))).length,24,'Catalogue growth cannot increase per-page offer reads');
  assert.deepEqual(selectSlugs([{slug:'same'},{slug:'same'},{slug:'other'}]),['same','other']);
- const cameraPage=fs.readFileSync('src/app/hire/[category]/page.tsx','utf8'),cameraDesign=fs.readFileSync('src/components/CameraHirePage.tsx','utf8');assert(cameraPage.includes('offers={cameraOffers.slice(0, 6)}')&&cameraDesign.includes('/gear?cat=Cameras'),'The bounded selection links to the full camera catalogue');
+ const cameraPage=fs.readFileSync('src/app/hire/[category]/page.tsx','utf8'),cameraDesign=fs.readFileSync('src/components/CameraHirePage.tsx','utf8');
+ assert(cameraPage.includes('discoveryOffers(discoveryOfferSlugs(rows))')&&cameraDesign.includes('.slice(0, 6)')&&cameraDesign.includes('/gear?cat=Cameras'),'The public offer read and featured selection are both bounded, and the page links to the full camera catalogue');
  const cameraRows=Array.from({length:10000},(_,index)=>({slug:`camera-${String(index).padStart(5,'0')}`,title:`Camera ${index}`,category:'Cameras',active:true,stockMappingStatus:'complete',...(index===1?{marketingOnly:true}:{})}));
  const limits=[];const cameraDb={query(table){assert.equal(table,'listings');return{withIndex(name,select){assert.equal(name,'by_category_slug');let after='';const index={eq(key,value){assert.equal(key,'category');assert.equal(value,'Cameras');return index},gt(key,value){assert.equal(key,'slug');after=value;return index}};select(index);return{async take(limit){limits.push(limit);return cameraRows.filter(row=>row.slug>after).slice(0,limit)}}}}}};
  const directory=h.load('convex/catalog.ts').discoveryCameraPage;
@@ -52,7 +53,21 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  }
  const remusTitles=['Blazar Remus 100mm T2.8 1.5× Anamorphic Lens','Blazar Remus 65mm T2 1.5× Anamorphic Lens','Blazar Remus 45mm T2 1.5× PL Anamorphic Lens','Blazar Remus 45mm, 65mm and 100mm Anamorphic Lens Set','BLAZAR Remus 33mm T1.8 · 1.5× Anamorphic Prime','Blazar Remus 1.5× Anamorphic Four-Lens Set · PL','Blackmagic Cinema Camera 6K Full Frame · BLAZAR Remus Anamorphic Kit'];
  const searchRows=remusTitles.map((title,index)=>({_id:`remus-${index}`,active:true,slug:`remus-${index}`,title,category:index===6?'Cameras':'Lenses',itemType:index===6?'camera-body':'lens',pricing:{daily:30},r2Images:['https://images.example/remus.jpg'],components:[],demandScore:100-index}));
- const searchDb={query(table){assert.equal(table,'listings');return{withIndex(name,build){assert.equal(name,'by_active_itemType');const filter={eq(){return this;}};build(filter);return{take:async limit=>{assert.equal(limit,65);return[];}};},withSearchIndex(name,build){assert.equal(name,'search_title');const filter={text:'',values:{},search(field,text){assert.equal(field,'title');this.text=text;return this;},eq(field,value){this.values[field]=value;return this;}};build(filter);return{async *[Symbol.asyncIterator](){const terms=filter.text.toLowerCase().split(/\s+/);yield* searchRows.filter(row=>(!filter.values.active||row.active===filter.values.active)&&(!filter.values.category||row.category===filter.values.category)&&terms.every(term=>row.title.toLowerCase().includes(term)));}};}};}};
+ const searchDb={query(table){assert.equal(table,'listings');return{withIndex(name,build){assert.equal(name,'by_active_itemType');const filter={eq(){return this;}};build(filter);return{take:async limit=>{assert.equal(limit,65);return[];}};},withSearchIndex(name, build) {
+   const fields = { search_title: 'title', search_source_title: 'copyReview.sourceTitle' };
+   assert(Object.hasOwn(fields, name), 'Search must use a supported index');
+   const filter = { text: '', values: {}, search(field, text) { assert.equal(field, fields[name]); this.text = text; return this; }, eq(field, value) { this.values[field] = value; return this; } };
+   build(filter);
+   return {
+     async *[Symbol.asyncIterator]() {
+       const terms = filter.text.toLowerCase().split(/\s+/);
+       for (const row of searchRows) {
+         const text = (name === 'search_title' ? row.title : row.copyReview?.sourceTitle ?? '').toLowerCase();
+         if (row.active === filter.values.active && (!filter.values.category || row.category === filter.values.category) && terms.some(term => text.includes(term))) yield row;
+       }
+     },
+   };
+ }};}};
  const searchHomeGear=h.load('convex/catalog.ts').searchHomeGear;
  for(const [id,title] of [['lens-zoom','Sony 24-70mm Zoom Lens'],['lens-prime','Sony 35mm Prime Lens']]){
    const row={_id:id,slug:id,title,category:'Lenses',itemType:'lens',active:true,pricing:{daily:30},components:[]};
@@ -83,6 +98,22 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
    assert.equal(detail.marketingOnly,true);assert.equal(detail.bookable,false);
    assert.equal(saved.title,row.title,'search source and slug are not mutated');
  }
+ const aliasRows = [
+   { _id: 'reviewed-alias', title: 'Reviewed Lens Kit', copyReview: { sourceTitle: 'Original kit | Search tags: twilightfixture' }, demandScore: 100 },
+   { _id: 'direct-match', title: 'Twilightfixture lens', copyReview: { sourceTitle: 'Twilightfixture lens older spelling' }, demandScore: 0 },
+   { _id: 'cross-category-alias', title: 'Reviewed Camera Kit', copyReview: { sourceTitle: 'twilightfixture' }, category: 'Cameras' },
+   { _id: 'suppressed-alias', title: 'Private Lens Kit', copyReview: { sourceTitle: 'twilightfixture' }, suppressed: true },
+   { _id: 'inactive-alias', title: 'Retired Lens Kit', copyReview: { sourceTitle: 'twilightfixture' }, active: false },
+ ].map(row => ({ active: true, category: 'Lenses', slug: row._id, itemType: 'lens', pricing: {daily: 30}, components: [], ...row }));
+ for (const row of aliasRows) { searchRows.push(row); h.put('listings', row); }
+ const reviewedHome = await searchHomeGear.handler({ db: searchDb }, { search: 'twilightfixture', category: 'Lenses' });
+ assert.deepEqual(reviewedHome.listings.map(row => row._id), ['direct-match', 'reviewed-alias'], 'Current titles rank first, with alias hits deduplicated and filtered by category and visibility');
+ assert.equal(reviewedHome.listings[1].title, 'Reviewed Lens Kit');
+ assert(!JSON.stringify(reviewedHome.listings[1]).includes('twilightfixture'), 'The original search text is not emitted in the card');
+ const reviewedCatalogue = await h.load('convex/catalog.ts').listListings.handler({ db: h.db }, { search: 'twilightfixture', category: 'Lenses' });
+ assert.deepEqual(reviewedCatalogue.map(row => row._id), ['direct-match', 'reviewed-alias'], 'Catalogue ranking also prefers the visible title to a seller alias');
+ const mixedSearch = await searchHomeGear.handler({ db: searchDb }, { search: 'reviewed twilightfixture', category: 'Lenses' });
+ assert.deepEqual(mixedSearch.listings.map(row => row._id), ['reviewed-alias'], 'The customer can search using a word from each title without requiring both on one index');
  for(const query of ['Blazar Remus','Remus lenses']){
    const intent=gearSearchIntent(query,departments);
    const result=await searchHomeGear.handler({db:searchDb},{search:intent.search,category:intent.categories[0]});
@@ -120,12 +151,9 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  assert.deepEqual(redCatalogueResults.map(item=>item._id),[red._id],'The catalogue title search also surfaces the active marketing-only RED camera and excludes suppressed/inactive matches');
  assert.equal(redCatalogueResults[0].bookable,false,'Catalog discovery never makes a marketing-only listing bookable');
  const homeSearchSource=fs.readFileSync('src/components/HomeGearSearch.tsx','utf8');
- const displayOnlyBranch=homeSearchSource.match(/l\.bookable === false \? (<Link[\s\S]*?) : <button/);
- assert(displayOnlyBranch,'Home search renders a separate display-only path for marketing listings');
- assert(displayOnlyBranch[1].includes('View details'),'Marketing results use neutral discovery wording');
- assert(!displayOnlyBranch[1].includes('QuickBook'),'Marketing results never open the booking dialog');
+ assert.match(homeSearchSource,/l\.bookable === false && !l\.marketingOnly \? <Link/,'Marketing results use the standard date picker without becoming payable');
  const confusingConfirmationCopy=/\brequest\s+to\s+confirm\b|\bconfirmation\s+request\b|\brequest\s+confirmation\b/i;
- assert(!confusingConfirmationCopy.test(displayOnlyBranch[1]),'Homepage discovery cards do not label marketing listings as requiring confirmation');
+ assert(!confusingConfirmationCopy.test(homeSearchSource),'Homepage discovery cards do not label listings as requiring confirmation');
  const gearCardSource=fs.readFileSync('src/components/GearCard.tsx','utf8');
  assert(!confusingConfirmationCopy.test(gearCardSource),'Gear cards do not show a confusing request-to-confirm badge');
  const redDetail=await h.load('convex/catalog.ts').getListingBySlug.handler({db:h.db},{slug:red.slug});
@@ -169,5 +197,33 @@ const { PHASE_PRODUCTION_BUILD } = require('next/constants');
  assert(!/&(?!(?:amp|lt|gt|quot|apos);)/.test(xml),'Every ampersand in sitemap XML must be escaped');
  assert.equal(sitemapXmlUrl('<>"\'&'),'&lt;&gt;&quot;&apos;&amp;');
  assert(fs.readFileSync('src/app/sitemap.ts','utf8').includes('images:[sitemapXmlUrl(r.image)]'));
- console.log('PASS public discovery and Remus search: bounded public pages, valid department links, all six exact Remus lens listings surface ahead of unrelated camera bundles.');
+ const cinemaRows = [
+   {hyggloProductId:947433,slug:'sony-venice-6k-full-frame-digital-cinema-camera-full-frame-c-947433',title:'Sony Venice 6K Full Frame Digital Cinema Camera',category:'Cameras',itemType:'camera-body'},
+   {hyggloProductId:1029181,slug:'atlas-orion-40mm-65mm-100mm-2x-anamorphic-cine-cinema-prime--1029181',title:'Atlas Orion 40mm 65mm 100mm 2x Anamorphic Cine Cinema Prime Lens Set PL Camera',category:'Cameras',itemType:'camera-body'},
+   {hyggloProductId:1029213,slug:'red-komodo-x-6k-blazar-remus-anamorphic-v-mount-digital-cine-1029213',title:'RED Komodo X 6K with Blazar Remus Anamorphic Lenses',category:'Cameras',itemType:'camera-body'},
+ ];
+ const spotlightRead = h.load('convex/catalog.ts').cinemaSpotlight;
+ const cinemaIds = cinemaRows.map(row=>h.put('listings',{...row,active:true,marketingOnly:true,r2Images:[`https://images.example/${row.slug}.jpg`]})._id);
+ h.put('listings',{...cinemaRows[1],hyggloProductId:9000,slug:'wrong-orion-identity',active:true,marketingOnly:false,demandScore:1000,r2Images:['https://images.example/wrong.jpg']});
+ const indexedReads = [];
+ const spotlightDB = {query(table){assert.equal(table,'listings');return{withIndex(index, select){
+   assert.equal(index,'by_hyggloProductId');
+   return h.db.query(table).withIndex(index, query=>select({eq(field,value){indexedReads.push([field,value]);return query.eq(field,value);}}));
+ }}}};
+ const featuredCinema = await spotlightRead.handler({db:spotlightDB},{});
+ assert.deepEqual(indexedReads,[['hyggloProductId',947433],['hyggloProductId',1029181],['hyggloProductId',1029213]],'The cinema page reads only its reviewed identities');
+ assert.deepEqual(featuredCinema.map(row=>[row.slug,row.label,row.bookable]),[
+   [cinemaRows[0].slug,'Cinema camera',false],
+   [cinemaRows[1].slug,'Anamorphic lenses',false],
+   [cinemaRows[2].slug,'Cinema camera',false],
+ ],'The curated group resolves the legacy Orion identity without treating it as a camera or a live hire offer');
+ assert.deepEqual(featuredCinema.map(row=>row.photo),cinemaRows.map(row=>`https://images.example/${row.slug}.jpg`));
+ const duplicateCinemaId=h.put('listings',{...cinemaRows[0],active:true,slug:'duplicate-spotlight-product',r2Images:['https://images.example/duplicate.jpg']})._id;
+ assert(!(await spotlightRead.handler({db:h.db},{})).some(row=>row.name==='Sony VENICE 6K'),'An ambiguous seller-product identity is never guessed');
+ await h.db.delete(duplicateCinemaId);
+ await h.db.patch(cinemaIds[0],{suppressed:true});
+ await h.db.patch(cinemaIds[1],{active:false});
+ await h.db.patch(cinemaIds[2],{reviewedImageUrls:[]});
+ assert.deepEqual(await spotlightRead.handler({db:h.db},{}),[],'Suppressed, inactive and withdrawn images stay outside the collection');
+ console.log('PASS public discovery and Remus search: bounded public pages, verified cinema collection, valid department links, and exact Remus lenses ahead of unrelated camera bundles.');
 })().catch(e=>{console.error(e);process.exitCode=1});

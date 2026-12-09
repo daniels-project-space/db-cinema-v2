@@ -11,10 +11,46 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 
 (async () => {
   const root = path.resolve(__dirname, '..');
-  const bundle = await esbuild.build({ stdin: { contents: `import React from 'react';import{createRoot}from'react-dom/client';import{ChatAvatar}from'./src/components/rentals/ChatIdentity';const root=createRoot(document.getElementById('root'));window.show=photo=>root.render(<ChatAvatar sender="renter" name="Test Renter" photo={photo}/>);window.show('/missing.png');`, resolveDir: root, loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [{ name: 'next-image', setup(build) { build.onResolve({ filter: /^next\/image$/ }, () => ({ path: 'next-image', namespace: 'fixture' })); build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'jsx', resolveDir: root, contents: `import React from 'react';export default props=><img {...props}/>` })); } }] });
+  const bundleOptions = {
+    bundle: true, write: false, jsx: 'automatic',
+    plugins: [{ name: 'next-image', setup(build) {
+      build.onResolve({ filter: /^next\/image$/ }, () => ({ path: 'next-image', namespace: 'fixture' }));
+      build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ loader: 'jsx', resolveDir: root, contents: `import React from 'react';export default props=><img {...props}/>` }));
+    } }],
+  };
+  const avatarImport = "import { ChatAvatar } from './src/components/rentals/ChatIdentity';";
+  const bundle = await esbuild.build({
+    ...bundleOptions,
+    stdin: { contents: `
+      import React from 'react';
+      import { createRoot, hydrateRoot } from 'react-dom/client';
+      ${avatarImport}
+      const container = document.getElementById('root');
+      const avatar = photo => <ChatAvatar sender="renter" name="Test Renter" photo={photo}/>;
+      if (container.hasChildNodes()) {
+        hydrateRoot(container, avatar('/good.png'));
+      } else {
+        const root = createRoot(container);
+        window.show = photo => root.render(avatar(photo));
+        window.show('/missing.png');
+      }
+    `, resolveDir: root, loader: 'tsx' },
+    platform: 'browser', format: 'iife',
+  });
+  const ssr = await esbuild.build({
+    ...bundleOptions,
+    stdin: { contents: `${avatarImport} export { ChatAvatar };`, resolveDir: root, loader: 'tsx' },
+    platform: 'node', format: 'cjs', packages: 'external',
+  });
+  const ssrModule = { exports: {} };
+  new Function('require', 'module', 'exports', ssr.outputFiles[0].text)(require, ssrModule, ssrModule.exports);
+  const preloadedAvatar = require('react-dom/server').renderToString(require('react').createElement(
+    ssrModule.exports.ChatAvatar, { sender: 'renter', name: 'Test Renter', photo: '/good.png' }
+  ));
   let recovered = false;
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=', 'base64');
   const server = http.createServer((request, response) => {
+    if (request.url === '/preloaded') return response.end(`<!doctype html><div id="root">${preloadedAvatar}</div>`);
     if (request.url === '/bundle.js') return response.end(bundle.outputFiles[0].text);
     if (request.url === '/good.png' || (request.url === '/missing.png' && recovered)) { response.setHeader('Content-Type', 'image/png'); return response.end(png); }
     if (request.url === '/missing.png') { response.statusCode = 404; return setTimeout(() => response.end(), 500); }
@@ -40,7 +76,12 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     recovered = true;
     await browser.evaluate(`window.show('/missing.png')`);
     await until(`document.querySelector('#root img')?.getAttribute('src')==='/missing.png'&&document.querySelector('#root img').naturalWidth>0`);
-    console.log('PASS chat avatar: a failed photo falls back, a changed photo loads, and a restored URL retries.');
+    await browser.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/preloaded` });
+    await until(`location.pathname === '/preloaded' && document.querySelector('#root img')?.naturalWidth > 0`);
+    assert.equal(await browser.evaluate(`document.querySelector('#root img').style.opacity`), '0');
+    await browser.evaluate(`document.head.appendChild(Object.assign(document.createElement('script'), { src: '/bundle.js' })); true`);
+    await until(`document.querySelector('#root img').style.opacity === '1'`);
+    console.log('PASS chat avatar: missing, replaced, restored and already-loaded photos display correctly.');
   } finally {
     browser?.close(); if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once('exit', resolve)); chrome.kill(); await done; }
     await new Promise(resolve => server.close(resolve)); await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

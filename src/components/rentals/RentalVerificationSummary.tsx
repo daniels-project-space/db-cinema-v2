@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { useState } from "react";
 import { api } from "@cvx/_generated/api";
+import { renterFacingError } from "@/lib/renterFacingError";
 import { VerificationBar } from "./VerificationProgress";
 import { useVerificationRefresh } from "./useVerificationRefresh";
 import { rentalStageLabel } from "../../../shared/rentalReadiness";
@@ -122,13 +123,13 @@ function DiditReviewCard({
     setOpeningLink(true);
     setRefreshMessage("");
     try {
-      const result = await openLink({ bookingId: bookingId as any, token });
+      const result = await openLink({ bookingId: bookingId as any, token, expectedSessionId: sessionId });
       popup.location.replace(result.url);
       setDiditIssues(result.issues ?? []);
       setRefreshMessage(result.issues?.length ? `Didit returned ${result.issues.length} finding${result.issues.length === 1 ? "" : "s"}.` : "Didit opened · no warning detail returned.");
     } catch (error) {
       popup.close();
-      setRefreshMessage(error instanceof Error ? error.message : "Could not open the Didit verification.");
+      setRefreshMessage(renterFacingError(error, "Could not open the Didit verification."));
     } finally {
       setOpeningLink(false);
     }
@@ -169,20 +170,21 @@ function DiditReviewCard({
   }
 
   async function loadResubmissionOptions() {
+    if (!sessionId) return;
     setResubmissionOptions(null);
     setResubmissionSessionId(undefined);
     setSelectedSteps([]);
     setLoadingSteps(true);
     setRefreshMessage("");
     try {
-      const options = await getResubmissionOptions({ bookingId: bookingId as any, token });
+      const options = await getResubmissionOptions({ bookingId: bookingId as any, token, expectedSessionId: sessionId });
       setResubmissionOptions(options);
       setResubmissionSessionId(sessionId);
       setSelectedSteps(options.map(option => `${option.feature}:${option.node_id}`));
       if (!options.length) setRefreshMessage("Didit has no steps available for resubmission.");
     } catch (error) {
       setResubmissionOptions(null);
-      setRefreshMessage(error instanceof Error ? error.message : "Could not load Didit steps.");
+      setRefreshMessage(renterFacingError(error, "Could not load Didit steps."));
     } finally {
       setLoadingSteps(false);
     }
@@ -220,6 +222,7 @@ function DiditReviewCard({
         bookingId: bookingId as any,
         token,
         decision: next,
+        expectedSessionId: sessionId,
         note: reviewReason.trim(),
         requestId: globalThis.crypto?.randomUUID?.() ?? `review-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         ...(next === "resubmit" ? { resubmissionSessionId, resubmissionNodes: resubmissionOptions!.filter(option => selectedSteps.includes(`${option.feature}:${option.node_id}`)).map(({node_id, feature}) => ({node_id, feature})) } : {}),
@@ -237,7 +240,7 @@ function DiditReviewCard({
       setRefreshMessage(next === "approve" ? "Didit approved · website verification synced; booking confirmation may still be pending." : next === "resubmit" ? "Didit requested updated information · the renter can continue verification." : "Didit declined · rental remains unconfirmed; no bonus credit applies.");
     } catch (error) {
       setDecisionUncertain(true);
-      setRefreshMessage(error instanceof Error ? error.message : "Decision not confirmed · refresh the case.");
+      setRefreshMessage(renterFacingError(error, "Decision not confirmed · refresh the case."));
     } finally {
       setDecision(null);
     }

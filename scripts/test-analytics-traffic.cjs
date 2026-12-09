@@ -5,6 +5,9 @@ const ts = require('typescript');
 const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
 const traffic = load('shared/analyticsTraffic.ts');
 const searchConsole = load('src/lib/searchConsoleInsights.ts');
+const { checkoutDemand } = load('shared/checkoutDemand.ts');
+const { claimCheckoutAnalyticsAttempt } = load('src/lib/checkoutAnalyticsAttempt.ts');
+const { clearCheckoutResume } = load('src/lib/checkoutResume.ts');
 process.env.ADMIN_TOKEN = 'fixture-owner';
 const analytics = load('convex/analytics.ts');
 const now = Date.now();
@@ -12,11 +15,13 @@ const types = ['view', 'search', 'search_tag', 'search_no_results', 'add_to_cart
 
 function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, storage=true}={}) {
   const values = new Map();
-  const context = { exports: {}, require: () => traffic, crypto: require('node:crypto').webcrypto, URLSearchParams,
+  const context = { exports: {}, require: name => name === './analytics' ? { readConsent: () => values.get('dbc_ga_consent') ?? null } : traffic, crypto: require('node:crypto').webcrypto, URLSearchParams,
     navigator: { userAgent: ua, webdriver }, window: { location: { pathname: '/gear', search: '' } },
     localStorage: { getItem(k) { if (!storage) throw Error('disabled'); return values.get(k) ?? null; }, setItem(k,v) { if (!storage) throw Error('disabled'); values.set(k,v); } } };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/session.ts','utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, context);
-  return {...context, get: context.exports.getSessionId, values};
+  const dispatcher = { exports: {}, require: name => name === './session' ? context.exports : name === './analytics' ? {} : traffic };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync('src/lib/firstPartyAnalytics.ts','utf8'), {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText, dispatcher);
+  return {...context, get: context.exports.getSessionId, dispatch: dispatcher.exports.trackFirstPartyEvent, values};
 }
 
 (async()=>{
@@ -32,7 +37,82 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   assert.equal(searchSummary.clicks,5); assert.equal(searchSummary.impressions,30); assert.equal(searchSummary.ctr,5/30); assert.equal(searchSummary.position,8/3,'Search Console totals weight average position by impressions');
   const emptySearchSummary=searchConsole.summarizeSearchConsoleRows([]);
   assert.equal(emptySearchSummary.clicks,0); assert.equal(emptySearchSummary.impressions,0); assert.equal(emptySearchSummary.ctr,0); assert.equal(emptySearchSummary.position,0);
-  const human = browser(); assert.match(human.get(), /^[a-f0-9-]{36}$/); assert.equal(human.get(),human.get());
+
+  const held = new Set();
+  const locks = { async request(name, options, callback) {
+    assert.deepEqual(options, { ifAvailable: true });
+    if (held.has(name)) return callback(null);
+    held.add(name);
+    try { return await callback({ name }); } finally { held.delete(name); }
+  } };
+  const storage = (source = new Map()) => {
+    const data = new Map(source);
+    return { data, getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
+  };
+  const firstTab = storage();
+  const firstAttempt = claimCheckoutAnalyticsAttempt(firstTab, 'guest', locks, now);
+  const firstId = await firstAttempt.id;
+  assert.equal(traffic.isCheckoutAttemptId(firstId), true);
+  const clonedTab = storage(firstTab.data);
+  const clone = claimCheckoutAnalyticsAttempt(clonedTab, 'guest', locks, now + 100);
+  const cloneId = await clone.id;
+  assert.notEqual(firstId, cloneId, 'A simultaneous cloned tab gets a distinct ID despite copied browser storage');
+  firstAttempt.release();
+  await Promise.resolve();
+  const reloaded = claimCheckoutAnalyticsAttempt(firstTab, 'guest', locks, now + 200);
+  assert.equal(await reloaded.id, firstId, 'Reload can continue the prior tab attempt');
+  reloaded.release();
+  clone.release();
+  await Promise.resolve();
+  const withoutLocks = claimCheckoutAnalyticsAttempt(clonedTab, 'guest', undefined, now);
+  assert.notEqual(await withoutLocks.id, cloneId, 'Unavailable Web Locks never merges a cloned browser ID');
+  withoutLocks.release();
+  const expired = claimCheckoutAnalyticsAttempt(clonedTab, 'guest', locks, now + 25 * 60 * 60000);
+  assert.notEqual(await expired.id, cloneId, 'Old markers expire');
+  expired.release();
+  clearCheckoutResume(firstTab);
+  const next = claimCheckoutAnalyticsAttempt(firstTab, 'guest', locks, now + 1000);
+  assert.notEqual(await next.id, firstId, 'Clearing completed checkout also retires the diagnostic marker');
+  next.release();
+
+  const attemptEvent = (type, sessionId, minutes) => ({ type, sessionId, at: now - minutes * 60_000 });
+  const exact = checkoutDemand([
+    attemptEvent('checkout_opened', firstId, 120),
+    attemptEvent('checkout_opened', cloneId, 119),
+    attemptEvent('checkout_start', firstId, 115),
+    attemptEvent('payment_redirect', firstId, 114),
+    attemptEvent('checkout_opened', firstId, 70),
+    attemptEvent('payment_redirect', firstId, 69),
+    attemptEvent('checkout_failure', cloneId, 58),
+    attemptEvent('checkout_opened', cloneId, 57),
+    attemptEvent('checkout_form_ready', cloneId, 56),
+    attemptEvent('checkout_opened', 'checkout-attempt:malformed', 55),
+    attemptEvent('checkout_opened', 'legacy', 120),
+    attemptEvent('payment_redirect', 'legacy', 119),
+  ], now);
+  assert.deepEqual(exact.observedAttempts, {
+    checkoutSessions: 2, paymentHandoffs: 1, inactiveBeforePayment: 1, exitStages: [['Payment could not start', 1]],
+  });
+  assert.deepEqual(exact.legacySessions, { checkoutSessions: 1, paymentHandoffs: 1, inactiveBeforePayment: 0, exitStages: [] });
+  assert.equal(exact.checkoutSessions, 3, 'Existing aggregate consumers retain combined counts');
+  const receivedOutOfOrder = checkoutDemand([
+    attemptEvent('payment_redirect', firstId, 121),
+    attemptEvent('checkout_opened', firstId, 120),
+    attemptEvent('checkout_opened', cloneId, 119),
+    attemptEvent('checkout_payment_recovered', cloneId, 118),
+  ], now);
+  assert.deepEqual(receivedOutOfOrder.observedAttempts, {
+    checkoutSessions: 2, paymentHandoffs: 1, inactiveBeforePayment: 0, exitStages: [],
+  }, 'Late open delivery and existing-payment recovery do not invent inactive checkouts or provider handoffs');
+
+  const human = browser();
+  assert.equal(human.get(), '', 'The browser has no usable analytics ID before a choice');
+  assert.equal(human.values.has('dbc_sid'), false, 'An undecided browser must not store an analytics ID');
+  human.values.set('dbc_ga_consent', 'granted');
+  assert.match(human.get(), /^[a-f0-9-]{36}$/); assert.equal(human.get(),human.get());
+  human.values.set('dbc_ga_consent', 'denied');
+  assert.equal(human.get(), '', 'Revocation also blocks an already-cached browser ID');
+  human.values.set('dbc_ga_consent', 'granted');
   const disabled = browser({storage:false}); assert.equal(disabled.get(),disabled.get());
   for (const ua of ['Googlebot/2.1','bingbot/2.0','HeadlessChrome/140.0','facebookexternalhit/1.1','curl/8.0','Python-requests/2.0','Lighthouse','UptimeRobot']) {
     assert.equal(browser({ua}).get(),'excluded:bot',ua);
@@ -46,7 +126,36 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   const visit=browser({storage:false}); visit.window.location.pathname='/admin'; assert.equal(visit.get(),'excluded:internal');
   visit.window.location.pathname='/gear'; assert.equal(visit.get(),'excluded:internal');
 
+  const dispatchBrowser=browser(), requests=[];
+  const request = async ({type,sessionId}) => { requests.push({type,sessionId}); };
+  const dispatch = async (target) => {
+    for (const type of types) await target.dispatch(request,{type,path:'/gear',...(type==='checkout_opened'?{sessionId:firstId}:{})});
+  };
+  await dispatch(dispatchBrowser);
+  assert.deepEqual(requests,[],'Every first-party browser event type returns before making an analytics network call on undecided consent');
+  dispatchBrowser.values.set('dbc_ga_consent','granted');
+  await dispatch(dispatchBrowser);
+  assert.deepEqual(requests.map(event=>event.type),types,'Consented events send through the common gate');
+  assert.equal(requests.find(event=>event.type==='checkout_opened').sessionId,firstId,'Consent preserves the explicit per-attempt analytics identity');
+  dispatchBrowser.values.set('dbc_ga_consent','denied');
+  await dispatch(dispatchBrowser);
+  for(const excluded of [browser({webdriver:true}),admin,visit,optout]){
+    excluded.values.set('dbc_ga_consent','granted');
+    await dispatch(excluded);
+  }
+  assert.equal(requests.length,types.length,'Withdrawal and excluded traffic suppress the request itself');
+  dispatchBrowser.values.set('dbc_ga_consent','granted');
+  await dispatchBrowser.dispatch(request,{type:'view',path:'/admin/customers'});
+  assert.equal(requests.length,types.length);
+
   for (const type of types) await analytics.track.handler({db},{type,path:type==='view'?'/gear':'test lens',sessionId:human.get(),qty:2});
+  await analytics.track.handler({db},{type:'checkout_opened',sessionId:firstId});
+  await analytics.track.handler({db},{type:'payment_redirect',sessionId:firstId});
+  const beforeInvalid = tables.get('events').length;
+  await analytics.track.handler({db},{type:'view',sessionId:firstId});
+  await analytics.track.handler({db},{type:'checkout_opened',sessionId:'checkout-attempt:invalid'});
+  await analytics.track.handler({db},{type:'checkout_opened',sessionId:firstId,title:'Unexpected context'});
+  assert.equal(tables.get('events').length,beforeInvalid,'Attempt rows accept only well-formed checkout stages with no extra context');
   // Public event payloads are never evidence of a paid booking.
   await analytics.track.handler({db},{type:'purchase'});
   put('bookings',{status:'pending_verification',currency:'GBP',total:25,checkoutPaidAt:now,checkoutExpectedAmountPence:2500,checkoutPaymentAmountPence:2500,checkoutPaymentCurrency:'gbp',checkoutPaymentStatus:'paid',stripePaymentIntentId:'pi_fixture',lineItems:[]});
@@ -72,6 +181,7 @@ function browser({ua='Mozilla/5.0 Chrome/140.0 Safari/537.36', webdriver=false, 
   assert.deepEqual(await snapshot(),before,'Future events cannot enter any report or displace current events in the bounded insights sample');
   assert.equal(before.insights.pageViews,1); assert.equal(before.insights.searchCount,1);
   assert.equal(before.insights.gaffer,1); assert.equal(before.insights.purchases,1);
+  assert.equal(before.insights.journey.observedAttempts.paymentHandoffs,1);
   await analytics.track.handler({db},{type:'purchase',sessionId:human.get()});
   const replay = await snapshot();
   assert.equal(replay.summary.purchases24,1,'Public purchase events cannot inflate paid bookings');

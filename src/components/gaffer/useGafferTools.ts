@@ -6,11 +6,14 @@ import { quoteWhileRentalCheckoutEnabled } from "../../../shared/checkoutQuoteGa
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useConvex, useQuery } from "convex/react";
+import { useConvex, useQuery, useMutation } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { api } from "@cvx/_generated/api";
+import type { Id } from "@cvx/_generated/dataModel";
 import { GAFFER_PRICE_CODE } from "@cvx/lib/gafferDiscount";
 import { asksForBetterPrice } from "./priceRequest";
-import { useCart } from "@/components/cart/CartProvider";
+import { formatGbp } from "@/lib/pricing";
+import { useCart, type CartItem } from "@/components/cart/CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
 import {useCreditBalance} from "@/components/account/useCreditBalance";
 import { refundableDepositFor, assessmentDepositFor, cardHoldFor, savedCardChargeLimit, immediateClaimSecurityLimit } from "../../../shared/rentalSecurity";
@@ -18,6 +21,8 @@ import { resolveDate, inclusiveDays, londonToday } from "@/lib/voiceDates";
 import { rentalDayMs as dayMs } from "@/lib/dates";
 import { useGafferFocus, scrollToId } from "@/components/gaffer/GafferFocus";
 import { voiceCartReviewSignature, voiceCartShareSignature } from "@/components/gaffer/cartSnapshot";
+import { recordReplacement } from "@/lib/demandTracking";
+import { sameVisibleReplacementOffers } from "../../../shared/cartReplacementOffer";
 
 /**
  * Lets Gaffer act on the page while it talks.
@@ -84,18 +89,97 @@ function speakCompat(result: { warnings?: { level: string; text: string }[]; unk
   return " Compatibility check: " + said.map((w) => w.text).join(" ");
 }
 
+type CartReplacements = FunctionReturnType<typeof api.cartReplacements.forCart>;
+
+function replacementLines(items: CartItem[]) {
+  return items.map(({ key, listingId, start, end, pickupTime, returnTime }) => ({
+    key, listingId: listingId as Id<"listings">, start: dayMs(start), end: dayMs(end), pickupTime, returnTime,
+  }));
+}
+
+function replacementSummary(item: CartItem, rows: Extract<CartReplacements, { status: "ready" }>) {
+  const status = rows.lineStatusByKey?.[item.key];
+  if (status === "available") return `${item.title} is currently available for the selected ${item.pickupTime && item.returnTime ? "times" : "dates"}. Ask before changing it.`;
+  if (status !== "unavailable") return `I couldn't confirm availability for ${item.title}. Keep the original item and return time unchanged for now.`;
+  if (rows.coverageByKey?.[item.key] === "review_required") {
+    return `The team needs to check a complete replacement for ${item.title}. Keep the kit and return times unchanged.`;
+  }
+  const choices = rows.results[item.key] ?? [];
+  return `${item.title} is unavailable for ${item.start} to ${item.end}. ` + (choices.length
+    ? `Available replacements for those dates: ${choices.map(choice => `${choice.title} (${formatGbp(choice.total)})`).join("; ")}. Ask before changing the selection.`
+    : "No available replacements found for those dates.");
+}
+
+function isReplacementConsent(message: string): boolean {
+  const text = message.trim().toLowerCase().replace(/[.!?]+$/, "").replace(/[,;]+/g, " ").replace(/\s+/g, " ");
+  return /^(?:yes|yeah|yep|sure|okay|ok|go ahead|do that|switch it|make that change|that works|sounds good|yes please|yeah please|yes go ahead|yes do that|yes switch it|sure go ahead|that sounds good|yes that works|yeah that works|yes sounds good|okay switch it|ok switch it)$/.test(text);
+}
+
+function isReplacementDecline(message: string): boolean {
+  return /\b(?:no|don't|do not|stop|cancel|leave it|keep the original|not now)\b/i.test(message.trim());
+}
+
+function wasReplacementProposalPresented(message: string, proposal: { choice: { title: string; total: number } }): boolean {
+  const normalized = message.toLocaleLowerCase();
+  const title = proposal.choice.title.trim().toLocaleLowerCase();
+  const total = Number(proposal.choice.total);
+  const rounded = Number.isFinite(total) ? total.toFixed(2) : "";
+  const whole = rounded.endsWith(".00") ? rounded.slice(0, -3) : rounded;
+  const formatted = Number.isFinite(total) ? formatGbp(total).toLocaleLowerCase() : "";
+  const formattedWhole = Number.isFinite(total) && rounded.endsWith(".00") ? formatGbp(total).replace(/\.00$/, "").toLocaleLowerCase() : "";
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const mentionsFormattedPrice = (value: string) => !!value && new RegExp(`${escape(value)}(?![\\d.,])`, "i").test(message);
+  const mentionsPrice = (value: string) => !!value && new RegExp(`(?:£\\s*${escape(value)}(?![\\d.,])|\\bGBP\\s*${escape(value)}(?![\\d.,])|(?:^|[^\\d.,])${escape(value)}\\s+(?:pounds?|quid)\\b)`, "i").test(message);
+  const priceWasSaid = !!rounded && (mentionsFormattedPrice(formatted) || mentionsFormattedPrice(formattedWhole) || mentionsPrice(rounded) || mentionsPrice(whole));
+  const approvalWasAsked = /\b(?:would you like|do you want|shall i|should i)\b.{0,90}\b(?:switch|replace|change)\b/i.test(message);
+  return !!title && normalized.includes(title) && priceWasSaid && approvalWasAsked;
+}
+
 export function useGafferTools() {
   const checkoutSettings = useQuery(api.settings.get, {});
   const router = useRouter();
   const priceRequested = useRef(false);
+  const callerTurn = useRef(0);
+  const latestCallerMessage = useRef("");
+  const pendingVoiceReplacement = useRef<null | {
+    sourceKey: string;
+    sourceTitle: string;
+    replacementTitle: string;
+    choice: any;
+    snapshot: string;
+    proposalTurn: number;
+    confirmedTurn: number | null;
+    declinedTurn: number | null;
+    presented: boolean;
+    createdAt: number;
+  }>(null);
   const noteCustomerMessage = useCallback((message: string) => {
+    callerTurn.current += 1;
+    latestCallerMessage.current = String(message ?? "").trim().slice(0, 500);
+    if (pendingVoiceReplacement.current) {
+      if (pendingVoiceReplacement.current.presented && isReplacementConsent(latestCallerMessage.current)) {
+        pendingVoiceReplacement.current.confirmedTurn = callerTurn.current;
+        pendingVoiceReplacement.current.declinedTurn = null;
+      } else if (pendingVoiceReplacement.current.presented && isReplacementDecline(latestCallerMessage.current)) {
+        pendingVoiceReplacement.current.confirmedTurn = null;
+        pendingVoiceReplacement.current.declinedTurn = callerTurn.current;
+      } else {
+        pendingVoiceReplacement.current = null;
+      }
+    }
     if (asksForBetterPrice(message)) priceRequested.current = true;
   }, []);
-  const resetPriceRequest = useCallback(() => { priceRequested.current = false; }, []);
+  const resetPriceRequest = useCallback(() => {
+    priceRequested.current = false;
+    callerTurn.current = 0;
+    latestCallerMessage.current = "";
+    pendingVoiceReplacement.current = null;
+  }, []);
   const cart = useCart();
   const account = useAccount();
   const accountCredit=useCreditBalance(account.token);
   const convex = useConvex();
+  const track = useMutation(api.analytics.track);
   const catalogOnlyLines = useRef<Array<{ listingId: string; title: string; slug: string; heroImage: string | null }>>([]);
   const [catalogOnlyLinesView, setCatalogOnlyLinesView] = useState(catalogOnlyLines.current);
   const emailedCart = useRef<{email:string;shareKey:string;signature:string;expiresAt:number}|null>(null);
@@ -111,11 +195,23 @@ export function useGafferTools() {
     if (pendingEmailedCart.current?.shareKey === shareKey) pendingEmailedCart.current = null;
     return {shareKey:result.shareKey,alreadySent:false};
   };
-  const cartAlternatives = useQuery(api.cartReplacements.forCart, cart.items.length ? {items:cart.items.map(i=>({key:i.key,listingId:i.listingId as any,start:dayMs(i.start),end:dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime})),limit:6} : "skip");
-  const replacementBrief = useCallback(async()=>{
-    const rows=await convex.query(api.cartReplacements.forCart,{items:cart.items.map(i=>({key:i.key,listingId:i.listingId as any,start:dayMs(i.start),end:dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime})),limit:6});
-    if(rows.status!=="ready")return "Rental Manager stock is refreshing, so I cannot confirm current availability or replacements yet. Keep the original items and return times unchanged until the check completes.";
-    return cart.items.filter(i=>Object.prototype.hasOwnProperty.call(rows.results,i.key)).map(i=>`${i.title} is unavailable for ${i.start} to ${i.end}. Available replacements for those same dates: ${(rows.results[i.key]??[]).map(c=>`${c.title} (£${c.total})`).join("; ")||"none found"}. The cart shows two initially; Show more replacements reveals more. Ask before changing their selection.`).join(" ");
+  const cartAlternatives = useQuery(api.cartReplacements.forCart, cart.items.length ? { items: replacementLines(cart.items), limit: 6 } : "skip");
+  const replacementBrief = useCallback(async(affectedItems?: CartItem[])=>{
+    const rows = await convex.query(api.cartReplacements.forCart, { items: replacementLines(cart.items), limit: 6 });
+    const affected = affectedItems?.length ? affectedItems : cart.items.filter(item => rows.status === "ready" && rows.lineStatusByKey?.[item.key] === "unavailable");
+    if(rows.status!=="ready") {
+      const lines = affected.map(item => `${item.title} (${item.start} to ${item.end})`);
+      return lines.length
+        ? `Replacement options for ${lines.join(" and ")} could not be refreshed. Keep the original items and return times unchanged.`
+        : "Rental Manager stock is refreshing, so I cannot confirm current availability or replacements yet. Keep the original items and return times unchanged until the check completes.";
+    }
+    const summaries = affected.map(item => {
+      const status = rows.lineStatusByKey?.[item.key];
+      if (status === "unavailable" || status === "available") return replacementSummary(item, rows);
+      return `I couldn't confirm availability or replacement options for ${item.title} (${item.start} to ${item.end}). Keep the original item and return time unchanged.`;
+    });
+    return summaries.length ? summaries.join(" ")
+      : "I couldn't confirm a replacement for the affected items. Keep the original selection until the next stock check.";
   },[cart.items,convex]);
   const { focus, suggest, suggestedIds, focusedId } = useGafferFocus();
   const catalog = useQuery(api.catalog.listListings, {});
@@ -134,6 +230,10 @@ export function useGafferTools() {
     spokenTracker.current?.alignment(alignment,rows,state.preferred);
   },[]);
   const noteAgentMessage = useCallback((message:string)=>{
+    const pending = pendingVoiceReplacement.current;
+    if (pending && callerTurn.current === pending.proposalTurn && wasReplacementProposalPresented(message, pending)) {
+      pending.presented = true;
+    }
     // Transcript fallback is deterministic; audio timings replace it once received.
     const state=spokenState.current;const rows=Array.isArray(state.catalog)?state.catalog:(state.catalog?.items??state.catalog?.listings??[]);
     const first=listingMentions(message,rows,state.preferred)[0];
@@ -779,8 +879,12 @@ export function useGafferTools() {
 
       /** Same-category substitutes that are genuinely free for those dates. */
       suggest_alternatives: async ({ item, start, end }: { item: string; start?: string; end?: string }) => {
-        const basketItem=cart.items.find(i=>i.title.toLowerCase()===String(item).trim().toLowerCase());
-        if(basketItem){const rows=await convex.query(api.cartReplacements.forCart,{items:cart.items.map(i=>({key:i.key,listingId:i.listingId as any,start:dayMs(i.start),end:dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime})),limit:10});if(rows.status!=="ready")return "Rental Manager stock is refreshing, so I cannot confirm whether this item is available. Keep the original item and return time unchanged for now.";const alts=rows.results[basketItem.key];return alts?`${basketItem.title} is unavailable for ${basketItem.start} to ${basketItem.end}. Available alternatives: ${alts.map(c=>`${c.title} (£${c.total})`).join("; ")||"none"}. Use Show more replacements on the cart or ask which they prefer before switching.`:"This basket item is currently available. Ask before changing it.";}
+        const basketItem = cart.items.find(line => line.title.toLowerCase() === String(item).trim().toLowerCase());
+        if (basketItem) {
+          const rows = await convex.query(api.cartReplacements.forCart, { items: replacementLines(cart.items), limit: 10 });
+          if (rows.status !== "ready") return "Rental Manager stock is refreshing, so I cannot confirm this item's availability. Keep the original item and return time unchanged for now.";
+          return replacementSummary(basketItem, rows);
+        }
         const hit = await findOne(item);
         if (!hit) return `Couldn't find ${item} to match against.`;
         const { startIso, endIso } = resolveWindow(start, end);
@@ -910,14 +1014,109 @@ export function useGafferTools() {
         }catch(e){return e instanceof Error?e.message:"The cart email could not be sent.";}
       },
       switch_unavailable: async ({item,replacement}:{item:string;replacement:string}) => {
-        const source=cart.items.find(i=>i.title.toLowerCase()===String(item).trim().toLowerCase());
-        if(!source)return "Name the exact unavailable basket item before switching it.";
-        const expected=cartReplacementSnapshot(cart.items);
-        const rows=await convex.query(api.cartReplacements.forCart,{items:cart.items.map(i=>({key:i.key,listingId:i.listingId as any,start:dayMs(i.start),end:dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime})),limit:100});
-        if(rows.status!=="ready")throw new Error("Rental Manager stock is refreshing. Try the replacement again once availability has refreshed.");
-        const choice=rows.results[source.key]?.find(i=>i.title.toLowerCase()===String(replacement).trim().toLowerCase());
-        if(!choice)return "That replacement is not currently available for this basket. Use check_basket for the current alternatives.";
-        await cart.switchItemAsync(source.key,{...choice,start:source.start,end:source.end,pickupTime:source.pickupTime,returnTime:source.returnTime},expected);return `Switched ${source.title} to ${choice.title}, keeping ${source.start} to ${source.end}. Recheck the basket before checkout.`;
+        const sourceTitle = String(item ?? "").trim().toLocaleLowerCase();
+        const replacementTitle = String(replacement ?? "").trim().toLocaleLowerCase();
+        const currentItems = currentCart.current.items;
+        const sources = currentItems.filter(i => i.title.trim().toLocaleLowerCase() === sourceTitle);
+        if (sources.length !== 1) return sources.length
+          ? "There are multiple matching basket lines. Open the basket and select the exact line before asking me to review its replacement."
+          : "Name the exact unavailable basket item before reviewing a replacement.";
+        const source = sources[0];
+        const pending = pendingVoiceReplacement.current;
+        const sameProposal = !!pending && pending.sourceKey === source.key &&
+          pending.replacementTitle.toLocaleLowerCase() === replacementTitle;
+        const isCurrentConfirmation = sameProposal && pending!.presented &&
+          pending!.confirmedTurn === callerTurn.current && pending!.proposalTurn < callerTurn.current &&
+          Date.now() - pending!.createdAt < 120_000 && isReplacementConsent(latestCallerMessage.current);
+        if (pending && pending.declinedTurn === callerTurn.current && pending.proposalTurn < callerTurn.current) {
+          pendingVoiceReplacement.current = null;
+          return "Understood. I kept the original basket unchanged.";
+        }
+        if (pending && sameProposal && !isCurrentConfirmation) {
+          return `I found ${pending.choice.title} for ${formatGbp(pending.choice.total)} across ${pending.choice.days} days. I have not changed your basket. Say the exact item and price back to them, then ask for a clear yes; after they answer, check again.`;
+        }
+        if (pending && !sameProposal && isReplacementConsent(latestCallerMessage.current)) {
+          pendingVoiceReplacement.current = null;
+          return "That confirmation does not match the replacement just offered. I kept the basket unchanged; confirm the exact item and price first.";
+        }
+        if (pending && !sameProposal) pendingVoiceReplacement.current = null;
+
+        const expected = cartReplacementSnapshot(currentItems);
+        if (isCurrentConfirmation && pending!.snapshot !== expected) {
+          pendingVoiceReplacement.current = null;
+          return "The basket changed after I offered that replacement. I did not switch anything; check the current basket again.";
+        }
+        let rows: CartReplacements;
+        try {
+          rows = await convex.query(api.cartReplacements.forCart, {
+            items: replacementLines(currentItems),
+            limit: 100,
+          });
+        } catch {
+          if (isCurrentConfirmation && pending) pending.confirmedTurn = null;
+          return "Rental Manager stock could not be refreshed. I did not change the basket; check again before switching.";
+        }
+        if (rows?.status !== "ready") {
+          if (isCurrentConfirmation && pending) pending.confirmedTurn = null;
+          return "Rental Manager stock is refreshing. I did not change the basket; check again when availability has refreshed.";
+        }
+        const freshItems = currentCart.current.items;
+        if (cartReplacementSnapshot(freshItems) !== expected) {
+          pendingVoiceReplacement.current = null;
+          return "The basket changed while I checked that replacement. I did not switch anything; review the current basket and check again.";
+        }
+        if (isCurrentConfirmation) {
+          const livePending = pendingVoiceReplacement.current;
+          const confirmationStillCurrent = !!pending && livePending === pending && pending.presented &&
+            pending.confirmedTurn === callerTurn.current && pending.proposalTurn < callerTurn.current &&
+            Date.now() - pending.createdAt < 120_000 && isReplacementConsent(latestCallerMessage.current);
+          if (!confirmationStillCurrent) {
+            if (livePending === pending) pendingVoiceReplacement.current = null;
+            return "I heard a new request while checking stock, so I kept the original basket unchanged. Tell me if you still want that exact replacement.";
+          }
+        }
+        const freshSource = freshItems.find(i => i.key === source.key);
+        if (!freshSource) {
+          pendingVoiceReplacement.current = null;
+          return "That basket line changed while I checked. I did not switch anything; select the current item and ask again.";
+        }
+        if (rows.lineStatusByKey?.[source.key] !== "unavailable" || rows.coverageByKey?.[source.key] === "review_required") {
+          pendingVoiceReplacement.current = null;
+          return replacementSummary(freshSource, rows);
+        }
+        const choices = rows.results[source.key] ?? [];
+        const matches = choices.filter(candidate => candidate.title.trim().toLocaleLowerCase() === replacementTitle);
+        if (matches.length !== 1) {
+          pendingVoiceReplacement.current = null;
+          return matches.length
+            ? "That name matches more than one replacement. Ask which exact listing they mean."
+            : "That replacement is not currently available for this basket. Use check_basket to hear the current alternatives.";
+        }
+        const choice = matches[0];
+        if (isCurrentConfirmation && pending && !sameVisibleReplacementOffers([pending.choice], [choice])) {
+          pendingVoiceReplacement.current = {
+            sourceKey: source.key, sourceTitle: source.title, replacementTitle: choice.title, choice,
+            snapshot: expected, proposalTurn: callerTurn.current, confirmedTurn: null, declinedTurn: null, presented: false, createdAt: Date.now(),
+          };
+          return `The current quote changed to ${formatGbp(choice.total)} for ${choice.days} days. I have not changed your basket. Say this updated item and price, then ask for a new yes before switching.`;
+        }
+        if (!isCurrentConfirmation) {
+          pendingVoiceReplacement.current = {
+            sourceKey: source.key, sourceTitle: source.title, replacementTitle: choice.title, choice,
+            snapshot: expected, proposalTurn: callerTurn.current, confirmedTurn: null, declinedTurn: null, presented: false, createdAt: Date.now(),
+          };
+          return `I found ${choice.title} for ${formatGbp(choice.total)} across ${choice.days} days. Your selected rental dates and return times stay the same. I have not changed your basket. Say this exact item and price, then ask whether they want the switch; only act after their next clear yes.`;
+        }
+        if (!pending || pending.snapshot !== expected || !sameVisibleReplacementOffers([pending.choice], [choice])) {
+          pendingVoiceReplacement.current = null;
+          return "The basket or replacement quote changed. I did not switch anything. Review the latest option and confirm its current price first.";
+        }
+        pendingVoiceReplacement.current = null;
+        await currentCart.current.switchItemAsync(source.key, {
+          ...choice, start: freshSource.start, end: freshSource.end, pickupTime: freshSource.pickupTime, returnTime: freshSource.returnTime,
+        }, expected);
+        recordReplacement(track, freshSource, [choice]);
+        return `Switched ${freshSource.title} to ${choice.title} at ${formatGbp(choice.total)} for ${choice.days} days, keeping ${freshSource.start} to ${freshSource.end} and the selected return times. The basket is updated; availability is checked again at checkout.`;
       },
       setup_account: async ({email,name,phone}:{email:string;name:string;phone:string}) => {
         if(!email?.trim()||!name?.trim()||!phone?.trim())return "Ask for their name, phone number and email address, and confirm they want an account.";
@@ -998,11 +1197,10 @@ export function useGafferTools() {
         const bad = await basketProblems();
         if (!bad) return "Availability could not be confirmed just now. Please try again; nothing has been marked unavailable.";
         if (!bad.length) return `All ${cart.items.length} line${cart.items.length > 1 ? "s look" : " looks"} available for the selected dates. Exact times are selected at checkout and stock is rechecked before payment.`;
-        return (
-          `${bad.map((b) => `${b.title} (${b.start} to ${b.end})`).join(" and ")} ` +
-          `${bad.length > 1 ? "aren't" : "isn't"} available for those dates. ` +
-          await replacementBrief()
-        );
+        // replacementBrief already names each affected line and date range.
+        // Repeating a second basket-level status sentence here made the same
+        // unavailable item and dates appear twice in Gaffer's reply.
+        return replacementBrief(bad);
       },
 
       /**
@@ -1159,7 +1357,12 @@ export function useGafferTools() {
       basket_count: String(cart.count),
       basket_items: cart.items.map((i) => `${i.title} (${i.days}d, £${i.total})`).join("; "),
       proposed_kit_items: catalogOnlyLinesView.map(item => item.title).join("; "),
-      basket_availability: cartAlternatives===undefined&&cart.count ? "checking" : cartAlternatives?.status==="refresh_required" ? "Rental Manager stock is refreshing; availability is unknown. Do not claim any basket item is available or unavailable yet." : cart.items.map(i=>!i.pickupTime||!i.returnTime?`${i.title}: exact times chosen at checkout; final availability check pending`:cartAlternatives?.status==="ready"&&Object.prototype.hasOwnProperty.call(cartAlternatives.results,i.key)?`${i.title}: availability unconfirmed; possible alternatives: ${cartAlternatives.results[i.key].map(c=>`${c.title} £${c.total}`).join(", ")||"none"}`:`${i.title}: availability unconfirmed; use check_basket`).join("; "),
+      basket_availability: cartAlternatives === undefined && cart.count ? "checking"
+        : cartAlternatives?.status === "refresh_required" ? "Rental Manager stock is refreshing. Basket availability is unconfirmed."
+        : cart.items.map(item => cartAlternatives?.status === "ready" && cartAlternatives.lineStatusByKey?.[item.key] !== undefined
+          ? replacementSummary(item, cartAlternatives)
+          : !item.pickupTime || !item.returnTime ? `${item.title}: exact times chosen at checkout; final availability check pending`
+          : `${item.title}: availability unconfirmed; use check_basket`).join("; "),
       basket_subtotal: String(cart.subtotal),
       current_page: typeof window !== "undefined" ? window.location.pathname : "",
     };

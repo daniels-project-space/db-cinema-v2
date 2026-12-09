@@ -3,9 +3,11 @@ import {
   query,
   internalMutation,
   internalQuery,
+  type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { v } from "convex/values";
+import { v, type ObjectType } from "convex/values";
 import {
   dates,
   linesValid,
@@ -565,7 +567,7 @@ export const _claim = internalMutation({
       return null;
     }
     const leaseUntil = now + 10 * 60000;
-    await ctx.db.patch(id, { leaseUntil, dueAt:leaseUntil, attempts: r.attempts + 1, attemptStartedAt: r.attemptStartedAt ?? now });
+    await ctx.db.patch(id, { leaseUntil, dueAt:leaseUntil, attempts: r.attempts + 1, attemptStartedAt: r.attemptStartedAt ?? now, dispatchStartedAt:undefined });
     const email = account?.email ?? r.guestEmail!;
     const codeAvailable = r.followupStage === "week_one" && await recoveryCodeAvailable(ctx, email);
     const guestToken = account ? undefined : await checkoutRecoveryGuestToken(r._id, r.consentAt, r.guestSessionId!, email, checkoutRecoveryLinkSecret());
@@ -581,16 +583,18 @@ export const _finish = internalMutation({
     stage: v.union(v.literal("day_one"),v.literal("week_one")),
     updatedAt: v.number(),
     emailFollowupConsentAt: v.number(),
+    // Optional only for workers already in flight during a rolling deploy. The row-side equality check below still rejects a markerless finish after a new dispatch has started.
+    dispatchStartedAt: v.optional(v.number()),
   },
   handler: async (ctx, a) => {
     const r = await ctx.db.get(a.id);
-    if (!r || r.state !== "waiting" || r.leaseUntil !== a.leaseUntil || r.followupStage !== a.stage || r.updatedAt !== a.updatedAt || r.emailFollowupConsentAt !== a.emailFollowupConsentAt) return;
+    if (!r || r.state !== "waiting" || r.leaseUntil !== a.leaseUntil || r.dispatchStartedAt !== a.dispatchStartedAt || r.followupStage !== a.stage || r.updatedAt !== a.updatedAt || r.emailFollowupConsentAt !== a.emailFollowupConsentAt) return;
     if (a.ambiguous) {
       await ctx.db.patch(a.id,{state:"ambiguous",followupStage:"complete",leaseUntil:undefined});
       return;
     }
     if (!a.sent) {
-      await ctx.db.patch(a.id,{dueAt:Date.now()+5*60000*2**Math.max(0,r.attempts-1),leaseUntil:undefined});
+      await ctx.db.patch(a.id,{dueAt:Date.now()+5*60000*2**Math.max(0,r.attempts-1),leaseUntil:undefined,dispatchStartedAt:undefined});
       return;
     }
     const deliveredAt=Date.now();
@@ -603,21 +607,33 @@ export const _finish = internalMutation({
         attempts:0,
         attemptStartedAt:undefined,
         leaseUntil:undefined,
+        dispatchStartedAt:undefined,
       });
       return;
     }
-    await ctx.db.patch(a.id,{state:"sent",followupStage:"complete",emailFollowupConsentAt:undefined,deliveredAt,attempts:0,attemptStartedAt:undefined,leaseUntil:undefined});
+    await ctx.db.patch(a.id,{state:"sent",followupStage:"complete",emailFollowupConsentAt:undefined,deliveredAt,attempts:0,attemptStartedAt:undefined,leaseUntil:undefined,dispatchStartedAt:undefined});
   },
 });
 
 /** Fence a claimed email against basket activity, payment, account changes and pause controls. */
-export const _ready=internalQuery({args:{id:v.id("checkout_recoveries"),leaseUntil:v.number(),email:v.string(),stage:v.union(v.literal("day_one"),v.literal("week_one")),updatedAt:v.number(),emailFollowupConsentAt:v.number(),codeAvailable:v.boolean()},handler:async(ctx,a)=>{
+const recoveryDispatchArgs={id:v.id("checkout_recoveries"),leaseUntil:v.number(),email:v.string(),stage:v.union(v.literal("day_one"),v.literal("week_one")),updatedAt:v.number(),emailFollowupConsentAt:v.number(),codeAvailable:v.boolean()};
+async function recoveryDeliveryReady(ctx: QueryCtx | MutationCtx, a: ObjectType<typeof recoveryDispatchArgs>, now = Date.now()) {
  const r=await ctx.db.get(a.id),account=r?.accountId?await ctx.db.get(r.accountId):null;
- if(!r||r.state!=="waiting"||r.leaseUntil!==a.leaseUntil||r.followupStage!==a.stage||r.updatedAt!==a.updatedAt||r.emailFollowupConsentAt!==a.emailFollowupConsentAt||a.leaseUntil<=Date.now()||r.expiresAt<=Date.now()||recoveryWindowElapsed(r.lines,Date.now())||!r.emailFollowupConsentAt||process.env.CHECKOUT_RECOVERY_ENABLED!=="true"||!rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders!==false))return false;
+ if(!r||r.state!=="waiting"||r.leaseUntil!==a.leaseUntil||r.followupStage!==a.stage||r.updatedAt!==a.updatedAt||r.emailFollowupConsentAt!==a.emailFollowupConsentAt||a.leaseUntil<=now||r.expiresAt<=now||recoveryWindowElapsed(r.lines,now)||!r.emailFollowupConsentAt||process.env.CHECKOUT_RECOVERY_ENABLED!=="true"||!rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders!==false))return false;
  if(a.stage==="week_one" && a.codeAvailable !== await recoveryCodeAvailable(ctx,a.email))return false;
  if(account)return account.email===a.email&&account.blockedAt==null&&!(account.emailVerificationRequired&&!account.emailVerifiedAt)&&(await relatedRecoveryBookings(ctx,r,account)).every((booking:any)=>recoveryBookingState(booking)==="recoverable");
  if(r.guestEmail!==a.email||!r.guestSessionId||process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS!=="vercel-direct"||await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",a.email)).first())return false;
  return (await relatedGuestRecoveryBookings(ctx,r)).every((booking:any)=>recoveryBookingState(booking)==="recoverable");
+}
+export const _ready=internalQuery({args:recoveryDispatchArgs,handler:async(ctx,a)=>recoveryDeliveryReady(ctx,a)});
+/** Commit the final eligibility check before crossing the external email boundary. */
+export const _beginDispatch=internalMutation({args:recoveryDispatchArgs,handler:async(ctx,a)=>{
+ const now=Date.now();
+ if(!await recoveryDeliveryReady(ctx,a,now))return null;
+ const row=await ctx.db.get(a.id);
+ if(!row||row.state!=="waiting"||row.leaseUntil!==a.leaseUntil||row.dispatchStartedAt!==undefined||row.followupStage!==a.stage||row.updatedAt!==a.updatedAt||row.emailFollowupConsentAt!==a.emailFollowupConsentAt)return null;
+ await ctx.db.patch(a.id,{dispatchStartedAt:now});
+ return {dispatchStartedAt:now};
 }});
 
 export const disableFollowups = mutation({

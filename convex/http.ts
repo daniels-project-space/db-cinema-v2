@@ -2,10 +2,10 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { droneDocumentType, DRONE_DOCUMENT_LIMIT } from "./lib/droneDocument";
-import { chatAttachmentsReady, chatAttachmentScannerHealthy, scanChatAttachment, CHAT_ATTACHMENT_LIMIT, ChatAttachmentRejectedError, ChatAttachmentScannerUnavailableError } from "./lib/chatAttachmentScanner";
+import { chatAttachmentsReady, chatAttachmentScannerHealth, scanChatAttachment, ChatAttachmentRejectedError, ChatAttachmentScannerUnavailableError } from "./lib/chatAttachmentScanner";
 import { chatAttachmentName } from "./lib/chatAttachmentName";
 import { adminSessionMigrationReady } from "./adminAccountSessionV2";
-import { CHAT_TEXT_LIMIT, isChatAttachmentNameMatched, isChatAttachmentType, isChatImageType } from "../shared/chatAttachmentPolicy";
+import { CHAT_PDF_POLICY, CHAT_PDF_TYPE, chatAttachmentSizeLimit, isChatAttachmentNameMatched, isChatAttachmentType, isChatImageType } from "../shared/chatAttachmentPolicy";
 import { RETURN_EVIDENCE_DOWNLOAD_TTL_MS, returnEvidenceRecipientHash, signReturnEvidenceLink, verifyReturnEvidenceLink } from "../shared/returnEvidenceLink";
 import { readDiditWebhookBody } from "./lib/diditWebhookBody";
 
@@ -374,6 +374,8 @@ http.route({ path: "/signup-avatar", method: "POST", handler: httpAction(async (
     }finally{await ctx.runMutation(internal.accountCodeClaims.releaseAvatar,{challengeHash:hash,leaseKey});}
   }catch{return new Response("Photo could not be prepared. Choose a JPG, PNG or WebP up to 5 MB.",{status:400,headers});}
 }) });
+class ChatAttachmentTooLargeError extends Error {}
+
 http.route({ path: "/chat-attachment", method: "OPTIONS", handler: httpAction(async (_ctx, req) => {
   const cors = documentCors(req); return new Response(null, { status: cors ? 204 : 403, headers: cors ?? {} });
 }) });
@@ -403,18 +405,25 @@ http.route({ path: "/chat-attachment", method: "POST", handler: httpAction(async
       if (current.storageId !== file.storageId || current.messageId !== file.messageId || current.sha256 !== file.sha256 || current.size !== file.size || current.name !== file.name || current.contentType !== file.contentType) throw Error("File unavailable.");
       return new Response(bytes, { headers: { ...headers, "Content-Security-Policy": "default-src 'none'; sandbox", "Content-Type": preview ? file.contentType ?? "application/octet-stream" : "application/octet-stream", "Content-Disposition": `${preview ? "inline" : "attachment"}; filename="${file.name}"` } });
     }
-    // The browser's availability check is only a convenience. Authenticate the
-    // exact upload scope and repeat the scanner self-test at the server edge so
-    // a direct POST cannot skip the UI readiness gate.
     await ctx.runQuery(internal.chatAttachments.availabilityAccess, scope);
-    if (!await chatAttachmentScannerHealthy()) return new Response("Attachments are temporarily unavailable.", { status: 503, headers });
+    const contentType = req.headers.get("content-type") ?? "";
+    const encodedName = req.headers.get("x-chat-filename") ?? "";
+    let name = "";
+    try { if (encodedName.length <= 1080) name = decodeURIComponent(encodedName); } catch {}
+    if (!isChatAttachmentType(contentType) || !isChatAttachmentNameMatched(name, contentType))
+      return new Response("Unsupported file type or extension.", { status: 415, headers });
+    const pdf = contentType === CHAT_PDF_TYPE;
+    const sizeLimit = chatAttachmentSizeLimit(contentType);
+    if (Number(req.headers.get("content-length")) > sizeLimit) throw new ChatAttachmentTooLargeError();
+    // Repeat the scanner self-test here so a direct POST cannot skip readiness.
+    const health = await chatAttachmentScannerHealth();
+    if (!health) return new Response("Attachments are temporarily unavailable.", { status: 503, headers });
+    if (pdf && !health.pdf) return new Response("PDF attachments are unavailable.", { status: 415, headers });
     const nonce = crypto.randomUUID().replace(/-/g, "");
     marker = `application/vnd.dbcinema.chat-${nonce}`;
     const reservation = await ctx.runMutation(internal.chatAttachments.reserve, { ...scope, marker, requestKey: url.searchParams.get("key") ?? "" });
     if (reservation.status === "pending") return new Response("Upload is processing.", { status: 409, headers });
     if (reservation.status !== "published") id = reservation.id;
-    const declared = Number(req.headers.get("content-length"));
-    if (declared > CHAT_ATTACHMENT_LIMIT) throw Error("File too large.");
     const reader = req.body?.getReader();
     if (!reader) throw Error("Missing file.");
     const chunks: Uint8Array[] = [];
@@ -423,26 +432,24 @@ http.route({ path: "/chat-attachment", method: "POST", handler: httpAction(async
       const part = await reader.read();
       if (part.done) break;
       size += part.value.length;
-      if (size > CHAT_ATTACHMENT_LIMIT) { await reader.cancel(); throw Error("File too large."); }
+      if (size > sizeLimit) {
+        await reader.cancel().catch(() => undefined);
+        throw new ChatAttachmentTooLargeError();
+      }
       chunks.push(part.value);
     }
     const bytes = new Uint8Array(size);
     let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-    const contentType = req.headers.get("content-type") ?? "";
-    const encodedName = req.headers.get("x-chat-filename") ?? "attachment";
-    if (encodedName.length > 1080) throw Error("Invalid filename.");
-    const name = decodeURIComponent(encodedName);
-    if (!isChatAttachmentType(contentType) || !isChatAttachmentNameMatched(name, contentType)) throw Error("Unsupported file type or extension.");
-    if (contentType === "text/plain" && size > CHAT_TEXT_LIMIT) throw Error("Text file too large.");
     const sha256 = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map(part => part.toString(16).padStart(2, "0")).join("");
     if (reservation.status === "published") {
       if (reservation.sha256 !== sha256 || reservation.size !== size || reservation.contentType !== contentType || reservation.name !== chatAttachmentName(name, contentType)) return Response.json({ code: "published_upload_mismatch" }, { status: 409, headers });
       return Response.json({ ok: true }, { headers });
     }
     const verdict = await scanChatAttachment(bytes, sha256, nonce, { endpoint: process.env.CHAT_ATTACHMENT_SCANNER_URL ?? "", token: process.env.CHAT_ATTACHMENT_SCANNER_TOKEN ?? "" });
-    if (verdict.contentType !== contentType) throw Error("File contents do not match the selected file type.");
-    await ctx.runMutation(internal.chatAttachments.recordScan, { id, marker, size, sha256, contentType: verdict.contentType, engine: verdict.engine, signatureVersion: verdict.signatureVersion, signatureUpdatedAt: verdict.signatureUpdatedAt });
+    if (verdict.contentType !== contentType) throw new ChatAttachmentRejectedError();
+    if (pdf && verdict.pdfPolicy !== CHAT_PDF_POLICY) throw new ChatAttachmentScannerUnavailableError();
+    await ctx.runMutation(internal.chatAttachments.recordScan, { id, marker, size, sha256, contentType: verdict.contentType, engine: verdict.engine, signatureVersion: verdict.signatureVersion, signatureUpdatedAt: verdict.signatureUpdatedAt, ...(pdf ? { pdfPolicy: CHAT_PDF_POLICY } : {}) });
     storageId = await ctx.storage.store(new Blob([bytes], { type: marker }));
     const stored = await ctx.storage.get(storageId);
     if (!stored || stored.size !== size) throw Error("File unavailable.");
@@ -452,6 +459,7 @@ http.route({ path: "/chat-attachment", method: "POST", handler: httpAction(async
     return Response.json({ ok: true }, { headers });
   } catch (error) {
     if (id && marker) try { await ctx.runMutation(internal.chatAttachments.fail, { id, marker, storageId }); } catch {}
+    if (error instanceof ChatAttachmentTooLargeError) return new Response("File is too large.", { status: 413, headers });
     if (error instanceof ChatAttachmentRejectedError) return new Response("This file could not pass the security check, so it was not shared.", { status: 422, headers });
     if (error instanceof ChatAttachmentScannerUnavailableError) return new Response("File security checks are temporarily unavailable. Please retry.", { status: 503, headers });
     if (error instanceof Error && error.message.includes("This rental's attachment retention period has ended.")) return new Response("This rental's attachment retention period has ended. Please contact the team in account support instead.", { status: 410, headers });

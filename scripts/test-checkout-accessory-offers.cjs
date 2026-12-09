@@ -116,7 +116,15 @@ const priceInput={items:[
   const extraGear=(listing)=>({listingId:listing._id,title:listing.title,start,end,pickupTime:'09:00',returnTime:'18:00',qty:1,total:0,deposit:0});
   const pricedAt250=await calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],extraGear(light50),priceInput.items[1]]});
   assert.equal(pricedAt250.items[2].accessoryOffer.percent,40,'server applies 40% at the £250 tier before any ordinary promotion');
-  await assert.rejects(calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],extraGear(marketingLight150),priceInput.items[1]]}),/not available to rent/,'marketing-only equipment cannot be booked to reach an accessory discount tier');
+  await assert.rejects(
+    calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],extraGear(marketingLight150),priceInput.items[1]]}),
+    error=>{
+      assert.equal(error?.data?.code,'CHECKOUT_LISTING_UNAVAILABLE');
+      assert.deepEqual(error.data.lineIndices,[1]);
+      return true;
+    },
+    'marketing-only equipment cannot be booked to reach an accessory discount tier',
+  );
   const pricedAt350=await calculateRentalPrice(ctx,{...priceInput,items:[priceInput.items[0],extraGear(light150),priceInput.items[1]]});
   assert.equal(pricedAt350.items[2].accessoryOffer.percent,50,'server applies 50% at the £350 tier before any ordinary promotion');
   const funded=allocation.checkoutAccessoryLineAllocation(priced.items.map(item=>item.total),[1],[],priced.totalReduction,priced.membershipCreditApplied,priced.creditApplied-priced.membershipCreditApplied);

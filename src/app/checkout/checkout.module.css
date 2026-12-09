@@ -117,7 +117,7 @@
 .scheduleHeading h3 { margin: 0; color: #f6eee5; font-size: 1rem; font-weight: 650; }
 .scheduleHeading > span { color: rgb(255 255 255 / 55%); font-size: .75rem; }
 .scheduleList { display: grid; gap: .75rem; }
-.scheduleItem { min-width: 0; padding: .25rem .65rem .65rem; border: 1px solid rgb(237 218 198 / 16%); border-radius: 1rem; background: linear-gradient(145deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 1.5%)); box-shadow: inset 0 1px rgb(255 255 255 / 4%); }
+.scheduleItem { min-width: 0; padding: 0 .65rem .55rem; border: 1px solid rgb(237 218 198 / 16%); border-radius: 1rem; background: linear-gradient(145deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 1.5%)); box-shadow: inset 0 1px rgb(255 255 255 / 4%); }
 .schedulePrice { padding: 0 .1rem .1rem; }
 .schedulePrice :global(.cart-duration-price) { color: #f1d0a3; }
 @media (max-width: 360px) {
@@ -125,15 +125,16 @@
   .scheduleItem [data-checkout-item-times] [role="combobox"] svg:first-child { display: none; }
 }
 .stepCard [data-checkout-item-times] > button {
-  min-height: 3.75rem;
+  min-height: 3rem;
   padding: .5rem .7rem;
-  border: 1px solid rgb(237 218 198 / 14%);
+  border: 1px solid transparent;
   border-radius: .8rem;
-  background: linear-gradient(135deg, rgb(255 255 255 / 5%), rgb(255 255 255 / 2%));
+  background: transparent;
   transition: border-color .2s ease, background .2s ease;
 }
 .stepCard [data-checkout-item-times] > button:hover {
   border-color: rgb(239 200 161 / 42%);
+  background: rgb(255 255 255 / 4%);
 }
 .stepCard [data-checkout-item-times] > button:focus-visible {
   outline: 2px solid #eac293;
@@ -248,29 +249,11 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
 .signatureField:focus-within { border-color: #eac293; }
 .signatureField svg { width: 1.3rem; height: 1.3rem; flex: 0 0 1.3rem; color: #e9bd91; }
 .signatureField input { min-width: 0; padding-inline: 0; border: 0; border-bottom: 1px solid rgb(237 218 198 / 35%); border-radius: 0; background: transparent; box-shadow: none; }
-.signatureField input:focus { outline: 0; border-bottom-color: #eac293; box-shadow: none; }
+.signatureField input:focus { outline: 0; border-bottom-color: #eac293; background: transparent; box-shadow: none; }
 .signatureClear { min-height: 2.75rem; flex: 0 0 auto; padding: .4rem; color: #eac293; font-size: .8rem; font-weight: 600; }
 .signatureClear:disabled { opacity: .4; cursor: not-allowed; }
 .signatureClear:focus-visible { outline: 2px solid #eac293; outline-offset: 2px; border-radius: .3rem; }
 @media (forced-colors: active) { .agreementCheckbox { appearance: auto; } .agreementCheckbox:checked::after { content: none; } }
-
-.stepNumber {
-  display: none;
-  width: 2.25rem;
-  height: 2.25rem;
-  flex: 0 0 2.25rem;
-  place-items: center;
-  border-radius: 50%;
-  background: rgb(255 255 255 / 11%);
-  color: #e5c8ad;
-  font-size: .78rem;
-  font-weight: 600;
-}
-
-.stepNumberActive {
-  background: linear-gradient(145deg, #e9c6a4, #bd8d65);
-  color: #201710;
-}
 
 .detailsField {
   position: relative;
@@ -322,15 +305,11 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
 .photoInput:disabled { opacity: .55; }
 .detailsContactRow { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
 @media (min-width: 1024px) {
-  .detailsContactRow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .detailsField { display: grid; grid-template-columns: 1.35rem 10rem minmax(0, 1fr); align-items: center; column-gap: 1rem; padding: .75rem 1rem; }
   .detailsField .detailsIcon { position: static; }
   .detailsField label { font-size: .875rem; }
   .detailsField input, .detailsField textarea { padding: 0; font-size: 1rem; }
   .detailsField > p { grid-column: 2 / -1; }
-  .detailsContactRow .detailsField { grid-template-columns: 1.35rem minmax(0, 1fr); row-gap: .15rem; column-gap: .75rem; }
-  .detailsContactRow .detailsIcon { grid-row: 1 / 3; }
-  .detailsContactRow .detailsField input, .detailsContactRow .detailsField > p { grid-column: 2; }
 }
 @media (max-width: 767px) {
   .detailsField { padding-top: .45rem; padding-bottom: .4rem; }
@@ -463,9 +442,12 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
   height: 1.7rem;
 }
 
-.deliveryQuote {
-  border: 1px solid rgb(255 255 255 / 14%);
-  background: linear-gradient(125deg, rgb(255 255 255 / 6%), rgb(255 255 255 / 2%));
+.deliveryFareStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  color: #e6c29a;
+  font-variant-numeric: tabular-nums;
 }
 
 .deliveryPreview {
@@ -524,6 +506,11 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
 .previewOption:hover {
   border-color: rgb(239 200 161 / 60%);
   background: linear-gradient(145deg, rgb(195 143 95 / 14%), rgb(0 0 0 / 20%));
+}
+
+.previewOption:focus-visible {
+  outline: 2px solid #f5d1ac;
+  outline-offset: 3px;
 }
 
 .continueButton {
@@ -634,10 +621,6 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
     border-bottom: 1px solid rgb(255 255 255 / 10%);
   }
 
-  .stepCard .stepNumber {
-    display: none;
-  }
-
   .stepCard .stepTitle {
     font-size: clamp(2rem, 2.2vw, 2.35rem);
     letter-spacing: -.035em;
@@ -704,9 +687,28 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
   }
 
   .detailsContactRow .detailsField {
-    grid-template-columns: 1.35rem minmax(0, 1fr);
-    row-gap: .15rem;
-    column-gap: .8rem;
+    grid-template-columns: 1.35rem minmax(7rem, 24%) minmax(0, 1fr);
+    min-height: 3rem;
+    padding-block: .55rem;
+  }
+
+  .detailsContactRow .detailsIcon {
+    grid-row: 1;
+    align-self: center;
+    margin-top: 0;
+  }
+
+  .detailsContactRow .detailsField label,
+  .detailsContactRow .detailsField input {
+    align-self: center;
+  }
+
+  .detailsContactRow .detailsField input {
+    grid-column: 3;
+  }
+
+  .detailsContactRow .detailsField > p {
+    grid-column: 2 / -1;
   }
 
   .agreementDocuments {
@@ -822,3 +824,95 @@ li[data-complete="true"] .progressNumber { border-color: rgb(225 194 155 / 55%);
 @media (prefers-reduced-motion: reduce) {
   .moneyCoin, .moneyTrail, .moneyGlint { animation: none; }
 }
+
+.overlapCallout {
+  margin-top: 1rem;
+  padding: .85rem;
+  border: 1px solid rgb(239 192 137 / 24%);
+  border-radius: 1rem;
+  background: radial-gradient(ellipse at 5% 0%, rgb(212 156 99 / 13%), transparent 72%), rgb(14 13 14 / 54%);
+  box-shadow: inset 0 1px rgb(255 249 239 / 6%);
+}
+
+.overlapHeader { display: flex; align-items: flex-start; gap: .65rem; }
+.overlapHeader h3 { font-size: .9rem; font-weight: 650; color: #fbebd9; }
+.overlapHeader p,
+.overlapRental p { margin: .15rem 0 0; color: rgb(244 230 216 / 75%); font-size: .75rem; line-height: 1.4; }
+.overlapGlyph {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  flex: 0 0 2rem;
+  border: 1px solid rgb(239 192 137 / 26%);
+  border-radius: .65rem;
+  color: #f5ce9e;
+  background: rgb(237 177 111 / 9%);
+}
+.overlapGlyph svg { width: 1.2rem; height: 1.2rem; }
+.overlapRentals { display: grid; gap: .45rem; margin: .75rem 0 0; padding: 0; list-style: none; }
+.overlapRental {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: .5rem;
+  padding: .55rem .65rem;
+  border: 1px solid rgb(255 241 217 / 11%);
+  border-radius: .65rem;
+  background: rgb(255 238 218 / 4%);
+}
+.overlapRental strong { font-size: .8rem; font-weight: 600; color: #f9f0e5; }
+.overlapLink {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  min-height: 2.75rem;
+  color: #f6cc9d;
+  font-size: .75rem;
+  font-weight: 600;
+  text-underline-offset: .2em;
+}
+.overlapLink:hover { text-decoration: underline; }
+.overlapLink svg,
+.overlapDecision svg { width: .875rem; height: .875rem; flex-shrink: 0; }
+.overlapDecision { display: flex; justify-content: flex-end; margin-top: .55rem; }
+.overlapDecision p { display: flex; align-items: center; gap: .35rem; min-height: 2.75rem; color: #c8e3d3; font-size: .75rem; }
+.overlapSeparate {
+  min-height: 2.75rem;
+  padding: .375rem .75rem;
+  border: 1px solid rgb(239 192 137 / 29%);
+  border-radius: .6rem;
+  color: #f4dfc9;
+  font-size: .75rem;
+  font-weight: 600;
+  background: rgb(223 157 93 / 9%);
+}
+.overlapSeparate:hover:not(:disabled) { background: rgb(223 157 93 / 17%); }
+.overlapSeparate:disabled { opacity: .6; }
+.overlapLink:focus-visible,
+.overlapSeparate:focus-visible { outline: 2px solid #f5ce9e; outline-offset: 3px; }
+
+@media (max-width: 375px) {
+  .summaryTotal { gap: .45rem; padding: .7rem; font-size: 1rem; }
+  .summaryTotalLabel { gap: .4rem; }
+  .summaryTotalLabel svg { width: 1.35rem; height: 1.35rem; flex-basis: 1.35rem; }
+}
+
+.overlapRentalDetails { flex: 1 1 7rem; }
+.enquiryPanel {
+  flex: 1 1 100%;
+  min-width: 0;
+  margin-top: .45rem;
+  padding: .7rem;
+  border-radius: .65rem;
+  border: 1px solid rgb(239 192 137 / 18%);
+  background: linear-gradient(150deg, rgb(255 221 183 / 8%), transparent), rgb(0 0 0 / 18%);
+}
+.enquiryLines { display: grid; gap: .45rem; margin: .55rem 0; padding: 0; list-style: none; }
+.enquiryLines li { display: grid; gap: .1rem; font-size: .75rem; color: #f9f0e5; overflow-wrap: anywhere; }
+.enquiryLines small { color: rgb(244 230 216 / 75%); font-size: .7rem; }
+.enquiryActions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .25rem .65rem; }
+.enquiryActions p[role="status"] { display: inline-flex; gap: .35rem; align-items: center; color: #c8e3d3; }
+.enquiryActions p[role="status"] svg { width: .875rem; height: .875rem; }
+.enquiryActions p[role="alert"] { color: #ffcdac; }

@@ -23,7 +23,11 @@ const expected = [
   "convex/rentalExtensions.ts:prepare",
   "convex/rentalOperations.ts:changeHandoverTimes",
   "convex/rentalOperations.ts:changePickupTime",
+  // The staged writer requires enabled authority. The commit writer requires
+  // a matching Manager receipt for the active, leased transfer.
+  "convex/rentalOperations.ts:finishDateStockTransferCommit",
   "convex/rentalOperations.ts:reschedule",
+  "convex/rentalOperations.ts:stageDateStockTransfer",
   "convex/sync.ts:applySharedStock",
 ];
 

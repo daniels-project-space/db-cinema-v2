@@ -9,6 +9,12 @@ const root = path.resolve(__dirname, "..");
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const helper = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
 const connect = new Function("require", helper.slice(0, helper.indexOf("const { ConvexHttpClient")) + ";return connect;")(require);
+const stillOnTop = `(() => {
+  const still=document.querySelector('img[src="/intro-poster.jpg"]');
+  const z=node=>Number.parseInt(getComputedStyle(node).zIndex,10)||0;
+  return !!still&&still.complete&&still.naturalWidth>0
+    && [...document.querySelectorAll('video')].every(video=>z(still)>z(video));
+})()`;
 
 function verifyHeroRenditionAssets() {
   const renditions = {
@@ -27,6 +33,14 @@ function verifyHeroRenditionAssets() {
       assert.deepEqual([stream.width, stream.height], expected[variant], `${filename} retains the approved ${variant} resolution`);
       assert.equal(stream.codec_name, "h264", `${filename} remains H.264 for broad browser playback`);
       assert.equal(stream.pix_fmt, "yuv420p", `${filename} remains broadly hardware-decodable yuv420p`);
+      const fallbackName = filename.replace(/\.mp4$/, ".webm");
+      const fallbackPath = path.join(root, "public", fallbackName);
+      assert(fs.statSync(fallbackPath).size > 0, `Ship the VP9 fallback for ${filename}`);
+      const fallback = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height", "-of", "json", fallbackPath], { encoding: "utf8" });
+      assert.equal(fallback.status, 0, `ffprobe reads the ${fallbackName} fallback: ${fallback.stderr}`);
+      assert.deepEqual(JSON.parse(fallback.stdout).streams[0], {
+        codec_name: "vp9", width: stream.width, height: stream.height,
+      }, `${fallbackName} preserves the original framing and resolution`);
       return { filename, ...stream };
     });
     if (assets[variant].every(Boolean)) {
@@ -47,9 +61,11 @@ async function main() {
   const assetMetadata = verifyHeroRenditionAssets();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-hero-video-"));
   const entry = path.join(dir, "fixture.tsx");
-  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HeroCinematic}from${JSON.stringify(path.join(root, "src/components/HeroCinematic.tsx"))};createRoot(document.getElementById("root")).render(<main style={{position:"relative",height:"100vh",minHeight:640,overflow:"hidden",background:"#08080a"}}><HeroCinematic categories={[]} rating={{ratingValue:4.73,reviewCountLabel:"1300+"}}/></main>);`);
+  fs.writeFileSync(entry, `import React,{useEffect,useState} from "react";import{HeroCinematic}from${JSON.stringify(path.join(root, "src/components/HeroCinematic.tsx"))};import{HeroCategoryCounts}from${JSON.stringify(path.join(root, "src/components/HeroCategoryCounts.tsx"))};export function App(){const[ready,setReady]=useState(false);useEffect(()=>{window.__deliverHeroCounts=()=>setReady(true)},[]);return <main style={{position:"relative",height:"100vh",minHeight:640,overflow:"hidden",background:"#08080a"}}><HeroCinematic categoryCallouts={ready?<HeroCategoryCounts categories={[{name:"Cameras",count:12}]}/>:null} rating={{ratingValue:4.73,reviewCountLabel:"1300+"}}/></main>}`);
+  const browserEntry = path.join(dir, "hydrate.tsx");
+  fs.writeFileSync(browserEntry, `import React from "react";import{hydrateRoot}from"react-dom/client";import{App}from"./fixture";hydrateRoot(document.getElementById("root"),<App/>);`);
   const modules = {
-    "next/link": `import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
+    "next/link": `import React from "react";export default function Link({href,children,prefetch,...props}){return <a href={href} {...props}>{children}</a>}`,
     "@/components/GafferCall": `import React from "react";export function GafferCall({label,className}){return <button className={className}>{label}</button>}`,
     "@/components/icons": `import React from "react";export const IconArrowRight=props=><span aria-hidden="true" {...props}>→</span>;export const IconStar=props=><span aria-hidden="true" {...props}>★</span>`,
   };
@@ -66,17 +82,25 @@ async function main() {
   let server;
   let profile;
   try {
-    await require("esbuild").build({
+    const esbuild = require("esbuild");
+    const sharedBuild = {
       absWorkingDir: root,
       nodePaths: [path.join(root, "node_modules")],
-      entryPoints: [entry],
-      outfile: path.join(dir, "fixture.js"),
       bundle: true,
-      platform: "browser",
-      format: "iife",
       jsx: "automatic",
       tsconfig: path.join(root, "tsconfig.json"),
       plugins: [plugin],
+    };
+    const ssrBundle = await esbuild.build({ ...sharedBuild, entryPoints: [entry], write: false, platform: "node", format: "cjs", packages: "external" });
+    const ssrModule = { exports: {} };
+    new Function("require", "module", "exports", ssrBundle.outputFiles[0].text)(require, ssrModule, ssrModule.exports);
+    const markup = require("react-dom/server").renderToString(require("react").createElement(ssrModule.exports.App));
+    await esbuild.build({
+      ...sharedBuild,
+      entryPoints: [browserEntry],
+      outfile: path.join(dir, "fixture.js"),
+      platform: "browser",
+      format: "iife",
       define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     });
     const globalCss = await require("postcss")([require("@tailwindcss/postcss")({ base: root })]).process(
@@ -94,10 +118,16 @@ async function main() {
         response.setHeader("Content-Type", "text/css");
         return response.end(`${globalCss.css}\nbody{margin:0;background:#08080a;color:#fff}`);
       }
+      if (pathname === "/gear") {
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
+        return response.end('<!doctype html><h1 data-testid="ssr-booking-destination">Gear catalogue</h1>');
+      }
       if (pathname === "/") {
-        response.setHeader("Content-Type", "text/html");
+        response.setHeader("Content-Type", "text/html; charset=utf-8");
         response.setHeader("Cache-Control", "no-store");
-        return response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>`);
+        const options = new URL(request.url, "http://localhost").searchParams;
+        const unsupported = options.has("unsupported") ? `<script>window.__unsupportedAttempts=0;HTMLMediaElement.prototype.play=function(){window.__unsupportedAttempts++;return Promise.reject(new DOMException('Unsupported video format','NotSupportedError'));};</script>` : "";
+        return response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root">${markup}</div>${unsupported}${options.has("static") ? "" : '<script src="/fixture.js"></script>'}</body></html>`);
       }
       const filename = path.resolve(root, "public", `.${pathname}`);
       if (!filename.startsWith(path.resolve(root, "public") + path.sep) || !fs.existsSync(filename)) {
@@ -105,7 +135,7 @@ async function main() {
         return;
       }
       const stat = fs.statSync(filename);
-      const type = filename.endsWith(".mp4") ? "video/mp4" : filename.endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
+      const type = filename.endsWith(".mp4") ? "video/mp4" : filename.endsWith(".webm") ? "video/webm" : filename.endsWith(".jpg") ? "image/jpeg" : "application/octet-stream";
       response.setHeader("Accept-Ranges", "bytes");
       response.setHeader("Content-Type", type);
       response.setHeader("Cache-Control", "public, max-age=600");
@@ -136,6 +166,30 @@ async function main() {
     await browser.cmd("Runtime.enable");
     await browser.cmd("Network.enable");
     if (process.env.DBC_TEST_OPERA_UA === "1") await browser.cmd("Network.setUserAgentOverride", { userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 OPR/115.0.0.0" });
+    for (const width of [390, 1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?static=1` });
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.readyState === 'complete'`); attempt++) await wait(40);
+      const actions = await browser.evaluate(`(() => ['a[href="/gear"]', 'a[href="/how-it-works"]'].map(selector => {
+        const link=document.querySelector(selector);const rect=link?.getBoundingClientRect();const hit=rect&&document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+        return { visible:!!link&&rect.height>0&&[link,link.parentElement,link.parentElement.parentElement].every(item=>Number(getComputedStyle(item).opacity)>0), pointer:!!link&&link.contains(hit) };
+      }))()`);
+      assert.deepEqual(actions, [{ visible: true, pointer: true }, { visible: true, pointer: true }], `HTML booking actions work before hydration at ${width}px`);
+      assert.equal(await browser.evaluate(stillOnTop), true, "Unpainted native video layers cannot cover the server-rendered still");
+      assert.equal(await browser.evaluate(`typeof window.__deliverHeroCounts`), "undefined", "Booking controls are being tested without the client bundle");
+      const shellShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+      fs.writeFileSync(`/tmp/dbc-hero-static-booking-${width}.png`, Buffer.from(shellShot.data, "base64"));
+      const data = await browser.evaluate(`(()=>{const box=document.querySelector('a[href="/gear"]').getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2}})()`);
+      for (const type of ["mousePressed","mouseReleased"]) await browser.cmd("Input.dispatchMouseEvent", { ...data, button: "left", clickCount: 1, type });
+      for (let attempt=0;attempt<80&&!await browser.evaluate(`!!document.querySelector('[data-testid="ssr-booking-destination"]')`);attempt++) await wait(40);
+      assert.equal(await browser.evaluate(`location.pathname`), "/gear", "Server-rendered booking link can be followed without any script");
+    }
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?unsupported=1` });
+    for (let attempt=0;attempt<80&&!await browser.evaluate(`window.__unsupportedAttempts>0`);attempt++) await wait(40);
+    assert(await browser.evaluate(`window.__unsupportedAttempts>0`), "The hydrated hero exercised a real play rejection in the fixture");
+    await wait(200);
+    assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "An unsupported format does not show a retry that cannot play it");
+    assert(await browser.evaluate(`(()=>{const link=document.querySelector('a[href="/gear"]');const r=link.getBoundingClientRect();return link.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})()`), "An unsupported codec leaves the booking link clickable");
     await browser.cmd("Fetch.enable", { patterns: [{ urlPattern: "*intro.mp4", requestStage: "Request" }] });
     let resolveVideoRequest;
     const videoRequest = new Promise(resolve => { resolveVideoRequest = resolve; });
@@ -146,18 +200,23 @@ async function main() {
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
     if (process.env.DBC_TEST_OPERA_UA === "1") assert.match(await browser.evaluate("navigator.userAgent"), /\bOPR\/115\.0\.0\.0\b/, "The isolated Chromium fixture actually uses the Opera user-agent override");
     for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelectorAll('video').length===3`); attempt++) await wait(40);
-    const sourceManifest = await browser.evaluate(`([...document.querySelectorAll('video')]).map(video=>[...video.querySelectorAll('source')].map(source=>({src:source.getAttribute('src'),media:source.getAttribute('media')})))`);
-    assert.deepEqual(sourceManifest, [
-      [{ src: "/intro.mp4", media: "(min-width: 769px)" }, { src: "/intro-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/intro.mp4", media: "(orientation: landscape)" }, { src: "/intro-mobile.mp4", media: null }],
-      [{ src: "/intro2.mp4", media: "(min-width: 769px)" }, { src: "/intro2-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/intro2-mobile.mp4", media: null }],
-      [{ src: "/loop.mp4", media: "(min-width: 769px)" }, { src: "/loop-mobile-portrait.mp4", media: "(max-width: 768px) and (orientation: portrait)" }, { src: "/loop-mobile.mp4", media: null }],
-    ], "The initial, second, and looping clips select matching desktop, mobile portrait and compact landscape encodes");
+    const sourceManifest = await browser.evaluate(`([...document.querySelectorAll('video')]).map(video=>[...video.querySelectorAll('source')].map(source=>({src:source.getAttribute('src'),media:source.getAttribute('media'),type:source.getAttribute('type')})))`);
+    const expectedSources = ["intro", "intro2", "loop"].map(clip => [
+      ["", "(min-width: 769px)"],
+      ["-mobile-portrait", "(max-width: 768px) and (orientation: portrait)"],
+      ["-mobile", null],
+    ].flatMap(([suffix, media]) => [
+      { src: `/${clip}${suffix}.mp4`, media, type: 'video/mp4; codecs="avc1"' },
+      { src: `/${clip}${suffix}.webm`, media, type: 'video/webm; codecs="vp9"' },
+    ]));
+    assert.deepEqual(sourceManifest, expectedSources, "Each opening, second and looping film pairs the original AVC source with an appropriately sized VP9 fallback");
     const pausedMedia = await Promise.race([videoRequest, wait(7000).then(() => null)]);
     assert(pausedMedia, "The actual HeroCinematic component requests the full-resolution first segment");
     await wait(1100);
     const readyWithoutVideo = await browser.evaluate(`(()=>{const link=document.querySelector('a[href="/gear"]');const video=document.querySelector('video');return{ctaVisible:!!link&&getComputedStyle(link).opacity==="1"&&getComputedStyle(link).pointerEvents!=="none",readyState:video?.readyState,currentTime:video?.currentTime,poster:video?.poster,playControl:!!document.querySelector('[data-testid="hero-video-play"]')}})()`);
     assert.equal(readyWithoutVideo.ctaVisible, true, "The booking and how-it-works actions become visible even while the hero film is still waiting on the network");
     assert(readyWithoutVideo.readyState < 2 && readyWithoutVideo.currentTime === 0, "The first video frame remains blocked during this network simulation");
+    assert.equal(await browser.evaluate(stillOnTop), true, "The held first request keeps the undecoded layer behind the loaded still");
     assert(readyWithoutVideo.poster.endsWith("/intro-poster.jpg"), "A full-resolution poster remains behind the stalled video");
     const mediaSupport = await browser.evaluate(`(()=>{const video=document.querySelector('video');return{codec:video.canPlayType('video/mp4; codecs="avc1.640032"'),source:video.currentSrc}})()`);
     assert(mediaSupport.codec, "Chromium can decode the H.264 High Profile source used for Opera's Chromium playback path");
@@ -183,11 +242,16 @@ async function main() {
     await browser.cmd("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1, connectionType: "none" });
     for (let attempt = 0; attempt < 80 && !await browser.evaluate("window.__heroPlaybackStarted"); attempt++) await wait(100);
     await wait(1200);
-    const recoveredState = await browser.evaluate(`(()=>({started:window.__heroPlaybackStarted,button:!!document.querySelector('[data-testid="hero-video-play"]'),phase:document.querySelectorAll('video')[0]?.currentTime??-1,cta:getComputedStyle(document.querySelector('a[href="/gear"]')).opacity}))()`);
+    const recoveredState = await browser.evaluate(`(()=>({started:window.__heroPlaybackStarted,button:!!document.querySelector('[data-testid="hero-video-play"]'),phase:document.querySelectorAll('video')[0]?.currentTime??-1,cta:getComputedStyle(document.querySelector('a[href="/gear"]')).opacity,videoOpacity:getComputedStyle(document.querySelector('video')).opacity}))()`);
     assert.equal(recoveredState.started, true, "The film recovers and starts automatically when the network returns");
     assert(recoveredState.phase > 0.5, "The film continues beyond its initial decoded frame after the network recovers");
     assert.equal(recoveredState.cta, "1", "The visible CTA stays available after video recovery");
     assert.equal(recoveredState.button, false, "The manual fallback clears when video playback succeeds");
+    assert.equal(recoveredState.videoOpacity, "1", "The playable first video becomes visible when it recovers");
+    assert.equal(await browser.evaluate(stillOnTop), false, "Recovered playback appears in front of the still");
+    await browser.evaluate(`window.__firstVideoBeforeCounts=document.querySelector('video');window.__deliverHeroCounts()`);
+    for (let attempt=0;attempt<75&&!await browser.evaluate(`document.querySelector('[data-testid="hero-gear-callouts"]')?.textContent.includes('12+ bodies')`);attempt++) await wait(40);
+    assert(await browser.evaluate(`document.querySelector('[data-testid="hero-gear-callouts"]').textContent.includes('12+ bodies')&&window.__firstVideoBeforeCounts===document.querySelector('video')`), "Late category counts join the opening overlay without replacing the playing video");
     await browser.evaluate(`document.querySelectorAll('video')[1].dispatchEvent(new Event('error'))`);
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "An error from the preloading next clip must not interrupt the currently playing first clip");
     await browser.evaluate(`(()=>{const next=document.querySelectorAll('video')[1];Object.defineProperty(next,'paused',{configurable:true,get:()=>false});Object.defineProperty(next,'readyState',{configurable:true,get:()=>HTMLMediaElement.HAVE_CURRENT_DATA});next.dispatchEvent(new Event('waiting'))})()`);
@@ -198,6 +262,7 @@ async function main() {
     await browser.evaluate(`(()=>{const video=document.querySelector('video');Object.defineProperty(video,'readyState',{configurable:true,get:()=>HTMLMediaElement.HAVE_CURRENT_DATA});video.dispatchEvent(new Event('waiting'))})()`);
     await wait(2900);
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), true, "A sustained buffer underrun surfaces the same non-blocking manual-play fallback");
+    assert.equal(await browser.evaluate(stillOnTop), true, "A stalled native video cannot hide the dedicated still");
     const stallShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-stall-fallback.png", Buffer.from(stallShot.data, "base64"));
     await browser.evaluate(`document.querySelector('video').dispatchEvent(new Event('playing'))`);
@@ -219,6 +284,7 @@ async function main() {
     assert(mobileState.source.endsWith("/intro-mobile-portrait.mp4"), "Portrait phones do not fall back to the 480p landscape segment");
     assert.equal(mobileState.ctaVisible, true, "Mobile booking actions remain visible independently of video startup");
     assert(mobileState.readyState < 2 && mobileState.currentTime === 0, "The mobile test is exercising the blocked first-frame state");
+    assert.equal(await browser.evaluate(stillOnTop), true, "Portrait startup also keeps the loaded still in front of the blocked video");
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), false, "Portrait video startup remains unobtrusive during its initial network wait");
     const mobileShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
     fs.writeFileSync("/tmp/dbc-hero-video-startup-mobile.png", Buffer.from(mobileShot.data, "base64"));
@@ -234,11 +300,26 @@ async function main() {
     assert.equal(tabletPortraitState.portrait, true, "A 768px portrait viewport matches the portrait rendition instead of the compact landscape fallback");
     assert(tabletPortraitState.source.endsWith("/intro-mobile-portrait.mp4"), "The 768px portrait viewport selects the 750px portrait rendition");
     await browser.cmd("Page.setDeviceMetricsOverride", { width: 740, height: 360, deviceScaleFactor: 1, mobile: true });
-    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?landscape-quality=1` });
+    const landscapeRequests = [];
+    const removeLandscapeListener = browser.on(message => {
+      if (message.method === "Network.requestWillBeSent" && message.params.request.url.endsWith(".mp4")) {
+        landscapeRequests.push({ loaderId: message.params.loaderId, file: new URL(message.params.request.url).pathname });
+      }
+    });
+    const landscapeNavigation = await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?landscape-quality=1` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate(`document.querySelector('video')?.currentTime > 0`); attempt++) await wait(50);
-    const landscapeState = await browser.evaluate(`(()=>{const video=document.querySelector('video');return{source:video.currentSrc,width:video.videoWidth,height:video.videoHeight,time:video.currentTime,fit:getComputedStyle(video).objectFit,position:getComputedStyle(video).objectPosition}})()`);
-    assert(landscapeState.source.endsWith("/intro.mp4") && landscapeState.width === 1920 && landscapeState.height === 1080 && landscapeState.time > 0, "Landscape mobile plays the original full-HD opening");
-    assert.equal(landscapeState.fit, "cover");assert.equal(landscapeState.position, "50% 50%", "The higher-resolution same-shot source preserves centered cover framing");
+    const landscapeState = await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];const [video]=videos;return{sources:videos.map(item=>new URL(item.currentSrc).pathname),width:video.videoWidth,height:video.videoHeight,time:video.currentTime,preload:video.preload,fit:getComputedStyle(video).objectFit,position:getComputedStyle(video).objectPosition}})()`);
+    removeLandscapeListener();
+    const landscapeFiles = landscapeRequests.filter(request => request.loaderId === landscapeNavigation.loaderId).map(request => request.file);
+    const expectedLandscape = ["/intro-mobile.mp4", "/intro2-mobile.mp4", "/loop-mobile.mp4"];
+    assert.deepEqual(landscapeState.sources, expectedLandscape, "Narrow landscape uses one consistent mobile rendition for all three shots");
+    assert.equal(landscapeState.preload, "auto");
+    assert(landscapeFiles.includes(expectedLandscape[0]), "Narrow landscape preloads the same compact opening that plays");
+    assert(landscapeFiles.every(file => expectedLandscape.includes(file)), "Narrow landscape never requests a desktop or portrait encode");
+    assert(landscapeState.width === 854 && landscapeState.height === 480 && landscapeState.time > 0, "Narrow landscape decodes and plays the 854×480 opening");
+    assert.equal(landscapeState.fit, "cover");assert.equal(landscapeState.position, "50% 50%", "The compact source preserves centered cover framing");
+    const landscapeShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+    fs.writeFileSync("/tmp/dbc-hero-video-startup-landscape.png", Buffer.from(landscapeShot.data, "base64"));
     await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);window.__secondPlayAttempts=0;videos[1].play=()=>{window.__secondPlayAttempts++;return new Promise(()=>{})};videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('playing'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('ended'));videos[0].dispatchEvent(new Event('playing'));})()`);
     assert.equal(await browser.evaluate(`window.__secondPlayAttempts`), 1, "A repeated ended event from the previous shot cannot restart the next handoff");
     await wait(150);
@@ -248,6 +329,9 @@ async function main() {
     await browser.evaluate(`(()=>{const videos=[...document.querySelectorAll('video')];videos.forEach(video=>video.pause());const original=window.setTimeout;window.setTimeout=(callback,delay,...args)=>original(callback,delay===8000?50:delay,...args);videos[1].play=()=>new Promise(()=>{});videos[2].play=()=>new Promise(()=>{});videos[0].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));videos[1].dispatchEvent(new Event('ended'));videos[1].dispatchEvent(new Event('playing'));})()`);
     await wait(150);
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="hero-video-play"]')`), true, "A stalled handoff to the looping shot also exposes the fallback");
+    assert.equal(await browser.evaluate(stillOnTop), true, "A stalled handoff uses the same dedicated still");
+    await browser.evaluate(`(()=>{const first=document.querySelector('video');first.play=()=>new Promise(()=>{});document.querySelector('[data-testid="hero-video-play"]').click()})()`);
+    assert.equal(await browser.evaluate(stillOnTop), true, "Retrying playback cannot expose a stale first frame while the browser is starting again");
     console.log(`PASS HeroCinematic startup, slow-network recovery, source-selection, and matching-resolution media checks; assets=${JSON.stringify(assetMetadata)}; throttled=${JSON.stringify(slowNetworkState)}; c1 time=${recoveredState.phase.toFixed(2)}s. Screenshots: /tmp/dbc-hero-video-startup-network-wait.png, /tmp/dbc-hero-video-startup-slow-network.png, /tmp/dbc-hero-video-startup-recovery.png, /tmp/dbc-hero-video-stall-fallback.png, /tmp/dbc-hero-video-startup-mobile.png`);
   } finally {
     browser?.close();

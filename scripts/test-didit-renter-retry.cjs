@@ -96,6 +96,40 @@ const {DIDIT_DOCUMENT_EXPIRED,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDI
   durable.idVerifyStatus='requires_input';durable.diditProviderStatus='Resubmitted';
   assert.equal(await claims.reconcileConfirmed.handler({db},{bookingId:durable._id,sessionId:durable.diditSessionId,providerStatus:'Resubmitted',expectedMarker:'b'.repeat(32)}),false,'a different request cannot release the durable retry');
   assert.equal(await claims.reconcileConfirmed.handler({db},{bookingId:durable._id,sessionId:durable.diditSessionId,providerStatus:'Resubmitted',expectedMarker:marker}),true,'matching acknowledged retry and synced website state release its lock');
+  // Account-linked paid bookings without account access still share one Didit
+  // verification lane. Legacy parallel sessions must block both the initial
+  // claim and the later outbound-write fence if they appear after the claim.
+  const parallelAccount=put('accounts',{_id:'parallel-account',email:'parallel@example.invalid'});
+  const retryBase={...base,accountId:parallelAccount._id,guestEmail:parallelAccount.email,accountAccessRequired:false,
+   status:'pending_verification',checkoutPaidAt:Date.now()-1000,idVerifyStatus:'rejected',diditReviewClaim:undefined,
+   diditRetryWindowAt:undefined,diditRetryAttempts:undefined,cancellationDecision:undefined,returnDecision:undefined,
+   idVerificationSource:undefined,diditManualDecisionAt:undefined,verificationReuseBlockedSessionId:undefined};
+  const retryTarget=put('bookings',{...retryBase,_id:'parallel-retry-target',diditSessionId:'parallel-target-session'});
+  put('bookings',{...retryBase,_id:'parallel-retry-sibling',diditSessionId:'parallel-sibling-session',idVerifyStatus:'rejected',
+   diditReviewClaim:{requestId:'sibling-retry',sessionId:'parallel-sibling-session',decision:'renter-resubmit',startedAt:Date.now(),outcomeUnknown:true,auditMarker:'d'.repeat(32)}});
+  const parallelArgs={bookingId:retryTarget._id,sessionId:retryTarget.diditSessionId,requestId:'parallel-blocked',
+   expectedEventId:retryTarget.diditEventId??null,expectedEventAt:retryTarget.diditEventAt??null,
+   expectedAccountId:parallelAccount._id,expectedEmail:parallelAccount.email,expectedIdVerifyStatus:'rejected'};
+  await assert.rejects(claims.claimRenterRetry.handler({db},parallelArgs),/another rental.s verification is already in progress/i,
+   'a member rental cannot claim a retry while another account-linked paid rental has an active Didit session');
+  assert.equal(retryTarget.diditReviewClaim,undefined,'the blocked parallel claim writes no lease');
+
+  const raceAccount=put('accounts',{_id:'retry-race-account',email:'retry-race@example.invalid'});
+  const raceTarget=put('bookings',{...retryBase,_id:'retry-race-target',accountId:raceAccount._id,guestEmail:raceAccount.email,
+   diditSessionId:'retry-race-target-session'});
+  const raceArgs={bookingId:raceTarget._id,sessionId:raceTarget.diditSessionId,requestId:'retry-race-request',
+   expectedEventId:raceTarget.diditEventId??null,expectedEventAt:raceTarget.diditEventAt??null,
+   expectedAccountId:raceAccount._id,expectedEmail:raceAccount.email,expectedIdVerifyStatus:'rejected'};
+  await claims.claimRenterRetry.handler({db},raceArgs);
+  const raceMarker='c'.repeat(32);
+  put('bookings',{...retryBase,_id:'retry-race-sibling',accountId:raceAccount._id,guestEmail:raceAccount.email,
+   diditSessionId:'retry-race-sibling-session',idVerifyStatus:'rejected',
+   diditReviewClaim:{requestId:'race-sibling-retry',sessionId:'retry-race-sibling-session',decision:'renter-resubmit',startedAt:Date.now(),outcomeUnknown:true,auditMarker:'e'.repeat(32)}});
+  await assert.rejects(claims.markRenterRetryUnknown.handler({db},{...raceArgs,auditMarker:raceMarker}),
+   /another rental.s verification is already in progress/i,
+   'a parallel paid booking added after claim blocks the outbound provider-write fence');
+  assert.equal(raceTarget.diditReviewClaim.outcomeUnknown,undefined,'the failed outbound fence stays safely retryable');
+  assert.equal(raceAccount.activeDiditVerification,undefined,'the failed outbound fence does not steal the account verification pointer');
   console.log('PASS renter retry: ownership, provider receipt, selected-step preservation, race and attempt bounds. Synthetic fixtures; no customer messages.');
  }finally{global.fetch=original;}
 })().catch(e=>{console.error(e);process.exitCode=1});

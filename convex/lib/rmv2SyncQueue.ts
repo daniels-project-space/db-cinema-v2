@@ -108,6 +108,7 @@ export async function queueRmv2Sync(
 ) {
   const booking = await ctx.db.get(bookingId);
   if (!booking) throw Error("Cannot queue a missing rental");
+  if (booking.activeDateStockTransferId) throw Error("The rental date change is syncing with Rental Manager; wait for its exact stock receipt before sending another mirror update.");
   const revision = booking.rmv2Revision ?? 0;
   const status = booking.rmv2SyncStatus ?? "";
   const attempts = booking.rmv2SyncAttempts ?? 0;

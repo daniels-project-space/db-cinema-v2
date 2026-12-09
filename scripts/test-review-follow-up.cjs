@@ -196,6 +196,11 @@ async function send(b){const row=h.tables.get('rental_email_deliveries').find(r=
  await delivery.dispatchOne.handler(ctx,{deliveryId:staleQueuedEmail._id});
  assert.equal(staleQueuedEmail.state,'skipped','A delayed review email is stopped after a late Didit block invalidates its earlier settlement check');
  assert.equal(queuedBeforeLateBlock.remindedReview,true,'The stopped legacy email is closed idempotently');
+ assert.equal(queuedBeforeLateBlock.reviewFollowUpStatus,'suppressed','A stopped review cannot stay in the sending state');
+ assert.equal(queuedBeforeLateBlock.reviewFollowUpReason,'notice_no_longer_applicable');
+ const beforeStoppedReviewRetry=mails.length;
+ await delivery.dispatchOne.handler(ctx,{deliveryId:staleQueuedEmail._id});
+ assert.equal(mails.length,beforeStoppedReviewRetry,'The closed review attempt cannot send after a replay');
  const extensionPending=put({reviewFollowUpDueAt:now-1});
  const openExtension=h.put('booking_change_requests',{bookingId:extensionPending._id,type:'extend',status:'pending'});
  await actions.processDue.handler(ctx,{});

@@ -10,12 +10,14 @@ import { OrphanPriceRefunds } from "./OrphanPriceRefunds";
 import { PossibleRestrictedIdentityMatch } from "./PossibleRestrictedIdentityMatch";
 import { AccountDocuments } from "./AccountDocuments";
 import { AccountControlSearch } from "./AdminControlFinder";
-import type { AccountControl } from "./accountControlSearch";
+import { accountControls, type AccountControl } from "./accountControlSearch";
 import { AdminGaffer } from "./AdminGaffer";
 import { AdminDroneLicence } from "@/components/rentals/DroneLicence";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Component, Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createClientRequestId } from "@/lib/clientRequestId";
 import { useQuery, usePaginatedQuery, useMutation, useAction } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 import { api } from "@cvx/_generated/api";
 import chatStyles from "@/components/rentals/RentalConversation.module.css";
 import { RentalConversation } from "@/components/rentals/RentalConversation";
@@ -193,7 +195,7 @@ function EmailConversationPanel({
                 <span className={fromCustomer ? "text-white/70" : "text-sky-100/80"}>{fromCustomer ? (thread.name || thread.email) : "DB Cinema"}</span>
                 <span>·</span>
                 <time dateTime={new Date(message.at).toISOString()}>{emailDate(message.at)}</time>
-                {message.state !== (fromCustomer ? "received" : "sent") && <span className={`rounded-full px-2 py-0.5 ${message.state === "uncertain" ? "border border-amber-200/25 bg-amber-200/15 font-semibold text-amber-50" : "bg-amber-200/10 text-amber-100/70"}`}>{message.state === "uncertain" ? "Delivery unclear" : message.state}</span>}
+                {message.state !== (fromCustomer ? "received" : "sent") && <span className={`rounded-full px-2 py-0.5 ${message.state === "uncertain" ? "border border-amber-200/25 bg-amber-200/15 font-semibold text-amber-50" : "bg-amber-200/10 text-amber-100/70"}`}>{message.state === "uncertain" ? "Delivery unclear" : message.state === "superseded" ? "Newer email received" : message.state}</span>}
                 {!fromCustomer && message.state === "sent" && !(message.recipientDeliveryStatuses?.length) && (
                   <span className="rounded-full border border-sky-200/15 bg-sky-200/[0.06] px-2 py-0.5 text-sky-100/65">
                     {message.resendEmailId ? "Awaiting delivery status" : "Provider accepted · status unavailable"}
@@ -243,6 +245,43 @@ function EmailConversationPanel({
   );
 }
 
+class AuxiliaryInboxBoundary extends Component<{ label: string; children: ReactNode }, { failed: boolean; attempt: number }> {
+  state = { failed: false, attempt: 0 };
+
+  static getDerivedStateFromError() { return { failed: true }; }
+
+  render() {
+    if (this.state.failed) return <div role="status" className="flex items-center justify-between gap-2 px-3 py-2 text-xs text-amber-100/80">
+      <span>{this.props.label} unavailable</span>
+      <button type="button" className="underline underline-offset-2" onClick={() => this.setState(state => ({ failed: false, attempt: state.attempt + 1 }))}>Retry</button>
+    </div>;
+    return <Fragment key={this.state.attempt}>{this.props.children}</Fragment>;
+  }
+}
+
+type InboxAlert = FunctionReturnType<typeof api.adminNotifications.priorityUnread>[number];
+
+function InboxAttention({ token, pendingId, onOpen }: { token: string; pendingId?: string; onOpen: (alert: InboxAlert, ids: string[]) => void }) {
+  const alertPages = usePaginatedQuery(api.adminNotifications.unreadPage, { token }, { initialNumItems: 30 });
+  const priorityAlerts = useQuery(api.adminNotifications.priorityUnread, { token }) ?? [];
+  const identityFailures = useQuery(api.restrictedIdentityAlerts.attention, { token });
+  const identityRechecks = useQuery(api.restrictedIdentityAlerts.recheckAttention, { token });
+  const notifications = hideIdentityFailureDuplicates([...new Map([...priorityAlerts, ...alertPages.results].map(alert => [alert._id, alert])).values()], identityFailures, identityRechecks);
+  const alertCountLabel = String(visibleAdminAlertCount(notifications));
+  const [showAttention, setShowAttention] = useState(false);
+  if (!notifications.length) return null;
+  return <div className={chatStyles.attentionPanel}>
+    <button type="button" onClick={() => setShowAttention(v => !v)} aria-expanded={showAttention} aria-controls="rental-attention-list" className={chatStyles.attentionToggle}><span>Needs your attention</span><span className="rounded-full bg-[#b98160]/15 px-2 py-1">{alertCountLabel} loaded</span></button>
+    {showAttention && <div id="rental-attention-list" className={chatStyles.attentionList}>{ADMIN_NOTIFICATION_CATEGORIES.map(category => {
+      const groups = categoryAlertGroups(notifications, category);
+      if (!groups.length) return null;
+      return <section key={category} aria-label={category}><h3 className="px-3 pt-3 text-xs font-semibold text-white/65">{category} · {groups.length}</h3>{groups.map(({alert:n,ids}) => <button key={n._id} type="button" onClick={() => onOpen(n, ids)} aria-busy={pendingId===n._id} className={chatStyles.attentionItem}>
+      <span className="block text-xs font-medium text-white/85">{ids.length > 1 ? `${ids.length} new messages` : n.title}{(n.bookingId || n.accountId) && ` · ${n.renterName}`}</span><span className="mt-1 block text-[10px] text-[#d7b49b]">{n.emailThreadId ? "Email conversation" : n.bookingId ? RENTAL_STAGE_LABELS[n.rentalStage] ?? "Rental conversation" : n.accountId ? "General support" : "System alert · Select to mark read"}</span><span className="mt-2 block text-[11px] leading-5 text-white/50">{n.conversationSummary ? <>Asked: {n.conversationSummary.question}<br />Gaffer: {n.conversationSummary.answer}</> : ids.length > 1 ? "Open the conversation to read and reply." : n.body}</span>
+    </button>)}</section>;
+    })}{alertPages.status === "CanLoadMore" && <button type="button" className={chatStyles.attentionItem} onClick={() => alertPages.loadMore(30)}>Load older alerts</button>}{alertPages.status === "LoadingMore" && <p role="status" className="px-3 py-2 text-xs text-white/55">Loading older alerts…</p>}</div>}
+  </div>;
+}
+
 export function RentalInbox({
   token,
   focusBookingId,
@@ -269,10 +308,12 @@ export function RentalInbox({
     [search, setSearch] = useState(""),
     [selected, setSelected] = useState<string | null>(focusBookingId ?? focusAccountId ?? null);
   const [selectedEmail, setSelectedEmail] = useState<string | null>(null);
+  const pendingEmailAddress = useRef<string | null>(null);
   const [forwardCopyStatus, setForwardCopyStatus] = useState("");
   const isEmailStage = stage === "emails";
-  const emailInbox = useQuery(api.emailInbox.adminInbox, { token });
-  const gmailConnection = useQuery(api.gmailConnection.status, { token });
+  const isRentalStage = !isEmailStage && stage !== "general";
+  const { data: emailInbox, failed: emailInboxFailed } = useOptionalConvexQuery(api.emailInbox.adminInbox, { token });
+  const { data: gmailConnection, failed: gmailStatusFailed } = useOptionalConvexQuery(api.gmailConnection.status, isEmailStage ? { token } : "skip");
   const disconnectGmail = useAction(api.gmailConnection.disconnect);
   const [gmailBusy, setGmailBusy] = useState(false);
   const [gmailNotice, setGmailNotice] = useState("");
@@ -322,6 +363,7 @@ export function RentalInbox({
   }
   const [historyTarget, setHistoryTarget] = useState<{ id: string; conversationId: string; revision: number } | null>(null);
   const openRenterConversation = useCallback((accountId: string, bookingId?: string, messageId?: string) => {
+    pendingEmailAddress.current = null;
     setHistoryTarget(previous => messageId ? { id: messageId, conversationId: bookingId ?? accountId, revision: (previous?.revision ?? 0) + 1 } : null);
     setSearch("");
     setStage(bookingId ? "all" : "general");
@@ -349,9 +391,7 @@ export function RentalInbox({
   );
   const rentals = usePaginatedQuery(
     api.rentalChat.adminPage,
-    stage === "general" || isEmailStage
-      ? "skip"
-      : { token, stage: stage === "all" ? undefined : stage },
+    isRentalStage ? { token, stage: stage === "all" ? undefined : stage } : "skip",
     { initialNumItems: 50 },
   );
   const support = usePaginatedQuery(
@@ -364,21 +404,9 @@ export function RentalInbox({
     status,
     loadMore,
   } = stage === "general" ? support : rentals;
-  const unreadResult = useQuery(api.rentalChat.unreadTotals, { token, admin: true });
-  const unread = unreadResult ?? 0;
-  const counts = useQuery(api.rentalChat.unreadBreakdown, {
-    token,
-    admin: true,
-  });
-  const alertPages = usePaginatedQuery(api.adminNotifications.unreadPage, { token }, { initialNumItems: 30 });
-  const priorityAlerts = useQuery(api.adminNotifications.priorityUnread, { token }) ?? [];
-  const identityFailures = useQuery(api.restrictedIdentityAlerts.attention, { token });
-  const identityRechecks = useQuery(api.restrictedIdentityAlerts.recheckAttention, { token });
-  const notifications = hideIdentityFailureDuplicates([...new Map([...priorityAlerts, ...alertPages.results].map(alert => [alert._id, alert])).values()], identityFailures, identityRechecks);
-  const visibleAlertCount = visibleAdminAlertCount(notifications);
-  const alertCountLabel = `${visibleAlertCount}`;
+  const { data: counts } = useOptionalConvexQuery(api.rentalChat.unreadBreakdown, { token, admin: true });
+  const unread = (counts?.rentals ?? 0) + (counts?.general ?? 0);
   const acknowledge = useMutation(api.adminNotifications.acknowledge);
-  const [showAttention, setShowAttention] = useState(false);
   const [pendingAttention,setPendingAttention]=useState<{id:any;ids:any[];target:string;general:boolean}|null>(null);
   const [attentionError,setAttentionError]=useState("");
   const [pendingEmailAttention,setPendingEmailAttention]=useState<{id:any;threadId:string}|null>(null);
@@ -415,22 +443,26 @@ export function RentalInbox({
     }
   }, [focusBookingId, focusAccountId, focusEmailThreadId, focusRevision]);
   useEffect(() => {
+    const address = focusEmailRevision > 0 ? focusEmail?.trim() ?? "" : "";
+    pendingEmailAddress.current = address.toLowerCase() || null;
     if (focusEmailRevision < 1) return;
     setStage("emails");
-    setSearch(focusEmail?.trim() ?? "");
+    setSearch(address);
     setSelected(null);
     setSelectedEmail(null);
   }, [focusEmail, focusEmailRevision]);
   useEffect(() => {
-    if (focusEmailRevision < 1 || !focusEmail?.trim() || selectedEmail) return;
-    const address = focusEmail.trim().toLowerCase();
+    const address = pendingEmailAddress.current;
+    if (!isEmailStage || !address || selectedEmail) return;
     const match = emailItems.find(thread => thread.email.trim().toLowerCase() === address);
-    if (match?.rentalConversation) {
+    if (!match) return;
+    pendingEmailAddress.current = null;
+    if (match.rentalConversation) {
       openRenterConversation(String(match.rentalConversation.accountId), String(match.rentalConversation.bookingId));
       return;
     }
-    if (match) setSelectedEmail(String(match._id));
-  }, [emailItems, focusEmail, focusEmailRevision, selectedEmail, openRenterConversation]);
+    setSelectedEmail(String(match._id));
+  }, [emailItems, isEmailStage, selectedEmail, focusEmail, focusEmailRevision, openRenterConversation]);
   useEffect(() => {
     if (!ping) return;
     const unlock = () => {
@@ -506,11 +538,12 @@ export function RentalInbox({
         Number(b.unreadOwner > 0) - Number(a.unreadOwner > 0) ||
         b.updatedAt - a.updatedAt,
     );
+  const emailSearch = search.trim().toLowerCase();
   const visibleEmails = emailItems
-    .filter((thread) => !thread.rentalConversation && (!search || `${thread.email} ${thread.name ?? ""} ${thread.subject} ${thread.lastText}`.toLowerCase().includes(search.toLowerCase())))
+    .filter((thread) => !thread.rentalConversation && (!emailSearch || `${thread.email} ${thread.name ?? ""} ${thread.subject} ${thread.lastText}`.toLowerCase().includes(emailSearch)))
     .sort((a, b) => Number((b.unreadOwner ?? 0) > 0) - Number((a.unreadOwner ?? 0) > 0) || b.updatedAt - a.updatedAt);
-  const linkedEmailMatches = search.trim()
-    ? emailItems.filter(thread => thread.rentalConversation && `${thread.email} ${thread.name ?? ""} ${thread.subject} ${thread.lastText}`.toLowerCase().includes(search.toLowerCase()))
+  const linkedEmailMatches = emailSearch
+    ? emailItems.filter(thread => thread.rentalConversation && `${thread.email} ${thread.name ?? ""} ${thread.subject} ${thread.lastText}`.toLowerCase().includes(emailSearch))
     : [];
   const focus = selected
       ? (rows.find((r) => r._id === selected) ?? (stage === "general" ? generalDirect : direct))
@@ -522,10 +555,15 @@ export function RentalInbox({
     if (!root) return;
     let finished = false;
     const open = () => {
-      const group = root.querySelector<HTMLDetailsElement>('[data-testid="inbox-manage-rental"]');
-      if (!group) return;
-      group.open = true;
-      if (!controlIntent.selector) { finished = true; group.scrollIntoView({block:"center", behavior:"auto"}); setControlIntent(null); return; }
+      if (!controlIntent.selector) {
+        const group = root.querySelector<HTMLDetailsElement>('[data-testid="inbox-manage-rental"]');
+        if (!group) return;
+        finished = true;
+        group.open = true;
+        group.scrollIntoView({block:"center", behavior:"auto"});
+        setControlIntent(null);
+        return;
+      }
       const button = root.querySelector<HTMLElement>(`[data-testid="${controlIntent.selector}"]`);
       if (!button || (button instanceof HTMLButtonElement && button.disabled)) return;
       finished = true;
@@ -550,6 +588,8 @@ export function RentalInbox({
     const timer = window.setTimeout(() => {if (!finished) {setControlNotice("That action is unavailable for this rental. Check its current status and open requests."); setControlIntent(null);}}, 5000);
     return () => {observer.disconnect(); window.clearTimeout(timer);};
   }, [controlIntent, focus?._id, focus?.status]);
+  const [equipmentEnquiry, setEquipmentEnquiry] = useState<{bookingId: string; messageId: string; sequence: number} | null>(null);
+  useEffect(() => setEquipmentEnquiry(null), [focus?._id, token]);
   function openInboxControl(control: AccountControl) {
     setControlNotice("");
     setControlIntent(null);
@@ -566,6 +606,30 @@ export function RentalInbox({
   function openMatchedAccountChat(accountId: string) {
     openRenterConversation(accountId);
   }
+  function openAlert(alert: InboxAlert, ids: string[]) {
+    if (alert.emailThreadId) {
+      setAttentionError("");
+      setSearch("");
+      setStage("emails");
+      setSelected(null);
+      setSelectedEmail(alert.emailThreadId);
+      setPendingEmailAttention({ id: alert._id, threadId: alert.emailThreadId });
+      window.history.replaceState(null, "", ownerConversationUrl({ emailThreadId: alert.emailThreadId }));
+      return;
+    }
+    const target = alert.bookingId ?? alert.accountId;
+    if (!target) {
+      void acknowledge({ token, id: alert._id }).catch(() => setAttentionError("The notification could not be marked read. Please retry."));
+      return;
+    }
+    setAttentionError("");
+    setSearch("");
+    setStage(alert.bookingId ? "all" : "general");
+    setSelected(target);
+    setPendingAttention({ id: alert._id, ids, target, general: !alert.bookingId });
+    setNavigationRevision(value => value + 1);
+    window.history.replaceState(null, "", ownerConversationUrl(alert.bookingId ? { bookingId: alert.bookingId } : { accountId: alert.accountId }));
+  }
   return (
     <section id="messages" className={chatStyles.inboxScreen}>
       <div className={chatStyles.inbox}>
@@ -575,10 +639,6 @@ export function RentalInbox({
           <h2 className="font-display text-xl font-semibold text-white">
             Messaging inbox
           </h2>
-          <p className="mt-1 text-xs text-white/40">
-            {unreadResult === undefined ? "Checking chats…" : unread ? `${unread} unread chat ${unread === 1 ? "message" : "messages"}` : "No unread chat messages"}
-            {visibleAlertCount > 0 && ` · ${alertCountLabel} loaded ${visibleAlertCount === 1 ? "alert" : "alerts"}`}
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
         <button
@@ -598,38 +658,19 @@ export function RentalInbox({
         </button>
         </div>
       </div>
-      <RestrictedIdentityAlertFailures token={token} onOpen={bookingId => { setSearch(""); setStage("all"); setSelected(bookingId); setSelectedEmail(null); setNavigationRevision(value => value + 1); window.history.replaceState(null, "", ownerConversationUrl({ bookingId })); }} />
-      <OrphanPriceRefunds token={token} />
-      {!!notifications.length && <div className={chatStyles.attentionPanel}>
-        <button type="button" onClick={() => setShowAttention(v => !v)} aria-expanded={showAttention} aria-controls="rental-attention-list" className={chatStyles.attentionToggle}><span>Needs your attention</span><span className="rounded-full bg-[#b98160]/15 px-2 py-1">{alertCountLabel} loaded</span></button>
-        {showAttention && <div id="rental-attention-list" className={chatStyles.attentionList}>{ADMIN_NOTIFICATION_CATEGORIES.map(category => {
-          const groups = categoryAlertGroups(notifications, category);
-          if (!groups.length) return null;
-          return <section key={category} aria-label={category}><h3 className="px-3 pt-3 text-xs font-semibold text-white/65">{category} · {groups.length}</h3>{groups.map(({alert:n,ids}) => <button key={n._id} type="button" onClick={() => {
-          if (n.emailThreadId) { setAttentionError(""); setSearch(""); setStage("emails"); setSelected(null); setSelectedEmail(n.emailThreadId); setPendingEmailAttention({id:n._id,threadId:n.emailThreadId}); window.history.replaceState(null,"",ownerConversationUrl({emailThreadId:n.emailThreadId})); return; }
-          const target=n.bookingId??n.accountId;
-          if(!target){void acknowledge({token,id:n._id}).catch(()=>setAttentionError("The notification could not be marked read. Please retry."));return;}
-          setAttentionError("");setSearch("");setStage(n.bookingId?"all":"general");setSelected(target);
-          setPendingAttention({id:n._id,ids,target,general:!n.bookingId});setNavigationRevision(v=>v+1);
-          window.history.replaceState(null,"",ownerConversationUrl(n.bookingId?{bookingId:n.bookingId}:{accountId:n.accountId}));
-        }} aria-busy={pendingAttention?.id===n._id} className={chatStyles.attentionItem}>
-          <span className="block text-xs font-medium text-white/85">{ids.length > 1 ? `${ids.length} new messages` : n.title}{(n.bookingId || n.accountId) && ` · ${n.renterName}`}</span><span className="mt-1 block text-[10px] text-[#d7b49b]">{n.emailThreadId ? "Email conversation" : n.bookingId ? RENTAL_STAGE_LABELS[n.rentalStage] ?? "Rental conversation" : n.accountId ? "General support" : "System alert · Select to mark read"}</span><span className="mt-2 block text-[11px] leading-5 text-white/50">{n.conversationSummary ? <>Asked: {n.conversationSummary.question}<br />Gaffer: {n.conversationSummary.answer}</> : ids.length > 1 ? "Open the conversation to read and reply." : n.body}</span>
-        </button>)}</section>;
-        })}{alertPages.status === "CanLoadMore" && <button type="button" className={chatStyles.attentionItem} onClick={() => alertPages.loadMore(30)}>Load older alerts</button>}{alertPages.status === "LoadingMore" && <p role="status" className="px-3 py-2 text-xs text-white/55">Loading older alerts…</p>}</div>}
-      </div>}
-      {attentionError && <p role="alert" className="mt-2 text-xs leading-5 text-rose-200">{attentionError}</p>}
-      <div className={chatStyles.tabs}>
-        {[
-          ["all", "Rentals"],
-          ["unread", "Unread"],
-          ["general", "Support"],
-          ["emails", "Email"],
-        ].map(([key, label]) => (
+      <div className={chatStyles.tabs} role="group" aria-label="Message channels">
+        {([
+          ["all", "Rentals", counts?.rentals ?? 0],
+          ["general", "Support", counts?.general ?? 0],
+          ["emails", "Email", emailUnread],
+        ] as const).map(([key, label, unreadCount]) => (
           <button
             key={key}
-            aria-pressed={stage === key || (key === "all" && RENTAL_STAGES.some(rentalStage => rentalStage === stage))}
-            aria-label={key === "emails" && emailUnread > 0 ? "Email, unread messages in recent threads" : undefined}
+            aria-pressed={key === "all" ? isRentalStage : stage === key}
+            aria-label={unreadCount > 0 ? `${label}, ${unreadCount} unread ${unreadCount === 1 ? "message" : "messages"}${key === "emails" ? " in recent threads" : ""}` : undefined}
             onClick={() => {
+              if (stage === key) return;
+              pendingEmailAddress.current = null;
               setStage(key);
               setSelected(null);
               setSelectedEmail(null);
@@ -637,67 +678,69 @@ export function RentalInbox({
             className={chatStyles.inboxTab}
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-              {key === "all" ? <path d="M4 5.5h16v11H9l-4.5 3v-3H4z" /> : key === "unread" ? <><path d="M4 7h16v11H4zM8 4v3m8-3v3M4 10h16" /><path d="M8 14h3" /></> : key === "general" ? <><path d="M4 13v-2a8 8 0 0 1 16 0v2M4 13v4h3v-5H4m16 1v4h-3v-5h3M17 19c-1 1-2 1-4 1" /></> : <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>}
+              {key === "all" ? <path d="M4 5.5h16v11H9l-4.5 3v-3H4z" /> : key === "general" ? <><path d="M4 13v-2a8 8 0 0 1 16 0v2M4 13v4h3v-5H4m16 1v4h-3v-5h3M17 19c-1 1-2 1-4 1" /></> : <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m4 7 8 6 8-6" /></>}
             </svg>
             {label}
-            {key === "emails" && emailUnread > 0 && <span aria-hidden="true" className="ml-2 inline-block h-2 w-2 rounded-full bg-sky-200" />}
-            {((key === "unread"
-              ? counts?.rentals
-              : key === "general"
-                ? counts?.general
-                : 0) ?? 0) > 0 && (
-              <span className="ml-2 opacity-60">
-                {key === "unread" ? counts?.rentals : counts?.general}
-              </span>
-            )}
+            {unreadCount > 0 && <span aria-hidden="true" className={chatStyles.inboxTabUnread}>{unreadCount > 99 ? "99+" : unreadCount}</span>}
           </button>
         ))}
       </div>
 
-          {isEmailStage && <section aria-label="Business Gmail connection" className="mb-3 rounded-2xl border border-sky-300/15 bg-sky-300/[0.04] p-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-white/85">Business Gmail</p>
-                <p className="mt-1 text-[11px] text-white/45">{gmailConnection?.connected ? `${gmailConnection.email} · ${gmailConnection.lastSyncError ? "sync needs attention" : "connected"}` : "Connect the mailbox used for site email and Gaffer replies."}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button type="button" disabled={gmailBusy || !gmailConnection?.oauthConfigured} onClick={() => void connectBusinessGmail()} className="rounded-full bg-sky-200 px-3 py-2 text-[11px] font-semibold text-slate-950 disabled:cursor-not-allowed disabled:opacity-40">{gmailBusy ? "Working…" : gmailConnection?.connected ? "Reconnect Gmail" : "Connect Gmail"}</button>
-                {gmailConnection?.connected && <button type="button" disabled={gmailBusy} onClick={() => void disconnectBusinessGmail()} className="rounded-full border border-white/10 px-3 py-2 text-[11px] text-white/55 disabled:opacity-40">Disconnect</button>}
-              </div>
-            </div>
-            {gmailConnection && !gmailConnection.oauthConfigured && <p className="mt-2 text-[11px] text-amber-100/70">Google OAuth client and encryption secrets still need server configuration.</p>}
-            {gmailConnection?.lastSyncError && <p role="alert" className="mt-2 text-[11px] leading-5 text-rose-200">Gmail sync stopped: {gmailConnection.lastSyncError}</p>}
-            {gmailNotice && <p role="status" className="mt-2 text-[11px] leading-5 text-emerald-100/80">{gmailNotice}</p>}
-            {gmailError && <p role="alert" className="mt-2 text-[11px] leading-5 text-rose-200">{gmailError}</p>}
-          </section>}
-
       <div className={chatStyles.inboxFilters}>
           <input
-            aria-label={isEmailStage ? "Search email conversations" : "Search rental conversations"}
+            aria-label={isEmailStage ? "Search email conversations" : stage === "general" ? "Search support conversations" : "Search rental conversations"}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => { pendingEmailAddress.current = null; setSearch(e.target.value); }}
             maxLength={254}
             placeholder={isEmailStage ? "Search loaded emails" : "Name, kit or chat history…"}
             className={chatStyles.inboxSearch}
           />
-      {(stage === "all" || RENTAL_STAGES.some(rentalStage => rentalStage === stage)) && <label className={chatStyles.stageFilter}>
-        <select aria-label="Filter rentals by stage" value={stage} onChange={event => {
+      {isRentalStage && <label className={chatStyles.stageFilter}>
+        <select aria-label="Filter rentals" value={stage} onChange={event => {
           setStage(event.target.value);
           setSelected(null);
           setSelectedEmail(null);
         }}>
-          <option value="all">All stages</option>
+          <option value="all">All rentals</option>
+          <option value="unread">Unread rentals</option>
           {RENTAL_STAGES.map(rentalStage => <option key={rentalStage} value={rentalStage}>{RENTAL_STAGE_LABELS[rentalStage]}</option>)}
         </select>
       </label>}
       </div>
-          {isEmailStage && emailInbox?.authorized && <details aria-label="Email routing status" className="mb-3 rounded-2xl border border-sky-300/15 bg-sky-300/[0.035] p-3">
+      <div className={chatStyles.inboxAuxiliary} aria-label="Inbox notices and checks" role="region" data-testid="admin-inbox-auxiliary">
+        <AuxiliaryInboxBoundary key={`identity:${token}`} label="Identity checks">
+          <RestrictedIdentityAlertFailures token={token} onOpen={bookingId => { setSearch(""); setStage("all"); setSelected(bookingId); setSelectedEmail(null); setNavigationRevision(value => value + 1); window.history.replaceState(null, "", ownerConversationUrl({ bookingId })); }} />
+        </AuxiliaryInboxBoundary>
+        <AuxiliaryInboxBoundary key={`refunds:${token}`} label="Refund checks">
+          <OrphanPriceRefunds token={token} />
+        </AuxiliaryInboxBoundary>
+        <AuxiliaryInboxBoundary key={`alerts:${token}`} label="Inbox alerts">
+          <InboxAttention token={token} pendingId={pendingAttention?.id} onOpen={openAlert} />
+        </AuxiliaryInboxBoundary>
+      {attentionError && <p role="alert" className="mt-2 text-xs leading-5 text-rose-200">{attentionError}</p>}
+          {isEmailStage && (emailInbox?.authorized || gmailConnection?.authorized) && <details aria-label="Email routing status" className="group/email-settings mb-3 min-w-0 rounded-2xl border border-white/12 bg-gradient-to-br from-white/[0.055] to-white/[0.018] p-3">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-semibold text-white/80">
-              <span>Business email settings</span>
-              <span className={`rounded-full px-2 py-1 text-[10px] ${emailInbox.replyConfigured ? "bg-emerald-300/10 text-emerald-100" : "bg-amber-300/10 text-amber-100"}`}>{emailInbox.replyConfigured ? "Configured · test needed" : "Needs setup"}</span>
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true" className="size-4 shrink-0 text-[#d7b49b]"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m5 7 7 6 7-6" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                Business email settings
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1">
+                <span className={`max-w-28 rounded-full px-2 py-1 text-right text-[10px] ${emailInbox?.replyConfigured && !gmailConnection?.lastSyncError ? "bg-emerald-300/10 text-emerald-100" : "bg-amber-300/10 text-amber-100"}`}>{gmailConnection?.lastSyncError ? "Gmail sync paused" : emailInbox?.replyConfigured ? "Configured · test needed" : "Needs setup"}</span>
+                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true" className="size-3.5 text-[#d7b49b] transition-transform group-open/email-settings:rotate-180 motion-reduce:transition-none"><path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round"/></svg>
+              </span>
             </summary>
-            <p className="mt-2 text-[11px] text-white/50">{emailInbox.replyConfigured ? "Per-thread reply routing is configured; live delivery still needs a test." : emailInbox.replySetupStatus === "missing_business_sender" ? "Business sender needs setup." : "Gaffer reply route needs setup."}</p>
-            {emailInbox.inboundForwardingAddress ? <div className="mt-3 border-t border-white/[0.07] pt-3">
+            <section aria-label="Gmail connection" data-testid="email-mailbox-connection" className="mt-3 min-w-0 rounded-xl border border-white/10 bg-black/15 p-3">
+              <p className="text-xs font-medium text-white/85">Gmail mailbox</p>
+              <p className="mt-1 break-all text-[11px] text-white/50">{gmailConnection?.connected ? gmailConnection.email : gmailConnection?.authorized ? "Gmail is disconnected." : "Gmail connection status is unavailable."}</p>
+              {gmailConnection?.authorized && <div className="mt-2 flex flex-wrap gap-2">
+                <button type="button" disabled={gmailBusy || !gmailConnection.oauthConfigured} onClick={() => void connectBusinessGmail()} className="rounded-lg border border-[#d7b49b]/30 bg-[#d7b49b]/10 px-3 py-2 text-[11px] font-semibold text-[#f0cba9] disabled:cursor-not-allowed disabled:opacity-40">{gmailBusy ? "Working…" : gmailConnection.connected ? "Reconnect Gmail" : "Connect Gmail"}</button>
+                {gmailConnection.connected && <button type="button" disabled={gmailBusy} onClick={() => void disconnectBusinessGmail()} className="rounded-lg border border-white/10 px-3 py-2 text-[11px] text-white/65 disabled:opacity-40">Disconnect Gmail</button>}
+              </div>}
+              {gmailConnection?.authorized && !gmailConnection.oauthConfigured && <p className="mt-2 text-[11px] text-amber-100/75">Gmail connection needs server setup.</p>}
+              {gmailConnection?.lastSyncError && <p role="alert" className="mt-2 break-words text-[11px] leading-5 text-rose-200">Gmail sync paused. {gmailConnection.lastSyncError}</p>}
+            </section>
+            {emailInbox?.authorized && <p className="mt-3 text-[11px] text-white/50">{emailInbox.replyConfigured ? "Per-thread reply routing is configured. Live delivery still needs a test." : emailInbox.replySetupStatus === "missing_business_sender" ? "Business sender needs setup." : "Gaffer reply route needs setup."}</p>}
+            {emailInbox?.inboundForwardingAddress ? <div className="mt-3 border-t border-white/[0.07] pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-[11px] font-medium text-white/75">Renter replies to Gaffer</p>
                 <span className="rounded-full bg-amber-300/10 px-2 py-1 text-[10px] text-amber-100">Test needed</span>
@@ -723,9 +766,12 @@ export function RentalInbox({
                 </ol>
               </details>
               <p className="mt-2 text-[10px] leading-4 text-white/40">Send a test message to Gmail and confirm it appears in this inbox. Forwarding is not verified automatically.</p>
-            </div> : <p className="mt-3 border-t border-white/[0.07] pt-3 text-[10px] text-amber-100/70">Gmail reply forwarding is not configured; email replies cannot re-enter Gaffer.</p>}
+            </div> : emailInbox?.authorized && <p className="mt-3 border-t border-white/[0.07] pt-3 text-[10px] text-amber-100/70">Set up forwarding to route renter replies to Gaffer.</p>}
           </details>}
+          {isEmailStage && gmailNotice && <p role="status" className="mb-2 px-2 text-[11px] leading-5 text-emerald-100/85">{gmailNotice}</p>}
+          {isEmailStage && gmailError && <p role="alert" className="mb-2 px-2 text-[11px] leading-5 text-rose-200">{gmailError}</p>}
           {isEmailStage && <><GmailInboundTriage token={token} /><GmailSentTriage token={token} /></>}
+      </div>
           <div className={chatStyles.conversationList}>
             {!isEmailStage && search.trim().length >= 2 && <section aria-label="Website message history results" className="space-y-2 pb-3">
               <p className="px-1 text-xs text-white/45">Website message history · all conversations</p>
@@ -740,7 +786,8 @@ export function RentalInbox({
               {historySearch.status === "CanLoadMore" && <button type="button" onClick={() => historySearch.loadMore(30)} className="rounded-full border border-white/10 px-3 py-2 text-xs text-white/60">Show more matching messages</button>}
               {historySearch.status === "Exhausted" && !historySearch.results.length && <p className="px-1 text-xs text-white/35">No website messages found.</p>}
             </section>}
-            {isEmailStage && emailInbox === undefined && <p className="p-6 text-center text-sm text-white/35">Loading emails…</p>}
+            {isEmailStage && (emailInboxFailed || gmailStatusFailed) && <p role="status" className="p-3 text-center text-xs text-amber-100/80">Email status unavailable.</p>}
+            {isEmailStage && !emailInboxFailed && emailInbox === undefined && <p className="p-6 text-center text-sm text-white/35">Loading emails…</p>}
             {isEmailStage && emailInbox && !emailInbox.authorized && <p role="alert" className="p-6 text-center text-sm text-rose-100/60">Email inbox access is unavailable.</p>}
             {isEmailStage && emailInbox?.authorized && emailPages.status === "LoadingFirstPage" && <p className="p-6 text-center text-sm text-white/35">Loading emails…</p>}
             {isEmailStage && linkedEmailMatches.map((thread) => {
@@ -833,28 +880,28 @@ export function RentalInbox({
               </button>
             )}
             {isEmailStage && emailInbox?.authorized && !visibleEmails.length && !linkedEmailMatches.length && (
-              <p className="p-6 text-center text-sm text-white/30">{search ? "No matches in loaded emails. Load older emails to search further." : "No email conversations found."}</p>
+              <p className="p-6 text-center text-sm text-white/30">{emailSearch ? `No matches in loaded emails.${emailPages.status === "CanLoadMore" ? " Load older emails to search further." : ""}` : "No email conversations found."}</p>
             )}
             {!isEmailStage && !visible.length && !historySearch.results.length && status !== "LoadingFirstPage" && (
               <p className="p-6 text-center text-sm text-white/30">
-                {search.trim() ? `No matches in loaded conversation previews.${status === "CanLoadMore" ? " Load older conversations to search further." : ""}` : "No conversations in this stage."}
+                {search.trim() ? `No matches in loaded conversation previews.${status === "CanLoadMore" ? " Load older conversations to search further." : ""}` : stage === "unread" ? "No unread rental conversations." : "No conversations in this view."}
               </p>
             )}
           </div>
         </aside>
-        <div className={selectedAny ? "min-w-0" : "hidden min-w-0 lg:block"}>
+        <div className={`${chatStyles.inboxConversationPane} ${selectedAny ? "min-w-0" : "hidden min-w-0 lg:block"}`}>
           {selectedAny && <button
-            onClick={() => {setSelected(null);setSelectedEmail(null);window.history.replaceState(null,"",ownerConversationUrl({}));}}
+            onClick={() => {pendingEmailAddress.current=null;setSelected(null);setSelectedEmail(null);window.history.replaceState(null,"",ownerConversationUrl({}));}}
             className="mb-3 text-xs text-white/65 lg:hidden"
           >
-            ← {isEmailStage ? "All emails" : "All rental conversations"}{visibleAlertCount>0?` · ${alertCountLabel} loaded ${visibleAlertCount === 1 ? "alert" : "alerts"}`:""}
+            ← {isEmailStage ? "All emails" : isRentalStage ? "All rental conversations" : "All support chats"}
           </button>}
         {isEmailStage ? (
           selectedEmail ? <EmailConversationPanel token={token} threadId={selectedEmail} onOpenRenterChat={openRenterConversation} /> : (
             <div className="flex min-h-[450px] items-center justify-center rounded-3xl border border-sky-300/10 text-sm text-sky-100/35">Choose an email to read and reply.</div>
           )
         ) : focus ? (
-          <div ref={controlRoot}>
+          <div ref={controlRoot} className={chatStyles.inboxSelection}>
             <AccountControlSearch contextKey={`${focus._id}:${focus.status}`} notice={controlNotice} onSelect={openInboxControl} />
             {focus.status !== "support" && focus.accountId && <details className="mb-2 rounded-xl border border-white/10 bg-white/[.025] p-3 text-sm text-amber-100"><summary className="cursor-pointer">Ask Gaffer · private</summary><AdminGaffer key={`${focus.accountId}:${focus._id}`} token={token} accountId={String(focus.accountId)} bookingId={String(focus._id)} onOpenControl={openInboxControl}/></details>}
             <RentalConversation
@@ -871,9 +918,15 @@ export function RentalInbox({
               stageLabel={focus.status === "support" ? "Support" : rentalStageLabel(focus)}
               bookingSummary={{items: focus.items.map(item => ({ title: item.title, qty: item.qty, imageSources: item.imageSources?.length ? item.imageSources : item.heroImage ? [item.heroImage] : [] })), dates: focus.start ? rentalDate(focus.start, focus.end) : "Account support", count: focus.items.length, ...(focus.status !== "support" && focus.items.length ? {handover: `Collection / delivery: ${rentalHandoverLabel({lineItems:focus.items},"pickup")} · Return: ${rentalHandoverLabel({lineItems:focus.items},"return")} · London time`} : {})}}
               escalated={focus.escalated}
+              onReviewEquipmentEnquiry={focus.status !== "support" ? messageId => {
+                const control = accountControls.find(item => item.id === "add-item");
+                if (!control) return;
+                openInboxControl({ ...control, selector: undefined });
+                setEquipmentEnquiry({ bookingId: String(focus._id), messageId, sequence: Date.now() });
+              } : undefined}
               tools={
                 focus.status !== "support" ? (
-                  <><div className={chatStyles.rentalContext}><p className={chatStyles.contextStatus}>{rentalStageLabel(focus)}</p><h5>{rentalDate(focus.start, focus.end)}</h5><p className={chatStyles.contextKitCount}>{focus.items.length} {focus.items.length === 1 ? "listing" : "listings"} · shown in chat</p><p className={chatStyles.contextTotal}>Rental total <strong>{formatGbp(focus.total)}</strong></p></div>{"idVerifyStatus" in focus && focus.idVerifyStatus === "verified" && <PossibleRestrictedIdentityMatch token={token} bookingId={focus._id} onOpenAccount={openMatchedAccountChat} />}{focus.accountId && <details className={chatStyles.operationDetails}><summary>Verification documents</summary><AccountDocuments token={token} accountId={focus.accountId} verified={"idVerifyStatus" in focus && focus.idVerifyStatus === "verified"} verificationExpiresAt={"verificationReadinessExpiresAt" in focus ? focus.verificationReadinessExpiresAt : null} embedded /></details>}<details data-testid="inbox-manage-rental" className={chatStyles.operationDetails}><summary>Manage this rental</summary><RentalOrderTools key={focus._id} token={token} bookingId={focus._id} /><AdminDroneLicence key={`licence-${focus._id}`} token={token} bookingId={focus._id} /></details></>
+                  <><div className={chatStyles.rentalContext}><p className={chatStyles.contextStatus}>{rentalStageLabel(focus)}</p><h5>{rentalDate(focus.start, focus.end)}</h5><p className={chatStyles.contextKitCount}>{focus.items.length} {focus.items.length === 1 ? "listing" : "listings"} · shown in chat</p><p className={chatStyles.contextTotal}>Rental total <strong>{formatGbp(focus.total)}</strong></p></div>{"idVerifyStatus" in focus && focus.idVerifyStatus === "verified" && <PossibleRestrictedIdentityMatch token={token} bookingId={focus._id} onOpenAccount={openMatchedAccountChat} />}{focus.accountId && <details className={chatStyles.operationDetails}><summary>Verification documents</summary><AccountDocuments token={token} accountId={focus.accountId} verified={"idVerifyStatus" in focus && focus.idVerifyStatus === "verified"} verificationExpiresAt={"verificationReadinessExpiresAt" in focus ? focus.verificationReadinessExpiresAt : null} embedded /></details>}<details data-testid="inbox-manage-rental" className={chatStyles.operationDetails}><summary>Manage this rental</summary><RentalOrderTools key={focus._id} token={token} bookingId={focus._id} equipmentEnquiry={equipmentEnquiry && equipmentEnquiry.bookingId === String(focus._id) ? equipmentEnquiry : undefined} /><AdminDroneLicence key={`licence-${focus._id}`} token={token} bookingId={focus._id} /></details></>
                 ) : undefined
               }
             />

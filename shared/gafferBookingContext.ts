@@ -7,6 +7,7 @@ import { gafferVerificationCheckFacts, requestedPersonalDocumentCheck } from "./
 import { bookingVerificationProvenance, renterHandoverDetailsReady, renterRentalActionReady } from "./renterRentalActionGate";
 import { displayListingTitle } from "./verifiedRentalCopy";
 import { isPersonalReturnDueQuestion } from "./gafferReturnIntent";
+import { rentalUsesTrafalgarMeetingPoint } from "./pickupLocation";
 
 type RentalLine = {
   title?: unknown;
@@ -16,6 +17,7 @@ type RentalLine = {
   pickupTime?: unknown;
   returnTime?: unknown;
   lineTotal?: unknown;
+  currentListing?: { slug: string; included: string[] };
 };
 
 type RentalRecord = {
@@ -193,6 +195,7 @@ function isOwnLateChargeQuestion(content: string): boolean {
 }
 
 function isBookingIntentText(content: string): boolean {
+  if (gafferBookedKitQuestion(content) === "personal") return true;
   if (isPersonalReturnDueQuestion(content)) return true;
   return gafferIsRenterHistoryQuestion(content) || isOwnDeliveryChargeQuestion(content) || isOwnLateChargeQuestion(content) || /\bdbc-[a-z0-9]+\b/i.test(content) || /\b(?:my|our)\s+(?:current\s+)?hire\b(?!\s+(?:options?|choices?|rates?|prices|deals?|packages?|equipment|gear|products?)\b)/i.test(content) || /\b(?:what|which(?:\s+(?:items?|equipment|gear))?)\s+(?:did|have)\s+(?:i|we)\s+(?:order(?:ed)?|book(?:ed)?|rent(?:ed)?|hire(?:d)?)\b/i.test(content) || /\b(?:has|is|was)\s+(?:my|our)\s+(?:id|identity|verification)\s+(?:(?:been|already|fully)\s+)*(?:approved|verified|passed|complete|completed)\b|\b(?:have|did)\s+(?:i|we)\s+(?:(?:already|fully)\s+)*(?:pass(?:ed)?|complete(?:d)?)\s+(?:my\s+|our\s+)?(?:id|identity)?\s*verification\b/i.test(content) || isOwnVerificationCheckQuestion(content) || definiteRentalQuestionPattern.test(content) || bookingIntentPattern.test(content) || differentRentalPattern.test(content) || isKeepRentalExtensionIntent(content) || isNamedItemHandover(content) || isNamedItemPaymentQuestion(content) || isRentalReadinessQuestion(content) || isOwnRentalExistenceQuestion(content) || isOwnCurrentRentalItemsQuestion(content);
 }
@@ -207,8 +210,36 @@ const bookingDurationFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)
 const lateFeeFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*(?:(?:what|how much|is there|are there|will i (?:be )?(?:charged|pay)|do i (?:have to )?pay)\b.{0,80}\b(?:late (?:fee|charge|penalty)|overdue (?:fee|charge|penalty))|(?:the|a|any)\s+(?:late|overdue)\s+(?:fee|charge|penalty))\s*[?.!]*$/i;
 const moneyBackFollowUpPattern = /^(?:(?:and|also|so|then|but|okay|ok)\s+)*when\s+(?:do|can|should)\s+(?:i|we)\s+(?:get|receive)\s+(?:my|our|the)\s+money\s+back\s*[?.!]*$/i;
 
+export function gafferBookedKitQuestion(content: unknown): "personal" | "follow-up" | null {
+  if (typeof content !== "string") return null;
+  const question = /^(?:(?:and|also)\s+)?(?:what(?:['’]s| is| are)|which\s+(?:items?|accessories)\s+(?:are|were))\s+included(?:\s+(?:in|with)\s+((?:my|our)\s+(?:(?:booked|rental)\s+)?(?:kit|equipment|gear|package)|(?:my|our)\s+(?:booking|rental)|(?:the|this)\s+(?:kit|package)|it))?\s*[?.!]*$/i.exec(content.trim());
+  if (!question) return null;
+  return /^(?:my|our)\b/i.test(question[1] ?? "") ? "personal" : "follow-up";
+}
+
+export function existingRentalEquipmentTarget(messages: { role?: string; author?: string; content?: unknown }[]) {
+  const recent = messages.slice(-12);
+  const lastOwner = recent.findLastIndex(message => message.role === "owner" || message.author === "owner");
+  const turns = recent.slice(lastOwner + 1).filter(message => message.role === "user")
+    .map(message => typeof message.content === "string" ? message.content.trim().slice(0, 1000) : "");
+  const separateRental = /\b(?:book separately|separate (?:rental|booking|hire|order)|(?:new|another) (?:rental|booking|hire|order) (?:instead|separately)|(?:want|need|quote|book)\s+(?:a\s+)?new (?:rental|booking|hire|order))\b/i;
+  const addition = /\b(?:add|include|put)\s+([^.!?;]{1,140}?)\s+(?:to|into|onto|on|in|for)\s+((?:(?:my|our|this|the)\s+(?:[\p{L}\p{N}-]+\s+){0,6}(?:booking|rental|reservation|order)\b)(?:\s+(?:dbc-[a-z0-9]+))?|dbc-[a-z0-9]+\b)/iu;
+  const followUp = /^(?:(?:yes|sure|just|only|actually|make it)\s+)?(?:(?:one|two|three|four|five|\d+)(?:\s+(?:please|units?|of those|of them))?|(?:pick\s*up|pickup|return|drop[ -]?off|collect(?:ion)?)\b.{0,80}\d.*|\d{1,2}(?::\d{2})?\s*(?:am|pm)|\d{1,2}[ /-]\d{1,2}(?:[ /-]\d{2,4})?.*)\s*[.!?]*$/i;
+  for (const turn of turns.reverse()) {
+    if (separateRental.test(turn)) return null;
+    const match = addition.exec(turn);
+    if (match) {
+      if (/\b(?:delivery|collection|pick[ -]?up|return|insurance|verification|deposit|credit|reminders?|(?:more )?(?:hours?|days?|weeks?|months?))\b/i.test(match[1])) return null;
+      return match[2];
+    }
+    if (!followUp.test(turn)) return null;
+  }
+  return null;
+}
+
 function isBookingContextFollowUp(content: string): boolean {
-  return contextualBookingFollowUpPattern.test(content)
+  return gafferBookedKitQuestion(content) === "follow-up"
+    || contextualBookingFollowUpPattern.test(content)
     || bookingDetailFollowUpPattern.test(content)
     || bookingDetailFragmentPattern.test(content)
     || bookingItemsFragmentPattern.test(content)
@@ -364,7 +395,7 @@ export function gafferNeedsRenterBookingContext(messages: unknown): boolean {
   if (/\bdbc-[a-z0-9]+\b/i.test(latestContent)) return true;
   if (isHandoverDateClarification(thread, latestUserIndex, latestContent)) return true;
   if (explicitPersonalHandoverQuestion(latestContent)) return true;
-  if (explicitPersonalBookingDetail(latestContent)) return true;
+  if (explicitPersonalBookingDetail(latestContent) || gafferBookedKitQuestion(latestContent) === "personal") return true;
   if (assistantChangedBookingSubject(thread, latestUserIndex, latestContent)) return false;
   if (isBookingIntentText(latestContent)) return true;
   if (isRentalClarificationAnswer(thread, latestUserIndex, latestContent)) return true;
@@ -502,8 +533,9 @@ export function buildGafferRenterBookingFacts(bookings: unknown): string[] {
         : deliveryLegs === "one_way" ? safeText(handoverDetails?.returnAddress, 240) || "not listed"
           : "return leg/address not recorded"
       : safeText(handoverDetails?.returnAddress, 240) || "not listed";
+    const instructions = rentalUsesTrafalgarMeetingPoint({ fulfilment, deliveryLegs }) ? safeText(handoverDetails?.pickupInstructions, 240) : "";
     const handover = handoverDetails
-      ? ` Approved handover details: pickup ${handoverPickup}; return ${handoverReturn}; contact Leo ${safeText(handoverDetails.phone, 32) || "not listed"}.${safeText(handoverDetails.pickupInstructions, 240) ? ` ${safeText(handoverDetails.pickupInstructions, 240)}` : ""}`
+      ? ` Approved handover details: pickup ${handoverPickup}; return ${handoverReturn}; contact Leo ${safeText(handoverDetails.phone, 32) || "not listed"}.${instructions ? ` ${instructions}` : ""}`
       : " Exact handover address and Leo's phone remain hidden unless this booking's payment, Didit approval and confirmed status passed the shared handover gate.";
     const lateVerification = booking.verificationLateApprovalBlocked === true
       ? " Verification passed only after this rental's cutoff and is not cleared for handover."
@@ -702,7 +734,7 @@ export function selectGafferRenterBooking(bookings: unknown, messages: unknown):
   const latestContent = safeText((thread[latestUserIndex] as { content?: unknown }).content, 600);
   if (!gafferNeedsRenterBookingContext(thread)) return null;
   const records = bookings.filter((booking): booking is RentalRecord => !!booking && typeof booking === "object").slice(0, 50);
-  if (explicitPersonalBookingDetail(latestContent) && assistantChangedBookingSubject(thread, latestUserIndex, latestContent)) {
+  if ((explicitPersonalBookingDetail(latestContent) || gafferBookedKitQuestion(latestContent) === "personal") && assistantChangedBookingSubject(thread, latestUserIndex, latestContent)) {
     return selectGafferRenterBooking(records, [{ role: "user", content: latestContent }]);
   }
   if (explicitPersonalHandoverQuestion(latestContent) && assistantChangedBookingSubject(thread, latestUserIndex, latestContent)) {

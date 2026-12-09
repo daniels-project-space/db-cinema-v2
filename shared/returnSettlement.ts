@@ -3,6 +3,16 @@ export function assertValidActualReturnTime(returned: number, savedReturned: num
     throw new Error("Actual return time must be within the last 45 days.");
 }
 
+export function hasUnclaimedReturnHold(booking: {
+  stripeDepositIntentId?: string | null;
+  depositHoldIntentId?: string | null;
+  depositHoldRenewalIntentId?: string | null;
+  depositHoldPreviousIntentIds?: readonly string[];
+}, decision: { chargeLate: boolean; damageKept?: number; depositKept?: number }) {
+  return !decision.chargeLate && (decision.damageKept ?? 0) === 0 && (decision.depositKept ?? 0) === 0 &&
+    Boolean(booking.stripeDepositIntentId || booking.depositHoldIntentId || booking.depositHoldRenewalIntentId || booking.depositHoldPreviousIntentIds?.length);
+}
+
 /** Cash refunds and unused authorisations are distinct. All arithmetic uses pence. */
 export function returnSecurityPlan(input: {
   deposit: number; capturedSecurity: number; damage: number;

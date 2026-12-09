@@ -276,7 +276,11 @@ const b = put("bookings", {
   assert.match(rentalToolsSource,/securityDisplay\.amount[^\n]*"Unavailable"/,"missing security amounts must not be reported as zero");
   assert.match(rentalToolsSource,/data-testid="refund-item-choice"/,"admin can target one booked item rather than only the whole rental");
   assert.match(rentalToolsSource,/data-testid="rental-financial-summary"/,"admin sees the readable rental refund totals");
-  assert.match(rentalToolsSource,/data-testid="rental-price-adjustment-tools"[\s\S]*?An increase needs the renter’s acceptance and payment\.[\s\S]*?<RentalPricePanel token=\{token\} bookingId=\{bookingId\} admin\s*\/>/,"extra charges use the existing renter-approved price proposal, not an immediate arbitrary card charge");
+  const rentalPriceSection = rentalToolsSource.match(/data-testid="rental-price-adjustment-tools"([\s\S]*?)<\/details>/)?.[1];
+  assert.match(rentalPriceSection ?? "", /<RentalPricePanel token=\{token\} bookingId=\{bookingId\} admin\s*\/>/, "the owner price control uses the renter-approved proposal panel");
+  const pricePanelSource = require("node:fs").readFileSync(require("node:path").join(__dirname, "../src/components/rentals/RentalPricePanel.tsx"), "utf8");
+  assert.match(pricePanelSource, /useMutation\(api\.rentalPriceState\.propose\)/, "the owner requests a price increase through the proposal mutation");
+  assert.match(pricePanelSource, /awaiting_acceptance.*Accept this change and pay the difference/, "the renter sees acceptance and payment as the next steps");
   console.log(
     "PASS owner operations: item-bound refund cap and original-payment targeting; unitemized history guard; readable confirmed/pending refund totals; renter-approved extra charges; existing refund safety, concurrency, provider ordering, security, and inventory invariants.",
   );

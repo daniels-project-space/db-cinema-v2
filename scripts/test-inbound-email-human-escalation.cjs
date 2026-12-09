@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
-const { load } = require("./lib/rentalTestHarness.cjs");
+const { load, db, put, tables } = require("./lib/rentalTestHarness.cjs");
 const { isHumanHandoffRequested, isGmailForwardingConfirmation } = load("src/lib/inboundEmail.ts");
 
 const cases = [
@@ -95,9 +95,109 @@ assert.match(notify, /gaffer-resolved:/);
 assert.match(contactPage, /await submit\(\{ name, email, message, hp, requestId: attempt\.requestId \}\)/, "anonymous contact requests enter the tracked support inbox with an idempotency key");
 assert.match(contactPage, /await sendToAccountChat\(\{ token, text: message, requestId: attempt\.requestId \}\)/, "signed-in contact requests stay in the account support chat");
 assert.match(inboundRoute, /api\.emailInbox\.markHumanRequested/);
-const gafferAt = inboundRoute.indexOf("const assistant = await handleChat");
-const urgentAlertAt = inboundRoute.indexOf("api.emailInbox.markHumanRequested", gafferAt);
+const emailProcessor = inboundRoute.split("async function processGafferInboundEmail(")[1] ?? "";
+const gafferAt = emailProcessor.indexOf("await handleChat(");
+const urgentAlertAt = emailProcessor.indexOf("api.emailInbox.markHumanRequested");
 assert.ok(gafferAt >= 0 && urgentAlertAt > gafferAt, "Gaffer processes the email before an owner alert is scheduled");
 const inboundClaim = emailInbox.split("export const claimInbound = mutation({")[1]?.split("async function markEmailHumanRequested")[0] ?? "";
 assert.doesNotMatch(inboundClaim, /emailHumanRequestAlert/, "the initial claim does not bypass Gaffer with an owner-only alert");
 process.stdout.write("Inbound email human escalation intent checks passed.\n");
+
+async function checkOwnerAlertLifecycle() {
+  const inbox = load("convex/emailInbox.ts");
+  const { ownerConversationUrl } = load("shared/ownerConversationRoute.ts");
+  const secret = "scoped-inbound-notification-fixture";
+  process.env.INBOUND_EMAIL_SECRET = secret;
+  const now = Date.now();
+  const jobs = [];
+  const ctx = { db, scheduler: { runAfter: async (delay, reference, args) => jobs.push({ delay, reference, args }) } };
+  const ordinaryDevice = put("admin_push_subscriptions", { enabled: true, updatedAt: now });
+  const handoffOnlyDevice = put("admin_push_subscriptions", { enabled: true, updatedAt: now, renterMessages: false });
+  const alertsFor = thread => (tables.get("admin_notifications") ?? []).filter(row => row.emailThreadId === thread._id);
+  const deliveriesFor = alert => (tables.get("admin_push_deliveries") ?? []).filter(row => row.notificationId === alert._id);
+  const scheduledFor = (reference, id) => jobs.filter(job => job.reference === reference && job.args.inboundId === id);
+  let number = 0;
+
+  async function linkedEmail(text) {
+    number++;
+    const account = put("accounts", { email: `linked-${number}@example.invalid`, emailVerifiedAt: now - 1000 });
+    const thread = put("email_threads", { accountId: account._id, email: account.email, verifiedRenterEmail: account.email, replyKey: number.toString(16).padStart(24, "0"), subject: "Rental support", status: "open", unreadOwner: 0 });
+    const args = { secret, providerId: `fixture-email-${number}`, references: [], from: account.email, to: "support@example.invalid", subject: "Rental support", text, replyThreadId: thread._id, replyCapabilityKey: thread.replyKey };
+    const inbound = await inbox.ingest.handler(ctx, args);
+    assert.equal(inbound.accountId, account._id);
+    const duplicate = await inbox.ingest.handler(ctx, args);
+    assert.equal(duplicate.inboundId, inbound.inboundId);
+    assert.equal(duplicate.duplicate, true);
+    const message = await db.get(inbound.inboundId);
+    const mirror = await db.get(message.profileMessageId);
+    assert.equal(mirror.text, text);
+    assert.equal(mirror.readByOwner, false);
+    assert.equal(thread.unreadOwner, 1);
+    const chat = tables.get("chat_threads").find(row => row.accountId === account._id);
+    assert.equal(chat.unreadOwner, 1);
+    assert.equal(alertsFor(thread).length, 1);
+    const [alert] = alertsFor(thread);
+    assert.equal(alert.eventKey, `email-inbound:${inbound.inboundId}`);
+    assert.equal(alert.kind, "renter_message");
+    assert.equal(ownerConversationUrl(alert), `/admin?emailThread=${thread._id}#messages`);
+    assert.equal(deliveriesFor(alert).length, 1);
+    assert.equal(deliveriesFor(alert)[0].subscriptionId, ordinaryDevice._id);
+    return { thread, alert, inboundId: inbound.inboundId };
+  }
+
+  const claim = (inboundId, humanRequested = false) => inbox.claimInbound.handler(ctx, { secret, inboundId, humanRequested });
+  const requestHuman = inboundId => inbox.markHumanRequested.handler(ctx, { secret, inboundId });
+  const explicit = await linkedEmail("Please ask a person to contact me.");
+  const [delivered] = deliveriesFor(explicit.alert);
+  await db.patch(delivered._id, { status: "sent", attempts: 1 });
+  await db.patch(explicit.alert._id, { read: true });
+  assert.equal((await claim(explicit.inboundId, true)).state, "claimed");
+  assert.equal((await requestHuman(explicit.inboundId)).duplicate, false);
+  assert.equal((await requestHuman(explicit.inboundId)).duplicate, true);
+  assert.equal(alertsFor(explicit.thread).length, 1, "One email has one owner alert through handoff");
+  assert.equal(explicit.alert.kind, "human_request");
+  assert.equal(explicit.alert.read, false, "A genuine escalation returns to the unread bell");
+  assert.equal(delivered.status, "sent", "The device that got the original alert is never queued again");
+  assert.deepEqual(deliveriesFor(explicit.alert).map(row => row.subscriptionId), [ordinaryDevice._id, handoffOnlyDevice._id]);
+  assert.equal(scheduledFor("notify.emailHumanRequestAlert", explicit.inboundId).length, 1);
+
+  const ordinary = await linkedEmail("How do I return my kit?");
+  const text = "Please return the kit in its case.";
+  const claimReply = ({ thread, inboundId }) => inbox.claimAutomaticReply.handler(ctx, { threadId: thread._id, inboundId, text, humanRequested: false });
+  const finish = ({ thread, inboundId }, outboundId) => inbox.finishAutomaticReply.handler(ctx, { threadId: thread._id, inboundId, outboundId, text, humanRequested: false, resolvedInquiry: true });
+  const plannerFailure = await linkedEmail("Please check my invoice.");
+  await claim(plannerFailure.inboundId);
+  await inbox.failInbound.handler(ctx, { secret, inboundId: plannerFailure.inboundId, error: "Synthetic planner timeout" });
+  assert.equal(plannerFailure.alert.kind, "email_failure");
+  assert.equal((await claim(plannerFailure.inboundId)).state, "claimed", "Planner failure preserves the route's retry eligibility");
+  await requestHuman(plannerFailure.inboundId);
+  assert.equal(alertsFor(plannerFailure.thread).length, 1);
+  assert.equal(plannerFailure.alert.kind, "human_request");
+
+  await claim(ordinary.inboundId);
+  const firstReply = await claimReply(ordinary);
+  assert.equal(firstReply.state, "claimed");
+  await inbox.markEmailReplyRetryable.handler(ctx, { threadId: ordinary.thread._id, inboundId: ordinary.inboundId, outboundId: firstReply.outboundId, kind: "provider_rejected", error: "Synthetic rejection" });
+  assert.equal(ordinary.alert.kind, "email_failure");
+  assert.equal((await claim(ordinary.inboundId)).state, "claimed", "Definite transport rejection remains retryable");
+  const retryReply = await claimReply(ordinary);
+  assert.equal(retryReply.outboundId, firstReply.outboundId);
+  await finish(ordinary, retryReply.outboundId);
+  assert.equal((await finish(ordinary, retryReply.outboundId)).duplicate, true);
+  assert.equal(ordinary.alert.kind, "email_sent");
+  assert.equal(ordinary.alert.title, "Gaffer resolved a customer email");
+  assert.equal(alertsFor(ordinary.thread).length, 1, "The resolved summary updates the same bell alert");
+  assert.equal(scheduledFor("notify.emailResolvedSummary", ordinary.inboundId).length, 1);
+
+  const uncertain = await linkedEmail("Can you confirm the return time?");
+  await claim(uncertain.inboundId);
+  const uncertainReply = await claimReply(uncertain);
+  await inbox.markAutomaticReplyUncertain.handler(ctx, { threadId: uncertain.thread._id, inboundId: uncertain.inboundId, outboundId: uncertainReply.outboundId, error: "Synthetic lost receipt" });
+  assert.equal(uncertain.alert.title, "Check Gaffer’s email reply");
+  assert.equal(alertsFor(uncertain.thread).length, 1);
+  assert.equal((await claim(uncertain.inboundId)).state, "done", "An uncertain send is held for review");
+  assert.equal((tables.get("admin_notifications") ?? []).length, 4, "Linked messages do not also create a separate chat alert");
+  console.log("PASS one owner alert for linked email, handoff, processing retry, uncertain delivery, and resolution. No email or push was sent.");
+}
+
+checkOwnerAlertLifecycle().catch(error => { console.error(error); process.exitCode = 1; });

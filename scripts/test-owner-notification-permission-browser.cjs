@@ -51,16 +51,17 @@ async function main() {
   await browser.cmd('Page.enable');
   await browser.cmd('Runtime.enable');
   await browser.cmd('Page.addScriptToEvaluateOnNewDocument', { source: `
-    window.__deviceEnabled=location.search.includes('mismatch=1');window.__serverSubscription=window.__deviceEnabled?{endpoint:'https://fcm.googleapis.com/old',p256dh:'old',auth:'old'}:null;window.__calls=[];window.__events=[];window.__browserSubscription=null;
-    if(window.__deviceEnabled)window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/current',keys:{p256dh:'new-key',auth:'new-auth'}}),unsubscribe:async()=>{window.__browserSubscription=null;return true}};
-    Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>({active:{state:'activated'},pushManager:{
+    const rotated=location.search.includes('rotated=1');
+    window.__deviceEnabled=location.search.includes('mismatch=1')||rotated;window.__serverSubscription=window.__deviceEnabled?{endpoint:'https://fcm.googleapis.com/old',p256dh:'old',auth:'old'}:null;window.__calls=[];window.__events=[];window.__browserSubscription=null;
+    if(window.__deviceEnabled)window.__browserSubscription={options:{applicationServerKey:new Uint8Array([rotated?2:1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/current',keys:{p256dh:'new-key',auth:'new-auth'}}),unsubscribe:async()=>{window.__events.push('unsubscribe');window.__browserSubscription=null;return true}};
+    Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>Object.assign(new EventTarget(),{active:{state:'activated'},installing:rotated?{state:'installing'}:null,pushManager:{
       getSubscription:async()=>window.__browserSubscription,
       subscribe:async()=>{window.__events.push('subscribe');window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/fcm/send/synthetic',keys:{p256dh:'synthetic-key',auth:'synthetic-auth'}}),unsubscribe:async()=>{window.__browserSubscription=null;return true}};return window.__browserSubscription}
     }})}});
     window.PushManager=function(){};window.Notification=function(){};
     window.__permission=new URLSearchParams(location.search).has('granted')?'granted':'default';
     Object.defineProperty(window.Notification,'permission',{configurable:true,get:()=>window.__permission});
-    window.Notification.requestPermission=async()=>{window.__events.push('permission');window.__permission=location.search.includes('denied')?'denied':'granted';return window.__permission};
+    window.Notification.requestPermission=async()=>{window.__events.push('permission');window.__permission=location.search.includes('denied')?'denied':'granted';document.dispatchEvent(new Event('visibilitychange'));return window.__permission};
   ` });
 
   async function open(width, query = '') {
@@ -85,6 +86,16 @@ async function main() {
   assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.innerText'), 'Phone alerts on');
   assert.equal(await browser.evaluate('!!document.querySelector("[role=alert]")'), false, 'A valid VAPID subscription does not leave a stale error in the phone control');
   fs.writeFileSync('/tmp/dbc-owner-notification-permission-320.png', Buffer.from((await browser.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await browser.evaluate(`window.__retainedSubscription=window.__browserSubscription;window.__browserSubscription=null;document.dispatchEvent(new Event('visibilitychange'))`);
+  for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','Returning to admin exposes a lost subscription even while permission remains granted');
+  await browser.evaluate(`window.__browserSubscription=window.__retainedSubscription;window.dispatchEvent(new Event('pageshow'))`);
+  for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')!=='true'`);attempt++) await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'true','A recovered matching browser subscription restores the active label');
+  await browser.evaluate(`window.__permission='denied';document.dispatchEvent(new Event('visibilitychange'))`);
+  for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','Revoked phone permissions no longer look connected');
+  assert.deepEqual(await browser.evaluate('window.__events'),['permission','subscribe'],'Read-only rechecks never request permission or recreate a subscription');
 
   await open(390, '?denied=1');
   await browser.evaluate('document.querySelector("button[aria-label*=alerts]").click()');
@@ -109,6 +120,12 @@ async function main() {
   for (let attempt = 0; attempt < 100 && !await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.getAttribute("aria-pressed")==="true"'); attempt++) await sleep(50);
   assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.getAttribute("aria-pressed")'), 'true', 'Saving the current browser subscription reconnects alerts');
   assert.equal(await browser.evaluate("window.__calls.at(-1).args.endpoint"), 'https://fcm.googleapis.com/current');
+  await open(390, '?granted=1&rotated=1');
+  assert.deepEqual(await browser.evaluate('window.__events'), [], 'Passive setup keeps the old subscription intact after key rotation, using an active worker even while an update installs');
+  await browser.evaluate('document.querySelector("button[aria-label*=alerts]").click()');
+  for (let attempt=0;attempt<30&&!await browser.evaluate(`window.__calls.some(call=>call.key==='subscribe')`);attempt++) await sleep(50);
+  assert.deepEqual(await browser.evaluate('window.__events'), ['unsubscribe','subscribe'], 'An explicit reconnect replaces the old key and saves the new subscription once');
+  assert.equal(await browser.evaluate("window.__calls.filter(call=>call.key==='subscribe').length"), 1);
   console.log('PASS admin phone-alert browser flow: 320/390px layout, permission prompt precedes subscription, denial is safe, and granted permission is reused. Synthetic browser only.');
 }
 

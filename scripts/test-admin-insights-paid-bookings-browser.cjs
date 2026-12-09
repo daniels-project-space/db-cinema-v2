@@ -1,0 +1,329 @@
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const esbuild = require("esbuild");
+const { NextRequest } = require("next/server");
+const { load, setMock } = require("./lib/rentalTestHarness.cjs");
+const root = path.resolve(__dirname, "..");
+const helper = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
+const connect = new Function("require", helper.slice(0, helper.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+(async () => {
+  process.env.NEXT_PUBLIC_CONVEX_URL = "https://fixture.invalid";
+  setMock("convex/browser", { ConvexHttpClient: class {
+    async query(ref, { token }) {
+      assert.equal(ref, "adminAuth.verify");
+      return { ok: token === "fixture" };
+    }
+  } });
+  const searchConsole = load("src/app/api/admin/search-console/route.ts");
+  const searchRequest = (token, days) => new NextRequest("https://fixture.invalid/api/admin/search-console", {
+    method: "POST",
+    body: JSON.stringify({ token, days }),
+  });
+  const oauthKeys = ["CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"].map(key => "GOOGLE_SEARCH_CONSOLE_" + key);
+  for (const key of oauthKeys) delete process.env[key];
+  assert.equal((await (await searchConsole.POST(searchRequest("fixture", 7))).json()).status, "not_configured");
+  for (const key of oauthKeys) process.env[key] = "fixture-test-credential";
+  let googleMode = "ready";
+  const googleCalls = [];
+  const nativeFetch = global.fetch;
+  global.fetch = async (target, options) => {
+    const url = new URL(target);
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return nativeFetch(target, options);
+    googleCalls.push(url.hostname);
+    if (url.hostname === "oauth2.googleapis.com") {
+      assert.equal(url.pathname, "/token");
+      assert.equal(options.body.get("grant_type"), "refresh_token");
+      if (googleMode === "offline") throw Error("offline");
+      if (googleMode === "rejected") return Response.json({ error: "invalid_grant" }, { status: 400 });
+      return Response.json({ access_token: "fixture-access-token" });
+    }
+    assert.equal(url.hostname, "www.googleapis.com");
+    assert.equal(url.pathname, "/webmasters/v3/sites/https%3A%2F%2Fdbcinemarentals.com%2F/searchAnalytics/query");
+    assert.equal(options.headers.Authorization, "Bearer fixture-access-token");
+    const query = JSON.parse(options.body);
+    assert.equal(query.type, "web");
+    assert.equal(query.dataState, "final");
+    if (googleMode === "malformed") return Response.json({ rows: [{}] });
+    if (googleMode === "empty") return Response.json({ responseAggregationType: "byProperty" });
+    const [dimension] = query.dimensions;
+    const key = dimension === "date" ? query.startDate : dimension === "query" ? "cinema camera rental" : "https://dbcinemarentals.com/gear";
+    if (googleMode === "zero") return Response.json({ rows: dimension === "date" ? [{keys:[key],clicks:0,impressions:0,ctr:0,position:0}] : [] });
+    const rows = [{ keys: [key], clicks: 4, impressions: 120, ctr: 4 / 120, position: 3 }];
+    if (dimension === "date") rows.push({ keys: [query.endDate], clicks: 0, impressions: 10, ctr: 0, position: 5 });
+    if (dimension === "date" && googleMode === "duplicate-day") rows.push({ ...rows[0] });
+    if (dimension === "date" && googleMode === "outside-range") rows.push({ ...rows[0], keys: ["2000-01-01"] });
+    if (dimension === "date" && googleMode === "invalid-day") rows.push({ ...rows[0], keys: [query.startDate + "T00:00:00Z"] });
+    if (dimension === "date" && googleMode === "fractional-count") rows[0].clicks = 0.6;
+    return Response.json({ rows });
+  };
+  assert.equal((await searchConsole.POST(searchRequest("not-admin", 7))).status, 401);
+  assert.deepEqual(googleCalls, []);
+  for (const [mode, reason] of [["rejected", "google_auth_failed"], ["offline", "google_auth_unavailable"]]) {
+    googleMode = mode;
+    googleCalls.length = 0;
+    const result = await searchConsole.POST(searchRequest("fixture", 7));
+    assert.equal(result.status, 502);
+    assert.deepEqual(await result.json(), { status: "error", reason });
+    assert.deepEqual(googleCalls, ["oauth2.googleapis.com"], "Never query search data with an OAuth error as the bearer token");
+  }
+  for (const invalid of ["malformed", "duplicate-day", "outside-range", "invalid-day", "fractional-count"]) {
+    googleMode = invalid;
+    const response = await searchConsole.POST(searchRequest("fixture", 7));
+    assert.equal(response.status, 502, `${invalid} must not produce misleading headline and chart totals`);
+    assert.deepEqual(await response.json(), { status: "error", reason: "google_search_unavailable" });
+  }
+  googleMode = "ready";
+  const result = await searchConsole.POST(searchRequest("fixture", 7));
+  assert.equal(result.headers.get("cache-control"), "private, no-store");
+  const googleReport = await result.json();
+  assert.equal(googleReport.series.length, 7);
+  assert.equal(googleReport.series[0].metrics.clicks, 4);
+  assert.equal(googleReport.series[1].metrics, null);
+  assert.equal(googleReport.series.at(-1).metrics.clicks, 0);
+  assert.equal(googleReport.summary.impressions, 130);
+  assert.deepEqual(googleReport.coverage,{reportedDays:2,requestedDays:7});
+  assert.equal(googleReport.summary.clicks, googleReport.series.reduce((sum, day) => sum + (day.metrics?.clicks ?? 0), 0), "Headline clicks reconcile with the displayed daily rows");
+  assert.equal(googleReport.summary.impressions, googleReport.series.reduce((sum, day) => sum + (day.metrics?.impressions ?? 0), 0), "Headline impressions reconcile with the displayed daily rows");
+  googleMode = "empty";
+  const emptyReport = await (await searchConsole.POST(searchRequest("fixture", 7))).json();
+  assert.equal(emptyReport.summary,null);
+  assert.deepEqual(emptyReport.coverage,{reportedDays:0,requestedDays:7});
+  googleMode = "zero";
+  const zeroReport = await (await searchConsole.POST(searchRequest("fixture", 7))).json();
+  assert.deepEqual(zeroReport.coverage,{reportedDays:1,requestedDays:7});
+  assert.equal(zeroReport.summary.clicks,0);
+  googleMode = "ready";
+
+  const report = {
+    authorized: true, purchases: 7, purchasesPartial: true, eventsPartial: true,
+    pageViews: 30, searchCount: 0, uniqueVisitors: 20, cartAdds: 19, gaffer: 0, noResults: 0, checkouts: 18, interest: 0,
+    top: [], searches: [], misses: [], pages: [], terms: [], tags: [],
+    series: [
+      {date:"2026-10-25",visitors:0,adds:0,coverage:"unavailable"},
+      {date:"2026-10-26",visitors:3,adds:2,coverage:"partial"},
+      {date:"2026-10-27",visitors:0,adds:0,coverage:"complete"},
+      {date:"2026-10-28",visitors:5,adds:2,coverage:"complete"},
+    ],
+    membership: { active: 0, new: 0, scheduledCancellations: 0, tiers: [] },
+    journey: {
+      unavailable: [], replacements: [], exitStages: [], checkoutSessions: 22, paymentHandoffs: 15, inactiveBeforePayment: 7,
+      observedAttempts: { checkoutSessions: 12, paymentHandoffs: 9, inactiveBeforePayment: 3, exitStages: [["Checkout opened",2],["Payment could not start",1]] },
+      legacySessions: { checkoutSessions: 10, paymentHandoffs: 6, inactiveBeforePayment: 4, exitStages: [["Checkout opened",4]] },
+    },
+  };
+  const mocks = {
+    "convex/react": `export const useQuery = reference => reference === "insights" ? ${JSON.stringify(report)} : undefined;`,
+    "@cvx/_generated/api": 'export const api = {analytics:{insights:"insights",cartDemand:"cartDemand"}};',
+  };
+  const bundle = await esbuild.build({
+    stdin: {
+      contents: `
+        import React from "react";
+        import {createRoot} from "react-dom/client";
+        import {AdminInsights} from "./src/components/admin/AdminInsights";
+        import {claimCheckoutAnalyticsAttempt} from "./src/lib/checkoutAnalyticsAttempt";
+        if (location.pathname === "/checkout-attempt-browser") {
+          const openerId = window.opener?.checkoutAttemptId;
+          const cloned = !!openerId && Object.values(sessionStorage).some(value => value.includes(openerId));
+          const attempt = claimCheckoutAnalyticsAttempt(sessionStorage, "guest", navigator.locks);
+          window.addEventListener("pagehide", attempt.release);
+          void attempt.id.then(id => {
+            window.checkoutAttemptId = id;
+            if (window.opener) window.opener.postMessage({ id, cloned }, location.origin);
+          });
+        } else {
+          createRoot(document.getElementById("root")).render(<AdminInsights token="fixture" onInventory={()=>{}}/>);
+        }
+      `,
+      resolveDir: root, loader: "tsx",
+    },
+    bundle: true, jsx: "automatic", platform: "browser", outdir: "/unused", write: false,
+    plugins: [{ name:"fixture", setup(build) {
+      build.onResolve({filter:/^(convex\/react|@cvx\/_generated\/api)$/}, args => ({path:args.path, namespace:"fixture"}));
+      build.onLoad({filter:/.*/, namespace:"fixture"}, args => ({contents:mocks[args.path]}));
+    }}],
+  });
+  const files = Object.fromEntries(bundle.outputFiles.map(file => ["/" + path.basename(file.path), file.text]));
+  const script = Object.keys(files).find(file => file.endsWith(".js"));
+  const css = Object.keys(files).find(file => file.endsWith(".css"));
+  const server = http.createServer(async (request, response) => {
+    if (files[request.url]) {
+      response.setHeader("Content-Type", request.url === script ? "text/javascript" : "text/css");
+      return response.end(files[request.url]);
+    }
+    if (request.url === "/api/admin/search-console") {
+      try {
+        const chunks = [];
+        for await (const chunk of request) chunks.push(chunk);
+        const { token, days } = JSON.parse(Buffer.concat(chunks).toString());
+        const result = await searchConsole.POST(searchRequest(token, days));
+        response.writeHead(result.status, Object.fromEntries(result.headers));
+        return response.end(await result.text());
+      } catch {
+        response.writeHead(500);
+        return response.end();
+      }
+    }
+    response.setHeader("Content-Type", "text/html");
+    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema Rentals Insights</title><style>body{margin:0;background:#111515;font-family:Arial,sans-serif}*{box-sizing:border-box}</style><link rel="stylesheet" href="${css}"><div id="root"></div><script>
+      URL.createObjectURL = blob => { window.exportedCsv = blob.text(); return "blob:fixture"; };
+      HTMLAnchorElement.prototype.click = function () { window.exportFilename = this.download; };
+    </script><script src="${script}"></script>`);
+  });
+  await new Promise(resolve => server.listen(0,"127.0.0.1",resolve));
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(),"dbc-insights-"));
+  const chrome = spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", [
+    "--headless=new","--no-sandbox","--disable-gpu","--disable-popup-blocking","--remote-debugging-port=0",`--user-data-dir=${profile}`,
+  ],{stdio:"ignore"});
+  let browser;
+  try {
+    let port;
+    for (let attempt=0;attempt<80&&!port;attempt++) {
+      try {port=fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0]} catch {await wait(50)}
+    }
+    assert(port);
+    process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
+    browser = await connect();
+    await browser.cmd("Page.enable");
+    const url = `http://127.0.0.1:${server.address().port}/admin`;
+    await browser.cmd("Page.navigate",{url});
+    for (let attempt=0;attempt<80&&!await browser.evaluate(`!!document.querySelector('[aria-label="Website insights"]')`);attempt++) await wait(50);
+    const panel = 'document.querySelector(\'[aria-label="Google Search Console performance"]\')';
+    const waitForSearch = async selector => {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        if (await browser.evaluate(`!!${panel}?.querySelector(${JSON.stringify(selector)})`)) return;
+        await wait(50);
+      }
+      assert.fail(`Search Console did not render ${selector}`);
+    };
+    await waitForSearch("[data-metric]");
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Totals cover 2 of 30 days. Google has gaps in this period.')`),true);
+    for (const width of [320,1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      const state = await browser.evaluate(`(() => {
+        const page=document.querySelector('[aria-label="Website insights"]');
+        const paid=[...page.querySelectorAll('span')].find(label=>label.textContent==='Paid bookings').parentElement;
+        const handoff=[...page.querySelectorAll('span')].find(label=>label.textContent==='Payment handoffs').parentElement;
+        const box=paid.getBoundingClientRect();
+        return {route:location.pathname,paid:paid.querySelector('strong').textContent,handoffs:handoff.querySelector('strong').textContent,
+          legacy:page.textContent.includes('Earlier browser-based estimates'),warning:page.textContent.includes('count may be incomplete'),fits:box.left>=0&&box.right<=innerWidth};
+      })()`);
+      assert.deepEqual(state,{route:"/admin",paid:"7",handoffs:"9",legacy:true,warning:true,fits:true});
+      const trend = await browser.evaluate(`(() => {
+        const panel=${panel};
+        const [clicks,impressions]=panel.querySelectorAll('[data-metric]');
+        const first=clicks.getBoundingClientRect(), second=impressions.getBoundingClientRect();
+        return {fits:first.left>=0 && second.right<=innerWidth, stacked:second.top>first.top,
+          missing:clicks.querySelectorAll('[data-missing]').length, counts:panel.textContent.includes('Peak 120'),
+          distinct:panel.textContent.includes('Crawler request counts are not connected to this panel')};
+      })()`);
+      assert.deepEqual(trend, { fits: true, stacked: width < 600, missing: 28, counts: true, distinct: true });
+      const traffic = await browser.evaluate(`(() => {
+        const chart=document.querySelector('[aria-label="Daily website traffic"]');
+        const rows=[...chart.querySelectorAll('tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent));
+        return {fits:chart.getBoundingClientRect().right<=innerWidth, rows, plot:[...chart.querySelectorAll('svg path')].map(path=>path.getAttribute('d')),
+          ticks:[...chart.querySelectorAll('svg text[y="178"]')].map(tick=>[tick.textContent.trim(),Math.round(Number(tick.getAttribute('x')))])};
+      })()`);
+      assert.equal(traffic.fits,true);
+      assert.deepEqual(traffic.rows,[
+        ["2026-10-25","No daily data"],["2026-10-26","Partial day"],["2026-10-27","0","0"],["2026-10-28","5","2"],
+      ]);
+      assert.equal(traffic.plot.length,2);
+      assert(traffic.plot.every(path=>/^M376\.\d+ 155 L550 /.test(path)),"Both trend lines start at the actual measured zero, after the omitted days");
+      assert.deepEqual(traffic.ticks,[["25 Oct",30],["26 Oct",203],["28 Oct",550]],"Date labels use the same positions as the daily observations");
+      if (process.env.DBC_INSIGHTS_EVIDENCE) {
+        await browser.evaluate(`(() => {
+          const traffic=document.querySelector('[aria-label="Daily website traffic"]');
+          traffic.querySelector('details').open=true;
+          traffic.scrollIntoView();
+        })()`);
+        const daily = await browser.cmd("Page.captureScreenshot", { format:"png" });
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE, `dbc-first-party-coverage-${width}.png`), Buffer.from(daily.data,"base64"));
+        await browser.evaluate(`${panel}.scrollIntoView()`);
+        const { data } = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE, `dbc-search-console-${width}.png`), Buffer.from(data, "base64"));
+        await browser.evaluate(`(() => {
+          const checkout = document.querySelector('[aria-label="Unmet demand and checkout journey"]');
+          const legacy = checkout.querySelector('details');
+          legacy.open = true;
+          (innerWidth < 600 ? legacy.closest('section') : checkout).scrollIntoView();
+        })()`);
+        const checkout = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE, `dbc-checkout-analytics-${width}.png`), Buffer.from(checkout.data, "base64"));
+      }
+    }
+    await browser.evaluate(`${panel}.querySelector('summary').focus()`);
+    await browser.cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+    await browser.cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    assert.deepEqual(await browser.evaluate(`(() => {
+      const details=${panel}.querySelector('details');
+      const rows=details.querySelectorAll('tbody tr');
+      return {open:details.open, days:rows.length, missing:rows[1].lastElementChild.textContent,
+        zero:rows[rows.length-1].querySelector('td').textContent};
+    })()`), { open: true, days: 30, missing: "No data from Google", zero: "0" });
+    await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Export report')).click()`);
+    const csv = await browser.evaluate("window.exportedCsv");
+    assert.match(csv, /"Summary","Paid bookings","7",""/);
+    assert.match(csv, /"Coverage","Paid bookings","Partial: latest 10,000 payment records only",""/);
+    assert.match(csv, /"Daily coverage","2026-10-25","No daily data",""/);
+    assert.match(csv, /"Daily coverage","2026-10-26","Partial day",""/);
+    assert.match(csv, /"Daily visitors","2026-10-27","0",""/);
+    assert.doesNotMatch(csv, /"Daily visitors","2026-10-2[56]"/);
+    assert.match(csv, /"Checkout attempts","Payment handoffs","9",""/);
+    assert.match(csv, /"Earlier browser-based checkout estimates","Payment handoffs","6",""/);
+    assert.doesNotMatch(csv, /"Summary","Paid bookings","9",""/);
+    assert.equal(await browser.evaluate("window.exportFilename"),"db-cinema-insights-30days.csv");
+    googleMode = "empty";
+    await browser.evaluate(`${panel}.querySelector('button').click()`);
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`${panel}.textContent.includes('Google returned no daily data')`); attempt++) await wait(50);
+    assert.equal(await browser.evaluate(`${panel}.textContent.split('Google returned no daily data').length - 1`), 1);
+    assert.equal(await browser.evaluate(`!!${panel}.querySelector('[data-metric]')`), false);
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Headline totals are unavailable')`),true);
+    assert.deepEqual(await browser.evaluate(`[...${panel}.querySelectorAll('strong')].slice(0,4).map(node=>node.textContent)`),['—','—','—','—']);
+    googleMode = "zero";
+    await browser.evaluate(`${panel}.querySelector('button').click()`);
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`${panel}.textContent.includes('Totals cover 1 of 30 days')`); attempt++) await wait(50);
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Totals cover 1 of 30 days')`),true);
+    assert.equal(await browser.evaluate(`${panel}.querySelector('strong').textContent`),'0','An explicitly reported zero remains zero');
+    await browser.cmd("Page.navigate", { url: new URL("/checkout-attempt-browser", url).href });
+    const awaitValue = async expression => {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const value = await browser.evaluate(expression);
+        if (value) return value;
+        await wait(50);
+      }
+      assert.fail(`Checkout-attempt browser did not produce ${expression}`);
+    };
+    const attemptId = await awaitValue("window.checkoutAttemptId");
+    const loaded = await browser.evaluate("performance.timeOrigin");
+    assert.match(attemptId, /^checkout-attempt:/);
+    await browser.evaluate(`(() => {
+      addEventListener("message", event => { if (event.origin === location.origin) window.childAttempt = event.data; }, {once:true});
+      window.checkoutChild = open("/checkout-attempt-browser");
+    })()`);
+    const childAttempt = await awaitValue("window.childAttempt");
+    assert.equal(childAttempt.cloned, true, "Opening a second same-origin window copied the first tab's session storage");
+    assert.notEqual(childAttempt.id, attemptId, "A copied store cannot steal the live tab's attempt ID");
+    await browser.evaluate("window.checkoutChild.close()");
+    await browser.cmd("Page.reload");
+    await awaitValue(`performance.timeOrigin !== ${loaded} && window.checkoutAttemptId`);
+    assert.equal(await browser.evaluate("window.checkoutAttemptId"), attemptId, "Reload kept the original tab's attempt");
+  } finally {
+    browser?.close();
+    if (chrome.exitCode===null) {
+      const exited = new Promise(resolve=>chrome.once("exit",resolve));
+      chrome.kill();
+      await exited;
+    }
+    server.close();
+    global.fetch = nativeFetch;
+    await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:20,retryDelay:100});
+  }
+  console.log("PASS paid bookings and CSV coverage, admin-only Search Console, authentication failures, distinct search and crawler figures, zero/missing days, daily chart and keyboard table at 320px and 1440px, cloned checkout tabs and same-tab reload.");
+})().catch(error=>{console.error(error);process.exitCode=1;});

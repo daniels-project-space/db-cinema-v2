@@ -4,7 +4,7 @@ import React, {useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
 import {options} from '../../convex/liveRecommendations';
 import {forContext} from '../../convex/recommendations';
-import {forCart as availabilityForCart} from '../../convex/availability';
+import {forCart as availabilityForCart, forCartLines as availabilityForCartLines} from '../../convex/availability';
 import {quote as rentalQuote} from '../../shared/rentalPricing';
 import {rentalPricingDays} from '../../shared/rentalDuration';
 import {planCartAdditions} from '../../shared/cartAdditions';
@@ -46,16 +46,25 @@ const ctx={db:{get:async(id:any)=>records.get(String(id))??null,query:(table:str
 put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({checkedAt:Date.now()}),lastSyncedAt:Date.now()});
 let queryDelay=0,extensionUnavailable=false,availabilityVersion=0,changeStockDuringQuote=false,disableListingDuringQuote=false,corruptNextQuote=false,pauseStock=0,stockPaused=false,resumeStock:(()=>void)|null=null;
 async function runFixtureQuery(path:any,args:any){
- if(String(path)==='availability.forCart'&&extensionUnavailable&&args.items.some((item:any)=>item.end>Date.parse(end+'T00:00:00Z')))
-  return Object.fromEntries(args.items.map((item:any)=>[String(item.listingId),{available:0,demanded:1,ok:false}]));
- const handler=String(path)==='liveRecommendations.options'?(options as any).handler:String(path)==='recommendations.forContext'?(forContext as any).handler:String(path)==='availability.forCart'?(availabilityForCart as any).handler:null;
+ if (String(path) === 'settings.get') return {rentalCheckoutEnabled:true,checkoutEnabled:true};
+ const isLineStock = String(path) === 'availability.forCartLines';
+ if ((String(path) === 'availability.forCart' || isLineStock) && extensionUnavailable &&
+   args.items.some((item:any) => item.end > Date.parse(end + 'T00:00:00Z'))) {
+   const lines = args.items.map(() => ({available:0,demanded:1,ok:false}));
+   const grouped = Object.fromEntries(args.items.map((item:any,index:number) => [String(item.listingId),lines[index]]));
+   return isLineStock ? {grouped,lines} : grouped;
+ }
+ const handler = String(path) === 'liveRecommendations.options' ? (options as any).handler
+   : String(path) === 'recommendations.forContext' ? (forContext as any).handler
+   : String(path) === 'availability.forCart' ? (availabilityForCart as any).handler
+   : isLineStock ? (availabilityForCartLines as any).handler : null;
  if(!handler)throw Error('Unexpected fixture query '+String(path));
  return handler(ctx,args);
 }
 export function useFixtureQuery(path:any,args:any){
  useSyncExternalStore(subscribe,()=>version,()=>version);
  if(args==='skip')return undefined;
- const versionKey=String(path)==='availability.forCart'?availabilityVersion:dbVersion;
+ const versionKey=String(path).startsWith('availability.forCart')?availabilityVersion:dbVersion;
  const key=String(path)+JSON.stringify(args)+':'+versionKey;
  if(!cache.has(key)){
   cache.set(key,{value:undefined});
@@ -63,7 +72,7 @@ export function useFixtureQuery(path:any,args:any){
  }
  return cache.get(key).value;
 }
-export function useFixtureConvex(){return {query:async(path:any,args:any)=>{if(String(path)==='availability.forCart'&&pauseStock>0&&--pauseStock===0){stockPaused=true;await new Promise<void>(resolve=>{resumeStock=resolve;});stockPaused=false;}return runFixtureQuery(path,args);}};}
+export function useFixtureConvex(){return {query:async(path:any,args:any)=>{if(String(path).startsWith('availability.forCart')&&pauseStock>0&&--pauseStock===0){stockPaused=true;await new Promise<void>(resolve=>{resumeStock=resolve;});stockPaused=false;}return runFixtureQuery(path,args);}};}
 export function useFixtureAction(path:any){
  if(String(path)!=='checkout.priceQuote')throw Error('Unexpected fixture action '+String(path));
  return async(args:any)=>{

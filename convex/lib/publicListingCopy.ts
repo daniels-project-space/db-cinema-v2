@@ -5,6 +5,10 @@ import {
 } from "../../shared/verifiedRentalCopy";
 import { isMarketingOnly } from "./marketingInventory";
 
+export function publicListingVisible(listing: { active?: boolean; suppressed?: boolean }) {
+  return !!listing.active && !listing.suppressed;
+}
+
 /**
  * Public copy is derived from the current catalog row and any exact,
  * owner-confirmed gimbal component it shares. The indexed lookup is bounded;

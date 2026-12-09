@@ -50,8 +50,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Rental price"] button')`);attempt++)await wait(50);
     await client.evaluate(`window.holdAction=true;const button=document.querySelector('[aria-label="Rental price"] button');button.click();button.click()`);await wait(50);assert.equal(await client.evaluate('window.calls.length'),1,'Repeated immediate clicks cannot create a second acceptance');assert.match(await client.evaluate('document.body.innerText'),/Checking payment…/);assert.deepEqual(await client.evaluate('window.calls[0]'),{ref:'rentalPricePayments.accept',args:{token:'renter-token',id:'proposal-1',expectedNewTotal:125,expectedDelta:25}});await client.evaluate(`window.finishAction({applied:true})`);await wait(50);assert.match(await client.evaluate('document.body.innerText'),/Payment confirmed and rental price updated/);
     await client.evaluate(`window.rows=[];window.update()`);await wait(50);assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Rental price"]')`),true,'existing notice remains visible');
-    await client.evaluate(`window.rows=[{id:'old-applied',status:'applied',newTotal:125,delta:25}];window.update()`);await wait(50);
+    await client.evaluate(`window.rows=[{id:'old-applied',status:'applied',newTotal:125,delta:25,invoiceReview:'Fixture private invoice issue'}];window.update()`);await wait(50);
     assert.match(await client.evaluate(`document.querySelector('[aria-label="Rental price"]').innerText`),/Price adjustment applied · rental total at that time £125\.00/,'A historical price adjustment must not claim its snapshot is the current rental total');
+    assert.doesNotMatch(await client.evaluate('document.body.innerText'), /Supplementary invoice review|Fixture private invoice issue/);
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Rental price"] button')`);attempt++)await wait(50);
     await client.evaluate(`window.holdAction=true;document.querySelector('[aria-label="Rental price"] button').click()`);await wait(50);
@@ -105,6 +106,18 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.match(await client.evaluate('document.body.innerText'),/refund completion is not guaranteed/i,'A check does not claim that funds were returned');
     assert(await client.evaluate('document.documentElement.scrollWidth<=320'),'Recovery controls fit mobile width');
     fs.writeFileSync('/tmp/dbc-rental-price-recoveries-320.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+    await client.evaluate(`window.calls=[];window.historyData={results:[
+      {id:'invoice-review',status:'applied',delta:25,newTotal:125,createdAt:Date.UTC(2030,0,1),invoiceReview:'Original invoice evidence unavailable'},
+      {id:'past-with-invoice',status:'applied',delta:15,newTotal:100,createdAt:Date.UTC(2029,11,15)}
+    ],status:'Exhausted'};window.updateHistory()`);await wait(50);
+    const collapsedReview = await client.evaluate(`[...document.querySelectorAll('summary')].find(summary=>summary.textContent.includes('Supplementary invoice review'))?.textContent`);
+    assert.match(collapsedReview ?? '', /Supplementary invoice review\s+1/);
+    assert.doesNotMatch(await client.evaluate('document.body.innerText'), /Original invoice evidence unavailable/);
+    await client.evaluate(`[...document.querySelectorAll('summary')].find(summary=>summary.textContent.includes('Supplementary invoice review')).click()`);
+    assert.match(await client.evaluate('document.body.innerText'), /£25\.00 · 01\/01\/2030\s+Original invoice evidence unavailable/);
+    assert.equal(await client.evaluate('window.calls.length'), 0, 'Reading the invoice issue does not retry payment or change the booking');
+    assert(await client.evaluate('document.documentElement.scrollWidth<=320'), 'Invoice review fits a narrow control rail');
+    fs.writeFileSync('/tmp/dbc-rental-price-invoice-review-320.png',Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
     await client.evaluate(`window.calls=[];window.historyData={results:[],status:'Exhausted'};window.previewData={current:100,newTotal:125,delta:25,direction:'increase',snapshot:'price-snapshot'};window.updateHistory();window.update()`);await wait(50);
     await client.evaluate(`(()=>{const input=document.querySelector('[aria-label="New rental total"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'125');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);await wait(50);
     await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review price change').click()`);await wait(50);

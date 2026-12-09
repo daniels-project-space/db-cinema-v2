@@ -56,8 +56,12 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  const pending=put('rental_additions',{bookingId:booking._id,status:'withdrawn',paymentIntentId:'pi_unapplied',securityCharge:10});
  await assert.rejects(reviews.submitNative.handler(ctx,args),/fully settled/,'changed payment sources invalidate prior receipt');await db.delete(pending._id);await actions.checkEligibility.handler(ctx,args);
  await reviews.submitNative.handler(ctx,args);await assert.rejects(reviews.submitNative.handler(ctx,args),/already/);
+ const persistedTitle = 'Sony FX3 Camera Kit | Tags: video, camera, filmmaking';
+ const taggedReview = tables.get('reviews').find(row=>row.verifiedBookingId===booking._id);
+ await db.patch(taggedReview._id,{product:persistedTitle});
  let moderation=await reviews.adminPendingNative.handler(ctx,{token:'invalid'});assert.equal(moderation.authorized,false);assert.equal(moderation.items.length,0,'pending review content is hidden from non-admin callers');
  moderation=await reviews.adminPendingNative.handler(ctx,{token:'review-admin-test'});assert.equal(moderation.authorized,true);assert.equal(moderation.items.length,1);assert.equal(moderation.items[0].text,args.text);
+ assert.equal(moderation.items[0].product,'Sony FX3 Camera Kit','Moderation shows a clean title for a saved legacy review');
  let pendingReview=tables.get('reviews').find(row=>row.verifiedBookingId===booking._id);assert.equal(pendingReview.moderationStatus,'pending');assert.equal(pendingReview.published,false);
  assert.equal((await reviews.listPublished.handler(ctx,{})).length,0,'submitted renter text stays out of every public feed until an admin approves it');
  assert.equal((await reviews.listNativePublished.handler(ctx,{limit:50})).length,0,'the renter carousel excludes unmoderated text');
@@ -66,6 +70,9 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  await db.patch(booking._id,{depositKept:1});await assert.rejects(reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:pendingReview._id,decision:'approve'}),/no longer eligible/,'approval rechecks the latest settlement instead of trusting the submission snapshot');
  await db.patch(booking._id,{depositKept:0});await reviews.moderateNative.handler(ctx,{token:'review-admin-test',reviewId:pendingReview._id,decision:'approve'});
  let carousel=await reviews.listPublished.handler(ctx,{});assert.equal(carousel[0].authorImage,null,'A profile photo stays private unless the renter opts in');assert.equal(carousel[0].rating,5);
+ assert.equal(carousel[0].product,'Sony FX3 Camera Kit','Mixed carousel omits historical search tags');
+ assert.equal((await reviews.listNativePublished.handler(ctx,{}))[0].product,'Sony FX3 Camera Kit','Native carousel uses the same clean title');
+ assert.equal(taggedReview.product,persistedTitle,'The saved review title remains intact');
  const nativeCarousel=await reviews.listNativePublished.handler(ctx,{limit:50});assert.equal(nativeCarousel.length,1);assert.equal(nativeCarousel[0]._id,carousel[0]._id);assert.equal(nativeCarousel[0].source,'native','The live renter carousel selects moderated website reviews');assert.equal(nativeCarousel[0].authorImage,null);assert.equal(nativeCarousel[0].incentivized,false);assert.equal(nativeCarousel[0].encoreReward,false);
  const submittedReview=tables.get('reviews').find(row=>row.verifiedBookingId===booking._id);assert.equal(submittedReview.authorImagePublic,false,'Public photo consent defaults off');assert.equal(submittedReview.moderationStatus,'approved');assert.equal(submittedReview.published,true);assert.equal(submittedReview.incentivized,false,'An ordinary honest review has no undisclosed incentive');
  assert.equal(account.loyaltyLevel,0,'A review for an ineligible rental does not grant Encore progress');assert.equal(account.loyaltyPolicyVersion,'reviewed-clean-completed-rental-earned-v6','Review submission records the current reviewed-rental policy');
@@ -98,13 +105,15 @@ const old=process.env.STRIPE_SECRET_KEY,oldAdmin=process.env.ADMIN_TOKEN;process
  assert.equal(reviewIncentiveDisclosure({incentivized:false}), null);
  const incentiveOnlyStats=await reviews.stats.handler(ctx,{});assert.equal(incentiveOnlyStats.count,2);assert.equal(incentiveOnlyStats.average,5,'Encore-only reviews count toward the real rating; unrelated incentivized reviews stay excluded');
  // Import dates must not crowd verified website reviews out of the homepage.
- for(let i=0;i<100;i++)put('reviews',{source:'hygglo',published:true,sourceRatingVerified:true,sourceRating:5,sourcePhotoVerified:true,author:'Imported '+i,authorImage:'https://hygglo.imgix.net/profile-'+i+'.jpg',rating:5,text:'A genuine imported rental review.',date:Date.now()+i+10000});
+ for(let i=0;i<100;i++)put('reviews',{source:'hygglo',published:true,sourceRatingVerified:true,sourceRating:5,sourcePhotoVerified:true,author:'Imported '+i,authorImage:'https://hygglo.imgix.net/profile-'+i+'.jpg',rating:5,text:'A genuine imported rental review.',product:'Cinema Camera — keywords: cinema, hire',date:Date.now()+i+10000});
  put('reviews',{source:'hygglo',published:true,author:'Unverified imported review',authorImage:'https://hygglo.imgix.net/profile-unverified.jpg',rating:5,text:'This source rating was never confirmed.',date:Date.now()+50000});
  put('reviews',{source:'native',published:true,author:'Second website reviewer',authorAccountId:foreign._id,authorImagePublic:true,rating:2,text:'A verified rental with useful critical feedback.',date:1});
  await db.patch(foreign._id,{googleAvatarUrl:'https://profiles.test/second.jpg'});
  put('reviews',{source:'native',published:false,author:'Unpublished',rating:5,text:'This review must not appear.',date:Date.now()+999999});
  const mixed=await reviews.listPublished.handler(ctx,{limit:18});assert.equal(mixed.length,18);assert.equal(mixed[0].source,'native');assert.equal(mixed[1].source,'hygglo');assert.equal(mixed[2].source,'hygglo');assert.equal(mixed[3].source,'native');assert.equal(mixed[3].rating,2,'critical website feedback uses the same selection');assert.equal(mixed[3].authorImage,'https://profiles.test/second.jpg','An opted-in Google profile photo can appear in a public review');assert(!mixed.some(r=>r.author==='Unpublished'));assert(!('authorAccountId' in mixed[0])&&!('verifiedBookingId' in mixed[0]),'public cards contain no private identifiers');
  const highlights=await reviews.listVerifiedHyggloHighlights.handler(ctx,{limit:100});assert.equal(highlights.length,100);assert(highlights.every(r=>r.rating===5&&r.authorImage.startsWith('https://hygglo.imgix.net/')&&r.text.length>8));assert(!highlights.some(r=>r.author==='Unverified imported review'));
+ assert.equal(highlights[0].product,'Cinema Camera','Imported review cards use the same presentation rule');
+ assert.equal(mixed[1].product,'Cinema Camera','Imported titles are clean in the homepage mixed feed too');
  assert.equal((await reviews.listVerifiedHyggloHighlights.handler(ctx,{limit:101})).length,100,'the homepage caps the showcase at 100 verified source reviews');
  const aggregate=await reviews.stats.handler(ctx,{});assert.equal(aggregate.count,103,'the aggregate includes linked Encore reviews and verified imports, excluding the unrelated historical incentive');assert.equal(aggregate.average,4.97,'the ordinary score includes an incentivized Encore review because every rating counts equally');
  for(let i=0;i<45;i++)put('reviews',{source:'hygglo',published:true,author:`Short imported ${i}`,rating:5,text:'short',date:Date.now()+60000+i});

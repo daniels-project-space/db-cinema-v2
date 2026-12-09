@@ -40,7 +40,7 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
   return (
-    <div className="spot gradient-border rounded-2xl p-4 sm:p-5">
+    <div className={`spot gradient-border rounded-2xl p-4 sm:p-5 ${touchFriendly ? "max-sm:px-2" : ""}`}>
       <div className="mb-3 flex items-center justify-between">
         <button
           onClick={() => onMonthChange(new Date(y, m - 1, 1))}
@@ -63,13 +63,13 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
         </button>
       </div>
 
-      <div className="grid grid-cols-7 gap-1 text-center font-mono text-[10px] uppercase tracking-wider text-white/30">
+      <div className={`grid grid-cols-7 text-center font-mono text-[10px] uppercase tracking-wider text-white/30 ${touchFriendly ? "sm:gap-1" : "gap-1"}`}>
         {WEEKDAYS.map((w) => (
           <div key={w} className="py-1">{w}</div>
         ))}
       </div>
 
-      <div className={`mt-1 grid grid-cols-7 ${touchFriendly ? "-mx-7 gap-0 sm:mx-0 sm:gap-1" : "gap-1"}`}>
+      <div className={`mt-1 grid grid-cols-7 ${touchFriendly ? "sm:gap-1" : "gap-1"}`}>
         {cells.map((d, i) => {
           if (d === null) return <div key={i} />;
           const dayIso = iso(y, m, d);
@@ -84,9 +84,9 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
           const disabled = isPast || (!allowUnavailable && (checking || isBlocked || crossesBlocked));
 
           let cls =
-            `relative ${touchFriendly ? "h-11 min-w-[44px] sm:h-9" : "h-9"} rounded-lg text-sm transition-all duration-200 flex items-center justify-center tabular-nums `;
+            `relative ${touchFriendly ? "h-11 min-w-0 sm:h-9" : "h-9"} rounded-lg text-sm transition-all duration-200 flex items-center justify-center tabular-nums `;
           if (isStart || isEnd)
-            cls += "accent-glow bg-accent-500 text-white font-semibold scale-[1.04] ";
+            cls += `accent-glow bg-accent-500 text-white font-semibold ${touchFriendly ? "sm:scale-[1.04]" : "scale-[1.04]"} `;
           else if (rangeBlocked || (allowUnavailable && (isBlocked || crossesBlocked))) cls += "bg-rec-500/20 text-amber-200 hover:bg-rec-500/30 cursor-pointer ";
           else if (inRange) cls += "bg-accent-500/20 text-accent-200 ";
           else if (checking && !allowUnavailable) cls += "text-white/35 cursor-wait ";

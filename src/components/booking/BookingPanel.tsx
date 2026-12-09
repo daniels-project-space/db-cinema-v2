@@ -141,43 +141,44 @@ export function BookingPanel({
   const startMs = start ? dayMs(start) : 0;
   const endMs = end ? dayMs(end) : 0;
   const nextEnd = end ? addDaysIso(end, 1) : null;
-  const durationExtensionItems = start && end && nextEnd && validOrder && days > 0 &&
-    !listing.marketingOnly && listing.bookable !== false
-    ? [
-        ...cart.items.map(item => ({ listingId: item.listingId as any, start: dayMs(item.start), end: dayMs(item.end), pickupTime: item.pickupTime, returnTime: item.returnTime })),
-        { listingId: listing._id as any, start: startMs, end: dayMs(nextEnd) },
-      ]
-    : null;
+  const kitFull = cart.items.length >= 100;
+  const stockInputs = cart.items.map(item => ({
+    listingId: item.listingId as any,
+    start: dayMs(item.start),
+    end: dayMs(item.end),
+    pickupTime: item.pickupTime,
+    returnTime: item.returnTime,
+  }));
+  const canCheckSelection = !!start && !!end && validOrder && !kitFull && !listing.marketingOnly;
   const durationExtensionAvailability = useQuery(
-    api.availability.forCart,
-    durationExtensionItems ? { items: durationExtensionItems } : "skip",
+    api.availability.forCartLines,
+    canCheckSelection && nextEnd && listing.bookable !== false
+      ? { items: [...stockInputs, { listingId: listing._id as any, start: startMs, end: dayMs(nextEnd) }] }
+      : "skip",
   );
-  const canExtendDuration = !!nextEnd && durationExtensionAvailability?.[listing._id]?.ok === true &&
-    cart.items.every(item => durationExtensionAvailability?.[String(item.listingId)]?.ok === true);
+  const extensionState = stockDisplayState(durationExtensionAvailability?.lines.at(-1));
+  const canExtendDuration = extensionState === "available";
   const threeDayQuote = days === 2 ? computeQuote(listing.pricing, 3) : null;
   const thirdDayCost = threeDayQuote && q ? Math.round((threeDayQuote.total - q.total) * 100) / 100 : null;
-  // evaluate the PROSPECTIVE cart (everything already in the kit + one more of
-  // this listing) so shared physical units across different bundles are counted
-  const prospective =
-    start && end
-      ? [
-          ...cart.items.map((i) => ({ listingId: i.listingId as any, start: dayMs(i.start), end: dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime })),
-          { listingId: listing._id as any, start: startMs, end: endMs },
-        ]
-      : [];
+  const thirdDayPrice = thirdDayCost === null ? "" : thirdDayCost > 0
+    ? `£${formatRate(thirdDayCost)} more`
+    : thirdDayCost < 0 ? `£${formatRate(-thirdDayCost)} less` : "the same price";
+  // Keep the entire basket as stock input. Use the result for this candidate
+  // so an unavailable rental in a different period cannot hide this offer.
   const fit = useQuery(
-    api.availability.forCart,
-    start && end && validOrder && !listing.marketingOnly ? { items: prospective } : "skip",
+    api.availability.forCartLines,
+    canCheckSelection
+      ? { items: [...stockInputs, { listingId: listing._id as any, start: startMs, end: endMs }] }
+      : "skip",
   );
-  const cand: any = fit ? (fit as any)[listing._id] : undefined;
-  const candidateState = stockDisplayState(cand);
+  const candidateState = stockDisplayState(fit?.lines.at(-1));
   // Marketing requests are recorded by cart.add; the basket checks stock and
   // offers replacements before checkout rather than blocking demand collection.
   const needsRequestReview = !!(listing.marketingOnly || listing.bookable === false || candidateState === "unavailable" || candidateState === "kit-limit");
   const minimumDays = listing.minimumRentalDays ?? 1;
   const validMinimum = Number.isSafeInteger(minimumDays) && minimumDays > 0;
   const meetsMinimum = validMinimum && days >= minimumDays;
-  const canAdd = !!(start && end && q && validOrder && meetsMinimum && (listing.marketingOnly || listing.bookable !== false));
+  const canAdd = !!(start && end && q && validOrder && meetsMinimum && !kitFull && (listing.marketingOnly || listing.bookable !== false));
 
   async function addToKit() {
     if (!canAdd || !q || !start || !end || addPending.current) return;
@@ -249,7 +250,7 @@ export function BookingPanel({
           ))}
         </div>
 
-        {demand >= 120 && (
+        {demand >= 120 && !listing.marketingOnly && (
           <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300">
             In demand — book early to lock your dates
           </div>
@@ -281,16 +282,17 @@ export function BookingPanel({
                   <div className="inline-flex items-center gap-2">
                     <button type="button" data-testid="booking-duration-decrease" aria-label="Remove one rental day" onClick={() => days > 1 && onEndChange(addDaysIso(end, -1))} disabled={days <= 1} className="grid h-8 w-8 place-items-center rounded-full border border-white/10 text-base text-white/75 transition hover:border-accent-300/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-35">−</button>
                     <span className="min-w-14 text-center text-xs font-medium text-white/80">{days} day{days === 1 ? "" : "s"}</span>
-                    <button type="button" data-testid="booking-duration-increase" aria-label={days === 2 && thirdDayCost !== null && threeDayQuote ? `Add one day for £${formatRate(thirdDayCost)}, save £${formatRate(threeDayQuote.saved)}` : "Add one rental day"} onClick={() => nextEnd && canExtendDuration && onEndChange(nextEnd)} disabled={!canExtendDuration} className="grid h-8 w-8 place-items-center rounded-full border border-accent-200/25 bg-accent-200/[.08] text-base text-accent-100 transition hover:bg-accent-200/[.16] disabled:cursor-not-allowed disabled:opacity-35">+</button>
+                    <button type="button" data-testid="booking-duration-increase" aria-label={thirdDayPrice ? `Add one day for ${thirdDayPrice}` : "Add one rental day"} onClick={() => nextEnd && canExtendDuration && onEndChange(nextEnd)} disabled={!canExtendDuration} className="grid h-8 w-8 place-items-center rounded-full border border-accent-200/25 bg-accent-200/[.08] text-base text-accent-100 transition hover:bg-accent-200/[.16] disabled:cursor-not-allowed disabled:opacity-35">+</button>
                   </div>
                 </div>
                 {days === 2 && threeDayQuote && thirdDayCost !== null && (
                   <p className="mt-2 border-t border-white/[.07] pt-2 text-[11px] leading-4 text-white/65" role="status" data-testid="booking-third-day-offer">
-                    {durationExtensionAvailability === undefined
-                      ? "Checking the extra day…"
+                    {kitFull ? "Your kit has reached its item limit."
+                      : extensionState === "checking" ? "Checking the extra day…"
+                      : extensionState === "unknown" ? <>Stock check needs a refresh. <button type="button" className="underline text-accent-300" onClick={() => void calendarStock.retry()}>Retry</button></>
                       : canExtendDuration
-                        ? <>Add one day for <span className="font-medium text-white">£{formatRate(thirdDayCost)} more</span> and save <span className="font-medium text-emerald-200">£{formatRate(threeDayQuote.saved)}</span> on the 3-day rate.</>
-                        : "The full kit can’t be extended by one day on these dates. Try another date or adjust your kit."}
+                        ? <>Add one day for <span className="font-medium text-white">{thirdDayPrice}</span>{threeDayQuote.saved > 0 && <> and save <span className="font-medium text-emerald-200">£{formatRate(threeDayQuote.saved)}</span> on the 3-day rate</>}.</>
+                        : "This item can’t be extended by one day on these dates."}
                   </p>
                 )}
               </div>
@@ -325,6 +327,8 @@ export function BookingPanel({
           <div className="mt-3 flex justify-center text-xs">
             {!validOrder ? (
               <span className="text-amber-200">Choose a valid date range.</span>
+            ) : kitFull ? (
+              <span className="text-amber-200">Your kit has reached its item limit.</span>
             ) : fit === undefined || !calendarStock.ready ? (
               <span className="text-white/30">{calendarStock.refreshRequired ? <>Stock check needs a refresh. <button type="button" className="underline text-accent-300" onClick={() => void calendarStock.retry()}>Retry</button></> : "Checking availability…"}</span>
             ) : candidateState === "checking" ? (
@@ -358,15 +362,15 @@ export function BookingPanel({
           data-testid="booking-add-to-kit"
           className="btn-primary mt-5 w-full py-3"
         >
-          {adding ? "Adding…" : !start || !end ? "Choose rental dates" : needsRequestReview && !listing.marketingOnly ? "Add request to kit" : "Add to kit"}
+          {adding ? "Adding…" : !start || !end ? "Choose rental dates" : kitFull ? "Kit full" : needsRequestReview && !listing.marketingOnly ? "Add request to kit" : "Add to kit"}
         </button>
         {addError && <p role="alert" className="mt-3 text-center text-sm text-amber-200">{addError}</p>}
 
-        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/40">
+        {!listing.marketingOnly && <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/40">
           <span>✓ Delivered across London</span>
-              <span>✓ Security terms shown before payment</span>
+          <span>✓ Security terms shown before payment</span>
           <span>✓ Pro-checked gear</span>
-        </div>
+        </div>}
       </div>
     </div>
   );

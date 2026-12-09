@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 const sent = [], scheduled = [];
+const changeEmailJobs = () => scheduled.filter(([, operation]) => operation === "notify.changeEmail");
 setMock("./lib/rentalChat", { ...load("convex/lib/rentalChat.ts"), postRentalMessage: async (_ctx, message) => sent.push(message) });
 const mail = [];
 setMock("./lib/mailer", { sendMail: async (_ctx, message) => mail.push(message), OWNER_EMAIL: "owner@example.invalid" });
@@ -34,13 +35,13 @@ async function complete(booking) {
   assert.equal(sent[1].accountId, previousMailbox._id, "legacy unlinked bookings retain email-based ownership");
   await complete(missing);
   assert.equal(sent.length, 2, "a deleted linked account never falls back to a reused email address");
-  assert.equal(scheduled.length, 3, "email jobs use the independently ownership-checked recipient lookup");
+  assert.equal(changeEmailJobs().length, 3, "email jobs use the independently ownership-checked recipient lookup");
   const changed = put("bookings", { accountId: previousMailbox._id, guestEmail: previousMailbox.email });
   const bound = put("rental_refunds", { bookingId: changed._id, expectedAccountId: owner._id, amountPence: 500, reason: "Equipment change", status: "prepared", allocations: [{ paymentIntentId: "pi_changed", amountPence: 500 }] });
   await operations.recordRefundPart.handler(ctx, { id: bound._id, paymentIntentId: "pi_changed", stripeRefundId: "re_changed", status: "succeeded" });
   assert.equal((await db.get(bound._id)).status, "succeeded", "The bank receipt is recorded despite the changed owner");
   assert.equal(sent.length, 2, "A bound refund notice is not sent to the replacement account");
-  assert.equal(scheduled.length, 3, "No customer email is scheduled for a changed owner");
+  assert.equal(changeEmailJobs().length, 3, "No customer email is scheduled for a changed owner");
   assert((await db.query("admin_notifications").collect()).some(row => row.eventKey === `refund-owner-changed:${bound._id}`), "An admin is alerted to check contact details");
   const preparedBooking = put("bookings", { accountId: owner._id, guestEmail: owner.email, status: "confirmed", stripePaymentIntentId: "pi_new", total: 20, depositAmount: 0 });
   const prepared = await operations.prepareRefund.handler(ctx, { token: process.env.ADMIN_TOKEN, bookingId: preparedBooking._id, requestId: "fixture-owner-refund-001", amountPence: 500, reason: "Rental refund" });

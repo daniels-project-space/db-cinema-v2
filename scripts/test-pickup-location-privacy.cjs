@@ -6,6 +6,7 @@ const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 const {
   TRAFALGAR_PICKUP_ADDRESS,
   TRAFALGAR_PICKUP_AREA,
+  LEO_SUPPORT_PHONE,
   gafferPickupDisclosureInstruction,
   redactPickupDisclosureText,
 } = load("shared/pickupLocation.ts");
@@ -62,6 +63,14 @@ async function main() {
   const publicSettings = await settings.get.handler({ db }, {});
   assert.equal("businessAddress" in publicSettings, false, "public settings never expose the configured exact address");
   const settingsRow = await db.query("settings").first();
+  const billingAddress = "8 Billing Fixture Road, London SW1A 1AA";
+  await db.patch(settingsRow._id, {businessAddress: billingAddress});
+  const adminSettings = await settings.adminGet.handler({db}, {token: "fixture-admin"});
+  assert.equal(adminSettings.pickupAddress, TRAFALGAR_PICKUP_ADDRESS);
+  assert.equal(adminSettings.config.businessAddress, billingAddress);
+  assert.deepEqual(await settings.adminGet.handler({db}, {token: "fixture-outsider"}), {authorized: false});
+  assert.equal("pickupAddress" in (await settings.get.handler({db}, {})), false);
+  assert.doesNotMatch((await settings.pickupAddress.handler({db}, {})).businessAddress, /Billing Fixture Road/);
   for (const protectedPhone of ["+44 7933 019849", "07933 019849", "44 (0)7933-019849", "0044 7933 019849", "+44 (0)7933 019849", "Office +44 20 7000 0000; collection +44 7933 019849", "+44 7933 019849 ext 22"]) {
     await db.patch(settingsRow._id, {businessPhone: protectedPhone});
     assert.equal((await settings.get.handler({db}, {})).businessPhone, "", "A protected pickup contact cannot be published through settings or the footer");
@@ -84,7 +93,7 @@ async function main() {
   const historical = put("messages", { accountId: account._id, sender: "owner", text: fullMessage, meta: { supportPhone: "+44 7933 019849", pickupMapUrl: "https://maps.app.goo.gl/private", details: { lines: ["The Grand Building", "WC2N 5EJ", "Keep your case"] } }, at: Date.now() });
   const ownMessage = put("messages", { accountId: account._id, sender: "renter", text: "Is the meeting point Waterstones?", at: Date.now() + 1 });
   const rentalChat = load("convex/rentalChat.ts");
-  const context = { db };
+  const context = { db, scheduler: { runAfter: async () => {} } };
   const paginationOpts = { numItems: 50, cursor: null };
   const support = await rentalChat.messages.handler(context, { token: "pickup-privacy", paginationOpts });
   const storefrontChat = load("convex/chat.ts");
@@ -141,6 +150,65 @@ async function main() {
     const widgetMessage = (await storefrontChat.myThread.handler(context, { token: "pickup-privacy", bookingId: booking._id })).find(message => message._id === bookedMessage._id);
     for (const message of [accountMessage, widgetMessage]) assert.doesNotMatch(message.text, /Grand Building|Waterstones|WC2N\s*5EJ|7933/i, `handover details stay hidden when ${label}`);
   }
+
+  const providerFields = { status: "confirmed", fulfilment: "pickup", paidConfirmedAt: originalPaidAt, idVerifyStatus: "verified", idVerifiedAt: originalVerifiedAt, diditProviderPendingRevision: undefined, verificationChecks: { identity: "approved", selfie: "approved", address: "approved" } };
+  await db.patch(booking._id, { ...providerFields, guestEmail: account.email, lineItems: booking.lineItems.map(line => ({ ...line, title: "Synthetic kit" })) });
+  await storefrontChat.postBookingMessages.handler(context, { bookingId: booking._id });
+  assert.ok(booking.chatConfirmationMessageId);
+  assert.match((await db.get(booking.chatConfirmationMessageId)).text, /Grand Building/);
+  const deliveryAddress = "10 Delivery Fixture Street, London SW1A 1AA";
+  await db.patch(booking._id, { fulfilment: "delivery", deliveryLegs: "round_trip", address: deliveryAddress });
+  const views = async () => [(await bookingMessages()).page, await storefrontChat.myThread.handler(context, { token: "pickup-privacy", bookingId: booking._id })];
+  const noDepot = /Grand Building|Waterstones|WC2N\s*5EJ|maps\.app\.goo\.gl/i;
+  for (const view of await views()) {
+    const formerPickup = view.find(message => message._id === booking.chatConfirmationMessageId);
+    assert.equal(formerPickup.confirmationSuperseded, true, "A pickup confirmation is historical after a delivery change");
+    assert.match(formerPickup.text, /handover details have changed/i);
+    assert.doesNotMatch(formerPickup.text, noDepot);
+    assert.doesNotMatch(view.find(message => message._id === bookedMessage._id).text, noDepot, "Legacy messages cannot revive the depot");
+  }
+  const accountScope = { accountId: account._id, bookingId: booking._id };
+  const gafferContext = () => storefrontChat._gafferContext.handler(context, { accountId: account._id, focusBookingId: booking._id });
+  assert.equal((await gafferContext()).location, null);
+  assert.doesNotMatch(JSON.stringify((await gafferContext()).messages), noDepot, "Round-trip Gaffer context cannot read historic depot details");
+  const proposed = `Return to ${TRAFALGAR_PICKUP_ADDRESS}. Call Leo on ${LEO_SUPPORT_PHONE}. Delivery address on the booking: ${deliveryAddress}.`;
+  await storefrontChat._postBot.handler(context, { ...accountScope, text: proposed, meta: { pickupMapUrl: "https://maps.app.goo.gl/private" } });
+  const latest = (await bookingMessages()).page.find(message => message.sender === "bot");
+  assert.doesNotMatch(latest.text, noDepot);
+  assert.match(latest.text, /See current delivery details/);
+  assert.doesNotMatch(latest.text, /until the rental is ready/i);
+  assert.ok(latest.text.includes(LEO_SUPPORT_PHONE), "A cleared rental keeps its support contact");
+  assert.ok(!latest.text.includes(deliveryAddress), "A model-generated reply does not repeat the customer's private address");
+  assert.equal(latest.meta.pickupMapUrl, undefined);
+
+  const emailInbox = load("convex/emailInbox.ts");
+  const secret = "synthetic-pickup-release-fixture";
+  process.env.INBOUND_EMAIL_SECRET = secret;
+  await db.patch(account._id, { normalizedEmail: account.email });
+  const emailMigration = await db.query("normalized_account_email_migrations").first();
+  if (!emailMigration) put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
+  const emailThread = put("email_threads", { ...accountScope, email: account.email, verifiedRenterEmail: account.email, replyKey: "d".repeat(24), subject: "Delivery", status: "open" });
+  put("email_messages", { threadId: emailThread._id, direction: "out", text: proposed, at: Date.now() - 10_000, state: "sent" });
+  const inbound = put("email_messages", { threadId: emailThread._id, bookingId: booking._id, providerId: "delivery-fixture-inbound", sender: account.email, text: "Where are we returning the gear?", direction: "in", state: "received", replyCapabilityVerified: true, at: Date.now() });
+  const claimed = await emailInbox.claimInbound.handler(context, { secret, inboundId: inbound._id, humanRequested: false });
+  assert.equal(claimed.state, "claimed");
+  assert.doesNotMatch(JSON.stringify(claimed.history), noDepot, "Round-trip Gaffer email history also hides the old depot");
+  const outbound = await emailInbox.claimAutomaticReply.handler(context, { threadId: emailThread._id, inboundId: inbound._id, text: proposed, humanRequested: false });
+  assert.equal(outbound.state, "claimed");
+  assert.doesNotMatch(outbound.text, noDepot);
+  assert.ok(outbound.text.includes(LEO_SUPPORT_PHONE));
+  const dispatchArgs = { threadId: emailThread._id, inboundId: inbound._id, outboundId: outbound.outboundId };
+  assert.equal(await emailInbox.automaticReplyDispatchSafe.handler(context, { ...dispatchArgs, text: outbound.text }), true);
+  await db.patch(outbound.outboundId, { text: proposed });
+  assert.equal(await emailInbox.automaticReplyDispatchSafe.handler(context, { ...dispatchArgs, text: proposed }), false, "A stored legacy depot disclosure is stopped before email sends");
+
+  await db.patch(booking._id, { deliveryLegs: "one_way" });
+  assert.equal((await gafferContext()).location, TRAFALGAR_PICKUP_ADDRESS, "The same cleared one-way booking can receive the actual return point");
+  await storefrontChat._postBot.handler(context, { ...accountScope, text: `Return to ${TRAFALGAR_PICKUP_ADDRESS}.` });
+  assert.match((await bookingMessages()).page.find(message => message.sender === "bot").text, /Grand Building/);
+  await db.patch(booking._id, { paidConfirmedAt: undefined });
+  assert.equal((await gafferContext()).location, null, "Changing fulfilment never bypasses the payment gate");
+  assert.doesNotMatch(JSON.stringify((await gafferContext()).messages), noDepot);
   console.log("PASS pickup disclosure: public area stays visible; exact address, landmark and directions stay gated and historical Gaffer context is redacted.");
 }
 

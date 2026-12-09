@@ -6,7 +6,7 @@ import {
 } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { getSessionId } from "@/lib/session";
+import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { usePathname } from "next/navigation";
 import { useGafferTools } from "@/components/gaffer/useGafferTools";
 import { createCallMemory } from "./callMemory";
@@ -130,8 +130,8 @@ const GOODBYE_TAIL_MS = 400;
  */
 const OPENING_SILENCE_MS = 60_000;
 /**
- * A call that dies inside this window, with an override set and nobody having
- * hung up, is the agent refusing the override rather than a real disconnect.
+ * A silent close inside this window can indicate the provider refused the
+ * greeting override. Conversation traffic proves the call got past that probe.
  */
 const OVERRIDE_PROBE_MS = 5_000;
 
@@ -477,6 +477,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
       const myCall = callGeneration.current;
       const mine = () => generation.current === myGen;
       const startedAt = Date.now();
+      let hasConversationTraffic = false;
       let providerError: unknown = null;
       let telemetryCallKey: string | null = null;
       try { telemetryCallKey = globalThis.crypto?.randomUUID?.() ?? null; } catch { /* telemetry is optional */ }
@@ -621,6 +622,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           suppressedAudioMode = false;
           responseAudioStarted.current = true;
           const binaryAudio = atob(base64Audio);
+          if (binaryAudio.length > 0) hasConversationTraffic = true;
           const bytes = new Uint8Array(binaryAudio.length);
           for (let index = 0; index < binaryAudio.length; index++) bytes[index] = binaryAudio.charCodeAt(index);
           acceptedAudioChunk = bytes;
@@ -792,8 +794,10 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           // An override the agent doesn't allow is not a thrown error: ElevenLabs
           // accepts the socket, then closes the conversation. startSession has
           // already resolved by then, so the only place this is visible is an
-          // instant disconnect the customer didn't ask for.
-          if (!setupFailure && withOverrides && !endedDeliberately.current && !signingOff.current && Date.now() - startedAt < OVERRIDE_PROBE_MS) {
+          // silent disconnect before any conversation traffic. Once a transport
+          // recovery has started, keep that attempt within its reconnect limit.
+          if (!setupFailure && withOverrides && !hasConversationTraffic && !autoReconnectTried.current &&
+              !endedDeliberately.current && !signingOff.current && Date.now() - startedAt < OVERRIDE_PROBE_MS) {
             overridesAllowed = false;
             rememberOverridesBlocked();
             console.warn(
@@ -806,7 +810,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           }
 
           /**
-           * A drop nobody asked for, past the probe window — try once to pick
+           * A drop nobody asked for — try once to pick
            * the call back up rather than silently going idle.
            *
            * Whatever the caller had already confirmed is untouched: the basket
@@ -874,6 +878,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
             if (!responseTurn.current.acceptMessage({ event_id, response_id, message }, allowNewResponse)) return;
             toolResponsePending.current = false;
           }
+          if (typeof message === "string" && message.trim()) hasConversationTraffic = true;
           memory.current.add(source, message);
           if (source === "user") {
             const currentPage = pageBrief(pathnameRef.current ?? "/", topic).brief;
@@ -1065,7 +1070,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           try { await session.endSession(); } catch { /* already gone */ }
           return;
         }
-        if(!continuity)void trackUsage({type:"gaffer_connected",path:pathnameRef.current??"/",sessionId:getSessionId()}).catch(()=>{});
+        if(!continuity)void trackFirstPartyEvent(trackUsage, {type:"gaffer_connected",path:pathnameRef.current??"/"}).catch(()=>{});
 
         // Send the page brief now, not in onConnect: that fires *inside*
         // startSession, before this assignment, so `conv.current` was still
@@ -1092,7 +1097,8 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           try { await failedSession.endSession?.(); } catch { /* already gone */ }
         }
         if (generation.current !== cleanupGeneration) return;
-        if (withOverrides && !setupFailure && !audioFailure && !microphoneFailure) {
+        const startupTimedOut = err?.name === "TimeoutError";
+        if (withOverrides && !autoReconnectTried.current && !startupTimedOut && !setupFailure && !audioFailure && !microphoneFailure) {
           console.warn("[Gaffer] Connection failed — retrying once without the greeting override.", err);
           await start(false);
           return;
@@ -1104,7 +1110,7 @@ export function GafferSessionProvider({ children }: { children: ReactNode }) {
           ? "Audio couldn't start on this device. Check your microphone and audio settings, then try again."
           : microphoneFailure
             ? "Microphone blocked — allow mic access to talk to Gaffer."
-            : err?.name === "TimeoutError"
+            : startupTimedOut
               ? "Gaffer couldn't connect in time. Check your connection and try again."
               : "Couldn't start the call — please try again.");
         setState("idle");

@@ -153,8 +153,12 @@ const args={token:'consent-renter',bookingId:booking._id,id:proposal._id,quoteSn
   await assert.rejects(settlement.acceptConversion.handler(ctx,{id:prepared.id,result:conversionResult}),/review/,'booking revisions fence a stale acknowledgment');booking.rmv2Revision=5;
   await assert.rejects(exchangeInvoice.issueAdjustment.handler(ctx,{settlementId:prepared.id}),/unavailable/);
   process.env.ACTIVE_EXCHANGE_INVOICE_ISSUANCE_ENABLED='enabled';
+  const managerUpdates = () => scheduled.filter(([, fn]) => fn === 'rmv2_webhook.push').length;
+  const beforeInvoiceUpdates = managerUpdates();
   const issued=await exchangeInvoice.issueAdjustment.handler(ctx,{settlementId:prepared.id});
   assert.equal(issued.replayed,false);assert.equal(booking.activeExchangeProposalId,undefined,'the operation unlocks only after manager acknowledgment and invoice receipt');assert.deepEqual(await exchangeInvoice.issueAdjustment.handler(ctx,{settlementId:prepared.id}),{id:issued.id,replayed:true});
+  assert.equal(booking.rmv2Revision,6,'the finalized financial evidence queues a new Manager projection revision');
+  assert.equal(managerUpdates(),beforeInvoiceUpdates+1,'an invoice replay does not queue a duplicate Manager update');
   const invoice=await db.get(issued.id);
   process.env.INVOICE_SECRET='invoice-fixture-secret';
   assert.equal(await exchangeInvoice.adjustmentInvoiceData.handler(ctx,{receiptId:invoice._id,bookingId:booking._id,key:'wrong'}),null);

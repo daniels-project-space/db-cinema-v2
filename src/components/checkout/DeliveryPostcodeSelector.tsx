@@ -13,9 +13,8 @@ export function DeliveryPostcodeSelector({ value, onChange, required }: Delivery
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [suggestionError, setSuggestionError] = useState(false);
-  const [selectedPostcode, setSelectedPostcode] = useState("");
   const [activeIndex, setActiveIndex] = useState(-1);
-  const selected = !!selectedPostcode && normalizeDeliveryPostcode(value) === normalizeDeliveryPostcode(selectedPostcode);
+  const validPostcode = !!normalizeDeliveryPostcode(value);
   const requestId = useRef(0);
 
   useEffect(() => {
@@ -73,7 +72,6 @@ export function DeliveryPostcodeSelector({ value, onChange, required }: Delivery
   }, [value]);
 
   function choose(postcode: string) {
-    setSelectedPostcode(postcode);
     onChange(postcode);
     setSuggestions([]);
     setActiveIndex(-1);
@@ -103,7 +101,7 @@ export function DeliveryPostcodeSelector({ value, onChange, required }: Delivery
       <input
         id="co-delivery-postcode"
         value={value}
-        onChange={(event) => { setSelectedPostcode(""); onChange(event.target.value); }}
+        onChange={(event) => onChange(event.target.value)}
         onKeyDown={handleKeyDown}
         autoComplete="shipping postal-code"
         maxLength={12}
@@ -128,8 +126,8 @@ export function DeliveryPostcodeSelector({ value, onChange, required }: Delivery
           ))}
         </ul>
       )}
-      <p id="co-delivery-postcode-help" aria-live="polite" className="mt-1.5 text-xs leading-relaxed text-white/55">
-        {loading ? "Finding matching postcodes…" : suggestionError ? "Suggestions are unavailable. Enter the full postcode to continue." : selected && required ? "Enter the full delivery address below." : required ? "Use the postcode for your delivery address." : "Enter a postcode to compare courier prices."}
+      <p id="co-delivery-postcode-help" aria-live="polite" className="mt-1.5 text-xs leading-relaxed text-white/55 empty:hidden">
+        {loading ? "Finding matching postcodes…" : suggestionError ? "Suggestions are unavailable. Enter the full postcode to continue." : !validPostcode && (required ? "Use the postcode for your delivery address." : "Enter a postcode to compare courier prices.")}
       </p>
     </div>
   );

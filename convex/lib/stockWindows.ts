@@ -14,6 +14,22 @@ export function stockWindow(input:RentalWindowInput,precise:boolean,resolveInsta
  const window=rentalWindow(input,precise,resolveInstant);
  return {...window,end:window.end+3600000,turnaroundBufferMinutes:60};
 }
+/** Invalid clocks cannot prove separation. Missing clocks use the date bounds. */
+export function mayShareStockWindow(
+ first: RentalWindowInput, second: RentalWindowInput, precise: boolean,
+ windows?: Map<RentalWindowInput, ReturnType<typeof stockWindow> | null>,
+) {
+ function windowFor(input: RentalWindowInput) {
+  const cached = windows?.get(input);
+  if (cached !== undefined) return cached;
+  let window: ReturnType<typeof stockWindow> | null;
+  try { window = stockWindow(input, precise); } catch { window = null; }
+  windows?.set(input, window);
+  return window;
+ }
+ const request = windowFor(first), retained = windowFor(second);
+ return !request || !retained || (request.start < retained.end && retained.start < request.end);
+}
 /** Legacy UTC wall labels never support intraday release. */
 export function legacyStockWindow(row:StockInterval) {
  const last=row.endExclusive&&row.end%STOCK_DAY===0?row.end-STOCK_DAY:row.end;

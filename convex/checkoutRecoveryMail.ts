@@ -26,6 +26,16 @@ export const processDue = internalAction({
         emailFollowupConsentAt:claim.emailFollowupConsentAt,
         codeAvailable:claim.codeAvailable,
       }))continue;
+      const dispatch: any = await ctx.runMutation(internal.checkoutRecovery._beginDispatch,{
+        id:claim.id,
+        leaseUntil:claim.leaseUntil,
+        email:claim.email,
+        stage:claim.stage,
+        updatedAt:claim.updatedAt,
+        emailFollowupConsentAt:claim.emailFollowupConsentAt,
+        codeAvailable:claim.codeAvailable,
+      });
+      if(!dispatch)continue;
       const app = process.env.APP_URL ?? "https://dbcinemarentals.com";
       const firstReminder=claim.stage === "day_one";
       let result: { sent: boolean; ambiguous?: boolean } = { sent: false, ambiguous: true };
@@ -57,6 +67,7 @@ export const processDue = internalAction({
         stage:claim.stage,
         updatedAt:claim.updatedAt,
         emailFollowupConsentAt:claim.emailFollowupConsentAt,
+        dispatchStartedAt:dispatch.dispatchStartedAt,
       });
       if (result.sent) sent++;
       } catch {

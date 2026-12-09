@@ -319,7 +319,7 @@ globalThis.fetch = async (input, init) => {
       const continueButton = 'document.querySelector(\'[data-testid="checkout-step-continue-01"]\')';
       await until(() => browser.evaluate(`${continueButton}?.disabled===false`), "Valid synthetic contact details did not unlock fulfilment");
       await browser.evaluate(`${continueButton}.click()`);
-      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.getAttribute('aria-expanded')==='true'`), "Fulfilment did not open");
+      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-02"]')?.closest('section').hidden===false`), "Fulfilment did not open");
     }
 
     async function signAndSubmit(signature, label, checkPaymentLayout) {
@@ -328,7 +328,7 @@ globalThis.fetch = async (input, init) => {
       const pay = 'document.querySelector(\'[data-testid="checkout-pay-button"]\')';
       await until(() => browser.evaluate(`${continueButton}?.disabled === false`), `${label} fulfilment did not unlock agreements`);
       await browser.evaluate(`${continueButton}.click()`);
-      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]')?.getAttribute('aria-expanded') === 'true' && ${terms}?.disabled === false`), `${label} did not receive signable terms`);
+      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-step-heading-03"]')?.closest('section').hidden === false && ${terms}?.disabled === false`), `${label} did not receive signable terms`);
       await browser.evaluate(`${terms}.click()`);
       assert.equal(await browser.evaluate(`${pay}.disabled`), true, `${label} cannot pay with unsigned terms`);
       await fillFields({ "co-sig": signature });
@@ -447,7 +447,12 @@ globalThis.fetch = async (input, init) => {
         window.checkoutAddressList = document.getElementById('co-delivery-address-choice');
         document.querySelector('[data-testid="delivery-legs-one_way"]').click();
       })()`);
-      await until(() => browser.evaluate(`document.querySelector('[data-testid="checkout-delivery-quote"]')?.textContent.includes('One-way delivery')`), "One-way fare did not refresh");
+      await until(() => browser.evaluate(`(()=>{
+        const quote=document.querySelector('[data-testid="checkout-delivery-quote"]');
+        const option=document.querySelector('[data-testid="delivery-legs-one_way"]');
+        return quote?.dataset.legs==='one_way'&&quote?.dataset.postcode==='SW1A2AA'&&
+          option?.getAttribute('aria-pressed')==='true'&&option.querySelector('strong')?.textContent.trim()==='£16.00';
+      })()`), "The current postcode quote and £16 one-way fare did not refresh");
       assert.equal(await browser.evaluate(`document.getElementById('co-delivery-address-choice') === window.checkoutAddressList &&
         window.checkoutAddressList.value === ${JSON.stringify(syntheticAddress)}`), true, "Changing the courier fare must preserve the address selector and selected premise");
       assert.equal(await browser.evaluate(`document.getElementById('co-billing-address').value`), contact["co-billing-address"], "Lookup must preserve the separate billing address");

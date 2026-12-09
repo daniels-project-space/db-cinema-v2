@@ -55,7 +55,11 @@ export const deliver=internalAction({args:{deliveryId:v.id("rental_email_deliver
       else if(row.kind==="review")payload=await ctx.runAction(internal.reviewFollowUp.prepareEmail,{bookingId:row.bookingId,deliveryKey:row.key}) as MailInput|null;
       else if(row.kind==="cancellation_choice")payload=await ctx.runAction(internal.operatorCancellation.prepareEmail,{bookingId:row.bookingId,deliveryKey:row.key}) as MailInput|null;
       else if(row.kind==="refund_invoice")payload=await ctx.runAction(internal.invoice.invoiceEmail,{...args,refundId:row.refundId}) as MailInput|null;
+      else if(row.kind==="price_adjustment_invoice")payload=await ctx.runAction(internal.invoice.priceAdjustmentEmail,{
+        bookingId: row.bookingId, adjustmentId: row.priceAdjustmentId!, expectedRecipientEmail: row.recipientEmail!, deliveryKey: row.key,
+      }) as MailInput|null;
       else payload=await ctx.runAction(internal.notify.cancellationEmail,{...args,mode:row.mode!,refundAmount:row.refundAmount!,creditAmount:row.creditAmount!}) as MailInput|null;
+      if(payload && row.plainTextVersion!==1 && ["payment","paid_verification","verification_reminder","verification"].includes(row.kind)) delete payload.text;
       if(payload){
         const storedPayload=row.privateVerificationPayloadVersion===1?sealPrivatePayload(payload,String(a.deliveryId)):JSON.stringify(payload);
         const candidate=await ctx.storage.store(new Blob([storedPayload],{type:"application/json"}));
@@ -96,7 +100,12 @@ export const deliver=internalAction({args:{deliveryId:v.id("rental_email_deliver
             await ctx.runMutation(internal.rentalEmailDelivery.finish,{...a,result:"uncertain"});return;
           }
         }
-        if(!await ctx.runQuery(internal.rentalEmailDelivery.ready,a)){
+        const confirmation = row.kind==="verification" && row.verificationStatus==="verified";
+        const sendGate = confirmation
+          ? await ctx.runMutation(internal.rentalEmailDelivery.beginConfirmationSend,a)
+          : await ctx.runQuery(internal.rentalEmailDelivery.ready,a) ? "started" : "stale";
+        if(sendGate==="busy")return;
+        if(sendGate==="stale"){
           if(centralThread.tracked)await ctx.runMutation(internal.emailInbox.finishRentalEmailThread,{deliveryId:a.deliveryId,generation:a.generation,result:"suppressed"});
           await ctx.runMutation(internal.rentalEmailDelivery.finish,{...a,result:"skipped"});return;
         }
@@ -104,7 +113,7 @@ export const deliver=internalAction({args:{deliveryId:v.id("rental_email_deliver
           const attachments=payload.attachments??[];
           if(typeof payload.replyTo!=="string"||attachments.reduce((size,attachment)=>size+(attachment.content?.length??0),0)>20_000_000||attachments.some(attachment=>!!attachment.path||!attachment.filename||/[\r\n]/.test(attachment.filename)||typeof attachment.content!=="string"||!attachment.content||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.content)))throw Error("Gmail attachment or reply address cannot be prepared safely.");
           sendStarted=true;
-          const mail={deliveryKey:row.key,to:payload.to,subject:payload.subject,html:payload.html,text:auditMessageText(payload),replyTo:payload.replyTo,...(payload.cc?.length?{cc:payload.cc}:{}),...(payload.inReplyTo?{inReplyTo:payload.inReplyTo}:{}),...(payload.references?.length?{references:payload.references}:{}),...(attachments.length?{attachments:attachments.map(attachment=>({filename:attachment.filename,content:attachment.content!}))}:{})};
+          const mail={deliveryKey:row.key,to:payload.to,subject:payload.subject,html:payload.html,text:row.plainTextVersion===1&&payload.text?payload.text:auditMessageText(payload),replyTo:payload.replyTo,...(payload.cc?.length?{cc:payload.cc}:{}),...(payload.inReplyTo?{inReplyTo:payload.inReplyTo}:{}),...(payload.references?.length?{references:payload.references}:{}),...(attachments.length?{attachments:attachments.map(attachment=>({filename:attachment.filename,content:attachment.content!}))}:{})};
           const sent:any=row.privateVerificationPayloadVersion===1?await sendGmail(ctx,{...mail,privacyClass:"account_security"},{verificationDeliveryId:String(a.deliveryId),verificationGeneration:a.generation,verificationSecretHash:secretHash!}):await ctx.runAction((internal as any).gmailTransport.send,{mail});
           result=sent.status==="accepted"&&sent.providerMessageId?"sent":sent.status==="failed_before_dispatch"?"retry":"uncertain";
           if(result==="sent"){

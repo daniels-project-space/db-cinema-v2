@@ -29,6 +29,31 @@ const freshCheck=put('bookings',{...next,_id:'admin-required-fresh-check',idVeri
 function providerContext(runMutation,sourceSnapshot=source){return {runMutation,runQuery:async(ref,args)=>ref==='verificationArchive.reuseReadCandidate'?load('convex/verificationArchive.ts').reuseReadCandidate.handler(ctx,args):({source:sourceSnapshot}),storage:{get:async id=>{const document=(tables.get('verification_documents')??[]).find(row=>row.storageId===id);if(!document)return null;return document.kind.startsWith('identity-')?new Blob([Buffer.from([255,216,255,217])],{type:'image/jpeg'}):new Blob([Buffer.from('%PDF-1.7\nQA fixture\n%%EOF')],{type:'application/pdf'})}}};}
 (async()=>{
  {
+  const key = "e".repeat(64), start = Math.floor(now / 86400000) * 86400000 + 4 * 86400000;
+  const owner = put("accounts", { email: "exposure-reuse@example.invalid", name: account.name, address: account.address, emailVerifiedAt: now - 1000, renterPersonKey: key });
+  const { _id, _creationTime, ...sourceFields } = source;
+  const prior = put("bookings", { ...sourceFields, accountId: owner._id, guestEmail: owner.email, diditSessionId: "exposure-reuse-approved", renterPersonKey: key });
+  makeReadableArchive(prior);
+  owner.rentalVerification = { ...record, sourceBookingId: prior._id };
+  const other = put("accounts", { email: "exposure-other@example.invalid", renterPersonKey: key });
+  const largeKit = put("listings", { depositAmount: 7000 });
+  const smallKit = put("listings", { depositAmount: 6000 });
+  put("bookings", { accountId: other._id, guestEmail: other.email, renterPersonKey: key, status: "confirmed", lineItems: [{ listingId: largeKit._id, qty: 1, start, end: start }] });
+  const paid = put("bookings", {
+    accountId: owner._id, accountAccessRequired: false, guestEmail: owner.email, agreementName: owner.name, billingAddress: owner.address,
+    status: "pending_verification", verificationProvider: "didit", idVerifyStatus: "required",
+    lineItems: [{ listingId: smallKit._id, qty: 1, start, end: start, pickupTime: "10:00", returnTime: "17:00" }],
+    checkoutPaidAt: now, checkoutPaymentStatus: "paid", checkoutPaymentAmountPence: 10000, checkoutExpectedAmountPence: 10000,
+    checkoutPaymentCurrency: "GBP", currency: "GBP", total: 100,
+    stripeCheckoutSessionId: "cs_exposure_reuse", stripePaymentIntentId: "pi_exposure_reuse",
+  });
+  assert.equal(await bookings.applyVerificationReuse.handler(ctx, { bookingId: paid._id, sourceBookingId: prior._id, personKey: key, documentExpiresAt: prior.documentExpiresAt }), true, "an over-limit booking retains valid verification evidence and does not ask for a new identity check");
+  assert.equal(paid.verificationReusedFrom, prior._id);
+  assert.equal(paid.idVerifiedAt, prior.idVerifiedAt);
+  assert.equal((await bookings.confirm.handler(ctx, { bookingId: paid._id, paymentIntentId: paid.stripePaymentIntentId })).awaitingExposureReview, true);
+  assert.equal(paid.status, "pending_verification");
+ }
+ {
   const duringRotation=put('bookings',{...next,_id:'reuse-during-source-rotation'});
   account.activeDiditVerification={bookingId:source._id,claimId:'renewal-claim',leaseUntil:now+60000,protocolVersion:1};
   assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:duringRotation._id}),null,'a new rental cannot reuse a source while its replacement session is being created');
@@ -737,10 +762,20 @@ assert.equal(verificationSessionCanOpen(firstRental,now),true,'a first-time acco
  assert.match(pickupMessage.text,/Verification approved/);assert.doesNotMatch(pickupMessage.text,/The Grand Building|Waterstones|2030-01-02 at 14:00|\+44 7933 019849/,'approval copy stays concise and avoids repeating the booking confirmation');assert.equal(pickupMessage.meta.supportPhone,'+44 7933 019849','Leo’s number is shared only as a gated phone action');assert.equal(pickupMessage.meta.handoverMode,'pickup');assert(!pickupMessage.text.includes(account.address));
  const delivery=put('bookings',{...pickup,_id:'delivery-stage',fulfilment:'delivery'});await update(ctx,delivery._id,'required','verified');assert(!tables.get('messages').at(-1).text.includes('The Grand Building'),'delivery does not get pickup location');assert.equal(tables.get('messages').at(-1).meta.pickupMapUrl,undefined,'delivery does not get the pickup map');assert.equal(tables.get('messages').at(-1).meta.supportPhone,'+44 7933 019849','a ready delivery still has the gated call action');assert.equal(tables.get('messages').at(-1).meta.handoverMode,'delivery');
  await update(ctx,pickup._id,'required','manual_review');assert.equal(tables.get('messages').at(-1).meta.pickupMapUrl,undefined,'unapproved verification does not get the pickup map');
- pickupSettings.businessAddress='A different pickup location, London WC2N 5EJ';await update(ctx,pickup._id,'required','verified');assert.equal(tables.get('messages').at(-1).meta.pickupMapUrl,undefined,'a changed address cannot use the old landmark pin');pickupSettings.businessAddress='The Grand Building, Trafalgar Square, London, WC2N 5EJ. Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square.';
+ pickupSettings.businessAddress='A different pickup location, London WC2N 5EJ';await update(ctx,pickup._id,'required','verified');assert.equal(tables.get('messages').at(-1).meta.pickupMapUrl,pickupMessage.meta.pickupMapUrl,'Editing the billing address cannot remove the approved handover map');pickupSettings.businessAddress='The Grand Building, Trafalgar Square, London, WC2N 5EJ. Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square.';
  const messageCount=tables.get('messages').length;await update(ctx,pickup._id,'verified','verified');assert.equal(tables.get('messages').length,messageCount,'replayed status is not messaged twice');
- const clientConversationSource=require('node:fs').readFileSync('src/components/rentals/RentalConversation.tsx','utf8');assert.doesNotMatch(clientConversationSource,/WATERSTONES_MAP_URL|The Grand Building, Trafalgar Square, London, WC2N 5EJ/,'the exact pickup destination is not bundled in renter-facing JavaScript');assert.match(clientConversationSource,/verification-\$\{m\.meta\.status\}-card/,'verification states use a dedicated renter chat card');assert.match(clientConversationSource,/Open pickup map/,'the approved pickup card has a clear map action');assert.match(clientConversationSource,/Call Leo/,'the approved card renders a proper phone action');assert.match(clientConversationSource,/verification-resubmit-link/,'the needs-input card links back to verification');
- assert.match(clientConversationSource,/verificationPickupAttention \? m\.text/,'pickup-expiry details are not replaced by generic approval copy');assert.match(clientConversationSource,/verification-pickup-attention-link/,'pickup-expiry warning links to the verification page');
+ const fs=require('node:fs');
+ const clientConversationSource=fs.readFileSync('src/components/rentals/RentalConversation.tsx','utf8');
+ const verificationCardSource=fs.readFileSync('src/components/rentals/RentalVerificationMessageCard.tsx','utf8');
+ assert.doesNotMatch(clientConversationSource+verificationCardSource,/WATERSTONES_MAP_URL|The Grand Building, Trafalgar Square, London, WC2N 5EJ/,'the exact pickup destination is not bundled in renter-facing JavaScript');
+ assert.match(clientConversationSource,/<RentalVerificationMessageCard[\s\S]*?status=\{m\.meta\.status\}/,'the conversation passes current verification statuses to the dedicated card');
+ assert.match(verificationCardSource,/verification-\$\{status\}-card/,'the card identifies each verification state');
+ assert.match(clientConversationSource,/Open pickup map/,'the approved pickup card has a clear map action');
+ assert.match(clientConversationSource,/Call Leo/,'the approved card renders a proper phone action');
+ assert.match(verificationCardSource,/verification-resubmit-link/,'the needs-input card links back to verification');
+ assert.match(clientConversationSource,/pickupAttention=\{verificationPickupAttention\}[\s\S]*?detail=\{m\.text/,'the conversation passes the pickup-expiry state and message detail');
+ assert.match(verificationCardSource,/pickupAttention \? \{[^}]*description: detail/,'pickup-expiry details are not replaced by generic approval copy');
+ assert.match(verificationCardSource,/verification-pickup-attention-link/,'pickup-expiry warning links to the verification page');
  const accountGate=put('accounts',{email:'handover@example.invalid',name:'Handover Renter'});put('sessions',{token:'handover-token',accountId:accountGate._id,expiresAt:Date.now()+600000});
  const gatedRental=put('bookings',{accountId:accountGate._id,guestEmail:accountGate.email,status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditSessionId:'handover-session',idVerifyStatus:'verified',idVerifiedAt:Date.now(),fulfilment:'pickup',lineItems:[{title:'Camera',start:Date.now()+7*86400000,end:Date.now()+8*86400000,pickupTime:'14:00',qty:1}]});
  let accountRental=(await accounts.myBookings.handler(ctx,{token:'handover-token'}))[0];assert.ok(accountRental.handoverDetails,'handover details need confirmed status, payment, and all Didit checks; document retention does not delay collection details');assert.equal(accountRental.verificationArchiveReady,false,'archive readiness remains visible independently from the handover gate');

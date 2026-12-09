@@ -176,7 +176,46 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const answersBeforeOldContinuation=await client.evaluate('window.agentAnswers.length');
     await client.evaluate(`(()=>{const c=window.voiceConfig;c.onAgentChatResponsePart({type:'start',event_id:5});c.onAgentChatResponsePart({type:'delta',event_id:6,text:'Old answer.'});c.onAgentChatResponsePart({type:'stop',event_id:7});c.onMessage({source:'ai',event_id:8,message:'Old answer.'})})()`);
     assert.equal(await client.evaluate('window.agentAnswers.length'),answersBeforeOldContinuation,'A disconnected lookup cannot authorize a new unsolicited spoken answer');
-    console.log('PASS real React browser lifecycle: repeated starts create one synthetic session; cancelled permission checks cannot start one.');
+    const reloadCallFixture = async () => {
+      await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+      for(let attempt=0;attempt<100&&!await client.evaluate('window.starts===0&&document.querySelectorAll("button").length===2');attempt++)await wait(20);
+      assert.equal(await client.evaluate('window.starts'),0);
+      await client.evaluate('localStorage.removeItem("dbc_gaffer_overrides_blocked_at_v2")');
+      await client.evaluate(`document.querySelector('button').click()`);await client.evaluate('window.resolvePermission("granted")');
+      for(let attempt=0;attempt<100&&!await client.evaluate(`document.querySelector('output').textContent==='live'`);attempt++)await wait(20);
+      assert.equal(await client.evaluate('window.starts'),1);
+      assert.equal(await client.evaluate('Boolean(window.voiceConfig.overrides?.agent?.firstMessage)'),true);
+    };
+    const assertEarlyDisconnectRetriesOnce = async traffic => {
+      await reloadCallFixture();
+      await client.evaluate(`(()=>{const c=window.voiceConfig;${traffic};c.onDisconnect()})()`);
+      for(let attempt=0;attempt<100&&!await client.evaluate('window.starts===2');attempt++)await wait(20);
+      assert.equal(await client.evaluate('window.starts'),2);
+      assert.equal(await client.evaluate('Boolean(window.voiceConfig.overrides?.agent?.firstMessage)'),true,
+        'An early drop after conversation traffic uses ordinary recovery and keeps the contextual greeting');
+      await client.evaluate('window.voiceConfig.onDisconnect()');
+      for(let attempt=0;attempt<100&&!await client.evaluate(`document.querySelector('output').textContent==='idle'`);attempt++)await wait(20);
+      assert.equal(await client.evaluate('window.starts'),2,'A second early drop must stop rather than probing the greeting override');
+      assert.match(await client.evaluate("document.querySelector('#call-error').textContent"),/line dropped/);
+      assert.equal(await client.evaluate('localStorage.getItem("dbc_gaffer_overrides_blocked_at_v2")'),null);
+    };
+    await assertEarlyDisconnectRetriesOnce("c.onMessage({source:'user',event_id:1,message:'Check my booking.'})");
+    await client.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true});
+    await assertEarlyDisconnectRetriesOnce("c.onAudio('AQID')");
+    await client.cmd('Emulation.clearDeviceMetricsOverride');
+    await reloadCallFixture();
+    await client.evaluate(`(()=>{const c=window.voiceConfig;c.onAudio('AQID');window.skipNextConnect=true;c.onDisconnect()})()`);
+    for(let attempt=0;attempt<100&&!await client.evaluate(`document.querySelector('output').textContent==='idle'`);attempt++)await wait(20);
+    assert.equal(await client.evaluate('window.starts'),2,'A reconnect whose handshake times out must stop instead of probing the greeting override');
+    assert.match(await client.evaluate("document.querySelector('#call-error').textContent"),/couldn't connect in time/);
+    await reloadCallFixture();
+    await client.evaluate('window.voiceConfig.onDisconnect()');
+    for(let attempt=0;attempt<100&&!await client.evaluate('window.starts===2');attempt++)await wait(20);
+    assert.equal(await client.evaluate('window.starts'),2);
+    assert.equal(await client.evaluate('Boolean(window.voiceConfig.overrides?.agent?.firstMessage)'),false,
+      'A silent early provider close still tries the compatibility greeting');
+    assert.ok(await client.evaluate('localStorage.getItem("dbc_gaffer_overrides_blocked_at_v2")'));
+    console.log('PASS real React browser lifecycle: repeated starts, cancelled permission, bounded early-drop recovery and silent greeting fallback.');
   } finally {
     if(client)client.close();if(chrome.exitCode===null){const done=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await done}server.close();await wait(100);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }

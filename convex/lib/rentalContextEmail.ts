@@ -1,4 +1,5 @@
 import { internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
 import { sendBusinessMailTracked, type MailInput } from "./mailer";
 
 type RentalContextEmailResult = {
@@ -50,10 +51,12 @@ export async function sendRentalContextEmail(
   bookingId: any,
   deliveryKey: string,
   mail: MailInput,
+  expectedAccountId?: Id<"accounts">,
 ): Promise<RentalContextEmailResult> {
   const text = auditMessageText(mail);
   const prepared: any = await ctx.runMutation(internal.emailInbox.prepareRentalContextEmail, {
     bookingId,
+    ...(expectedAccountId ? { expectedAccountId } : {}),
     deliveryKey,
     recipientEmail: mail.to,
     subject: mail.subject,

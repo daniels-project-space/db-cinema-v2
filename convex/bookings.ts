@@ -1,7 +1,9 @@
+import { DIDIT_GENERIC_RESUBMISSION_NOTE } from "../shared/diditFailureReason";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { priceAdjustmentInvoiceSummaries } from "../shared/priceAdjustmentInvoice";
 import { laterPickupProjection } from "./lib/laterPickupProjection";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
-import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import { assertDateStockTransferResolved, hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { claimCheckoutPhoto } from "./lib/checkoutPhoto";
 import { checkoutProfilePhotoRequired } from "./lib/checkoutPhotoPolicy";
 import { alertObservedRefundsForCredit } from "./cancellationRefundAlerts";
@@ -22,14 +24,14 @@ import { identifyExistingBookingLines, identifyNewBookingLines, reservedBookingL
 import { diditFailureState, diditSnapshotRevision, matchesDiditFailureSnapshot } from "./lib/diditReconciliationFence";
 import { authorizeAcceptedReplacementForBooking } from "./componentReplacementQuoteState";
 import { assertActiveItemSwapReady, assertSwapStockReconciled, expireUnacceptedItemSwap } from "./lib/swapStockFence";
-import { assertBookingClaimExecution, bookingClaimEnabled, recordBookingStockApplication, reviewOutstandingBookingClaim } from "./bookingStockClaims";
+import { assertBookingClaimExecution, bookingClaimEnabled, pauseBookingStockClaimForExposure, recordBookingStockApplication, reviewOutstandingBookingClaim } from "./bookingStockClaims";
 import { queueRestrictedIdentityCheck } from "./restrictedIdentityAlerts";
 import { notifyRestrictedIdentityMatch, sameAccountApprovedDiditSource } from "./lib/restrictedIdentityMatch";
 import { checkoutCreditSources, checkoutLineAllocation, rentalDiscountPickupDates } from "../shared/checkoutLineAllocation";
 import { bump } from "./rateLimit";
 import {operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
 import {depositRefundProjection,depositRefundState,depositRefundStatementFields} from "../shared/depositRefundStatus";
-import {assertValidActualReturnTime,returnSecurityPlan} from "../shared/returnSettlement";
+import {assertValidActualReturnTime,hasUnclaimedReturnHold,returnSecurityPlan} from "../shared/returnSettlement";
 import { depositReturnReceipt } from "./lib/depositReturnReceipt";
 import { assertFirstOrderReservation, FIRST_ORDER_VOUCHER_CODE } from "./lib/firstOrderVoucher";
 import { CHECKOUT_PROMO_UNAVAILABLE, CHECKOUT_PROMO_UNAVAILABLE_MESSAGE } from "../shared/checkoutQuoteError";
@@ -62,8 +64,8 @@ import { CHECKOUT_ACCESSORY_OFFER_LIMIT, checkoutAccessoryPercent, checkoutAcces
 import { stopMatchingRecovery, linkMatchingRecovery } from "./lib/checkoutRecovery";
 import { rentalBillingLines } from "./lib/rentalBillingLines";
 import { isLegacyStripeIdentity } from "../shared/identityProvider";
-import { assertRenterExposure, renterExposure, replacementValues, totalReplacementValuePence, attachRenterPerson, authorizeCheckoutRetryExposure } from "./lib/rentalExposure";
-import { securityReady, verificationCanStart, verificationSessionCanOpen, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, renterVerificationNote, verificationExpired, verificationValidUntil, verificationCoversPickups, verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, hasValidVerificationLateOverride } from "../shared/verificationProgress";
+import { assertRenterExposure, renterExposure, replacementValues, totalReplacementValuePence, attachRenterPerson, authorizeCheckoutRetryExposure, paidBookingExposureIssue } from "./lib/rentalExposure";
+import { securityReady, verificationCanStart, verificationSessionCanOpen, diditCreationSnapshot, hasCurrentDiditRestartIntent, verificationReuseEligibleStatus, verificationBookingOpen, diditSessionRefreshAllowed, renterVerificationNote, verificationExpired, verificationValidUntil, verificationCoversPickups, verificationDeadlineAt, verificationWindowClosed, diditApprovalWithinVerificationWindow, validDiditEventTimestamp, hasValidVerificationLateOverride } from "../shared/verificationProgress";
 import { verificationCoversSelectedPickups } from "../shared/verificationPickupValidity";
 import { verificationProposalStillValid } from "../shared/verificationPickupValidity";
 import { assertDroneApproval, requiresDroneLicence, droneLicenceStatusForRental } from "./lib/droneVerification";
@@ -97,6 +99,7 @@ import {
   mutation,
   query,
   type MutationCtx,
+  type QueryCtx,
 } from "./_generated/server";
 import { mutation as fencedMutation, internalMutation as fencedInternalMutation } from "./fencedMutations";
 import { assertNoHandoverClosureAllowsRentalTransition, noHandoverClosureBlocksRentalTransition } from "./lib/noHandoverClosureFence";
@@ -121,7 +124,7 @@ import { hasAmbiguousBookingLateRate, lateFeeQuote } from "./lib/lateFee";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { VERIFICATION_REUSE_DAYS, validReuse, verificationDetail, verificationRecordMatchesSource, verificationUpdateMessage, verificationReuseOwnerMatches, verificationReuseTargetAttested, resubmissionChecksChanged, diditSourceRotationPending } from "./lib/verificationReuse";
 import { conflictingDiditAccountClaim } from "./lib/diditAccountClaimBoundary";
-import { guestDiditConflict, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
+import { ACTIVE_DIDIT_VERIFICATION_STATES, DIDIT_SOURCE_SCAN_INCOMPLETE, findActiveDiditSource, guestDiditConflict, paidVerificationSourceOpen, recordGuestDiditFence } from "./lib/diditGuestClaimFence";
 import { assertCreditOffer } from "./lib/rentalCreditPolicy";
 import { assertCancellationRequestCurrent, rentalCancellationStart, bookingCancelKind,cancellationTimingBasis,CANCELLATION_CREDIT_DAYS,isNoRefundWithin48HoursCancellationVersion } from "../src/lib/cancellationPolicy";
 import { LEGAL_VERSION, REFUNDABLE_DEPOSIT_LEGAL_VERSION, ASSESSMENT_DEPOSIT_LEGAL_VERSION, CANCELLATION_PROTECTION_LEGAL_VERSION, CARD_HOLD_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSION, SETUP_INTENT_LEGAL_VERSIONS, IMMEDIATE_CLAIM_LEGAL_VERSION, IMMEDIATE_CLAIM_LEGAL_VERSIONS } from "../src/lib/legal";
@@ -915,6 +918,51 @@ export async function recordPaidCheckoutReceiptInTransaction(ctx:MutationCtx, { 
 }
 export const recordPaidCheckoutReceipt = fencedInternalMutation({args:paidCheckoutReceiptArgs,handler:recordPaidCheckoutReceiptInTransaction});
 
+const checkoutSuccessFields = { paymentIntentId: v.string(), amountPence: v.number(), succeededAt: v.number() };
+
+function matchesCheckoutSuccess(
+  booking: Doc<"bookings"> | null,
+  evidence: {paymentIntentId: string; amountPence: number; succeededAt: number},
+): booking is Doc<"bookings"> {
+  return !!booking && Number.isSafeInteger(evidence.amountPence) && evidence.amountPence > 0 &&
+    (booking.currency ?? "GBP").toLowerCase() === "gbp" &&
+    booking.checkoutExpectedAmountPence === evidence.amountPence &&
+    (!booking.stripePaymentIntentId || booking.stripePaymentIntentId === evidence.paymentIntentId) &&
+    (booking.checkoutPaymentStatus === undefined || booking.checkoutPaymentStatus === "paid") &&
+    (booking.checkoutPaymentAmountPence === undefined || booking.checkoutPaymentAmountPence === evidence.amountPence) &&
+    Number.isSafeInteger(evidence.succeededAt) && evidence.succeededAt % 1000 === 0 &&
+    evidence.succeededAt >= Math.floor(booking._creationTime / 1000) * 1000 && evidence.succeededAt <= Date.now() + 60_000;
+}
+
+export const stripeCheckoutSuccessTarget = internalQuery({
+  args: { bookingId: v.string(), ...checkoutSuccessFields },
+  handler: async (ctx, evidence) => {
+    const id = ctx.db.normalizeId("bookings", evidence.bookingId);
+    const booking = id ? await ctx.db.get(id) : null;
+    if (!matchesCheckoutSuccess(booking, evidence)) return null;
+    const recorded = await ctx.db.query("rental_checkout_payment_receipts")
+      .withIndex("by_booking", q => q.eq("bookingId", booking._id)).first();
+    return { bookingId: booking._id, sessionId: booking.stripeCheckoutSessionId, recorded: recorded !== null };
+  },
+});
+
+export const recordStripeCheckoutSuccessReceipt = internalMutation({
+  args: {
+    bookingId: v.id("bookings"), sessionId: v.string(), ...checkoutSuccessFields,
+    eventId: v.string(), livemode: v.boolean(),
+  },
+  handler: async (ctx, evidence) => {
+    const booking = await ctx.db.get(evidence.bookingId);
+    if (!matchesCheckoutSuccess(booking, evidence) || booking.stripeCheckoutSessionId !== evidence.sessionId) return;
+    const [existingBooking, existingIntent] = await Promise.all([
+      ctx.db.query("rental_checkout_payment_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
+      ctx.db.query("rental_checkout_payment_receipts").withIndex("by_payment_intent", q => q.eq("paymentIntentId", evidence.paymentIntentId)).first(),
+    ]);
+    if (!existingBooking && !existingIntent)
+      await ctx.db.insert("rental_checkout_payment_receipts", { ...evidence, currency: "GBP" });
+  },
+});
+
 /** Recover a paid hold released by the old declined-verification behavior.
  * Never recreate from the current catalogue: only the original exact ledger,
  * its fingerprint, and a fresh shared-stock check can authorize recovery. */
@@ -1065,7 +1113,6 @@ export const confirm = fencedInternalMutation({
       if (rentalManagerCheckedAt === undefined) throw new Error("A fresh Rental Manager stock check is required before confirming this rental.");
       await assertFreshSharedStock(ctx);
     }
-    const sharedClaim=bookingClaimEnabled()?await assertBookingClaimExecution(ctx,booking,paymentIntentId):null;
     if (isCardHoldSecurityPolicy(booking.securityPolicyVersion) && rentalManagerCheckedAt === undefined)
       throw new Error("A fresh Rental Manager stock check is required before confirming this rental.");
     if (rentalManagerCheckedAt !== undefined) {
@@ -1102,7 +1149,26 @@ export const confirm = fencedInternalMutation({
           : booking.checkoutPaymentStatus === "no_payment_required" && amount === 0 && !booking.stripePaymentIntentId && !paymentIntentId);
       if (!receiptRecorded)
         throw new Error("A verified Stripe checkout receipt is required before confirming a Didit rental.");
+      const exposureIssue = await paidBookingExposureIssue(ctx, booking);
+      if (exposureIssue) {
+        await pauseBookingStockClaimForExposure(ctx, bookingId);
+        if (booking.verificationConfirmationIssue !== "renter_exposure_review") {
+          await ctx.db.patch(bookingId, { status: "pending_verification", verificationConfirmationIssue: "renter_exposure_review" });
+          if (booking.status !== "pending_verification") await queueRmv2Sync(ctx, bookingId);
+          await queueOwnerNotification(ctx, {
+            eventKey: `paid-renter-exposure-review:${bookingId}`,
+            kind: "verification_failure",
+            bookingId,
+            title: "Paid rental needs an insurance capacity review",
+            body: exposureIssue === "limit_exceeded"
+              ? "Verification passed. The renter's overlapping equipment reservations exceed the £12,000 insurance limit. Payment and the stock reservation are still recorded. Review the rental dates or equipment before confirming."
+              : "Verification passed. We could not check the insurance capacity for the equipment and overlapping rental dates. Payment and the stock reservation are still recorded. Review the rentals before confirming.",
+          });
+        }
+        return { awaitingExposureReview: true };
+      }
     }
+    const sharedClaim=bookingClaimEnabled()?await assertBookingClaimExecution(ctx,booking,paymentIntentId):null;
     const holds = await ctx.db
       .query("reservations")
       .withIndex("by_booking", (q) => q.eq("bookingId", bookingId))
@@ -1371,6 +1437,8 @@ export const adminInvoicePage=query({
     }else result=await ctx.db.query("bookings").order("desc").paginate(opts);
     return {...result,page:result.page.map(b=>({_id:b._id,at:b._creationTime,status:b.status,total:b.total,guestEmail:b.guestEmail,guestName:b.guestName,
       hasPayment:!!b.stripePaymentIntentId||["confirmed","active","returned"].includes(b.status),hasReturnStatement:!!b.returnStatement,returnStatementIssuedAt:b.returnStatement?.issuedAt,
+      receiptTotal: typeof b.invoiceSnapshot?.total === "number" ? b.invoiceSnapshot.total : undefined,
+      priceAdjustmentDocuments: priceAdjustmentInvoiceSummaries(b),
       lineItems:b.lineItems.map(l=>({title:l.title,start:l.start,end:l.end})),
     }))};
   },
@@ -1452,6 +1520,7 @@ export const adminSetStatus = fencedMutation({
     await assertAdmin(ctx, token, "bookings.adminSetStatus");
     const booking = await ctx.db.get(bookingId);
     if (!booking) throw new Error("Booking not found");
+    assertDateStockTransferResolved(booking);
     assertNoHandoverClosureAllowsRentalTransition(booking);
     if (correction) {
       if (handover || status !== "active" || !/^[A-Za-z0-9_-]{16,100}$/.test(correction.requestId) || correction.reason.trim().length < 5 || correction.reason.trim().length > 500 || !correction.items.length || correction.items.length > 100) throw Error("Enter a valid correction and reason.");
@@ -1706,6 +1775,7 @@ export const beginReturnDecision = internalMutation({
   handler: async (ctx, { bookingId, actualReturnedAt, damageKept, depositKept, claimBasis, expectedSnapshot, damageNote, claimItemKey, claimEvidenceIds, chargeLate, lateWaiverReason, lateClaimReason, ownerClaimAuthorizedAt, inspection, sendReviewRequest }) => {
     const b = await ctx.db.get(bookingId);
     if (!b || !["confirmed", "active", "returned"].includes(b.status)) throw new Error("Booking is not available for return.");
+    assertDateStockTransferResolved(b);
     assertValidActualReturnTime(actualReturnedAt, b.returnDecision?.actualReturnedAt);
     await assertSwapStockReconciled(ctx, bookingId, undefined, true);
     await assertActiveItemSwapReady(ctx, b, true);
@@ -1791,9 +1861,8 @@ export const beginReturnDecision = internalMutation({
     if (holdDamageClaim && (!selectedHoldDamageItem || !claimEvidenceIds?.length)) throw Error("A card-hold damage claim needs an inspected item and attached evidence before settlement.");
     const legacyRefundTracked = !hasCashDepositPolicy(b.securityPolicyVersion) && !isSavedCardRental(b) && b.depositAmount > 0;
     await ctx.db.patch(bookingId, { returnDecision: { actualReturnedAt, damageKept, depositKept, claimBasis, expectedSnapshot, damageNote, claimItemKey, claimEvidenceIds, chargeLate, lateWaiverReason, lateClaimReason, sendReviewRequest: sendReviewRequest ?? true, lateClaimPolicyVersion: "owner-claim-v1", ...(ownerClaimAuthorizedAt !== undefined ? { ownerClaimAuthorizedAt } : {}), ...(legacyRefundTracked ? { legacyRefundTracked: true } : {}), inspection: inspected as any, startedAt: Date.now() }, ...(sendReviewRequest === false ? { reviewFollowUpStatus: "suppressed", reviewFollowUpReason: "admin_disabled" } : {}) });
-    const hasHoldIntent=!!(b.stripeDepositIntentId||b.depositHoldRenewalIntentId||(b.depositHoldPreviousIntentIds??[]).length);
     const savedCardReturn=isSavedCardRental(b)&&(!ownerClaimRequired||validOwnerClaimReceipt(ownerClaimAuthorizedAt??b.returnDecision?.ownerClaimAuthorizedAt));
-    if(hasCashDepositPolicy(b.securityPolicyVersion)&&b.depositAmount>0 || legacyRefundTracked || hasHoldIntent&&damageKept===0&&(depositKept??0)===0&&!chargeLate || savedCardReturn)await ctx.scheduler.runAfter(120000,internal.checkout.recoverDepositReturn,{bookingId,attempt:0});
+    if(hasCashDepositPolicy(b.securityPolicyVersion)&&b.depositAmount>0 || legacyRefundTracked || hasUnclaimedReturnHold(b, { damageKept, depositKept, chargeLate }) || savedCardReturn)await ctx.scheduler.runAfter(120000,internal.checkout.recoverDepositReturn,{bookingId,attempt:0});
     const accountId = b.accountId ?? (await ctx.db.query("accounts").withIndex("by_email", q => q.eq("email", (b.guestEmail ?? "").trim().toLowerCase())).first())?._id;
     let openedCase = false;
     for (const item of inspected ?? []) {
@@ -2027,6 +2096,7 @@ export const markVerificationConfirmationFailure = internalMutation({
   handler: async (ctx, { bookingId }) => {
     const booking = await ctx.db.get(bookingId);
     if (!booking || !["pending_payment", "pending_verification"].includes(booking.status) || booking.verificationProvider !== "didit" || booking.idVerifyStatus !== "verified") return false;
+    if (booking.verificationConfirmationIssue === "renter_exposure_review") return false;
     const issue = booking.verificationConfirmationIssue ?? "provider_confirmation_failed";
     await ctx.db.patch(bookingId, { verificationConfirmationIssue: issue });
     const account = await accountForRental(ctx, booking);
@@ -2056,12 +2126,30 @@ export const retryPaidDiditConfirmation = internalMutation({
   },
 });
 
+export const adminRecheckInsuranceCapacity = fencedMutation({
+  args: { token: v.string(), bookingId: v.id("bookings") },
+  handler: async (ctx, { token, bookingId }) => {
+    if (process.env.ADMIN_SESSION_DIDIT_REVIEW_V2 === "enabled") await assertAdminScopeSession(ctx, token, "verification:write");
+    else await assertAdmin(ctx, token, "bookings.adminRecheckInsuranceCapacity", { entityId: String(bookingId) });
+    const booking = await ctx.db.get(bookingId);
+    if (!booking || booking.status !== "pending_verification" || booking.verificationProvider !== "didit" ||
+        booking.verificationConfirmationIssue !== "renter_exposure_review" || !bookingVerificationProvenance(booking) ||
+        !hasValidPaidCheckoutTimestamp(booking) || !booking.stripeCheckoutSessionId || booking.cancellationDecision ||
+        booking.returnDecision) return { status: "unavailable" as const };
+    const issue = await paidBookingExposureIssue(ctx, booking);
+    if (issue) return { status: issue };
+    await ctx.scheduler.runAfter(0, internal.checkout.confirmAfterVerification, { bookingId });
+    return { status: "queued" as const };
+  },
+});
+
 /** Mark a booking returned + flip its reservations to returned (frees the inventory ledger). */
 export const markReturnedStatus = fencedInternalMutation({
   args: { bookingId: v.id("bookings") },
   handler: async (ctx, { bookingId }) => {
     const b = await ctx.db.get(bookingId);
     if (!b) return;
+    assertDateStockTransferResolved(b);
     if (b.activeAdditionId || b.activeDeliveryQuoteId || b.activePriceAdjustmentId)
       throw Error("Finish or withdraw the open rental change before returning this rental");
     if (b.cancellationDecision)
@@ -2591,8 +2679,8 @@ export const get = internalQuery({
 /** Invoice/receipt payload. Authorised by the server INVOICE_SECRET (for the email
  *  attachment fetch) OR a session token whose account owns the booking (customer download). */
 export const invoiceData = query({
-  args: { bookingId: v.id("bookings"), token: v.optional(v.string()), key: v.optional(v.string()) },
-  handler: async (ctx, { bookingId, token, key }) => {
+  args: { bookingId: v.id("bookings"), token: v.optional(v.string()), key: v.optional(v.string()), expectedAccountId: v.optional(v.id("accounts")) },
+  handler: async (ctx, { bookingId, token, key, expectedAccountId }) => {
     const b = await ctx.db.get(bookingId);
     if (!b) return null;
     let adminAuthorized = false;
@@ -2622,6 +2710,11 @@ export const invoiceData = query({
       if (await rentalOwnedByAccount(ctx, b, acct)) ok = true;
     }
     if (!ok) return null;
+    if (expectedAccountId) {
+      if (!adminAuthorized) return null;
+      const expectedAccount = await ctx.db.get(expectedAccountId);
+      if (!await rentalOwnedByAccount(ctx, b, expectedAccount)) return null;
+    }
     // A saved basket, captured payment, or pending verification is not by
     // itself authority to publish a rental invoice. The invoice contains the
     // precise collection address, so require the same verification gate as
@@ -2954,6 +3047,15 @@ export const getIdentity = internalQuery({
   },
 });
 
+function linkedDiditOwnerAvailable(booking: Doc<"bookings">, account: Doc<"accounts"> | null) {
+  return !booking.accountId || (account?._id === booking.accountId && account.blockedAt == null);
+}
+
+async function diditSessionOwnerAllowed(ctx: QueryCtx | MutationCtx, booking: Doc<"bookings">, account: Doc<"accounts"> | null) {
+  return linkedDiditOwnerAvailable(booking, account) &&
+    (booking.accountAccessRequired !== false || !booking.accountId || await verificationReuseOwnerMatches(ctx, booking));
+}
+
 export const verificationAccess = internalQuery({
   args: { bookingId: v.id("bookings") },
   handler: async (ctx, { bookingId }) => {
@@ -2964,7 +3066,7 @@ export const verificationAccess = internalQuery({
     const readOwner = await accountForRental(ctx,b);
     return { guestEmail: b.guestEmail, status: b.status, verificationProvider: b.verificationProvider, readOwnerAccountId:readOwner?._id ?? null,
       cancellationPending: !!b.cancellationDecision, returnPending: !!b.returnDecision,
-      verificationOwnerAllowed: linkedAccount?.blockedAt == null && (b.accountAccessRequired !== false || !b.accountId || await verificationReuseOwnerMatches(ctx, b)),
+      verificationOwnerAllowed: await diditSessionOwnerAllowed(ctx, b, linkedAccount),
       verificationReuseTargetAttested: await verificationReuseTargetAttested(ctx,b),
       accountAccessRequired: b.accountAccessRequired, accountAccessEmailVerifiedAt:b.accountAccessEmailVerifiedAt, verificationFreshRequired: b.verificationFreshRequired,
       verificationRenewalProposal: b.verificationRenewalProposal,
@@ -3347,33 +3449,6 @@ export const setDiditSession = internalMutation({
 });
 
 const DIDIT_SESSION_CLAIM_MS = 5 * 60 * 1000;
-const ACTIVE_DIDIT_VERIFICATION_STATES = ["required", "processing", "requires_input", "manual_review"] as const;
-const DIDIT_SOURCE_SCAN_INCOMPLETE = Symbol("didit-source-scan-incomplete");
-
-function paidVerificationSourceOpen(source: any, accountId: any, now: number) {
-  return !!source && source.accountId === accountId && source.accountAccessRequired === false &&
-    source.verificationProvider === "didit" && verificationBookingOpen(source.status) &&
-    ((["pending_verification", "confirmed"].includes(source.status) && ACTIVE_DIDIT_VERIFICATION_STATES.includes(source.idVerifyStatus ?? "required")) ||
-      (source.idVerifyStatus === "verified" && source.idVerificationSource === "didit") ||
-      (source.idVerifyStatus === "rejected" && source.diditReviewClaim?.decision === "renter-resubmit" && source.diditReviewClaim.outcomeUnknown === true)) &&
-    Number.isSafeInteger(source.checkoutPaidAt) && source.checkoutPaidAt > 0 &&
-    !source.cancellationDecision && !source.returnDecision && !verificationWindowClosed(source, now) &&
-    source.idVerificationSource !== "manual" && source.diditManualDecisionAt == null &&
-    (!source.diditSessionId || source.verificationReuseBlockedSessionId !== source.diditSessionId);
-}
-
-async function findActiveDiditSource(ctx: any, accountId: any, now: number) {
-  for (const bookingStatus of ["pending_verification", "confirmed"] as const) for (const status of ACTIVE_DIDIT_VERIFICATION_STATES) {
-    const rows = await ctx.db.query("bookings").withIndex("by_account_verification_review", (q: any) =>
-      q.eq("accountId", accountId).eq("idVerifyStatus", status).eq("verificationProvider", "didit").eq("status", bookingStatus))
-      .order("desc").take(51);
-    const source = rows.find((row: any) => !!row.diditSessionId && paidVerificationSourceOpen(row, accountId, now));
-    if (source) return source;
-    if (rows.length === 51) return DIDIT_SOURCE_SCAN_INCOMPLETE;
-  }
-  return null;
-}
-
 export const claimDiditSessionSlot = internalMutation({
   args: { bookingId: v.id("bookings"), claimId: v.string(), previousSessionId: v.optional(v.string()), protocolVersion: v.optional(v.literal(1)) },
   handler: async (ctx, { bookingId, claimId, previousSessionId, protocolVersion }) => {
@@ -3382,10 +3457,11 @@ export const claimDiditSessionSlot = internalMutation({
         booking.diditSessionId !== previousSessionId || !verificationSessionCanOpen(booking, now) ||
         booking.status === "pending_verification" && !hasValidPaidCheckoutTimestamp(booking, now))
       return { kind: "unavailable" as const };
+    const linkedAccount = booking.accountId ? await ctx.db.get(booking.accountId) : null;
+    if (!linkedDiditOwnerAvailable(booking, linkedAccount)) return { kind: "unavailable" as const };
     if (booking.diditRestartIntent && !hasCurrentDiditRestartIntent(booking)) {
-      const account = booking.accountId ? await ctx.db.get(booking.accountId) : null;
       const claim = booking.accountAccessRequired === false && booking.accountId
-        ? account?.activeDiditVerification?.bookingId === bookingId ? account.activeDiditVerification : null
+        ? linkedAccount?.activeDiditVerification?.bookingId === bookingId ? linkedAccount.activeDiditVerification : null
         : booking.diditSessionClaim;
       if (booking.diditCreationUnknown || booking.diditRecoveredUnusedSessionId ||
           (claim?.claimId && !("sessionId" in claim && claim.sessionId) && (claim.protocolVersion !== 1 || (claim.leaseUntil ?? 0) > now)))
@@ -3395,7 +3471,6 @@ export const claimDiditSessionSlot = internalMutation({
     if (await diditSourceHasDependentRentals(ctx,booking)) return {kind:"dependent_source" as const};
     if (booking.diditCreationUnknown) return { kind: "uncertain" as const, ...(booking.diditCreationAttemptId ? { attemptId: booking.diditCreationAttemptId } : {}) };
     if (checkoutLocalStockNeedsReview(booking) && !booking.diditRecoveredUnusedSessionId && !booking.verificationInProgressFrom) return { kind:"unavailable" as const };
-    const linkedAccount=booking.accountId?await ctx.db.get(booking.accountId):null;
     if(conflictingDiditAccountClaim(linkedAccount,"booking"))return {kind:"busy" as const};
     if(linkedAccount){
       const conflict=await guestDiditConflict(ctx,linkedAccount,bookingId,true,process.env.GUEST_VERIFICATION_REUSE_ENABLED!=="true");
@@ -3419,8 +3494,8 @@ export const claimDiditSessionSlot = internalMutation({
       await ctx.db.patch(bookingId, { diditSessionClaim: { claimId, leaseUntil: now + DIDIT_SESSION_CLAIM_MS, ...(protocolVersion === 1 ? {protocolVersion:1 as const} : {}) } });
       return { kind: "owner" as const };
     }
-    const account = await ctx.db.get(booking.accountId);
-    if (!account || account.blockedAt != null || !await verificationReuseOwnerMatches(ctx, booking))
+    const account = linkedAccount;
+    if (!account || !await diditSessionOwnerAllowed(ctx, booking, account))
       return { kind: "unavailable" as const };
 
     const linkedSource = booking.verificationInProgressFrom ? await ctx.db.get(booking.verificationInProgressFrom) : null;
@@ -3513,16 +3588,27 @@ export const releaseDiditSessionClaim = internalMutation({
 });
 
 export const markDiditSessionCreationUnknown = internalMutation({
-  args: { bookingId: v.id("bookings"), claimId: v.string() },
-  handler: async (ctx, { bookingId, claimId }) => {
+  // Existing in-flight workers still validate the current account and active claim.
+  args: { bookingId: v.id("bookings"), claimId: v.string(), expectedSnapshot: v.optional(v.string()) },
+  handler: async (ctx, { bookingId, claimId, expectedSnapshot }) => {
     const booking = await ctx.db.get(bookingId);
-    if (!booking || checkoutLocalStockNeedsReview(booking) || booking.diditCreationUnknown || !verificationSessionCanOpen(booking) ||
+    if (!booking || noHandoverClosureBlocksRentalTransition(booking) || booking.verificationProvider !== "didit" ||
+        checkoutLocalStockNeedsReview(booking) || booking.diditCreationUnknown || !verificationSessionCanOpen(booking) ||
         (booking.diditRestartIntent && !hasCurrentDiditRestartIntent(booking))) return false;
     const account = booking.accountId ? await ctx.db.get(booking.accountId) : null;
+    if (!await diditSessionOwnerAllowed(ctx, booking, account)) return false;
     const claim = booking.accountAccessRequired === false && booking.accountId
       ? account?.activeDiditVerification?.bookingId === bookingId ? account.activeDiditVerification : null
       : booking.diditSessionClaim;
     if (!claim || claim.claimId !== claimId || (claim.leaseUntil ?? 0) <= Date.now()) return false;
+    if (expectedSnapshot !== undefined) {
+      const customer = !booking.agreementName && booking.customerId ? await ctx.db.get(booking.customerId) : null;
+      const currentSnapshot = await diditCreationSnapshot({
+        ...booking,
+        renterName: booking.agreementName || customer?.name,
+      });
+      if (currentSnapshot !== expectedSnapshot) return false;
+    }
     await ctx.db.patch(bookingId, { diditCreationUnknown: true, diditCreationAttemptId: claimId, diditCreationRecoveryRequestedAt: Date.now() });
     await ctx.scheduler.runAfter(60_000, internal.didit.recoverUnknownCreation, { bookingId, claimId, attempt: 0 });
     return true;
@@ -3639,7 +3725,9 @@ export const setDiditResult = fencedInternalMutation({
     personKey: v.optional(v.string()),
     checks: v.optional(v.object({ identity: v.string(), selfie: v.string(), address: v.string() })),
     manualApprovalOverride: v.optional(v.boolean()),
+    resubmissionDetailsUnavailable: v.optional(v.boolean()),
     resubmissionFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
+    resubmissionApprovedFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
     reconciliation: v.optional(v.boolean()),
     requireApplied: v.optional(v.boolean()),
     sweepGeneration: v.optional(v.number()),
@@ -3654,7 +3742,7 @@ export const setDiditResult = fencedInternalMutation({
     archiveRefresh: v.optional(v.boolean()),
     adminReviewSessionToken: v.optional(v.string()),
   },
-  handler: async (ctx, { bookingId, sessionId, eventId, status, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks, manualApprovalOverride, resubmissionFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, adminReviewSessionToken }) => {
+  handler: async (ctx, { bookingId, sessionId, eventId, status, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, adminReviewSessionToken }) => {
     if (adminReviewSessionToken !== undefined) {
       if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
       await assertAdminScopeSession(ctx, adminReviewSessionToken, "verification:write");
@@ -3684,11 +3772,19 @@ export const setDiditResult = fencedInternalMutation({
     if (status === "verified" && providerStatus !== "Approved") return false;
     if (decisionAt !== undefined && (!Number.isSafeInteger(decisionAt) || decisionAt <= 0 || decisionAt > Date.now())) return false;
     if (requireApplied && (expectedLateBlockedEventId === undefined || expectedLateBlockedEventAt === undefined)) return false;
+    const resubmissionCheck = (feature: "identity" | "selfie" | "address") => {
+      if (resubmissionFeatures?.includes(feature)) return "requires_input";
+      if (resubmissionApprovedFeatures?.includes(feature)) return "approved";
+      const previous = b.verificationChecks?.[feature];
+      // The exact current list supersedes older requests. Keep historical
+      // approvals and evidence without inferring approval for a missing step.
+      return previous === "requires_input" ? "waiting" : previous ?? "waiting";
+    };
     const verificationChecks = checks ?? (providerStatus === "Resubmitted" && resubmissionFeatures?.length
       ? {
-          identity: resubmissionFeatures.includes("identity") ? "requires_input" : b.verificationChecks?.identity ?? "waiting",
-          selfie: resubmissionFeatures.includes("selfie") ? "requires_input" : b.verificationChecks?.selfie ?? "waiting",
-          address: resubmissionFeatures.includes("address") ? "requires_input" : b.verificationChecks?.address ?? "waiting",
+          identity: resubmissionCheck("identity"),
+          selfie: resubmissionCheck("selfie"),
+          address: resubmissionCheck("address"),
         }
       : b.verificationChecks);
     if (expectedEventId !== undefined && ((b.diditEventId ?? null) !== expectedEventId || (b.diditEventAt ?? null) !== expectedEventAt ||
@@ -3776,6 +3872,14 @@ export const setDiditResult = fencedInternalMutation({
       personKey = recoveredKey;
     }
     if ((b.diditEventAt ?? 0) > eventAt || (b.diditManualDecisionAt ?? 0) >= eventAt || blockedEventIsStale) return !requireApplied;
+    // A summary read confirms the session still needs renter input, but it
+    // cannot supersede a known request or advance its source event watermark.
+    if (reconciliation && resubmissionDetailsUnavailable && providerStatus === "Resubmitted" && status === "requires_input" &&
+        b.diditProviderStatus === providerStatus && b.idVerifyStatus === status && b.verificationNote?.trim() &&
+        b.verificationNote !== DIDIT_GENERIC_RESUBMISSION_NOTE) {
+      if (archiveRefresh) await queueVerificationArchive(ctx, b, true);
+      return true;
+    }
     const incomingDiditConcern = ["identity", "selfie", "address"].some(key =>
       ["requires_input", "review", "rejected"].includes(verificationChecks?.[key as "identity" | "selfie" | "address"] ?? ""));
     const previousDiditConcern = hasCurrentDiditConcern(b);
@@ -3849,7 +3953,9 @@ export const setDiditResult = fencedInternalMutation({
     const identityMatchSameAccountSourceBookingId = status === "verified" && identityAttached && personKey
       ? await sameAccountApprovedDiditSource(ctx, { ...b, _id: bookingId }, personKey)
       : null;
-    if (status === "verified" && !identityRiskNotice) {
+    // Paid pending rentals receive a single actionable exposure decision
+    // at confirmation. Keep the advisory for already confirmed rentals.
+    if (status === "verified" && !identityRiskNotice && ["confirmed", "active"].includes(b.status)) {
       try { await assertRenterExposure(ctx, { ...b, renterPersonKey: personKey ?? b.renterPersonKey }); }
       catch { identityRiskNotice = "The overlapping equipment allocation needs attention against the per-person limit."; }
     }
@@ -4181,6 +4287,7 @@ async function assertCancellationInventoryResolved(ctx: any, bookingId: any) {
 export const prepareInventoryConflictRefund=internalMutation({args:{bookingId:v.id("bookings"),sessionId:v.string(),paymentIntentId:v.string(),reason:v.string()},handler:async(ctx,args)=>{
  const b=await ctx.db.get(args.bookingId);
  if(!b||b.status!=="pending_verification"||!(b.verificationConfirmationIssue==="inventory_unavailable"||b.verificationConfirmationIssue==="manager_capacity_conflict")||b.stripeCheckoutSessionId!==args.sessionId||b.stripePaymentIntentId!==args.paymentIntentId)throw Error("The paid unconfirmed rental or its stock issue changed. Review again.");
+ assertDateStockTransferResolved(b);
  await assertCancellationInventoryResolved(ctx,args.bookingId);
  const reason=args.reason.trim();if(reason.length<5||reason.length>400)throw Error("Record a reason between 5 and 400 characters.");
  if(b.cancellationDecision){if(b.cancellationDecision.inventoryConflictRefund&&b.cancellationDecision.inventoryConflictReason===reason)return b.cancellationDecision;throw Error("Another cancellation decision is already in progress.");}
@@ -4201,6 +4308,7 @@ export const prepareCancellation=internalMutation({args:{bookingId:v.id("booking
  await assertSwapStockReconciled(ctx, bookingId, undefined, true);
  const b=await ctx.db.get(bookingId);if(!b)throw Error("Only an unstarted rental can be cancelled");
  if(((await accountForRental(ctx,b))?._id??null)!==expectedAccountId)throw Error("The rental ownership changed. Review it before cancellation.");
+ assertDateStockTransferResolved(b);
  await assertCancellationInventoryResolved(ctx,bookingId);
  const approvedCancellationRequest=changeRequestId?await approvedRequest(ctx,b,changeRequestId,"cancellation",cancellationRequestKey(bookingId,changeRequestId)):null;
  const boundCreditOfferId=approvedCancellationRequest?.creditOfferId??(!changeRequestId?b.cancellationDecision?.fullCreditOfferId:undefined);
@@ -4272,6 +4380,7 @@ export const _finalizeCancellation = fencedInternalMutation({
   handler: async (ctx, { bookingId, accountId, mode, refundAmount, creditAmount, currency, adminReason }) => {
     const b = await ctx.db.get(bookingId);
     if (!b) return { ok: false as const };
+    assertDateStockTransferResolved(b);
     const cancellationReservations = await assertCancellationInventoryResolved(ctx,bookingId);
     const cancellationJob = await ctx.db.query("rental_cancellations").withIndex("by_booking", q => q.eq("bookingId", bookingId)).unique();
     if (b.cancellationDecision?.changeRequestId && !cancellationJob) throw Error("The linked cancellation settlement has not been prepared.");
@@ -4520,7 +4629,11 @@ async function applyStoredVerificationReuse(ctx: any, booking: any, source: any,
       await ctx.db.patch(account._id, { activeDiditVerification: undefined });
     const previousStatus = booking.idVerifyStatus ?? "required";
     await retainVerificationArchiveLink(ctx,booking,source._id,source.diditSessionId);
-    await assertRenterExposure(ctx, { ...booking, renterPersonKey: source.renterPersonKey });
+    const paidExposureFencedAtConfirmation = booking.status === "pending_verification" &&
+      hasValidPaidCheckoutTimestamp(booking) && /^[a-f0-9]{64}$/.test(source.renterPersonKey ?? "");
+    // Keep an eligible, archived approval even when the paid rental cannot
+    // confirm because its verified renter's combined equipment exceeds the limit.
+    if (!paidExposureFencedAtConfirmation) await assertRenterExposure(ctx, { ...booking, renterPersonKey: source.renterPersonKey });
     await attachRenterPerson(ctx, booking, source.renterPersonKey);
     await ctx.db.patch(booking._id, {
       renterPersonKey: source.renterPersonKey,
@@ -4750,7 +4863,7 @@ export const verificationProgress = query({
       verificationProvider: b.verificationProvider ?? null, idVerifiedAt: b.idVerifiedAt ?? null,
       securityHoldPolicyVersion:b.securityHoldPolicyVersion??null, verificationArchiveReady, verificationExpiresAt: verificationValidUntil(b), documentExpiresAt: b.documentExpiresAt ?? null,
       requiresDroneLicence: await requiresDroneLicence(ctx, b), droneLicenceStatus: await droneLicenceStatusForRental(ctx, b), droneLicenceNote: b.droneLicenceNote ?? null,
-      verificationNote: renterVerificationNote(b.verificationNote), verificationChecks: documentProjection.checks, diditProviderPendingRevision: documentProjection.pendingRevision,
+      verificationNote: renterVerificationNote(b.verificationNote, b.idVerifyStatus), verificationChecks: documentProjection.checks, diditProviderPendingRevision: documentProjection.pendingRevision,
       verificationConfirmationIssue: b.verificationConfirmationIssue ?? null,
       lateVerificationApprovalBlocked: b.verificationLateBlockedProviderStatus === "Approved" && !!b.verificationLateBlockedAt,
       verificationUpdatedAt: b.verificationUpdatedAt ?? null, verificationReused: !!b.verificationReusedFrom,
@@ -4803,7 +4916,7 @@ export const recordDepositReturnReceipt=internalMutation({args:{bookingId:v.id("
  return receipt;
 }});
 
-export const alertDepositRecovery=internalMutation({args:{bookingId:v.id("bookings"),reason:v.optional(v.literal("claim"))},handler:async(ctx,{bookingId,reason})=>{
+export const alertDepositRecovery=internalMutation({args:{bookingId:v.id("bookings"),reason:v.optional(v.literal("claim")),holdRetryExhausted:v.optional(v.boolean())},handler:async(ctx,{bookingId,reason,holdRetryExhausted})=>{
  const b=await ctx.db.get(bookingId);if(!b?.returnDecision)return;
  if(reason==="claim"){
   await queueOwnerNotification(ctx,{eventKey:`return-claim-recovery:${bookingId}:${b.returnDecision.startedAt}`,kind:"checkout_failure",bookingId,...(b.accountId?{accountId:b.accountId}:{}),title:"Return claim needs attention",body:"The saved-card claim was not confirmed. Open the rental and check the claim before retrying."});
@@ -4812,7 +4925,11 @@ export const alertDepositRecovery=internalMutation({args:{bookingId:v.id("bookin
  const cashPolicy=hasCashDepositPolicy(b.securityPolicyVersion)||b.returnDecision.legacyRefundTracked===true;
  const hasHoldIntent=!!(b.stripeDepositIntentId||b.depositHoldRenewalIntentId||(b.depositHoldPreviousIntentIds??[]).length);
  const savedCardReturn=!cashPolicy&&isSavedCardRental(b);
- if(!cashPolicy&&!savedCardReturn)return;
+ if (!cashPolicy && !savedCardReturn) {
+  if (!holdRetryExhausted || !hasUnclaimedReturnHold(b, b.returnDecision)) return;
+  const completed = b.status === "returned" && b.actualReturnedAt && b.returnStatement;
+  if (completed && b.depositHoldStatus === "released" && !b.depositHoldRenewalIntentId && !b.depositHoldPreviousIntentIds?.length) return;
+ }
  if(cashPolicy){
   const state=depositRefundState(b.depositReturnReceipts??[],b.returnDecision.legacyRefundPence??Math.round(Math.max(0,b.depositAmount-(b.returnDecision.depositKept??0))*100));
   if(b.actualReturnedAt&&b.depositRefunded&&state==="succeeded")return;

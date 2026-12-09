@@ -93,6 +93,34 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Dismiss suggestion').click()`); await wait(40);
     assert.equal(await client.evaluate(`!!document.querySelector('[aria-label="Review proposed account action"]')`), false, 'dismissing only closes the suggestion');
     assert.equal(await client.evaluate('window.mutations.length'), 4, 'dismissing a suggestion never applies or cancels an account action');
+    await client.evaluate(`(() => {
+      window.invoiceRequests = [];
+      window.invoiceDownloads = [];
+      window.fetch = (url, options) => new Promise(resolve => window.invoiceRequests.push({url, options, resolve}));
+      HTMLAnchorElement.prototype.click = function () { window.invoiceDownloads.push(this.download); };
+    })()`);
+    await ask('Download the invoice');
+    await client.evaluate(`window.calls[12].resolve({answer:'The invoice is ready.',invoiceReady:true,controlIds:['invoices']})`);
+    await wait(60);
+    assert.equal(await client.evaluate('window.invoiceRequests.length'),0,'Preparing the private invoice choice makes no PDF request');
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Download invoice PDF')?.click()`);
+    await wait(60);
+    assert.deepEqual(await client.evaluate(`window.invoiceRequests.map(item=>({url:item.url,authorization:item.options.headers.Authorization}))`),
+      [{url:'/api/invoice/B?expectedAccountId=account',authorization:'Bearer team'}], 'Only an explicit click sends a bearer-scoped request for the selected rental and account');
+    await client.evaluate(`document.querySelector('#switch').click()`);
+    await wait(40);
+    assert.equal(await client.evaluate('window.invoiceRequests[0].options.signal.aborted'),true,'Switching rentals aborts the private download');
+    await client.evaluate(`window.invoiceRequests[0].resolve(new Response('%PDF-fixture',{headers:{'content-type':'application/pdf'}}))`);
+    await wait(40);
+    assert.deepEqual(await client.evaluate('window.invoiceDownloads'),[],'The previous rental file cannot download after navigation');
+    await ask('Download the invoice');
+    await client.evaluate(`window.calls[13].resolve({answer:'The invoice is ready.',invoiceReady:true,controlIds:[]})`);
+    await wait(50);
+    await client.evaluate(`Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='Download invoice PDF').click()`);
+    await client.evaluate(`window.invoiceRequests[1].resolve(new Response('%PDF-current',{headers:{'content-type':'application/pdf'}}))`);
+    await wait(50);
+    assert.deepEqual(await client.evaluate('window.invoiceDownloads'),['DB-Cinema-invoice-A.pdf'],'The selected rental produces one browser download');
+    assert.equal(await client.evaluate('window.mutations.length'),4,'The invoice shortcut is read-only');
     console.log('Admin Gaffer multi-turn browser regression passed at 320px.');
   } finally {
     client?.close();

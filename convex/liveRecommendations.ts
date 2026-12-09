@@ -28,6 +28,7 @@ const DAY = 86400000;
 const describe = (l: any) => ({ _id:l._id, listingId:l._id, slug:l.slug, title:l.title, itemType:l.itemType??"accessory", category:l.category,
   specs:effectiveLensSpecs(l), mount:effectiveLensSpecs(l)?.mount??null, components:l.components??[], inventoryFacts:l.inventoryFacts??null,
   rentalContents:l.rentalContents?{...l.rentalContents}:null, verifiedComponentContents:l.verifiedComponentContents??[], pricing:l.pricing, depositAmount:l.depositAmount,
+  minimumRentalDays:l.minimumRentalDays??1,
   heroImage:listingImages(l)[0]??null, image:listingImages(l)[0]??null, imageSources:listingImages(l),
   role:l.itemType==="camera-body"?"camera":l.itemType==="lens"?"lens":"other", demandScore:l.demandScore??0,
   bookable:isPubliclyBookable(l)&&rentableCandidate(l), marketingOnly:!!l.marketingOnly, displayOnly:!!l.suppressed });

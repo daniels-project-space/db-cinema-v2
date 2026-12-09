@@ -1,17 +1,35 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function useRecoverablePhoto(url?: string | null) {
-  const [status, setStatus] = useState({ url, failed: false, retried: false });
+  const [status, setStatus] = useState({ url, loaded: false, failed: false, retried: false });
+  const imageRef = useRef<HTMLImageElement>(null);
   const currentUrl = useRef(url);
   currentUrl.current = url;
+  const loaded = status.url === url && status.loaded;
   const failed = status.url === url && status.failed;
   const retried = status.url === url && status.retried;
 
   useEffect(() => {
-    setStatus(previous => previous.url === url ? previous : { url, failed: false, retried: false });
+    setStatus(previous => previous.url === url ? previous : { url, loaded: false, failed: false, retried: false });
   }, [url]);
+
+  const markImage = useCallback((loaded: boolean) => {
+    if (currentUrl.current !== url) return;
+    setStatus(previous => {
+      if (previous.url === url && previous.loaded === loaded && previous.failed === !loaded) return previous;
+      return { url, loaded, failed: !loaded, retried: previous.url === url && previous.retried };
+    });
+  }, [url]);
+
+  useEffect(() => {
+    const image = imageRef.current;
+    // A cached image can finish before React attaches the load handler.
+    if (url && image?.currentSrc && image.complete && !loaded && !failed) {
+      markImage(image.naturalWidth > 0);
+    }
+  }, [url, loaded, failed, markImage]);
 
   useEffect(() => {
     if (!failed || !url) return;
@@ -29,8 +47,5 @@ export function useRecoverablePhoto(url?: string | null) {
     };
   }, [failed, url, retried]);
 
-  return { failed, onError: () => {
-    if (currentUrl.current !== url) return;
-    setStatus(previous => previous.url === url ? { ...previous, failed: true } : { url, failed: true, retried: false });
-  } };
+  return { imageRef, loaded, failed, onLoad: () => markImage(true), onError: () => markImage(false) };
 }

@@ -1,5 +1,5 @@
 import {stockWindow} from "./lib/stockWindows";
-import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import { assertDateStockTransferResolved, hasBlockingRentalOperation } from "./lib/rentalOperationFence";
 import { assertSwapStockReconciled } from "./lib/swapStockFence";
 import {bookingStockLines,rentalWindow} from "../shared/rentalWindow";
 import {assertRentalInventory, RentalInventoryUnavailableError} from "./lib/rentalInventory";
@@ -22,6 +22,9 @@ import { assertFutureReschedulePickups } from "./lib/rescheduleValidation";
 import { extensionDecisionSnapshot } from "../shared/extensionDecisionSnapshot";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
+import { dateStockTransferRolloutConfigured, stageDateStockTransfer } from "./rentalOperations";
+import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
+import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
 
 const DAY = 86400000;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -195,7 +198,8 @@ export const _decline = internalMutation({
     const r = await ctx.db.get(requestId);
     if (!r || r.status !== "pending" || r.type !== "reschedule") return { ok: false };
     const [booking, account] = await Promise.all([ctx.db.get(r.bookingId), ctx.db.get(r.accountId)]);
-    if (!account || account.blockedAt != null || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("The rental ownership changed. Review this request before proceeding.");
+    if (!booking || !account || account.blockedAt != null || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("The rental ownership changed. Review this request before proceeding.");
+    assertDateStockTransferResolved(booking);
     await ctx.db.patch(requestId, { status: "declined", resolvedAt: Date.now() });
     await postRentalMessage(ctx, { accountId: r.accountId, bookingId: r.bookingId, sender: "system", text: "We couldn't make that change this time — your rental is unchanged. Reply here and we'll help find an option.", });
     return { ok: true };
@@ -212,6 +216,14 @@ export const _applyReschedule = fencedInternalMutation({
     if (!b || r.requestedStart == null || r.requestedEnd == null) return { ok: false, reason: "gone" };
     const account = await ctx.db.get(r.accountId);
     if (!account || account.blockedAt != null || !await rentalOwnedByAccount(ctx, b, account)) throw Error("The rental ownership changed. Review this request before proceeding.");
+    if (b.activeDateStockTransferId) {
+      const operationId = b.activeDateStockTransferId;
+      const transfer = await ctx.db.query("rental_date_stock_transfers").withIndex("by_operation_id", q => q.eq("operationId", operationId)).unique();
+      if (transfer?.bookingId === b._id && transfer?.legacyRequestId === requestId) {
+        return { ok: false, status: transfer.status === "review" ? "review" : "pending" };
+      }
+      assertDateStockTransferResolved(b);
+    }
     if(hasBlockingRentalOperation(b)||b.status!=="confirmed")throw Error("This rental can no longer be rescheduled");
     if (!await rentalVerificationSourceAllowed(ctx, b)) throw Error("Verification needs checking before changing pickup dates or times.");
     await assertSwapStockReconciled(ctx, r.bookingId);
@@ -229,6 +241,31 @@ export const _applyReschedule = fencedInternalMutation({
     const reservations=await ctx.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",r.bookingId)).collect();
     assertScheduleInventoryResolved(reservations);
     await assertFreshSharedStock(ctx);
+    if (dateStockTransferRolloutConfigured()) {
+      const refunds = await ctx.db.query("rental_refunds").withIndex("by_booking", q => q.eq("bookingId", r.bookingId)).take(101);
+      if (refunds.length > 100 || refunds.some(rentalRefundBlocksNewOperation)) {
+        throw Error("Review the rental refunds before changing its dates.");
+      }
+      if (reservations.some(reservation => reservation.source !== "site")) {
+        throw Error("Manage this rental through its original booking platform.");
+      }
+      await assertRenterExposure(ctx, b, lines);
+      const mode = await assertRentalAllocation(ctx, b, reservations);
+      return {
+        ok: false,
+        ...await stageDateStockTransfer(ctx, {
+          booking: b,
+          lines,
+          reservations,
+          allocationMode: mode,
+          start: newStart,
+          end: newEnd,
+          reason: "Approved date change from rental request",
+          expectedSnapshot: rentalControlsSnapshot(b, refunds),
+          legacyRequestId: requestId,
+        }),
+      };
+    }
     try{await assertRentalInventory(ctx,lines,r.bookingId);}catch(error){
       if (!(error instanceof RentalInventoryUnavailableError)) throw error;
       await ctx.db.patch(requestId,{status:"declined",resolvedAt:Date.now(),note:"unavailable"});
@@ -266,11 +303,22 @@ export const resolveChange = internalAction({
       if (r.type === "extend") {
         result = "Review this extension in the admin panel";
       } else if (action === "decline") {
-        const declined: any = await ctx.runMutation(internal.changes._decline, { requestId });
-        result = declined?.ok ? "Declined ❌" : "Already handled";
+        try {
+          const declined: any = await ctx.runMutation(internal.changes._decline, { requestId });
+          result = declined?.ok ? "Declined ❌" : "Already handled";
+        } catch {
+          result = "Review this date change in the admin panel";
+        }
       } else if (r.type === "reschedule") {
-        const res: any = await ctx.runMutation(internal.changes._applyReschedule, { requestId });
-        result = res?.ok ? "Rescheduled ✓" : res?.reason === "unavailable" ? "Unavailable — declined" : "Already handled";
+        try {
+          const res: any = await ctx.runMutation(internal.changes._applyReschedule, { requestId });
+          if (res?.status === "pending") result = "Stock check in progress";
+          else if (res?.status === "review" || res?.status === "needs_review") result = "Review this date change in the admin panel";
+          else if (res?.ok || res?.status === "applied") result = "Rescheduled ✓";
+          else if (res?.reason === "unavailable") result = "Unavailable — declined";
+        } catch {
+          result = "Review this date change in the admin panel";
+        }
       } else {
         throw Error("Invalid change request type.");
       }

@@ -40,7 +40,10 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
     window.testTrimPartialLink = trimPartialLink;
     createRoot(document.getElementById('root')).render(<App/>);
     createRoot(document.getElementById('link-probe')).render(<><div data-testid='gaffer-double-slash'><ChatBubble role='assistant' text={'[Open page](https://dbcinemarentals.com//evil.example/path)'}/></div><div data-testid='rental-double-slash'><FormattedChatMessage text={'[Open page](https://dbcinemarentals.com//evil.example/path)'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></>);
-    createRoot(document.getElementById('terms-probe')).render(<article className='sample-card' data-testid='delivery-terms-prose'><header>Delivery terms</header><div className='message-copy'><FormattedChatMessage text={'Please read the [delivery terms](/legal/delivery-disclaimer) before accepting.'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></article>);
+    createRoot(document.getElementById('terms-probe')).render(<>
+      <article className='sample-card' data-testid='delivery-terms-prose'><header>Delivery terms</header><div className='message-copy'><FormattedChatMessage text={'Please read the [delivery terms](/legal/delivery-disclaimer) before accepting.'} resolveLink={(raw, label)=>resolveRentalChatLink(raw,label)}/></div></article>
+      <section className='sample-card' data-testid='gaffer-list-actions'><ChatBubble role='assistant' text={['1. Read the [delivery terms](/legal/delivery-disclaimer) before continuing.', '2. [Continue verification](https://verify.didit.me/session/chat-listed)'].join(String.fromCharCode(10))}/></section>
+    </>);
   `;
   await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: "tsx" },
@@ -94,6 +97,15 @@ assert.match(rentalConversation, /allowAdminNavigation=\{admin && m\.sender === 
       assert.equal(new URL(terms.href, origin).pathname, '/legal/delivery-disclaimer', `Delivery terms open the full policy at ${device.name}`);
       assert.equal(terms.display, 'inline', `Embedded terms do not interrupt the sentence with a button at ${device.name}`);
       assert(terms.decoration.includes('underline') && !terms.overflow, `Terms are visibly linked without overflow at ${device.name}`);
+      const gafferList = await client.evaluate(`(()=>{
+        const links=[...document.querySelectorAll('[data-testid="gaffer-list-actions"] ol li a')];
+        return links.map(link=>({label:link.innerText,display:getComputedStyle(link).display,height:link.getBoundingClientRect().height}));
+      })()`);
+      assert.deepEqual(gafferList.map(({label,display})=>({label,display})), [
+        {label:"delivery terms",display:"inline"},
+        {label:"Continue verification",display:"inline-flex"},
+      ], `Gaffer's prose and action-only list steps get the same presentation as rental chat at ${device.name}`);
+      assert(gafferList[1].height >= 44, `Gaffer's listed verification action is touch-sized at ${device.name}`);
       await client.evaluate(`document.querySelector('[data-testid="delivery-terms-prose"]').scrollIntoView({block:'center',behavior:'instant'})`);
       const termsScreenshot = await client.cmd('Page.captureScreenshot', {format:'png'});
       fs.writeFileSync(`/tmp/dbc-chat-delivery-terms-${device.name}.png`, Buffer.from(termsScreenshot.data, 'base64'));

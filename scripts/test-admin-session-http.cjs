@@ -5,7 +5,7 @@ global.crypto ??= webcrypto;
 const routes = [];
 harness.setMock("convex/server", { httpRouter: () => ({ route: route => routes.push(route) }) });
 const attachmentScanner = harness.load("convex/lib/chatAttachmentScanner.ts");
-harness.setMock("./lib/chatAttachmentScanner", { ...attachmentScanner, chatAttachmentsReady: () => true, chatAttachmentScannerHealthy: async () => true, CHAT_ATTACHMENT_LIMIT: 1024, scanChatAttachment: async () => { throw Error("not used"); } });
+harness.setMock("./lib/chatAttachmentScanner", { ...attachmentScanner, chatAttachmentsReady: () => true, chatAttachmentScannerHealth: async () => ({ pdf: false }), CHAT_ATTACHMENT_LIMIT: 1024, scanChatAttachment: async () => { throw Error("not used"); } });
 harness.load("convex/http.ts");
 const document = routes.find(route => route.path === "/admin-verification-document" && route.method === "POST");
 const attachment = routes.find(route => route.path === "/chat-attachment" && route.method === "POST");

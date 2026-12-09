@@ -83,6 +83,7 @@ const stubs = `
 import React from 'react';
 const key = (ns, name) => String(ns)+'.'+String(name);
 export const api = new Proxy({}, {get:(_,ns)=>new Proxy({}, {get:(_,name)=>key(ns,name)})});
+export const IconMenu=({className,...props})=>React.createElement('svg',{viewBox:'0 0 24 24',className,'aria-hidden':true,...props},React.createElement('path',{d:'M3 6h18M3 12h18M3 18h18',fill:'none',stroke:'currentColor',strokeWidth:'1.5'}));
 export const getRenterNotificationStatus=()=>"unavailable";
 export const notificationDeniedHelp=()=>"Allow notifications in your device settings.";
 export function dismissChatNotificationOffer(){}
@@ -170,8 +171,8 @@ const plugin = {
       const real=actualAliases.get(args.path);
       return real ? {path:real} : {path:"stubs",namespace:"synthetic"};
     });
-    build.onResolve({filter:/^@\/lib\//},args=>["@/lib/chatSwitchGuard", "@/lib/chatImageCopy", "@/lib/convexHttpSite"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
-    build.onResolve({filter:/^\.\.\/\.\.\/(?:\.\.\/)?shared\/chatAttachmentPolicy$/},()=>({path:path.join(root,"shared/chatAttachmentPolicy.ts")}));
+    build.onResolve({filter:/^@\/lib\//},args=>["@/lib/bookingDisplay", "@/lib/chatSwitchGuard", "@/lib/chatImageCopy", "@/lib/convexHttpSite", "@/lib/profilePhoto", "@/lib/siteNavigation"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
+    build.onResolve({filter:/^\.\.\/\.\.\/(?:\.\.\/)?shared\/(chatAttachmentPolicy|rentalWindow)$/},args=>({path:path.join(root,"shared",`${args.path.split("/").pop()}.ts`)}));
     build.onResolve({filter:/^@cvx\/_generated\/|^convex\/react$|^convex-helpers\/react$|^next\/link$|^next\/image$|^next\/navigation$|^\.\.\/\.\.\/shared\/|^\.\.\/\.\.\/\.\.\/shared\//},()=>({path:"stubs",namespace:"synthetic"}));
     build.onLoad({filter:/^stubs$/,namespace:"synthetic"},()=>({loader:"jsx",resolveDir:root,contents:stubs}));
   },
@@ -215,6 +216,53 @@ const plugin = {
     await until(`!!document.querySelector('[data-management-role="renter"] [data-testid="renter-overview"]')`,"signed-in synthetic renter dashboard renders");
     assert(await browser.evaluate(`document.querySelector('[data-testid="renter-rental-history"]')?.textContent.includes('Sony 24–70mm')`),"Synthetic listing titles preserve their UTF-8 punctuation");
     const origin=`http://127.0.0.1:${server.address().port}`;
+    if(process.env.DBC_ACCOUNT_CREDIT_GUARD_ONLY==='1') {
+      const testBooking='synthetic-rental-upcoming-20261112';
+      const resumed=JSON.stringify(testBooking);
+      const destination='[data-testid="account-credit-tile"]';
+      const shortcut='[data-testid="account-credit-shortcut"]';
+      for(const width of [320,1440]){
+        await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<600});
+        await browser.cmd('Page.navigate',{url:`${origin}/account?rental=${testBooking}#chat`});
+        await until(`document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus===${resumed}`,'Selected renter conversation opens');
+        await browser.evaluate(`(()=>{window.__creditGuard=e=>{if(e.detail.attachmentsOnly)e.detail.blocked=true};window.addEventListener('dbc:check-unsaved-chat',window.__creditGuard);window.__creditGuards=0;window.addEventListener('dbc:chat-switch-blocked',()=>window.__creditGuards++);window.__creditSafeChatUrl=location.href;document.querySelector('${shortcut}').click()})()`);
+        await wait(100);
+        assert.deepEqual(await browser.evaluate(`(()=>({preserved:location.href===window.__creditSafeChatUrl,chat:document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus,blocked:window.__creditGuards,tile:!!document.querySelector('${destination}')}))()`),{preserved:true,chat:testBooking,blocked:1,tile:false},'The top-bar credit button cannot interrupt an in-progress rental chat upload');
+        await browser.evaluate(`window.dispatchEvent(new Event('dbc:open-account-credit'))`);
+        assert.equal(await browser.evaluate(`window.__creditGuards`),2,'The shared credit event uses the same upload guard');
+        await browser.evaluate(`location.hash='credit-history'`);
+        await until(`location.href===window.__creditSafeChatUrl`,'Visiting credit history during an upload restores the live chat URL');
+        assert.equal(await browser.evaluate(`document.querySelector('[data-testid="synthetic-chat"]').dataset.focus`),testBooking,'The exact conversation stays mounted while a credit link is blocked');
+        await browser.evaluate(`window.removeEventListener('dbc:check-unsaved-chat',window.__creditGuard);document.querySelector('${shortcut}').focus()`);
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+        await browser.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        await until(`location.hash==='#credits'&&document.activeElement===document.querySelector('${destination}')`,'Keyboard opens Credit and moves focus to the tile once the chat can be closed');
+        const credit=await browser.evaluate(`(()=>{const tile=document.querySelector('${destination}'),box=tile.getBoundingClientRect();return {balance:tile.querySelector('[data-testid="account-credit-balance"]')?.textContent,fits:box.left>=0&&box.right<=innerWidth,overflow:document.documentElement.scrollWidth>innerWidth};})()`);
+        assert.deepEqual(credit,{balance:'£7.25',fits:true,overflow:false},'The credit destination presents the live balance in bounds');
+        await wait(450);
+        fs.writeFileSync(`/tmp/dbc-account-credit-navigation-${width}.png`,Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
+        await browser.evaluate(`document.querySelector('${destination} a').click()`);
+        await until(`location.hash==='#credit-history'&&document.activeElement===document.getElementById('credit-history')`,'Credit history remains reachable and focused');
+        await browser.cmd('Page.reload');
+        await until(`location.hash==='#credit-history'&&document.activeElement===document.getElementById('credit-history')`,'A hard reload restores the credit history destination');
+      }
+      console.log('PASS renter credit navigation uses the active chat upload guard at 320px and 1440px, preserves focus, and restores credit history after reload. Synthetic only.');return;
+    }
+    await browser.cmd("Emulation.setDeviceMetricsOverride",{width:768,height:844,deviceScaleFactor:1,mobile:false});
+    await browser.cmd("Page.navigate",{url:`${origin}/account`});
+    await until(`location.pathname==='/account'&&document.querySelector('[data-management-role="renter"]')?.dataset.managementScreen==='rentals'`,"real renter account component opens at the fixture account route");
+    const navigationToggle = '[data-testid="management-navigation-toggle"]';
+    await browser.evaluate(`document.querySelector('${navigationToggle}').click()`);
+    await until(`!!document.querySelector('#renter-site-links-menu a')`,"desktop site navigation opens before the viewport changes");
+    await browser.evaluate(`document.querySelector('#renter-site-links-menu a').focus()`);
+    await browser.cmd("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await until(`(()=>{const trigger=document.querySelector('${navigationToggle}');return innerWidth===390&&trigger?.getAttribute('aria-expanded')==='false'&&getComputedStyle(trigger).visibility==='visible'&&document.activeElement===trigger&&!document.querySelector('#renter-site-links-menu')})()`,"narrowing the viewport dismisses desktop navigation and restores focus to the visible mobile trigger");
+    await browser.evaluate(`document.querySelector('${navigationToggle}').click()`);
+    await until(`document.activeElement===document.querySelector('#management-navigation-dialog[aria-modal="true"] [aria-label="Close account menu"]')`,"the mobile trigger opens and focuses the account drawer");
+    await browser.evaluate(`document.querySelector('#management-navigation-dialog nav a[href="/gear"]').focus()`);
+    await browser.cmd("Emulation.setDeviceMetricsOverride",{width:768,height:844,deviceScaleFactor:1,mobile:false});
+    await until(`(()=>{const trigger=document.querySelector('${navigationToggle}');return innerWidth===768&&trigger?.getAttribute('aria-expanded')==='false'&&document.activeElement===trigger&&!document.querySelector('#management-navigation-dialog[aria-modal]')&&!document.querySelector('header').parentElement.inert&&document.body.style.overflow!=='hidden'})()`,"widening the viewport dismisses the drawer, unlocks the page and restores focus to the desktop trigger");
+    console.log("PASS account navigation closes and restores focus across the 768px and 390px breakpoints");
     await browser.cmd("Page.navigate",{url:`${origin}/account?tab=membership&conversation=general#chat`});
     await until(`location.hash==='#chat'&&!!document.querySelector('[data-management-role="renter"] #renter-chat')`,"explicit chat link takes precedence over a legacy profile tab");
     assert.equal(await browser.evaluate(`location.search`),"?conversation=general","legacy tab is removed without losing the conversation");
@@ -237,7 +285,7 @@ const plugin = {
     for(const width of [320,390,430,768,1440]){
       await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:844,deviceScaleFactor:1,mobile:width<768});await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'})`);await wait(120);
       await until(`[...document.querySelectorAll('[data-testid="renter-overview"] img')].every(image=>image.complete&&image.naturalWidth>0)`,`rental images finish loading at ${width}px`);
-      const baseline=await browser.evaluate(`(()=>{const shell=document.querySelector('[data-management-role="renter"]'),header=document.querySelector('[aria-label="Breadcrumb"]')?.parentElement,content=document.querySelector('[data-management-role="renter"] main'),overview=document.querySelector('[data-testid="renter-overview"]'),table=overview.querySelector('table'),archive=document.querySelector('[data-testid="renter-rental-history"]'),benefits=document.querySelector('[data-testid="renter-benefit-tiles"]'),credit=document.querySelector('[data-testid="account-credit-tile"]'),referral=document.querySelector('[data-testid="renter-referral-tile"]'),favourites=document.querySelector('[data-testid="renter-favourites"]'),toolbar=document.querySelector('[data-testid="renter-rental-shortcuts"]'),calendar=document.querySelector('[aria-label="Your rental calendar and messages"]'),visible=e=>!!e&&e.getBoundingClientRect().width>0,rect=e=>{const r=e.getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}},children=[...header.children].filter(visible).map(e=>({label:e.getAttribute('aria-label')||e.innerText?.trim().slice(0,30),...rect(e)})),nav=[...document.querySelectorAll('[aria-label="Account navigation"] button')].map(e=>e.textContent.trim());return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,shell:rect(shell),sidePanelCount:shell.querySelectorAll(':scope > aside').length,header:rect(header),headerChildren:children,content:rect(content),overview:rect(overview),archive:rect(archive),benefits:rect(benefits),credit:rect(credit),referral:rect(referral),favourites:rect(favourites),toolbar:rect(toolbar),calendar:calendar?rect(calendar):null,nav,tables:[...overview.querySelectorAll('table')].map(table=>({box:rect(table),cells:[...table.querySelectorAll('tbody td')].map(rect)})),photos:[...overview.querySelectorAll('img')].map(img=>({alt:img.alt,src:img.getAttribute('src'),width:img.getBoundingClientRect().width,height:img.getBoundingClientRect().height,naturalWidth:img.naturalWidth,loaded:img.complete&&img.naturalWidth>0})),menuButton:rect(document.querySelector('[aria-label="Toggle account menu"]'))}})()`);
+      const baseline=await browser.evaluate(`(()=>{const shell=document.querySelector('[data-management-role="renter"]'),header=document.querySelector('[aria-label="Breadcrumb"]')?.parentElement,content=document.querySelector('[data-management-role="renter"] main'),overview=document.querySelector('[data-testid="renter-overview"]'),table=overview.querySelector('table'),archive=document.querySelector('[data-testid="renter-rental-history"]'),benefits=document.querySelector('[data-testid="renter-benefit-tiles"]'),credit=document.querySelector('[data-testid="account-credit-tile"]'),referral=document.querySelector('[data-testid="renter-referral-tile"]'),favourites=document.querySelector('[data-testid="renter-favourites"]'),toolbar=document.querySelector('[data-testid="renter-rental-shortcuts"]'),calendar=document.querySelector('[aria-label="Your rental calendar and messages"]'),visible=e=>!!e&&e.getBoundingClientRect().width>0,rect=e=>{const r=e.getBoundingClientRect();return{left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width,height:r.height}},children=[...header.children].filter(visible).map(e=>({label:e.getAttribute('aria-label')||e.innerText?.trim().slice(0,30),...rect(e)})),nav=[...document.querySelectorAll('[aria-label="Account navigation"] button')].map(e=>e.textContent.trim());return{width:innerWidth,scrollWidth:document.documentElement.scrollWidth,shell:rect(shell),sidePanelCount:shell.querySelectorAll(':scope > aside').length,header:rect(header),headerChildren:children,content:rect(content),overview:rect(overview),archive:rect(archive),benefits:rect(benefits),credit:rect(credit),referral:rect(referral),favourites:rect(favourites),toolbar:rect(toolbar),calendar:calendar?rect(calendar):null,nav,tables:[...overview.querySelectorAll('table')].map(table=>({box:rect(table),cells:[...table.querySelectorAll('tbody td')].map(rect)})),photos:[...overview.querySelectorAll('img')].map(img=>({alt:img.alt,src:img.getAttribute('src'),width:img.getBoundingClientRect().width,height:img.getBoundingClientRect().height,naturalWidth:img.naturalWidth,loaded:img.complete&&img.naturalWidth>0})),menuButton:rect(document.querySelector('[data-testid="management-navigation-toggle"]'))}})()`);
       assert(baseline.scrollWidth<=width,`Renter rentals page fits ${width}px with no horizontal page overflow: ${JSON.stringify(baseline)}`);
       const breadcrumb=await browser.evaluate(`(()=>{const nav=document.querySelector('[aria-label="Breadcrumb"]'),current=nav?.querySelector('[aria-current="page"]');return{visible:!!nav&&nav.getBoundingClientRect().width>0,current:current?.textContent?.trim(),currentFits:!!current&&current.scrollWidth<=current.clientWidth,navWidth:nav?.clientWidth,currentWidth:current?.clientWidth,currentScrollWidth:current?.scrollWidth}})()`);
       assert(breadcrumb.visible&&breadcrumb.currentFits,`The sticky account breadcrumb stays readable at ${width}px: ${JSON.stringify(breadcrumb)}`);
@@ -284,15 +332,38 @@ const plugin = {
       assert.equal(historyRow.ready,'false',`Verification requiring action does not use the ready colour at ${width}px`);
       assert.match(historyRow.chatLabel,/^Open chat about /,`Rental history makes the chat action clear at ${width}px`);
       assert.equal(historyRow.visibleAction,'Open rental chat →',`Rental chat action is visible at ${width}px`);
-      assert(baseline.nav.includes("Profile")&&!baseline.nav.some(label=>/membership|security|shoot lists/i.test(label)),"Membership, security and shot lists are removed from the side menu");
-      assert.equal(baseline.nav.indexOf("Favourites"), baseline.nav.indexOf("My rentals")+1, "Favourites are directly below My rentals in account navigation");
+      assert(!baseline.nav.includes("Profile")&&!baseline.nav.some(label=>/membership|security|shoot lists/i.test(label)),"Profile settings live in the avatar menu instead of duplicating the account navigation");
+      assert(!baseline.nav.includes("Favourites"), "Favourites do not duplicate the saved-items section under My rentals");
       assert.equal(await browser.evaluate(`document.querySelector('[data-management-role="renter"]')?.getAttribute('data-management-role')`),"renter",`The customer workspace keeps renter-only presentation at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelectorAll('[data-testid^="admin-account-"],[data-testid^="admin-profile-"],[data-testid^="admin-verification-"]').length`),0,`Admin-only account controls stay out of the renter page at ${width}px`);
       assert(await browser.evaluate(`!!document.querySelector('[data-testid="renter-notification-toggle"]')`),"Notification control remains available in the account top bar");
-      assert(await browser.evaluate(`(()=>{const image=document.querySelector('[data-testid="account-top-actions"] [aria-label="Open profile"] img');return !!image&&image.complete&&image.naturalWidth>0})()`),`The authenticated account photo appears in the profile shortcut at ${width}px`);
+      assert(await browser.evaluate(`(()=>{const image=document.querySelector('[data-testid="account-profile-menu-trigger"] img');return !!image&&image.complete&&image.naturalWidth>0})()`),`The authenticated account photo appears in the profile shortcut at ${width}px`);
+      assert(await browser.evaluate(`!document.body.innerText.toUpperCase().includes('FORM / SEVEN')`),`FORM 7 stays off authenticated account screens at ${width}px`);
       assert(await browser.evaluate(`!!document.querySelector('[aria-label="Breadcrumb"]')&&getComputedStyle(document.querySelector('[aria-label="Breadcrumb"]')?.closest('header')?.parentElement).position==='sticky'`),"The account breadcrumb remains in the sticky top bar");
-      const shortcuts=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="account-top-actions"]'),r=e=>{const b=e.getBoundingClientRect();return{left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}},items=[...root.children].map(e=>({label:e.getAttribute('aria-label'),...r(e)})),credit=root.querySelector('[data-testid="account-credit-shortcut"]');return{items,gear:!!root.querySelector('[aria-label="Browse gear"]'),profile:!!root.querySelector('[aria-label="Open profile"]'),notifications:!!root.querySelector('[data-testid="renter-notification-toggle"]'),credit:credit?.textContent.trim(),creditLabel:credit?.getAttribute('aria-label')}})()`);
-      assert(shortcuts.gear&&shortcuts.profile&&shortcuts.notifications&&shortcuts.credit===`£${(7.25).toFixed(2)}`&&shortcuts.creditLabel.includes("£7.25"),`Top bar exposes gear, profile, notifications, and the live credit balance at ${width}px: ${JSON.stringify(shortcuts)}`);
+      const shortcuts=await browser.evaluate(`(()=>{const root=document.querySelector('[data-testid="account-top-actions"]'),r=e=>{const b=e.getBoundingClientRect();return{left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,height:b.height}},items=[...root.children].map(e=>({label:e.getAttribute('aria-label'),...r(e)})),credit=root.querySelector('[data-testid="account-credit-shortcut"]');return{items,gear:!!root.querySelector('[aria-label="Browse gear"]'),profile:!!document.querySelector('[data-testid="account-profile-menu-trigger"]'),profileDuplicate:!!root.querySelector('[aria-label="Open profile"]'),notifications:!!root.querySelector('[data-testid="renter-notification-toggle"]'),credit:credit?.textContent.trim(),creditLabel:credit?.getAttribute('aria-label')}})()`);
+      assert(shortcuts.gear&&shortcuts.profile&&!shortcuts.profileDuplicate&&shortcuts.notifications&&shortcuts.credit===`£${(7.25).toFixed(2)}`&&shortcuts.creditLabel.includes("£7.25"),`Top bar keeps gear, notifications, and live credit while profile moves to the avatar menu at ${width}px: ${JSON.stringify(shortcuts)}`);
+      await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.click()`);
+      await until(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.getAttribute('aria-expanded')==='true'&&!!document.querySelector('#renter-profile-menu [data-testid="account-menu-signout"]')`,`avatar menu opens with profile and sign-out actions at ${width}px`);
+      if(width===390||width===1440){const shot=await browser.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(out,`account-avatar-menu-${width}.png`),Buffer.from(shot.data,"base64"));}
+      assert(await browser.evaluate(`(()=>{const menu=document.querySelector('#renter-profile-menu'),profile=menu?.querySelector('[data-testid="account-profile-menu"]'),signout=menu?.querySelector('[data-testid="account-menu-signout"]');return !!profile&&!!signout&&profile.getBoundingClientRect().height>=44&&signout.getBoundingClientRect().height>=44})()`),`Profile and sign-out stay clear, reachable, and touch-sized at ${width}px`);
+      await browser.evaluate(`(()=>{document.querySelector('[data-testid="account-profile-menu"]')?.focus();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))})()`);
+      await until(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.getAttribute('aria-expanded')==='false'&&document.activeElement===document.querySelector('[data-testid="account-profile-menu-trigger"]')`,`Escape closes avatar menu and restores focus at ${width}px`);
+      if(width===1440){
+        await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.click()`);
+        await until(`!!document.querySelector('#renter-profile-menu [data-testid="account-menu-signout"]')`,`sign-out remains in the avatar menu at ${width}px`);
+        await browser.evaluate(`document.querySelector('#renter-profile-menu [data-testid="account-menu-signout"]')?.click()`);
+        await until(`window.__signOutCount===1`,`avatar-menu sign-out invokes the account sign-out action`);
+        await browser.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+      }
+      if(width>=641){
+        await browser.evaluate(`document.querySelector('[data-testid="management-navigation-toggle"]')?.click()`);
+        await until(`!!document.querySelector('#renter-site-links-menu')`,`desktop site-navigation menu opens at ${width}px`);
+        if(width===1440){const shot=await browser.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(out,"account-site-links-1440.png"),Buffer.from(shot.data,"base64"));}
+        const siteLinks=await browser.evaluate(`(()=>[...document.querySelectorAll('#renter-site-links-menu a')].map(link=>({label:link.textContent.trim(),href:link.getAttribute('href')})) )()`);
+        assert.deepEqual(siteLinks.map(link=>link.href),["/gear","/membership","/how-it-works","/guides","/about","/join","/contact"],`Desktop site menu reuses all public destinations at ${width}px: ${JSON.stringify(siteLinks)}`);
+        await browser.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+        await until(`!document.querySelector('#renter-site-links-menu')&&document.activeElement===document.querySelector('[data-testid="management-navigation-toggle"]')`,`Escape closes site menu and restores focus at ${width}px`);
+      }
       if(width<=640) assert(shortcuts.items.filter(item=>item.width>0).every(item=>item.width>=44&&item.height>=44),`Mobile account shortcuts have usable touch targets at ${width}px: ${JSON.stringify(shortcuts.items)}`);
       if(width===320){
         await browser.evaluate(`window.__syntheticCreditBalance={...window.__syntheticCreditBalance,available:12345.67};window.__syntheticAccount={...window.__syntheticAccount};window.dispatchEvent(new Event('synthetic-account-update'))`);
@@ -321,7 +392,7 @@ const plugin = {
       await browser.evaluate(`document.querySelector('[data-testid="renter-overview"] table')?.closest('section')?.parentElement?.scrollIntoView({block:'start',behavior:'instant'})`);await wait(100);
       const pinnedBar=await browser.evaluate(`(()=>{const bar=document.querySelector('[aria-label="Breadcrumb"]')?.parentElement,rect=bar?.getBoundingClientRect();return{scrollY,top:rect?.top,bottom:rect?.bottom,height:rect?.height}})()`);
       assert(pinnedBar.scrollY>0&&Math.abs(pinnedBar.top)<1&&pinnedBar.bottom>0,`Account top bar stays pinned and usable while scrolling at ${width}px: ${JSON.stringify(pinnedBar)}`);
-      const historyGeometry=await browser.evaluate(`(()=>{const section=document.querySelector('[data-testid="renter-overview"] table')?.closest('section')?.parentElement,r=section.getBoundingClientRect(),rows=[...section.querySelectorAll('tbody tr')].map(row=>{const rowRect=row.getBoundingClientRect(),cells=[...row.querySelectorAll('td')].map(cell=>{const c=cell.getBoundingClientRect(),range=document.createRange(),title=cell.querySelector('button span span');range.selectNodeContents(cell);const text=[...range.getClientRects()].map(x=>({left:x.left,right:x.right,top:x.top,bottom:x.bottom})),titleRect=title?.getBoundingClientRect(),titleClip=title?{left:titleRect.left,right:titleRect.right,top:titleRect.top,bottom:titleRect.bottom,height:titleRect.height,overflow:getComputedStyle(title).overflow,textOverflow:getComputedStyle(title).textOverflow,lineClamp:getComputedStyle(title).webkitLineClamp,scrollHeight:title.scrollHeight,clientHeight:title.clientHeight}:null;return{left:c.left,right:c.right,top:c.top,bottom:c.bottom,text,titleClip}});return{display:getComputedStyle(row).display,left:rowRect.left,right:rowRect.right,top:rowRect.top,bottom:rowRect.bottom,height:rowRect.height,cells}});return{top:r.top,bottom:r.bottom,width:r.width,rows,scrollWidth:document.documentElement.scrollWidth}})()`);
+      const historyGeometry=await browser.evaluate(`(()=>{const section=document.querySelector('[data-testid="renter-overview"] table')?.closest('section')?.parentElement,r=section.getBoundingClientRect(),rows=[...section.querySelectorAll('tbody tr')].map(row=>{const rowRect=row.getBoundingClientRect(),cells=[...row.querySelectorAll('td')].map(cell=>{const c=cell.getBoundingClientRect(),range=document.createRange(),title=cell.querySelector('[data-testid="rental-item-title"]');range.selectNodeContents(cell);const text=[...range.getClientRects()].map(x=>({left:x.left,right:x.right,top:x.top,bottom:x.bottom})),titleRect=title?.getBoundingClientRect(),titleClip=title?{left:titleRect.left,right:titleRect.right,top:titleRect.top,bottom:titleRect.bottom,height:titleRect.height,overflow:getComputedStyle(title).overflow,textOverflow:getComputedStyle(title).textOverflow,lineClamp:getComputedStyle(title).webkitLineClamp,scrollHeight:title.scrollHeight,clientHeight:title.clientHeight}:null;return{left:c.left,right:c.right,top:c.top,bottom:c.bottom,text,titleClip}});return{display:getComputedStyle(row).display,left:rowRect.left,right:rowRect.right,top:rowRect.top,bottom:rowRect.bottom,height:rowRect.height,cells}});return{top:r.top,bottom:r.bottom,width:r.width,rows,scrollWidth:document.documentElement.scrollWidth}})()`);
       assert(historyGeometry.scrollWidth<=width,`History view remains within ${width}px after scrolling`);
       const historyShot=await browser.cmd("Page.captureScreenshot",{format:"png",captureBeyondViewport:false});fs.writeFileSync(path.join(out,`account-history-${width}.png`),Buffer.from(historyShot.data,"base64"));
       const historyRowsFit=historyGeometry.rows.every(row=>{
@@ -338,17 +409,39 @@ const plugin = {
       assert(historyRowsFit,`History rows and labels stay in their card/table bounds at ${width}px: ${JSON.stringify(historyGeometry)}`);
       if(width<900){
         assert(historyGeometry.rows.every(row=>row.display==='grid'&&row.height<=150),`Narrow history uses compact rental cards rather than cramped tables at ${width}px: ${JSON.stringify(historyGeometry.rows.map(row=>({display:row.display,height:row.height})))}`);
-        assert(historyGeometry.rows.every(row=>{const title=row.cells[0]?.titleClip;return title&&title.height<=38&&title.lineClamp==='2'}),`Narrow rental titles use a readable two-line clamp at ${width}px: ${JSON.stringify(historyGeometry.rows.map(row=>row.cells[0]?.titleClip))}`);
+        assert(historyGeometry.rows.every(row=>{const title=row.cells[0]?.titleClip;return title&&title.height<=38&&title.lineClamp==='2'}),`Narrow item titles use a readable two-line clamp at ${width}px: ${JSON.stringify(historyGeometry.rows.map(row=>row.cells[0]?.titleClip))}`);
       }else assert(historyGeometry.rows.every(row=>row.display==='table-row'),`Tablet and desktop-width history preserves its table layout at ${width}px`);
       if(width<640){
-        await browser.evaluate(`document.querySelector('[aria-label="Toggle account menu"]')?.click()`);
-        await until(`document.querySelector('[aria-label="Toggle account menu"]')?.getAttribute('aria-expanded')==='true'`,`mobile account menu opens at ${width}px`);
-        assert(await browser.evaluate(`(()=>{const action=document.querySelector('[data-testid="account-menu-signout"]');return !!action&&action.getBoundingClientRect().height>=44&&getComputedStyle(document.querySelector('[data-testid="account-top-signout"]')).display==='none'})()`),"Mobile sign-out stays reachable in the drawer while the sticky bar prioritizes gear, profile, credit, and notifications");
+        await browser.evaluate(`(()=>{window.__accountMenuOriginalOverflow=document.body.style.overflow;document.body.style.overflow='clip'})()`);
+        await browser.evaluate(`(()=>{const toggle=document.querySelector('[data-testid="management-navigation-toggle"]');if(toggle?.getAttribute('aria-expanded')!=='true')toggle?.click()})()`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='true'`,`mobile account menu opens at ${width}px`);
+        await until(`document.activeElement===document.querySelector('[aria-label="Close account menu"]')`,`Mobile navigation moves focus into the account drawer at ${width}px`);
+        const drawerSemantics=await browser.evaluate(`(()=>{const drawer=document.querySelector('#management-navigation-dialog'),toggle=document.querySelector('[data-testid="management-navigation-toggle"]'),header=toggle?.closest('header')?.parentElement,shell=document.querySelector('[data-management-role="renter"]'),workspace=shell?.querySelector('main')?.parentElement,backdrop=document.querySelector('[data-testid="management-menu-backdrop"]');return{role:drawer?.getAttribute('role'),modal:drawer?.getAttribute('aria-modal'),label:document.getElementById(drawer?.getAttribute('aria-labelledby'))?.textContent?.trim(),headerInert:header?.inert,headerHidden:header?.getAttribute('aria-hidden'),workspaceInert:workspace?.inert,workspaceHidden:workspace?.getAttribute('aria-hidden'),bodyOverflow:document.body.style.overflow,backdropVisible:!!backdrop&&backdrop.getBoundingClientRect().width>0}})()`);
+        assert.deepEqual(drawerSemantics,{role:'dialog',modal:'true',label:'Account and site navigation',headerInert:true,headerHidden:'true',workspaceInert:true,workspaceHidden:'true',bodyOverflow:'hidden',backdropVisible:true},`Mobile account menu behaves as an accessible modal and locks page scroll at ${width}px: ${JSON.stringify(drawerSemantics)}`);
+        if(width===390){const shot=await browser.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync(path.join(out,"account-site-links-390.png"),Buffer.from(shot.data,"base64"));}
+        const mobileLinks=await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Public site pages"] a')].map(link=>link.getAttribute('href')))()`);
+        assert.deepEqual(mobileLinks,["/gear","/membership","/how-it-works","/guides","/about","/join","/contact"],`Mobile account menu includes the same public pages at ${width}px`);
+        const wrapped=await browser.evaluate(`(()=>{const drawer=document.querySelector('aside'),close=drawer?.querySelector('[aria-label="Close account menu"]'),focusable=[...drawer.querySelectorAll('a[href],button:not([disabled]),[tabindex]:not([tabindex="-1"])')].filter(el=>el.getClientRects().length>0);close?.focus();document.dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true}));return focusable.at(-1)===document.activeElement})()`);
+        assert(wrapped,`Shift+Tab wraps inside the open mobile navigation at ${width}px`);
+        await browser.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='false'&&document.activeElement===document.querySelector('[data-testid="management-navigation-toggle"]')`,`Escape closes mobile navigation and returns focus at ${width}px`);
+        assert.equal(await browser.evaluate(`document.body.style.overflow`),'clip',`Closing the account drawer restores the page's prior scroll style at ${width}px`);
+        await browser.evaluate(`document.body.style.overflow=window.__accountMenuOriginalOverflow`);
+        await browser.evaluate(`document.querySelector('[data-testid="management-navigation-toggle"]')?.click()`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='true'`,`account drawer reopens for account navigation at ${width}px`);
+        await browser.evaluate(`document.querySelector('[aria-label="Close account menu"]')?.click()`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='false'&&document.activeElement===document.querySelector('[data-testid="management-navigation-toggle"]')`,`The close button returns focus and dismisses the account drawer at ${width}px`);
       }
       const scrollBeforeProfile=await browser.evaluate(`window.scrollY`);
       assert(scrollBeforeProfile>0,`Profile navigation starts from a scrolled rental view at ${width}px`);
-      await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Account navigation"] button')].find(button=>button.innerText.trim()==='Profile'))()?.click()`);
+      await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.click()`);
+      await until(`!!document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')`,`avatar menu opens for Profile navigation at ${width}px`);
+      await browser.evaluate(`document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')?.click()`);
       await until(`!!(document.querySelector('[data-management-role="renter"][data-management-screen="profile"]')&&document.querySelector('.account-profile-pill')&&document.querySelector('input[aria-label="Name"]'))`,"profile tab renders");
+      await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.click()`);
+      await until(`!!document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')`,`avatar menu exposes Profile settings from ${width}px account routes`);
+      await browser.evaluate(`document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')?.click()`);
+      await until(`location.hash==='#profile'&&document.querySelector('[data-testid="account-profile-menu-trigger"]')?.getAttribute('aria-expanded')==='false'`,`Profile settings action preserves the account route at ${width}px`);
       await until(`window.scrollY===0`,`profile tab resets to the top of the account at ${width}px`);
       assert.equal(await browser.evaluate(`[...document.querySelectorAll('[data-management-role="renter"] main h1,[data-management-role="renter"] main h2')].filter(node=>node.textContent.trim()==='Profile').length`),1,"Profile screen has one clear page title, not a duplicate details heading");
       assert(await browser.evaluate(`!!document.querySelector('[data-testid="profile-membership-settings"]')&&!!document.querySelector('[data-testid="profile-security-settings"]')`),"Membership and security controls are consolidated into Profile");
@@ -452,8 +545,11 @@ const plugin = {
       await until(`document.querySelector('[data-management-role="renter"][data-management-screen="rentals"]')&&!!document.querySelector('#credits')`,"Top-bar credit shortcut opens My rentals");
       assert.equal(await browser.evaluate(`location.hash`),"#credits",`The credit shortcut keeps its deep link in sync at ${width}px`);
       await until(`(()=>{const tile=document.querySelector('#credits')?.getBoundingClientRect();return !!tile&&tile.top<innerHeight&&tile.bottom>0})()`,"Credit tile is brought into view from the top bar");
+      await until(`document.activeElement===document.getElementById('credits')`,"The account credit shortcut focuses its destination");
       assert.equal(await browser.evaluate(`document.querySelector('[data-testid="account-credit-tile"] [data-testid="account-credit-balance"]')?.textContent`),"£7.25","The top-bar credit shortcut lands on the authoritative account balance tile");
-      await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Account navigation"] button')].find(button=>button.innerText.trim()==='Profile'))()?.click()`);
+      await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.click()`);
+      await until(`!!document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')`,`avatar menu opens from the credit destination at ${width}px`);
+      await browser.evaluate(`document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')?.click()`);
       await until(`!!document.querySelector('[data-management-role="renter"][data-management-screen="profile"]')`,"Profile navigation restores the profile section");
       assert.equal(await browser.evaluate(`location.hash`),"#profile",`The selected profile section is refreshable at ${width}px`);
       await browser.evaluate(`document.querySelector('[aria-label="Breadcrumb"] button')?.click()`);
@@ -470,16 +566,23 @@ const plugin = {
       }
       console.log(`PASS synthetic renter account ${width}px: rentals/history/profile fit, no overlap or horizontal overflow`);
       if(width<640){
-        await browser.evaluate(`document.querySelector('[aria-label="Toggle account menu"]')?.click()`);
-        await until(`document.querySelector('[aria-label="Toggle account menu"]')?.getAttribute('aria-expanded')==='true'`,`account menu reopens at ${width}px`);
+        await browser.evaluate(`document.querySelector('[data-testid="management-navigation-toggle"]')?.click()`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='true'`,`account menu reopens at ${width}px`);
       }
       await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Account navigation"] button')].find(button=>button.innerText.trim()==='My rentals'))()?.click()`);
       await until(`!!document.querySelector('[data-testid="renter-overview"]')`,`rental view restored at ${width}px`);
-      if(width<640) await browser.evaluate(`document.querySelector('[aria-label="Toggle account menu"]')?.click()`);
-      await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Account navigation"] button')].find(button=>button.innerText.trim()==='Favourites'))()?.click()`);
-      await until(`location.hash==='#favorites'&&document.activeElement===document.querySelector('[data-testid="renter-favourites"] h2')`,`Favourites navigation focuses the saved items at ${width}px`);
-      assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Account navigation"] [aria-current="page"]')?.innerText.trim()`),"Favourites",`The selected navigation identifies Favourites at ${width}px`);
+      if(width<640) {
+        await browser.evaluate(`(()=>{const toggle=document.querySelector('[data-testid="management-navigation-toggle"]');if(toggle?.getAttribute('aria-expanded')==='true')toggle.click()})()`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='false'&&document.body.style.overflow!== 'hidden'`,`Account navigation is closed and page scrolling is restored before opening saved items at ${width}px`);
+      }
+      await browser.evaluate(`location.hash='#favorites'`);
+      await until(`location.hash==='#favorites'&&document.activeElement===document.querySelector('[data-testid="renter-favourites"] h2')`,`The direct favourites link opens and focuses saved items at ${width}px`);
+      assert.equal(await browser.evaluate(`document.querySelector('[aria-label="Account navigation"] [aria-current="page"]')?.innerText.trim()`),"My rentals",`Favourites remain grouped under My rentals at ${width}px`);
       assert(await browser.evaluate(`!!document.querySelector('[data-management-role="renter"][data-management-screen="rentals"]')`),`Favourites keeps the rentals layout at ${width}px`);
+      if(width<640){
+        await browser.evaluate(`(()=>{const toggle=document.querySelector('[data-testid="management-navigation-toggle"]');if(toggle?.getAttribute('aria-expanded')==='true')document.querySelector('[aria-label="Close account menu"]')?.click()})()`);
+        await until(`document.querySelector('[data-testid="management-navigation-toggle"]')?.getAttribute('aria-expanded')==='false'`,`mobile account menu closes after deep-link check at ${width}px`);
+      }
       await wait(650);
       const favoritePosition=await browser.evaluate(`(()=>{const box=document.querySelector('[data-testid="renter-favourites"] h2').getBoundingClientRect();return {top:box.top,bottom:box.bottom,height:innerHeight}})()`);
       assert(favoritePosition.top>=0&&favoritePosition.bottom<=favoritePosition.height,`Favourites heading is visible at ${width}px: ${JSON.stringify(favoritePosition)}`);
@@ -497,13 +600,15 @@ const plugin = {
     fs.writeFileSync(path.join(out,"credit-history-navigation-1440.png"),Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
     await browser.evaluate(`window.scrollTo({top:0,behavior:'instant'})`);
     await wait(100);
-    await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Account navigation"] button')].find(button=>button.innerText.trim()==='Profile'))()?.click()`);
+    await browser.evaluate(`document.querySelector('[data-testid="account-profile-menu-trigger"]')?.click()`);
+    await until(`!!document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')`,`avatar menu opens before saved-favourites navigation`);
+    await browser.evaluate(`document.querySelector('#renter-profile-menu [data-testid="account-profile-menu"]')?.click()`);
     await until(`location.hash==='#profile'&&!!document.querySelector('[data-management-screen="profile"]')`,"Profile opens before navigating to favourites");
-    await browser.evaluate(`(()=>[...document.querySelectorAll('[aria-label="Account navigation"] button')].find(button=>button.innerText.trim()==='Favourites'))()?.click()`);
+    await browser.evaluate(`location.hash='favorites'`);
     await until(`location.hash==='#favorites'&&document.activeElement===document.querySelector('[data-testid="renter-favourites"] h2')`,"Favourites opens from another account section");
     await browser.cmd("Page.reload");
     await until(`location.hash==='#favorites'&&document.activeElement===document.querySelector('[data-testid="renter-favourites"] h2')`,"A saved favourites link restores and focuses the section after reload");
-    await until(`document.querySelector('[aria-label="Account navigation"] [aria-current="page"]')?.textContent.trim()==='Favourites'`,"A restored favourites link selects the correct navigation item");
+    await until(`document.querySelector('[aria-label="Account navigation"] [aria-current="page"]')?.textContent.trim()==='My rentals'`,"A restored favourites link stays grouped under My rentals");
     await browser.evaluate(`location.hash='security'`);
     await until(`document.querySelector('[data-testid="profile-security-settings"]')?.open`,"The security deep link opens its profile section");
     await until(`document.activeElement===document.querySelector('[data-testid="profile-security-settings"] summary')`,"The security deep link moves keyboard focus to its controls");
@@ -517,7 +622,7 @@ const plugin = {
       const frames=[]; let scrolls=0, focuses=0;
       window.requestAnimationFrame=callback=>(frames.push(callback),frames.length);
       Element.prototype.scrollIntoView=function(...args){if(this.id==='credits'||this.id==='favorites'||this.id==='credit-history')scrolls++;else return originalScroll.apply(this,args)};
-      HTMLElement.prototype.focus=function(...args){if(this.closest?.('#favorites,#credit-history'))focuses++;else return originalFocus.apply(this,args)};
+      HTMLElement.prototype.focus=function(...args){if(this.closest?.('#favorites,#credits,#credit-history'))focuses++;else return originalFocus.apply(this,args)};
       for(const section of ['favorites','credits','credit-history']){
         history.replaceState(null,'','#'+section);window.dispatchEvent(new HashChangeEvent('hashchange'));
         history.replaceState(null,'','#rentals');window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -564,6 +669,8 @@ const plugin = {
     await wait(100);
     assert.equal(await browser.evaluate(`location.href`),await browser.evaluate(`window.__safeChatUrl`),'A programmatic switch cannot change the account URL during an upload');
     assert.equal(await browser.evaluate(`document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus`),'synthetic-rental-upcoming-20261112','A programmatic switch cannot change the active chat during an upload');
+    await browser.evaluate(`document.querySelector('[data-testid="account-credit-shortcut"]').click()`);
+    assert.equal(await browser.evaluate(`location.href===window.__safeChatUrl&&document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus==='synthetic-rental-upcoming-20261112'`),true,'The account credit shortcut cannot interrupt the active upload');
     await browser.evaluate(`location.hash='#profile'`);
     await until(`location.href===window.__safeChatUrl`,'A hash navigation that would leave a pending upload restores the active chat URL');
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="synthetic-chat"]')`),true,'Hash navigation does not unmount the pending conversation');
@@ -600,6 +707,28 @@ const plugin = {
     fs.writeFileSync(path.join(out,'unread-chat-navigation-1440.png'),Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
     await browser.cmd('Page.navigate',{url:`${origin}/account?rental=synthetic-rental-upcoming-20261112#chat`});
     await until(`document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus==='synthetic-rental-upcoming-20261112'`,"A rental notification setup URL selects its exact rental");
+    const overlapping = [
+      { ...booking("overlap-camera", "confirmed", 14, listings.slice(0, 1)), overlapDisplayEligible: true },
+      { ...booking("overlap-light", "confirmed", 15, listings.slice(2)), overlapDisplayEligible: true },
+      booking("overlap-unqualified", "confirmed", 15, listings.slice(3)),
+    ];
+    await browser.evaluate(`window.__syntheticBookings=${JSON.stringify([...fixtureBookings, ...overlapping])};window.__syntheticAccount={...window.__syntheticAccount};window.dispatchEvent(new Event('synthetic-account-update'));location.hash='rentals'`);
+    await until(`document.querySelectorAll('[data-overlap-rental]').length===2`, "Only the eligible paid pair is grouped under overlapping dates");
+    for (const width of [320, 390, 1440]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+      const rows = await browser.evaluate(`Array.from(document.querySelectorAll('[data-overlap-rental]')).map(row=>({heading:row.querySelector('td:first-child > span')?.textContent??null,amount:row.querySelector('[data-label="Rental total"]').textContent,action:row.querySelector('button').getAttribute('aria-label'),bounds:{left:row.getBoundingClientRect().left,right:row.getBoundingClientRect().right}}))`);
+      assert.equal(rows[0].heading, "Overlapping dates · 2 separate rentals");
+      assert.equal(rows[1].heading, null);
+      assert.deepEqual(rows.map(row=>row.amount), ["£80.00","£185.00"]);
+      assert.match(rows[0].action, /ARRI Alexa/);
+      assert.match(rows[1].action, /Aputure/);
+      assert(rows.every(row=>row.bounds.left>=0 && row.bounds.right<=width), `Grouped rows fit at ${width}px`);
+      await browser.evaluate(`document.querySelector('[data-overlap-first]').scrollIntoView({block:'center',behavior:'instant'})`);
+      await until(`document.querySelector('[data-overlap-first]').getBoundingClientRect().top > 0 && document.querySelectorAll('[data-overlap-rental]')[1].getBoundingClientRect().bottom < innerHeight`, "Both grouped rentals are visible for review");
+      fs.writeFileSync(path.join(out,`overlapping-rentals-${width}.png`),Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+    }
+    await browser.evaluate(`document.querySelectorAll('[data-overlap-rental] button')[1].click()`);
+    await until(`document.querySelector('[data-testid="synthetic-chat"]')?.dataset.focus==='synthetic-rental-overlap-light-20261112'`,"The second related rental opens its own conversation");
     console.log(`Screenshots: ${out}`);
   }finally{
     if(browser){browser.close();await fetch(`${process.env.DBC_CDP_URL}/json/close/${browser.tabId}`).catch(()=>{})}

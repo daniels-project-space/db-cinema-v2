@@ -8,16 +8,14 @@ import { contentsFor } from "../shared/rentalContents";
 import { Doc } from "./_generated/dataModel";
 import { listingImages } from "./lib/catalogImages";
 import { buildTiers } from "../shared/rentalPricing";
+import { displayListingTitle } from "../shared/verifiedRentalCopy";
+import { canonicalCatalogueIdentity } from "./lib/catalogueSearch";
 
 /**
  * Catalogue lookup built for the Gaffer voice agent.
  *
- * `catalog.listListings` matches with `title.includes(searchString)`, i.e. the
- * caller's whole spoken phrase must appear verbatim in a product title. On a
- * phone call it almost never does: "Sony" finds 130 items, "Sony camera" finds
- * zero, and Gaffer then told a caller we don't stock Sony — while offering
- * "Sony cinema cameras" in the same breath. Speech is phrased, not typed, so
- * matching here is token-based and intent-aware instead.
+ * Search spoken requests against equipment facts. The storefront also finds
+ * listings via the seller's old search terms, which cannot verify requested gear.
  *
  * Two shapes, because callers ask two different kinds of question:
  *   search  — "have you got an FX3"      → specific items, best first
@@ -69,8 +67,8 @@ function tokenize(s: string): string[] {
 }
 
 /** Everything about a listing a spoken query might plausibly match against. */
-function haystack(r: Doc<"listings">): string {
-  return [r.title, r.category, r.itemType ?? "", (r.specs as any)?.tier ?? ""]
+function haystack(r: Doc<"listings">, identity = canonicalCatalogueIdentity(r.title)): string {
+  return [identity, r.category, r.itemType ?? "", (r.specs as any)?.tier ?? ""]
     .join(" ")
     .toLowerCase();
 }
@@ -129,7 +127,8 @@ function detect(tokens: string[]) {
  * match, so a mismatch is now penalised as hard as a match is rewarded.
  */
 function score(r: Doc<"listings">, tokens: string[], brand: string | null, category: string | null) {
-  const hay = haystack(r);
+  const identity = canonicalCatalogueIdentity(r.title);
+  const hay = haystack(r, identity);
   const words = new Set(hay.match(/[a-z0-9]+/g) ?? []);
   let s = 0;
   for (const t of tokens) {
@@ -154,18 +153,18 @@ function score(r: Doc<"listings">, tokens: string[], brand: string | null, categ
   // the strongest signal we have that it's the model they actually named, and
   // it's immune to "a7 iii" vs "a7iii" spelling.
   const sq = squash(tokens.join(""));
-  if (sq.length >= 3 && squash(r.title).includes(sq)) s += 6;
+  if (sq.length >= 3 && squash(identity).includes(sq)) s += 6;
 
   // Every bolted-on extra makes this less like the thing they asked for. Enough
   // to demote a package below the bare item, not enough to bury a package when
   // it's the only match.
-  s -= Math.min(extras(r.title), 3) * 2;
+  s -= Math.min(extras(identity), 3) * 2;
 
   // Specificity: a short title is mostly the thing itself, a long one is the
   // thing plus a keyword haul. Without this, per-word bonuses reward the
   // longest title — the bundle that happens to spell "a7 iii" as two words beats
   // the bare body whose title is literally "Sony a7iii".
-  s += Math.max(0, 6 - Math.floor(squash(r.title).length / 12));
+  s += Math.max(0, 6 - Math.floor(squash(identity).length / 12));
   return s;
 }
 
@@ -181,7 +180,7 @@ function shape(r: Doc<"listings">) {
   return {
     ...contentsFor(r),
     id: String(r._id),
-    title: r.title,
+    title: displayListingTitle(r.title),
     slug: r.slug,
     category: r.category,
     heroImage: listingImages(r)[0] ?? null,
@@ -226,7 +225,7 @@ export const search = query({
       .map((r) => ({ r, s: score(r, tokens, brand, category) }))
       .filter((x) => {
         if (x.s <= 0) return false;
-        if (!equipmentModelsMatch(request.subject, x.r.title)) return false;
+        if (!equipmentModelsMatch(request.subject, canonicalCatalogueIdentity(x.r.title))) return false;
         if (!modelTokens.length) return true;
         const hay = haystack(x.r);
         // Plain substring, or squashed — "a75" spoken for "a7 V" / "a7v" as
@@ -263,14 +262,14 @@ export const search = query({
         const extras = unrequestedCameraExtras(a.r, request.subject) - unrequestedCameraExtras(b.r, request.subject);
         if (extras) return extras;
         if (!wantsBundle) {
-          const ab = isBundle(a.r.title) ? 1 : 0;
-          const bb = isBundle(b.r.title) ? 1 : 0;
+          const ab = isBundle(displayListingTitle(a.r.title)) ? 1 : 0;
+          const bb = isBundle(displayListingTitle(b.r.title)) ? 1 : 0;
           if (ab !== bb) return ab - bb;
         }
         return (
           b.s - a.s ||
           (b.r.demandScore ?? 0) - (a.r.demandScore ?? 0) ||
-          a.r.title.length - b.r.title.length
+          displayListingTitle(a.r.title).length - displayListingTitle(b.r.title).length
         );
       });
 
@@ -279,8 +278,8 @@ export const search = query({
     // no way to know a bare body existed, so it filled the gap with a guess.
     // Now the answer is in the payload: the cheapest standalone, and every
     // package, as separate facts it can read out.
-    const standalone = scored.filter((x) => !isBundle(x.r.title));
-    const packages = scored.filter((x) => isBundle(x.r.title));
+    const standalone = scored.filter((x) => !isBundle(displayListingTitle(x.r.title)));
+    const packages = scored.filter((x) => isBundle(displayListingTitle(x.r.title)));
     const cheapest = [...standalone].sort(
       (a, b) => (canonicalPricing(a.r)?.daily ?? 1e9) - (canonicalPricing(b.r)?.daily ?? 1e9),
     )[0];
@@ -384,7 +383,7 @@ export const browse = query({
  */
 function isSet(r: Doc<"listings">): boolean {
   // a bundled lens makes it a set even when the title doesn't say so
-  return (r as any).specs?.includesLens === true || isBundle(r.title);
+  return (r as any).specs?.includesLens === true || isBundle(displayListingTitle(r.title));
 }
 
 /** Seller-authored packing facts, shared with text chat and voice knowledge. */
@@ -415,7 +414,7 @@ export const recommend = query({
       .filter(item => !rentalUnavailable(item) && rentableCandidate(item) && !alreadySupplied(item, selected))
       .filter(item => !selected.length || automaticRecommendation(item, selected, evidence));
     if (cat) rows = rows.filter((r) => r.category === cat);
-    if (brand) rows = rows.filter((r) => r.title.toLowerCase().includes(brand));
+    if (brand) rows = rows.filter((r) => canonicalCatalogueIdentity(r.title).toLowerCase().includes(brand));
 
     // model tokens beyond the brand/category words narrow it further
     const rest = tokens.filter((t) => t !== brand && !CATEGORY_WORDS[t]);

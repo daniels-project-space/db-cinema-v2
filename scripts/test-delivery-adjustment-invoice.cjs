@@ -19,9 +19,12 @@ const quote = put("rental_delivery_quotes", { bookingId: booking._id, accountId:
 booking.deliveryQuoteId = quote._id;
 const receipt = put("rental_delivery_receipts", { quoteId: quote._id, bookingId: booking._id, accountId: account._id, recipientEmail: account.email, originalInvoiceNumber: "DBC-ORIGINAL", issuedAt: Date.now(), deliveryLegs: "round_trip", amountPence: 1800, cardPaidPence: 1100, creditAppliedPence: 700, emailState: "pending", lastAttemptAt: 0 });
 const previousFetch = global.fetch;
-global.fetch = async (url, options) => String(url).includes("/api/invoice/")
-  ? new Response(Buffer.from("%PDF-1.4\nsynthetic\n%%EOF"), { status: 200, headers: { "content-type": "application/pdf" } })
-  : previousFetch(url, options);
+let afterPdfRead;
+global.fetch = async (url, options) => {
+  if (!String(url).includes("/api/invoice/")) return previousFetch(url, options);
+  if (afterPdfRead) await afterPdfRead();
+  return new Response(Buffer.from("%PDF-1.4\nsynthetic\n%%EOF"), { status: 200, headers: { "content-type": "application/pdf" } });
+};
 process.env.INVOICE_SECRET = "synthetic-key";
 process.env.ADMIN_TOKEN = "synthetic-admin-token";
 process.env.APP_URL = "https://example.invalid";
@@ -60,6 +63,23 @@ process.env.INBOUND_REPLY_ADDRESS = "support@resend-inbox.example.invalid";
   account.email = receipt.recipientEmail;
   receipt.lastAttemptAt = 0;
   receipt.emailAttempts = 0;
+  const transferredAccount = put("accounts", { email: account.email, emailVerifiedAt: Date.now(), blockedAt: Date.now() });
+  afterPdfRead = async () => {
+    assert.ok(await deliveryInvoice.deliveryInvoiceData.handler(context, args), "The original receipt is eligible when its private PDF is rendered");
+    account.blockedAt = Date.now();
+    transferredAccount.blockedAt = undefined;
+    booking.accountId = transferredAccount._id;
+  };
+  assert.deepEqual(await invoice.deliveryAdjustmentEmail.handler(context, { receiptId: receipt._id }), { sent: false },
+    "A different verified account at the same email cannot receive the former owner's rendered delivery invoice");
+  assert.equal(sent.length, 0);
+  assert.equal(receipt.emailState, "pending");
+  assert.equal((tables.get("email_messages") ?? []).length, 0, "Ineligible invoice data must not be copied to the inbox");
+  afterPdfRead = undefined;
+  account.blockedAt = undefined;
+  transferredAccount.blockedAt = Date.now();
+  booking.accountId = account._id;
+  receipt.lastAttemptAt = Date.now() - 5 * 60_000 - 1;
   assert.deepEqual(await invoice.deliveryAdjustmentEmail.handler(context, { receiptId: receipt._id }), { sent: true });
   assert.equal(sent.length, 1);
   assert.match(sent[0].html, /£18\.00/);

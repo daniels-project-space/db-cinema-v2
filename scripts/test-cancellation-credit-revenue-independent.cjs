@@ -26,6 +26,10 @@ const ctx={db},panels=()=>analytics.dashboardPanels.handler(ctx,{token:'fixture-
   assert.equal(result.cashTotalPence,12000);
   assert.equal(result.creditTotalPence,13000,'Redeemed credit remains visible separately from cash');
   replacement.checkoutCreditState='reserved';
-  assert.equal((await panels()).receiptsAvailable,false,'Unproven consumption makes cash analytics unavailable rather than presenting a misleading lifecycle');
+  const incomplete=await panels();
+  assert.equal(incomplete.receiptsAvailable,false,'Unproven consumption prevents a complete total');
+  assert.equal(incomplete.verifiedCashTotalPence,10000,'The settled original rental still contributes its original cash exactly once');
+  assert.equal(incomplete.verifiedCreditTotalPence,0,'Unproven credit usage is omitted from verified totals');
+  assert.equal(incomplete.months[5].receiptIssueCount,1);
   console.log('PASS 130% cancellation credit and mixed-cash redemption revenue');
 })().catch(error=>{console.error(error);process.exitCode=1});

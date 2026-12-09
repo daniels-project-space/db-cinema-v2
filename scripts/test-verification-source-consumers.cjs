@@ -77,6 +77,12 @@ const booking=h.put('bookings',{accountId:account._id,guestEmail:account.email,s
  reviewSource.diditProviderPendingRevision=1;const suspendedReview=await reviewContext(ctx,reviewBooking);assert.equal(reviewRules.customerReviewGate(suspendedReview),'verification_incomplete');assert.notEqual(reviewRules.reviewSettlementFingerprint(suspendedReview),reviewFingerprint,'A source event invalidates previously checked review eligibility');
  assert.equal(await email.ready.handler(ctx,{deliveryId:reviewDelivery._id,generation:1}),null,'A queued review email is fenced again before delivery');
  assert.equal((await reviewInvitations.adminStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:reviewBooking._id})).state,'not_settled');await assert.rejects(reviewInvitations.sendByAdmin.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:reviewBooking._id}),/cannot be sent/i);assert.equal(await reviewInvitations.recordEligibility.handler(ctx,{bookingId:reviewBooking._id,fingerprint:reviewFingerprint,eligible:true}),false,'A stale provider check cannot authorize an invitation');
+ reviewBooking.reviewFollowUpStatus='sending';
+ assert.equal((await reviewInvitations.adminStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:reviewBooking._id})).state,'not_settled','An old booking status cannot override the suspended source');
+ reviewBooking.reviewFollowUpStatus=undefined;
+ reviewDelivery.state='sent';
+ assert.equal((await reviewInvitations.adminStatus.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:reviewBooking._id})).state,'sent','An existing sent receipt remains authoritative history');
+ reviewDelivery.state='sending';
  assert.equal(await reviewState.recordCheck.handler(ctx,{bookingId:reviewBooking._id,fingerprint:reviewRules.reviewFingerprint(reviewBooking),claim:true}),false,'Scheduled follow-up rechecks the source');await assert.rejects(reviews.submitNative.handler(ctx,{token:'source-renter-token',bookingId:reviewBooking._id,rating:5,text:'This is a sufficiently long test review.'}),/available after/i);
  reviewSource.diditProviderPendingRevision=undefined;reviewSource.diditSessionId='changed-review-session';assert.notEqual(reviewRules.reviewSettlementFingerprint(await reviewContext(ctx,reviewBooking)),reviewFingerprint,'A changed source session cannot revive an older provider check');
  source.diditProviderPendingRevision=1;delivery.status='queued';delivery.nextAttemptAt=0;

@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { internalMutation, query } from "./_generated/server";
 import { paginationOptsValidator } from "convex/server";
 import { internal } from "./_generated/api";
@@ -8,6 +8,7 @@ import { checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 
 const relevantStatuses = ["pending", "requires_action", "succeeded"];
+const stripeRefundSuccess = v.object({ eventId: v.string(), succeededAt: v.number(), amountPence: v.number(), livemode: v.boolean() });
 
 export const adminUnmatched = query({
   args: { token: v.string(), paginationOpts: paginationOptsValidator },
@@ -43,7 +44,7 @@ export async function alertObservedRefundsForCredit(ctx: any, booking: any) {
   }
 }
 
-async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:string; status:string; createdAt:number; bookingHint?:string; sourceHints?:Array<{table:"rental_additions"|"booking_change_requests"|"rental_price_adjustments"|"rental_delivery_quotes"|"rental_item_swaps";id:string}> }) {
+async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:string; status:string; createdAt:number; bookingHint?:string; sourceHints?:Array<{table:"rental_additions"|"booking_change_requests"|"rental_price_adjustments"|"rental_delivery_quotes"|"rental_item_swaps";id:string}>; stripeSuccess?:Infer<typeof stripeRefundSuccess> }) {
     const direct = await ctx.db.query("bookings").withIndex("by_stripePaymentIntentId", (q: any) => q.eq("stripePaymentIntentId", args.paymentIntentId)).first();
     const hintId = args.bookingHint ? ctx.db.normalizeId("bookings", args.bookingHint) : null;
     const hinted = hintId ? await ctx.db.get(hintId) : null;
@@ -66,9 +67,16 @@ async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:
     }
     const unmatched = await ctx.db.query("cancellation_unmatched_refund_observations").withIndex("by_refund", (q: any) => q.eq("refundId", args.refundId)).first();
     if (unmatched && unmatched.paymentIntentId !== args.paymentIntentId) throw Error("Refund payment identity changed; review required.");
+    const dated = args.stripeSuccess;
+    const validDate = dated && args.status === "succeeded" && /^evt_[A-Za-z0-9_]+$/.test(dated.eventId) &&
+      Number.isSafeInteger(dated.amountPence) && dated.amountPence > 0 &&
+      Number.isSafeInteger(dated.succeededAt) && dated.succeededAt % 1000 === 0 &&
+      dated.succeededAt >= args.createdAt && dated.succeededAt <= Date.now() + 60_000
+      ? dated : undefined;
+    const stripeSuccess = unmatched?.stripeSuccess ?? validDate;
     if (!booking) {
-      if (unmatched) await ctx.db.patch(unmatched._id, { status: args.status, updatedAt: Date.now(), ...(args.bookingHint ? { bookingHint: args.bookingHint } : {}), ...(args.sourceHints?.length ? { sourceHints: args.sourceHints } : {}) });
-      else await ctx.db.insert("cancellation_unmatched_refund_observations", { paymentIntentId: args.paymentIntentId, refundId: args.refundId, status: args.status, createdAt: args.createdAt, updatedAt: Date.now(), firstObservedAt: Date.now(), nextAttemptAt: Date.now()+5*60000, ...(args.bookingHint ? { bookingHint: args.bookingHint } : {}), ...(args.sourceHints?.length ? { sourceHints: args.sourceHints } : {}) });
+      if (unmatched) await ctx.db.patch(unmatched._id, { status: args.status, updatedAt: Date.now(), ...(args.bookingHint ? { bookingHint: args.bookingHint } : {}), ...(args.sourceHints?.length ? { sourceHints: args.sourceHints } : {}), ...(stripeSuccess ? { stripeSuccess } : {}) });
+      else await ctx.db.insert("cancellation_unmatched_refund_observations", { paymentIntentId: args.paymentIntentId, refundId: args.refundId, status: args.status, createdAt: args.createdAt, updatedAt: Date.now(), firstObservedAt: Date.now(), nextAttemptAt: Date.now()+5*60000, ...(args.bookingHint ? { bookingHint: args.bookingHint } : {}), ...(args.sourceHints?.length ? { sourceHints: args.sourceHints } : {}), ...(stripeSuccess ? { stripeSuccess } : {}) });
       return;
     }
     if (unmatched) await ctx.db.delete(unmatched._id);
@@ -76,6 +84,14 @@ async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:
     if (previous && (previous.bookingId !== booking._id || previous.paymentIntentId !== args.paymentIntentId)) throw Error("Refund payment identity changed; review required.");
     if (previous) await ctx.db.patch(previous._id, { status: args.status, updatedAt: Date.now() });
     else await ctx.db.insert("cancellation_refund_observations", { bookingId: booking._id, paymentIntentId: args.paymentIntentId, refundId: args.refundId, status: args.status, createdAt: args.createdAt, updatedAt: Date.now() });
+    if (stripeSuccess && !(await ctx.db.query("rental_refund_success_receipts")
+      .withIndex("by_refund", (q: any) => q.eq("refundId", args.refundId)).first())) {
+      const originalOwners = await ctx.db.query("bookings")
+        .withIndex("by_stripePaymentIntentId", (q: any) => q.eq("stripePaymentIntentId", args.paymentIntentId)).take(2);
+      if (originalOwners.length <= 1)
+        await ctx.db.insert("rental_refund_success_receipts", { ...stripeSuccess, bookingId: booking._id,
+          paymentIntentId: args.paymentIntentId, refundId: args.refundId, currency: "GBP" });
+    }
     if (!relevantStatuses.includes(args.status)) return;
     const decision = booking.cancellationDecision;
     const operatorOffer: any = decision?.operatorOfferId ? await ctx.db.get(decision.operatorOfferId) : null;
@@ -84,7 +100,7 @@ async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:
 }
 
 export const observe = internalMutation({
-  args: { paymentIntentId: v.string(), refundId: v.string(), status: v.string(), createdAt: v.number(), bookingHint: v.optional(v.string()), sourceHints: v.optional(v.array(v.object({ table: v.union(v.literal("rental_additions"), v.literal("booking_change_requests"), v.literal("rental_price_adjustments"), v.literal("rental_delivery_quotes"), v.literal("rental_item_swaps")), id: v.string() }))) },
+  args: { paymentIntentId: v.string(), refundId: v.string(), status: v.string(), createdAt: v.number(), bookingHint: v.optional(v.string()), sourceHints: v.optional(v.array(v.object({ table: v.union(v.literal("rental_additions"), v.literal("booking_change_requests"), v.literal("rental_price_adjustments"), v.literal("rental_delivery_quotes"), v.literal("rental_item_swaps")), id: v.string() }))), stripeSuccess: v.optional(stripeRefundSuccess) },
   handler: observeRefund,
 });
 

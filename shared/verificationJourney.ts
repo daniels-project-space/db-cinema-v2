@@ -54,7 +54,11 @@ export function verificationJourney(
   const paymentConfirmed = Number.isSafeInteger(booking.paidConfirmedAt) && booking.paidConfirmedAt! > 0 && booking.paidConfirmedAt! <= now;
   const pickupIssue = ["pending_verification", "confirmed"].includes(booking.status) && Array.isArray(booking.lineItems)
     ? verificationPickupIssue(booking, now) : booking.pickupVerificationIssue;
-  const ready = !closed && !pickupIssue && booking.status !== "pending_verification" && paid && paymentConfirmed && reviewed && drone && security;
+  const laterPickupStatus = !closed && booking.status === "active" ? booking.laterPickupStatus ?? null : null;
+  const laterPickupNeedsVerification = laterPickupStatus === "needs_verification";
+  const laterPickupUnknown = laterPickupStatus === "unknown";
+  const delivery = booking.fulfilment === "delivery";
+  const ready = !closed && !pickupIssue && !laterPickupNeedsVerification && !laterPickupUnknown && booking.status !== "pending_verification" && paid && paymentConfirmed && reviewed && drone && security;
   const steps = [
     {
       label: "Payment",
@@ -93,8 +97,12 @@ export function verificationJourney(
         ]
       : []),
     {
-      label: booking.fulfilment === "delivery" ? "Ready for delivery" : "Ready for pickup",
-      detail: ready
+      label: laterPickupUnknown
+        ? "Handover status"
+        : laterPickupNeedsVerification
+          ? delivery ? "Later delivery" : "Later pickup"
+          : delivery ? "Ready for delivery" : "Ready for pickup",
+      detail: laterPickupUnknown ? "Needs checking" : laterPickupNeedsVerification ? "Verification needed" : ready
         ? "All set"
         : booking.status === "pending_verification"
           ? "Booking confirmation pending"
@@ -114,6 +122,7 @@ export function verificationJourney(
     paid,
     reviewed,
     documents,
+    laterPickupStatus,
     ready,
     closed,
   };

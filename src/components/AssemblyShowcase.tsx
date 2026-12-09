@@ -70,6 +70,13 @@ const preferenceItemTypes: Record<PreferenceKind, readonly string[]> = {
   audio: ["wireless-mic", "boom-mic", "recorder"],
   stabilisation: ["gimbal", "tripod", "slider"],
 };
+export const assemblyShowcaseListingTypes = ["camera-body", ...new Set(Object.values(preferenceItemTypes).flat())];
+
+function cameraIncludesZoom(item: PreviewItem): boolean {
+  return item.itemType === "camera-body" && item.specs?.includesLens === true &&
+    (/^\d{2,3}\s*[-–]\s*\d{2,3}$/.test(item.specs.lensFocal ?? "") || /\bzoom\b/i.test(item.title));
+}
+
 const currency = (value: number) => new Intl.NumberFormat("en-GB", {
   style: "currency",
   currency: "GBP",
@@ -79,7 +86,7 @@ const currency = (value: number) => new Intl.NumberFormat("en-GB", {
 
 function matchesPreference(item: PreviewItem, preference: PreferenceKind): boolean {
   if (preference === "lens" && item.itemType === "camera-body") {
-    return item.specs?.includesLens === true || /\blens\b/i.test(item.title);
+    return cameraIncludesZoom(item);
   }
   return preferenceItemTypes[preference].includes(item.itemType ?? "");
 }
@@ -319,11 +326,7 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
         if (!camera) return { items: [], total: 0 };
         const items: PreviewItem[] = [camera];
         for (const preference of brief.preferences) {
-          const cameraAlreadyIncludesZoom = preference === "lens" && items.some((item) =>
-            item.itemType === "camera-body" && item.specs?.includesLens === true &&
-            (/^\d{2,3}\s*[-–]\s*\d{2,3}$/.test(item.specs.lensFocal ?? "") || /\bzoom\b/i.test(item.title)),
-          );
-          if (cameraAlreadyIncludesZoom) continue;
+          if (preference === "lens" && items.some(cameraIncludesZoom)) continue;
           const candidates = pool
             .filter((item) => matchesPreference(item, preference))
             .filter((item) => !alreadySupplied(item, items) && automaticRecommendation(item, items, pool))
@@ -350,19 +353,22 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
       const entryCamera = interviewEntry ?? cameras[0];
       const low = makeKit(entryCamera, "low");
       const lowIds = new Set(low.items.map((item) => item._id));
-      const cameraUpgrades = cameras
+      const preservesStartingGear = (kit: ExampleKit) =>
+        brief.preferences.every(preference => !supportsPreference(low, preference) || supportsPreference(kit, preference));
+      const comparableCameras = cameras
         .filter((camera) => camera._id !== entryCamera?._id)
         .map((camera) => makeKit(camera, "low"))
-        .filter((kit) => kit.total > low.total && kit.items.some((item) => !lowIds.has(item._id)))
+        .filter(preservesStartingGear);
+      const cameraUpgrades = comparableCameras
+        .filter((kit) => kit.total > low.total)
         .sort((a, b) => a.total - b.total);
-      const samePriceCamera = cameras
-        .filter((camera) => camera._id !== entryCamera?._id)
-        .map((camera) => makeKit(camera, "low"))
-        .find((kit) => kit.total === low.total && kit.items.some((item) => !lowIds.has(item._id)));
+      const samePriceCamera = comparableCameras.find((kit) => kit.total === low.total);
       const preferredUpgrade = interviewUpgrade ? makeKit(interviewUpgrade, "high", lowIds) : undefined;
-      const high = preferredUpgrade && preferredUpgrade.total > low.total
+      const alternateStartingKit = makeKit(entryCamera, "high", lowIds);
+      const high = preferredUpgrade && preferredUpgrade.total > low.total && preservesStartingGear(preferredUpgrade)
         ? preferredUpgrade
-        : cameraUpgrades[cameraUpgrades.length - 1] ?? samePriceCamera ?? makeKit(cameras[0], "high", lowIds);
+        : cameraUpgrades[cameraUpgrades.length - 1] ?? samePriceCamera ??
+          (preservesStartingGear(alternateStartingKit) ? alternateStartingKit : low);
       return { brief, low, high };
     };
 
@@ -446,14 +452,15 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
   const needsCaption = matchedPreferences.length
     ? `MATCHED: ${matchedPreferences.map((preference) => preferenceLabels[preference].toUpperCase()).join(" · ")}${unmatchedPreferenceLabels.length ? ` · REFINE ${unmatchedPreferenceLabels.join(" · ")}` : ""}`
     : "NO LIVE MATCH · EXPLORE BUILDER";
+  const finalMissingPreferences = showcaseBrief.preferences
+    .filter(preference => !supportsPreference(examples.high, preference))
+    .map(preference => preferenceLabels[preference].toLowerCase());
   const highKitTitles = examples.high.items.slice(0, 2).map((item) => item.title);
   const highKitSummary = `${highKitTitles.join(" · ")}${examples.high.items.length > highKitTitles.length ? ` +${examples.high.items.length - highKitTitles.length} more` : ""}`;
   const orbitClasses = [styles.orbitOne, styles.orbitTwo, styles.orbitThree, styles.orbitFour];
-  const gearChangeCopy = hasHigherKit
-    ? `+${currency(budgetGap)} per day vs the balanced kit`
-    : hasAlternativeGear
-      ? "Alternative compatible gear · same daily rate"
-      : "Balanced gear matched to the brief";
+  const finalKitDetail = hasHigherKit
+    ? `+${currency(budgetGap)}/day vs starting kit`
+    : hasAlternativeGear ? "Another kit at the same rate" : "Matches the brief";
 
   return (
     <Link
@@ -538,10 +545,15 @@ export function AssemblyShowcase({ listings, loading = false }: { listings: Prev
                   <div className={styles.upgradeArc} />
                 </div>
                 <div className={styles.refinedCopy}>
-                  <span className={styles.sceneKicker}>REFINED FIT</span>
+                  <span className={styles.sceneKicker}>KIT TOTAL</span>
                   <strong>{loading ? "···" : examples.high.total > 0 ? currency(examples.high.total) : "—"}<small> / DAY</small></strong>
-                  <p title={highKitSummary || undefined}>{hasExampleGear ? `${highKitSummary} · ${gearChangeCopy}` : "Explore suggestions for your shoot"}</p>
-                  <div className={styles.refinedRule}><i /><span>{hasExampleGear && hasHigherKit ? "HIGHER-PRICED FIT" : hasAlternativeGear ? "ANOTHER CATALOGUE FIT" : "BUILT AROUND YOUR BRIEF"}</span></div>
+                  <p title={highKitSummary || undefined}>{hasExampleGear ? highKitSummary : "Explore suggestions for your shoot"}</p>
+                  {hasExampleGear && (hasHigherKit || hasAlternativeGear || finalMissingPreferences.length === 0) && (
+                    <div className={styles.refinedRule}><i /><span>{finalKitDetail}</span></div>
+                  )}
+                  {hasExampleGear && finalMissingPreferences.length > 0 && (
+                    <div className={styles.refinedMissing}>Still needs {finalMissingPreferences.join(" and ")}</div>
+                  )}
                 </div>
               </div>
             )}

@@ -5,6 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
+const { transform: minifyCss } = require("lightningcss");
 const postcss = require("postcss");
 
 const root = path.resolve(__dirname, "..");
@@ -86,7 +87,13 @@ async function removeChromeProfileWithRetry(directory) {
     },
   };
   await esbuild.build({ entryPoints: [path.join(__dirname, "fixtures/home-review-showcase.tsx")], outfile: path.join(directory, "fixture.js"), bundle: true, platform: "browser", format: "iife", jsx: "automatic", tsconfig: path.join(root, "tsconfig.json"), plugins: [mocks], define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" } });
-  const css = await postcss([require("@tailwindcss/postcss")({ base: root })]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
+  const globalsPath = path.join(root, "src/app/globals.css");
+  const globalsCss = fs.readFileSync(globalsPath, "utf8");
+  const panelRule = globalsCss.match(/\.hygglo-trust-review-panel\s*\{[^}]+\}/)?.[0];
+  assert(panelRule, "The review panel defines the frosted glass surface");
+  const minifiedPanel = minifyCss({ filename: globalsPath, code: Buffer.from(panelRule), minify: true }).code.toString();
+  assert.match(minifiedPanel, /[;{]backdrop-filter:blur\(/, "The production CSS minifier preserves standard backdrop blur for the review panel");
+  const css = await postcss([require("@tailwindcss/postcss")({ base: root })]).process(globalsCss, { from: globalsPath });
   const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><style>body{margin:0;background:#08080a;color:white}</style></head><body><div id="root"></div><script>if(new URLSearchParams(location.search).get("view")==="320"){const original=requestAnimationFrame,seen=new WeakSet();window.requestAnimationFrame=callback=>original(time=>{const first=!seen.has(callback);seen.add(callback);callback(first?time-100:time)});window.__negativeCounts=[];new MutationObserver(()=>{document.querySelectorAll(\'[aria-label="Rental and review figures"] [aria-hidden="true"]\').forEach(node=>{if(node.textContent.includes("-"))window.__negativeCounts.push(node.textContent)})}).observe(document.getElementById("root"),{subtree:true,childList:true,characterData:true})}</script><script src="/fixture.js"></script></body></html>';
   const image = path.join(root, "public/images/home/maintained-cinema-gear-20261028.webp");
   let brokenPhotoRequests = 0;
@@ -155,12 +162,16 @@ async function removeChromeProfileWithRetry(directory) {
       await browser.evaluate('document.querySelector("[data-testid=review-carousel]")?.scrollIntoView({block:"center",behavior:"instant"})');
       await waitForCondition(() => brokenNativePhotoRequests > priorNativePhotoRequests, `the native review's broken-photo request at ${width}px`);
       assert(brokenNativePhotoRequests > priorNativePhotoRequests, `The native review carousel requests its failed-photo fixture at ${width}px`);
-      await waitForCondition(
-        () => browser.evaluate(`(() => {const avatar=document.querySelector('[data-testid="review-card"] figcaption > span');return Boolean(avatar && !avatar.querySelector('img') && avatar.textContent.trim()==="C")})()`),
-        `the native review card's initials fallback at ${width}px`,
-      );
-      assert.equal(await browser.evaluate('document.querySelector("[data-testid=review-card] figcaption > span img[src^=\\"/broken-review-photo.jpg\\"]")'), null, `The native review card replaces its failed source image rather than showing a broken-image icon at ${width}px`);
-      const nativeAvatar = await browser.evaluate(`(() => {const avatar=document.querySelector('[data-testid="review-card"] figcaption > span');return{hasImage:Boolean(avatar?.querySelector('img')),initials:avatar?.textContent.trim()}})()`);
+      let nativeAvatar;
+      await waitForCondition(async () => {
+        nativeAvatar = await browser.evaluate(`(() => {
+          const captions = [...document.querySelectorAll('[data-testid="review-card"] figcaption')];
+          const caption = captions.find(node => node.querySelector('.text-sm')?.textContent === "Crew member 1");
+          const avatar = caption?.querySelector('span');
+          return avatar ? {hasImage:Boolean(avatar.querySelector('img')),initials:avatar.textContent.trim()} : null;
+        })()`);
+        return nativeAvatar?.initials === "C" && nativeAvatar.hasImage === false;
+      }, `the native review card's initials fallback at ${width}px`);
       assert.deepEqual(nativeAvatar, { hasImage: false, initials: "C" }, `A failed native reviewer photo safely falls back to initials at ${width}px`);
       const card = '[data-testid="hygglo-trust-card"]';
       const initial = await browser.evaluate(`(() => {const tile=document.querySelector('${card}'),eye=tile.querySelector('[data-testid="review-eye-glyph"]'),label=tile.querySelector('span.inline-flex'),panel=tile.querySelector('.hygglo-trust-review-panel'),quote=tile.querySelector('blockquote'),r=tile.getBoundingClientRect(),e=eye.getBoundingClientRect(),l=label.getBoundingClientRect();return{href:tile.getAttribute('href'),height:r.height,eye:{width:e.width,height:e.height,left:e.left,right:e.right},label:{text:label.textContent.trim(),left:l.left,right:l.right,width:label.clientWidth,scrollWidth:label.scrollWidth},tile:{left:r.left,right:r.right},blur:getComputedStyle(panel).backdropFilter,lineClamp:getComputedStyle(quote).webkitLineClamp,rows:document.querySelectorAll('[data-testid=hygglo-review-row]').length,trackState:getComputedStyle(document.querySelector('.hygglo-review-track')).animationPlayState}})()`);

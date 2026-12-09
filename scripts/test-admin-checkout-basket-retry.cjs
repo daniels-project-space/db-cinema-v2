@@ -12,6 +12,7 @@ globalThis.crypto ??= require("node:crypto").webcrypto;
 globalThis.btoa ??= value => Buffer.from(value, "binary").toString("base64");
 
 const React = {
+  useLayoutEffect() {},
   useState(initial) {
     const index = hookIndex++;
     if (!(index in hookState)) hookState[index] = typeof initial === "function" ? initial() : initial;

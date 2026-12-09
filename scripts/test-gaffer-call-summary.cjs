@@ -18,6 +18,12 @@ assert.deepEqual(callSummaryPoints("Gaffer greeted the caller and confirmed the 
 assert.deepEqual(callSummaryPoints("Gaffer greeted the caller and the caller requested a refund."), ["The caller requested a refund."], "removing a greeting must not wrongly attribute the renter's request to Gaffer");
 assert.deepEqual(callSummaryPoints("Gaffer welcomed the customer and they asked for delivery."), ["They asked for delivery."], "a pronoun-led second clause must keep its original subject");
 assert.deepEqual(callSummaryPoints("The assistant welcomed the customer and explained the return time."), ["The assistant explained the return time."]);
+const namedActor = "Gaffer greeted the caller and Alex requested a £50 refund.";
+const teamActor = "Gaffer greeted the caller and the accounts team confirmed the refund was pending.";
+assert.deepEqual(callSummaryPoints(namedActor), [namedActor], "keep the provider's attribution when a named actor follows the greeting");
+assert.deepEqual(callSummaryPoints(teamActor), [teamActor], "keep the provider's attribution when a team follows the greeting");
+const ambiguousContinuation = "Gaffer greeted the caller and confirmed bookings were discussed.";
+assert.deepEqual(callSummaryPoints(ambiguousContinuation), [ambiguousContinuation], "do not turn a possible adjective into an action by Gaffer");
 assert.deepEqual(callSummaryPoints("Gaffer greeted the caller. Mr. Jones asked about the Sony FX3."), ["Mr. Jones asked about the Sony FX3."]);
 assert.deepEqual(callSummaryPoints("The caller asked about lenses, e.g. Sony GM. Gaffer offered a quote."), ["The caller asked about lenses, e.g. Sony GM.", "Gaffer offered a quote."], "abbreviations do not split an actionable summary point");
 assert.deepEqual(callSummaryPoints("The call began with a greeting."), []);
@@ -32,6 +38,10 @@ assert.deepEqual(callSummaryPoints("Gaffer introduced themselves and quoted £12
 assert.deepEqual(callSummaryPoints("Gaffer greeted the caller and introduced themselves and confirmed the booking."), ["Gaffer confirmed the booking."], "keep the substantive update after an introduction");
 assert.deepEqual(callSummaryPoints("- The caller requested an FX3.\n- The caller requested an FX3.\n- The caller asked about delivery."), ["The caller requested an FX3.", "The caller asked about delivery."], "repeated provider summary points are displayed once");
 assert.deepEqual(callSummaryPoints("- The caller requested an FX3.\n- the caller requested an fx3\n- Was the FX3 available?\n- The FX3 was available."), ["The caller requested an FX3.", "Was the FX3 available?", "The FX3 was available."], "formatting variants are deduplicated without conflating a question and a statement");
+assert.deepEqual(callSummaryPoints("### Overview\n- Gaffer greeted Alex and introduced itself.\n- They asked about an FX3 kit.\n- The caller thanked Gaffer for the help."), ["They asked about an FX3 kit."], "generic headings and complete social-only observations are omitted");
+assert.deepEqual(callSummaryPoints("**Call summary:**\n1. The assistant welcomed Dr. Jones.\n- The caller thanked the agent for their time.\n- **The customer requested Saturday at 10:00.**"), ["The customer requested Saturday at 10:00."], "bold headings and named greetings leave the actual request intact");
+assert.deepEqual(callSummaryPoints("### Resolution: payment has not cleared.\n### Rental timing\nGaffer greeted Alex and quoted £120.\nThe caller thanked Gaffer for help with the £50 refund.\nThe caller thanked Gaffer for the help and asked to return on Sunday.\nGaffer welcomed Alex at 10:00 before confirming pickup."), ["Resolution: payment has not cleared.", "Rental timing", "Gaffer greeted Alex and quoted £120.", "The caller thanked Gaffer for help with the £50 refund.", "The caller thanked Gaffer for the help and asked to return on Sunday.", "Gaffer welcomed Alex at 10:00 before confirming pickup."], "substantive headings, timing, pricing, rental changes and resolution are kept verbatim");
+assert.deepEqual(callSummaryPoints("Gaffer greeted Alex and Priya about delivery.\nGaffer greeted First Rental.\nThe time remained unconfirmed."), ["Gaffer greeted Alex and Priya about delivery.", "Gaffer greeted First Rental.", "The time remained unconfirmed."], "ambiguous and operational nouns in a candidate name are kept");
 assert.deepEqual(callSummaryPoints(null), []);
 assert.deepEqual(callSummaryPoints({ text: "Malformed provider value" }), [], "unexpected provider data cannot crash the call history");
 assert.deepEqual(preferredCallSummaryPoints("The renter requested an FX3.", undefined), ["The renter requested an FX3."], "the list summary remains visible before detail loads");

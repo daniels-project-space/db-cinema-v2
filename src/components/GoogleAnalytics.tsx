@@ -4,14 +4,20 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { contactLinkFromHref, ensureGoogleAnalytics, isAdminPath, trackContactClick, trackPageView } from "@/lib/analytics";
 
-/** SPA page views and contact-link clicks. The root layout loads the tag. */
+import { onAnalyticsConsentChange } from "@/lib/firstPartyAnalytics";
+
+/** SPA page views and contact-link clicks after explicit analytics consent. */
 export function GoogleAnalytics() {
   const path = usePathname() || "/";
 
   useEffect(() => {
-    if (isAdminPath(path)) return;
-    ensureGoogleAnalytics();
-    trackPageView(path);
+    let viewed = false;
+    const update = () => {
+      ensureGoogleAnalytics();
+      if (!viewed && !isAdminPath(path)) viewed = trackPageView(path);
+    };
+    update();
+    return onAnalyticsConsentChange(update);
   }, [path]);
 
   useEffect(() => {

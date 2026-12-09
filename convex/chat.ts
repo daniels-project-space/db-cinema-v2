@@ -3,14 +3,18 @@ import { assertChatSendNotAbandoned, validateChatSendAttempt, markChatSendAttemp
 import { cancellationCreditIssue } from "./lib/cancellationCreditIssue";
 import {availableCreditRows} from "./lib/checkoutCredit";
 import {operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
-import { accountForToken, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
+import { accountForToken, enforceRenterMessageRate, ownedBooking, rentalThread, postRentalMessage, scheduleGafferAutoResume, GAFFER_AUTO_RESUME_MS } from "./lib/rentalChat";
+import { reopenThreadAttachmentRetention } from "./lib/supportAttachmentRetention";
 import { accountForRental } from "./lib/rentalAccount";
-import { renterHandoverDetailsReady, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
+import { oneWayCollectionRequestEligible } from "../shared/collectionQuoteEligibility";
+import { renterHandoverDetailsReady, renterRentalActionReady, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { bookingVerificationProvenance, hasValidPaidConfirmationTimestamp, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
+import { laterPickupBlocked } from "../shared/rentalHandover";
+import { laterPickupProjection } from "./lib/laterPickupProjection";
 import { HISTORICAL_VERIFICATION_SUMMARY, renterSafeMessage } from "./lib/renterMessageDisclosure";
 import { emailSafeMessage } from "./lib/emailHistoryDisclosure";
 import { paymentLinkSafeMessage } from "./lib/deliveryPaymentMessage";
-import { LEO_SUPPORT_PHONE, redactPickupDisclosureText, redactPrivateDeliveryAddress, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_AREA, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { LEO_SUPPORT_PHONE, redactRenterHandoverText, rentalUsesTrafalgarMeetingPoint, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_AREA, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { cancellationDaysForBooking } from "../src/lib/cancellationPolicy";
 import { gafferCancellationFacts } from "./lib/gafferCancellationFacts";
 import { gafferPendingExtension } from "./lib/gafferPendingExtension";
@@ -21,6 +25,8 @@ import { listingImages } from "./lib/catalogImages";
 import { bookingVerificationExpired, verificationExpired, verificationPickupIssue } from "../shared/verificationProgress";
 import { gafferBookingStatus } from "./lib/gafferBookingGuidance";
 import { gafferReplyEvidence } from "../shared/gafferReplyEvidence";
+import { normalizeRenterChatAction, renterRequestActionAvailable } from "../shared/renterChatAction";
+import { availableRentalRequestCards } from "./lib/rentalRequestCapabilities";
 import { membershipActiveNow, membershipRentalBenefitsActiveNow, membershipTierFor, tierByKey } from "../shared/membership";
 import { membershipRentalBenefitAccount, rentalBenefitAccount } from "./lib/rentalBenefitAccount";
 import { query, mutation, internalQuery, internalMutation, internalAction } from "./_generated/server";
@@ -99,8 +105,8 @@ function gafferListingFacts(listing:any) {
 
 function gafferSiteFacts(settings:any, booking:any, sourceAllowed:boolean) {
   const canDisclose = booking && sourceAllowed && renterHandoverDetailsReady(booking) &&
-    (booking.fulfilment === "pickup" || booking.fulfilment === "delivery" && booking.deliveryLegs === "one_way");
-  return {location:canDisclose ? settings?.businessAddress || null : null,hours:settings?.openingHours || "09:00–22:00, daily"};
+    rentalUsesTrafalgarMeetingPoint(booking);
+  return {location:canDisclose ? TRAFALGAR_PICKUP_ADDRESS : null,hours:settings?.openingHours || "09:00–22:00, daily"};
 }
 
 async function gafferBookingListingFacts(ctx:any, booking:any) {
@@ -124,10 +130,14 @@ async function gafferAccountRentals(ctx:any, account:any) {
   }));
 }
 
+function gafferReturnCollectionEligible(booking: any) {
+  return oneWayCollectionRequestEligible(booking, process.env.RENTAL_COLLECTION_REQUEST_ENABLED === "true") && renterRentalActionReady(booking);
+}
+
 function gafferCurrentEvidence(booking:any, pendingExtension:any, pendingAddition:Awaited<ReturnType<typeof gafferPendingAddition>>, accountFacts:Awaited<ReturnType<typeof gafferAccountFacts>>, cancellationState:Awaited<ReturnType<typeof gafferCancellationState>>|null, accountRentals:Awaited<ReturnType<typeof gafferAccountRentals>>, listingFacts:Awaited<ReturnType<typeof gafferBookingListingFacts>>, siteFacts:ReturnType<typeof gafferSiteFacts>) {
   if (cancellationState) {
     const { assessedAt: _assessedAt, ...stableCancellation } = cancellationState.cancellation;
-    return JSON.stringify({ rental: gafferReplyEvidence(booking,pendingExtension), pendingAddition, accountRentals, listingFacts, siteFacts, cancellation: stableCancellation, operatorCancellation: cancellationState.operatorCancellation, ...accountFacts });
+    return JSON.stringify({ rental: gafferReplyEvidence(booking,pendingExtension), returnCollectionEligible: gafferReturnCollectionEligible(booking), pendingAddition, accountRentals, listingFacts, siteFacts, cancellation: stableCancellation, operatorCancellation: cancellationState.operatorCancellation, ...accountFacts });
   }
   return JSON.stringify({ rental: null, accountRentals, siteFacts, cancellation: null, ...accountFacts });
 }
@@ -224,21 +234,14 @@ export const importGuestHistory = mutation({
     }
     await enforceRenterMessageRate(ctx, account._id);
     const thread = await rentalThread(ctx, account._id);
-    const now = Math.max(Date.now(), (thread?.updatedAt ?? 0) + 1);
+    const clock = Date.now();
+    const now = Math.max(clock, (thread?.updatedAt ?? 0) + 1);
     const messageId = await ctx.db.insert("messages", { accountId: account._id, sender: "renter", text: labelled, clientRequestId: requestId, meta: { kind: "guest_history" }, at: now, readByOwner: true, threadCounted: true });
-    if (thread) await ctx.db.patch(thread._id, { updatedAt: now, lastMessage: "Guest chat history supplied by renter", lastSender: "renter", closedAt: undefined });
+    if (thread) await ctx.db.patch(thread._id, { updatedAt: now, lastMessage: "Guest chat history supplied by renter", lastSender: "renter", ...reopenThreadAttachmentRetention(thread, clock) });
     else await ctx.db.insert("chat_threads", { accountId: account._id, escalated: false, updatedAt: now, lastMessage: "Guest chat history supplied by renter", lastSender: "renter", unreadOwner: 0, unreadRenter: 0 });
     return { messageId, duplicate: false };
   },
 });
-
-async function enforceRenterMessageRate(ctx: any, accountId: any) {
-  const recent = await ctx.db.query("messages")
-    .withIndex("by_account_sender_at", (q: any) => q.eq("accountId", accountId).eq("sender", "renter").gt("at", Date.now() - 30_000))
-    .take(6);
-  if (recent.length >= 6)
-    throw new Error("You're sending messages a little too fast — give us a moment to catch up.");
-}
 
 /** Renter's own message thread (reactive → live). */
 export const myThread = query({
@@ -250,6 +253,7 @@ export const myThread = query({
     const sourceAllowed = !booking || await rentalVerificationSourceAllowed(ctx,booking);
     const effectiveBooking = booking && !sourceAllowed ? {...booking,diditProviderPendingRevision:0} : booking;
     const handoverReady = renterHandoverDetailsReady(booking) && sourceAllowed;
+    const pickupBlocked = !!booking && handoverReady && laterPickupBlocked(await laterPickupProjection(ctx,booking));
     const thread = await rentalThread(ctx, a._id, bookingId);
     const msgs = await ctx.db
       .query("messages")
@@ -259,9 +263,9 @@ export const myThread = query({
     return Promise.all(msgs
       .sort((x, y) => x.at - y.at)
       .map(async (m) => {
-        const safe = renterSafeMessage(m, effectiveBooking, handoverReady);
+        const safe = renterSafeMessage(m, effectiveBooking, handoverReady, pickupBlocked);
         const projected = await paymentLinkSafeMessage(ctx, safe, booking);
-        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? null : projected.meta ?? null, at: projected.at, gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: thread?.notificationPromptMessageId === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}) };
+        return { _id: projected._id, sender: projected.sender, text: projected.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : projected.text, meta: projected.verificationSuperseded ? null : projected.meta ?? null, at: projected.at, gafferAnsweredRenterId: thread?.gafferReplyTo ?? null, notificationPromptAnchor: thread?.notificationPromptMessageId === projected._id, notificationPromptAnchorOutsidePage: promptOutsidePage, ...(projected.verificationSuperseded ? { verificationSuperseded: true } : {}), ...(projected.confirmationSuperseded ? { confirmationSuperseded: true } : {}) };
       }));
   },
 });
@@ -493,7 +497,7 @@ export const _gafferRentalPlannerContext = internalQuery({
       messages: plannerMessages.map(message => {
         const safe = renterSafeMessage(message, effectiveBooking, handoverReady);
         const text = safe.verificationSuperseded ? HISTORICAL_VERIFICATION_SUMMARY : safe.text;
-        return { sender: message.sender, text: handoverReady ? redactPrivateDeliveryAddress(text, booking.fulfilment === "delivery" ? booking.address : null) : redactPickupDisclosureText(text, booking.address) };
+        return { sender: message.sender, text: redactRenterHandoverText(text, booking, handoverReady, "assistant") };
       }),
     };
   },
@@ -517,7 +521,7 @@ export const _gafferContext = internalQuery({
     const sourceAllowed = !pick || await rentalVerificationSourceAllowed(ctx,pick);
     const effectivePick = pick && !sourceAllowed ? {...pick,diditProviderPendingRevision:0} : pick;
     const handoverReady = !!pick && renterHandoverDetailsReady(pick) && sourceAllowed;
-    const msgs=rawMessages.reverse().map(m=>{const safe=renterSafeMessage(m,effectivePick,handoverReady);const text=safe.verificationSuperseded?HISTORICAL_VERIFICATION_SUMMARY:safe.text;return {_id:m._id,sender:m.sender,text:handoverReady?redactPrivateDeliveryAddress(text,pick?.fulfilment === "delivery" ? pick.address : null):redactPickupDisclosureText(text,pick?.address)};});
+    const msgs=rawMessages.reverse().map(m=>{const safe=renterSafeMessage(m,effectivePick,handoverReady);const text=safe.verificationSuperseded?HISTORICAL_VERIFICATION_SUMMARY:safe.text;return {_id:m._id,sender:m.sender,text:redactRenterHandoverText(text,pick,handoverReady,"assistant")};});
     let booking: any = null;
     let extensionRequestsForEvidence: any = null;
     let pendingAddition: Awaited<ReturnType<typeof gafferPendingAddition>> = null;
@@ -603,6 +607,7 @@ export const _gafferContext = internalQuery({
           ? `${iso(start)} → ${iso(end)}`
           : "item dates not fully recorded",
         fulfilment: pick.fulfilment,
+        returnCollectionEligible: gafferReturnCollectionEligible(effectivePick),
         delivery: pick.fulfilment === "delivery" ? {
           legs: pick.deliveryLegs === "one_way" ? "one_way" : pick.deliveryLegs === "round_trip" ? "round_trip" : null,
           recordedFee: typeof pick.deliveryFee === "number" && Number.isFinite(pick.deliveryFee) && pick.deliveryFee >= 0 ? pick.deliveryFee : null,
@@ -648,8 +653,8 @@ export const _gafferVerificationAccess = internalQuery({
 });
 
 export const _postBot = internalMutation({
-  args:{accountId:v.id("accounts"),bookingId:v.optional(v.id("bookings")),replyTo:v.optional(v.id("messages")),generation:v.optional(v.number()),text:v.string(),answerComplete:v.optional(v.boolean()),handoff:v.optional(v.boolean()),providerFailure:v.optional(v.boolean()),meta:v.optional(v.any()),replyEvidence:v.optional(v.string()),evidenceAttempt:v.optional(v.number())},
-  handler:async(ctx,{accountId,bookingId,replyTo,generation,text,answerComplete,handoff,providerFailure,meta,replyEvidence,evidenceAttempt})=>{
+  args:{accountId:v.id("accounts"),bookingId:v.optional(v.id("bookings")),replyTo:v.optional(v.id("messages")),generation:v.optional(v.number()),text:v.string(),answerComplete:v.optional(v.boolean()),handoff:v.optional(v.boolean()),providerFailure:v.optional(v.boolean()),meta:v.optional(v.any()),replyEvidence:v.optional(v.string()),evidenceAttempt:v.optional(v.number()),unavailableActionText:v.optional(v.string())},
+  handler:async(ctx,{accountId,bookingId,replyTo,generation,text,answerComplete,handoff,providerFailure,meta,replyEvidence,evidenceAttempt,unavailableActionText})=>{
     const t=await rentalThread(ctx,accountId,bookingId);
     if(t?.escalated || (generation ?? 0) !== (t?.gafferGeneration ?? 0) || (replyTo && t?.gafferReplyTo===replyTo))return false;
     let replyToRenter:any=null, previousBotAnswer=false;
@@ -690,6 +695,23 @@ export const _postBot = internalMutation({
       meta = undefined;
     }
     const botMeta=meta&&typeof meta==="object"?{...meta}:{};
+    if (booking && botMeta.renterAction && botMeta.renterAction.kind !== "verification") {
+      const action = normalizeRenterChatAction(botMeta.renterAction);
+      if (!action || !renterRequestActionAvailable(await availableRentalRequestCards(ctx, booking), action)) {
+        delete botMeta.renterAction;
+        if (!handoff) {
+          const unavailable = "This rental request is currently unavailable. You can message the team here for help.";
+          text = unavailableActionText ? `${unavailableActionText}\n\n${unavailable}` : unavailable;
+        }
+        answerComplete = false;
+      }
+    }
+    if (booking && ["available", "partial", "duration_required"].includes(botMeta.extensionOffer?.quoteStatus) &&
+        !renterRequestActionAvailable(await availableRentalRequestCards(ctx, booking), { kind: "extension" })) {
+      delete botMeta.extensionOffer;
+      if (!handoff) text = "An extension is currently unavailable for this rental. You can message the team here for help.";
+      answerComplete = false;
+    }
     const explicitHuman=replyToRenter?explicitlyRequestsHuman(replyToRenter.text):false;
     const offerAfterHelp=!handoff&&!!replyToRenter&&!explicitHuman&&previousBotAnswer&&renterNeedsFurtherHelp(replyToRenter.text);
     const offerHuman=isGafferHumanHandoffOffer(text,explicitHuman)||offerAfterHelp;
@@ -699,11 +721,9 @@ export const _postBot = internalMutation({
     const mayDiscloseHandover = renterHandoverDetailsReady(booking) && sourceAllowed;
     const response=cleanedText||"I can keep helping here. What should I check next?";
     const responseWithOffer=offerAfterHelp?withHumanHelpOffer(response):response;
-    const safeText=mayDiscloseHandover
-      ? redactPrivateDeliveryAddress(responseWithOffer, booking?.fulfilment === "delivery" ? booking.address : null)
-      : redactPickupDisclosureText(responseWithOffer, booking?.address);
+    const safeText=redactRenterHandoverText(responseWithOffer, booking, mayDiscloseHandover, "assistant");
     const redactMeta = (value: any): any => {
-      if (typeof value === "string") return mayDiscloseHandover ? redactPrivateDeliveryAddress(value, booking?.fulfilment === "delivery" ? booking.address : null) : redactPickupDisclosureText(value, booking?.address);
+      if (typeof value === "string") return redactRenterHandoverText(value, booking, mayDiscloseHandover, "assistant");
       if (Array.isArray(value)) return value.map(redactMeta);
       if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, redactMeta(child)]));
       return value;
@@ -1027,7 +1047,7 @@ export const postBookingMessages = internalMutation({
           : `Delivery: ${day(start)}${b.pickupTime ? ` at ${b.pickupTime} (London time)` : "; time to be confirmed"}, to the address on your booking. Return arrangements will be confirmed in this conversation.`;
     const id = await postRentalMessage(ctx, { accountId: account._id, bookingId, sender: "system",
       text: `${b.status === "active" ? "Your rental is on hire." : "Your rental is confirmed."}\n${collection}${b.fulfilment === "pickup" ? ` Return: ${day(end)}${b.returnTime ? ` at ${b.returnTime} (London time)` : "; time to be confirmed"} at the same meeting point.` : ""}\n${contact}\nYour kit and any updates are in this conversation.`,
-      meta: { kind: "booking_confirmation", bookingId, stage: b.status, items: confirmationItems, itemCount: lineItems.length } });
+      meta: { kind: "booking_confirmation", bookingId, stage: b.status, fulfilment: b.fulfilment, ...(b.deliveryLegs ? { deliveryLegs: b.deliveryLegs } : {}), items: confirmationItems, itemCount: lineItems.length } });
     await ctx.db.patch(bookingId, { chatConfirmationMessageId: id });
   },
 });

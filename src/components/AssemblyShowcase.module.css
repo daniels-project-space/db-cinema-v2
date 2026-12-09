@@ -188,9 +188,10 @@
 .refinedCopy { min-width: 0; flex: 1; }
 .refinedCopy>strong { display: block; margin-top: 7px; color: #fff; font: 500 clamp(24px, 3vw, 37px)/1 var(--font-display), sans-serif; letter-spacing: -.04em; }
 .refinedCopy>strong small { color: #ffffff72; font: 8px var(--font-mono), monospace; letter-spacing: .1em; }
-.refinedCopy p { display: -webkit-box; margin: 9px 0 0; overflow: hidden; color: #ffffff8a; font-size: 10px; line-height: 1.4; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.refinedRule { display: flex; align-items: center; gap: 8px; margin-top: 12px; color: #ffffff56; font: 7px var(--font-mono), monospace; letter-spacing: .12em; }
-.refinedRule i { width: 22px; height: 1px; background: var(--assembly-accent); box-shadow: 0 0 8px #fb923c75; animation: ruleExtend 2.2s ease-in-out infinite alternate; }
+.refinedCopy p { display: -webkit-box; margin: 9px 0 0; overflow: hidden; color: #ffffffad; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.refinedRule { display: flex; align-items: center; gap: 8px; margin-top: 8px; color: #f0c599; font: 500 11px/1.3 var(--font-display), sans-serif; }
+.refinedMissing { margin-top: 5px; color: #ffffffb8; font: 10px/1.3 var(--font-display), sans-serif; }
+.refinedRule i { width: 15px; flex: 0 0 15px; height: 1px; background: var(--assembly-accent); box-shadow: 0 0 8px #fb923c75; animation: ruleExtend 2.2s ease-in-out infinite alternate; }
 
 .root[data-moving="false"] *, .root[data-moving="false"] *::before, .root[data-moving="false"] *::after { animation-play-state: paused !important; }
 .root[data-moving="false"] .scene { animation: none; }
@@ -269,8 +270,8 @@
   .cameraGlyph { width: 100%; }
   .refinedScene { gap: 9px; }
   .refinedCopy>strong { font-size: 25px; }
-  .refinedCopy p { margin-top: 7px; font-size: 9px; }
-  .refinedRule { margin-top: 9px; font-size: 6px; }
+  .refinedCopy p { margin-top: 6px; font-size: 10px; }
+  .refinedRule { gap: 5px; margin-top: 6px; font-size: 10px; }
 }
 
 @media (max-width: 390px) {

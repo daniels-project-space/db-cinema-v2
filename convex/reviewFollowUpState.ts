@@ -5,7 +5,7 @@ import { reviewContext } from "./lib/reviewContext";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import { reviewFingerprint, reviewFollowUpClaimed, reviewFollowUpDueAt, reviewGate, reviewSettlementFingerprint, reviewSuppressed } from "./lib/reviewEligibility";
-import { reconcileReviewInvitationMessage } from "./lib/reviewInvitationState";
+import { reconcileReviewInvitationEmail, reconcileReviewInvitationMessage } from "./lib/reviewInvitationState";
 
 export const candidates = internalQuery({
   args: {},
@@ -31,7 +31,7 @@ export const recordCheck = internalMutation({
     const context = await reviewContext(ctx, b);
     if (reviewSettlementFingerprint(context) !== settlementFingerprint) return false;
     if (reviewFollowUpClaimed(b)) return false;
-    if (await reconcileReviewInvitationMessage(ctx, b)) return false;
+    if (await reconcileReviewInvitationMessage(ctx, b) || await reconcileReviewInvitationEmail(ctx, b)) return false;
     const blocked = reviewGate(context) ?? reason;
     if (blocked) {
       if (blocked !== "already_sent") await ctx.db.patch(bookingId, {

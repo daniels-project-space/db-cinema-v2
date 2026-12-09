@@ -41,7 +41,7 @@ window.renderFixture();`;
           loader: "js",
           resolveDir: root,
           contents: args.path === "convex/react"
-            ? `export const useQuery=(ref,args)=>ref==='rentalExtensions.state'?window.fixture.state:args==='skip'?undefined:ref==='renterAlternatives'?(window.replacementArgs=args,window.fixture.alternatives):window.fixture.quote(args);
+            ? `export const useQuery=(ref,args)=>ref==='rentalExtensions.state'?(window.fixture.loadingState?undefined:window.fixture.state):args==='skip'?undefined:ref==='renterAlternatives'?(window.replacementArgs=args,window.fixture.alternatives):window.fixture.quote(args);
                export const useMutation=ref=>async args=>{window.requests.push(args);if(window.failNextRequest){window.failNextRequest=false;return await new Promise((resolve,reject)=>{window.failRequest=reject})}return {ok:true}};
                export const useAction=ref=>async args=>{window.actionCalls.push({ref,args});if(ref==='approve'&&window.failApproval)throw Error('Response lost');return {ok:true}};`
             : args.path === "@/lib/pricing"
@@ -135,13 +135,28 @@ window.renderFixture();`;
     assert.notEqual(await client.evaluate(`document.querySelector('[data-testid="rental-extension-panel"]').getAttribute('data-open')`),'true','An old return date cannot preselect an extension');
     await client.evaluate(`window.dispatchEvent(new CustomEvent('dbc:open-rental-extension',{detail:{bookingId:'fixture-booking',extraDays:2,lineItemIndexes:[0],expectedItems:[{index:0,listingId:'body',qty:1,end:1896134400000,returnTime:'16:00'}]}}))`);await wait(50);
     assert.notEqual(await client.evaluate(`document.querySelector('[data-testid="rental-extension-panel"]').getAttribute('data-open')`),'true','An old return time cannot preselect an extension');
+    await client.evaluate(`window.fixture.loadingState=true;window.renderFixture()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="rental-extension-panel"]')`); attempt++) await wait(50);
     await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-open"]').click()`);
-    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="rental-extension-panel"]').getAttribute('data-open')==='true'`); attempt++) await wait(50);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="extension-action-loading"]')`); attempt++) await wait(50);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-action-loading"]')?.textContent`), "Checking your rental…", "An early click waits for authoritative rental context");
+    assert.equal(await client.evaluate("window.requests.length"), 0, "Opening a request never submits it");
+    await client.evaluate(`window.fixture.loadingState=false;window.renderFixture()`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="rental-extension-panel"]')?.getAttribute('data-open')==='true'`); attempt++) await wait(50);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="rental-extension-panel"]').getAttribute('data-open')`), "true", "the Gaffer chat action opens the real renter extension request form");
     assert.match(await client.evaluate("document.querySelector('[data-testid=extension-request-form]').textContent"), /Choose a return time to check live availability and price/);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="extension-extra-days"]').value`), "2", "the request form keeps the duration from Gaffer's live quote");
     assert.deepEqual(await client.evaluate(`Array.from(document.querySelectorAll('fieldset input[type="checkbox"]')).map(input=>input.checked)`), [true, false], "the form preselects only Gaffer's available line while leaving the unavailable line out");
     assert.equal(await client.evaluate("window.quoteCalls.length"), 0, "the form does not claim a live availability result before the renter chooses a return time");
+    await client.evaluate(`window.beforeReplacement=window.fixture.state.items;window.fixture.state={...window.fixture.state,items:window.fixture.state.items.map(item=>item.index===0?{...item,listingId:'replacement-body',title:'Replacement body'}:item)};window.renderFixture()`);
+    for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="extension-request-form"]')`); attempt++) await wait(50);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="extension-request-form"]')`), false, "A live kit replacement closes a draft before its selected index can target a different listing");
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="rental-extension-panel"] [role="alert"]')?.textContent`), /rental items or return dates changed/i);
+    assert.equal(await client.evaluate("window.requests.length"), 0);
+    await client.evaluate(`window.fixture.state={...window.fixture.state,items:window.beforeReplacement};window.renderFixture()`);
+    await wait(100);
+    await client.evaluate(`document.querySelector('[data-testid="gaffer-extension-open"]').click()`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="extension-request-form"]')`); attempt++) await wait(50);
     const extensionTargets = await client.evaluate(`(()=>{const height=selector=>document.querySelector(selector)?.getBoundingClientRect().height;return{days:height('[data-testid="extension-extra-days"]'),returnTime:height('[data-testid="extension-return-time"]'),submit:height('[data-testid="extension-send-request"]')}})()`);
     assert(extensionTargets.days >= 44 && extensionTargets.returnTime >= 44 && extensionTargets.submit >= 44, `The renter extension form has comfortable 44px date, time, and submit targets: ${JSON.stringify(extensionTargets)}`);
     await client.evaluate(`(()=>{const select=document.querySelector('[data-testid="extension-return-time"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(select,'16:00');select.dispatchEvent(new Event('change',{bubbles:true}));})()`);

@@ -7,13 +7,14 @@ import { v } from "convex/values";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { queueOwnerNotification } from "./lib/adminPush";
-import { accountForRental, paidVerificationRecipient } from "./lib/rentalAccount";
+import { accountForRental, hasVerifiedRentalEmail, paidVerificationRecipient } from "./lib/rentalAccount";
+import { confirmedPriceAdjustmentInvoice } from "./priceAdjustmentInvoice";
 import { renterRentalActionReady, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
 import { bookingVerificationExpired, verificationWindowClosed } from "../shared/verificationProgress";
 import { verificationCoversPickups, verificationValidUntil } from "../shared/verificationPickupValidity";
-import { handoverScheduleFingerprint, pickupScheduleFingerprint, queueRentalEmail } from "./lib/rentalEmailQueue";
-import { findReviewInvitationMessage } from "./lib/reviewInvitationState";
+import { handoverScheduleFingerprint, pickupScheduleFingerprint, queueRentalEmail, verificationConfirmationSchedule, verificationConfirmationScheduleChanged } from "./lib/rentalEmailQueue";
+import { findReviewInvitationMessage, reconcileReviewInvitationMessage } from "./lib/reviewInvitationState";
 import { rentalReminderDates } from "../shared/rentalReminderDates";
 import { reminderLines, reminderSchedule } from "../shared/rentalEmailReminder";
 const LEASE_MS=10*60_000, MAX_ATTEMPTS=8;
@@ -111,11 +112,15 @@ async function current(ctx: QueryCtx | MutationCtx, row: Doc<"rental_email_deliv
     if(refund.expectedRecipientEmail!==undefined && recipient.trim().toLowerCase()!==refund.expectedRecipientEmail)return false;
     return true;
   }
+  if (row.kind === "price_adjustment_invoice") {
+    return !!row.priceAdjustmentId && row.recipientEmail === recipient && !!account && account.blockedAt == null &&
+      hasVerifiedRentalEmail(account) && !!await confirmedPriceAdjustmentInvoice(ctx, b, row.priceAdjustmentId, account);
+  }
   if(row.kind === "verification") {
     const latest=(await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind",q=>q.eq("bookingId",b._id).eq("kind","verification")).order("desc").take(1))[0];
     const pendingResolution=b.status==="pending_verification"&&hasValidPaidCheckoutTimestamp(b)&&row.verificationStatus!=="verified"&&!verificationWindowClosed(b);
     if(row.verificationStatus==="verified"&&(!renterRentalActionReady(b)||!await rentalVerificationSourceAllowed(ctx,b)||bookingVerificationExpired(b)||b.cancellationDecision||b.returnDecision||b.returnedAt))return false;
-    return latest?._id===row._id && b.idVerifyStatus === row.verificationStatus && row.verificationRevision===b.verificationEvidenceRevision && (["confirmed","active"].includes(b.status)||pendingResolution) && (!row.verificationSchedule || row.verificationSchedule===pickupScheduleFingerprint(b));
+    return latest?._id===row._id && b.idVerifyStatus === row.verificationStatus && row.verificationRevision===b.verificationEvidenceRevision && (["confirmed","active"].includes(b.status)||pendingResolution) && !verificationConfirmationScheduleChanged(b,row.verificationSchedule);
   }
   // A payment receipt remains useful after a paid rental is returned/cancelled.
   return ["confirmed","active","returned","cancelled"].includes(b.status) && !!(b.stripePaymentIntentId || b.total === 0);
@@ -154,24 +159,109 @@ async function flagRefundContactChange(ctx:MutationCtx,row:Doc<"rental_email_del
    (refund.expectedRecipientEmail!==undefined&&(!email||email.trim().toLowerCase()!==refund.expectedRecipientEmail));
  if(changed)await queueOwnerNotification(ctx,{eventKey:`refund-email-contact-changed:${refund._id}`,kind:"checkout_failure",bookingId:booking._id,title:"Refund invoice needs review",body:"The original renter contact changed before the updated invoice could be delivered. Check the payment and contact before notifying the renter."});
 }
+function isVerifiedConfirmation(row: Doc<"rental_email_deliveries">) {
+  return row.kind === "verification" && row.verificationStatus === "verified";
+}
+
+async function confirmationScheduleChanged(ctx: MutationCtx, row: Doc<"rental_email_deliveries">) {
+  if (!isVerifiedConfirmation(row)) return false;
+  const booking = await ctx.db.get(row.bookingId);
+  return !!booking && verificationConfirmationScheduleChanged(booking, row.verificationSchedule);
+}
+
 async function replaceStaleVerificationNotice(ctx:MutationCtx,row:Doc<"rental_email_deliveries">) {
  if(row.kind!=="verification")return false;
  const booking=await ctx.db.get(row.bookingId);
- if(!booking || booking.idVerifyStatus!==row.verificationStatus || booking.verificationEvidenceRevision===row.verificationRevision)return false;
- if(!await current(ctx,{...row,verificationRevision:booking.verificationEvidenceRevision}))return false;
+ if(!booking || booking.idVerifyStatus!==row.verificationStatus)return false;
+ const scheduleChanged=isVerifiedConfirmation(row)&&verificationConfirmationScheduleChanged(booking,row.verificationSchedule);
+ if(booking.verificationEvidenceRevision===row.verificationRevision&&!scheduleChanged)return false;
+ const next={...row,verificationRevision:booking.verificationEvidenceRevision,...(scheduleChanged?{verificationSchedule:verificationConfirmationSchedule(booking)}:{})};
+ if(!await current(ctx,next))return false;
  await queueRentalEmail(ctx,row.bookingId,"verification",{verificationStatus:row.verificationStatus});
  return true;
 }
+type ConfirmationProviderReceipt = {
+  providerMessageId?: string;
+  gmailMessageId?: string;
+  gmailThreadId?: string;
+  gmailRfcMessageId?: string;
+};
+
+function acceptedProviderFields(row: Doc<"rental_email_deliveries">, receipt: ConfirmationProviderReceipt, now: number) {
+  if (row.transport === "gmail" && receipt.gmailMessageId) return {
+    gmailMessageId: receipt.gmailMessageId,
+    ...(receipt.gmailThreadId ? { gmailThreadId: receipt.gmailThreadId } : {}),
+    ...(receipt.gmailRfcMessageId ? { gmailRfcMessageId: receipt.gmailRfcMessageId } : {}),
+    providerDeliveryStatus: "accepted",
+  };
+  if (row.transport !== "gmail" && receipt.providerMessageId) return {
+    providerMessageId: receipt.providerMessageId,
+    providerDeliveryStatus: "accepted",
+    providerCheckDueAt: now + 2 * 60_000,
+    providerCheckGeneration: 0,
+  };
+}
+
+async function recoverAcceptedConfirmation(ctx: MutationCtx, row: Doc<"rental_email_deliveries">, now: number) {
+  if (!row.recipientEmail || !row.transport) return false;
+  const messages = await ctx.db.query("email_messages").withIndex("by_provider", q =>
+    q.eq("providerId", `rental-email:${row._id}`)).take(2);
+  if (messages.length !== 1) return false;
+  const [message] = messages;
+  const recipient = row.recipientEmail.trim().toLowerCase();
+  if (message.state !== "sent" || message.direction !== "out" || message.bookingId !== row.bookingId ||
+      message.recipient.trim().toLowerCase() !== recipient || !Number.isSafeInteger(message.at) || message.at <= 0 || message.at > now) return false;
+  const thread = await ctx.db.get(message.threadId);
+  if (!thread || thread.bookingId !== row.bookingId || thread.email.trim().toLowerCase() !== recipient) return false;
+  const providerFields = acceptedProviderFields(row, {
+    providerMessageId: message.resendEmailId,
+    gmailMessageId: message.gmailMessageId,
+    gmailThreadId: message.providerThreadId,
+    gmailRfcMessageId: message.messageId,
+  }, now);
+  if (!providerFields) return false;
+  await ctx.db.patch(row._id, { state: "sent", sentAt: message.at, dueAt: now, updatedAt: now, lastError: undefined, ...providerFields });
+  return true;
+}
+
 async function dispatch(ctx:MutationCtx,id:Id<"rental_email_deliveries">) {
   const row=await ctx.db.get(id),now=Date.now();
   if(!row || !["pending","sending"].includes(row.state) || row.dueAt>now)return false;
   if(await deferReviewIfNotDue(ctx,row,now))return false;
-  if(!await current(ctx,row)){if(row.state==="pending")await replaceStaleVerificationNotice(ctx,row);if(row.payloadStorageId)await ctx.storage.delete(row.payloadStorageId);await ctx.db.patch(id,{state:"skipped",payloadStorageId:undefined,updatedAt:now,lastError:"Notice no longer applicable"});await flagRefundContactChange(ctx,row);if(row.kind==="review")await markReviewState(ctx,row.bookingId,{reviewFollowUpStatus:"suppressed",remindedReview:true,reviewFollowUpReason:"notice_no_longer_applicable"});return false;}
+  const changedConfirmationSchedule=await confirmationScheduleChanged(ctx,row);
+  const couldHaveSent=row.state==="sending"&&isVerifiedConfirmation(row)&&
+    ((row.confirmationSendStartedGeneration??0)>0 ||
+     (changedConfirmationSchedule&&row.confirmationSendStartedGeneration===undefined&&!!row.payloadStorageId));
+  if(couldHaveSent){
+    if(await recoverAcceptedConfirmation(ctx,row,now))return false;
+    await ctx.db.patch(id,{state:"uncertain",updatedAt:now,lastError:"Provider may have accepted this email; check delivery before retrying."});
+    await flagUncertain(ctx,row);
+    return false;
+  }
+  if(!await current(ctx,row)){
+    if(row.state==="pending"||changedConfirmationSchedule)await replaceStaleVerificationNotice(ctx,row);
+    if(row.payloadStorageId)await ctx.storage.delete(row.payloadStorageId);
+    await ctx.db.patch(id,{state:"skipped",payloadStorageId:undefined,updatedAt:now});
+    if (row.kind === "review") {
+      const booking = await ctx.db.get(row.bookingId);
+      const chatInvitation = booking?.reviewInvitationMessageId
+        ? await reconcileReviewInvitationMessage(ctx, booking)
+        : null;
+      if (!chatInvitation && booking?.reviewFollowUpStatus === "sending") {
+        await markReviewState(ctx, row.bookingId, {
+          reviewFollowUpStatus: "suppressed",
+          reviewFollowUpReason: "notice_no_longer_applicable",
+          remindedReview: true,
+        });
+      }
+    }
+    return false;
+  }
   if(row.attempts>=MAX_ATTEMPTS){await ctx.db.patch(id,{state:"failed",updatedAt:now,lastError:"Delivery attempts exhausted; requires support"});await flagFailure(ctx,row);if(row.kind==="review")await markReviewState(ctx,row.bookingId,{reviewFollowUpStatus:"failed",reviewFollowUpReason:"email_failed"});return false;}
   const generation=row.generation+1;
   const privateVerification=!row.transport&&!row.payloadStorageId&&row.attempts===0&&row.state==="pending"&&["paid_verification","verification_reminder"].includes(row.kind)&&process.env.PRIVATE_VERIFICATION_EMAIL_ENABLED==="true"&&process.env.GMAIL_TRANSACTIONAL_ENABLED==="true";
   const transport=row.transport??(privateVerification?"gmail":["cancellation_choice","paid_verification","verification_reminder"].includes(row.kind)||row.attempts>0||row.state==="sending"?"resend":process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail":"resend");
-  await ctx.db.patch(id,{state:"sending",transport,...(privateVerification?{privateVerificationPayloadVersion:1 as const}:{}),attempts:row.attempts+1,generation,dueAt:now+LEASE_MS,updatedAt:now});
+  await ctx.db.patch(id,{state:"sending",transport,...(privateVerification?{privateVerificationPayloadVersion:1 as const}:{}),attempts:row.attempts+1,generation,dueAt:now+LEASE_MS,updatedAt:now,...(isVerifiedConfirmation(row)&&(row.state==="pending"||!row.payloadStorageId)?{confirmationSendStartedGeneration:0}:{})});
   await ctx.scheduler.runAfter(0,internal.rentalEmailMail.deliver,{deliveryId:id,generation});return true;
 }
 export const dispatchOne=internalMutation({args:{deliveryId:v.id("rental_email_deliveries")},handler:async(ctx,a)=>dispatch(ctx,a.deliveryId)});
@@ -206,6 +296,17 @@ export const ready=internalQuery({args:{deliveryId:v.id("rental_email_deliveries
   const row=await ctx.db.get(a.deliveryId);
   return row && row.state === "sending" && row.generation===a.generation && row.dueAt>Date.now() && await current(ctx,row) ? row : null;
 }});
+export const beginConfirmationSend=internalMutation({
+  args:{deliveryId:v.id("rental_email_deliveries"),generation:v.number()},
+  handler:async(ctx,a)=>{
+    const row=await ctx.db.get(a.deliveryId);
+    if(!row||row.state!=="sending"||row.generation!==a.generation||row.dueAt<=Date.now()||!isVerifiedConfirmation(row))return "stale" as const;
+    if((row.confirmationSendStartedGeneration??0)>0)return "busy" as const;
+    if(!await current(ctx,row))return "stale" as const;
+    await ctx.db.patch(row._id,{confirmationSendStartedGeneration:a.generation});
+    return "started" as const;
+  },
+});
 export const deferReviewIfNotDueForDelivery=internalMutation({args:{deliveryId:v.id("rental_email_deliveries"),generation:v.number()},handler:async(ctx,a)=>{
  const row=await ctx.db.get(a.deliveryId);
  if(!row||row.state!=="sending"||row.generation!==a.generation)return false;
@@ -231,6 +332,11 @@ export const pinPrivateVerificationGmailKey=internalMutation({args:{deliveryId:v
 export const finish=internalMutation({args:{deliveryId:v.id("rental_email_deliveries"),generation:v.number(),result:v.union(v.literal("sent"),v.literal("retry"),v.literal("skipped"),v.literal("uncertain")),providerMessageId:v.optional(v.string()),noticeSubject:v.optional(v.string()),noticeMessageId:v.optional(v.string()),noticeTransport:v.optional(v.union(v.literal("gmail"),v.literal("resend"))),gmailMessageId:v.optional(v.string()),gmailThreadId:v.optional(v.string()),gmailRfcMessageId:v.optional(v.string())},handler:async(ctx,a)=>{
   const row=await ctx.db.get(a.deliveryId);
   if(!row || row.state!=="sending" || row.generation!==a.generation || row.dueAt<=Date.now())return false;
+  // A concurrent action observing stale inputs must not erase the worker
+  // that already crossed the provider-send boundary.
+  if(a.result==="skipped" && isVerifiedConfirmation(row) && (row.confirmationSendStartedGeneration??0)>0)return false;
+  if(a.result==="skipped" && row.confirmationSendStartedGeneration===undefined && row.payloadStorageId &&
+      await confirmationScheduleChanged(ctx,row))a={...a,result:"uncertain"};
   const now=Date.now(),failed=a.result==="retry" && row.attempts>=MAX_ATTEMPTS;
   if(a.result==="skipped"&&row.payloadStorageId)await ctx.storage.delete(row.payloadStorageId);
   if(a.result==="sent"&&row.kind==="cancellation_choice"){
@@ -239,9 +345,9 @@ export const finish=internalMutation({args:{deliveryId:v.id("rental_email_delive
   }
   await ctx.db.patch(row._id,{state:a.result==="retry"?(failed?"failed":"pending"):a.result,
     updatedAt:now,sentAt:a.result==="sent"?now:undefined,...(a.result==="skipped"?{payloadStorageId:undefined}:{}),
+    ...(a.result==="retry"&&isVerifiedConfirmation(row)?{confirmationSendStartedGeneration:0}:{}),
     dueAt:a.result==="retry"?now+Math.min(6*60,2**(row.attempts-1))*60_000:now,
-    ...(a.result==="sent"&&a.providerMessageId&&row.transport!=="gmail"?{providerMessageId:a.providerMessageId,providerDeliveryStatus:"accepted",providerCheckDueAt:now+2*60_000,providerCheckGeneration:0}:{}),
-    ...(a.result==="sent"&&a.gmailMessageId&&row.transport==="gmail"?{gmailMessageId:a.gmailMessageId,...(a.gmailThreadId?{gmailThreadId:a.gmailThreadId}:{}),...(a.gmailRfcMessageId?{gmailRfcMessageId:a.gmailRfcMessageId}:{}),providerDeliveryStatus:"accepted"}:{}),
+    ...(a.result==="sent"?acceptedProviderFields(row,a,now):{}),
     lastError:a.result==="retry"?(failed?"Delivery attempts exhausted; requires support":"Transport did not accept email"):a.result==="uncertain"?"Provider may have accepted this email; check delivery before retrying.":undefined});
   if(row.kind==="review")await markReviewState(ctx,row.bookingId,{reviewFollowUpStatus:a.result==="sent"?"sent":a.result==="skipped"?"suppressed":a.result==="uncertain"||failed?"failed":"sending",
     remindedReview:a.result==="sent"||a.result==="skipped",reviewFollowUpSentAt:a.result==="sent"?now:undefined,

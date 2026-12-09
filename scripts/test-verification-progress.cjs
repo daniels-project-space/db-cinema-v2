@@ -96,6 +96,17 @@ assert.equal(rentalStageLabel({...journeyBooking,status:'pending_verification',d
 assert.equal(verificationJourney({...journeyBooking,depositHoldAmount:0,cancellationPending:true},journeyNow).current,-1,'cancellation preparation closes the upload journey');
 assert.equal(verificationJourney({...journeyBooking,depositHoldAmount:0},journeyNow).steps.some(step=>step.label==='Drone licence'),false,'non-drone rentals never display drone progress');
 assert.equal(verificationJourney({...journeyBooking,idVerifiedAt:undefined,verificationExpiresAt:undefined,depositHoldAmount:0},journeyNow).ready,false,'unknown verification approval lifetime cannot authorize pickup');
+const activeJourneyBooking={...journeyBooking,status:'active',depositHoldAmount:0};
+for (const laterPickupStatus of [null,'ready']) {
+ assert.equal(verificationJourney({...activeJourneyBooking,laterPickupStatus},journeyNow).ready,true,'a completed or covered later handover keeps existing readiness');
+}
+for (const laterPickupStatus of ['needs_verification','unknown']) {
+ const laterJourney=verificationJourney({...activeJourneyBooking,laterPickupStatus},journeyNow);
+ assert.equal(laterJourney.ready,false,'an active booking with outstanding later handover evidence must not display as ready');
+ assert.equal(laterJourney.reviewed,true,'the original approval is preserved');
+ assert.equal(laterJourney.documents,true,'the original document checks are preserved');
+ assert.equal(laterJourney.steps.at(-1).done,false);
+}
 const {assertRenterExposure,renterExposure,attachRenterPerson}=load('convex/lib/rentalExposure.ts');
 const day=Date.UTC(2030,0,1),D=86400000;
 assert.equal(RENTAL_VALUE_CAP_PENCE,1200000);
@@ -192,6 +203,24 @@ const ctx={db,scheduler:{runAfter:async()=>{}}};
  const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])])):v;
  const signed=e=>({body:JSON.stringify(e),signature:createHmac('sha256',process.env.DIDIT_WEBHOOK_SECRET).update(JSON.stringify(canonical(e))).digest('hex'),timestamp:String(e.timestamp)});
  const webCtx={runMutation:async(ref,args)=>{assert.equal(ref,'bookings.setDiditResult');return bookings.setDiditResult.handler(ctx,args)}};
+ const reviewRental=put('bookings',{accountId:account._id,guestEmail:account.email,status:'confirmed',
+   verificationProvider:'didit',diditSessionId:'address-review-session',idVerifyStatus:'processing',lineItems:[line(lens)]});
+ const mismatchReview={...event,event_id:'address-review-progress',status:'In Review',session_id:reviewRental.diditSessionId,
+   vendor_data:'dbc-booking-'+reviewRental._id,decision:{...event.decision,poa_verifications:[{
+     status:'In Review',warnings:[{risk:'ADDRESS_MISMATCH',short_description:'42 Example Road'}],
+   }]}};
+ assert.equal(await didit.webhook.handler(webCtx,signed(mismatchReview)),true);
+ assert.equal(reviewRental.idVerifyStatus,'manual_review');
+ const mismatchProgress=await bookings.verificationProgress.handler(ctx,{bookingId:reviewRental._id,token:'own'});
+ assert.equal(mismatchProgress.verificationChecks.address,'review');
+ assert.match(mismatchProgress.verificationNote,/mismatch on your proof of address.*team is reviewing/);
+ assert.doesNotMatch(JSON.stringify(mismatchProgress),/42 Example Road|ADDRESS_MISMATCH|address-review-session/);
+ assert.equal(verificationJourney(mismatchProgress).reviewed,false);
+ const mismatchBooking=(await load('convex/accounts.ts').myBookings.handler(ctx,{token:'own'})).find(row=>row._id===reviewRental._id);
+ assert.equal(mismatchBooking.verificationNote,mismatchProgress.verificationNote);
+ assert.equal(await bookings.verificationProgress.handler(ctx,{bookingId:reviewRental._id,token:'foreign'}),null);
+ await db.patch(reviewRental._id,{idVerifyStatus:'processing'});
+ assert.equal((await bookings.verificationProgress.handler(ctx,{bookingId:reviewRental._id,token:'own'})).verificationNote,null,'stale review notes do not accompany changed status');
  assert.equal(await didit.webhook.handler(webCtx,signed(event)),true);assert.equal(b.idVerifyStatus,'verified');assert.match(b.renterPersonKey,/^[a-f0-9]{64}$/);assert(!b.renterPersonKey.includes('1990'));assert.deepEqual(b.verificationChecks,{identity:'approved',selfie:'approved',address:'approved'});
  const approvedProgress=await bookings.verificationProgress.handler(ctx,{bookingId:b._id,token:'own'});
  assert.equal(approvedProgress.idVerifiedAt,b.idVerifiedAt);assert.equal(approvedProgress.verificationProvider,'didit');assert.equal(approvedProgress.idVerificationSource,'didit');

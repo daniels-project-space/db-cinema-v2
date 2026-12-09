@@ -5,6 +5,18 @@ import { adminSessionMigrationReady, assertAdminScopeSession, assertCustomerRead
 import { rentalOwnedByAccount } from "./lib/rentalAccount";
 import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
 import { assertRentalCreditReservationIntegrity } from "./lib/rentalCreditReservationIntegrity";
+import { hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
+import { bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
+
+export const selectedRentalCash = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, { token, accountId, bookingId }) => {
+    if (!await hasRentalFinanceReadAccess(ctx, token)) throw Error("unauthorized");
+    const [account, booking] = await Promise.all([ctx.db.get(accountId), ctx.db.get(bookingId)]);
+    if (!booking || !await rentalOwnedByAccount(ctx, booking, account)) throw Error("Conversation unavailable.");
+    return bookingRentalRevenueBreakdown(ctx, booking);
+  },
+});
 
 export const checkoutEvidence = internalQuery({
   args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },

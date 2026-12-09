@@ -18,6 +18,16 @@ const inbox = load("convex/emailInbox.ts");
 const followUp = load("convex/followUp.ts");
 const voice = load("convex/voice.ts");
 const { BUSINESS_CONTACT_EMAIL } = load("shared/businessEmail.ts");
+const { rentalEmail } = load("shared/rentalEmail.ts");
+const rentalEmailFixture = rentalEmail({
+  title: "Rental update",
+  preview: "See your rental",
+  body: "<p>Your rental details are ready.</p>",
+  url: "https://dbcinemarentals.com/account",
+});
+assert.doesNotMatch(rentalEmailFixture, /Professional kit for extraordinary stories/, "The transactional template leaves the business signature to the mail provider");
+assert.match(rentalEmailFixture, /View your rental/, "The booking action remains in the transactional email");
+assert.ok(rentalEmailFixture.includes(`mailto:${BUSINESS_CONTACT_EMAIL}`), "The email keeps the canonical contact action");
 const securityContact = fs.readFileSync(path.resolve(__dirname, "../public/.well-known/security.txt"), "utf8");
 assert.ok(securityContact.includes(`Contact: mailto:${BUSINESS_CONTACT_EMAIL}`), "public security contact uses the canonical monitored business email");
 assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired public contact mailbox is not published in security.txt");
@@ -467,7 +477,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   assert.match(rentalInbox, /CONTACT_EMAIL/, "the new email UI reads the single canonical business mailbox setting");
   assert.doesNotMatch(rentalInbox, /dbcinemarentals@gmail\.com/, "the new email UI does not duplicate the business mailbox literal");
   assert.match(rentalInbox, /replies return to this tracked email thread/, "email reply guidance matches the private per-thread Reply-To route");
-  assert.match(rentalInbox, /Per-thread reply routing is configured; live delivery still needs a test\./, "configured routing is not presented as proven provider delivery");
+  assert.match(rentalInbox, /emailInbox\.replyConfigured \? "Per-thread reply routing is configured\. Live delivery still needs a test\."/, "configured routing is not presented as proven provider delivery");
   assert.doesNotMatch(rentalInbox, /Standard replies go to \$\{emailInbox\.replyToAddress/, "the shared forwarding alias is not mislabeled as the reply destination");
   assert.match(inboundRoute, /api\.emailInbox\.sendAssistantReply/, "contact-form replies use Gaffer's tracked email thread outbox");
   assert.match(inboundRoute, /function inboundRecipient\(/, "legacy inbound replies fall back to the configured central receiving route");
@@ -648,7 +658,7 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   await assert.rejects(() => sendOwnerEmailReply(conflictingReplyId), /does not match its thread/);
   assert.match(rentalInbox, /replyId: attempt\.replyId/, "the admin keeps the request ID when retrying the same draft");
 
-  function automaticReplyFixture(suffix, providerResult, failFinish = false, rejectDispatch = false) {
+  function automaticReplyFixture(suffix, providerResult, failFinish = false, rejectDispatch = false, beforeDispatch) {
     const automaticThread = put("email_threads", {
       email: `automatic-${suffix}@example.invalid`,
       subject: `Automatic ${suffix} reply`,
@@ -674,11 +684,13 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
     const send = (text, humanRequested = false) => inbox.sendAssistantReply.handler({
       runQuery: async (ref, args) => {
         assert.match(String(ref), /automaticReplyDispatchSafe$/);
+        await beforeDispatch?.(automaticThread, automaticInbound);
         return rejectDispatch ? false : inbox.automaticReplyDispatchSafe.handler({ db }, args);
       },
       runMutation: async (ref, args) => {
         const name = String(ref).split(".").at(-1);
         if (name === "claimAutomaticReply") return inbox.claimAutomaticReply.handler({ db }, args);
+        if (name === "discardSupersededAutomaticReply") return inbox.discardSupersededAutomaticReply.handler({ db }, args);
         if (name === "finishAutomaticReply") {
           if (failFinishOnce) {
             failFinishOnce = false;
@@ -714,6 +726,66 @@ assert.ok(!securityContact.includes("bookings@dbcinemarentals.com"), "retired pu
   await assert.rejects(gatedDispatch.send("A reply."), /handover access changed/);
   assert.equal(gatedDispatch.payloads.length, 0, "a changed handover gate prevents provider dispatch");
   assert.equal(gatedDispatch.automaticInbound.state, "processing", "the failed preflight leaves the inbound claim available for human escalation");
+  function appendQuoteCorrection(thread, previous, options = {}) {
+    const correction = put("email_messages", {
+      threadId: thread._id,
+      direction: "in",
+      sender: thread.email,
+      text: "Actually, use the FX30 instead of the FX3.",
+      state: "received",
+      at: previous.at,
+      ...options,
+    });
+    thread.latestInboundMessageId = correction._id;
+    return correction;
+  }
+  const staleBeforeReservation = automaticReplyFixture("corrected-quote-before-reservation", "sent");
+  const correction = appendQuoteCorrection(staleBeforeReservation.automaticThread, staleBeforeReservation.automaticInbound);
+  const staleBeforeReply = await staleBeforeReservation.send("Your FX3 quote");
+  assert.equal(staleBeforeReservation.payloads.length, 0, "an older quote never reaches the provider");
+  assert.equal(staleBeforeReply.superseded, true, "newer renter corrections prevent obsolete quote reservation");
+  const nextClaim = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET, inboundId: correction._id, humanRequested: false,
+  });
+  assert.equal(nextClaim.state, "claimed");
+  assert.deepEqual(nextClaim.history.map(message => message.content), ["Can you help?", correction.text],
+    "the current answer sees both renter turns without seeing the obsolete draft");
+  const staleAfterReservation = automaticReplyFixture("corrected-quote-at-dispatch", "sent", false, false, appendQuoteCorrection);
+  assert.equal((await staleAfterReservation.send("Your FX3 quote")).superseded, true, "the provider boundary rechecks a correction that lands after reservation");
+  assert.equal(staleAfterReservation.payloads.length, 0);
+  assert.equal((await staleAfterReservation.send("Your FX3 quote")).superseded, true, "late worker replay stays terminal");
+  assert.equal(staleAfterReservation.payloads.length, 0);
+  const correctedOwnerView = await inbox.adminThread.handler({ db }, { token: "admin-fixture", threadId: staleAfterReservation.automaticThread._id });
+  assert.equal(correctedOwnerView.replyDeliveryStatus, null, "an unsent superseded draft does not block the manual composer");
+  assert.deepEqual(correctedOwnerView.messages.map(message => message.direction), ["in", "in"], "admin keeps both renter turns without displaying the discarded draft as a real message");
+  assert.equal(correctedOwnerView.messages.find(message => message._id === staleAfterReservation.automaticInbound._id).state, "superseded");
+  const undelivered = automaticReplyFixture("historical-arrival", "sent");
+  undelivered.automaticInbound.providerReceivedAt = undelivered.automaticInbound.at - 1_000;
+  appendQuoteCorrection(undelivered.automaticThread, undelivered.automaticInbound, {
+    at: undelivered.automaticInbound.at + 100,
+    providerReceivedAt: undelivered.automaticInbound.providerReceivedAt - 1_000,
+    noAutoReply: true,
+  });
+  assert.equal((await undelivered.send("This is still the current answer.")).ok, true);
+  assert.equal(undelivered.payloads.length, 1, "late historical imports cannot supersede a current answer");
+  const outOfOrder = automaticReplyFixture("provider-source-order", "sent");
+  outOfOrder.automaticInbound.providerReceivedAt = outOfOrder.automaticInbound.at - 8_000;
+  const sourceCorrection = appendQuoteCorrection(outOfOrder.automaticThread, outOfOrder.automaticInbound, {
+    at: outOfOrder.automaticInbound.at - 10,
+    providerReceivedAt: outOfOrder.automaticInbound.providerReceivedAt + 1_000,
+  });
+  outOfOrder.automaticThread.latestInboundMessageId = outOfOrder.automaticInbound._id;
+  assert.equal((await outOfOrder.send("Obsolete FX3 quote.")).superseded, true, "source order wins when the older email arrived last");
+  const sourceClaim = await inbox.claimInbound.handler({ db }, {
+    secret: process.env.INBOUND_EMAIL_SECRET, inboundId: sourceCorrection._id, humanRequested: false,
+  });
+  assert.deepEqual(sourceClaim.history.map(message => message.content), ["Can you help?", sourceCorrection.text],
+    "the current reply can read a source-older email ingested after it");
+  const unknownOld = automaticReplyFixture("corrected-quote-ambiguous-provider", "ambiguous");
+  assert.equal((await unknownOld.send("A previous quote.")).uncertain, true);
+  appendQuoteCorrection(unknownOld.automaticThread, unknownOld.automaticInbound);
+  assert.equal((await unknownOld.send("A previous quote.")).uncertain, true, "a newer email cannot erase already ambiguous delivery");
+  assert.equal(unknownOld.payloads.length, 1, "ambiguous provider outcome remains single-attempt");
   const handedOff = automaticReplyFixture("handoff-race", "sent");
   handedOff.automaticThread.status = "human_requested";
   handedOff.automaticThread.humanNotifiedMessageId = "newer-inbound";

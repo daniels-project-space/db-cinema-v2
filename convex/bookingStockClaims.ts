@@ -7,6 +7,7 @@ import { checkoutStockAuthorityAvailable } from "./lib/rentalSwapAuthority";
 import { bookingClaimItems, bookingReadyForStockClaim } from "./lib/bookingStockClaim";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
+import { paidBookingExposureIssue } from "./lib/rentalExposure";
 
 export const bookingClaimEnabled=()=>checkoutStockAuthorityAvailable();
 const enabled=bookingClaimEnabled;
@@ -26,6 +27,13 @@ export async function reviewOutstandingBookingClaim(ctx:any,bookingId:any){
   const inFlight=!!claim.leaseToken&&(claim.state==="acquiring"||claim.state==="executing");
   await ctx.db.patch(claim._id,{state:"review",...(inFlight?{reviewPendingPhase:claim.state}:{leaseToken:undefined,leaseUntil:undefined}),retryAt:undefined,updatedAt:Date.now()});
   await notifyReview(ctx,claim);
+}
+
+export async function pauseBookingStockClaimForExposure(ctx: any, bookingId: any) {
+  const claim = await find(ctx, bookingId);
+  if (!claim || claim.state === "review" || claim.state === "applied" ||
+      claim.retryAt === undefined || (claim.leaseUntil ?? 0) > Date.now()) return;
+  await ctx.db.patch(claim._id, { retryAt: undefined, updatedAt: Date.now() });
 }
 
 export async function assertBookingClaimExecution(ctx:any,booking:any,paymentIntentId?:string){
@@ -55,6 +63,7 @@ export const prepare=fencedInternalMutation({args:{bookingId:v.id("bookings"),se
   if(!enabled())throw Error("Shared stock authority is not enabled.");
   const booking=await ctx.db.get(args.bookingId);
   if(!bookingReadyForStockClaim(booking,args.sessionId,args.paymentIntentId)||!await rentalVerificationSourceAllowed(ctx,booking))return {ready:false};
+  if (await paidBookingExposureIssue(ctx, booking)) return { ready: false };
   const items=await bookingClaimItems(ctx,booking),old=await find(ctx,args.bookingId);
   if(old){
     if(old.sessionId!==args.sessionId||old.paymentIntentId!==args.paymentIntentId||JSON.stringify(old.items)!==JSON.stringify(items))throw Error("The original booking stock claim needs reconciliation.");
@@ -73,6 +82,7 @@ export const lease=fencedInternalMutation({args:{id:v.id("booking_stock_claims")
   if(!await claimMatchesCurrentBooking(ctx,claim,booking)){
     await reviewOutstandingBookingClaim(ctx,claim.bookingId);return {status:"review"};
   }
+  if (await paidBookingExposureIssue(ctx, booking)) return { status: "exposure_review" };
   const acquire=claim.state==="acquiring";
   if(!acquire&&(!claim.managerRequestId||!claim.fingerprint))throw Error("Booking stock claim identity needs reconciliation.");
   const request=acquire?{operation:"acquire" as const,args:{requestId:`booking_${claim.bookingId}`,bookingId:String(claim.bookingId),items:claim.items}}:{operation:"beginExecution" as const,args:{id:claim.managerRequestId!,fingerprint:claim.fingerprint!,executionKey:`booking_execution_${claim.bookingId}`}};
@@ -109,7 +119,7 @@ export const releaseLease=fencedInternalMutation({args:{id:v.id("booking_stock_c
 
 export const due=internalQuery({args:{},handler:async(ctx)=>{
   const rows=[];
-  for(const state of ["acquiring","prepared","executing","executed"] as const)rows.push(...await ctx.db.query("booking_stock_claims").withIndex("by_state_due",q=>q.eq("state",state).lte("retryAt",Date.now())).take(10));
+  for(const state of ["acquiring","prepared","executing","executed"] as const)rows.push(...await ctx.db.query("booking_stock_claims").withIndex("by_state_due",q=>q.eq("state",state).gte("retryAt",0).lte("retryAt",Date.now())).take(10));
   return rows;
 }});
 
@@ -138,7 +148,7 @@ export const reconcile=internalAction({args:{},handler:async(ctx):Promise<void>=
     const snapshot={id:claim._id,expectedState:claim.state,expectedRetryAt:claim.retryAt,expectedAttempts:claim.attempts};
     try{
       const result=await ctx.runAction(refs.bookingStockClaims.advance,{id:claim._id});
-      if(result.status==="executed")await ctx.runAction(internal.checkout.confirmAfterVerification,{bookingId:claim.bookingId,attempt:0});
+      if(result.status==="executed" || result.status==="exposure_review")await ctx.runAction(internal.checkout.confirmAfterVerification,{bookingId:claim.bookingId,attempt:0});
     }catch{}
     try{await ctx.runMutation(refs.bookingStockClaims.finishRecoveryAttempt,snapshot);}
     catch{

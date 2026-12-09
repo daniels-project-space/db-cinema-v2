@@ -27,7 +27,11 @@ async function browserRoleCheck() {
     import { SavedCardCharges } from './src/components/rentals/SavedCardCharges';
     const params = new URLSearchParams(location.search);
     const adminMode = params.has('admin');
-    if (adminMode) {
+    if (params.has('admin-chat')) {
+      createRoot(document.getElementById('root')).render(<RentalConversation
+        token="synthetic-admin" accountId="synthetic-account" bookingId="booking-renter" title="Sony FX3 camera" stage="active" admin
+      />);
+    } else if (adminMode) {
       createRoot(document.getElementById('root')).render(<SavedCardCharges token="synthetic-admin" bookingId="booking-target" admin/>);
     } else if (params.has('identity') || params.has('attachment-upload')) {
       createRoot(document.getElementById('root')).render(<RentalConversation
@@ -50,15 +54,21 @@ async function browserRoleCheck() {
     const kitChangeReady = rentalStatus === 'confirmed';
     const bookingView = {_id:'booking-renter',status:rentalStatus,start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4),items:[{title:'Sony FX3 camera',qty:1,heroImage:'/synthetic-camera.jpg',imageSources:['/synthetic-camera.jpg']}],handoverDetails:null,escalated:false,unreadRenter:0};
     const requestContext = {status:rentalStatus,actionReady:true,canRequestKitChange:kitChangeReady,canRequestDelivery:kitChangeReady,canPrepareKitQuote:kitChangeReady&&!roleScenario.has('kit-change-closed'),locked:false,cancellationKind:'full_refund',cancellationTermsVersion:'2026-11-v21',cancellationFullRefundDays:7,direct:false,items:[{index:0,title:'Sony FX3 camera',qty:1,heroImage:'/synthetic-camera.jpg',imageSources:['/synthetic-camera.jpg']}],paymentsEnabled:true};
+    const rentalMessages = [{_id:'message-fixture',sender:'renter',text:'Synthetic renter question',at:Date.UTC(2030,0,1),meta:{}},...(rentalStatus==='confirmed'?[{_id:'dates-action-fixture',sender:'bot',text:'Use this card to request a date change.',at:Date.UTC(2030,0,1)+1000,meta:{renterAction:{kind:'dates'}}},{_id:'delivery-action-fixture',sender:'bot',text:'Use this card to request delivery.',at:Date.UTC(2030,0,1)+2000,meta:{renterAction:{kind:'delivery'}}},...(requestContext.canRequestKitChange?[{_id:'items-action-fixture',sender:'bot',text:'Use this card to request an item change.',at:Date.UTC(2030,0,1)+3000,meta:{renterAction:{kind:'items'}}}]:[])]:[{_id:'return-action-fixture',sender:'bot',text:'Use this card to request a return-time change.',at:Date.UTC(2030,0,1)+1000,meta:{renterAction:{kind:'handover',handoverKind:'return'}}}])];
+    if (roleScenario.has('admin-chat') || roleScenario.has('stale-owner-card')) rentalMessages.push({
+      _id:'owner-stale-item-request', sender:'owner', text:'Request an item change below. Team approval is needed; nothing changes yet.',
+      at:Date.UTC(2030,0,1)+4000, meta:{renterAction:{kind:'items'}},
+    });
+
   `;
   const plugin = { name: "account-role-synthetic-fixture", setup(build) {
     build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api|next\/link|@stripe\/stripe-js|@\/components\/SmartImage|@\/components\/account\/BookingReview|@\/lib\/pricing|@\/lib\/rentalPresentation|@\/lib\/chatImageCopy|@\/lib\/dates|\.\/account\/AccountProvider|\.\/(RentalAdditionApproval|RentalPricePanel|RentalCreditOffer|RentalExtensionPanel|RentalVerificationSummary|RentalDeliveryQuoteApproval|AttachmentAdminControls|RentalSwapApproval|HumanHandoffOffer|GafferExtensionOfferCard|ChatIdentity|VerificationProgress|useVerificationRefresh|RentalRequestHistory))$/ }, args => ({ path: args.path, namespace: "role-fixture" }));
     build.onLoad({ filter: /.*/, namespace: "role-fixture" }, args => {
       const module = (loader, contents) => ({ loader, contents, resolveDir: root });
       if (args.path === "convex/react") return module("jsx", `${fixtureData}
-        export const useQuery=(ref,args)=>{if(args==='skip')return undefined;if(ref==='rentalChat.messages')return {page:[{_id:'message-fixture',sender:'renter',text:'Synthetic renter question',at:Date.UTC(2030,0,1),meta:{}}],isDone:true,continueCursor:'',escalated:false,replyState:{awaitingTeam:false,awaitingReply:false}};if(ref==='rentalChat.getConversation')return bookingView;if(ref==='rentalChat.unreadBreakdown')return {general:0};if(ref==='rentalRequests.context')return requestContext;if(ref==='rentalOperations.renterReschedulePreview')return {ok:true,start:args.start,end:args.start+2*86400000,controlsSnapshot:'synthetic-reschedule-snapshot'};if(ref==='cancellationRecovery.renterStatus')return null;if(ref==='rentalRequests.history')return [];if(ref==='bookings.verificationProgress')return renterBooking;if(ref==='rentalOperations.details')return adminBooking;if(ref==='securityChargeState.list')return args?.admin?adminCharges:renterCharges;return null;};
+        export const useQuery=(ref,args)=>{if(args==='skip')return undefined;if(ref==='rentalChat.messages')return {page:rentalMessages,isDone:true,continueCursor:'',escalated:false,replyState:{awaitingTeam:false,awaitingReply:false}};if(ref==='rentalChat.ownerRenterActions')return [{kind:'handover',handoverKind:'return'},{kind:'refund'}];if(ref==='rentalChat.getConversation')return bookingView;if(ref==='rentalChat.unreadBreakdown')return {general:0};if(ref==='rentalRequests.context')return requestContext;if(ref==='rentalOperations.renterReschedulePreview')return {ok:true,start:args.start,end:args.start+(window.__changedSchedule?3:2)*86400000,controlsSnapshot:window.__changedSchedule?'updated-reschedule-snapshot':'synthetic-reschedule-snapshot'};if(ref==='cancellationRecovery.renterStatus')return null;if(ref==='rentalRequests.history')return [];if(ref==='bookings.verificationProgress')return renterBooking;if(ref==='rentalOperations.details')return adminBooking;if(ref==='securityChargeState.list')return args?.admin?adminCharges:renterCharges;return null;};
         export const usePaginatedQuery=()=>({results:[bookingView],status:'Exhausted',loadMore:()=>{}});
-        export const useMutation=ref=>async args=>{window.__mutationCalls.push({ref,args});return {status:'synthetic-only'};};
+        export const useMutation=ref=>async args=>{window.__mutationCalls.push({ref,args});if(ref==='rentalRequests.submit'&&args.kind==='dates'&&window.__rejectDate){window.__rejectDate=false;window.__changedSchedule=true;throw Object.assign(Error('Stale proposal'),{data:{code:'DATE_PREVIEW_CHANGED'}})}return ref==='rentalChat.beginSendAttempt'?{requestId:'fixture-owner-return-card',state:'pending'}:{status:'synthetic-only'};};
         import { useCallback } from 'react';
         export const useAction=ref=>useCallback(async args=>{window.__actionCalls.push({ref,args});return ref==='chatAttachments.availability'?true:{status:'synthetic-only'};},[ref]);
         export const useConvex=()=>({query:async()=>({synthetic:true})});
@@ -83,10 +93,17 @@ async function browserRoleCheck() {
   let browser, client, server;
   try {
     const bundle = await esbuild.build({ stdin: { contents: entry, resolveDir: root, loader: "tsx" }, outfile: path.join(directory, "fixture.js"), bundle: true, platform: "browser", format: "iife", jsx: "automatic", loader: { ".css": "local-css" }, define: { "process.env.NODE_ENV": '"production"', "process.env": "{}", "process.env.NEXT_PUBLIC_CONVEX_URL": '"https://fixture.convex.cloud"' }, plugins: [plugin] });
+    const cssPath = path.join(root, "src/app/globals.css");
+    const globalCss = (await require("postcss")([require("@tailwindcss/postcss")()]).process(fs.readFileSync(cssPath, "utf8"), { from: cssPath })).css;
     server = http.createServer((request, response) => {
       if (request.url === "/fixture.js") { response.setHeader("content-type", "text/javascript"); return response.end(fs.readFileSync(path.join(directory, "fixture.js"))); }
       if (request.url === "/fixture.css") { response.setHeader("content-type", "text/css"); return response.end(fs.readFileSync(path.join(directory, "fixture.css"))); }
-      response.setHeader("content-type", "text/html"); response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const result=window.__attachmentResponses.shift()??200;const status=typeof result==="number"?result:result.status;return new Response(typeof result==="number"?(status===200?"ok":"Not shared"):JSON.stringify(result.body),{status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
+      if (request.url === "/global.css") { response.setHeader("content-type", "text/css"); return response.end(globalCss); }
+      const showStyledChat = /[?&](?:admin-chat|stale-owner-card)=1(?:&|$)/.test(request.url);
+      const chatStyles = showStyledChat
+        ? '<link rel="stylesheet" href="/global.css"><link rel="stylesheet" href="/fixture.css"><style>html,body,#root{min-height:100%;margin:0}body{background:#121314;color:#f5f1eb}#root{max-width:980px;margin:auto}</style>'
+        : '';
+      response.setHeader("content-type", "text/html"); response.end('<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + chatStyles + '<main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];window.__renterRequestOpen=null;window.addEventListener("dbc:open-renter-request",event=>window.__renterRequestOpen=event.detail);const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const result=window.__attachmentResponses.shift()??200;const status=typeof result==="number"?result:result.status;return new Response(typeof result==="number"?(status===200?"ok":"Not shared"):JSON.stringify(result.body),{status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const profile = path.join(directory, "chrome"); browser = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
@@ -107,19 +124,40 @@ async function browserRoleCheck() {
     assert.equal(await client.evaluate(`!!document.querySelector('textarea[aria-label="Message"]')`), true, "renter retains the chat composer");
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-button"]:not(:disabled)')`); attempt++) await wait(20);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-button"]:not(:disabled)')?.getAttribute('aria-label')?.startsWith('Attach JPG')`), true, "renter retains an accessible image/text attachment control when the synthetic service is available");
-    for (const [label, description] of [["Ask to move all rental dates", "reschedule"], ["Ask to change booked items", "kit-change"], ["Ask to change pickup or return time", "handover-time"], ["Review cancellation options", "cancellation"]])
-      assert(renter.labels.some(item => item.label === label), `real RenterChat exposes the renter-only ${description} request control`);
-    await client.evaluate(`document.querySelector('[data-testid="renter-request-dates"]').click()`); await wait(60);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="renter-chat-controls"], [data-testid="renter-action-buttons"]')`), false, "Renter does not have a permanently visible rental-tools drawer");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-message-id="dates-action-fixture"] [data-testid="gaffer-renter-action-open"]')`), true, "Persisted Gaffer date card provides the request entry point");
+    await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="dates-action-fixture"] [data-testid="gaffer-renter-action-open"]');card.focus();card.click()})()`); await wait(80);
+    assert.deepEqual(await client.evaluate(`window.__renterRequestOpen`),{bookingId:'booking-renter',kind:'dates'},"The typed date card opens the request only for the selected renter booking");
+    assert.equal(await client.evaluate(`!!document.querySelector('[role="dialog"][aria-modal="true"] [aria-label="New rental start date"]')`), true, "The renter action opens the date form in the same RenterChat route");
+    assert.equal(await client.evaluate(`document.querySelector('[role="dialog"] #renter-request-dialog-label')?.textContent.trim()`), "Rental request", "The modal keeps one compact request header");
+    assert.equal(await client.evaluate(`document.querySelector('[role="dialog"] [data-testid="renter-request-close"]')?.getAttribute('aria-label')`), "Close rental request", "The modal exposes one accessible close control");
+    assert.equal(await client.evaluate(`Array.from(document.querySelectorAll('[role="dialog"] button')).some(button=>button.textContent.trim()==='Close form')`), false, "The form does not duplicate the modal close action");
+    assert.equal(await client.evaluate(`document.querySelector('[role="dialog"] #renter-request-dialog-title')?.textContent`), "Ask to change rental dates", "The specific request title names the form");
+    await client.evaluate(`window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))`); await wait(80);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-request-overlay"]').hidden`), true, "Escape closes the request modal");
+    assert.equal(await client.evaluate(`document.activeElement?.getAttribute('data-testid')`), "gaffer-renter-action-open", "Closing restores focus to the persisted action card");
+    assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref==='rentalRequests.submit').length`), 0, "Closing before submission does not cancel or create a request");
+    await client.evaluate(`(()=>{const card=document.querySelector('[data-message-id="dates-action-fixture"] [data-testid="gaffer-renter-action-open"]');card.focus();card.click()})()`); await wait(60);
     assert.equal(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form h3')?.textContent`), "Ask to change rental dates", "Reschedule opens a request form, not a direct booking mutation");
     await client.evaluate(`(()=>{const date=document.querySelector('[aria-label="New rental start date"]'),reason=document.querySelector('[aria-label="Reschedule reason"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(date,'2030-01-05');date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(reason,'The shoot moved by one day.');reason.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(100);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form [role="status"]')?.textContent`), /Proposed return: 7 Jan 2030/);
+    await client.evaluate(`window.__rejectDate=true; document.querySelector('[aria-label="Reschedule reason"]').closest('form').querySelector('button:not([type="button"])').click()`); await wait(100);
+    assert.deepEqual(await client.evaluate(`window.__mutationCalls.at(-1).args.displayedDatePreview`), { end: Date.UTC(2030, 0, 7), snapshot: 'synthetic-reschedule-snapshot' }, 'The date request carries the exact reviewed booking snapshot and return date');
+    assert.equal(await client.evaluate(`document.querySelector('[aria-label="New rental start date"]').value`), "", "A stale result requires a fresh date selection");
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="alert"]')?.textContent`), /review the new return date/i);
+    assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref==='rentalRequests.submit').length`), 1, "The changed schedule never automatically submits another request");
+    await client.evaluate(`(()=>{const date=document.querySelector('[aria-label="New rental start date"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(date,'2030-01-05');date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(100);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] form [role="status"]')?.textContent`), /Proposed return: 8 Jan 2030/, "The renter sees the new return date before submitting");
     await client.evaluate(`document.querySelector('[aria-label="Reschedule reason"]').closest('form').querySelector('button:not([type="button"])').click()`); await wait(100);
     const renterRequestCall = await client.evaluate(`window.__mutationCalls.at(-1)`);
     assert.equal(renterRequestCall.ref, "rentalRequests.submit", "Renter submission records a pending request only");
     assert.equal(renterRequestCall.args.kind, "dates");
     assert.equal(renterRequestCall.args.proposedStart, Date.UTC(2030, 0, 5));
+    assert.deepEqual(renterRequestCall.args.displayedDatePreview, { end: Date.UTC(2030, 0, 8), snapshot: 'updated-reschedule-snapshot' }, 'Submitting after review carries the fresh booking snapshot and reviewed return date');
+
     assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`), /team approval.*unchanged until the team approves and applies/i, "Renter is told the change waits for team approval");
     assert.equal(await client.evaluate(`window.__mutationCalls.some(call=>/approveAndApply|rentalRequests\.review|rentalOperations\.reschedule/.test(String(call.ref)))`), false, "Renter UI never invokes direct approval or booking application");
-    await client.evaluate(`document.querySelector('[data-testid="renter-request-delivery"]').click()`); await wait(50);
+    await client.evaluate(`(()=>{document.querySelector('[data-testid="renter-request-close"]').click();const card=document.querySelector('[data-message-id="delivery-action-fixture"] [data-testid="gaffer-renter-action-open"]');card.focus();card.click()})()`); await wait(60);
     assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-delivery-request"]').textContent`), /details are sent privately in this chat/i);
     await client.evaluate(`(()=>{const address=document.querySelector('[data-testid="renter-delivery-address"]'),postcode=document.querySelector('[data-testid="renter-delivery-postcode"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(address,'123 Film Street');address.dispatchEvent(new Event('input',{bubbles:true}));Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(postcode,'sw1a 1aa');postcode.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-testid="renter-delivery-request"] input[value="one_way"]').click()})()`); await wait(50);
     await client.evaluate(`document.querySelector('[data-testid="renter-delivery-request"]').closest('form').querySelector('button:not([type="button"])').click()`); await wait(100);
@@ -142,9 +180,9 @@ async function browserRoleCheck() {
       for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-role="renter"]')`); attempt++) await wait(50);
       const state = await client.evaluate(`({role:document.querySelector('[data-role]')?.getAttribute('data-role'),labels:[...document.querySelectorAll('button,a,summary')].map(node=>({text:(node.innerText||'').trim(),label:node.getAttribute('aria-label')})),body:document.body.innerText})`);
       assert.equal(state.role, "renter", `${scenario.label} still renders renter-owned chat`);
-      assert.equal(state.labels.some(item => item.label === "Ask to change booked items"), scenario.query === '?kit-change-closed=1', `${scenario.label} exposes a request-only kit option only for a confirmed rental`);
-      if (scenario.query !== '?active=1')
-        assert.equal(state.labels.some(item => item.label === "Ask to move all rental dates"), true, `${scenario.label} preserves the unaffected renter date-request control`);
+      assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="renter-chat-controls"], [data-testid="renter-action-buttons"]')`), false, `${scenario.label} has no permanently visible request drawer`);
+      assert.equal(await client.evaluate(`!!document.querySelector('[data-message-id="dates-action-fixture"] [data-testid="gaffer-renter-action-open"]')`), scenario.query !== '?active=1', `${scenario.label} only surfaces a persisted Gaffer date card for an eligible confirmed rental`);
+      assert.equal(await client.evaluate(`!!document.querySelector('[data-message-id="items-action-fixture"] [data-testid="gaffer-items-open"]')`), scenario.query === '?kit-change-closed=1', `${scenario.label} exposes the item-request card only when the rental context allows a kit-change request`);
       for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Restrict account", "Account management", "Verification needs review", "View private archive"])
         assert.equal(state.body.includes(text), false, `${scenario.label} renter DOM excludes admin-only control: ${text}`);
     }
@@ -187,24 +225,24 @@ async function browserRoleCheck() {
     const chooseFile = (name, type, body) => client.evaluate(`(()=>{const input=document.querySelector('input[type="file"][aria-label="Choose a supported chat image or TXT file"]');const transfer=new DataTransfer();transfer.items.add(new File([${JSON.stringify(body)}],${JSON.stringify(name)},{type:${JSON.stringify(type)}}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
     await chooseFile("retry-photo.png", "image/png", "synthetic image bytes");
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`window.__attachmentRequested`); attempt++) await wait(20);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('Checking this file securely')`), true, "the renter sees a clear in-progress security check while upload is pending");
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent`), /Checking this file/, "the renter sees an in-progress check");
     await client.evaluate(`window.__releaseAttachmentResponse()`);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('temporarily unavailable')`), true, "a scanner outage is described separately and safely retryable");
-    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`),/may already be in the chat.*check before retrying/i,'An uncertain upload response does not falsely promise the file was not shared');
-    assert.doesNotMatch(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`),/Nothing was shared/i);
+    const uncertainCopy = await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`);
+    assert.match(uncertainCopy,/sharing couldn’t be confirmed.*check the chat before retrying/i,'An uncertain upload response asks the renter to check the chat before retrying');
+    assert.doesNotMatch(uncertainCopy,/was not shared|wasn’t shared|didn’t pass/i,'An uncertain upload response cannot prove the file was rejected');
     await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
     for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
     const retried = await client.evaluate(`window.__attachmentRequests.slice(0,2)`);
     assert.equal(retried.length, 2); assert.equal(new URL(retried[0]).searchParams.get('key'), new URL(retried[1]).searchParams.get('key'), "a transient retry reuses its idempotency key");
     await chooseFile("rejected-photo.png", "image/png", "different synthetic image bytes");
-    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('could not pass security checks')`); attempt++) await wait(25);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('It was not shared')`), true, "a security rejection is distinct and explicitly confirms the file was not sent");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.getAttribute('role')==='alert'`); attempt++) await wait(25);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent`), /wasn’t shared.*didn’t pass security checks/i, "a security rejection confirms the file was not shared");
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`), false, "a rejected file is not offered as a blind retry");
     await chooseFile("pending-note.txt", "text/plain", "synthetic note");
-    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]')?.textContent==='Check and send file'`); attempt++) await wait(25);
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]')?.textContent`), 'Check and send file', 'the pending action makes clear it may send the attachment');
-    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent.includes('still being checked')`), true, "an idempotent in-flight duplicate is shown as pending, not as a rejection");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]')?.textContent`), 'Retry same file', 'the retry names the exact file attempt');
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]')?.textContent`), /File check in progress/i, "an idempotent in-flight duplicate is shown as pending");
     await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
     for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
     const attachmentRequests = await client.evaluate(`window.__attachmentRequests`);
@@ -252,6 +290,27 @@ async function browserRoleCheck() {
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.body.innerText.includes('Damage & late-fee collections')`); attempt++) await wait(50);
     const adminText = await client.evaluate("document.body.innerText");
     for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Find the existing Stripe payment", "Download claim evidence and consent"]) assert(adminText.includes(text), `admin positive control renders ${text}`);
+    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?admin-chat=1&active=1` }); await wait(250);
+    const availableOptions = await client.evaluate(`Array.from(document.querySelector('[data-testid="admin-renter-action-choice"]').options).map(option=>option.value)`);
+    assert.deepEqual(availableOptions, ["", "handover:return", "refund"], "The admin picker only offers eligible requests");
+    assert.equal(await client.evaluate(`document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="admin-renter-action-receipt"]').textContent.includes("Request card sent to renter")`), true, "Staff can see the persisted card receipt after eligibility changes");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-renter-action-receipt"] button')`), false, "The admin receipt never exposes a renter action");
+    await client.evaluate(`(()=>{const composer=document.querySelector('[data-testid="admin-renter-action-composer"]');composer.open=true;const select=composer.querySelector('select');select.value='handover:return';select.dispatchEvent(new Event('change',{bubbles:true}));})()`); await wait(50);
+    await client.evaluate(`document.querySelector('[data-testid="admin-renter-action-composer"]').scrollIntoView({block:'end'})`);
+    await wait(100);
+    fs.writeFileSync("/tmp/dbc-owner-card-admin-desktop.png", Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+    await client.evaluate(`document.querySelector('[data-testid="admin-renter-action-send"]').click()`); await wait(100);
+    const actionCalls = await client.evaluate(`window.__mutationCalls.filter(call=>['rentalChat.beginSendAttempt','rentalChat.sendOwner'].includes(call.ref))`);
+    assert.deepEqual(actionCalls.map(call=>call.ref), ["rentalChat.beginSendAttempt", "rentalChat.sendOwner"], "Sending an eligible card uses the two existing recoverable calls");
+    assert(actionCalls.every(call=>call.args.bookingId==="booking-renter" && call.args.renterAction?.kind==="handover" && call.args.renterAction?.handoverKind==="return"), "Both calls keep exact booking and action scope");
+    await client.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?stale-owner-card=1&active=1` }); await wait(250);
+    assert.match(await client.evaluate(`document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="owner-renter-action"]')?.textContent || ''`), /currently unavailable/i, "The renter sees that a previously delivered item card no longer applies");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="owner-renter-action-open"]')`), false, "The stale card never opens a dead-end request form");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-renter-action-composer"]')`), false, "The renter cannot see the admin composer");
+    await client.evaluate(`document.querySelector('[data-message-id="owner-stale-item-request"]').scrollIntoView({block:'center'})`);
+    await wait(100);
+    fs.writeFileSync("/tmp/dbc-owner-card-unavailable-390.png", Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
     console.log("PASS synthetic browser role separation: renter chat, verification route, renter card approval/dispute, and admin-only payment controls.");
   } finally {
     if (client) client.close();

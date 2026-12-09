@@ -1,5 +1,5 @@
 import { effectiveLensSpecs } from "../shared/opticalFacts";
-import { selectHomeFeaturedListings } from "../shared/homeFeaturedListings";
+import { CAMERA_HIRE_SPOTLIGHT, selectHomeFeaturedListings, type CameraHireSpotlightItem } from "../shared/homeFeaturedListings";
 import { verifiedKitEvidence } from "./lib/compatibilityEvidence";
 import { query, mutation, internalQuery, internalMutation } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
@@ -13,11 +13,12 @@ import { isMarketingOnly, rentalUnavailable } from "./lib/marketingInventory";
 import { isPubliclyBookable } from "./lib/bookability";
 import { alreadySupplied, automaticRecommendation } from "../shared/recommendationPolicy";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import { createPublicListingCopy } from "./lib/publicListingCopy";
+import { createPublicListingCopy, publicListingVisible as publicVisible } from "./lib/publicListingCopy";
 import { bumpCatalogRevision, catalogRevision } from "./lib/catalogRevision";
 import { normalizeEquipmentName } from "../shared/equipmentIdentity";
 import { contentsFor } from "../shared/rentalContents";
 import { displayListingTitle, sanitizeCustomerCopy } from "../shared/verifiedRentalCopy";
+import { catalogueTitleIndexes, searchCatalogueTitles } from "./lib/catalogueSearch";
 
 /**
  * SERVER-AUTHORITATIVE line pricing for checkout (anti-tamper). Recomputes each line's
@@ -53,8 +54,10 @@ export const repriceLines = internalQuery({
 /** Public catalog reads. heroImage/gallery prefer migrated R2 over source. */
 
 const images = listingImages;
-const publicVisible = (listing: { title: string; active?: boolean; suppressed?: boolean; itemType?: string | null; marketingOnly?: boolean; marketingOnlySource?: "auto" | "admin" | "rental_manager" }) =>
-  !!listing.active && !listing.suppressed;
+// The seller's old title is a discovery alias. It must not be used as evidence
+// of kit contents, exact equipment identity, or readiness to rent.
+const catalogueSearchText = (listing: Pick<Doc<"listings">, "title" | "copyReview">) =>
+  [listing.title, listing.copyReview?.sourceTitle ?? ""].join(" ");
 export const publicRevision = query({ args: {}, handler: async ctx => `v2:${await catalogRevision(ctx)}` });
 
 const card = (l: any) => ({
@@ -123,8 +126,30 @@ export const bestSellers = query({
     });
     scored.sort((a, b) => b.score - a.score);
     const rankedListings = scored.map((x) => x.l);
-    const selected = homeShowcase ? selectHomeFeaturedListings(rankedListings, n) : rankedListings.slice(0, n);
-    return await toPublicCards(ctx, selected);
+    if (!homeShowcase) return await toPublicCards(ctx, rankedListings.slice(0, n));
+
+    const selected = selectHomeFeaturedListings(rankedListings.filter((listing) => images(listing).length > 0), n);
+    const cards = await toPublicCards(ctx, selected);
+    return cards.map((card, index) => {
+      const spotlight = CAMERA_HIRE_SPOTLIGHT.find(({ productId }) => productId === selected[index].hyggloProductId);
+      return spotlight ? { ...card, title: spotlight.name, category: spotlight.category } : card;
+    });
+  },
+});
+
+export const cinemaSpotlight = query({
+  args: {},
+  handler: async (ctx): Promise<CameraHireSpotlightItem[]> => {
+    const groups = await Promise.all(CAMERA_HIRE_SPOTLIGHT.map(({ productId }) =>
+      ctx.db.query("listings").withIndex("by_hyggloProductId", q => q.eq("hyggloProductId", productId)).take(2),
+    ));
+    return CAMERA_HIRE_SPOTLIGHT.flatMap(({ name, label }, index) => {
+      const [listing, duplicate] = groups[index];
+      if (!listing || duplicate || !publicVisible(listing)) return [];
+      const photo = images(listing)[0];
+      if (!photo) return [];
+      return [{ name, label, slug: listing.slug, photo, bookable: isPubliclyBookable(listing) }];
+    });
   },
 });
 
@@ -173,6 +198,11 @@ export const listListings = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, { category, search, limit }) => {
+    const terms = search?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? [];
+    const matchesSearch = (text: string) => {
+      const lower = text.toLowerCase();
+      return terms.every((term) => lower.includes(term));
+    };
     let rows;
     if (category && category !== "All") {
       rows = await ctx.db
@@ -183,13 +213,11 @@ export const listListings = query({
       rows = await ctx.db.query("listings").collect();
     }
     rows = rows.filter(publicVisible);
-    if (search) {
-      const terms = search.toLowerCase().trim().split(/\s+/).filter(Boolean);
-      rows = rows.filter((r) => terms.every((term) => r.title.toLowerCase().includes(term)));
-    }
+    if (terms.length) rows = rows.filter((r) => matchesSearch(catalogueSearchText(r)));
     rows.sort(
       (a, b) =>
         (a.suppressed ? 1 : 0) - (b.suppressed ? 1 : 0) || // display-only items sink to the bottom
+        (terms.length ? Number(matchesSearch(displayListingTitle(b.title))) - Number(matchesSearch(displayListingTitle(a.title))) : 0) ||
         ((b as any).demandScore ?? 0) - ((a as any).demandScore ?? 0) || // then by REAL rental demand (was alphabetical, which buried popular gear)
         a.title.localeCompare(b.title),
     );
@@ -198,8 +226,8 @@ export const listListings = query({
 });
 
 /**
- * Bounded home-page search. Search uses a dedicated title index; when a brand
- * or model has no exact hit, category pages fall back to the most-requested
+ * Bounded home-page search of the current title and the seller's recorded alias.
+ * Department browsing falls back to the most-requested
  * active listings in that category using a compound index.
  */
 export const searchHomeGear = query({
@@ -234,33 +262,35 @@ export const searchHomeGear = query({
     // A department-only request should browse its best gear, rather than
     // require the literal word "Audio" or "Cameras" in every product title.
     if (searchText && (!categoryName || specificWords.length > 0)) {
-      const candidates: Doc<"listings">[] = [];
+      const candidates = new Map<string, Doc<"listings">>();
       const requiredTitleWords = normalizeEquipmentName(specificWords.join(" ")).match(/[a-z0-9]+/g) ?? [];
-      let scanned = 0, searchLimited = false;
-      const search = ctx.db
-        .query("listings")
-        .withSearchIndex("search_title", (q) => {
-          const searchFilter = q.search("title", searchText).eq("active", true);
-          return categoryName ? searchFilter.eq("category", categoryName) : searchFilter;
-        });
-      for await (const listing of search) {
-        if (++scanned > 100) { searchLimited = true; break; }
-        const titleWords = normalizeEquipmentName(listing.title).match(/[a-z0-9]+/g) ?? [];
-        const hasEveryRequestedWord = requiredTitleWords.every(word => titleWords.some(titleWord =>
+      let searchLimited = false;
+      function requestedWordsMatch(text: string) {
+        const titleWords = normalizeEquipmentName(text).match(/[a-z0-9]+/g) ?? [];
+        return requiredTitleWords.every(word => titleWords.some(titleWord =>
           titleWord === word || (word === "set" && titleWord === "sets") || (/^\d+$/.test(word) && titleWord.startsWith(word)),
         ));
-        if (publicVisible(listing) && hasEveryRequestedWord) candidates.push(listing);
-        if (candidates.length >= 24) break;
+      }
+      for (const index of catalogueTitleIndexes) {
+        let scanned = 0, added = 0;
+        const results = searchCatalogueTitles(ctx, index, searchText, categoryName);
+        for await (const listing of results) {
+          if (++scanned > 100) { searchLimited = true; break; }
+          if (!publicVisible(listing) || candidates.has(listing._id) || !requestedWordsMatch(catalogueSearchText(listing))) continue;
+          candidates.set(listing._id, listing);
+          if (++added >= 24) break;
+        }
+        // A full page of direct title matches always outranks alias results.
+        if (index[0] === "search_title" && candidates.size === 24 && [...candidates.values()].every(row => requestedWordsMatch(displayListingTitle(row.title)))) break;
       }
 
-      candidates.sort((a, b) => {
+      matching = [...candidates.values()].sort((a, b) => {
         const hits = (title: string) => words.filter((word) => title.toLowerCase().includes(word)).length;
-        const titleRank = hits(b.title) - hits(a.title);
-        return titleRank ||
+        const titleA = displayListingTitle(a.title), titleB = displayListingTitle(b.title);
+        return Number(requestedWordsMatch(titleB)) - Number(requestedWordsMatch(titleA)) || hits(titleB) - hits(titleA) ||
           ((b as any).demandScore ?? 0) - ((a as any).demandScore ?? 0) ||
           a.title.localeCompare(b.title);
-      });
-      matching = candidates.slice(0, 8);
+      }).slice(0, 8);
       if (!matching.length && searchLimited) throw Error("Too many search matches. Refine your search.");
     }
 

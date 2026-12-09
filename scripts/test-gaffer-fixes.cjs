@@ -4,11 +4,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '..');
+const compiledSources = new Map();
 function load(file, mocks = {}, globals = {}) {
   const filename = path.resolve(root, file);
-  const source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
-  }).outputText;
+  let source = compiledSources.get(filename);
+  if (source === undefined) {
+    source = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+    }).outputText;
+    compiledSources.set(filename, source);
+  }
   const mod = { exports: {} };
   const req = (name) => {
     if (name in mocks) return mocks[name];
@@ -238,6 +243,7 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   let quotedSameDayFee=0;
   let failFollowUp=false;
   let toolAvailabilityResponse={unavailable:{ok:false,available:0}};
+  let toolReplacementOverride=null;
   const cart={items:[],switchItem(key,item){this.items=this.items.map(i=>i.key===key?{...item,key}:i);},has(id){return this.items.some(item=>item.listingId===id);},add(item){this.items.push({...item,key:`line-${this.items.length+1}`});this.count=this.items.length;return true;},remove(key){this.items=this.items.filter(item=>item.key!==key);this.count=this.items.length;},count:0,subtotal:550,eligibleSubtotal:500,depositTotal:50,promo:null,close(){},open(){},setPromo(code){this.promo=code;}};
   cart.addAsync=async item=>cart.add(item);
   cart.removeAsync=async key=>cart.remove(key);
@@ -246,18 +252,25 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   cart.switchItemAsync=async (...args)=>cart.switchItem(...args);
   const {useGafferTools}=load('src/components/gaffer/useGafferTools.ts',{
     react:{useRef:current=>({current}),useState:initial=>[initial,()=>{}],useCallback:f=>f,useMemo:f=>f(),useEffect:()=>{}},
-    'next/navigation':{useRouter:()=>({push(route){toolRoutes.push(route);}})},'convex/react':{useQuery:(ref)=>ref==='settings:get'?{rentalCheckoutEnabled:true}:[],useConvex:()=>({action:async(ref,args)=>{toolActions.push({ref,args});if(ref==='followUp:send' && failFollowUp)throw Error('unknown email outcome');if(ref==='checkout:priceQuote'){const items=args.items.map(item=>({...item,total:item.listingId==='fx3'?47:100}));return{items,subtotal:items.reduce((sum,item)=>sum+item.total,0),totalReduction:0,sameDayFee:quotedSameDayFee};}return ref==='checkoutCarts:email'?{url:'https://example.invalid/cart/quote/opaque',shareKey:args.shareKey??'opaque'}:{challenge:'challenge'};},query:async(ref,args)=>{
+    'next/navigation':{useRouter:()=>({push(route){toolRoutes.push(route);}})},'convex/react':{useMutation:ref=>async()=>{throw Error(`Unexpected mutation: ${ref}`)},useQuery:(ref)=>ref==='settings:get'?{rentalCheckoutEnabled:true}:[],useConvex:()=>({action:async(ref,args)=>{toolActions.push({ref,args});if(ref==='followUp:send' && failFollowUp)throw Error('unknown email outcome');if(ref==='checkout:priceQuote'){const items=args.items.map(item=>({...item,total:item.listingId==='fx3'?47:100}));return{items,subtotal:items.reduce((sum,item)=>sum+item.total,0),totalReduction:0,sameDayFee:quotedSameDayFee};}return ref==='checkoutCarts:email'?{url:'https://example.invalid/cart/quote/opaque',shareKey:args.shareKey??'opaque'}:{challenge:'challenge'};},query:async(ref,args)=>{
       if(ref==='voiceCatalog:search')return {matches:[{id:'fx3',title:'Sony FX3',slug:'sony-fx3',daily:47,pricing:{daily:47},category:'Cameras',heroImage:'https://example.invalid/fx3.jpg',deposit:50}]};
       if(ref==='availability:forListing')return {available:1};
       if(ref==='availability:forCart'){toolAvailabilityRequests.push(args);return toolAvailabilityResponse;}
-      if(ref==='cartReplacements:forCart')return {status:'ready',results:{source:[{listingId:'fx3',title:'Sony FX3',slug:'fx3',total:100,perDay:50,days:2,deposit:3200,heroImage:null}]}};
+      if(ref==='cartReplacements:forCart'){
+        if(toolReplacementOverride)return toolReplacementOverride;
+        const lineStatusByKey=Object.fromEntries(args.items.map(item=>{
+          const stock=toolAvailabilityResponse[item.listingId]?.ok;
+          return [item.key,stock===true?'available':stock===false?'unavailable':'unconfirmed'];
+        }));
+        return {status:'ready',lineStatusByKey,results:{source:[{listingId:'fx3',title:'Sony FX3',slug:'fx3',total:100,perDay:50,days:2,deposit:3200,heroImage:null}]}};
+      }
       return args.code==='better15'?{valid:true,discount:75}:validate.handler({},args);
     }})},
     '@cvx/_generated/api':{api:refs},'@cvx/lib/gafferDiscount':{GAFFER_PRICE_CODE:'gaffer10'},
     '@/components/account/useCreditBalance':{useCreditBalance:()=>undefined},
     '@/components/gaffer/cartSnapshot':load('src/components/gaffer/cartSnapshot.ts'),
     '@/components/cart/CartProvider':{useCart:()=>cart},'@/components/account/AccountProvider':{useAccount:()=>({token:'verified-session',me:{email:'person@example.invalid'}})},
-    '@/lib/pricing':{quote:(pricing,days)=>({total:pricing.daily*days})},'@/lib/voiceDates':{londonToday:()=> '2026-09-13',resolveDate:value=>({ok:true,date:/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'2026-09-14'}),inclusiveDays:()=>1},'@/lib/dates':{dayMs:value=>Date.parse(`${value}T00:00:00Z`),rentalDayMs:value=>Date.parse(`${value.slice(0,10)}T00:00:00Z`)},
+    '@/lib/pricing':{quote:(pricing,days)=>({total:pricing.daily*days}),formatGbp:total=>`£${total.toFixed(2)}`},'@/lib/voiceDates':{londonToday:()=> '2026-09-13',resolveDate:value=>({ok:true,date:/^\d{4}-\d{2}-\d{2}$/.test(value)?value:'2026-09-14'}),inclusiveDays:()=>1},'@/lib/dates':{dayMs:value=>Date.parse(`${value}T00:00:00Z`),rentalDayMs:value=>Date.parse(`${value.slice(0,10)}T00:00:00Z`)},
     '@/components/gaffer/GafferFocus':{useGafferFocus:()=>({focusedId:null,suggestedIds:[],focus:()=>{},suggest:async()=>false}),scrollToId:async()=>false},
   });
   const priceTool=useGafferTools();
@@ -303,13 +316,32 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
 
   cart.items=[{key:'source',listingId:'unavailable',title:'Unavailable Camera',slug:'unavailable',start:'2026-12-07',end:'2026-12-09',days:3,total:300}];cart.count=1;
   toolAvailabilityResponse={unavailable:{ok:false,available:0}};
-  assert.match(await priceTool.clientTools.check_basket(),/Show more replacements/,'A date-only basket can be checked and replacements offered before times are chosen');
+  const unavailableBasketReply=await priceTool.clientTools.check_basket();
+  assert.match(unavailableBasketReply,/Sony FX3.*Ask before changing the selection/,'A date-only basket can be checked and replacements offered before times are chosen');
+  assert.equal(unavailableBasketReply.split('Unavailable Camera').length-1,1,'the unavailable line is explained once in the basket reply');
+  assert.equal(unavailableBasketReply.split('2026-12-07 to 2026-12-09').length-1,1,'the unavailable rental date range is stated once in the basket reply');
+  toolReplacementOverride={status:'refresh_required'};
+  const replacementRefreshReply=await priceTool.clientTools.check_basket();
+  assert.equal(replacementRefreshReply.split('Unavailable Camera').length-1,1,'a failed replacement refresh still identifies the affected line once');
+  assert.equal(replacementRefreshReply.split('2026-12-07 to 2026-12-09').length-1,1,'a failed replacement refresh still identifies its dates once');
+  assert.match(replacementRefreshReply,/could not be refreshed.*Keep the original items/i,'a failed replacement refresh preserves the booking without claiming new stock results');
+  toolReplacementOverride={status:'ready',lineStatusByKey:{},results:{}};
+  const missingLineReply=await priceTool.clientTools.check_basket();
+  assert.equal(missingLineReply.split('Unavailable Camera').length-1,1,'a missing line-status result still identifies the affected line once');
+  assert.equal(missingLineReply.split('2026-12-07 to 2026-12-09').length-1,1,'a missing line-status result still identifies its dates once');
+  assert.match(missingLineReply,/couldn't confirm availability or replacement options/i,'a missing line-status result stays unconfirmed instead of asserting unavailable');
+  toolReplacementOverride=null;
   assert.match(await priceTool.clientTools.suggest_alternatives({item:'Unavailable Camera'}),/Sony FX3/,'Gaffer can suggest same-date alternatives before exact times are chosen');
   assert.equal(toolAvailabilityRequests.at(-1).items[0].pickupTime,undefined,'Date-level basket check accepts missing pickup time');
   assert.equal(toolAvailabilityRequests.at(-1).items[0].returnTime,undefined,'Date-level basket check accepts missing return time');
   Object.assign(cart.items[0],{pickupTime:"10:00",returnTime:"18:00"});
-  assert.match(await priceTool.clientTools.check_basket(),/Sony FX3.*Show more replacements/);
-  assert.match(await priceTool.clientTools.switch_unavailable({item:'Unavailable Camera',replacement:'Sony FX3'}),/keeping 2026-12-07 to 2026-12-09/);assert.equal(cart.items[0].start,'2026-12-07');assert.equal(cart.items[0].end,'2026-12-09');assert.equal(cart.items[0].pickupTime,'10:00');assert.equal(cart.items[0].returnTime,'18:00');
+  assert.match(await priceTool.clientTools.check_basket(),/Sony FX3.*Ask before changing the selection/);
+  const switchArgs = {item:'Unavailable Camera',replacement:'Sony FX3'};
+  assert.match(await priceTool.clientTools.switch_unavailable(switchArgs),/have not changed your basket/);
+  assert.equal(cart.items[0].listingId, 'unavailable');
+  priceTool.noteAgentMessage('Should I switch your basket to Sony FX3 for £100.00?');
+  priceTool.noteCustomerMessage('Yes.');
+  assert.match(await priceTool.clientTools.switch_unavailable(switchArgs),/keeping 2026-12-07 to 2026-12-09/);assert.equal(cart.items[0].start,'2026-12-07');assert.equal(cart.items[0].end,'2026-12-09');assert.equal(cart.items[0].pickupTime,'10:00');assert.equal(cart.items[0].returnTime,'18:00');
   assert.match(await priceTool.clientTools.email_checkout_cart({email:'person@example.invalid'}),/was emailed/);assert.equal(toolActions.at(-1).ref,'checkoutCarts:email');assert.equal(toolActions.at(-1).args.lines[0].listingId,'fx3');assert.match(toolActions.at(-1).args.shareKey,/^[A-Za-z0-9_-]{43}$/);
   assert.match(await priceTool.clientTools.setup_account({email:'person@example.invalid',name:'Person',phone:'07700123456'}),/Never ask.*code or password/);assert.equal(toolActions.at(-1).args.cartKey,toolActions.find(action=>action.ref==='checkoutCarts:email').args.shareKey);assert(toolRoutes.at(-1).startsWith('/account/setup?challenge='));
   assert.match(await priceTool.clientTools.reset_password({email:'person@example.invalid'}),/choose a new password/);assert.equal(toolActions.at(-1).args.purpose,'reset');
@@ -353,7 +385,8 @@ const { createCallMemory } = load('src/components/gaffer/callMemory.ts');
   let getMicrophone=async()=>({getTracks:()=>[{stop(){}}]});let getMicState=async()=> 'granted';
   const {GafferSessionProvider,formatLiveCallContext}=load('src/components/gaffer/GafferSession.tsx',{
     react:React,'react/jsx-runtime':{jsx:(_type,props)=>props},
-    'convex/react':{useMutation:reference=>async args=>{if(reference==='analytics:track')usageEvents.push(args)}},'@cvx/_generated/api':{api:refs},'@/lib/session':{getSessionId:()=> 'fixture-browser'},
+    'convex/react':{useMutation:reference=>async args=>{if(reference==='analytics:track')usageEvents.push(args)}},'@cvx/_generated/api':{api:refs},
+    '@/lib/firstPartyAnalytics':{trackFirstPartyEvent:(track,event)=>track({...event,sessionId:'fixture-browser'})},
     'next/navigation':{usePathname:()=>'/gear'},
     '@/components/gaffer/useGafferTools':{useGafferTools:()=>({clientTools:{add_to_basket:async()=>{if(failBasketTool)throw Error('private provider failure');return pendingBasketTool?new Promise((resolve,reject)=>{resolveBasketTool=resolve;rejectBasketTool=reject;}):'Added FX3';}},dynamicVariables:variables,noteCustomerMessage:message=>{priceAllowed=asksForBetterPrice(message);},noteAgentAlignment:()=>{alignments++;},noteAgentMessage:message=>{agentMessages.push(message);},resetSpokenFocus:()=>{},resetPriceRequest:()=>{priceAllowed=false;}})},
     '@/components/gaffer/callContext':{pageBrief:()=>({intent:'gear',mode:'sales',brief:'Gear page',opening:'Hello there'}),isSignOff:text=>text==='goodbye'},

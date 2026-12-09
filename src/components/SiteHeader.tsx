@@ -16,21 +16,12 @@ import { IconArrowRight, IconCart, IconMenu, IconUser, IconX } from "@/component
 import { SignatureProductionsOverlay } from "@/components/SignatureProductionsOverlay";
 import { FormSevenCoin, FormSevenMobileTrigger, useSpinAndShine } from "@/components/FormSevenBadge";
 import { CheckoutResumeControl } from "@/components/CheckoutResumeControl";
-
-type NavItem = { href: string; label: string; external?: boolean };
+import { SITE_NAVIGATION, type SiteNavigationItem } from "@/lib/siteNavigation";
 
 // Full set — everything lives here for the mobile sheet (its own scrollable
 // region on short screens). The desktop row shows a trimmed subset below;
 // Membership / How it works move into the profile dropdown(s) instead.
-const NAV: NavItem[] = [
-  { href: "/gear", label: "Gear" },
-  { href: "/membership", label: "Subscriptions" },
-  { href: "/how-it-works", label: "How it works" },
-  { href: "/guides", label: "Guides" },
-  { href: "/about", label: "About" },
-  { href: "/join", label: "Join the Collective" },
-  { href: "/contact", label: "Contact" },
-];
+const NAV: readonly SiteNavigationItem[] = SITE_NAVIGATION;
 
 const DESKTOP_NAV = NAV.filter(
   (n) => n.href !== "/membership" && n.href !== "/how-it-works" && n.href !== "/about" && n.href !== "/join"
@@ -112,6 +103,15 @@ export function SiteHeader() {
 
   useEffect(() => setMenuPortalTarget(document.body), []);
 
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("dbc:mobile-menu-open", { detail: { open: mobile } }));
+    return () => {
+      // Route-level headers can unmount while navigation is in progress. Clear
+      // the global consent state even if the state=false effect never mounts.
+      if (mobile) window.dispatchEvent(new CustomEvent("dbc:mobile-menu-open", { detail: { open: false } }));
+    };
+  }, [mobile]);
+
   // close the mobile sheet on navigation + lock body scroll while open
   useEffect(() => setMobile(false), [pathname]);
   useEffect(() => {
@@ -177,7 +177,7 @@ export function SiteHeader() {
 
   const avatar = me?.avatarUrl ?? null;
 
-  const mobileLinks: NavItem[] = [
+  const mobileLinks: SiteNavigationItem[] = [
     ...NAV,
     { href: "/account", label: me ? "My account" : "Account" },
   ];
@@ -474,7 +474,7 @@ export function SiteHeader() {
            width, so hiding the sheet above md meant a desktop click set the
            state and then rendered display:none — the menu appeared to do
            nothing at all. */
-        className={`fixed inset-0 z-[70] overflow-y-auto overscroll-contain bg-[#060608] px-5 transition-opacity duration-300 sm:px-8 ${
+        className={`fixed inset-0 z-[90] overflow-y-auto overscroll-contain bg-[#060608] px-5 transition-opacity duration-300 sm:px-8 ${
           mobile ? "opacity-100" : "pointer-events-none opacity-0"
         }`}
         style={{

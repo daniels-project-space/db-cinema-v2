@@ -9,13 +9,13 @@ import { internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import { OWNER_EMAIL, sendMail, sendBusinessMailTracked } from "./lib/mailer";
-import { sendRentalContextEmail } from "./lib/rentalContextEmail";
+import { auditMessageText, sendRentalContextEmail } from "./lib/rentalContextEmail";
 import { CANCELLATION_CREDIT_DAYS } from "../src/lib/cancellationPolicy";
 import { bookingStockLines } from "../shared/rentalWindow";
 import { rentalReminderDates } from "../shared/rentalReminderDates";
 import { reminderItemTime } from "../shared/rentalEmailReminder";
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
-import { LEO_SUPPORT_PHONE, pickupMapAvailable, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { LEO_SUPPORT_PHONE, rentalUsesTrafalgarMeetingPoint, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { WATERSTONES_MAP_URL } from "./lib/pickupMap";
 import { bookingVerificationExpired, verificationExpired, verificationValidUntil, verificationWindowClosed } from "../shared/verificationProgress";
 import { customerDiditFailureNote } from "../shared/diditFailureReason";
@@ -35,6 +35,13 @@ function rentalConversationUrl(bookingId: string) {
   url.searchParams.set("rental", bookingId);
   url.hash = "chat";
   return url.toString();
+}
+
+function rentalNoticeText(html:string, url:string, button:string) {
+  if(/[\r\n]/.test(url)) throw new Error("Invalid rental notice link");
+  const parsed=new URL(url), origin=new URL(process.env.APP_URL??"https://dbcinemarentals.com");
+  if(parsed.origin!==origin.origin || parsed.username || parsed.password || (parsed.protocol!=="https:" && !(parsed.protocol==="http:" && ["localhost","127.0.0.1"].includes(parsed.hostname)))) throw new Error("Invalid rental notice link");
+  return `${auditMessageText({to:"",subject:"",html})}\n\n${button}: ${parsed.toString()}`;
 }
 
 async function telegram(text: string) {
@@ -63,8 +70,9 @@ async function email(
   replyToOverride?: string | string[],
   deliveryKey?: string,
   prepareOnly=false,
+  text?:string,
 ) {
-  const payload={to,subject,html,attachments,replyTo:replyToOverride,deliveryKey};
+  const payload={to,subject,html,attachments,replyTo:replyToOverride,deliveryKey,...(text?{text}:{})};
   return prepareOnly ? payload : sendMail(ctx, payload);
 }
 
@@ -110,7 +118,9 @@ export async function preparePaidVerificationEmail(ctx:any,{bookingId,deliveryKe
     const body=reviewPending
       ? "Payment received. Your checks are in review; no action is needed unless we contact you."
       : "Payment received. Complete verification before handover; this rental is not confirmed yet.";
-     return email(ctx,claim.email,`${title} · DBC-${String(bookingId).slice(-8).toUpperCase()}`,rentalEmail({title,preview:reviewPending?"Your verification is still in progress.":"Your rental still needs verification and approval.",url,button:reviewPending?"Check verification progress":"Complete verification",body:`<p>${body}</p>${emailRows(rows)}<p>This private link works once and expires in 24 hours. Please do not forward it.</p>`}),undefined,undefined,deliveryKey,prepareOnly);
+    const button=reviewPending?"Check verification progress":"Complete verification";
+    const html=rentalEmail({title,preview:reviewPending?"Your verification is still in progress.":"Your rental still needs verification and approval.",url,button,body:`<p>${body}</p>${emailRows(rows)}<p>This private link works once and expires in 24 hours. Please do not forward it.</p>`});
+    return email(ctx,claim.email,`${title} · DBC-${String(bookingId).slice(-8).toUpperCase()}`,html,undefined,undefined,deliveryKey,prepareOnly,rentalNoticeText(html,url,button));
 }
 
 export const bookingAlert = internalAction({
@@ -123,7 +133,8 @@ export const bookingAlert = internalAction({
     const url=rentalConversationUrl(String(bookingId));
     const rows:Array<[string,string]>=b.lineItems.map((li:any)=>[`${displayListingTitle(li.title)} · ${day(li.start)} to ${day(li.end)}`,emailMoney(li.lineTotal)]);
     rows.push(["Payment received",emailMoney(b.total)],...rentalSecurityEmailRows(b));
-    const payload={to:b.guestEmail,subject:"Your rental is confirmed",html:rentalEmail({title:"Your rental is confirmed",preview:"Payment and verification are complete. Your invoice and pickup details are in the approval email.",url,button:"Ask Gaffer about your rental",body:`<p>Thanks for renting with DB Cinema. Your payment and verification are complete, and this rental is confirmed.</p>${emailRows(rows)}${rentalSecurityEmailNote(b)?`<p>${rentalSecurityEmailNote(b)}</p>`:""}<p>Your invoice and any pickup details are in the verification approval email.</p><p>Gaffer can use this rental’s details and equipment list to help with your questions. Open your rental conversation and sign in with your checkout email if prompted.</p>`}),deliveryKey};
+    const button="Ask Gaffer about your rental",html=rentalEmail({title:"Your rental is confirmed",preview:"Payment and verification are complete. Your invoice and pickup details are in the approval email.",url,button,body:`<p>Thanks for renting with DB Cinema. Your payment and verification are complete, and this rental is confirmed.</p>${emailRows(rows)}${rentalSecurityEmailNote(b)?`<p>${rentalSecurityEmailNote(b)}</p>`:""}<p>Your invoice and any pickup details are in the verification approval email.</p><p>Gaffer can use this rental’s details and equipment list to help with your questions. Open your rental conversation and sign in with your checkout email if prompted.</p>`});
+    const payload={to:b.guestEmail,subject:"Your rental is confirmed",html,text:rentalNoticeText(html,url,button),deliveryKey};
     return prepareOnly?payload:sendMail(ctx,payload);
   },
 });
@@ -165,15 +176,13 @@ export const verificationEmail = internalAction({
     const message=messages[status];if(!message)return null;
     let detail="",attachments: Array<{filename:string;content:string}>|undefined;
     if(status==="verified"){
-      if(b.fulfilment==="pickup" || b.fulfilment==="delivery" && b.deliveryLegs==="one_way"){
-        const settings:any=await ctx.runQuery(internal.settings.pickupAddress,{});
-        const isReturn=b.fulfilment==="delivery";
-        const rows:Array<[string,string]>=bookingStockLines(b).map((line:any)=>[displayListingTitle(line.title),`${day(isReturn?line.end:line.start)} · ${(isReturn?line.returnTime:line.pickupTime) ?? "time to be confirmed"}`]);
-        const exactPickup=pickupMapAvailable(settings?.businessAddress);
-        const savedAddress=String(settings?.businessAddress??"");
-        const instructionAlreadySaved=/meet.{0,80}outside\s+(?:the\s+)?waterstones/i.test(savedAddress);
-        const meetingInstruction=exactPickup&&!instructionAlreadySaved?`<p>${emailEscape(TRAFALGAR_PICKUP_INSTRUCTIONS)}</p>`:"";
-        detail=`<h2>${isReturn?"Return details":"Pickup details"}</h2>${settings?.businessAddress ? `<p>${emailEscape(savedAddress).replace(/\r?\n/g,"<br>")}</p>` : `<p>The team will confirm the ${isReturn?"return":"pickup"} location in your rental conversation.</p>`}${meetingInstruction}${exactPickup ? `<p><a href="${emailEscape(WATERSTONES_MAP_URL)}">Open ${isReturn?"return":"pickup"} point in Google Maps</a></p>` : ""}${emailRows(rows)}<p>All times are London local time.</p>`;
+      if (rentalUsesTrafalgarMeetingPoint(b)) {
+        const isReturn = b.fulfilment === "delivery";
+        const rows: Array<[string, string]> = bookingStockLines(b).map((line: any) => [
+          displayListingTitle(line.title),
+          `${day(isReturn ? line.end : line.start)} · ${(isReturn ? line.returnTime : line.pickupTime) ?? "time to be confirmed"}`,
+        ]);
+        detail = `<h2>${isReturn ? "Return details" : "Pickup details"}</h2><p>${emailEscape(TRAFALGAR_PICKUP_ADDRESS)}</p><p>${emailEscape(TRAFALGAR_PICKUP_INSTRUCTIONS)}</p><p><a href="${emailEscape(WATERSTONES_MAP_URL)}">Open ${isReturn ? "return" : "pickup"} point in Google Maps</a></p>${emailRows(rows)}<p>All times are London local time.</p>`;
       }
       const leoPhoneHref=LEO_SUPPORT_PHONE.replace(/[^+\d]/g,"");
       detail+=`<p>Call Leo: <a href="tel:${emailEscape(leoPhoneHref)}">${emailEscape(LEO_SUPPORT_PHONE)}</a></p>`;
@@ -183,7 +192,9 @@ export const verificationEmail = internalAction({
       detail+=`<p>Your rental invoice is attached as a PDF. Gaffer can use this rental’s details and equipment list to help with your questions. Open your rental conversation and sign in with your checkout email if prompted.</p>`;
     }
     const conversation=rentalConversationUrl(String(bookingId));
-    const payload={to:b.guestEmail,subject:message.title,html:rentalEmail({title:message.title,preview:message.body,url:status==="verified"?conversation:url,button:status==="verified"?"Ask Gaffer about your rental":message.button,body:`<p>${emailEscape(message.body)}</p>${detail}`,helpText:"Need help? Open your rental conversation to message our team."}),attachments,deliveryKey};
+    const actionUrl=status==="verified"?conversation:url,button=status==="verified"?"Ask Gaffer about your rental":message.button;
+    const html=rentalEmail({title:message.title,preview:message.body,url:actionUrl,button,body:`<p>${emailEscape(message.body)}</p>${detail}`,helpText:"Need help? Open your rental conversation to message our team."});
+    const payload={to:b.guestEmail,subject:message.title,html,text:rentalNoticeText(html,actionUrl,button),attachments,deliveryKey};
     return prepareOnly?payload:sendMail(ctx,payload);
   },
 });

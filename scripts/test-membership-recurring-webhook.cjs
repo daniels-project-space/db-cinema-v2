@@ -5,7 +5,7 @@ process.env.STRIPE_SECRET_KEY = 'sk_test_fixture';
 process.env.STRIPE_WEBHOOK_SECRET = 'whsec_fixture';
 process.env.MEMBERSHIP_HISTORICAL_INVOICE_CREDIT_V1 = 'disabled';
 
-const account = put('accounts', {
+let account = put('accounts', {
   email: 'recurring@example.invalid',
   stripeCustomerId: 'cus_recurring',
   stripeSubscriptionId: 'sub_recurring',
@@ -100,5 +100,26 @@ function setInvoice(id, overrides = {}) {
   await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
   assert.equal(tables.get('membership_credit_grants').length, 1, 'one-off invoice without a subscription parent cannot create a grant');
 
-  console.log('PASS recurring membership webhook: paid invoice, duplicate delivery, failed invoice, wrong customer and one-off invoice; synthetic Stripe only.');
+  account = put('accounts', { email: 'trial@example.invalid', stripeCustomerId: 'cus_trial' });
+  const attempt = put('membership_checkouts', {
+    accountId: account._id, tier: 'pro', intro: 'trial', state: 'open', standaloneCheckout: true,
+  });
+  Object.assign(subscription, {
+    id: 'sub_trial', customer: account.stripeCustomerId, status: 'trialing', trial_end: subscription.created + 7 * 86400,
+    metadata: { accountEmail: account.email, membershipTier: 'pro', membershipCheckoutId: attempt._id },
+  });
+  line.parent.subscription_item_details.subscription = subscription.id;
+  const countTrialGrants = () => tables.get('membership_credit_grants').filter(row => row.accountId === account._id).length;
+  setInvoice('in_trial_zero_due', { amount_paid: 0, billing_reason: 'subscription_create' });
+  await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
+  assert.equal(attempt.state, 'complete', 'The standalone trial can finish without collecting a fee');
+  assert.equal(countTrialGrants(), 0, 'A zero-value trial invoice cannot issue rental credit');
+  subscription.status = 'active';
+  setInvoice('in_trial_first_charge');
+  await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
+  await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
+  assert.equal(countTrialGrants(), 1, 'The first collected trial renewal issues credit exactly once');
+  assert.equal(tables.get('credits').find(row => row.membershipInvoiceId === invoice.id)?.amount, 58.8);
+
+  console.log('PASS recurring membership webhook: paid invoice, duplicate delivery, failed invoice, wrong customer, one-off invoice and first paid trial renewal; synthetic Stripe only.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -32,17 +32,24 @@ async function main() {
   });
   const globalCss = await require("postcss")([require("@tailwindcss/postcss")({ base: root })])
     .process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
+  const fontCss = fs.readFileSync(path.join(root, "src/app/fonts.css"), "utf8");
   const server = http.createServer((request, response) => {
+    if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) {
+      const file = path.join(root, "public", request.url);
+      if (!fs.existsSync(file)) { response.writeHead(404); return response.end(); }
+      response.setHeader("Content-Type", "font/woff2");
+      return response.end(fs.readFileSync(file));
+    }
     if (request.url === "/fixture.js") {
       response.setHeader("Content-Type", "application/javascript");
       return response.end(fs.readFileSync(path.join(directory, "fixture.js")));
     }
     if (request.url === "/fixture.css") {
       response.setHeader("Content-Type", "text/css");
-      return response.end(`${globalCss.css}\n${fs.readFileSync(path.join(directory, "fixture.css"), "utf8")}\nbody{margin:0;background:#08080a;color:#fff}`);
+      return response.end(`${fontCss}\n${globalCss.css}\n${fs.readFileSync(path.join(directory, "fixture.css"), "utf8")}\nbody{margin:0;background:#08080a;color:#fff}`);
     }
     response.setHeader("Content-Type", "text/html");
-    response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>`);
+    response.end(`<!doctype html><html class="inter_c15e96cb-module__0bjUvq__variable space_grotesk_ae996ff-module__aaa-HW__variable"><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-cancellation-explainer-chrome-"));
@@ -63,6 +70,10 @@ async function main() {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('#full-policy-wording')`); attempt++) await wait(40);
+      const fonts = await browser.evaluate(`document.fonts.ready.then(() => ({display:getComputedStyle(document.querySelector('h1')).fontFamily,body:getComputedStyle(document.body).fontFamily,grotesk:[...document.fonts].some(face=>face.family==='Space Grotesk'&&face.status==='loaded'),inter:[...document.fonts].some(face=>face.family==='Inter'&&face.status==='loaded')}))`);
+      assert.match(fonts.display, /Space Grotesk/);
+      assert.match(fonts.body, /Inter/);
+      assert(fonts.grotesk && fonts.inter, `The site’s fonts load before capturing ${width}px`);
       const layout = await browser.evaluate(`(()=>{const main=document.querySelector('main');const hero=main?.querySelector('header');const title=hero?.querySelector('h1');const details=hero?.querySelector('aside');const cards=[...main.querySelectorAll('article')];const nav=main.querySelector('nav');const anchors=[...main.querySelectorAll('nav a')];const guide=main.querySelector('.cancel-policy-quick-guide');const rect=(node)=>{const r=node.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}};return{title:title?.textContent.trim(),version:details?.innerText,sections:cards.map(card=>({heading:card.querySelector('h3')?.textContent,copy:card.querySelector('p')?.textContent,rect:rect(card)})),anchorCount:anchors.length,anchorRects:anchors.map(rect),nav:nav?{client:nav.clientWidth,scroll:nav.scrollWidth}:null,guide:!!guide,scrollWidth:document.documentElement.scrollWidth,viewport:innerWidth,hero:rect(hero),titleRect:rect(title),detailsRect:rect(details),fullText:main?.innerText}})()`);
       assert.equal(layout.title, "Cancellation & Refund Policy", `The real document title remains visible at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelectorAll('header a[href="#full-policy-wording"]').length`),1,`The hero has one clear full-terms action at ${width}px`);

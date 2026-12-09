@@ -52,7 +52,7 @@ Object.assign(process.env, {
   DIDIT_APPLICATION_ID: 'application-1', DIDIT_ENVIRONMENT: 'sandbox', INVOICE_SECRET:'didit-test-identity-secret',
 });
 
-const { webhook, bookingSession, adminReview, adminResubmissionOptions, reconcileOpenSessions, reconcileAmbiguousWebhook, refreshProgress, recoverUnknownCreation } = load('convex/didit.ts');
+const { webhook, bookingSession, adminReview, adminResubmissionOptions, adminVerificationLink, reconcileOpenSessions, reconcileAmbiguousWebhook, refreshProgress, recoverUnknownCreation } = load('convex/didit.ts');
 const { belongsToRentalAccount } = load('convex/lib/rentalAccount.ts');
 for (const operation of [bookingSession, refreshProgress]) {
   const handler = operation.handler;
@@ -273,6 +273,16 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       assert.match(providerRequests[1],/include=resubmissions/);
       assert.deepEqual(result.resubmissionFeatures,['address']);
       assert.match(result.note,/recent utility bill/i,'the renter receives the recovered provider instruction');
+      const sparseResultId='event-resubmit-secondary-unavailable';
+      globalThis.fetch=async url=>String(url).includes('include=resubmissions')
+        ? new Response('',{status:503})
+        : new Response(JSON.stringify({...resubmitReport,resubmissions:[]}));
+      result=undefined;
+      const sparseReplayCtx={...resubmitCtx,runQuery:async()=>({diditSessionId:event.session_id,guestEmail:'test@example.invalid',diditEventId:sparseResultId})};
+      assert.equal(await webhook.handler(sparseReplayCtx,signed({...event,event_id:sparseResultId,status:'Resubmitted',decision:{}})),true);
+      assert.equal(result.reconciliation,true);
+      assert.equal(result.resubmissionDetailsUnavailable,true,'A same-session fallback is explicitly marked as lacking detail');
+      assert.equal(result.resubmissionFeatures,undefined);
       const mismatchedReport={...resubmitReport,contact_details:{email:'other@example.invalid'}};
       globalThis.fetch=async url=>new Response(JSON.stringify(String(url).includes('include=resubmissions') ? mismatchedReport : {...resubmitReport,resubmissions:[]}));
       result=undefined;
@@ -329,7 +339,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(await webhook.handler(ctx, signed(providerReviewEvent)), true);
   assert.equal(result.status, 'manual_review', 'a provider-level In Review stays pending even if prior workflow checks had passed');
   assert.equal(result.providerStatus, 'In Review');
-  assert.equal(result.note, 'Didit requested a team review: Proof of address requires review.', 'the provider review reason is surfaced without its extended/private payload');
+  assert.equal(result.note, 'Didit flagged a mismatch on your proof of address. The team is reviewing it and will let you know if you need to do anything.', 'a scoped POA mismatch shows fixed guidance without asking the renter to retry');
   assert.equal(JSON.stringify(result).includes('must-not-persist'), false, 'provider PII and additional data never enter the booking note');
   const traceReviewEvent = {...event, event_id:'event-provider-review-trace-warning', status:'In Review', decision:{
     ...event.decision, warnings:[], decision_trace:{status_warnings:[{risk:'ADDRESS_MISMATCH',short_description:'<b>Address mismatch</b>',additional_data:{document_number:'private-document'}}]},
@@ -364,7 +374,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       globalThis.fetch = async () => new Response(JSON.stringify(report));
       result=undefined;
       assert.equal(await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review',status:'In Review',decision:{}})),true);
-      assert.match(result.note,/Proof of address requires review/, 'sparse review events read the provider reason');
+      assert.match(result.note,/flagged a mismatch on your proof of address/, 'sparse review events read the bound provider reason');
       globalThis.fetch = async () => new Response('',{status:503});
       result=undefined;
       assert.equal(await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review-outage',status:'In Review',decision:{}})),'processing_error');
@@ -395,7 +405,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   }
   await webhook.handler(ctx, signed(providerReviewEvent));
   const mappedProviderReview = { ...result };
-  assert.equal(mappedProviderReview.note, 'Didit requested a team review: Proof of address requires review.');
+  assert.match(mappedProviderReview.note,/flagged a mismatch on your proof of address/);
   await webhook.handler(ctx, signed({...event, event_id:'event-unreadable-id', status:'Declined', decision:{
     id_verifications:[{status:'Declined',warnings:[{risk:'PORTRAIT_IMAGE_NOT_DETECTED'}]}],
     liveness_checks:[{status:'Approved'}],face_matches:[{status:'Declined'}],poa_verifications:[{status:'Approved'}],decision_trace:{decided_by:'automatic'},
@@ -465,6 +475,33 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   webhookReport.status='Declined'; webhookReport.decision_trace={decided_by:'automatic'}; webhookReport.id_verifications=[{status:'Declined',warnings:[{risk:'PORTRAIT_IMAGE_NOT_DETECTED'}]}];
   assert.equal(await webhook.handler(ctx,signed({...event,event_id:'event-failure',status:'Declined',decision:{}})),true);
   assert.equal(result.status,'rejected'); assert.match(result.note,/could not find a photo/i,'sparse failure reads the bound provider result before notifying the renter');
+  webhookReport.id_verifications=[{status:'Approved'}];
+  webhookReport.poa_verifications=[{status:'Declined',warnings:[{risk:'ADDRESS_MISMATCH',short_description:'42 Example Road does not match'}]}];
+  const declinedAddressEvent={...event,event_id:'event-address-failure',status:'Declined',decision:{}};
+  assert.equal(await webhook.handler(ctx,signed(declinedAddressEvent)),true);
+  assert.equal(result.status,'rejected');
+  assert.equal(result.checks.address,'rejected');
+  assert.match(result.note,/did not match.*recent document.*retry/);
+  assert.doesNotMatch(result.note,/42 Example Road|ADDRESS_MISMATCH/);
+  for (const [location, code, feature, logType] of [
+    ['poa','ADDRESS_MISMATCH_EXTRA',undefined,undefined], ['poa','ADDRESS_MISMATCH',undefined,'information'],
+    ['id','ADDRESS_MISMATCH',undefined,undefined], ['top','ADDRESS_MISMATCH',undefined,undefined],
+    ['top','ADDRESS_MISMATCH','OCR',undefined], ['approved','ADDRESS_MISMATCH',undefined,undefined],
+  ]) {
+    webhookReport.warnings=location==='top'?[{risk:code,feature,log_type:logType}]:[];
+    webhookReport.id_verifications=[{status:location==='id'?'Declined':'Approved',warnings:location==='id'?[{risk:code}]:[]}];
+    webhookReport.poa_verifications=[{status:location==='approved'?'Approved':'Declined',warnings:['poa','approved'].includes(location)?[{risk:code,log_type:logType}]:[]}];
+    assert.equal(await webhook.handler(ctx,signed({...declinedAddressEvent,event_id:`address-failure-${location}-${code}-${feature}-${logType}`})),true);
+    assert.doesNotMatch(result.note,/did not match/,'only the exact scoped address decision can produce mismatch guidance');
+  }
+  webhookReport.warnings=[];
+  webhookReport.poa_verifications=[{status:'Declined',warnings:[{risk:'ADDRESS_MISMATCH'}]}];
+  for (const [decidedBy,risks] of [['manual',[]],['automatic',['SUSPECTED_FRAUD']]]) {
+    webhookReport.decision_trace={decided_by:decidedBy};
+    webhookReport.id_verifications=[{status:'Approved',warnings:risks.map(risk=>({risk}))}];
+    assert.equal(await webhook.handler(ctx,signed({...declinedAddressEvent,event_id:`address-failure-${decidedBy}-guard`})),true);
+    assert.match(result.note,/cannot offer another attempt/,'mismatch guidance cannot introduce retry for a guarded decision');
+  }
   const priorResult=result;global.fetch=async()=>{throw Error('provider unavailable')};
   const failureRef=[];const unavailableCtx={...ctx,runMutation:async(ref,args)=>{failureRef.push(ref);return true}};
   assert.equal(await webhook.handler(unavailableCtx,signed({...event,event_id:'event-failure-offline',status:'Declined',decision:{}})),'processing_error');
@@ -496,6 +533,26 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(result.providerStatus, 'Resubmitted', 'webhook reconciliation keeps the provider session state attached to the booking update');
   assert.deepEqual(result.resubmissionFeatures, ['address'], 'the v3 resubmit_info feature maps the requested POA step without a decision object');
   assert.match(result.note, /proof of address.*clear and well lit/i, 'recognised provider reasons produce fixed renter guidance');
+  const previousIdNowApproved = {...resubmittedEvent, event_id:'event-resubmit-after-id-approved',
+    decision:{
+      id_verifications:[{status:'Approved',node_id:'identity-1'}],
+      liveness_checks:[{status:'Approved',node_id:'liveness-1'}],
+      poa_verifications:[{status:'Approved',node_id:'feature_poa'}],
+    }};
+  assert.equal(await webhook.handler(ctx,signed(previousIdNowApproved)),true);
+  assert.deepEqual(result.resubmissionFeatures,['address']);
+  assert.deepEqual(result.resubmissionApprovedFeatures,['identity'],
+    'Only confirmed, unrequested stages may clear a prior resubmission badge');
+  const addressResubmission={...resubmittedEvent,event_id:'event-resubmit-address-mismatch',
+    decision:{poa_verifications:[{status:'In Review',node_id:'feature_poa',warnings:[{risk:'ADDRESS_MISMATCH',short_description:'42 Example Road'}]}]}};
+  assert.equal(await webhook.handler(ctx,signed(addressResubmission)),true);
+  assert.equal(result.status,'requires_input');
+  assert.deepEqual(result.resubmissionFeatures,['address']);
+  assert.match(result.note,/did not match.*recent document.*requested step/);
+  assert.doesNotMatch(result.note,/42 Example Road|ADDRESS_MISMATCH/);
+  assert.equal(await webhook.handler(ctx,signed({...addressResubmission,event_id:'event-resubmit-address-mismatch-other-node',
+    decision:{poa_verifications:[{...addressResubmission.decision.poa_verifications[0],node_id:'other_address_node'}]}})),true);
+  assert.doesNotMatch(result.note,/did not match/,'a warning on a different node cannot explain this request');
   const splitResubmission = {...resubmittedEvent, event_id:'event-resubmit-split',
     resubmit_info:{nodes_to_resubmit:[{node_id:'feature_poa',feature:'PROOF_OF_ADDRESS'}]},
     decision:{resubmit_info:{nodes_to_resubmit:[{node_id:'feature_poa',feature:'PROOF_OF_ADDRESS'}],reasons:{feature_poa:'Upload a recent bill'}}}};
@@ -590,7 +647,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       globalThis.fetch=async()=>new Response(JSON.stringify({...providerReviewEvent.decision,session_id:event.session_id,session_kind:'user',vendor_data:event.vendor_data,
         workflow_id:event.workflow_id,contact_details:{email:booking.guestEmail},status:'In Review'}));
       assert.equal(await webhook.handler(webhookCtx,signed(sparse)),true);
-      assert.match(booking.verificationNote,/Proof of address requires review/, `a real duplicate-event retry enriches the persisted review reason: ${JSON.stringify(attempts)}`);
+      assert.match(booking.verificationNote,/flagged a mismatch on your proof of address/, `a real duplicate-event retry enriches the persisted review reason: ${JSON.stringify(attempts)}`);
     } finally {globalThis.fetch=oldFetch;}
   }
   {
@@ -728,7 +785,7 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       assert.equal(booking.idVerifiedAt,(now-90)*1000,'provider enrichment establishes the original 90-day anchor');
     } finally {globalThis.fetch=oldFetch;}
   }
-  assert(reviewNotices.some(notice => notice.kind === 'verification_failure' && /Proof of address requires review/.test(notice.body)));
+  assert(reviewNotices.some(notice => notice.kind === 'verification_failure' && /flagged a mismatch on your proof of address/.test(notice.body)));
   assert(rentalEmailCalls.some(([, bookingId, kind, detail]) => bookingId === 'booking-1' && kind === 'verification' && detail.verificationStatus === 'manual_review'),
     'the website sends the single canonical manual-review update');
   const rejectedPaidBooking={_id:'booking-declined',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'declined-session-1',idVerifyStatus:'manual_review',guestEmail:'renter@example.invalid',checkoutPaidAt:now*1000,checkoutPaymentAmountPence:10000,checkoutPaymentCurrency:'GBP',checkoutPaymentStatus:'paid',checkoutExpectedAmountPence:10000,stripeCheckoutSessionId:'cs_declined-1',stripePaymentIntentId:'pi_declined-1',currency:'GBP'};
@@ -1080,6 +1137,15 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     const choices=await adminResubmissionOptions.handler(successfulReviewCtx,{token:'admin',bookingId:'booking-1'});
     assert(choices.some(choice=>choice.feature==='POA' && choice.node_id==='feature_poa' && choice.label==='proof of address'));
     assert(!choices.some(choice=>choice.node_id==='feature_aml'),'backend-only checks are not selectable');
+    const activeFetch = global.fetch;
+    global.fetch = async () => assert.fail('a stale review card must stop before contacting Didit');
+    const staleCard = {token:'admin', bookingId:'booking-1', expectedSessionId:'previous-case'};
+    await assert.rejects(adminResubmissionOptions.handler(successfulReviewCtx,staleCard),/case changed/i);
+    await assert.rejects(adminVerificationLink.handler(successfulReviewCtx,staleCard),/case changed/i);
+    await assert.rejects(adminReview.handler(successfulReviewCtx,{
+      ...staleCard, decision:'approve', note:'Reviewed the documents', requestId:'stale-review-12345',
+    }),/case changed/i);
+    global.fetch = activeFetch;
     const normalResubmitFetch=global.fetch;
     global.fetch=async (_url,options={})=>{
       assert.notEqual(options.method,'PATCH','an oversized provider response cannot trigger a review write');
@@ -1334,6 +1400,21 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       assert.equal(preflightMutations.includes('bookings:releaseDiditSessionClaim'),true,'preflight errors release the session claim for retry');
       assert.equal(preflightCalls,0,'invalid local configuration never contacts Didit');
     } finally { global.fetch=preflightFetch;if(savedAppUrl===undefined)delete process.env.APP_URL;else process.env.APP_URL=savedAppUrl; }
+    const preDispatchFetch = global.fetch;
+    const dispatchChecks = [];
+    global.fetch = async () => { throw Error('A refused dispatch cannot contact Didit'); };
+    try {
+      await assert.rejects(bookingSession.handler({...createCtx, runMutation: async (ref, args) => {
+        if (String(ref) === 'bookings:claimDiditSessionSlot') return {kind:'owner'};
+        if (String(ref) === 'bookings:markDiditSessionCreationUnknown') {
+          dispatchChecks.push(args);
+          return false;
+        }
+        return true;
+      }}, {bookingId:'booking-1',accountToken:'account-token'}), /Verification changed while opening/);
+    } finally { global.fetch = preDispatchFetch; }
+    assert.equal(dispatchChecks.length, 1);
+    assert.match(dispatchChecks[0].expectedSnapshot, /^[a-f0-9]{64}$/, 'The action binds the contact snapshot to the final mutation before contacting Didit');
     const priorSessionFetch=global.fetch;let waitingProviderCalls=0;
     global.fetch=async()=>{waitingProviderCalls++;throw new Error('A linked rental must not create another Didit session');};
     const waitingBooking={status:'pending_verification',accountAccessRequired:false,verificationProvider:'didit',idVerifyStatus:'required',guestEmail:'renter@example.invalid',checkoutPaidAt:Date.now(),depositHoldAmount:0,lineItems:[{start:verificationStart,end:verificationEnd,pickupTime:'16:00'}],pickupTime:'16:00'};

@@ -1,5 +1,6 @@
 import { conversationReplyState } from "./lib/conversationReplyState";
-import { returnHandoverAddress } from "../shared/rentalHandover";
+import { laterPickupBlocked } from "../shared/rentalHandover";
+import { laterPickupProjection, renterHandoverDetails } from "./lib/laterPickupProjection";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
 import { verificationExpiryForDocumentReadiness } from "../shared/documentReadiness";
 import { reminderHistoryNeedsChecking } from "./lib/reminderHistory";
@@ -14,7 +15,7 @@ import {
 } from "./_generated/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { renterHandoverDetailsReady, renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
 import { renterSafeMessage } from "./lib/renterMessageDisclosure";
@@ -38,12 +39,14 @@ import { acknowledgeOwnerNotifications } from "./lib/adminPush";
 import { accountForRental, belongsToRentalAccount, rentalOwnedByAccount, hasUniqueVerifiedRentalEmail, rentalsForAccount } from "./lib/rentalAccount";
 import { bookingStockLines } from "../shared/rentalWindow";
 import { verificationPickupIssue, verificationWindowClosed } from "../shared/verificationProgress";
+import { normalizeRenterChatAction, renterChatActionMessage, renterRequestActionAvailable, sameRenterChatAction, type RenterChatAction } from "../shared/renterChatAction";
+import { availableRentalRequestCards } from "./lib/rentalRequestCapabilities";
 import {
   requiresDroneLicence,
   droneLicenceStatusForRental,
 } from "./lib/droneVerification";
 import { assertVerificationArchive } from "./verificationArchive";
-import { LEO_SUPPORT_PHONE, redactPickupDisclosureText, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import { redactPickupDisclosureText } from "../shared/pickupLocation";
 import {
   accountForToken,
   ownedBooking,
@@ -124,6 +127,7 @@ async function bookingView(
   // reuse badge only controls later bookings, not this rental.
   const {sourceAllowed,reuseSourceVerified,checksCurrent:documentChecksCurrent,pendingRevision} = await verificationDocumentProjection(ctx,b);
   const handoverReady = sourceAllowed && renterHandoverDetailsReady(b);
+  const laterPickupStatus = options.admin ? null : await laterPickupProjection(ctx,b);
   let verificationArchiveReady = false;
   if (b.idVerifyStatus === "verified") {
     try {
@@ -135,7 +139,8 @@ async function bookingView(
     options.thread ??
     (account ? await rentalThread(ctx, account._id, b._id) : null);
   const safePreview = thread ? await emailSafeThreadPreview(ctx, thread) : null;
-  const renterLastMessage = safePreview == null ? null : renterSafeHandoverPreview(safePreview, b, handoverReady);
+  const pickupPreviewSuperseded = laterPickupBlocked(laterPickupStatus) && thread?.lastSender === "system";
+  const renterLastMessage = safePreview == null ? null : renterSafeHandoverPreview(safePreview, b, handoverReady && !pickupPreviewSuperseded);
   const items = await Promise.all(
     bookingStockLines(b).map(async (li: any) => {
       const l = await getAvailabilityListing(ctx, li.listingId, options.availabilityCache);
@@ -208,13 +213,8 @@ async function bookingView(
     idVerificationSource: b.idVerificationSource ?? null,
     verificationChecks: options.admin || documentChecksCurrent ? b.verificationChecks ?? null : null,
     verificationArchiveReady,
-    handoverDetails: handoverReady ? {
-      phone: LEO_SUPPORT_PHONE,
-      pickupAddress: b.fulfilment === "delivery" ? (typeof b.address === "string" ? b.address : null) : TRAFALGAR_PICKUP_ADDRESS,
-      returnAddress: returnHandoverAddress(b.fulfilment, b.deliveryLegs, typeof b.address === "string" ? b.address : null, TRAFALGAR_PICKUP_ADDRESS),
-      pickupInstructions: b.fulfilment === "pickup" || b.deliveryLegs === "one_way" ? TRAFALGAR_PICKUP_INSTRUCTIONS : null,
-      fulfilment: b.fulfilment,
-    } : null,
+    laterPickupStatus,
+    handoverDetails: renterHandoverDetails(b, handoverReady, laterPickupStatus),
     documentExpiresAt: b.documentExpiresAt ?? null,
     verificationUpdatedAt: b.verificationUpdatedAt ?? null,
     requiresDroneLicence: await requiresDroneLicence(ctx, b),
@@ -339,9 +339,10 @@ export const messages = query({
     const renterSourceAllowed = !admin && (!renterBooking || await rentalVerificationSourceAllowed(ctx,renterBooking));
     const effectiveRenterBooking = renterBooking && !renterSourceAllowed ? {...renterBooking,diditProviderPendingRevision:0} : renterBooking;
     const renterHandoverReady = !admin && renterSourceAllowed && await renterRentalActionReadyWithSource(ctx,renterBooking);
+    const pickupBlocked = !admin && renterHandoverReady && laterPickupBlocked(await laterPickupProjection(ctx,renterBooking));
     const projectedPage = admin
       ? page.page.map((message: any) => emailSafeMessage(message))
-      : page.page.map((message: any) => renterSafeMessage(message, effectiveRenterBooking, renterHandoverReady));
+      : page.page.map((message: any) => renterSafeMessage(message, effectiveRenterBooking, renterHandoverReady, pickupBlocked));
     const checksCurrent = !admin && renterBooking?.verificationProvider === "didit" &&
       typeof renterBooking.diditSessionId === "string" && !!renterBooking.diditSessionId &&
       !renterBooking.verificationReusedFrom && renterBooking.idVerificationSource !== "reused_didit" &&
@@ -404,6 +405,10 @@ export const ownerDraftContext = internalQuery({
   },
 });
 const sendScopeArgs = { token: v.string(), bookingId: v.optional(v.id("bookings")), accountId: v.optional(v.id("accounts")), admin: v.boolean() };
+const renterChatActionValidator = v.object({
+  kind: v.union(v.literal("items"), v.literal("dates"), v.literal("handover"), v.literal("delivery"), v.literal("cancel"), v.literal("refund"), v.literal("extension")),
+  handoverKind: v.optional(v.union(v.literal("pickup"), v.literal("return"))),
+});
 async function authorizeSendScope(ctx: any, args: { token: string; bookingId?: any; accountId?: any; admin: boolean }) {
   let account: any;
   if (args.admin) {
@@ -416,7 +421,7 @@ async function authorizeSendScope(ctx: any, args: { token: string; bookingId?: a
   if (!account || args.accountId && String(args.accountId) !== String(account._id)) throw Error("Conversation unavailable.");
   return { account, sender: args.admin ? "owner" as const : "renter" as const };
 }
-const publicAttempt = (attempt: any) => attempt ? { requestId: attempt.requestId, textDigest: attempt.textDigest, state: attempt.state } : null;
+const publicAttempt = (attempt: any) => attempt ? { requestId: attempt.requestId, textDigest: attempt.textDigest, state: attempt.state, ...(attempt.renterAction ? { renterAction: attempt.renterAction } : {}) } : null;
 
 export const getSendAttempt = query({
   args: sendScopeArgs,
@@ -435,14 +440,40 @@ export const getSendAttempt = query({
   },
 });
 
+async function availableOwnerRenterActions(ctx: QueryCtx, bookingId: Id<"bookings">, account: any) {
+  if (account.blockedAt != null || account.emailVerificationRequired === true) return [];
+  const booking = await ctx.db.get(bookingId);
+  if (!booking) return [];
+  return await availableRentalRequestCards(ctx, booking);
+}
+
+async function assertOwnerRenterActionAvailable(ctx: QueryCtx, bookingId: Id<"bookings">, account: any, action: RenterChatAction) {
+  if (!renterRequestActionAvailable(await availableOwnerRenterActions(ctx, bookingId, account), action))
+    throw new ConvexError({ code: "RENTER_ACTION_UNAVAILABLE", message: "This request is no longer available for the rental. Choose another card or send a message." });
+}
+
+export const ownerRenterActions = query({
+  args: { token: v.string(), bookingId: v.id("bookings"), accountId: v.id("accounts"), refreshKey: v.optional(v.number()) },
+  handler: async (ctx, { token, bookingId, accountId }) => {
+    if (!await ownerCustomerReadAuthorized(ctx, token)) throw Error("unauthorized");
+    const account = await ownerAccount(ctx, bookingId, accountId);
+    if (!account || accountId !== account._id) throw Error("Conversation unavailable.");
+    return await availableOwnerRenterActions(ctx, bookingId, account);
+  },
+});
+
 export const beginSendAttempt = mutation({
-  args: { ...sendScopeArgs, textDigest: v.string(), proposedRequestId: v.string(), separateFromEmailMessageId: v.optional(v.id("email_messages")) },
+  args: { ...sendScopeArgs, textDigest: v.string(), proposedRequestId: v.string(), separateFromEmailMessageId: v.optional(v.id("email_messages")), renterAction: v.optional(renterChatActionValidator) },
   handler: async (ctx, args) => {
     const { account, sender } = await authorizeSendScope(ctx, args);
     if (!/^[a-f0-9]{64}$/.test(args.textDigest) || !/^[a-zA-Z0-9_-]{16,80}$/.test(args.proposedRequestId)) throw Error("Invalid message attempt.");
+    const renterAction = args.renterAction === undefined ? undefined : normalizeRenterChatAction(args.renterAction);
+    if (args.renterAction !== undefined && (!renterAction || sender !== "owner" || !args.bookingId)) throw Error("This renter action cannot be sent from this conversation.");
     const attempt = await chatSendAttempt(ctx, account._id, args.bookingId, sender);
-    if (sender === "owner" && !(attempt?.state === "sent" && attempt.textDigest === args.textDigest)) await assertNoConflictingEmailSend(ctx, account, args.bookingId, args.separateFromEmailMessageId ?? (attempt?.state === "pending" ? attempt.separateFromEmailMessageId : undefined));
-    if (attempt && attempt.textDigest === args.textDigest) {
+    if (sender === "owner" && !(attempt?.state === "sent" && attempt.textDigest === args.textDigest && sameRenterChatAction(attempt.renterAction, renterAction))) await assertNoConflictingEmailSend(ctx, account, args.bookingId, args.separateFromEmailMessageId ?? (attempt?.state === "pending" ? attempt.separateFromEmailMessageId : undefined));
+    if (renterAction && args.bookingId && !(attempt?.state === "sent" && attempt.textDigest === args.textDigest && sameRenterChatAction(attempt.renterAction, renterAction)))
+      await assertOwnerRenterActionAvailable(ctx, args.bookingId, account, renterAction);
+    if (attempt && attempt.textDigest === args.textDigest && sameRenterChatAction(attempt.renterAction, renterAction)) {
       if (sender === "owner" && attempt.state === "pending" && args.separateFromEmailMessageId && args.separateFromEmailMessageId !== attempt.separateFromEmailMessageId) await ctx.db.patch(attempt._id, { separateFromEmailMessageId: args.separateFromEmailMessageId });
       return publicAttempt(attempt);
     }
@@ -454,7 +485,7 @@ export const beginSendAttempt = mutation({
     ]);
     if (used || abandoned || reserved) throw Error("This message attempt is already in use.");
     if (attempt) await ctx.db.delete(attempt._id);
-    const next = { accountId: account._id, bookingId: args.bookingId, sender, requestId: args.proposedRequestId, textDigest: args.textDigest, state: "pending" as const, createdAt: Date.now(), ...(sender === "owner" && args.separateFromEmailMessageId ? { separateFromEmailMessageId: args.separateFromEmailMessageId } : {}) };
+    const next = { accountId: account._id, bookingId: args.bookingId, sender, requestId: args.proposedRequestId, textDigest: args.textDigest, state: "pending" as const, createdAt: Date.now(), ...(renterAction ? { renterAction } : {}), ...(sender === "owner" && args.separateFromEmailMessageId ? { separateFromEmailMessageId: args.separateFromEmailMessageId } : {}) };
     await ctx.db.insert("chat_send_attempts", next);
     return publicAttempt(next);
   },
@@ -508,7 +539,7 @@ export const reconcileSendAttempt = mutation({
     if (prior) {
       if (prior.sender !== sender || prior.bookingId !== args.bookingId) throw Error("This message attempt belongs to a different conversation.");
       if (active[0]) {
-        const attempt = await validateChatSendAttempt(ctx, account._id, args.bookingId, sender, args.requestId, prior.text);
+        const attempt = await validateChatSendAttempt(ctx, account._id, args.bookingId, sender, args.requestId, prior.text, prior.meta?.renterAction);
         await markChatSendAttemptSent(ctx, attempt, prior._id);
       }
       return { state: "sent" as const };
@@ -532,8 +563,9 @@ export const sendOwner = mutation({
     accountId: v.optional(v.id("accounts")),
     text: v.string(),
     requestId: v.optional(v.string()),
+    renterAction: v.optional(renterChatActionValidator),
   },
-  handler: async (ctx, { token, bookingId, accountId, text, requestId }) => {
+  handler: async (ctx, { token, bookingId, accountId, text, requestId, renterAction: rawRenterAction }) => {
     await assertOwnerCustomerWrite(ctx, token, "rentalChat.sendOwner");
     const a = await ownerAccount(ctx, bookingId, accountId);
     if (!a)
@@ -542,28 +574,40 @@ export const sendOwner = mutation({
       );
     if (!text.trim() || text.trim().length > 2000)
       throw Error("Write a message of up to 2,000 characters.");
-    const attempt = await validateChatSendAttempt(ctx, a._id, bookingId, "owner", requestId, text.trim());
+    const renterAction = rawRenterAction === undefined ? undefined : normalizeRenterChatAction(rawRenterAction);
+    if (renterAction && accountId && accountId !== a._id) throw Error("Conversation unavailable.");
+    if (rawRenterAction !== undefined && (!renterAction || !bookingId || !requestId)) throw Error("A renter action needs a selected rental and a recoverable send attempt.");
+    if (renterAction && text.trim() !== renterChatActionMessage(renterAction)) throw Error("The renter action message changed. Choose the action again before sending.");
     checkChatIdempotencyRollout("owner", requestId);
+    let prior: any = null;
     if (requestId != null) {
       if (!/^[a-zA-Z0-9_-]{16,80}$/.test(requestId)) throw Error("Refresh the conversation and try again.");
-      await assertChatSendNotAbandoned(ctx, a._id, requestId);
-      const prior = await ctx.db.query("messages")
+      prior = await ctx.db.query("messages")
         .withIndex("by_account_client_request", q => q.eq("accountId", a._id).eq("clientRequestId", requestId))
         .first();
       if (prior) {
-        if (prior.sender !== "owner" || prior.bookingId !== bookingId || prior.text !== text.trim())
+        if (prior.sender !== "owner" || prior.bookingId !== bookingId || prior.text !== text.trim() || !sameRenterChatAction(prior.meta?.renterAction, renterAction))
           throw Error("That message retry no longer matches the original. Refresh the conversation and try again.");
-        await markChatSendAttemptSent(ctx, attempt, prior._id);
+        const activeAttempt = await chatSendAttempt(ctx, a._id, bookingId, "owner");
+        if (activeAttempt?.requestId === requestId) {
+          const matchingAttempt = await validateChatSendAttempt(ctx, a._id, bookingId, "owner", requestId, text.trim(), renterAction);
+          await markChatSendAttemptSent(ctx, matchingAttempt, prior._id);
+        }
         return { ok: true };
       }
+      await assertChatSendNotAbandoned(ctx, a._id, requestId);
     }
+    const attempt = await validateChatSendAttempt(ctx, a._id, bookingId, "owner", requestId, text.trim(), renterAction);
+    if (renterAction && !attempt) throw Error("Start a recoverable send attempt before sending this renter action.");
     if (attempt?.state === "sent") throw Error("Message attempt needs reconciliation.");
+    if (renterAction && bookingId) await assertOwnerRenterActionAvailable(ctx, bookingId, a, renterAction);
     await assertNoConflictingEmailSend(ctx, a, bookingId, attempt?.separateFromEmailMessageId);
     const messageId = await postRentalMessage(ctx, {
       accountId: a._id,
       bookingId,
       sender: "owner",
       text: text.trim(),
+      ...(renterAction ? { meta: { renterAction } } : {}),
       clientRequestId: requestId,
     });
     await markChatSendAttemptSent(ctx, attempt, messageId);

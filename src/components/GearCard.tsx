@@ -10,7 +10,7 @@ import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
 import { IconHeart, IconCheck } from "@/components/icons";
 import { formatRate, quote } from "@/lib/pricing";
-import { getSessionId } from "@/lib/session";
+import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackGenerateLead } from "@/lib/analytics";
 
 export type GearListing = {
@@ -31,7 +31,8 @@ export type GearListing = {
 };
 
 export function GearCard({ listing, mobileCompact = false, priorityImage = false }: { listing: GearListing; mobileCompact?: boolean; priorityImage?: boolean }) {
-  const { slug, title, category, heroImage, pricing, displayOnly } = listing;
+  const { slug, title, category, heroImage, pricing } = listing;
+  const displayOnly = listing.displayOnly === true && !listing.marketingOnly;
   const account = useAccount();
   const router = useRouter();
   const track = useMutation(api.analytics.track);
@@ -60,7 +61,7 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
     e.preventDefault();
     e.stopPropagation();
     setRegistered(true);
-    track({ type: "register_interest", path: slug, listingId: listing._id, title, qty: 1, sessionId: getSessionId() }).catch(() => {});
+    void trackFirstPartyEvent(track, { type: "register_interest", path: slug, listingId: listing._id, title, qty: 1 }).catch(() => {});
     trackGenerateLead({
       form_name: "request",
       form_id: "gear-card-interest",
@@ -163,7 +164,7 @@ export function GearCard({ listing, mobileCompact = false, priorityImage = false
               </span>
             ) : null}
             </div>
-            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{listing.bookable === false ? "View details" : "Choose dates"} <span aria-hidden="true" className="text-accent-300">→</span></span>
+            <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-medium text-white/50 sm:text-xs">{listing.bookable === false && !listing.marketingOnly ? "View details" : "Choose dates"} <span aria-hidden="true" className="text-accent-300">→</span></span>
           </div>
         ) : null}
       </div>

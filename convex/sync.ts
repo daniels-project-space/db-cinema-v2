@@ -10,9 +10,11 @@ import { inventoryCapacity } from "./lib/inventoryCapacity";
 import { CART_STOCK_SYNC_MAX_AGE_MS, isSharedStockSnapshotFresh, isSharedStockSyncFresh } from "./lib/shared_stock_sync";
 import { bumpCatalogRevision } from "./lib/catalogRevision";
 import { applyWebsitePriceFactors, websitePriceFactorsForPolicy, WEBSITE_PRICE_POLICY_VERSION } from "./lib/websitePricing";
-import { validatedComponentReplacementEvidence } from "./lib/componentReplacementEvidence";
+import { componentReplacementEvidenceValidator, validatedComponentReplacementEvidence } from "./lib/componentReplacementEvidence";
 import { readStockQuarantine, stockQuarantineEnabled } from "./lib/sharedStockQuarantine";
 import { readSharedStockState } from "./lib/shared_stock_sync";
+import type { ActionCtx } from "./_generated/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 
 /**
  * Canonical camera-MODEL identity for inventory reconciliation against the rental
@@ -221,7 +223,7 @@ export const applyCatalog = fencedInternalMutation({
         inventoryFacts: v.optional(v.object({version:v.literal(1),contents:v.array(v.string()),optionalContents:v.array(v.string()),reviewRequired:v.boolean(),owned:v.union(v.boolean(),v.null())})),
         stockMappingStatus: v.union(v.literal("complete"),v.literal("incomplete"),v.literal("not_owned")),
         stockComponents: v.array(v.object({masterItemId:v.string(),name:v.string(),qty:v.number(),quantityOwned:v.number(),active:v.boolean(),replacementCost:v.number()})),
-        componentReplacementEvidence: v.optional(v.object({version:v.literal(1),checkoutAvailable:v.literal(false),reviewedSubstitutions:v.array(v.object({originalMasterItemId:v.string(),replacementMasterItemId:v.string(),declaredMissingOriginal:v.optional(v.object({descriptorId:v.string(),label:v.string(),quantityPerKit:v.number(),sourceUrl:v.string(),sourceExcerpt:v.string()})),quantityPerKit:v.number(),priceAdjustmentPence:v.number(),extensionAdjustmentPence:v.optional(v.array(v.number())),replacementSizeScore:v.number(),reviewedAt:v.number(),weights:v.array(v.object({masterItemId:v.string(),weightGrams:v.number()})),replacementInventory:v.object({masterItemId:v.string(),active:v.literal(true),quantityOwned:v.number(),replacementCost:v.number()})}))})),
+        componentReplacementEvidence: v.optional(componentReplacementEvidenceValidator),
         marketingOnly: v.optional(v.boolean()),
         marketingOnlyMode: v.optional(v.union(v.literal("automatic"),v.literal("manual"))),
         marketingOnlyUpdatedAt: v.optional(v.number()),
@@ -287,6 +289,26 @@ export const applyCatalog = fencedInternalMutation({
     let unitCount = 0;
     let listingCount = 0;
     const unitCache = new Map<string, string>();
+    type ReviewedPool = { masterItemId: string; name: string; quantityOwned: number; replacementCost: number };
+    const reviewedPools = new Map<string, ReviewedPool | null>();
+    const reviewedEvidence = new Map<number, NonNullable<ReturnType<typeof validatedComponentReplacementEvidence>>>();
+    const eligibleReviewedPoolIds = new Set<string>();
+    for (const item of items) {
+      const evidence = validatedComponentReplacementEvidence(item.componentReplacementEvidence, item.stockComponents);
+      if (!evidence) continue;
+      const rules = evidence.reviewedSubstitutions.filter(rule => !rule.replacementInventory.name ||
+        item.copySourceFingerprint && item.marketingOnly === false &&
+        (item.stockMappingStatus === "complete" || rule.declaredMissingOriginal));
+      if (!rules.length) continue;
+      reviewedEvidence.set(item.hyggloProductId, { ...evidence, reviewedSubstitutions: rules });
+      for (const { replacementInventory } of rules) {
+        const { masterItemId, name, quantityOwned, replacementCost } = replacementInventory;
+        if (!name || physical.has(masterItemId)) continue;
+        const prior = reviewedPools.get(masterItemId);
+        if (!reviewedPools.has(masterItemId)) reviewedPools.set(masterItemId, { masterItemId, name, quantityOwned, replacementCost });
+        else if (prior && (prior.name !== name || prior.quantityOwned !== quantityOwned || prior.replacementCost !== replacementCost)) reviewedPools.set(masterItemId, null);
+      }
+    }
     // Once shared stock is established it owns physical capacity. A slower
     // catalogue response may update descriptions/BOM, never restore old stock.
     const sharedStock = await readSharedStockState(ctx);
@@ -298,34 +320,35 @@ export const applyCatalog = fencedInternalMutation({
       qty: number,
       replacementCost: number,
       rmv2ItemId: string | undefined,
-      hyggloProductId: number,
+      hyggloProductId: number | undefined,
       active = true,
+      reviewedOnly = false,
     ): Promise<string> {
       if (unitCache.has(key)) return unitCache.get(key)!;
-      const existing = await ctx.db
-        .query("inventory_units")
-        .withIndex("by_sku", (q) => q.eq("sku", sku))
-        .first();
+      const existing = reviewedOnly && rmv2ItemId
+        ? await ctx.db.query("inventory_units").withIndex("by_rmv2ItemId", q => q.eq("rmv2ItemId", rmv2ItemId)).unique()
+        : await ctx.db.query("inventory_units").withIndex("by_sku", q => q.eq("sku", sku)).first();
       let id: string;
       if (existing) {
         await ctx.db.patch(existing._id, {
           name,
-          quantityOwned: sharedStock ? existing.quantityOwned : qty,
+          quantityOwned: sharedStock || reviewedOnly ? existing.quantityOwned : qty,
           replacementCost,
           rmv2ItemId,
-          hyggloProductId,
-          active: sharedStock ? existing.active : active,
+          ...(reviewedOnly ? {} : { hyggloProductId, reviewedSubstituteOnly: undefined }),
+          active: sharedStock || reviewedOnly ? existing.active : active,
         });
         id = existing._id;
       } else {
         id = await ctx.db.insert("inventory_units", {
           sku,
           name,
-          quantityOwned: sharedStock ? 0 : qty,
+          quantityOwned: sharedStock || reviewedOnly ? 0 : qty,
           replacementCost,
           rmv2ItemId,
-          hyggloProductId,
-          active: sharedStock ? false : active,
+          ...(reviewedOnly ? { reviewedSubstituteOnly: true as const } : {}),
+          ...(hyggloProductId === undefined ? {} : { hyggloProductId }),
+          active: sharedStock || reviewedOnly ? false : active,
         });
         unitCount++;
       }
@@ -361,6 +384,14 @@ export const applyCatalog = fencedInternalMutation({
       if (matching.length > 10 || activeMatches.length > 1) throw Error("Ambiguous source listing identity");
       const existing = activeMatches[0] ?? slugMatch ?? (matching.length === 1 ? matching[0] : null);
       if (!existing && matching.length > 1) throw Error("Ambiguous archived source listing identity");
+      const importedReview = reviewedEvidence.get(it.hyggloProductId);
+      const substitutions = importedReview?.reviewedSubstitutions.filter(rule => reviewedPools.get(rule.replacementMasterItemId) !== null) ?? [];
+      const componentReplacementEvidence = importedReview && substitutions.length
+        ? { ...importedReview, reviewedSubstitutions: substitutions }
+        : undefined;
+      if (!existing?.suppressed) for (const { replacementInventory } of substitutions) {
+        if (replacementInventory.name) eligibleReviewedPoolIds.add(replacementInventory.masterItemId);
+      }
       const priceState = existing?.suppressed
         ? {
             pricing: existing.pricing,
@@ -399,7 +430,7 @@ export const applyCatalog = fencedInternalMutation({
         quietDeal: undefined,
         depositAmount: it.depositAmount,
         components,
-        componentReplacementEvidence: validatedComponentReplacementEvidence(it.componentReplacementEvidence, it.stockComponents),
+        componentReplacementEvidence,
         stockMappingStatus: it.stockMappingStatus,
         ...(typeof it.marketingOnly === "boolean" && it.marketingOnlyMode && it.marketingOnlyUpdatedAt !== undefined ? {
           marketingOnly: it.marketingOnly,
@@ -429,9 +460,14 @@ export const applyCatalog = fencedInternalMutation({
         }
         // A retitled/replaced configuration must not inherit the old package's packing list.
         const identity = (components: {inventoryUnitId:any;qty:number}[]) => JSON.stringify(components.map(c => [String(c.inventoryUnitId),c.qty]).sort((a,b) => String(a[0]).localeCompare(String(b[0]))));
-        const sourceTitle = existing.copyReview?.sourceTitle ?? existing.title;
         const sameSellerCopy=!!existing.copySourceFingerprint && existing.copySourceFingerprint===it.copySourceFingerprint;
         const sellerCopyChanged=!!existing.copySourceFingerprint && !sameSellerCopy;
+        const review = existing.copyReview;
+        // Older reviews may carry the exact seller-copy digest without its title.
+        // Recover the alias only from the same authenticated copy the review used.
+        const canRestoreSourceTitle = review && review.sourceTitle === undefined &&
+          sameSellerCopy && review.sourceFingerprint === it.copySourceFingerprint;
+        const sourceTitle = review?.sourceTitle ?? (canRestoreSourceTitle ? it.title : existing.title);
         // Canonical stock repairs do not replace the seller's offer. A verified
         // unchanged title/description digest preserves reviewed prose across
         // mapping changes. Legacy rows still require equal component identity
@@ -444,10 +480,17 @@ export const applyCatalog = fencedInternalMutation({
           if(existing.reviewedImageUrls!==undefined)patch.reviewedImageUrls=[];
           // Reviewed facts belong to the exact offer, including its packing list.
           // A new configuration cannot inherit the former kit's description.
-          if(existing.copyReview){patch.copyReview=undefined;patch.description=undefined;patch.knowledge=undefined;}
+          if (existing.copyReview) {
+            patch.copyReview = undefined;
+            if (!existing.copyReview.titleOnly) {
+              patch.description = undefined;
+              patch.knowledge = undefined;
+            }
+          }
         }else if(existing.copyReview){
           // The source offer is unchanged; preserve its reviewed public spelling/configuration.
           patch.title=existing.title;
+          if (canRestoreSourceTitle) patch.copyReview = { ...review, sourceTitle: it.title };
         }
         await ctx.db.patch(existing._id, { ...patch, ...automaticMarketingFields(synced, existing) });
         liveListingIds.add(String(existing._id));
@@ -460,6 +503,22 @@ export const applyCatalog = fencedInternalMutation({
 
     // PRUNE: deactivate sync-managed listings no longer priced/named or removed at source so the storefront mirrors the shop's real inventory. Reversible — if an
     // item is un-retired upstream it re-enters `live` and is re-activated next sync.
+    // Review evidence can introduce a master ID and its display metadata.
+    // Only the shared stock receipt can activate a replacement-only pool.
+    for (const masterItemId of eligibleReviewedPoolIds) {
+      const pool = reviewedPools.get(masterItemId);
+      if (!pool) continue;
+      const sku = `mi-${pool.masterItemId}`;
+      const matches = await ctx.db.query("inventory_units")
+        .withIndex("by_rmv2ItemId", q => q.eq("rmv2ItemId", pool.masterItemId)).take(2);
+      const canonical = await ctx.db.query("inventory_units").withIndex("by_sku", q => q.eq("sku", sku)).take(2);
+      if (matches.length > 1 || canonical.length > 1 ||
+          canonical.some(unit => unit.rmv2ItemId !== pool.masterItemId) ||
+          (matches.length && canonical.length && matches[0]._id !== canonical[0]._id)) continue;
+      await ensureUnit(pool.masterItemId, matches[0]?.sku ?? sku, pool.name, 0, pool.replacementCost,
+        pool.masterItemId, undefined, false, true);
+    }
+
     const activeRows = await ctx.db
       .query("listings")
       .withIndex("by_active", (q) => q.eq("active", true))
@@ -698,13 +757,25 @@ export const invalidateSharedStock = internalMutation({
 
 /** A cart visit reads current shared stock before offering checkout. The query
  * after the atomic import also includes website/subscription reservations. */
+async function refreshCartStockProjection(ctx: ActionCtx, items: FunctionArgs<typeof api.availability.forCartLines>["items"]): Promise<{
+  checkedAt: number;
+  projection: FunctionReturnType<typeof api.availability.forCartLines>;
+}> {
+  const stock = await ctx.runAction(internal.sync.syncHyggloReservations, { force: false });
+  const projection = await ctx.runQuery(api.availability.forCartLines, { items });
+  return { checkedAt: stock.checkedAt, projection };
+}
+
+function cartStockUnavailable() {
+  return new ConvexError({ code: "STOCK_CHECK_UNAVAILABLE", message: "We couldn't check equipment availability. Please try again before checkout." });
+}
+
 export const refreshCartStock = action({
   args:{items:v.array(stockRequest)},
   handler:async(ctx,{items}):Promise<{checkedAt:number;availability:Record<string,{available:number;demanded:number;ok:boolean}>;lines:Array<{available:number;demanded:number;ok:boolean}>}>=>{
     try { validateCartStockItems(items, false); } catch { throw Error("Invalid basket stock request"); }
     try {
-      const stock = await ctx.runAction(internal.sync.syncHyggloReservations,{force:false});
-      const projection=await ctx.runQuery(api.availability.forCartLines,{items});
+      const { checkedAt, projection } = await refreshCartStockProjection(ctx, items);
       const availability=projection.grouped;
       const confirmedAvailability: Record<string,{available:number;demanded:number;ok:boolean}> = {};
       for (const [listingId, item] of Object.entries(availability)) {
@@ -716,9 +787,29 @@ export const refreshCartStock = action({
         if (typeof item.ok !== "boolean" || item.stockStatus === "refresh_required") throw Error("Rental Manager stock is not fresh enough to confirm availability");
         return {available:item.available,demanded:item.demanded,ok:item.ok};
       });
-      return {checkedAt:stock.checkedAt,availability:confirmedAvailability,lines};
+      return {checkedAt,availability:confirmedAvailability,lines};
     } catch {
-      throw new ConvexError({code:"STOCK_CHECK_UNAVAILABLE",message:"We couldn't check equipment availability. Please try again before checkout."});
+      throw cartStockUnavailable();
+    }
+  },
+});
+
+export const refreshCartDurationStock = action({
+  args: { items: v.array(stockRequest), lineIndex: v.number() },
+  handler: async (ctx, { items, lineIndex }): Promise<{ checkedAt: number; available: boolean; otherUnconfirmedIndices: number[] }> => {
+    try { validateCartStockItems(items, false); } catch { throw Error("Invalid basket stock request"); }
+    if (!Number.isSafeInteger(lineIndex) || lineIndex < 0 || lineIndex >= items.length)
+      throw Error("Invalid basket stock line");
+    try {
+      const { checkedAt, projection } = await refreshCartStockProjection(ctx, items);
+      const selected = projection.lines[lineIndex];
+      if (typeof selected?.ok !== "boolean" || selected.stockStatus === "refresh_required")
+        throw cartStockUnavailable();
+      const otherUnconfirmedIndices = projection.lines.flatMap((line, index) =>
+        index !== lineIndex && line.ok !== true ? [index] : []);
+      return { checkedAt, available: selected.ok, otherUnconfirmedIndices };
+    } catch {
+      throw cartStockUnavailable();
     }
   },
 });
@@ -1018,7 +1109,7 @@ export const applyKnowledge = mutation({
     await assertAdmin(ctx, token, "sync.applyKnowledge");
     if(items.length>50)throw Error("Knowledge import batch limit is 50");
     let n = 0;
-    for (const it of items) {const listing=await ctx.db.get(it.id);if(listing?.copyReview)throw Error("Reviewed catalog copy needs a source-backed review update");await ctx.db.patch(it.id, { knowledge: it.knowledge }); n++; }
+    for (const it of items) {const listing=await ctx.db.get(it.id);if(listing?.copyReview&&!listing.copyReview.titleOnly)throw Error("Reviewed catalog copy needs a source-backed review update");await ctx.db.patch(it.id, { knowledge: it.knowledge }); n++; }
     return { updated: n };
   },
 });

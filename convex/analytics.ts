@@ -7,11 +7,14 @@ import { checkAdminToken } from "./adminAuth";
 import { isMarketingOnly } from "./lib/marketingInventory";
 import { membershipActiveNow, membershipTierFor } from "../shared/membership";
 import { lateFeeQuote } from "./lib/lateFee";
-import { bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
+import { bookingRentalCashLedger, bookingRentalRevenueBreakdown } from "./lib/rentalRevenue";
+import { rentalCashTiming } from "./lib/rentalCashTiming";
+import { londonDateIso } from "../src/lib/dates";
+import { londonRentalInstant } from "../shared/rentalWindow";
 import { expectedCheckoutPaymentPence, hasCheckoutPaymentProof } from "./lib/cleanCompletedRental";
 import { readAgreementSnapshot } from "../shared/rentalAgreement";
 import { requiresDroneLicence } from "./lib/droneVerification";
-import { isExcludedAnalyticsEvent } from "../shared/analyticsTraffic";
+import { CHECKOUT_ATTEMPT_PREFIX, isCheckoutAttemptId, isCheckoutStage, isExcludedAnalyticsEvent } from "../shared/analyticsTraffic";
 import { bump } from "./rateLimit";
 
 /** Record a first-party event (views, funnel steps, zero-result searches). */
@@ -29,6 +32,9 @@ export const track = mutation({
     // to inject huge/arbitrary rows that pollute analytics. Legit event names are short
     // slugs. (Full per-session/IP rate-limiting is a separate task.)
     if (typeof type !== "string" || type.length === 0 || type.length > 40 || !/^[a-z0-9_.:-]+$/i.test(type)) return;
+    if (sessionId?.startsWith(CHECKOUT_ATTEMPT_PREFIX)) {
+      if (!isCheckoutAttemptId(sessionId) || !isCheckoutStage(type) || path !== undefined || listingId !== undefined || title !== undefined || qty !== undefined) return;
+    }
     const p = typeof path === "string" ? path.slice(0, 200) : undefined;
     if (isExcludedAnalyticsEvent({ path: p, sessionId })) return;
     const s = typeof sessionId === "string" ? sessionId.slice(0, 80) : undefined;
@@ -224,6 +230,17 @@ export const purgeGafferCallTelemetry = internalMutation({
 });
 
 const DAYMS = 86400000;
+const DEMAND_EVENTS_PER_TYPE = 10000;
+
+function firstAnalyticsDay(now: number, days: number) {
+  return (Math.floor(now / DAYMS) - days + 1) * DAYMS;
+}
+
+function analyticsDayCoverage(day: number, firstOmittedAt: number) {
+  const cutoffDay = firstAnalyticsDay(firstOmittedAt, 1);
+  if (day > cutoffDay) return "complete" as const;
+  return day === cutoffDay ? "partial" as const : "unavailable" as const;
+}
 
 function hasRecordedAnalyticsPayment(booking: any) {
   if (hasCheckoutPaymentProof(booking, expectedCheckoutPaymentPence(booking))) return true;
@@ -262,19 +279,21 @@ export const cartDemand = query({
     if (!checkAdminToken(token)) {
       return { authorized: false as const, days: 0, total: 0, series: [], top: [] };
     }
-    const D = Math.min(Math.max(days ?? 30, 7), 120);
-    const since = now - D * DAYMS;
-    // demand = add-to-cart (bookable items) + register-interest (display-only items)
-    const ev = [
-      ...(await ctx.db.query("events").withIndex("by_type_at", (q) => q.eq("type", "add_to_cart").gte("at", since).lte("at", now)).collect()).sort((a, b) => a._creationTime - b._creationTime),
-      ...(await ctx.db.query("events").withIndex("by_type_at", (q) => q.eq("type", "register_interest").gte("at", since).lte("at", now)).collect()).sort((a, b) => a._creationTime - b._creationTime),
-    ];
-    const adds = ev.filter((e) => e.at >= since && !isExcludedAnalyticsEvent(e));
+    const D = Math.min(Math.max(Number.isFinite(days) ? Math.trunc(days!) : 30, 7), 120);
+    const since = firstAnalyticsDay(now, D);
+    const samples = await Promise.all(["add_to_cart", "register_interest"].map(type =>
+      ctx.db.query("events").withIndex("by_type_at", q => q.eq("type", type).gte("at", since).lte("at", now))
+        .order("desc").take(DEMAND_EVENTS_PER_TYPE + 1)));
+    const firstOmittedAt = Math.max(...samples.map(rows => rows[DEMAND_EVENTS_PER_TYPE]?.at ?? -Infinity));
+    const partial = Number.isFinite(firstOmittedAt);
+    const adds = samples.flatMap(rows => rows.slice(0, DEMAND_EVENTS_PER_TYPE).reverse())
+      .filter(e => !isExcludedAnalyticsEvent(e));
 
     // daily buckets, oldest → newest
     const series = Array.from({ length: D }, (_, i) => {
-      const date = new Date(now - (D - 1 - i) * DAYMS).toISOString().slice(0, 10);
-      return { date, count: 0, units: 0 };
+      const day = since + i * DAYMS;
+      const date = new Date(day).toISOString().slice(0, 10);
+      return { date, count: 0, units: 0, coverage: analyticsDayCoverage(day, firstOmittedAt) };
     });
     const idx = new Map(series.map((s, i) => [s.date, i]));
 
@@ -303,7 +322,7 @@ export const cartDemand = query({
       const imageSources = listingImages(listing);
       return { ...item, heroImage: imageSources[0] ?? null, imageSources };
     }));
-    return { authorized: true as const, days: D, total: adds.length, series, top: pictured };
+    return { authorized: true as const, days: D, total: adds.length, partial, series, top: pictured };
   },
 });
 
@@ -418,7 +437,91 @@ export const adminSummary = query({
 });
 
 /** Admin-only Insights: first-party observations, never invented render values. */
-type DashboardRevenueMonth = { at: number; rentalPence: number; cashPence: number; creditPence: number };
+type DashboardRevenueMonth = {
+  at: number;
+  rentalPence: number;
+  cashPence: number;
+  creditPence: number;
+  verifiedReceiptCount: number;
+  receiptIssueCount: number;
+};
+
+/** Separate from the booking-month graph. Only dated, reconciled cash movements enter these months. */
+export const verifiedCashByMonth = query({
+  args: { token: v.string(), now: v.number() },
+  handler: async (ctx, { token, now }) => {
+    if (!checkAdminToken(token)) return { authorized: false as const };
+    if (!Number.isSafeInteger(now) || now <= 0 || now > Date.now() + 60_000) throw Error("Invalid reporting date.");
+    const throughDate = londonDateIso(new Date(now));
+    const [year, month] = throughDate.split("-").map(Number);
+    const months = Array.from({ length: 6 }, (_, index) => ({
+      at: Date.UTC(year, month - 6 + index, 1),
+      receivedPence: 0, refundedPence: 0, cashPence: 0, count: 0,
+    }));
+    const first = londonRentalInstant(months[0].at, "00:00");
+    const limit = 100;
+    const [payments, additions, operations, refunds, recentBookings] = await Promise.all([
+      ctx.db.query("rental_checkout_payment_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
+      ctx.db.query("rental_addition_payment_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
+      ctx.db.query("rental_operation_payment_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
+      ctx.db.query("rental_refund_success_receipts").withIndex("by_succeeded_at", q => q.gte("succeededAt", first).lte("succeededAt", now)).order("desc").take(limit + 1),
+      ctx.db.query("bookings").withIndex("by_checkout_paid_at", q => q.gte("checkoutPaidAt", first).lte("checkoutPaidAt", now)).order("desc").take(limit + 1),
+    ]);
+    const receiptBookings = [...payments, ...additions, ...operations, ...refunds]
+      .sort((left, right) => right.succeededAt - left.succeededAt).map(receipt => receipt.bookingId);
+    const ids = [...new Set([...receiptBookings, ...recentBookings.map(booking => booking._id)])];
+    const truncated = [payments, additions, operations, refunds, recentBookings, ids].some(rows => rows.length > limit);
+    const checked = await Promise.all(ids.slice(0, limit).map(async id => {
+      try {
+        const booking = await ctx.db.get(id);
+        if (!booking) return null;
+        const ledger = await bookingRentalCashLedger(ctx, booking);
+        if (!ledger.complete) return null;
+        const events = ledger.events.filter(event => event.occurredAt === null || event.occurredAt <= now);
+        if (events.length === ledger.events.length) return rentalCashTiming(ledger);
+        const cashPence = events.reduce((balance, event) => balance + event.amountPence, 0);
+        return rentalCashTiming({ ...ledger, cashPence, events });
+      } catch {
+        return null;
+      }
+    }));
+    const monthByDate = new Map(months.map(row => [new Date(row.at).toISOString().slice(0, 7), row]));
+    const undated = { receivedPence: 0, refundedPence: 0, count: 0 };
+    let incompleteBookings = 0;
+    for (const timing of checked) {
+      if (!timing) { incompleteBookings += 1; continue; }
+      const monthDeltas = new Map<typeof months[number], {receivedPence: number; refundedPence: number; count: number}>();
+      for (const event of timing.dated) {
+        if (event.date > throughDate) continue;
+        const bucket = monthByDate.get(event.date.slice(0, 7));
+        if (!bucket) continue;
+        const totals = monthDeltas.get(bucket) ?? { receivedPence: 0, refundedPence: 0, count: 0 };
+        totals.receivedPence += event.receivedPence;
+        totals.refundedPence += event.refundedPence;
+        totals.count += event.count;
+        monthDeltas.set(bucket, totals);
+      }
+      const totalsSafe = [
+        undated.receivedPence + timing.undated.receivedPence,
+        undated.refundedPence + timing.undated.refundedPence,
+        ...[...monthDeltas].flatMap(([bucket, delta]) => [
+          bucket.receivedPence + delta.receivedPence, bucket.refundedPence + delta.refundedPence,
+        ]),
+      ].every(Number.isSafeInteger);
+      if (!totalsSafe) { incompleteBookings += 1; continue; }
+      undated.receivedPence += timing.undated.receivedPence;
+      undated.refundedPence += timing.undated.refundedPence;
+      undated.count += timing.undated.count;
+      for (const [bucket, delta] of monthDeltas) {
+        bucket.receivedPence += delta.receivedPence;
+        bucket.refundedPence += delta.refundedPence;
+        bucket.count += delta.count;
+        bucket.cashPence = bucket.receivedPence - bucket.refundedPence;
+      }
+    }
+    return { authorized: true as const, months, undated, checkedBookings: checked.length, incompleteBookings, truncated };
+  },
+});
 
 export const dashboardPanels = query({
   args: { token: v.string(), now: v.number() },
@@ -427,42 +530,60 @@ export const dashboardPanels = query({
     const date = new Date(now);
     const months: DashboardRevenueMonth[] = Array.from({ length: 6 }, (_, i) => ({
       at: Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 5 + i, 1), rentalPence: 0, cashPence: 0, creditPence: 0,
+      verifiedReceiptCount: 0, receiptIssueCount: 0,
     }));
     const [createdRows, paidRows, listings] = await Promise.all([
-      ctx.db.query("bookings").withIndex("by_creation_time", q => q.gte("_creationTime", months[0].at)).take(1001),
+      ctx.db.query("bookings").withIndex("by_creation_time", q => q.gte("_creationTime", months[0].at).lte("_creationTime", now)).take(1001),
       ctx.db.query("bookings").withIndex("by_checkout_paid_at", q => q.gte("checkoutPaidAt", months[0].at).lte("checkoutPaidAt", now)).take(1001),
       ctx.db.query("listings").withIndex("by_active", q => q.eq("active", true)).take(1001),
     ]);
     const rows = [...new Map([...createdRows, ...paidRows].map(booking => [booking._id, booking])).values()];
-    const paid = rows.slice(0, 1000).filter(b => b._creationTime <= now && b.currency === "GBP" &&
+    const receiptCandidates = rows.slice(0, 1000).filter(b => b._creationTime <= now && b.currency === "GBP" &&
       (["confirmed", "active", "returned", "pending_verification", "cancelled"].includes(b.status) ||
         b.status === "pending_payment" &&
           (b.checkoutPaymentStatus !== undefined || b.checkoutPaymentAmountPence !== undefined || b.checkoutPaidAt !== undefined || b.paidConfirmedAt !== undefined)));
+    const checkedReceipts = await Promise.all(receiptCandidates.map(async b => {
+      const paidAt = b.checkoutPaidAt;
+      if (paidAt !== undefined && (!Number.isSafeInteger(paidAt) || paidAt <= 0 || paidAt > now || paidAt < Math.floor(b._creationTime))) {
+        return { month: undefined, ledger: null };
+      }
+      const month = paidAt === undefined ? undefined : months.findLast(m => paidAt >= m.at);
+      if (b.status === "pending_payment" || b.checkoutPaymentStatus === undefined) {
+        return { month, ledger: null };
+      }
+      const ledger = await bookingRentalRevenueBreakdown(ctx, b).catch(() => null);
+      return { month, ledger };
+    }));
     let receiptIssues = 0;
-    await Promise.all(paid.map(async b => {
-      if (b.status === "pending_payment") {
+    let unassignedReceiptIssues = 0;
+    let verifiedReceiptCount = 0;
+    let unassignedVerifiedReceiptCount = 0;
+    let unassignedVerifiedCashPence = 0;
+    let verifiedCashTotalPence = 0;
+    let verifiedCreditTotalPence = 0;
+    for (const { month, ledger } of checkedReceipts) {
+      if (!ledger?.complete ||
+          ![verifiedCashTotalPence + ledger.cashPence, verifiedCreditTotalPence + ledger.creditPence,
+            (month?.cashPence ?? unassignedVerifiedCashPence) + ledger.cashPence,
+            (month?.creditPence ?? 0) + ledger.creditPence].every(Number.isSafeInteger)) {
         receiptIssues += 1;
-        return;
+        if (month) month.receiptIssueCount += 1;
+        else unassignedReceiptIssues += 1;
+        continue;
       }
-      if (b.checkoutPaidAt !== undefined && (!Number.isSafeInteger(b.checkoutPaidAt) || b.checkoutPaidAt <= 0 || b.checkoutPaidAt > now || b.checkoutPaidAt < Math.floor(b._creationTime))) {
-        receiptIssues += 1;
-        return;
-      }
-      let ledger;
-      try { ledger = await bookingRentalRevenueBreakdown(ctx, b); }
-      catch { ledger = { complete: false as const }; }
-      if (!ledger.complete) {
-        receiptIssues += 1;
-        return;
-      }
-      const paidAt = typeof b.checkoutPaidAt === "number" && Number.isFinite(b.checkoutPaidAt) ? b.checkoutPaidAt : b._creationTime;
-      const month = [...months].reverse().find(m => paidAt >= m.at);
       if (month) {
         month.cashPence += ledger.cashPence;
         month.creditPence += ledger.creditPence;
-        month.rentalPence += ledger.cashPence;
+        month.rentalPence = month.cashPence;
+        month.verifiedReceiptCount += 1;
+      } else {
+        unassignedVerifiedReceiptCount += 1;
+        unassignedVerifiedCashPence += ledger.cashPence;
       }
-    }));
+      verifiedReceiptCount += 1;
+      verifiedCashTotalPence += ledger.cashPence;
+      verifiedCreditTotalPence += ledger.creditPence;
+    }
     const categories = new Map<string, number>();
     for (const listing of listings.slice(0, 1000)) {
       const category = listing.category || "Other";
@@ -473,34 +594,27 @@ export const dashboardPanels = query({
     const receiptUnavailableReason = partialReceipts
       ? "The reporting window contains more than 1,000 rentals; the total is incomplete."
       : receiptIssues
-        ? "A payment, refund, or account-credit record needs reconciliation; the total is not shown."
+        ? "Some payment, refund or credit records need reconciliation."
         : undefined;
-    const shared = {
+    return {
+      authorized: true as const,
+      receiptsAvailable,
+      receiptUnavailableReason,
       receiptIssueCount: receiptIssues,
-      receiptCount: paid.length,
+      receiptCount: receiptCandidates.length,
+      unassignedReceiptIssueCount: unassignedReceiptIssues,
+      verifiedReceiptCount,
+      unassignedVerifiedReceiptCount,
+      unassignedVerifiedCashPence,
+      verifiedCashTotalPence,
+      verifiedCreditTotalPence,
+      months,
+      totalPence: receiptsAvailable ? verifiedCashTotalPence : null,
+      cashTotalPence: receiptsAvailable ? verifiedCashTotalPence : null,
+      creditTotalPence: receiptsAvailable ? verifiedCreditTotalPence : null,
       partialReceipts,
       partialCatalogue: listings.length > 1000,
       categories: [...categories].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([name, count]) => ({ name, count })),
-    };
-    if (!receiptsAvailable) return {
-      authorized: true as const,
-      ...shared,
-      receiptsAvailable: false as const,
-      receiptUnavailableReason,
-      months: [] as DashboardRevenueMonth[],
-      totalPence: null,
-      cashTotalPence: null,
-      creditTotalPence: null,
-    };
-    return {
-      authorized: true as const,
-      ...shared,
-      receiptsAvailable: true as const,
-      receiptUnavailableReason: undefined,
-      months,
-      totalPence: months.reduce((n, m) => n + m.rentalPence, 0),
-      cashTotalPence: months.reduce((n, m) => n + m.cashPence, 0),
-      creditTotalPence: months.reduce((n, m) => n + m.creditPence, 0),
     };
   },
 });
@@ -510,7 +624,7 @@ export const insights = query({
   handler:async(ctx,{token,days,now})=>{
     if(!checkAdminToken(token))return {authorized:false as const};
     const duration=[7,30,90].includes(days)?days:30;
-    const end=Math.floor(now/DAYMS)*DAYMS+DAYMS, since=end-duration*DAYMS;
+    const since=firstAnalyticsDay(now,duration);
     const sampled=await ctx.db.query("events").withIndex("by_at",q=>q.gte("at",since).lte("at",now)).order("desc").take(20001);
     const partial=sampled.length>20000;
     const events=sampled.slice(0,20000).filter(e=>e.at<=now && !isExcludedAnalyticsEvent(e));
@@ -520,7 +634,11 @@ export const insights = query({
       const listing=id?await ctx.db.get(id):null;
       return {...row,replacementTitle:listing?.title??"Listing no longer available"};
     }));
-    const series=Array.from({length:duration},(_,i)=>({date:new Date(since+i*DAYMS).toISOString().slice(0,10),visitors:0,adds:0}));
+    const firstOmittedAt=sampled[20000]?.at ?? -Infinity;
+    const series=Array.from({length:duration},(_,i)=>{
+      const day=since+i*DAYMS;
+      return {date:new Date(day).toISOString().slice(0,10),visitors:0,adds:0,coverage:analyticsDayCoverage(day,firstOmittedAt)};
+    });
     const unique=new Set<string>(), daily=series.map(()=>new Set<string>());
     const items=new Map<string,{listingId:string|null,title:string,adds:number,units:number}>(),searches=new Map<string,number>(),misses=new Map<string,number>(),pages=new Map<string,Set<string>>();
     const increment=(map:Map<string,number>,key:string)=>{if(key)map.set(key,(map.get(key)??0)+1)};

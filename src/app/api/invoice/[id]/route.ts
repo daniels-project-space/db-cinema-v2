@@ -4,6 +4,8 @@ import { renderToBuffer } from "@react-pdf/renderer";
 import { AssessmentStatementDocument, InvoiceDocument, ReturnStatementDocument } from "@/lib/invoice/InvoiceDocument";
 import { SwapAdjustmentDocument } from "@/lib/invoice/SwapAdjustmentDocument";
 import { DeliveryAdjustmentDocument } from "@/lib/invoice/DeliveryAdjustmentDocument";
+import { PriceAdjustmentDocument } from "@/lib/invoice/PriceAdjustmentDocument";
+import type { PriceAdjustmentInvoice } from "../../../../../shared/priceAdjustmentInvoice";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,9 +16,39 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const authorization = req.headers.get("authorization");
   const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : sp.get("token") ?? undefined;
   const key = req.headers.get("x-invoice-key") ?? undefined;
+  const expectedAccountId = sp.get("expectedAccountId");
+  if (expectedAccountId !== null && (!expectedAccountId || !authorization?.startsWith("Bearer ") || key || sp.has("phase"))) {
+    return new Response("Not found or unauthorized", { status: 403 });
+  }
 
   const convex = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!convex) return new Response("not configured", { status: 500 });
+
+  if (sp.get("phase") === "price-adjustment") {
+    const adjustmentId = sp.get("adjustmentId");
+    const bearer = authorization?.startsWith("Bearer ") ? token : undefined;
+    if ((!bearer && !key) || !adjustmentId) return new Response("Not found or unauthorized", { status: 403 });
+    let data: PriceAdjustmentInvoice | null;
+    try {
+      const response = await fetch(`${convex}/api/query`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: "priceAdjustmentInvoice:priceAdjustmentInvoiceData", args: { bookingId: id, adjustmentId, token: bearer, key }, format: "json" }),
+        cache: "no-store",
+      });
+      const body = await response.json();
+      data = body?.status === "success" ? body.value : null;
+    } catch { return new Response("upstream error", { status: 502 }); }
+    if (!data) return new Response("Not found or unauthorized", { status: 403 });
+    try {
+      const pdf = await renderToBuffer(createElement(PriceAdjustmentDocument, { data }) as Parameters<typeof renderToBuffer>[0]);
+      return new Response(new Uint8Array(pdf), { headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": `attachment; filename="${data.number.replace(/[^a-z0-9_-]/gi, "")}.pdf"`,
+        "Cache-Control": "private, no-store",
+      } });
+    } catch { return new Response("PDF rendering failed", { status: 502 }); }
+  }
 
   if (sp.get("phase") === "delivery-adjustment") {
     const internalKey = req.headers.get("x-invoice-key"), receiptId = sp.get("receiptId");
@@ -76,7 +108,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     const r = await fetch(`${convex}/api/query`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: "bookings:invoiceData", args: { bookingId: id, token, key }, format: "json" }),
+      body: JSON.stringify({ path: "bookings:invoiceData", args: { bookingId: id, token, key, ...(expectedAccountId ? { expectedAccountId } : {}) }, format: "json" }),
       cache: "no-store",
     });
     const j = await r.json();

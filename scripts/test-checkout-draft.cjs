@@ -46,6 +46,15 @@ saveCheckoutDraft(storage, 'staged', 'current-documents', { ...draft, stage: '03
 assert.equal(readCheckoutDraft(storage, 'staged', 'current-documents', now).stage, '03');
 saveCheckoutDraft(storage, 'staged', 'current-documents', { ...draft, stage: 'arbitrary' }, now);
 assert.equal(readCheckoutDraft(storage, 'staged', 'current-documents', now).stage, undefined);
+for (const shared of [true,false]) {
+  const schedulePreference={basket:'exact-basket-windows',shared};
+  saveCheckoutDraft(storage,'schedule','current-documents',{...draft,schedulePreference},now);
+  assert.deepEqual(readCheckoutDraft(storage,'schedule','current-documents',now).schedulePreference,schedulePreference);
+}
+for(const schedulePreference of [{basket:'x'.repeat(8001),shared:false},{basket:'',shared:true},{basket:'basket',shared:'true'}]) {
+  saveCheckoutDraft(storage,'schedule','current-documents',{...draft,schedulePreference},now);
+  assert.equal(readCheckoutDraft(storage,'schedule','current-documents',now).schedulePreference,undefined);
+}
 assert.equal(readCheckoutDraft(storage, 'guest', 'current-documents', now - 60001), null);
 values.set(checkoutDraftKey('guest'), '{corrupt');
 assert.equal(readCheckoutDraft(storage, 'guest', 'current-documents', now), null);

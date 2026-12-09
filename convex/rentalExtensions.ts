@@ -31,7 +31,7 @@ import { bestBenefit, memberRentalBenefitCandidates } from "../shared/rentalBene
 import { allocateSaving, weekendDays } from "../shared/membership";
 import { listingRentalImages } from "./lib/catalogImages";
 import { assertRenterRentalActionReadyWithSource, renterRentalActionReadyWithSource } from "./lib/renterRentalActionGate";
-import { rentalExtensionItemSelection, requestedExtensionDateDays } from "../shared/rentalExtensionConversation";
+import { hasExplicitExtensionDate, rentalExtensionItemSelection, requestedExtensionDateDays } from "../shared/rentalExtensionConversation";
 import { lensFit, recommendationCompatible } from "../shared/recommendationPolicy";
 import { alternativeLensMountFit } from "../shared/gafferAlternativeFit";
 import { parseMounts } from "./lib/mount";
@@ -40,6 +40,7 @@ import { rentalBenefitAccount } from "./lib/rentalBenefitAccount";
 import { availableRentalCreditPence, reserveRentalCredit, releaseRentalCredit, consumeRentalCredit, reservationForOperation, RentalCreditUnavailable } from "./lib/rentalCreditFunding";
 import { quote as pricingQuote } from "./lib/pricing";
 import { RENTAL_REQUEST_HISTORY_LIMIT, summarizeBookingChangeRequests } from "./lib/rentalRequestStatus";
+import { bookingRequestHistory, bookingRequestSummary } from "./lib/rentalRequestCapabilities";
 import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { weekendCapRemainingPence, weekendCapAfterSaving } from "./lib/weekendBenefitLedger";
@@ -97,6 +98,12 @@ async function mutableRental(ctx: any, b: any, ownRequest?: any) {
   await assertRentalAllocation(ctx, b, reservations);
   const refunds = await ctx.db.query("rental_refunds").withIndex("by_booking", (q: any) => q.eq("bookingId", b._id)).collect();
   if (refunds.some(rentalRefundBlocksNewOperation)) throw Error("Wait for the open refund to settle first.");
+}
+
+async function assertNoOpenRentalChange(ctx: any, bookingId: Id<"bookings">) {
+  const summary = await bookingRequestSummary(ctx, bookingId);
+  if (!summary.ready) throw Error("This rental has a long request history. Ask the team to review the earlier requests before requesting another change.");
+  if (summary.any) throw Error("You already have an open change request for this rental.");
 }
 
 function indexes(b: any, selected?: number[]) {
@@ -322,12 +329,15 @@ async function buildGafferPreview(ctx: any, { accountId, bookingId, extraDays, r
     const selectedOriginalItems = originalItems.filter((item: any) => chosen.includes(item.index));
     const notSelectedItems = originalItems.filter((item: any) => !chosen.includes(item.index));
     const dateText = dateRequestText ?? requestText;
-    if (extraDays === undefined && dateText) {
-      extraDays = requestedExtensionDateDays(dateText, selectedOriginalItems.map((item: any) => item.originalEnd)) ?? undefined;
+    if (dateText && (extraDays === undefined || hasExplicitExtensionDate(dateText))) {
+      const dateDays = requestedExtensionDateDays(dateText, selectedOriginalItems.map((item: any) => item.originalEnd));
+      extraDays = dateDays !== null && (extraDays === undefined || extraDays === dateDays) ? dateDays : undefined;
     }
-    if (extraDays !== undefined && dateText && /\b\d{4}-\d{2}-\d{2}\b/.test(dateText) &&
-        requestedExtensionDateDays(dateText, selectedOriginalItems.map((item: any) => item.originalEnd)) !== extraDays) {
-      extraDays = undefined;
+    try {
+      await assertNoOpenRentalChange(ctx, b._id);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "Ask the team to check the rental before requesting a change.";
+      return { ...cardBase, quoteStatus: "unavailable" as const, items: [], unavailableItems: [], reason };
     }
     if (!Number.isFinite(extraDays)) {
       return {
@@ -510,6 +520,7 @@ export const quote = query({
     const { a, b } = await customer(ctx, args.token, args.bookingId);
     try {
       await mutableRental(ctx, b);
+      await assertNoOpenRentalChange(ctx, b._id);
       const chosen = indexes(b, args.lineItemIndexes);
       return {...await quoteSelection(ctx, b, a, args.extraDays, chosen, args.requestedReturnTime),requestedReturnTime:args.requestedReturnTime,availableAccountCreditPence:await availableRentalCreditPence(ctx,a._id)};
     } catch (e: any) {
@@ -724,13 +735,7 @@ export const request = mutation({
       return { ok: true, requestId: prior._id };
     }
     await mutableRental(ctx, b);
-    const [extensionRows, renterRows] = await Promise.all([
-      ctx.db.query("booking_change_requests").withIndex("by_booking", q => q.eq("bookingId", b._id)).order("desc").take(RENTAL_REQUEST_HISTORY_LIMIT + 1),
-      ctx.db.query("rental_change_requests").withIndex("by_booking", q => q.eq("bookingId", b._id)).order("desc").take(RENTAL_REQUEST_HISTORY_LIMIT + 1),
-    ]);
-    const requestSummary = summarizeBookingChangeRequests(renterRows, extensionRows);
-    if (!requestSummary.ready) throw Error("This rental has a long request history. Ask the team to review the earlier requests before requesting another change.");
-    if (requestSummary.any) throw Error("You already have an open change request for this rental.");
+    await assertNoOpenRentalChange(ctx, b._id);
     const q = await quoteFor(ctx, b, args.extraDays, chosen, a, args.requestedReturnTime);
     if (args.expectedBase !== baseLines(b) || args.expectedAmount !== q.priceDelta) throw Error("The rental or quote changed. Review the fresh quote before requesting.");
     const chatItems = await Promise.all(q.items.map(async (item) => {
@@ -770,14 +775,17 @@ export const state = query({
     const b = await ctx.db.get(bookingId);
     if (!b) return null;
     const sourceReady = await renterRentalActionReadyWithSource(ctx,b);
-    const rows = (await ctx.db.query("booking_change_requests").withIndex("by_booking", q => q.eq("bookingId", bookingId)).order("desc").take(20))
-      .map(row => sourceReady ? row : { ...row, paymentLinkUrl: undefined });
+    const history = admin ? null : await bookingRequestHistory(ctx, bookingId);
+    const recentRows = history ? history.extensionRows.slice(0, 20)
+      : await ctx.db.query("booking_change_requests").withIndex("by_booking", q => q.eq("bookingId", bookingId)).order("desc").take(20);
+    const rows = recentRows.map(row => sourceReady ? row : { ...row, paymentLinkUrl: undefined });
+    const locked = hasBlockingRentalOperation(b) || !!(history && summarizeBookingChangeRequests(history.renterRows, history.extensionRows).any);
     const lineItemsComplete = gafferBookingLineItemsHaveOrderedDates(b.lineItems);
     const items = lineItemsComplete ? await Promise.all(b.lineItems.map(async (li, i) => {
       const listing = await ctx.db.get(li.listingId);
       return { index: i, listingId: li.listingId, slug: listing?.slug ?? null, title: li.title, qty: li.qty, start: li.start, end: li.end, returnTime: li.returnTime === undefined ? b.returnTime ?? null : li.returnTime, imageSources: listingRentalImages(listing) };
     })) : [];
-    return { serverNow: Date.now(), status: b.status, lineItemsComplete, actionReady: lineItemsComplete && gafferBookingLineItemsHaveValidQuantities(b.lineItems) && await renterRentalActionReadyWithSource(ctx,b), locked: hasBlockingRentalOperation(b), pickupTime: b.pickupTime ?? null, returnTime: b.returnTime ?? null, items, requests: rows.filter(r => r.type === "extend" && (admin || r.accountId === renterAccountId)).map(r => ({ id: r._id, ...(admin ? { decisionSnapshot: extensionDecisionSnapshot(r) } : {}), status: r.status, adminLateOffer: !!r.adminLateTerms, items: r.quoteItems ?? [], amount: r.priceDelta ?? null,creditAppliedPence:r.creditAppliedPence??0,cardDuePence:extensionCardDuePence(r), useAccountCredit:!!r.useAccountCredit, benefitKind: r.benefitKind, benefitLabel: r.benefitLabel, benefitSaving: r.benefitSaving ?? 0, days: r.extraDays, requestedReturnTime: r.requestedReturnTime, approvedReturnTime: r.approvedReturnTime, url: r.status === "awaiting_payment" && !r.ownershipInvalidatedAt ? r.paymentLinkUrl : undefined, expiresAt: r.expiresAt, reason: admin ? r.approvalReason : undefined, createdAt: r.createdAt, ...(admin && r.ownershipInvalidatedAt && !r.stripePaymentLinkId ? { discoveryInvalidated:true, discoveryRecovery:!!r.invalidatedDiscoveryAttention, discoverySessionId:r.invalidatedDiscoveryCandidate ?? null } : {}), ...(admin && r.status === "refunded" && !r.refundEvidence ? { historicalRefundNeedsCheck:true } : {}), ...(admin && (r.status === "refund_pending" || r.status === "awaiting_payment" && r.refundCreateAttemptAt) ? { refundRecovery:true, refundId:r.refundId ?? null } : {}) })), paymentsEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" || /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "") };
+    return { serverNow: Date.now(), status: b.status, lineItemsComplete, actionReady: lineItemsComplete && gafferBookingLineItemsHaveValidQuantities(b.lineItems) && sourceReady, locked, pickupTime: b.pickupTime ?? null, returnTime: b.returnTime ?? null, items, requests: rows.filter(r => r.type === "extend" && (admin || r.accountId === renterAccountId)).map(r => ({ id: r._id, ...(admin ? { decisionSnapshot: extensionDecisionSnapshot(r) } : {}), status: r.status, adminLateOffer: !!r.adminLateTerms, items: r.quoteItems ?? [], amount: r.priceDelta ?? null,creditAppliedPence:r.creditAppliedPence??0,cardDuePence:extensionCardDuePence(r), useAccountCredit:!!r.useAccountCredit, benefitKind: r.benefitKind, benefitLabel: r.benefitLabel, benefitSaving: r.benefitSaving ?? 0, days: r.extraDays, requestedReturnTime: r.requestedReturnTime, approvedReturnTime: r.approvedReturnTime, url: r.status === "awaiting_payment" && !r.ownershipInvalidatedAt ? r.paymentLinkUrl : undefined, expiresAt: r.expiresAt, reason: admin ? r.approvalReason : undefined, createdAt: r.createdAt, ...(admin && r.ownershipInvalidatedAt && !r.stripePaymentLinkId ? { discoveryInvalidated:true, discoveryRecovery:!!r.invalidatedDiscoveryAttention, discoverySessionId:r.invalidatedDiscoveryCandidate ?? null } : {}), ...(admin && r.status === "refunded" && !r.refundEvidence ? { historicalRefundNeedsCheck:true } : {}), ...(admin && (r.status === "refund_pending" || r.status === "awaiting_payment" && r.refundCreateAttemptAt) ? { refundRecovery:true, refundId:r.refundId ?? null } : {}) })), paymentsEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" || /^(sk|rk)_test_/.test(process.env.STRIPE_SECRET_KEY ?? "") };
   },
 });
 

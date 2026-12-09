@@ -3,6 +3,16 @@ import type { RenterPushNotice } from "./renterPushFields";
 export { RENTER_PUSH_NOTICES } from "./renterPushFields";
 export type { RenterPushNotice } from "./renterPushFields";
 
+export function renterRequestDecisionNotice(meta?: { type?: unknown; outcome?: unknown } | null) {
+  if (meta?.type !== "rental_change_decision") return null;
+  switch (meta.outcome) {
+    case "approved": return "rental_request_approved";
+    case "declined": return "rental_request_declined";
+    case "closed": return "rental_request_closed";
+    default: return null;
+  }
+}
+
 export function renterPushNotice(sender: string, bookingId: unknown, meta: any = undefined): RenterPushNotice {
   if (sender === "owner") return bookingId ? "chat_message" : "support_reply";
 
@@ -38,14 +48,16 @@ export function renterPushNotice(sender: string, bookingId: unknown, meta: any =
   }
   if (kind === "review_invitation") return "review_invitation";
   if (kind === "delivery_quote") return "delivery_quote";
+  if (kind === "delivery_paid") return "delivery_confirmed";
+  if (kind === "delivery_quote_declined") return "delivery_quote_declined";
   if (kind === "late_extension_offer") return "extension_options";
   if (kind === "extension_payment") return "extension_payment";
+  if (kind === "rental_item_swap_unavailable") return "kit_change_unavailable";
   if (kind === "rental_item_swap" || type === "rental_item_swap" || kind === "active_exchange_estimate") return "kit_change";
   if (kind === "rental_price_proposal" || type === "rental_price_proposal") return "rental_price";
   if (kind === "full_credit_offer") return "credit_offer";
   if (kind === "paylink") return "payment_link";
-  if (type === "rental_change_decision") return "rental_update";
-  if (["delivery_quote_declined", "delivery_paid", "rental_item_swap_unavailable"].includes(kind)) return "rental_update";
+  if (type === "rental_change_decision") return renterRequestDecisionNotice(meta) ?? "rental_update";
   if (sender === "bot") return "chat_message";
   return "rental_update";
 }

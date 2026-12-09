@@ -2,18 +2,19 @@
 
 import { useEffect, useRef, useState } from "react";
 
-export function AuthenticatedBookingDownload({ bookingId, token, kind, label, className, ariaLabel }: {
+export function AuthenticatedBookingDownload({ bookingId, token, kind, label, className, ariaLabel, expectedAccountId }: {
   bookingId: string;
   token: string;
   kind: "invoice" | "return" | "calendar";
   label: string;
   className?: string;
   ariaLabel?: string;
+  expectedAccountId?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const scope = JSON.stringify([bookingId, token, kind]);
+  const scope = JSON.stringify([bookingId, token, kind, expectedAccountId]);
   const currentScope = useRef(scope);
   currentScope.current = scope;
 
@@ -32,7 +33,10 @@ export function AuthenticatedBookingDownload({ bookingId, token, kind, label, cl
     try {
       const calendar = kind === "calendar";
       const path = calendar ? "booking-ics" : "invoice";
-      const suffix = kind === "return" ? "?phase=return" : "";
+      const params = new URLSearchParams();
+      if (kind === "return") params.set("phase", "return");
+      if (kind === "invoice" && expectedAccountId) params.set("expectedAccountId", expectedAccountId);
+      const suffix = params.size ? `?${params}` : "";
       const response = await fetch(`/api/${path}/${encodeURIComponent(bookingId)}${suffix}`, {
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",

@@ -1,4 +1,6 @@
 const assert=require('node:assert/strict');
+const path=require('node:path');
+const {build}=require('esbuild');
 const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
 process.env.ADMIN_TOKEN='isolated-return-review';process.env.STRIPE_SECRET_KEY='sk_test_fixture';process.env.INVOICE_SECRET='private-invoice-fixture';process.env.APP_URL='https://pdf.example.invalid';process.env.OWNER_RETURN_CLAIM_TOKEN='a'.repeat(64);process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';
 let status='requires_capture',capturable=8100,received=0,holdAmount=8100,reads=0,pdfCalls=0,events=[];
@@ -8,7 +10,7 @@ class StripeFixture {
 }
 setMock('stripe',{default:StripeFixture});setMock('./mailer',{sendBusinessMailTracked:async mail=>{events.push(['email',mail]);return {sent:true,ambiguous:false,resendEmailId:`resend-${mail.deliveryKey}`}}});setMock('./lib/mailer',{sendMail:async()=>{events.push(['email']);return true}});
 const checkout=load('convex/checkout.ts'),bookings=load('convex/bookings.ts'),inspections=load('convex/returnInspections.ts'),securityState=load('convex/securityChargeState.ts'),admin=load('convex/adminAuth.ts'),emailInbox=load('convex/emailInbox.ts');
-const {CARD_HOLD_SECURITY_POLICY_VERSION}=load('shared/rentalSecurity.ts');
+const {ASSESSMENT_SECURITY_POLICY_VERSION,CARD_HOLD_SECURITY_POLICY_VERSION,REFUNDABLE_DEPOSIT_POLICY_VERSION}=load('shared/rentalSecurity.ts');
 const at=Date.now(),day=Date.UTC(new Date(at).getUTCFullYear(),new Date(at).getUTCMonth(),new Date(at).getUTCDate());
 const account=put('accounts',{email:'client@example.invalid',emailVerifiedAt:Date.now(),name:'Client'});
 const holdOnlyAccount=put('accounts',{email:'hold-only@example.invalid',emailVerifiedAt:Date.now(),name:'Hold Only'});
@@ -19,6 +21,29 @@ const ctx={db,scheduler:{runAfter:async()=>{}},runQuery:async(ref,args)=>{if(ref
 const args={token:process.env.ADMIN_TOKEN,ownerClaimToken:process.env.OWNER_RETURN_CLAIM_TOKEN,bookingId:b._id,actualReturnedAt:at,damageKept:25,damageNote:'Recorded casing damage and repair evidence <script>',claimItemKey:'legacy:0:0',claimEvidenceIds:[evidenceId],chargeLate:false,inspection:[{key:'legacy:0:0',condition:'issue',details:'Damaged casing with evidence <script>',openCase:true}]};
 global.fetch=async(url,options)=>{pdfCalls++;assert.equal(options.method,'POST');assert.equal(options.headers['x-invoice-key'],'private-invoice-fixture');const body=JSON.parse(options.body);assert.equal(body.statement.customerEmail,b.guestEmail);assert.equal(body.draft,!b.returnStatement);return {ok:true,arrayBuffer:async()=>Buffer.from('%PDF-1.7\nfixture')}};
 const review=(extra={})=>checkout.previewReturned.handler(ctx,{...args,...extra});
+
+async function settlementReviewRenderer() {
+ const cwd = path.resolve(__dirname, '..');
+ const { outputFiles } = await build({
+  stdin: {
+   contents: `
+     import { createElement } from 'react';
+     import { renderToStaticMarkup } from 'react-dom/server';
+     import { ReturnSettlementReview } from './src/components/admin/ReturnSettlementReview';
+     export const render = data => renderToStaticMarkup(createElement(ReturnSettlementReview, {
+       data, busy: false, enabled: true, onReview: () => { throw Error('Unexpected browser action'); },
+     }));
+   `,
+   resolveDir: cwd,
+  },
+  bundle: true, platform: 'node', format: 'cjs', packages: 'external', jsx: 'automatic', write: false,
+  loader: { '.module.css': 'empty' },
+ });
+ const module = { exports: {} };
+ new Function('require', 'module', 'exports', outputFiles[0].text)(require, module, module.exports);
+ return module.exports.render;
+}
+
 (async()=>{
  await db.patch(b._id,{sameDayFee:10});
  const before=JSON.stringify(b);const result=await review();assert.equal(result.financial.depositRefund,40.5);assert.equal(result.financial.damageFromHold,25);assert.equal(result.financial.damageFromDeposit,0);assert.equal(result.financial.holdRelease,56);assert.equal(result.draft,true);assert.equal(result.statement.sameDayFee,10,'The draft must include the same-day fee from the issued rental invoice');assert(result.email.html.includes('same-day booking fee £10.00'),'The draft email must itemise the same-day fee');assert.equal(JSON.stringify(b),before);assert.deepEqual(events,[]);assert.equal((await db.query('rental_damage_cases').collect()).length,0);assert.equal(result.email.to,b.guestEmail);assert(result.email.html.includes('&lt;script&gt;'));assert(!result.email.html.includes('<script>'));assert(result.email.html.includes('case selected for review'));assert(!JSON.stringify(result).includes('private-invoice-fixture'));assert(!JSON.stringify(result).includes('pi_private_'));assert.equal(Buffer.from(result.pdf.base64,'base64').subarray(0,5).toString(),'%PDF-');
@@ -54,5 +79,59 @@ const review=(extra={})=>checkout.previewReturned.handler(ctx,{...args,...extra}
  const holdOnlyArgs={...args,bookingId:holdOnly._id,claimEvidenceIds:[holdOnlyEvidenceId]};status='requires_capture';capturable=8100;received=0;holdAmount=8100;global.fetch=async(_url,options)=>{const body=JSON.parse(options.body);assert.equal(body.statement.customerEmail,holdOnly.guestEmail);return {ok:true,arrayBuffer:async()=>Buffer.from('%PDF-1.7\nfixture')}};
  const holdOnlyReview=await checkout.previewReturned.handler(ctx,holdOnlyArgs);assert.equal(holdOnlyReview.financial.damageFromHold,25);assert.equal(holdOnlyReview.financial.depositRefund,0);assert.equal(holdOnlyReview.financial.holdRelease,56);
  const beforeCardOnlyEvents=events.length,beforeCardOnlyRefunds=events.filter(event=>event[0]==='refund').length;const holdOnlySettlement=await checkout.markReturned.handler(ctx,holdOnlyArgs);assert.equal(holdOnlySettlement.kept,25);assert.equal(holdOnlySettlement.released,0);assert(events.slice(beforeCardOnlyEvents).some(event=>event[0]==='capture'&&event[1]===2500),'A documented manual claim captures only its approved amount from the new card hold');assert.equal(events.filter(event=>event[0]==='refund').length,beforeCardOnlyRefunds,'A card-hold claim creates no refund');assert.equal(holdOnly.depositHoldStatus,'captured');assert.equal(holdOnly.depositHoldCapturedForDamage,25);
+
+ const render = await settlementReviewRenderer();
+ const previewEventsBefore = events.length;
+ const providerReadsBefore = reads;
+ for (const version of [ASSESSMENT_SECURITY_POLICY_VERSION, REFUNDABLE_DEPOSIT_POLICY_VERSION]) {
+  const isAssessmentPolicy = version === ASSESSMENT_SECURITY_POLICY_VERSION;
+  const booking = put('bookings', {
+   status: 'active', guestEmail: 'cash-review@example.invalid', fulfilment: 'pickup',
+   lineItems: [{ listingId: 'camera', title: 'Camera', qty: 1, start: day, end: day, lineTotal: 100 }],
+   subtotal: 100, total: 150, depositAmount: 50, depositHoldAmount: 0,
+   stripePaymentIntentId: `pi_${version}`, securityPolicyVersion: version, savedCardStatus: 'saved',
+   savedCardLimit: isAssessmentPolicy ? 0 : 100, replacementValues: [{ listingId: 'camera', unitPence: 100000 }],
+  });
+  const auditContext = {
+   ...ctx,
+   runMutation: async (ref, args) => {
+    assert.equal(ref, 'adminAuth.assertAdminInternal', 'Review must only pass the admin authorization mutation');
+    return ctx.runMutation(ref, args);
+   },
+  };
+  global.fetch = async (_url, options) => {
+   const { statement, draft } = JSON.parse(options.body);
+   assert.equal(draft, true);
+   assert.equal(statement.damageAssessed, 75);
+   assert.equal(statement.damageTotal, 20);
+   return { ok: true, arrayBuffer: async () => Buffer.from('%PDF-1.7\nfixture') };
+  };
+  const preview = await checkout.previewReturned.handler(auditContext, {
+   token: process.env.ADMIN_TOKEN, bookingId: booking._id, actualReturnedAt: at,
+   damageKept: 75, depositKept: 20, damageNote: 'Documented repair costs from the rental inspection.',
+   claimItemKey: 'legacy:0:0', chargeLate: false,
+   inspection: [{ key: 'legacy:0:0', condition: 'issue', details: 'Camera casing damage documented during inspection.', openCase: false }],
+  });
+  assert.equal(preview.financial.damageAssessed, 75);
+  assert.equal(preview.financial.depositRefund, 30);
+  const screen = render(preview);
+  assert.match(screen, /<dt>Damage\/loss assessed<\/dt><dd>£75\.00<\/dd>/, `${version} must show the documented assessment on screen`);
+  assert.match(screen, /<dt>Expected cash deposit refund<\/dt><dd>£30\.00<\/dd>/);
+  assert.doesNotMatch(screen, /Damage from card hold/);
+  if (isAssessmentPolicy) {
+   assert.equal(preview.financial.savedCardLimit, undefined);
+   assert.match(screen, /<dt>Deposit retained for this assessment<\/dt><dd>£20\.00<\/dd>/);
+   assert.match(screen, /<dt>Remaining damage\/loss assessment<\/dt><dd>£55\.00<\/dd>/);
+   assert.match(screen, /itemised notice and separate approval/);
+   assert.doesNotMatch(screen, /Combined saved-card collection limit/);
+  } else {
+   assert.match(screen, /<dt>Combined saved-card collection limit<\/dt><dd>£100\.00<\/dd>/);
+  }
+  assert.equal(booking.returnDecision, undefined);
+ }
+ assert.match(render(holdOnlyReview), /<dt>Damage from card hold<\/dt><dd>£25\.00<\/dd>/, 'A real hold keeps the original hold breakdown');
+ assert.equal(events.length, previewEventsBefore, 'Rendering both cash deposit reviews sends no email or provider write');
+ assert.equal(reads, providerReadsBefore, 'Cash deposit review does not read a non-existent card hold');
+ console.log('PASS rendered settlement preview: £75 assessment, £20 retained, £30 cash refund and £55 remaining under the assessment policy, with legacy deposit limit and card-hold breakdown preserved. Rendering made no finance or email writes.');
  console.log('PASS actual return review and execution: issuer balances, hold/deposit split, midnight late retention, source ownership, frozen inspection, escaped shared email, private PDF, zero preview finance/email/case writes and matching final partial-hold settlement.');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,36 +1,41 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { AVC_MP4_VIDEO_TYPE, VP9_WEBM_VIDEO_TYPE } from "@/lib/filmMedia";
+
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { GafferCall } from "@/components/GafferCall";
 import { IconArrowRight, IconStar } from "@/components/icons";
+import { HeroCategoryCounts, HERO_GEAR_CALLOUTS, heroCalloutLabelStyle, type HeroCategory } from "./HeroCategoryCounts";
 
-type Cat = { name: string; count: number };
 type Rating = { ratingValue: number; reviewCountLabel: string };
 const STARTUP_PLAYBACK_TIMEOUT_MS = 8000;
 
-/**
- * Minimal gear callouts, mapped to the kit in the opening room frame.
- * Coords are in the video's 1600x900 space; the SVG uses
- * preserveAspectRatio="xMidYMid slice" so lines/dots track the object-cover
- * crop. Labels are drop-shadowed text (no box) for a light HUD feel.
- */
-const CALLOUTS: {
-  cat: string;
-  unit: string;
-  dot: [number, number];
-  label: [number, number]; // text anchor (top-left of the accent bar)
-  from: [number, number]; // where the connector line meets the label
-}[] = [
-  // dots point at the real kit in clip 1's opening (1600x900 video space):
-  // camera->ARRI body, lighting->DB CINEMA neon, lenses->flight case, audio->boom mic
-  { cat: "Cameras", unit: "bodies", dot: [540, 250], label: [150, 150], from: [170, 162] },
-  { cat: "Lenses", unit: "lenses", dot: [250, 560], label: [110, 628], from: [140, 616] },
-  { cat: "Lighting", unit: "fixtures", dot: [955, 135], label: [1235, 250], from: [1225, 262] },
-  { cat: "Audio", unit: "kits", dot: [1455, 420], label: [1245, 662], from: [1270, 650] },
-];
+function unsupportedPlayback(error: unknown): boolean {
+  return !!error && typeof error === "object" && (
+    ("name" in error && error.name === "NotSupportedError") ||
+    ("code" in error && error.code === 4) // MEDIA_ERR_SRC_NOT_SUPPORTED
+  );
+}
 
-export function HeroCinematic({ categories, rating }: { categories: Cat[]; rating: Rating }) {
+function FilmSources({ clip }: { clip: "intro" | "intro2" | "loop" }) {
+  const renditions = [
+    { suffix: "", media: "(min-width: 769px)" },
+    { suffix: "-mobile-portrait", media: "(max-width: 768px) and (orientation: portrait)" },
+    { suffix: "-mobile" },
+  ];
+  return renditions.flatMap(({ suffix, media }) => {
+    const path = `/${clip}${suffix}`;
+    return [
+      <source key={`${path}.mp4`} src={`${path}.mp4`} type={AVC_MP4_VIDEO_TYPE} media={media} />,
+      <source key={`${path}.webm`} src={`${path}.webm`} type={VP9_WEBM_VIDEO_TYPE} media={media} />,
+    ];
+  });
+}
+
+export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
+  categories?: HeroCategory[]; categoryCallouts?: ReactNode; rating: Rating;
+}) {
   const c1Ref = useRef<HTMLVideoElement>(null);
   const c2Ref = useRef<HTMLVideoElement>(null);
   const loopRef = useRef<HTMLVideoElement>(null);
@@ -43,14 +48,8 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
   const [phase, setPhase] = useState<"c1" | "c2" | "loop">("c1");
   const [reduce, setReduce] = useState(false);
   const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const [firstShotReady, setFirstShotReady] = useState(false);
   const [mobile, setMobile] = useState(false);
-  const [mobileCtaReady, setMobileCtaReady] = useState(false);
-  const [desktopCtaReady, setDesktopCtaReady] = useState(false);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDesktopCtaReady(true), 650);
-    return () => window.clearTimeout(timer);
-  }, []);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 768px)");
@@ -59,14 +58,6 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-
-  useEffect(() => {
-    if (!mobile) {
-      setMobileCtaReady(false);
-      return;
-    }
-    setMobileCtaReady(true);
-  }, [mobile]);
 
   useEffect(() => {
     const c1 = c1Ref.current;
@@ -100,10 +91,10 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         if (!playbackStartedRef.current) failPlayback();
       }, STARTUP_PLAYBACK_TIMEOUT_MS);
     };
-    const failPlayback = () => {
+    const failPlayback = (error?: unknown) => {
       clearStartupWatchdog();
       clearStallWatchdog();
-      setPlaybackBlocked(true);
+      setPlaybackBlocked(!unsupportedPlayback(error));
       setReduce(true);
     };
     const playbackStarted = (event: Event) => {
@@ -119,6 +110,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         setReduce(true);
         return;
       }
+      if (event.currentTarget === c1) setFirstShotReady(true);
       setPlaybackBlocked(false);
       setReduce(false);
     };
@@ -168,7 +160,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       // On a slow connection `play()` can wait for enough data to decode.
       armStartupWatchdog();
       activeVideoRef.current = c2;
-      void c2.play().then(() => { if (activeVideoRef.current === c2) setPhase("c2"); }).catch(() => { if (activeVideoRef.current === c2) failPlayback(); });
+      void c2.play().then(() => { if (activeVideoRef.current === c2) setPhase("c2"); }).catch(error => { if (activeVideoRef.current === c2) failPlayback(error); });
       if (!loopQueued) {
         loopQueued = true;
         loopV.preload = "auto";
@@ -184,7 +176,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       // The same buffer-safe handoff applies to the final looping shot.
       armStartupWatchdog();
       activeVideoRef.current = loopV;
-      void loopV.play().then(() => { if (activeVideoRef.current === loopV) setPhase("loop"); }).catch(() => { if (activeVideoRef.current === loopV) failPlayback(); });
+      void loopV.play().then(() => { if (activeVideoRef.current === loopV) setPhase("loop"); }).catch(error => { if (activeVideoRef.current === loopV) failPlayback(error); });
     };
     c1.addEventListener("timeupdate", onTime);
     c1.addEventListener("ended", toC2);
@@ -192,7 +184,10 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     c1.addEventListener("playing", playbackStarted);
     c2.addEventListener("playing", playbackStarted);
     loopV.addEventListener("playing", playbackStarted);
-    const onVideoError = (event: Event) => { if (event.currentTarget === activeVideoRef.current) failPlayback(); };
+    const onVideoError = (event: Event) => {
+      const current = activeVideoRef.current;
+      if (current && event.currentTarget === current) failPlayback(current.error);
+    };
     c1.addEventListener("error", onVideoError);
     c2.addEventListener("error", onVideoError);
     loopV.addEventListener("error", onVideoError);
@@ -209,7 +204,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
       pauseForReducedMotion();
     } else {
       armStartupWatchdog();
-      void c1.play().catch(() => { if (activeVideoRef.current === c1 && !playbackStartedRef.current) failPlayback(); }); // autoplay blocked -> show an explicit play control
+      void c1.play().catch(error => { if (activeVideoRef.current === c1 && !playbackStartedRef.current) failPlayback(error); });
     }
     return () => {
       c1.removeEventListener("timeupdate", onTime);
@@ -251,9 +246,9 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         if (activeVideoRef.current !== video || window.matchMedia("(prefers-reduced-motion: reduce)").matches && !userRequestedFilm.current) return;
         setPlaybackBlocked(false);
         setReduce(false);
-      }).catch(() => {
+      }).catch(error => {
         if (activeVideoRef.current !== video || playbackStartedRef.current) return;
-        setPlaybackBlocked(true);
+        setPlaybackBlocked(!unsupportedPlayback(error));
         setReduce(true);
       });
     };
@@ -288,34 +283,36 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
     first.muted = true;
     first.playsInline = true;
     if (first.ended && first.readyState >= 2) first.currentTime = 0;
+    setFirstShotReady(false);
     setPhase("c1");
     setT(0);
     setReduce(false);
     setPlaybackBlocked(false);
-    void first.play().catch(() => {
+    void first.play().catch(error => {
       if (activeVideoRef.current !== first || playbackStartedRef.current) return;
+      if (startupWatchdogRef.current !== null) window.clearTimeout(startupWatchdogRef.current);
+      startupWatchdogRef.current = null;
       setReduce(true);
-      setPlaybackBlocked(true);
+      setPlaybackBlocked(!unsupportedPlayback(error));
     });
   };
 
-  const gearVisible = !reduce && phase === "c1" && t > 0.5 && t < 4.6;
-  const ctaVisible = reduce || phase !== "c1" || t > (mobile ? 0.4 : 0) || (mobile ? mobileCtaReady : desktopCtaReady);
-  const ctaTransition = mobile
-    ? "opacity .7s cubic-bezier(0.16,1,0.3,1), transform .7s cubic-bezier(0.16,1,0.3,1)"
-    : "opacity 1s cubic-bezier(0.16,1,0.3,1), transform 1s cubic-bezier(0.16,1,0.3,1)";
-  const countBy = new Map(categories.map((c) => [c.name, c.count]));
+  const stillOnTop = reduce || !firstShotReady;
+  const gearVisible = !stillOnTop && phase === "c1" && t > 0.5 && t < 4.6;
 
   return (
     <>
-      {/* persistent cinematic still under everything — if a clip can't paint
-          (iOS decoder/buffer hiccup) the hero falls back to this, never black */}
+      {/* Keep the native player eligible for autoplay without letting an
+          unready video surface cover the still. Once playback starts the
+          same still stays behind the crossfading clips. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
         src="/intro-poster.jpg"
+        fetchPriority="high"
         alt=""
         aria-hidden
-        className="absolute inset-0 h-full w-full object-cover object-center"
+        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+        style={{ zIndex: stillOnTop ? 1 : undefined }}
       />
       {/* Keep the previous frame visible until each next clip can play. */}
       <video
@@ -333,10 +330,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         tabIndex={-1}
         aria-hidden
       >
-        <source src="/intro.mp4" type="video/mp4" media="(min-width: 769px)" />
-        <source src="/intro-mobile-portrait.mp4" type="video/mp4" media="(max-width: 768px) and (orientation: portrait)" />
-        <source src="/intro.mp4" type="video/mp4" media="(orientation: landscape)" />
-        <source src="/intro-mobile.mp4" type="video/mp4" />
+        <FilmSources clip="intro" />
       </video>
       <video
         ref={c2Ref}
@@ -350,9 +344,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         tabIndex={-1}
         aria-hidden
       >
-        <source src="/intro2.mp4" type="video/mp4" media="(min-width: 769px)" />
-        <source src="/intro2-mobile-portrait.mp4" type="video/mp4" media="(max-width: 768px) and (orientation: portrait)" />
-        <source src="/intro2-mobile.mp4" type="video/mp4" />
+        <FilmSources clip="intro2" />
       </video>
       <video
         ref={loopRef}
@@ -367,16 +359,14 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         tabIndex={-1}
         aria-hidden
       >
-        <source src="/loop.mp4" type="video/mp4" media="(min-width: 769px)" />
-        <source src="/loop-mobile-portrait.mp4" type="video/mp4" media="(max-width: 768px) and (orientation: portrait)" />
-        <source src="/loop-mobile.mp4" type="video/mp4" />
+        <FilmSources clip="loop" />
       </video>
 
-      {/* legibility scrim — strongest once the CTA is up */}
+      {/* Keep the booking actions legible on the poster and through all three shots. */}
       <div
-        className="pointer-events-none absolute inset-0 transition-opacity duration-700"
+        className="pointer-events-none absolute inset-0"
         style={{
-          opacity: ctaVisible ? 1 : 0.4,
+          zIndex: 2,
           background:
             "radial-gradient(ellipse at 50% 64%, rgba(5,5,10,0.08) 0%, rgba(5,5,10,0.5) 66%, rgba(5,5,10,0.86) 100%)",
         }}
@@ -404,7 +394,11 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         className="hero-gear-callouts pointer-events-none absolute inset-0 hidden h-full w-full transition-opacity duration-[900ms] min-[1024px]:block"
         viewBox="0 0 1600 900"
         preserveAspectRatio="xMidYMid slice"
-        style={{ opacity: gearVisible ? 1 : 0, zIndex: 6, color: "var(--color-accent-400)" }}
+        style={{
+          opacity: gearVisible ? 1 : 0, zIndex: 6, color: "var(--color-accent-400)",
+          "--hero-callout-opacity": gearVisible ? 1 : 0,
+          "--hero-callout-transform": gearVisible ? "translateY(0)" : "translateY(9px)",
+        } as CSSProperties}
         aria-hidden
       >
         <defs>
@@ -412,8 +406,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
             <feDropShadow dx="0" dy="1" stdDeviation="3" floodColor="#000" floodOpacity="0.95" />
           </filter>
         </defs>
-        {CALLOUTS.map((c, i) => {
-          const count = countBy.get(c.cat) ?? 0;
+        {HERO_GEAR_CALLOUTS.map((c, i) => {
           const delay = `${i * 0.13}s`;
           const [lx, ly] = c.label;
           return (
@@ -446,13 +439,7 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
               />
               <g
                 filter="url(#hudShadow)"
-                style={{
-                  opacity: gearVisible ? 1 : 0,
-                  transform: gearVisible ? "translateY(0)" : "translateY(9px)",
-                  transition:
-                    "opacity .65s cubic-bezier(0.16,1,0.3,1), transform .65s cubic-bezier(0.16,1,0.3,1)",
-                  transitionDelay: `calc(${delay} + .16s)`,
-                }}
+                style={heroCalloutLabelStyle(i)}
               >
                 {/* slim accent tick */}
                 <rect x={lx - 12} y={ly - 4} width={2} height={42} fill="currentColor" opacity={0.8} />
@@ -467,56 +454,35 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
                 >
                   {c.cat.toUpperCase()}
                 </text>
-                <text
-                  x={lx}
-                  y={ly + 33}
-                  fill="currentColor"
-                  fontSize={14}
-                  letterSpacing={1}
-                  style={{ fontFamily: "var(--font-mono, monospace)" }}
-                >
-                  {count}+ {c.unit}
-                </text>
               </g>
             </g>
           );
         })}
+        {categoryCallouts ?? <HeroCategoryCounts categories={categories} />}
       </svg>
 
-      {/* ── catchphrase + CTA (fades in under the logo) ── */}
+      {/* The booking links are usable while the browser is still loading scripts and video. */}
       <h1 className="sr-only">
         Camera Hire in London — rent cinema cameras, lenses, lighting, audio and drones from Db Cinema Rentals
       </h1>
       <div
         className="absolute inset-x-0 bottom-[4%] z-20 flex flex-col items-center px-3 text-center sm:bottom-[5%] sm:px-6"
-        style={{ pointerEvents: ctaVisible ? "auto" : "none" }}
       >
         <p
           className="serif-accent text-[clamp(1.05rem,5vw,1.5rem)] text-white/90 lg:text-5xl"
-          style={{
-            opacity: ctaVisible ? 1 : 0,
-            transform: ctaVisible ? "translateY(0)" : "translateY(26px)",
-            transition: ctaTransition,
-          }}
         >
           the gear that <span className="gradient-text">makes the shot.</span>
         </p>
         <div
           className="mt-3 grid w-full max-w-[28rem] grid-cols-[1.15fr_1fr] items-center justify-items-stretch gap-2 sm:mt-4 sm:flex sm:w-auto sm:max-w-none sm:justify-center sm:gap-2.5 lg:mt-6 lg:gap-3"
-          style={{
-            opacity: ctaVisible ? 1 : 0,
-            transform: ctaVisible ? "translateY(0)" : "translateY(26px)",
-            transition: ctaTransition,
-            transitionDelay: mobile ? "0.1s" : "0.24s",
-          }}
         >
           {/* all three are the same frosted material, and none of them move:
               no magnetic lean over the footage, just light and colour */}
-          <Link href="/gear" className="btn-glass btn-glass-accent min-h-11 w-full justify-center whitespace-nowrap px-2 py-2 text-xs sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm lg:px-8 lg:py-3 lg:text-base">
+          <Link href="/gear" prefetch={false} className="btn-glass btn-glass-accent min-h-11 w-full justify-center whitespace-nowrap px-2 py-2 text-xs sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm lg:px-8 lg:py-3 lg:text-base">
             Book rental gear
             <IconArrowRight className="h-4 w-4" />
           </Link>
-          <Link href="/how-it-works" className="btn-glass min-h-11 w-full justify-center whitespace-nowrap px-2 py-2 text-xs sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm lg:px-8 lg:py-3 lg:text-base">
+          <Link href="/how-it-works" prefetch={false} className="btn-glass min-h-11 w-full justify-center whitespace-nowrap px-2 py-2 text-xs sm:w-auto sm:px-5 sm:py-2.5 sm:text-sm lg:px-8 lg:py-3 lg:text-base">
             How it works
           </Link>
           {/* straight into a live voice call with Gaffer */}
@@ -529,8 +495,8 @@ export function HeroCinematic({ categories, rating }: { categories: Cat[]; ratin
         <Link
           href="/#reviews"
           data-testid="hero-review-link"
+          prefetch={false}
           className="mt-1.5 inline-flex items-center justify-center gap-1.5 px-2 py-0.5 text-[11px] text-white/70 transition-colors hover:text-white"
-          style={{ opacity: ctaVisible ? 1 : 0, transition: ctaTransition }}
           aria-label={`Rated ${rating.ratingValue.toFixed(2)} out of 5 from ${rating.reviewCountLabel} renter reviews; read all reviews`}
         >
           <span className="inline-flex gap-0.5 text-accent-300" aria-hidden="true">

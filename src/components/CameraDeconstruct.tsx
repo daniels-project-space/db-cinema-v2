@@ -1,5 +1,7 @@
 "use client";
 
+import { AVC_MP4_VIDEO_TYPE, VP9_WEBM_VIDEO_TYPE } from "@/lib/filmMedia";
+
 import { useEffect, useRef } from "react";
 
 /**
@@ -232,14 +234,16 @@ export function CameraDeconstruct() {
             ref={videoRef}
             className="h-full w-full object-contain object-center lg:object-cover"
             style={{ mixBlendMode: "screen" }}
-            src="/arri-deconstruct.mp4"
             poster="/arri-deconstruct-poster.jpg"
             muted
             playsInline
             preload="none"
             tabIndex={-1}
             aria-hidden
-          />
+          >
+            <source src="/arri-deconstruct.mp4" type={AVC_MP4_VIDEO_TYPE} />
+            <source src="/arri-deconstruct.webm" type={VP9_WEBM_VIDEO_TYPE} />
+          </video>
         </div>
 
         {/* legibility scrims for the edge captions */}

@@ -24,7 +24,7 @@ import {
   restoreMembershipSelection,
   type MembershipSelection,
 } from "../../../shared/membershipSelection";
-import { getSessionId } from "@/lib/session";
+import { trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
 import { trackAddToCart } from "@/lib/analytics";
 import { switchCartSet, addCartReplacement, cartReplacementSnapshot, assertReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { planCartAdditions } from "../../../shared/cartAdditions";
@@ -789,13 +789,12 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setToast(additions.length === 1 ? `${additions[0].title.slice(0, 40)} added to your kit` : `${additions.length} items added to your kit`);
       for (const item of additions) {
         trackAddToCart({ item_id: item.listingId, item_name: item.title, price: item.total, quantity: 1, rental_days: item.days });
-        track({
+        void trackFirstPartyEvent(track, {
           type: "add_to_cart",
           path: item.slug,
           listingId: item.listingId,
           title: item.title,
           qty: 1,
-          sessionId: getSessionId(),
         }).catch(() => {});
       }
       return true;

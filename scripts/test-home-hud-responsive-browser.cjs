@@ -170,49 +170,55 @@ const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     assert.equal(desktopMenuLayout.footerVisible, true, "The desktop menu footer remains visible");
     fs.writeFileSync("/tmp/dbc-home-menu-1280-after.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
 
-    await client.cmd("Emulation.setDeviceMetricsOverride", {
-      width: 390,
-      height: 844,
-      deviceScaleFactor: 2,
-      mobile: true,
-    });
-    await client.cmd("Page.navigate", {
-      url: (process.env.DBC_TEST_URL || "http://127.0.0.1:41902/").replace(/\/$/, "/admin"),
-    });
-    for (
-      let attempt = 0;
-      attempt < 100 &&
-      !(await client.evaluate(
-        `!![...document.querySelectorAll('a')].find(link => link.textContent.trim() === 'Owner login')`,
-      ));
-      attempt++
-    ) {
-      await delay(100);
+    for (const width of [320, 390, 430]) {
+      await client.cmd("Emulation.setDeviceMetricsOverride", {
+        width,
+        height: 844,
+        deviceScaleFactor: 2,
+        mobile: true,
+      });
+      const home = new URL("/", process.env.DBC_TEST_URL || "http://127.0.0.1:41902/");
+      await client.cmd("Page.navigate", { url: home.href });
+      const ownerLoginSelector = 'footer a[href="/admin"]';
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const displayed = await client.evaluate(`(() => {
+          const link = document.querySelector(${JSON.stringify(ownerLoginSelector)});
+          if (location.pathname !== "/" || !document.title.includes("DB Cinema") || !link?.getBoundingClientRect().height) return false;
+          scrollTo({ top: document.scrollingElement.scrollHeight, behavior: 'instant' });
+          const rect = link.getBoundingClientRect();
+          return rect.top >= 0 && rect.bottom <= innerHeight;
+        })()`);
+        if (displayed) break;
+        await delay(100);
+      }
+      const ownerLoginLayout = await client.evaluate(`(() => {
+        const link = document.querySelector(${JSON.stringify(ownerLoginSelector)});
+        const rect = link.getBoundingClientRect();
+        const x = (rect.left + rect.right) / 2;
+        const y = (rect.top + rect.bottom) / 2;
+        return {
+          viewportWidth: document.documentElement.clientWidth,
+          documentWidth: document.documentElement.scrollWidth,
+          size: [rect.width, rect.height],
+          visible: rect.top >= 0 && rect.bottom <= innerHeight,
+          tappable: link.contains(document.elementFromPoint(x, y)),
+          x,
+          y,
+        };
+      })()`);
+      assert.equal(ownerLoginLayout.viewportWidth, width, "The owner login regression uses a phone-sized viewport");
+      assert.equal(ownerLoginLayout.documentWidth, ownerLoginLayout.viewportWidth, "The mobile homepage footer has no horizontal overflow");
+      assert(ownerLoginLayout.visible && ownerLoginLayout.tappable && ownerLoginLayout.size.every(size => size >= 44),
+        `Owner login is fully visible and tappable after the streamed homepage settles: ${JSON.stringify(ownerLoginLayout)}`);
+      fs.writeFileSync(`/tmp/dbc-owner-login-${width}-after.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
+      const { x, y } = ownerLoginLayout;
+      await client.cmd("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
+      await client.cmd("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+      for (let attempt = 0; attempt < 100 && !await client.evaluate(`location.pathname === "/admin" && !!document.querySelector('input[type="password"]')`); attempt++) {
+        await delay(100);
+      }
+      assert.equal(await client.evaluate(`location.pathname === "/admin" && !!document.querySelector('input[type="password"]')`), true, "Tapping the public footer link opens the actual admin login");
     }
-    await client.evaluate(`scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })`);
-    await delay(200);
-    const ownerLoginLayout = await client.evaluate(`(() => {
-      const link = [...document.querySelectorAll('a')].find(item => item.textContent.trim() === 'Owner login');
-      const rect = element => {
-        const value = element.getBoundingClientRect();
-        return { left: value.left, top: value.top, right: value.right, bottom: value.bottom };
-      };
-      const loginRect = rect(link);
-      const launcher = document.querySelector('.launcher');
-      const launcherRect = launcher ? rect(launcher) : null;
-      return {
-        viewportWidth: document.documentElement.clientWidth,
-        documentWidth: document.documentElement.scrollWidth,
-        login: loginRect,
-        visible: loginRect.top >= 0 && loginRect.bottom <= innerHeight,
-        launcherOverlapsLogin: !!launcherRect && launcherRect.left < loginRect.right && launcherRect.right > loginRect.left && launcherRect.top < loginRect.bottom && launcherRect.bottom > loginRect.top,
-      };
-    })()`);
-    assert.equal(ownerLoginLayout.viewportWidth, 390, "The owner login regression uses a phone-sized viewport");
-    assert.equal(ownerLoginLayout.documentWidth, ownerLoginLayout.viewportWidth, "The mobile admin login page has no horizontal overflow");
-    assert.equal(ownerLoginLayout.visible, true, "Owner login remains fully visible at the bottom of the mobile page");
-    assert.equal(ownerLoginLayout.launcherOverlapsLogin, false, "No floating launcher covers the owner login link");
-    fs.writeFileSync("/tmp/dbc-owner-login-390-after.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
     console.log("PASS hero HUD, full-screen menu, mobile owner login, and responsive boundaries at phone, tablet, and desktop widths.");
   } finally {
     client.close();

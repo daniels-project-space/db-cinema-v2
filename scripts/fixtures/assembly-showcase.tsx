@@ -16,6 +16,13 @@ function Fixture() {
   const listings = loading || params.has('empty')
     ? []
     : [listing('camera-low', 'Sony A7 III body', 55), listing('camera-high', 'Sony FX3 body', 180)];
+  if (params.has('comparison') && !loading) {
+    listings.push(
+      { ...listing('pl-camera', 'PL Cinema Camera with lens ready mount', 390), specs: { mount: 'PL', coverage: 'ff' } },
+      { ...listing('zoom', 'Sony GM 24–70mm zoom lens', 35), itemType: 'lens', category: 'Lenses' },
+      { ...listing('mic', 'RØDE Wireless Pro mic', 15), itemType: 'wireless-mic', category: 'Audio' },
+    );
+  }
   (window as any).__setAssemblyLoading = setLoading;
   return <AssemblyShowcase listings={listings as any} loading={loading} />;
 }

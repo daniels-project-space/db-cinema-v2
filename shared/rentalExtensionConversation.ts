@@ -62,24 +62,49 @@ export function requestedExtensionDays(text: string): number | null {
   return durations.length === 1 ? durations[0] : null;
 }
 
+const extensionMonth = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
+const extensionNamedDate = "\\d{1,2}(?:st|nd|rd|th)?\\s+" + extensionMonth + "(?:\\s+\\d{4})?";
+const extensionSupportedDate = "(?:\\d{4}-\\d{2}-\\d{2}|" + extensionNamedDate + ")";
+const extensionDateExpression = new RegExp("\\b(?:" + extensionSupportedDate + "|" + extensionMonth + "\\s+\\d{1,2})\\b", "gi");
+const extensionDatedTarget = new RegExp("(\\b(?:until|till|til|through|to)\\s+)" + extensionSupportedDate + "\\b", "gi");
+const extensionNumericDate = /\b\d{1,2}[\/.]\d{1,2}(?:[\/.]\d{2,4})?\b/;
+const extensionMonths = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+export function hasExplicitExtensionDate(text: string): boolean {
+  return !text.matchAll(extensionDateExpression).next().done || extensionNumericDate.test(text);
+}
+
 export function requestedExtensionDateDays(text: string, ends: number[]): number | null {
   const value = String(text ?? "").trim();
-  const dates = [...value.matchAll(/\b\d{4}-\d{2}-\d{2}\b/g)];
-  if (dates.length !== 1 || !/\b(?:until|till|til|through|to)\s+\d{4}-\d{2}-\d{2}\b/i.test(value) ||
+  const dates = [...value.matchAll(extensionDateExpression)];
+  if (dates.length !== 1) return null;
+  const date = dates[0][0];
+  const prefix = value.slice(0, dates[0].index);
+  const suffix = value.slice((dates[0].index ?? 0) + date.length);
+  if (!/\b(?:until|till|til|through|to)\s+$/i.test(prefix) ||
       /\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|today|tomorrow|yesterday)\b/i.test(value) ||
-      /\bor\b/i.test(value.slice((dates[0]?.index ?? 0) + (dates[0]?.[0].length ?? 0))) ||
+      /\bor\b/i.test(suffix) || /^\s+\d/.test(suffix) ||
       /\b(?:noon|midnight)\b/i.test(value) ||
-      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}\b/i.test(value) ||
-      /\b\d{1,2}[\/.]\d{1,2}(?:[\/.]\d{2,4})?\b/.test(value) ||
+      extensionNumericDate.test(value) ||
       /\b\d{1,2}\s*(?:am|pm)\b/i.test(value) ||
       /\b(?:at|before|after)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/i.test(value) ||
       /\b\d{1,2}:\d{2}\b/.test(value) || hasFractionalDuration(value) || hasSubdayDuration(value) || hasNegativeDuration(value) || hasUncertainDuration(value) || extensionDurations(value).length > 0 || !ends.length) return null;
-  const date = dates[0][0];
-  const destination = Date.parse(`${date}T00:00:00.000Z`);
-  if (!Number.isFinite(destination) || new Date(destination).toISOString().slice(0, 10) !== date ||
-      !ends.every(end => Number.isSafeInteger(end) && end % 86400000 === 0 && end === ends[0])) return null;
-  const days = (destination - ends[0]) / 86400000;
-  return Number.isSafeInteger(days) && days >= 1 && days <= 30 ? days : null;
+  if (!ends.every(end => Number.isSafeInteger(end) && end % 86400000 === 0 && end === ends[0])) return null;
+  const originalYear = new Date(ends[0]).getUTCFullYear();
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  const named = /^(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+)(?:\s+(\d{4}))?$/i.exec(date);
+  if (!iso && !named) return null;
+  const day = Number(iso?.[3] ?? named?.[1]);
+  const month = iso ? Number(iso[2]) - 1 : extensionMonths.indexOf(named![2].slice(0, 3).toLowerCase());
+  const specifiedYear = iso?.[1] ?? named?.[3];
+  const years = specifiedYear ? [Number(specifiedYear)] : [originalYear, originalYear + 1];
+  for (const year of years) {
+    const destination = new Date(Date.UTC(year, month, day));
+    if (destination.getUTCFullYear() !== year || destination.getUTCMonth() !== month || destination.getUTCDate() !== day) continue;
+    const days = (destination.getTime() - ends[0]) / 86400000;
+    if (Number.isSafeInteger(days) && days >= 1 && days <= 30) return days;
+  }
+  return null;
 }
 
 export function isKeepRentalExtensionIntent(text: string): boolean {
@@ -151,7 +176,7 @@ export function rentalExtensionItemSelection(
   text: string,
   items: Array<{ index: number; title: string; slug?: string | null }>,
 ): RentalExtensionItemSelection {
-  text = text.replace(/\bfx[\s-]+(?=\d)/gi, "fx");
+  text = text.replace(/\bfx[\s-]+(?=\d)/gi, "fx").replace(extensionDatedTarget, "$1");
   const requestedModels = [...new Set(equipmentModelTokens(text))];
   const bookedModels = new Set(items.flatMap(item => equipmentModelTokens(`${item.title} ${item.slug ?? ""}`)));
   if (requestedModels.some(model => !bookedModels.has(model))) return { kind: "clarify", titles: [] };

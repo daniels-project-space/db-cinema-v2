@@ -18,7 +18,7 @@ setMock("ai", { generateObject: async options => { modelOptions = options; retur
 const { gafferReply } = load("convex/gaffer.ts");
 
 (async () => {
-  const db = { query(table) { let rows = [...(tables.get(table) ?? [])]; const range = { search(key, value) { rows = rows.filter(row => String(row[key] ?? "").toLowerCase().includes(value.toLowerCase())); return range; }, eq(key, value) { rows = rows.filter(row => row[key] === value); return range; } }; const query = { withSearchIndex(_name, fn) { fn(range); return query; }, withIndex(_name, fn) { fn(range); return query; }, order() { return query; }, async take(limit) { assert.equal(limit, 40, "Candidate reads stay bounded"); return rows.slice(0, limit); } }; return query; } };
+  const db = { query(table) { let rows = [...(tables.get(table) ?? [])]; const range = { search(key, value) { rows = rows.filter(row => String(key === "copyReview.sourceTitle" ? row.copyReview?.sourceTitle ?? "" : row[key] ?? "").toLowerCase().includes(value.toLowerCase())); return range; }, eq(key, value) { rows = rows.filter(row => row[key] === value); return range; } }; const query = { withSearchIndex(name, fn) { assert(["search_title", "search_source_title"].includes(name), "Candidates are read using title indexes"); fn(range); return query; }, withIndex(_name, fn) { fn(range); return query; }, order() { return query; }, async take(limit) { assert.equal(limit, 40, "Candidate reads stay bounded"); return rows.slice(0, limit); } }; return query; } };
   assert.deepEqual(gafferCatalogIntent("Do you have an FX3 camera to hire?"), { category: "Cameras", search: "fx3" });
   assert.deepEqual(gafferCatalogIntent("Do you have a Sony FX3 camera to hire?"), { category: "Cameras", search: "fx3" }, "Specific model beats the preceding brand");
   assert.deepEqual(gafferCatalogIntent("How much is the Sony FX3?"), { search: "fx3" }, "Natural price questions trigger a live catalogue lookup");
@@ -58,6 +58,15 @@ const { gafferReply } = load("convex/gaffer.ts");
   assert.deepEqual((await lookup.handler({ db }, { search: "fx30" })).listings.map(item => item.listingId), ["fx30"], "a separately requested alternative remains discoverable under its own identity");
   assert.deepEqual((await lookup.handler({ db }, { category: "Cameras" })).listings.map(item => item.listingId), ["listing", "fx30", "fx6-comparison"], "browsing alternatives by category is unchanged");
   assert.equal((await lookup.handler({ db }, { search: "nonexistent" })).listings.length, 0);
+  const aliasListing = put("listings", { _id: "fx6-reviewed", active: true, title: "Sony FX-6 Cinema Camera", copyReview: { sourceTitle: "Sony FX6 Studio Package | Search tags: canon venice classicfixture" }, category: "Cameras", slug: "sony-fx6-reviewed", marketingOnlySource: "admin", marketingOnly: false, components: [{ inventoryUnitId: "unit", qty: 1 }], pricing: { daily: 70 } });
+  put("listings", { _id: "fx6-keyword-only", active: true, title: "Sony FX3 Camera | Search tags: FX6 Venice Canon", category: "Cameras", slug: "sony-fx3-keywords", marketingOnlySource: "admin", marketingOnly: false, components: [{ inventoryUnitId: "unit", qty: 1 }], pricing: { daily: 48 } });
+  put("listings", { _id: "fx6-open-comparison", active: true, title: "Sony A7 III Camera like the FX6", category: "Cameras", slug: "sony-a7-fx6-comparison", marketingOnlySource: "admin", marketingOnly: false, components: [{ inventoryUnitId: "unit", qty: 1 }], pricing: { daily: 48 } });
+  const aliasResult = await lookup.handler({ db }, { category: "Cameras", search: "fx6" });
+  assert.deepEqual(aliasResult.listings.map(item => item.listingId), ["fx6-comparison", aliasListing._id], "FX-6 is found from an alias index candidate whose canonical model also verifies FX6");
+  assert.equal(aliasResult.listings[1].title, aliasListing.title, "The offer shows the reviewed title rather than the matched alias");
+  for (const search of ["canon", "venice", "classicfixture"]) {
+    assert.deepEqual((await lookup.handler({ db }, { search })).listings, [], "Only the current title can prove a requested brand or model");
+  }
   const verifiedListing = tables.get("listings").find(row => row._id === "listing");
   verifiedListing.inventoryFacts = { version: 1, owned: true, reviewRequired: false, contents: ["FX3 body", "Battery"], optionalContents: [] };
   const verifiedResult = await lookup.handler({ db }, { category: "Cameras", search: "fx3" });
@@ -331,17 +340,60 @@ const { gafferReply } = load("convex/gaffer.ts");
   global.fetch = async (_url, options) => {
     assert.equal(JSON.parse(options.body).bookingId, "booking");
     assert.equal(JSON.parse(options.body).latestRenterId, undefined, "internal message IDs never leave the scoped action");
-    return new Response(JSON.stringify({ generation: 0, enquiry: { timed: true, stockVerified: true, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00", days: 1, requests: [{ lines: [{ listingId: "alternative", alternative: true }] }] }, cards: [{ item: { listingId: "alternative", title: "Sony FX6 camera", slug: "sony-fx6", total: 70, perDay: 70, availableUnits: 1, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00" } }] }), { status: 200 });
+    return new Response(JSON.stringify({ generation: 0, enquiry: { timed: true, stockVerified: true, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00", days: 1, requests: [{ lines: [{ listingId: "listing", alternative: false }, { listingId: "alternative", alternative: true }] }] }, cards: [
+      { item: { listingId: "listing", title: "Sony FX3 camera", slug: "sony-fx3", total: 60, perDay: 60, availableUnits: 1, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00" } },
+      { item: { listingId: "alternative", title: "Sony FX6 camera", slug: "sony-fx6", total: 70, perDay: 70, availableUnits: 1, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00" } },
+    ] }), { status: 200 });
   };
   calls.length = 0;
   await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
   const plannedPost = calls.find(call => call.ref === "chat._postBot");
-  assert.equal(plannedPost.args.meta.catalogueItems[0].listingId, "alternative", "the scoped planner result reaches the rental chat as a real listing card");
+  assert.deepEqual(plannedPost.args.meta.catalogueItems.map((item) => [item.listingId, item.optionType]), [["listing", "requested"], ["alternative", "alternative"]], "available requested gear and substitutes reach the chat as separately labelled listing cards");
   assert.equal(plannedPost.args.replyEvidence, "fixture-evidence", "planner posts carry the authoritative booking-state snapshot");
+  assert.match(plannedPost.args.text, /team must approve.*existing rental stays unchanged until then/i);
+  assert.match(plannedPost.args.text, /Current return deadlines: Sony FX3 camera due 1 Jan 2030 at 17:00 London/, "the original item return deadline is retained in the alternative message");
+  assert.match(plannedPost.args.text, /Prices are per unit and exclude delivery/);
+  assert.match(plannedPost.args.text, /No payment is taken and stock is not reserved here/);
+
+  const normalPlannerFetch = global.fetch;
+  for (const [field, expected] of [["camera", "How many cameras would you like?"], ["lens", "How many lenses would you like?"]]) {
+    global.fetch = async () => Response.json({
+      generation: 0, enquiry: null, cards: [], quoteClarification: field, reply: "Untrusted remote prose",
+    });
+    plannerContext.messages = facts.messages;
+    calls.length = 0;
+    await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+    const questionPost = calls.find(call => call.ref === "chat._postBot");
+    assert.equal(questionPost.args.text, expected, "the current rental chat posts the application-defined next question");
+    assert.equal(questionPost.args.replyEvidence, "fixture-evidence");
+    assert.equal(questionPost.args.meta, undefined, "a clarification does not display a quote card");
+    facts.messages = [...facts.messages, { sender: "bot", text: expected }, { sender: "renter", text: field === "camera" ? "Two, please." : "One, please." }];
+  }
+  global.fetch = normalPlannerFetch;
+  plannerContext.messages = facts.messages;
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+  assert(calls.find(call => call.ref === "chat._postBot").args.meta.catalogueItems.length, "confirmed quantities return to the same scoped stock planner");
+
+  const mixedFetch = global.fetch;
+  const quoteFor = (requested, alternative) => new Response(JSON.stringify({ generation: 0, enquiry: { timed: true, stockVerified: true, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00", days: 1, requests: [{ lines: [ ...(requested ? [{ listingId: "listing", alternative: false }] : []), ...(alternative ? [{ listingId: "alternative", alternative: true }] : [])] }] }, cards: [ ...(requested ? [{ item: { listingId: "listing", title: "Sony FX3 camera", slug: "sony-fx3", total: 60, perDay: 60, availableUnits: 1, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00" } }] : []), ...(alternative ? [{ item: { listingId: "alternative", title: "Sony FX6 camera", slug: "sony-fx6", total: 70, perDay: 70, availableUnits: 1, start: "2030-01-05", end: "2030-01-05", pickupTime: "10:00", returnTime: "17:00" } }] : [])] }), { status: 200 });
+  global.fetch = async () => quoteFor(true, false);
   facts.messages = [...originalMessages, { sender: "renter", text: "Please find alternatives" }];
   calls.length = 0;
   await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
-  assert.equal(calls.find(call => call.ref === "chat._postBot").args.meta.catalogueItems[0].listingId, "alternative", "a direct natural-language request reaches the authenticated planner");
+  assert.match(calls.find(call => call.ref === "chat._postBot").args.text, /requested items are available.*team must approve.*Current return deadlines/);
+  assert.match(calls.find(call => call.ref === "chat._postBot").args.text, /Prices are per unit and exclude delivery/);
+  global.fetch = async () => quoteFor(false, true);
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+  assert.match(calls.find(call => call.ref === "chat._postBot").args.text, /alternatives are options.*team must approve.*Current return deadlines/);
+  assert.match(calls.find(call => call.ref === "chat._postBot").args.text, /Prices are per unit and exclude delivery/);
+  global.fetch = mixedFetch;
+  facts.messages = [...originalMessages, { sender: "renter", text: "Please find alternatives" }];
+  facts.messages = [...originalMessages, { sender: "renter", text: "Please find alternatives" }];
+  calls.length = 0;
+  await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
+  assert(calls.find(call => call.ref === "chat._postBot").args.meta.catalogueItems.some((item) => item.listingId === "alternative" && item.optionType === "alternative"), "a direct natural-language request reaches the authenticated planner with role labels");
   const budgetFetch = global.fetch;
   facts.messages = [...originalMessages, { sender: "renter", text: "Please find alternatives under £50 per day" }];
   plannerContext.messages = facts.messages;
@@ -351,7 +403,7 @@ const { gafferReply } = load("convex/gaffer.ts");
   };
   calls.length = 0;
   await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
-  assert.equal(calls.find(call => call.ref === "chat._postBot").args.meta.catalogueItems[0].listingId, "alternative", "budget-qualified requests reach the scoped planner");
+  assert(calls.find(call => call.ref === "chat._postBot").args.meta.catalogueItems.some((item) => item.listingId === "alternative" && item.optionType === "alternative"), "budget-qualified requests reach the scoped planner with role labels");
   global.fetch = budgetFetch;
   facts.messages = [...originalMessages, { sender: "bot", text: "Would you like delivery or alternatives?" }, { sender: "renter", text: "Yes" }];
   calls.length = 0;
@@ -372,7 +424,7 @@ const { gafferReply } = load("convex/gaffer.ts");
   await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });
   assert(!calls.some(call => call.ref === "chat._gafferRentalPlannerContext"), "a missing state snapshot cannot produce planner cards");
   facts.replyEvidence = "fixture-evidence";
-  assert.match(plannedPost.args.text, /not changes to your existing rental.*team approval/i);
+  assert.match(plannedPost.args.text, /team must approve.*existing rental stays unchanged until then.*Current return deadlines/i);
   plannerContext.generation = 1;
   calls.length = 0;
   await gafferReply.handler(ctx, { accountId: "account", bookingId: "booking", messageId: "message" });

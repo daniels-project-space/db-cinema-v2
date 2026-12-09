@@ -15,24 +15,40 @@ const intro = v.union(v.literal("trial"), v.literal("credit"), v.literal("none")
 
 /** Convex serializes these transactions: two tabs cannot open two subscriptions. */
 export const reserveCheckout = internalMutation({
-  args: { accountId: v.id("accounts"), tier: v.string(), intro, requestId: v.string(), termsVersion: v.string() },
+  args: { accountId: v.id("accounts"), tier: v.string(), intro, requestId: v.string(), termsVersion: v.string(), standaloneCheckout: v.optional(v.boolean()) },
   handler: async (ctx, a) => {
     if (!tierByKey(a.tier)) throw Error("Unknown membership plan.");
     if (a.termsVersion !== MEMBERSHIP_TERMS_VERSION) throw Error("Accept the current membership terms.");
     const account = await ctx.db.get(a.accountId);
     if (!account) throw Error("Please sign in again.");
     const rows = await ctx.db.query("membership_checkouts").withIndex("by_account", q => q.eq("accountId", a.accountId)).collect();
+    const retry = a.standaloneCheckout ? rows.find(r => r.requestId === a.requestId) : undefined;
+    if (retry) {
+      if (retry.bookingId || retry.standaloneCheckout === false || retry.tier !== a.tier || retry.intro !== a.intro || retry.termsVersion !== a.termsVersion)
+        throw Error("This checkout does not match your membership selection.");
+      return retry;
+    }
     const existing = rows.find(r => ["creating", "open"].includes(r.state) && r.expiresAt > Date.now());
     if (existing) {
-      if (existing.requestId === a.requestId && existing.tier === a.tier && existing.intro === a.intro) return existing;
+      const standalone = existing.standaloneCheckout || (existing.standaloneCheckout === undefined && !existing.bookingId && !!existing.sessionId);
+      if (a.standaloneCheckout && standalone && existing.tier === a.tier && existing.intro === a.intro && existing.termsVersion === a.termsVersion)
+        return existing;
+      if (!existing.standaloneCheckout && existing.requestId === a.requestId && existing.tier === a.tier && existing.intro === a.intro) return existing;
       throw Error("You already have a membership checkout open. Complete it or wait for it to expire.");
     }
+    // Older standalone attempts predate the discriminator and saved Stripe parameters.
+    // A provider Session can exist before its ID is bound to the local reservation.
+    const unresolved = rows.find(r => !r.bookingId && ["creating", "open"].includes(r.state) && (
+      r.standaloneCheckout === true && (r.sessionId || r.sessionParams) ||
+      r.standaloneCheckout === undefined && (r.sessionId || account.stripeCustomerId)
+    ));
+    if (unresolved) return { ...unresolved, reconcileStandaloneBeforeContinuing: true as const };
     if (a.intro === "credit") throw Error("The welcome credit offer is no longer available. Choose the free first week or start a paid membership.");
     if (account.membershipActive || account.stripeSubscriptionId && !["canceled", "incomplete_expired"].includes(account.membershipStatus ?? ""))
       throw Error("Manage your existing membership in account settings.");
     if (a.intro !== "none" && account.membershipIntroUsed) throw Error("The introductory offer is available once per customer.");
     const id = await ctx.db.insert("membership_checkouts", {
-      ...a, createdAt: Date.now(), expiresAt: Date.now() + 35 * 60_000, state: "creating", consentAt: Date.now(),
+      ...a, standaloneCheckout: a.standaloneCheckout ?? false, createdAt: Date.now(), expiresAt: Date.now() + 35 * 60_000, state: "creating", consentAt: Date.now(),
     });
     return (await ctx.db.get(id))!;
   },
@@ -218,6 +234,30 @@ export const byRequest = internalQuery({
 export const saveSessionParams = internalMutation({
  args:{id:v.id("membership_checkouts"),bookingId:v.id("bookings"),sessionParams:v.string()},
  handler:async(ctx,a)=>{const row=await ctx.db.get(a.id);if(!row||row.state!=="creating")throw Error("Membership checkout is no longer being prepared.");if(row.sessionParams&&row.sessionParams!==a.sessionParams)throw Error("Membership checkout has already been prepared.");await ctx.db.patch(a.id,{bookingId:a.bookingId,sessionParams:a.sessionParams});}
+});
+
+export const saveStandaloneSessionParams = internalMutation({
+  args: { id: v.id("membership_checkouts"), sessionParams: v.string() },
+  handler: async (ctx, { id, sessionParams }) => {
+    const row = await ctx.db.get(id);
+    if (!row?.standaloneCheckout || row.bookingId) throw Error("This is not a standalone membership checkout.");
+    if (row.state === "expired") throw Error("This membership checkout has expired.");
+    if (row.sessionParams) return row.sessionParams;
+    if (row.state !== "creating" || row.sessionId || row.expiresAt <= Date.now())
+      throw Error("This membership checkout is no longer being prepared.");
+    await ctx.db.patch(id, { sessionParams });
+    return sessionParams;
+  },
+});
+
+export const closeStandaloneCheckout = internalMutation({
+  args: { id: v.id("membership_checkouts"), sessionId: v.optional(v.string()) },
+  handler: async (ctx, { id, sessionId }) => {
+    const row = await ctx.db.get(id);
+    if (!row || row.bookingId || row.standaloneCheckout === false || row.state === "complete" || row.sessionId !== sessionId)
+      throw Error("This membership checkout changed while it was being checked.");
+    await ctx.db.patch(id, { state: "expired" });
+  },
 });
 
 export const revokeRefundedInvoice = internalMutation({

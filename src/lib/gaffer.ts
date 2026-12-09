@@ -8,8 +8,8 @@ import { dayMs, londonDateIso } from "@/lib/dates";
 import { lensScore, bestCompat, parseMounts } from "@/lib/mount";
 import { rentalDateLabel } from "../../shared/rentalDateLabel";
 import { listingImageSources } from "../../shared/listingImages";
-import { buildGafferMembershipContext, buildGafferRenterBookingFacts, focusGafferRenterBookings, gafferHandoverDisclosureReady, gafferIsRenterHistoryQuestion, gafferNeedsRenterBookingContext, hasExplicitGafferRentalReference, selectGafferRenterBooking } from "../../shared/gafferBookingContext";
-import { redactPickupDisclosureText } from "../../shared/pickupLocation";
+import { buildGafferMembershipContext, buildGafferRenterBookingFacts, focusGafferRenterBookings, gafferBookedKitQuestion, gafferHandoverDisclosureReady, gafferIsRenterHistoryQuestion, gafferNeedsRenterBookingContext, hasExplicitGafferRentalReference, selectGafferRenterBooking } from "../../shared/gafferBookingContext";
+import { redactRenterHandoverText } from "../../shared/pickupLocation";
 import { cancellationEligibilityRecovery } from "../../shared/gafferCancellationGuidance";
 import { verificationRecovery, verificationFollowUpMessage } from "../../shared/gafferVerificationGuidance";
 import { personalDocumentCheckReply, requestedPersonalDocumentCheck } from "../../shared/gafferVerificationFacts";
@@ -17,7 +17,7 @@ import { explicitlyRequestsHuman, requiresImmediateNonCancellationReview, requir
 import { stockReviewRecovery } from "../../shared/gafferStockReview";
 import { parseRentalExtensionIntent } from "../../shared/rentalExtensionConversation";
 import { faqsForPolicy, type CurrentFaq } from "./currentFaqs";
-import { equipmentModelsMatch, equipmentRequest, equipmentRequestDisplayLabel, equipmentRequestLabel, explicitCategoryQuantities, explicitEquipmentQuantityNearModel, hasUnresolvedAmbiguousQuantityAnswer, normalizeEquipmentName, normalizeEquipmentQuantityAnswers, relativeEquipmentQuantity } from "../../shared/equipmentIdentity";
+import { EQUIPMENT_QUOTE_QUESTIONS, equipmentModelsMatch, equipmentRequest, equipmentRequestDisplayLabel, equipmentRequestLabel, explicitCategoryQuantities, explicitEquipmentQuantityNearModel, normalizeEquipmentName, normalizeEquipmentQuantityAnswers, relativeEquipmentQuantity, unresolvedEquipmentQuoteFields, type EquipmentQuoteField } from "../../shared/equipmentIdentity";
 import { rentalPricingDays } from "../../shared/rentalDuration";
 import { bestBenefit, memberRentalBenefitCandidates } from "../../shared/rentalBenefits";
 import { weekendDays } from "../../shared/membership";
@@ -29,6 +29,7 @@ import { coverageCompat, kitWarnings } from "@/lib/compat";
 import { lensPriority, isCameraSet, isLensSet } from "@/lib/kitRank";
 import { mountOf, coverageOf, deriveItemType, CATEGORY_OF } from "../../convex/lib/taxonomy";
 import { contentsFor, contentsText } from "../../shared/rentalContents";
+import { displayListingTitle } from "../../shared/verifiedRentalCopy";
 import { PICKUP_SLOTS, CONTACT_EMAIL } from "@/lib/site";
 import { alreadySupplied, automaticLens, automaticRecommendation, lensFit, recommendationCompatible, rentableCandidate, unrequestedCameraExtras, type RecommendationItem } from "../../shared/recommendationPolicy";
 import { createTypeListingLoader, type TypeListingLoader } from "./catalogCandidates";
@@ -2279,6 +2280,7 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
   const who = `Customer: ${ctx.customerName}.${ctx.memberName ? ` ${ctx.memberName} membership is active.` : ""}${ctx.memberPct > 0 ? ` Apply their ${ctx.memberPct}% gear discount only where the quote cards show it.` : ""}${ctx.favTitles.length ? ` Saved favourites: ${ctx.favTitles.join(", ")}.` : ""}${ctx.cartTitles.length ? ` Currently in their cart: ${ctx.cartTitles.join(", ")}.` : ""}`;
   const focusedRenterBooking = selectGafferRenterBooking(ctx.renterBookings, history);
   const mayDiscloseHandover = gafferHandoverDisclosureReady(focusedRenterBooking);
+  const safeHandoverText = (value: string) => redactRenterHandoverText(value, focusedRenterBooking, mayDiscloseHandover, "assistant");
   const renterHistoryQuestion = gafferIsRenterHistoryQuestion(lastUser);
   const renterBookingFacts = gafferNeedsRenterBookingContext(history)
     ? buildGafferRenterBookingFacts(focusedRenterBooking ? [focusedRenterBooking] : renterHistoryQuestion ? ctx.renterBookings : [])
@@ -2359,7 +2361,7 @@ Write a concise, natural reply, plus 2-3 useful suggestion chips in the customer
   const latestCustomerText = String([...history].reverse().find((message: any) => message.role === "user")?.content || "")
     .replace(/^Email subject \(customer text\):[^\n]*\n\n/, "");
   const rawAdditionalAnswer = sanitizeQuoteSupplementalAnswer(object.additionalAnswer, latestCustomerText);
-  const additionalAnswer = mayDiscloseHandover ? rawAdditionalAnswer : redactPickupDisclosureText(rawAdditionalAnswer);
+  const additionalAnswer = safeHandoverText(rawAdditionalAnswer);
   const resolvedInquiry = object.resolvedInquiry===true&&object.humanRequested!==true&&!result.askDates&&!result.askTimes&&!result.enquiry;
   const requestedModels = [...new Set((result.enquiry?.requests ?? []).flatMap((request) =>
     namedEquipmentModels(`${request.subject} ${request.displaySubject ?? ""}`)))];
@@ -2373,7 +2375,7 @@ Write a concise, natural reply, plus 2-3 useful suggestion chips in the customer
       return requestedModels.some((model) => normalized.includes(model.toLowerCase().replace(/[^a-z0-9]+/g, "")));
     })
     .slice(0, 3)
-    .map((suggestion) => mayDiscloseHandover ? suggestion : redactPickupDisclosureText(suggestion));
+    .map(safeHandoverText);
   const timingClarification = channel === "email"
     ? result.askDates
       ? "What pickup and return dates and times would suit for the kit?"
@@ -2382,7 +2384,7 @@ Write a concise, natural reply, plus 2-3 useful suggestion chips in the customer
         : null
     : null;
   const narratedReply = typeof object.reply === "string" ? object.reply.trim() : "How can I help with your shoot?";
-  const safeNarratedReply = mayDiscloseHandover ? narratedReply : redactPickupDisclosureText(narratedReply);
+  const safeNarratedReply = safeHandoverText(narratedReply);
   return {
     reply: result.enquiry ? [gafferEmailQuoteIntro(result.enquiry), additionalAnswer].filter(Boolean).join("\n\n") : timingClarification || safeNarratedReply,
     suggestions,
@@ -2426,7 +2428,7 @@ function uncertainEquipmentQuantity(messages: { role?: string; content?: unknown
   return uncertain.size > 0;
 }
 
-export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string }> {
+export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string; quoteClarification?: EquipmentQuoteField }> {
   const suppliedMessages: any[] = Array.isArray(body?.messages) ? body.messages : [];
   const newestUserText = String([...suppliedMessages].reverse().find((message: any) => message?.role === "user")?.content || "");
   if (requiresImmediateNonCancellationReview(newestUserText, !!trustedEmailContext?.booking)) {
@@ -2465,6 +2467,27 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   const recentUserContext = history.filter((message: any) => message.role === "user").slice(-5)
     .map((message: any) => String(message.content || "")).join("\n");
   const cancellationBooking = selectGafferRenterBooking(ctx.renterBookings, history);
+  const contentsQuestion = body?.channel === "email" ? gafferBookedKitQuestion(lastUser) : null;
+  if (contentsQuestion && cancellationBooking && Array.isArray(cancellationBooking.lineItems)) {
+    const items = cancellationBooking.lineItems.slice(0, 12);
+    const lines = items.map(line => {
+      const title = String(displayListingTitle(line.title) ?? "").replace(/[\[\]<>\r\n]/g, "").trim();
+      const listing = line.currentListing;
+      if (!listing) return `- ${title}: current listing details unavailable.`;
+      const link = `[View current listing](https://dbcinemarentals.com/gear/${encodeURIComponent(listing.slug)})`;
+      const contents = listing.included.length
+        ? listing.included.join(", ")
+        : "Included accessories aren’t confirmed on the current listing.";
+      return `- ${title}: ${contents} ${link}`;
+    });
+    const incomplete = cancellationBooking.lineItemsComplete === false || items.length < cancellationBooking.lineItems.length;
+    const reply = [incomplete ? "Here’s what I can see for part of your rental." : "Here’s what the current listings show for the kit on your rental.",
+      lines.join("\n"), "The current listing describes the package per kit. Reply here if you need us to confirm the exact contents packed for your rental."].join("\n\n");
+    return { reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
+  if (contentsQuestion === "personal" && !cancellationBooking) {
+    return { reply: "I can’t check the exact kit from this email. Please open your rental chat so I can check the right booking.", cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
   const emailVerificationBooking = body?.channel === "email" && (cancellationBooking || (!gafferNeedsRenterBookingContext(history) && !/\bdbc-[a-z0-9]+\b/i.test(lastUser))) ? trustedEmailContext?.booking : null;
   const lastOwnerIndex = history.findLastIndex((message: any) => message?.role === "owner" || message?.author === "owner");
   const earlierUser = history.slice(lastOwnerIndex + 1, history.findLastIndex((message: any) => message?.role === "user"))
@@ -2664,7 +2687,12 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   // planner, not a request to replace the kit with a single-item quote.
   const requestIntent = ["availability", "alternative", "price", "recommend"].includes(intent.intent);
   const quantityHistory = normalizeEquipmentQuantityAnswers(history);
-  if (requestIntent && hasUnresolvedAmbiguousQuantityAnswer(history)) return { reply: "Please confirm how many items you need and the rental dates, so I can check your quote.", cards: [], suggestions: [], booking: ctx.activeBooking, resolvedInquiry: false };
+  if (requestIntent) {
+    const pending = unresolvedEquipmentQuoteFields(quantityHistory);
+    const priority = ["camera", "lens", "items", "duration"] as const;
+    const field = priority.find(candidate => pending.has(candidate));
+    if (field) return { reply: EQUIPMENT_QUOTE_QUESTIONS[field], quoteClarification: field, cards: [], suggestions: [], booking: ctx.activeBooking, resolvedInquiry: false };
+  }
   if (requestIntent && !COMPAT_RE.test(lastUser)) {
     if (additionChain && !modelRemoval && !modelReaddition) {
       const requests = [];
@@ -2809,7 +2837,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   if (overBudget(result)) {
     const fallback = await execute(intent, { ...ctx, preferMinimumAlternatives: true }, lastUser, body?.channel === "email" ? "email" : "chat");
     if (fallback.enquiry?.requests.some(request => request.minimumRentalOffer?.alternative) && !overBudget(fallback)) result = fallback;
-    else return { reply: "I can’t confirm an alternative within that budget yet. Could you confirm your dates and budget so I can check again?", cards: [], suggestions: [], booking: ctx.activeBooking, resolvedInquiry: false };
+    else return { reply: "I can’t confirm an alternative within that budget yet. Would you like me to check fewer items or a different budget?", cards: [], suggestions: [], booking: ctx.activeBooking, resolvedInquiry: false };
   }
   const { reply: narratedReply, suggestions, humanRequested, resolvedInquiry, supportActionsEligible, additionalAnswer } = await narrate(history, result, ctx, body?.channel === "email" ? "email" : "chat");
   let reply = narratedReply;

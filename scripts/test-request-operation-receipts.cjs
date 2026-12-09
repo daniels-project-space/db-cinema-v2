@@ -11,7 +11,21 @@ const listing=put('listings',{title:'Camera',active:true,depositAmount:200,compo
 const start=Math.floor(Date.now()/86400000)*86400000+30*86400000,end=start+86400000;
 const b=put('bookings',{accountId:a._id,guestEmail:a.email,status:'confirmed',lineItems:[{listingId:listing._id,title:listing.title,start,end,qty:1,lineTotal:80}],pickupTime:'10:00',returnTime:'18:00',total:100,subtotal:80,depositAmount:20,paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
 put('reservations',{bookingId:b._id,listingId:listing._id,inventoryUnitId:unit._id,start,end,qty:1,source:'site',status:'confirmed'});
-async function create(kind,requestId,proposedStart){await requests.submit.handler(ctx,{token:'renter',bookingId:b._id,requestId,kind,detail:'Please arrange the agreed customer rental change.',...(kind==='cancel'?{displayedCancellationKind:'full_refund',displayedCancellationVersion:'2026-10-v10'}:{}),...(proposedStart===undefined?{}:{proposedStart})});return tables.get('rental_change_requests').at(-1);}
+async function create(kind,requestId,proposedStart){
+  const token='renter', bookingId=b._id, detail='Please arrange the agreed customer rental change.';
+  let displayedDatePreview;
+  if (kind==='dates') {
+    const preview=await operations.renterReschedulePreview.handler(ctx,{token,bookingId,start:proposedStart,reason:detail});
+    assert.equal(preview.ok,true,'The fixture confirms the proposed dates before submitting the request');
+    displayedDatePreview={end:preview.end,snapshot:preview.controlsSnapshot};
+  }
+  await requests.submit.handler(ctx,{
+    token,bookingId,requestId,kind,detail,
+    ...(kind==='cancel'?{displayedCancellationKind:'full_refund',displayedCancellationVersion:'2026-10-v10'}:{}),
+    ...(proposedStart===undefined?{}:{proposedStart,displayedDatePreview}),
+  });
+  return tables.get('rental_change_requests').at(-1);
+}
 (async()=>{
 const request=await create('dates','date-request-receipt-0001',start+7*86400000);
 const args={token:process.env.ADMIN_TOKEN,bookingId:b._id,changeRequestId:request._id,start:start+7*86400000,reason:'Agreed date change from this customer request.',expectedSnapshot:request.requestedSnapshot};

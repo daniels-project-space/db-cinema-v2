@@ -1,12 +1,16 @@
 import { assertVerificationArchive } from "./verificationArchive";
-import { laterPickupProjection } from "./lib/laterPickupProjection";
+import { priceAdjustmentInvoiceSummaries } from "../shared/priceAdjustmentInvoice";
+import { laterPickupProjection, renterHandoverDetails } from "./lib/laterPickupProjection";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
-import { returnHandoverAddress } from "../shared/rentalHandover";
+import { laterPickupBlocked } from "../shared/rentalHandover";
 import { revokeChangedProfileVerification } from "./lib/profileVerification";
 import { renterVerificationNote, verificationPickupIssue, verificationValidUntil } from "../shared/verificationProgress";
 import { enqueueVerifiedGuestClaims } from "./lib/guestRentalClaimQueue";
 import { renterRentalActionReadyWithSource } from "./lib/renterRentalActionGate";
-import { paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
+import { hasValidPaidCheckoutTimestamp, paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
+import { hasSuccessfulPaidCheckoutReceipt } from "./lib/paidCheckoutReceipt";
+import { verificationSourceReady } from "./lib/verificationSourceFence";
+import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { ensureReferralCode } from "./lib/referrals";
 import { belongsToRentalAccount, hasUniqueVerifiedRentalEmail, rentalOwnedByAccount, rentalsForAccount } from "./lib/rentalAccount";
 import { checkoutBenefitAccount, membershipRentalBenefitAccount } from "./lib/rentalBenefitAccount";
@@ -32,7 +36,6 @@ import { gafferCancellationFacts } from "./lib/gafferCancellationFacts";
 import { stream, mergedStream } from "convex-helpers/server/stream";
 import schema from "./schema";
 import { accountAuthError, validAccountEmail } from "../shared/accountAuth";
-import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
 import { CURRENT_PRIVACY_NOTICE_VERSION, legalVersionForPolicy } from "../shared/legalVersioning";
 import { gafferBookingLineItemIsValid, gafferBookingLineItemsHaveOrderedDates } from "../shared/gafferBookingContext";
 
@@ -679,11 +682,11 @@ export const myBookings = query({
     const a: any = await resolve(ctx, token);
     if (!a) return null;
     const rows = await rentalsForAccount(ctx,a,50);
-    return enrichBookings(ctx,rows);
+    return enrichBookings(ctx,rows,a);
   },
 });
 
-async function enrichBookings(ctx:any,rows:any[]) {
+async function enrichBookings(ctx:any,rows:any[],account:any) {
     const cancellationAssessedAt = Date.now();
     const reviewed = new Set((await Promise.all(rows.map(async (booking:any) => {
       const review = await ctx.db.query("reviews").withIndex("by_booking", (q:any) => q.eq("verifiedBookingId", booking._id)).first();
@@ -740,11 +743,27 @@ async function enrichBookings(ctx:any,rows:any[]) {
       // Keep contact and location details private until payment, confirmed
       // status and a complete booking-level Didit approval are all recorded.
       const handoverReady = await renterRentalActionReadyWithSource(ctx,b);
+      const laterPickupStatus = await laterPickupProjection(ctx,b);
+      const creditOnlyCheckout = b.checkoutPaymentStatus === "no_payment_required" &&
+        b.checkoutPaymentAmountPence === 0 && b.checkoutExpectedAmountPence === 0 &&
+        b.checkoutPaymentCurrency?.toUpperCase() === "GBP" && b.currency?.toUpperCase() === "GBP" &&
+        !!b.stripeCheckoutSessionId && !b.stripePaymentIntentId &&
+        b.depositAmount === 0 && Number.isFinite(b.creditApplied) && b.creditApplied > 0;
+      const overlapDisplayEligible = handoverReady &&
+        b.accountId === account._id &&
+        /^[a-f0-9]{64}$/.test(account.renterPersonKey ?? "") &&
+        b.renterPersonKey === account.renterPersonKey &&
+        !b.cancellationDecision && !b.returnDecision &&
+        hasValidPaidCheckoutTimestamp(b, cancellationAssessedAt) &&
+        (hasSuccessfulPaidCheckoutReceipt(b) || creditOnlyCheckout) &&
+        (b.idVerificationSource !== "didit" || !!b.diditSessionId) &&
+        (SOURCE_LEVEL_FENCE_READY || await verificationSourceReady(ctx, b));
       out.push({
         _id: b._id,
         status: b.status,
+        overlapDisplayEligible,
         idVerifyStatus: b.idVerifyStatus ?? "required",
-        laterPickupStatus: await laterPickupProjection(ctx, b),
+        laterPickupStatus,
         idVerifiedAt: b.idVerifiedAt ?? null,
         pickupVerificationIssue: ["pending_verification", "confirmed"].includes(b.status) && b.idVerifyStatus === "verified" ? verificationPickupIssue(b) : null,
         diditConfirmedUndatedApproval: b.diditConfirmedUndatedApproval === true,
@@ -754,13 +773,7 @@ async function enrichBookings(ctx:any,rows:any[]) {
         verificationExpiresAt,
         verificationLateApprovalBlocked: b.verificationLateBlockedProviderStatus === "Approved" && !!b.verificationLateBlockedAt,
         cancellation,
-        handoverDetails: handoverReady ? {
-          phone: LEO_SUPPORT_PHONE,
-          pickupAddress: b.fulfilment === "delivery" ? (typeof b.address === "string" ? b.address : null) : TRAFALGAR_PICKUP_ADDRESS,
-          returnAddress: returnHandoverAddress(b.fulfilment, b.deliveryLegs, typeof b.address === "string" ? b.address : null, TRAFALGAR_PICKUP_ADDRESS),
-          pickupInstructions: b.fulfilment === "pickup" || b.deliveryLegs === "one_way" ? TRAFALGAR_PICKUP_INSTRUCTIONS : null,
-          fulfilment: b.fulfilment,
-        } : null,
+        handoverDetails: renterHandoverDetails(b, handoverReady, laterPickupStatus),
         lineItems: lines,
         total: b.total,
         subtotal: b.subtotal,
@@ -779,16 +792,18 @@ async function enrichBookings(ctx:any,rows:any[]) {
         depositHoldReleasePending: (b.depositHoldPreviousIntentIds?.length ?? 0) > 0,
         depositRefunded: b.depositRefunded ?? false,
         hasReturnStatement: !!b.returnStatement,
+        receiptTotal: typeof b.invoiceSnapshot?.total === "number" ? b.invoiceSnapshot.total : undefined,
+        priceAdjustmentDocuments: priceAdjustmentInvoiceSummaries(b),
         returnStatementIssuedAt:b.returnStatement?.issuedAt,
         hasPayment: !!b.stripePaymentIntentId || ["confirmed", "active", "returned"].includes(b.status),
         lateFeeAmount: b.lateFeeAmount ?? 0,
         lateFeeStatus: b.lateFeeStatus ?? null,
         currency: b.currency ?? "GBP",
         fulfilment: b.fulfilment,
-        address: handoverReady ? b.address ?? null : null,
+        address: handoverReady && !laterPickupBlocked(laterPickupStatus) ? b.address ?? null : null,
         pickupTime: b.pickupTime ?? null,
         returnTime: b.returnTime ?? null,
-        verificationNote: renterVerificationNote(b.verificationNote),
+        verificationNote: renterVerificationNote(b.verificationNote, b.idVerifyStatus),
         verificationArchiveReady,
         documentExpiresAt: b.documentExpiresAt ?? null,
         verificationChecks: documentProjection.checks,
@@ -816,7 +831,7 @@ export const myBookingsPage=query({args:{token:v.string(),paginationOpts:paginat
  const linked = stream(ctx.db, schema).query("bookings").withIndex("by_account", q => q.eq("accountId", a._id)).order("desc");
  const legacy = stream(ctx.db, schema).query("bookings").withIndex("by_account_guestEmail", q => q.eq("accountId", undefined).eq("guestEmail", a.email)).order("desc");
  const page = await mergedStream(await hasUniqueVerifiedRentalEmail(ctx,a)?[linked, legacy]:[linked], ["_creationTime"]).paginate({...paginationOpts, numItems:Math.min(50,paginationOpts.numItems), maximumRowsRead:100});
- return {...page,page:await enrichBookings(ctx,page.page.filter(booking => belongsToRentalAccount(booking,a)))};
+ return {...page,page:await enrichBookings(ctx,page.page.filter(booking => belongsToRentalAccount(booking,a)),a)};
 }});
 
 // ── account management: change password / delete ─────────────────

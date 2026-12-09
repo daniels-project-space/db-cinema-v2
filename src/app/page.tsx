@@ -1,6 +1,6 @@
 export const metadata = { alternates: { canonical: "/" } };
 export const dynamic = "force-dynamic";
-import Link from "next/link";
+import { Suspense } from "react";
 import Image from "next/image";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
@@ -9,12 +9,13 @@ import { ReviewCarousel } from "@/components/ReviewCarousel";
 import { HyggloReviewRows, HyggloTrustTile, type VerifiedHyggloHighlight } from "@/components/HyggloReviewShowcase";
 import { HomeStats } from "@/components/HomeStats";
 import { HeroCinematic } from "@/components/HeroCinematic";
+import { HeroCategoryCounts } from "@/components/HeroCategoryCounts";
 import { FilmFundInvite } from "@/components/FilmFundInvite";
 import { CameraDeconstruct } from "@/components/CameraDeconstruct";
 import { Reveal } from "@/components/Reveal";
 import { Marquee } from "@/components/Marquee";
 import { ViewfinderHUD } from "@/components/ViewfinderHUD";
-import { GearCard, type GearListing } from "@/components/GearCard";
+import type { GearListing } from "@/components/GearCard";
 import { HomeGearSearch } from "@/components/HomeGearSearch";
 import { HomeCategoryGrid } from "@/components/HomeCategoryGrid";
 import { BadgeTruck, BadgeSquare, BadgeShield, BadgeClock } from "@/components/AnimatedIcons";
@@ -24,10 +25,9 @@ import { CONTACT_EMAIL, SITE_URL, SITE_NAME, BRANDS, HOURS_WINDOWS } from "@/lib
 import { unstable_cache } from "next/cache";
 import { HomeClosingAperture } from "@/components/HomeClosingAperture";
 import { legalVersionForPolicy } from "../../shared/legalVersioning";
-import { cancellationPolicySummary } from "@/lib/cancellationPolicy";
 
 const homeHyggloReviews = unstable_cache(async (_revision: string) => new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!).query(api.reviews.listVerifiedHyggloHighlights, { limit: 100 }), ["public-home-reviews-v4", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 300 });
-const homeBest = unstable_cache(async (_revision: string) => new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!).query(api.catalog.bestSellers, { limit: 8, homeShowcase: true }), ["public-home-best-v2", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
+const homeBest = unstable_cache(async (_revision: string) => new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!).query(api.catalog.bestSellers, { limit: 8, homeShowcase: true }), ["public-home-best-v3", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
 const homeCategories = unstable_cache(async (_revision: string) => new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!).query(api.catalog.categories, {}), ["public-home-categories-v1", process.env.NEXT_PUBLIC_CONVEX_URL!], { revalidate: 86400 });
 
 const trustTiles = [
@@ -65,29 +65,29 @@ const trustTiles = [
   },
 ];
 
-export default async function Home() {
-  const rating = { ratingValue: 4.73, reviewCount: 1300, reviewCountLabel: "1,300+" };
-  let hyggloReviews: VerifiedHyggloHighlight[] = [];
-  let featured: GearListing[] = [];
-  let categories: { name: string; count: number }[] = [];
-  let catalogVersion: string | null = null;
-  let cancellationPolicyVersion = "2026-11-v18";
-  try {
-    const c = new ConvexHttpClient(process.env.NEXT_PUBLIC_CONVEX_URL!);
-    const [revision, policy] = await Promise.all([
-      c.query(api.catalog.publicRevision, {}),
-      c.query(api.settings.get, {}).catch(() => null),
-    ]);
-    if (policy) cancellationPolicyVersion = legalVersionForPolicy(policy);
-    catalogVersion = revision;
-    const [best, cats, sourceReviews] = await Promise.all([homeBest(revision).catch(() => []), homeCategories(revision).catch(() => []), homeHyggloReviews(revision).catch(() => [])]);
-    hyggloReviews = (sourceReviews as VerifiedHyggloHighlight[]) ?? [];
-    featured = (best as any) ?? [];
-    categories = ((cats as any) ?? []).filter((x: any) => x.count > 0);
-  } catch {}
+const rating = { ratingValue: 4.73, reviewCount: 1300, reviewCountLabel: "1,300+" };
 
-  const itemCount = categories.reduce((sum, category) => sum + category.count, 0);
-  const cancellationSummary = cancellationPolicySummary(cancellationPolicyVersion);
+function loadHomeData() {
+  const url = process.env.NEXT_PUBLIC_CONVEX_URL;
+  const client = url ? new ConvexHttpClient(url) : null;
+  const revision = client?.query(api.catalog.publicRevision, {}).catch(() => null) ?? Promise.resolve(null);
+  return {
+    revision,
+    policy: client?.query(api.settings.get, {}).catch(() => null) ?? Promise.resolve(null),
+    featured: revision.then((version) => version === null ? [] : homeBest(version)).catch(() => []),
+    categories: revision.then((version) => version === null ? [] : homeCategories(version))
+      .then((categories) => categories.filter((category) => category.count > 0))
+      .catch(() => []),
+    reviews: revision.then((version) => version === null ? [] : homeHyggloReviews(version)).catch(() => []),
+  };
+}
+
+async function HomeHeroCallouts({ categories }: { categories: ReturnType<typeof loadHomeData>["categories"] }) {
+  return <HeroCategoryCounts categories={await categories} />;
+}
+
+export default function Home() {
+  const data = loadHomeData();
 
   const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
   const jsonLd = {
@@ -124,10 +124,12 @@ export default async function Home() {
       <section data-testid="home-hero" className="section-window relative isolate min-h-[clamp(24rem,68svh,38rem)] overflow-hidden sm:min-h-[54svh] lg:min-h-[calc(100vh-93px)]">
 
         {/* cinematic film (Veo 3.1) + timed gear callouts + catchphrase/CTA */}
-        <HeroCinematic categories={categories} rating={rating} />
+        <HeroCinematic rating={rating} categoryCallouts={
+          <Suspense fallback={null}><HomeHeroCallouts categories={data.categories} /></Suspense>
+        } />
         <ViewfinderHUD />
 
-      <div className="absolute inset-x-0 bottom-0 z-10 hidden pb-2 sm:block">
+        <div className="absolute inset-x-0 bottom-0 z-10 hidden pb-2 sm:block">
           <Marquee
             items={BRANDS}
             speed={34}
@@ -137,6 +139,26 @@ export default async function Home() {
         </div>
       </section>
 
+      <Suspense fallback={<div className="min-h-72 sm:min-h-96" aria-hidden="true" />}>
+        <HomeContent data={data} />
+      </Suspense>
+    </>
+  );
+}
+
+async function HomeContent({ data }: { data: ReturnType<typeof loadHomeData> }) {
+  const [catalogVersion, policy, featured, categories, hyggloReviews] = await Promise.all([
+    data.revision,
+    data.policy,
+    data.featured as Promise<GearListing[]>,
+    data.categories,
+    data.reviews as Promise<VerifiedHyggloHighlight[]>,
+  ]);
+  const cancellationPolicyVersion = policy ? legalVersionForPolicy(policy) : "2026-11-v18";
+  const itemCount = categories.reduce((sum, category) => sum + category.count, 0);
+
+  return (
+    <>
       {/* ───────────────── London, on the label ───────────────── */}
       <section className="section-window border-y border-white/5 px-4 py-6 sm:px-6 sm:py-12">
         {/* Four visual proof cards make the London base and rental service clear at a glance. */}
@@ -178,10 +200,6 @@ export default async function Home() {
       <section className="section-window px-4 py-5 sm:px-6 sm:py-8" aria-label="Find and book rental gear">
         <div className="mx-auto max-w-7xl">
           <HomeGearSearch categories={categories} />
-          <p aria-label="Cancellation terms at a glance" className="mx-auto mt-3 max-w-5xl text-center text-[10px] leading-5 text-white/45 sm:text-xs">
-            {cancellationSummary ?? "Cancellation options follow the rental terms accepted at checkout."}{" "}
-            <Link href={`/legal/cancellation?version=${encodeURIComponent(cancellationPolicyVersion)}`} className="whitespace-nowrap text-accent-200 underline underline-offset-2">Full terms</Link>
-          </p>
         </div>
       </section>
 

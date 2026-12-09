@@ -1,5 +1,6 @@
 /** Customer-safe explanations derived from Didit warning codes. Do not expose
  * raw provider text, identity data, or fraud signals to the renter. */
+export const DIDIT_GENERIC_RESUBMISSION_NOTE = "Please complete the requested verification step.";
 export const DIDIT_UNREADABLE_ID = "We could not read your photo ID clearly enough to verify it. Please use a valid photo ID and make sure the whole document, your photo and details are clear and well lit.";
 export const DIDIT_FAILURE_SUPPORT = "We could not complete the verification. You can retry the unsuccessful steps or contact the team from your rental conversation.";
 export const DIDIT_RETRY_UNAVAILABLE = "Didit cannot offer another attempt for this decision. Message our team in your rental conversation for help.";
@@ -12,12 +13,51 @@ export const DIDIT_ADDRESS_UNSUPPORTED = "We could not recognise your proof of a
 export const DIDIT_ADDRESS_DATE_UNREADABLE = "We could not check the date on your proof of address. Please upload a recent document with a clearly readable issue date.";
 export const DIDIT_ID_NOT_VERIFIED = "We could not verify your photo ID. Please check that it is valid and the entire document is clear and well lit.";
 export const DIDIT_ID_PHOTO_MISSING = "We could not find a photo on your ID. Please use a valid photo ID and make sure the whole document and photo are visible and well lit.";
+
+export const diditAddressMismatchNotes = {
+  manual_review: "Didit flagged a mismatch on your proof of address. The team is reviewing it and will let you know if you need to do anything.",
+  rejected: "The address on your document did not match the address used for this check. Use a recent document that clearly shows your current address in the verification retry.",
+  requires_input: "The address on your document did not match the address used for this check. Upload a recent document that clearly shows your current address in the requested step.",
+} as const;
+
+export function projectDiditAddressMismatchNote(note: string, status: unknown): string | null {
+  const expectedStatus = Object.entries(diditAddressMismatchNotes).find(([, message]) => note === message)?.[0];
+  return expectedStatus === undefined || status === expectedStatus ? note : null;
+}
+
+type ProviderWarning = { risk?: unknown; log_type?: unknown; feature?: unknown };
+type DiditAddressDecision = {
+  warnings?: ProviderWarning[];
+  decision_trace?: { status_warnings?: ProviderWarning[] };
+  poa_verifications?: { status?: unknown; node_id?: unknown; warnings?: ProviderWarning[] }[];
+};
+
+function isProofOfAddress(feature: unknown) {
+  return feature === "POA" || feature === "PROOF_OF_ADDRESS";
+}
+
+function isAddressMismatch(warning?: ProviderWarning | null) {
+  return warning?.risk === "ADDRESS_MISMATCH" &&
+    (warning.log_type == null || typeof warning.log_type === "string" && warning.log_type.trim().toLowerCase() !== "information");
+}
+
+export function hasDiditAddressMismatch(decision: DiditAddressDecision | null | undefined, nodeId?: string): boolean {
+  const rows = Array.isArray(decision?.poa_verifications) ? decision.poa_verifications : [];
+  const relevant = rows.filter(row => (row?.status === "In Review" || row?.status === "Declined") &&
+    (nodeId === undefined || nodeId === row.node_id));
+  if (relevant.some(row => Array.isArray(row.warnings) && row.warnings.some(warning =>
+    isAddressMismatch(warning) && (warning?.feature == null || isProofOfAddress(warning.feature))))) return true;
+  if (nodeId !== undefined || relevant.length === 0) return false;
+  return [decision?.warnings, decision?.decision_trace?.status_warnings].some(warnings =>
+    Array.isArray(warnings) && warnings.some(warning => isAddressMismatch(warning) && isProofOfAddress(warning?.feature)));
+}
+
 export function customerDiditRetryAvailable(status: unknown, note: unknown) {
   if (status !== "rejected") return true;
   return customerDiditFailureNote(note) !== null && note !== DIDIT_RETRY_UNAVAILABLE;
 }
 export function customerDiditFailureNote(note: unknown): string | null {
-  return [DIDIT_UNREADABLE_ID,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDIT_DOCUMENT_EXPIRED,DIDIT_EXPIRED_ID,DIDIT_ADDRESS_DETAILS,DIDIT_ADDRESS_EXPIRED,DIDIT_ADDRESS_UNSUPPORTED,DIDIT_ADDRESS_DATE_UNREADABLE,DIDIT_ID_NOT_VERIFIED,DIDIT_ID_PHOTO_MISSING].includes(note as string) ? note as string : null;
+  return [DIDIT_UNREADABLE_ID,DIDIT_FAILURE_SUPPORT,DIDIT_RETRY_UNAVAILABLE,DIDIT_DOCUMENT_EXPIRED,DIDIT_EXPIRED_ID,DIDIT_ADDRESS_DETAILS,DIDIT_ADDRESS_EXPIRED,DIDIT_ADDRESS_UNSUPPORTED,DIDIT_ADDRESS_DATE_UNREADABLE,DIDIT_ID_NOT_VERIFIED,DIDIT_ID_PHOTO_MISSING,diditAddressMismatchNotes.rejected].includes(note as string) ? note as string : null;
 }
 export function diditFailureReason(decision: any): string {
   if (decision?.decision_trace?.decided_by !== "automatic") return DIDIT_RETRY_UNAVAILABLE;
@@ -39,5 +79,6 @@ export function diditFailureReason(decision: any): string {
   if (poa.has("MISSING_ADDRESS_INFORMATION")) return DIDIT_ADDRESS_DETAILS;
   if (poa.has("INVALID_DOCUMENT_TYPE")) return DIDIT_ADDRESS_UNSUPPORTED;
   if (poa.has("UNABLE_TO_VALIDATE_DOCUMENT_AGE")) return DIDIT_ADDRESS_DATE_UNREADABLE;
+  if (hasDiditAddressMismatch(decision)) return diditAddressMismatchNotes.rejected;
   return DIDIT_FAILURE_SUPPORT;
 }

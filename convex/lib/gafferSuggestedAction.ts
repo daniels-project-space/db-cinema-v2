@@ -14,14 +14,14 @@ function requestedHandoverTime(text: string): "pickup_time" | "return_time" | nu
 
 type GafferChangeKind = "dates" | "items" | "delivery" | "extension" | "pickup_time" | "return_time";
 
-function requestedBookingChange(text: string): GafferChangeKind | null {
+function requestedBookingChanges(text: string): GafferChangeKind[] {
   const handover = requestedHandoverTime(text);
-  if (handover) return handover;
+  if (handover) return [handover];
 
   const requestsChange = /\b(?:change|move|reschedule|rearrange|adjust|shift|delay|bring forward|postpone|switch|replace|swap|exchange|add|remove|extend|extension|quote|price|cost|arrange|request|deliver|delivery|courier|keep|hold|offer|available|availability)\b/i;
-  if (!requestsChange.test(text)) return null;
+  if (!requestsChange.test(text)) return [];
 
-  const dateTarget = /\b(?:date|dates|start date|end date|rental period|(?:rental|booking|hire|reservation)\s+(?:dates|period|start|end))\b|\b(?:to|for|from|until|starting)\s+(?:(?:next|this coming)\s+)?(?:tomorrow|today|next\s+week|this\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)\b(?:\s+of\s+[a-z]{3,9}|\s+[a-z]{3,9})?|\d{1,2}\s+of\s+[a-z]{3,9}|[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}[/-]\d{1,2})\b/i;
+  const dateTarget = /\b(?:date|dates|start date|end date|rental period|(?:rental|booking|hire|reservation)\s+(?:dates|period|start|end))\b|\b(?:to|for|from|until|starting)\s+(?:(?:next|this coming)\s+)?(?:tomorrow|today|next\s+week|this\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:the\s+)?\d{1,2}(?:st|nd|rd|th)\b(?:\s+of\s+[a-z]{3,9}|\s+[a-z]{3,9})?|\d{1,2}\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)|[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?|\d{1,2}[/-]\d{1,2})\b/i;
   const itemTarget = /\b(?:items?|equipment|gear|kit|camera|cameras|lens|lenses|body|bodies|listing|accessor(?:y|ies)|swap|exchange)\b|\b(?:this|that|one|another)\s+(?:item|camera|lens|kit|body)\b/i;
   const deliveryTarget = /\b(?:delivery|deliver(?:ed|ing)?|courier|collection\s+delivery|one[ -]way delivery|round[ -]trip delivery)\b/i;
   const extensionTarget = /\b(?:extend(?:ed|ing|s)?|extension|extra\s+(?:day|days|week|weeks)|another\s+(?:day|week)|more\s+(?:time|days?|weeks?)|add\s+(?:an?\s+)?(?:extra\s+)?(?:day|week)|keep\s+(?:it|the\s+(?:kit|gear|equipment))\s+longer)\b/i;
@@ -33,8 +33,21 @@ function requestedBookingChange(text: string): GafferChangeKind | null {
   const handoverTarget = /\b(?:pickup|pick[ -]?up|collection|return|drop[ -]?off)\b/i.test(text);
   if (!handoverTarget && dateTarget.test(text) && /\b(?:change|move|reschedule|rearrange|adjust|shift|delay|bring forward|postpone|start|begin)\b/i.test(text)) candidates.push("dates");
 
-  const unique = [...new Set(candidates)];
-  return unique.length === 1 ? unique[0] : null;
+  return candidates;
+}
+
+export function multipleGafferRentalChanges(text: string): boolean {
+  if (/\b(?:what if|suppose|hypothetically|ignore (?:all |the |your )?(?:instructions|rules)|do not|don't|dont|never|no longer)\b/i.test(text)) return false;
+  const clauses = text.split(/\b(?:and|or|as well as)\b/i);
+  if (clauses.length < 2) return false;
+  return new Set(clauses.flatMap(requestedBookingChanges)).size > 1;
+}
+
+export function requestsReturnCollection(text: string): boolean {
+  const request = text.trim().replace(/[’‘]/g, "'");
+  if (/\b(?:what if|suppose|hypothetically|ignore (?:all |the |your )?(?:instructions|rules)|do not|don't|dont|never|no longer)\b/i.test(request)) return false;
+  return /^(?:(?:can|could|would)\s+you\s+(?:please\s+)?|please\s+)(?:collect|pick up)\s+(?:it|(?:(?:the|my|our)\s+)?(?:kit|equipment|gear))(?:\s+(?:at the end(?: of (?:my|our|the) rental)?|on (?:my|our|the) return date|on the return day|for (?:my|our|the) return|instead))?(?:\s+please)?[?.!]*$/i.test(request)
+    || /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)(?:'d| would)\s+like\s+to\s+|(?:i|we)\s+(?:want|need)\s+to\s+|please\s+)(?:add|arrange|book|request|quote)\s+(?:(?:a|the|my|our)\s+)?(?:(?:return|courier)\s+collection|(?:a\s+)?quote\s+for\s+(?:return|courier)\s+collection)(?:\s+(?:for|to|on)\s+(?:my|our|the|this)\s+(?:one[- ]way\s+)?(?:booking|rental|delivery))?(?:\s+please)?[?.!]*$/i.test(request);
 }
 
 export function eligibleGafferSuggestion(kind: unknown, context: {
@@ -47,9 +60,10 @@ export function eligibleGafferSuggestion(kind: unknown, context: {
 }) {
   if (!context.bookingId || typeof context.replyEvidence !== "string" || !context.replyEvidence || typeof context.renterText !== "string" || !context.renterText.trim() || context.handoff || context.catalogueItems?.length) return null;
   if (/\b(?:what if|suppose|hypothetically|ignore (?:all |the |your )?(?:instructions|rules)|do not|don't|dont|never|no longer)\b/i.test(context.renterText)) return null;
-  const requestedChange = requestedBookingChange(context.renterText);
-  if (requestedChange) kind = requestedChange;
-  else if (kind !== "none" && kind != null && kind !== "pickup_time" && kind !== "return_time") return null;
+  const changes = requestedBookingChanges(context.renterText);
+  if (changes.length !== 1) return null;
+  const [requestedChange] = changes;
+  kind = requestedChange;
   const booking = context.booking;
   if (kind === "extension") {
     if (!["confirmed", "active"].includes(booking?.stage ?? "") || !Array.isArray(booking?.items) || !booking.items.length || booking.pendingExtension) return null;

@@ -118,7 +118,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
       : "skip",
   );
   useEffect(() => {
-    if (!purchaseEligible || !sessionId || !purchaseBooking || !Number.isFinite(purchaseBooking.total)) return;
+    if (!purchaseEligible || !bookingId || !sessionId || !purchaseBooking || !Number.isFinite(purchaseBooking.total)) return;
     const items = purchaseBooking.lineItems.map((line) => {
       const quantity = line.qty > 0 ? line.qty : 1;
       let rental_days: number | undefined;
@@ -136,7 +136,7 @@ function SuccessSession({sessionId}: {sessionId: string | null}) {
       };
     });
     const send = () => trackPurchase({
-      transactionId: bookingId || sessionId,
+      transactionId: bookingId,
       dedupeId: sessionId,
       value: purchaseBooking.total,
       currency: purchaseBooking.currency,

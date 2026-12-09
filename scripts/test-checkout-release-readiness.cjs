@@ -104,6 +104,7 @@ async function runSavedSessionGateCase() {
     returnTime: "18:00",
     agreement: { name: "Fixture Renter", requestId: "saved-session-gate-fixture-001", securityHoldConsent: true, laterChargeConsent: true, documents: require("./lib/rentalTestHarness.cjs").load("src/lib/legal.ts").agreementsForSecurityPolicy(require("./lib/rentalTestHarness.cjs").load("shared/rentalSecurity.ts").SECURITY_POLICY_VERSION, false).map(({kind,version}) => ({kind,version})) },
   };
+  let unavailableListing = { title: "Display only", displayOnly: true };
   const priorAttempt = { bookingId: "bookings-saved", sessionId: "cs-saved", fingerprintMatches: true, membershipCheckoutId: "membership-checkout-saved" };
   const ctx = {
     runQuery: async ref => {
@@ -112,7 +113,7 @@ async function runSavedSessionGateCase() {
       if (gateCase === "new-basket-trial" && ["bookings.checkoutAttempt", "membershipBenefits.byRequest"].includes(ref)) return null;
       if (gateCase === "listing-retired-before-payment") {
         if (ref === "bookings.checkoutAttempt" || ref === "accounts._byEmail") return null;
-        if (ref === "catalog.repriceLines") return [{ title: "Display only", displayOnly: true }];
+        if (ref === "catalog.repriceLines") return [unavailableListing];
       }
       if (ref === "bookings.checkoutAttempt") return priorAttempt;
       if (ref === "bookings.assertCheckoutReservation") return true;
@@ -137,15 +138,20 @@ async function runSavedSessionGateCase() {
     return;
   }
   if (gateCase === "listing-retired-before-payment") {
-    await assert.rejects(checkout.start.handler(ctx, {
-      ...args,
-      customer: { ...args.customer, billingAddress: "123 Fixture Street, London SW1A 1AA", billingPostcode: "SW1A 1AA" },
-    }), unavailableListings(0), "If a listing is retired after the quote, the pay action rejects it before starting a booking or payment.");
-    assert.deepEqual(calls, [
-      "query:settings.get", "query:bookings.checkoutAttempt", "action:sync.syncHyggloReservations",
-      "query:accounts._byEmail", "query:catalog.repriceLines",
-    ]);
-    assert.equal(stripeCreates + stripeRetrievals, 0, "A retired listing never reaches Stripe");
+    for (const listing of [unavailableListing, { title: "Marketing", marketingOnly: true }]) {
+      unavailableListing = listing;
+      calls.length = 0;
+      await assert.rejects(checkout.start.handler(ctx, {
+        ...args,
+        items: args.items.map(item => ({ ...item, title: "Available camera", total: 1, deposit: 0 })),
+        customer: { ...args.customer, billingAddress: "123 Fixture Street, London SW1A 1AA", billingPostcode: "SW1A 1AA" },
+      }), unavailableListings(0), "Canonical listing eligibility cannot be overridden by client title or price.");
+      assert.deepEqual(calls, [
+        "query:settings.get", "query:bookings.checkoutAttempt", "action:sync.syncHyggloReservations",
+        "query:accounts._byEmail", "query:catalog.repriceLines",
+      ]);
+      assert.equal(stripeCreates + stripeRetrievals, 0, "An unavailable listing never reaches Stripe");
+    }
     return;
   }
   const expected = {
@@ -184,7 +190,8 @@ async function runSavedMembershipReplayPaid() {
   setMock("./lib/rentalSwapAuthority", { checkoutStockAuthorityAvailable: () => true });
   setMock("stripe", { default: class StripeFixture {
     checkout = { sessions: {
-      create: async () => ({ id: "cs-membership-replay-paid", status: "complete", payment_status: "paid", url: "https://checkout.stripe.test/completed", amount_total: 10000, currency: "gbp", payment_intent: "pi-membership-replay-paid", metadata: { bookingId: "bookings-saved" } }),
+      create: async () => ({ id: "cs-membership-replay-paid", status: "open", payment_status: "unpaid", url: "https://checkout.stripe.test/completed", metadata: { bookingId: "bookings-saved" } }),
+      retrieve: async id => { assert.equal(id, "cs-membership-replay-paid"); return { id, status: "complete", payment_status: "paid", url: "https://checkout.stripe.test/completed", amount_total: 10000, currency: "gbp", payment_intent: "pi-membership-replay-paid", metadata: { bookingId: "bookings-saved" } }; },
     } };
     paymentIntents = { retrieve: async id => ({ id, status: "succeeded", amount_received: 10000, currency: "gbp" }) };
   } });
@@ -207,7 +214,7 @@ async function runSavedMembershipReplayPaid() {
     selectedMembership: { requestId, intro: "none", tier: "pro" },
   };
   const priorAttempt = { bookingId: "bookings-saved", fingerprintMatches: true, membershipCheckoutId: "membership-checkout-saved" };
-  const existing = { _id: "membership-checkout-saved", bookingId: "bookings-saved", state: "creating", tier: "pro", sessionParams: JSON.stringify({ metadata: { bookingId: "bookings-saved" } }) };
+  const existing = { _id: "membership-checkout-saved", _creationTime: Date.now() - 60000, bookingId: "bookings-saved", state: "creating", tier: "pro", sessionParams: JSON.stringify({ metadata: { bookingId: "bookings-saved" } }) };
   const ctx = {
     runQuery: async ref => {
       trace.push(`query:${ref}`);
@@ -327,12 +334,12 @@ async function runReadinessSuite() {
   const { unavailableCheckoutListingIndices } = load("shared/checkoutQuoteError.ts");
   const retiredQuoteContext = {
     ...quoteContext,
-    runQuery: async ref => ref === "catalog.repriceLines" ? [{ title: "Bookable" }, { title: "Display only", displayOnly: true }, null] : quoteContext.runQuery(ref),
+    runQuery: async ref => ref === "catalog.repriceLines" ? [{ title: "Bookable" }, { title: "Display only", displayOnly: true }, null, { title: "Marketing", marketingOnly: true }] : quoteContext.runQuery(ref),
   };
   await assert.rejects(checkout.priceQuote.handler(retiredQuoteContext, {
-    ...quoteArgs, items: ["bookable", "display-only", "removed"].map(id => ({ ...quoteArgs.items[0], listingId: `listings-${id}` })),
-  }), error => unavailableListings(1, 2)(error) && JSON.stringify(unavailableCheckoutListingIndices(error, 3)) === "[1,2]",
-  "Checkout identifies only display-only and removed basket lines for replacement before signing a quote");
+    ...quoteArgs, items: ["bookable", "display-only", "removed", "marketing"].map(id => ({ ...quoteArgs.items[0], listingId: `listings-${id}` })),
+  }), error => unavailableListings(1, 2, 3)(error) && JSON.stringify(unavailableCheckoutListingIndices(error, 4)) === "[1,2,3]",
+  "Checkout identifies canonical marketing, display-only and removed items before signing a quote");
   const previousPreviewSecret = process.env.DELIVERY_PREVIEW_SECRET;
   process.env.DELIVERY_PREVIEW_SECRET = "synthetic-delivery-preview-secret-123456";
   try {

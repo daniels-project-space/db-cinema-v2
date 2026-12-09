@@ -172,6 +172,7 @@ async function processMessage(token: string, messageId: string, generation: numb
   const references = (header(headers, "references").match(/<[^>]+>|[^\s,]+/g) ?? []).slice(-20);
   const messageIdHeader = header(headers, "message-id") || undefined;
   const name = displayName(rawFrom);
+  const providerReceivedAt = Number(message.internalDate);
   const inboundSecret = process.env.INBOUND_EMAIL_SECRET;
   const appUrl = process.env.APP_URL;
   if (!inboundSecret || !appUrl) throw new Error("Gmail inbound worker is not configured");
@@ -183,6 +184,7 @@ async function processMessage(token: string, messageId: string, generation: numb
       gmailLease: { generation, historical },
       message: {
         providerId: `gmail:${message.id}`,
+        ...(Number.isSafeInteger(providerReceivedAt) && providerReceivedAt > 0 ? { providerReceivedAt } : {}),
         providerThreadId: message.threadId,
         messageId: messageIdHeader,
         inReplyTo,

@@ -15,6 +15,7 @@ import { RentalVerificationSummary } from "@/components/rentals/RentalVerificati
 import { rentalStageLabel } from "../../../shared/rentalReadiness";
 import { AccountDocuments } from "./AccountDocuments";
 import { rentalWorkspaceTabs } from "../../../shared/diditReviewTab";
+import type { RentalWorkspaceAction } from "../../../shared/ownerConversationRoute";
 import { MANUAL_BOOKING_VERIFICATION_READY } from "../../../shared/renterRentalActionGate";
 import { ManualBookingVerification } from "./ManualBookingVerification";
 import { RentalFulfilmentDetails } from "./RentalFulfilmentDetails";
@@ -29,7 +30,7 @@ export function RentalWorkspace({
   bookingId: string;
   onClose: () => void;
   onChat: () => void;
-  initialAction?:"change"|"dates"|"discount"|"refund";
+  initialAction?: RentalWorkspaceAction;
 }) {
   const b = useQuery(api.rentalOperations.details, {
     token,
@@ -46,9 +47,9 @@ export function RentalWorkspace({
   const tabs = rentalWorkspaceTabs(b);
   const showDiditReviewTab = tabs.length > 1;
   useEffect(() => {
-    if (showDiditReviewTab) setSection("verification");
+    if (showDiditReviewTab && initialAction !== "handover") setSection("verification");
     else setSection((current) => current === "verification" ? "order" : current);
-  }, [bookingId, showDiditReviewTab]);
+  }, [bookingId, initialAction, showDiditReviewTab]);
   async function execute(operation: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
@@ -154,7 +155,7 @@ export function RentalWorkspace({
         <div className="mt-5 grid gap-6 lg:grid-cols-[1fr_1fr]">
           <div>
             <RentalKit items={b.lineItems} prices allPhotos />
-            <RentalFulfilmentDetails booking={b} />
+            <RentalFulfilmentDetails booking={b} token={token} />
             <dl className="mt-5 grid grid-cols-2 gap-4 rounded-2xl bg-white/[0.025] p-4 text-xs">
               <div>
                 <dt className="text-white/35">Refundable security</dt>
@@ -181,7 +182,7 @@ export function RentalWorkspace({
             </dl>
           </div>
           <div>
-            <RentalOrderTools token={token} bookingId={bookingId} showReturn={false} showPriceTools initialMode={initialAction==="change"?"add":initialAction==="dates"?"reschedule":initialAction?"refund":undefined} />
+            <RentalOrderTools token={token} bookingId={bookingId} showBookingContext={false} showPriceTools initialMode={initialAction==="change"?"add":initialAction==="dates"?"reschedule":initialAction && initialAction!=="handover"?"refund":undefined} />
           </div>
           {!showDiditReviewTab && <div className="lg:col-span-2">
             <details className="rounded-2xl border border-white/[.08] bg-white/[.02] px-4 py-3">

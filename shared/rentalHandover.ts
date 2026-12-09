@@ -1,5 +1,11 @@
 import { bookingStockLines, dateLabel, type RentalWindowInput } from "./rentalWindow";
 
+export type LaterPickupStatus = "ready" | "needs_verification" | "unknown" | null;
+
+export function laterPickupBlocked(status?: LaterPickupStatus): boolean {
+  return status === "needs_verification" || status === "unknown";
+}
+
 export function returnHandoverAddress(fulfilment: unknown, deliveryLegs: unknown, deliveryAddress: string | null, pickupAddress: string): string | null {
   if (fulfilment !== "delivery" || deliveryLegs === "one_way") return pickupAddress;
   return deliveryLegs === "round_trip" ? deliveryAddress : null;

@@ -19,6 +19,7 @@ import { RentalAdditionApproval } from "@/components/rentals/RentalAdditionAppro
 import { LateFeeApproval } from "@/components/account/LateFeeApproval";
 import { AuthenticatedBookingDownload } from "@/components/account/AuthenticatedBookingDownload";
 import { type EnrichedBooking, groupOf, fmtRange, rentalDays, countdown } from "@/lib/bookingDisplay";
+import { laterPickupBlocked } from "../../../shared/rentalHandover";
 import { isCardHoldSecurityPolicy, isSetupIntentSecurityPolicy } from "../../../shared/rentalSecurity";
 
 export function BookingTile({
@@ -74,13 +75,15 @@ export function BookingTile({
     }
   }
 
-  const logistics =
-    (booking.fulfilment === "delivery"
+  const pickupBlocked = laterPickupBlocked(booking.laterPickupStatus);
+  const logistics = pickupBlocked
+    ? booking.returnTime ? `Return ${booking.returnTime}` : "Return details in Messages"
+    : (booking.fulfilment === "delivery"
       ? `Delivery${booking.address ? ` · ${booking.address}` : ""}`
       : "Collection") +
-    (booking.pickupTime || booking.returnTime
-      ? ` · ${booking.pickupTime ? `pickup ${booking.pickupTime}` : ""}${booking.pickupTime && booking.returnTime ? " / " : ""}${booking.returnTime ? `return ${booking.returnTime}` : ""}`
-      : "");
+      (booking.pickupTime || booking.returnTime
+        ? ` · ${booking.pickupTime ? `pickup ${booking.pickupTime}` : ""}${booking.pickupTime && booking.returnTime ? " / " : ""}${booking.returnTime ? `return ${booking.returnTime}` : ""}`
+        : "");
 
   return (
     <article data-rental-featured={featured || undefined} className="management-rental-card overflow-hidden rounded-3xl border border-white/[0.08] bg-[#131313] p-5 sm:p-6">

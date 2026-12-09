@@ -26,6 +26,30 @@ assert.deepEqual(findInteractiveAccountControls("refund the delivery fee because
 assert.equal(findInteractiveAccountControls("")[0].id, "refund", "The default list remains visible on focus");
 assert.equal(ids("add £15 account credit")[0], "credits", "An amount must not hide the credit control");
 assert.deepEqual(findSuggestedAccountControls("£20"), [], "An amount alone must not suggest an action");
+for (const query of [
+  "Request an additional rental payment",
+  "Raise the rental price",
+  "Change rental total",
+  "Send a payment link for an extra charge",
+  "£25 additional payment",
+  "additonal paymnt",
+]) {
+  for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+    const [control, ...other] = search(query);
+    assert.equal(control?.id, "price-adjustment", query);
+    assert.deepEqual(other, [], query);
+    assert.equal(control.selector, "rental-price-adjustment-tools");
+    assert.equal(control.rental, true);
+    assert.equal(control.focusOnly, true);
+  }
+}
+for (const search of [findInteractiveAccountControls, findSuggestedAccountControls]) {
+  assert.deepEqual(search("Don't request an additional payment"), []);
+  assert.deepEqual(search("Should I refund or request an additional payment?"), []);
+  assert(!search("Request an additional payment for an overdue fee").some(control => control.id === "price-adjustment"));
+  assert(!search("Request an additional payment for delivery").some(control => control.id === "price-adjustment"));
+  assert(!search("Charge the saved card for an additional payment").some(control => control.id === "price-adjustment"));
+}
 assert.equal(ids("how do i refund this booking")[0], "refund", "Generic booking context must not hide the specific refund control");
 assert(ids("change the booking dates").includes("dates"), "Booking context must not hide the date control");
 assert.deepEqual(findSuggestedAccountControls("show this booking"), [], "Generic booking context alone must not suggest a privileged action");
@@ -70,6 +94,10 @@ assert(ids("how can i help with the verification").includes("verification") === 
 assert(ids("send them a delivery quote").includes("delivery"));
 assert(ids("how do i mark the renter returned").includes("record-return"));
 assert(ids("mark it as returned").includes("record-return"), "Natural return wording must find the return form");
+assert.deepEqual(ids("return").slice(0, 2), ["record-return", "return-time"], "A bare return search should put the return form ahead of the time editor");
+assert.equal(findInteractiveAccountControls("return")[0]?.id, "record-return", "The first action for a bare return search must be the canonical return form");
+assert.equal(findInteractiveAccountControls("return time")[0]?.id, "return-time", "Explicit time intent must keep the return-time editor first");
+assert.equal(findInteractiveAccountControls("change return time")[0]?.id, "return-time", "Explicit return-time wording must remain unchanged");
 assert(ids("reschedule the pickup time").includes("pickup"), "Pickup rescheduling should find the pickup control");
 assert(ids("refund a specific item").includes("refund"), "Item refund requests should find the rental refund control");
 for (const query of ["switch lenses", "swap the camera", "change the lens", "replace a lens"]) {

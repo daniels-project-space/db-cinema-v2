@@ -80,7 +80,9 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
   assert.equal((await availability.forCart.handler(ctx,{items:[item]}))[malformed._id].ok,false);
   assert.equal((await availability.forTimeSlots.handler(ctx,{...item,items:[]})).available,0,'time slots fail closed for malformed mapping');
   assert.equal((await replacements.forCart.handler(ctx,{items:[item]})).results.source.length,0,'a malformed source is not offered as a confirmed replacement');
-  assert.equal((await replacements.forCart.handler(ctx,{items:[...lines(phantom),{...item,key:'retained'}]})).status,'refresh_required','unknown retained demand cannot yield falsely available suggestions');
+  const unknownRetained=await replacements.forCart.handler(ctx,{items:[...lines(phantom),{...item,key:'retained'}]});
+  assert.equal(unknownRetained.lineStatusByKey?.source,'unconfirmed','unknown retained demand cannot yield falsely available suggestions');
+  assert.deepEqual(unknownRetained.results.source,[]);
   assert.equal((await replacements.sets.handler(ctx,{items:[...lines(phantom),{...item,key:'retained'}],sourceKey:'source'})).status,'refresh_required');
   await assert.rejects(assertRentalInventory(ctx,[{...item,qty:1}]),/mapping/i,'authoritative checkout rejects malformed physical mapping');
   await db.patch(malformed._id,{active:false});
@@ -91,13 +93,17 @@ for(const title of ['Cannon r5 c cinema camera','Sigma art 24-70mm f2.8 lens','S
  assert.equal((await availability.forTimeSlots.handler(ctx,{...lines(a7)[0],items:[incompleteLine]})).unknownCartDemand,true,'Provisional picker flags incomplete physical demand to recommendation callers');
  assert.equal((await availability.forCalendar.handler(ctx,{listingId:a7._id,monthStart:start,items:[incompleteLine]}))['2030-02-01'].ok,false,'Calendar cannot promise stock against an incomplete overlapping mapping');
  const incompleteNext=await availability.nextAvailableForCart.handler(ctx,{items:[incompleteLine,...lines(a7)],lineIndices:[0,1]});assert.equal(incompleteNext[0].stockStatus,'listing_unconfirmed');assert.equal(incompleteNext[1].currentlyAvailable,false);assert(incompleteNext[1].suggestion&&incompleteNext[1].suggestion.start>end,'Next-date suggestions avoid an incomplete overlapping mapping');
- assert.equal((await replacements.forCart.handler(ctx,{items:[...lines(phantom),incompleteLine]})).status,'refresh_required');
+ const incompleteAlternatives=await replacements.forCart.handler(ctx,{items:[...lines(phantom),incompleteLine]});
+ assert.equal(incompleteAlternatives.lineStatusByKey?.source,'unconfirmed');
+ assert.deepEqual(incompleteAlternatives.results.source,[]);
  assert.equal((await replacements.sets.handler(ctx,{items:[...lines(phantom),incompleteLine],sourceKey:'source'})).status,'refresh_required');
  assert.deepEqual((await availability.forCheckoutTimeSlots.handler(ctx,{items:[incompleteLine,...lines(a7)]})).validPairs,[],'Full checkout remains blocked');
  const notOwned=listing('Not owned camera',unit('not owned'),{stockMappingStatus:'not_owned'}),notOwnedLine={...lines(notOwned)[0],key:'not-owned'};
  assert.equal((await availability.forCartLines.handler(ctx,{items:[notOwnedLine,...lines(a7)]})).lines[1].ok,true,'Confirmed non-owned listings do not introduce unknown basket demand');
  const missing={key:'missing',listingId:'listings:missing',start,end};const missingMixed=await availability.forCartLines.handler(ctx,{items:[missing,...lines(a7)]});assert.equal(missingMixed.lines[1].ok,null,'a missing retained listing is unknown stock demand');
- assert.equal((await replacements.forCart.handler(ctx,{items:[...lines(phantom),missing]})).status,'refresh_required');
+ const missingAlternatives=await replacements.forCart.handler(ctx,{items:[...lines(phantom),missing]});
+ assert.equal(missingAlternatives.lineStatusByKey?.source,'unconfirmed');
+ assert.deepEqual(missingAlternatives.results.source,[]);
  // Live blocks, holds, shared kit capacity, and an expired hold.
  await db.patch(fx3._id,{unavailableDates:['2030-02-02']});assert.equal((await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source[0].listingId,a7._id);assert.equal((await availability.forCart.handler(ctx,{items:lines(fx3)}))[fx3._id].ok,false);await db.patch(fx3._id,{unavailableDates:[]});
  const held=put('reservations',{inventoryUnitId:fx3.components[0].inventoryUnitId,start,end,qty:1,status:'hold',holdExpiresAt:Date.now()+60000});assert(!(await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source.some(c=>c.listingId===fx3._id));await db.patch(held._id,{holdExpiresAt:Date.now()-1});assert.equal((await replacements.forCart.handler(ctx,{items:lines(phantom)})).results.source[0].listingId,fx3._id);

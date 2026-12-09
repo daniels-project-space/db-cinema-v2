@@ -185,19 +185,30 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       await client.cmd("Emulation.setDeviceMetricsOverride", { width:320, height:640, mobile:true, deviceScaleFactor:1 });
       await client.cmd("Page.navigate", { url: `${origin}/checkout${call ? '?fixture-call' : ''}` });await wait(300);
       await client.evaluate(`(()=>{const main=document.createElement('main');main.style.cssText='position:fixed;bottom:8px;left:16px;right:16px';main.innerHTML='<input aria-label="Checkout detail" style="box-sizing:border-box;width:100%;height:48px"><button data-testid="checkout-step-continue-01" style="width:100%;height:48px">Continue</button>';document.body.append(main);window.checkoutClicks=0;main.querySelector('button').onclick=()=>window.checkoutClicks++})()`);await wait(200);
-      const checkoutBounds = await client.evaluate(`(()=>{const a=document.querySelector('[data-testid="checkout-step-continue-01"]').getBoundingClientRect(),b=document.querySelector('[data-on-call="true"], [aria-label="Contact us — chat with Gaffer"]').getBoundingClientRect();return{overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,launcherTop:b.top}})()`);
+      const checkoutBounds = await client.evaluate(`(()=>{const a=document.querySelector('[data-testid="checkout-step-continue-01"]').getBoundingClientRect(), launcher=document.querySelector('[data-on-call="true"], [aria-label="Contact us — chat with Gaffer"]'),b=launcher.getBoundingClientRect();return{overlap:a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top,launcherTop:b.top,display:getComputedStyle(launcher).display}})()`);
       assert.equal(checkoutBounds.overlap,false,`Checkout Continue clears the ${call?'live call':'chat'} launcher: ${JSON.stringify(checkoutBounds)}`);
       assert.equal(await client.evaluate(`(()=>{const a=document.querySelector('[aria-label="Checkout detail"]').getBoundingClientRect(),b=document.querySelector('[data-on-call="true"], [aria-label="Contact us — chat with Gaffer"]').getBoundingClientRect();return a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top})()`),false,'Repositioning does not cover the preceding checkout input');
-      assert(checkoutBounds.launcherTop>=0,'Launcher remains visible');
       await client.evaluate(`document.querySelector('[data-testid="checkout-step-continue-01"]').click()`);
       assert.equal(await client.evaluate('window.checkoutClicks'),1,'Continue remains actionable');
       fs.writeFileSync(`/tmp/dbc-checkout-launcher-${call?'call':'chat'}-320.png`,Buffer.from((await client.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
-      if(call){await client.evaluate(`document.querySelector('[data-on-call="true"]').click()`);assert.equal(await client.evaluate('window.fixtureDockOpen'),true,'Moving the live-call launcher preserves its call control');}
-      else {await client.evaluate(`document.querySelector('[aria-label="Contact us — chat with Gaffer"]').click()`);assert(await client.evaluate(`!!document.querySelector('[aria-label="Chat with Gaffer"]')`),'Gaffer chat remains accessible');}
+      if(call){
+        assert(checkoutBounds.display!=='none'&&checkoutBounds.launcherTop>=0,'The active call launcher remains visible');
+        await client.evaluate(`document.querySelector('[data-on-call="true"]').click()`);
+        assert.equal(await client.evaluate('window.fixtureDockOpen'),true,'Moving the live-call launcher preserves its call control');
+      } else {
+        assert.equal(checkoutBounds.display,'none','Idle mobile checkout has only the inline help trigger');
+        await client.evaluate(`(()=>{const trigger=document.createElement('button');trigger.textContent='Chat with Gaffer';trigger.id='checkout-help-opener';trigger.onclick=()=>window.dispatchEvent(new CustomEvent('dbc:open-gaffer-chat',{detail:{returnFocus:trigger}}));document.querySelector('main').append(trigger);trigger.focus();trigger.click()})()`);
+        for(let attempt=0;attempt<30&&!await client.evaluate(`!!document.activeElement?.closest('[aria-label="Chat with Gaffer"]')`);attempt++)await wait(30);
+        assert(await client.evaluate(`!!document.activeElement?.closest('[aria-label="Chat with Gaffer"]')`),'The inline checkout help contract opens Gaffer and moves focus into the dialog');
+        await client.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+        await client.cmd("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+        for(let attempt=0;attempt<30&&!await client.evaluate(`document.activeElement?.id==='checkout-help-opener'`);attempt++)await wait(30);
+        assert(await client.evaluate(`document.activeElement?.id==='checkout-help-opener' && !document.querySelector('[aria-label="Chat with Gaffer"]')`),'Escape closes Gaffer and returns focus to checkout help');
+      }
     }
-    await client.cmd("Page.navigate", { url: `${origin}/checkout` });await wait(250);
+    await client.cmd("Page.navigate", { url: `${origin}/checkout?fixture-call` });await wait(250);
     await client.evaluate(`(()=>{const main=document.createElement('main');main.style.cssText='position:fixed;inset:0';main.innerHTML='<button style="width:100%;height:100%">Full screen checkout control</button>';document.body.append(main)})()`);await wait(200);
-    assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[aria-label="Contact us — chat with Gaffer"]')).position`),'relative','If no safe floating gap exists, the launcher returns to document flow rather than covering checkout controls');
+    assert.equal(await client.evaluate(`getComputedStyle(document.querySelector('[data-on-call="true"]')).position`),'relative','If no safe floating gap exists, the live-call launcher returns to document flow rather than covering checkout controls');
     await client.cmd("Emulation.setDeviceMetricsOverride", { width:390, height:844, mobile:true, deviceScaleFactor:1 });
     await client.cmd("Page.navigate", { url: origin });
     await wait(400);

@@ -24,7 +24,11 @@ const convex = {
 };
 setMock('react', { useRef: value => refs[cursor++] ?? (refs[cursor - 1] = { current: value }), useState: initial => [initial, () => {}], useCallback: fn => fn, useMemo: fn => fn(), useEffect: () => {} });
 setMock('next/navigation', { useRouter: () => ({ push: route => routes.push(route) }) });
-setMock('convex/react', { useConvex: () => convex, useQuery: name => name === 'settings.get' ? {} : name === 'catalog.listListings' ? [] : {} });
+setMock('convex/react', {
+  useConvex: () => convex,
+  useQuery: name => name === 'settings.get' ? { rentalCheckoutEnabled: true } : name === 'catalog.listListings' ? [] : {},
+  useMutation: name => async () => { throw Error(`Unexpected mutation: ${name}`); },
+});
 setMock('@/components/cart/CartProvider', { useCart: () => cart });
 setMock('@/components/account/AccountProvider', { useAccount: () => ({}) });
 setMock('@/components/account/useCreditBalance', { useCreditBalance: () => undefined });

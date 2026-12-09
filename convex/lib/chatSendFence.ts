@@ -1,3 +1,5 @@
+import { sameRenterChatAction } from "../../shared/renterChatAction";
+
 export function checkChatIdempotencyRollout(sender: "owner" | "renter", requestId: string | undefined) {
   if (requestId !== undefined) return;
   const enforced = process.env.CHAT_REQUIRE_IDEMPOTENCY_KEY === "true";
@@ -16,7 +18,7 @@ export async function chatSendAttempt(ctx: any, accountId: any, bookingId: any, 
   return rows[0] ?? null;
 }
 
-export async function validateChatSendAttempt(ctx: any, accountId: any, bookingId: any, sender: "owner" | "renter", requestId: string | undefined, text: string) {
+export async function validateChatSendAttempt(ctx: any, accountId: any, bookingId: any, sender: "owner" | "renter", requestId: string | undefined, text: string, renterAction?: unknown) {
   const attempt = await chatSendAttempt(ctx, accountId, bookingId, sender);
   if (requestId) {
     const byRequest = await ctx.db.query("chat_send_attempts").withIndex("by_account_request", (query: any) => query.eq("accountId", accountId).eq("requestId", requestId)).take(2);
@@ -24,6 +26,7 @@ export async function validateChatSendAttempt(ctx: any, accountId: any, bookingI
   }
   if (!attempt) return null;
   if (!requestId || attempt.requestId !== requestId) throw Error("A message is already being sent in this conversation. Check its status first.");
+  if (!sameRenterChatAction(attempt.renterAction, renterAction)) throw Error("This message action no longer matches the original attempt.");
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   const digest = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
   if (attempt.textDigest !== digest) throw Error("This message no longer matches the original attempt.");

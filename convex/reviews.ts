@@ -8,6 +8,7 @@ import { loyaltyProgress, unlockLoyalty } from "./lib/loyalty";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import type { QueryCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
+import { displayListingTitle } from "../shared/verifiedRentalCopy";
 
 async function publicReviewAvatar(ctx: QueryCtx, account: Doc<"accounts"> | null, permitted: boolean) {
   if (!permitted || !account) return null;
@@ -71,7 +72,7 @@ export const listPublished = query({
       rating: r.rating,
       incentivized: r.incentivized ?? false,encoreReward:r.encoreReward??false,prizeEntry:r.prizeEntry === true,
       text: r.text,
-      product: r.product ?? null,
+      product: displayListingTitle(r.product) ?? null,
     }); }));
   },
 });
@@ -107,7 +108,7 @@ export const listVerifiedHyggloHighlights = query({
         authorImage: review.authorImage!,
         rating: review.rating,
         text: review.text!,
-        product: review.product ?? null,
+        product: displayListingTitle(review.product) ?? null,
       }));
   },
 });
@@ -145,7 +146,7 @@ export const listNativePublished = query({
         encoreReward: review.encoreReward ?? false,
         prizeEntry: review.prizeEntry === true,
         text: review.text,
-        product: review.product ?? null,
+        product: displayListingTitle(review.product) ?? null,
       };
     }));
   },
@@ -250,7 +251,7 @@ export const adminPendingNative = query({
         author: review.author,
         rating: review.rating,
         text: review.text ?? "",
-        product: review.product ?? null,
+        product: displayListingTitle(review.product) ?? null,
         date: review.date,
         incentivized: review.incentivized === true,
         encoreReward: review.encoreReward === true,

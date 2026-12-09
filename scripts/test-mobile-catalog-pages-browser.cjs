@@ -19,6 +19,7 @@ const aliases = new Map([
   ["@/components/account/AccountProvider", `export function useAccount(){return {me:null,toggleFavorite(){}}}`],
   ["@/components/SiteHeader", `export function SiteHeader(){return <header className="flex h-14 items-center border-b border-white/10 bg-black px-4 text-sm text-white">DB CINEMA</header>}`],
   ["@/components/booking/BookingPanel", `export function BookingPanel({listing}){return <section data-testid="fixture-booking-panel" className="spot gradient-border rounded-2xl p-4 sm:p-6"><p className="hud-label text-accent-300">Your rental</p><h2 className="mt-2 font-display text-xl font-semibold text-white">Choose dates</h2><p className="mt-2 text-sm text-white/55">{listing.title}</p><div className="mt-5 grid grid-cols-2 gap-2"><button className="glass min-h-11 rounded-xl">Start date</button><button className="glass min-h-11 rounded-xl">End date</button></div><button className="btn-primary mt-4 min-h-11 w-full">Add to your kit</button></section>}`],
+  ["@/components/booking/GearDetailAlternatives", `export function GearDetailAlternatives(){return <section data-testid="gear-detail-alternatives">See available alternatives</section>}`],
   ["@/components/booking/RentalContentsList", `export function RentalContentsList(){return null}`],
   ["@/components/Recommendations", `export function Recommendations(){return null}`],
   ["@/components/booking/Calendar", `export function addDaysIso(value){const date=new Date(value+"T00:00:00Z");date.setUTCDate(date.getUTCDate()+1);return date.toISOString().slice(0,10)} export function daysInclusive(start,end){return start&&end?Math.floor((Date.parse(end)-Date.parse(start))/86400000)+1:0} export function Calendar(){return null}`],
@@ -220,6 +221,12 @@ async function main() {
     for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`);attempt++)await wait(50);
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="fixture-booking-panel"]')`),true,'A marketing listing uses the date and kit control rather than an unavailable alternatives panel');
     assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="gear-detail-alternatives"]')`),false,'The listing does not disclose unavailability before checkout');
+    assert.doesNotMatch(await browser.evaluate("document.querySelector('main').innerText"), /marketing listing|display only|register interest|not available to book directly/i);
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/card?marketing=1`});
+    for(let attempt=0;attempt<100&&!await browser.evaluate(`!!document.querySelector('.gear-card')`);attempt++)await wait(50);
+    const marketingCard = await browser.evaluate(`document.querySelector('.gear-card').innerText`);
+    assert.match(marketingCard, /£240[\s\S]*Choose dates/);
+    assert.doesNotMatch(marketingCard, /marketing listing|display only|register interest/i);
     console.log(`PASS GearCard, product details, and how-it-works across phone/tablet/desktop viewports. Screenshots: ${out}`);
   } finally {
     if (browser) { browser.close(); await fetch(`${process.env.DBC_CDP_URL}/json/close/${browser.tabId}`).catch(() => {}); }

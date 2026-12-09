@@ -139,9 +139,9 @@ try {
   assert.match(cartPage, /<CartThirdDayOffer\s+item=\{it\}/, "full cart exposes the authoritative third-day offer");
   assert.match(cartDrawer, /<CartThirdDayOffer\s+item=\{it\}[^>]*currentTotal=\{quote\?\.items\[i\]\?\.total\s*\?\?\s*it\.total\}/, "cart drawer exposes the same authoritative third-day offer and current quote");
   assert.match(durationOffer, /const saving = Math\.max\(0, Math\.round\(\(pricedLine\.dailyRate \* billableDays - total\) \* 100\) \/ 100\)/, "duration savings derive from the server-quoted total and daily baseline");
-  assert.match(durationOffer, /Save \{formatGbp\(activePreview\.saving\)\} compared with daily pricing/, "the duration preview presents the calculated saving with a clear comparison");
-  assert.match(durationOffer, /data-testid="cart-duration-offer-title">\{activePreview\.days\}-day rental quote/, "the quoted duration upsell names the server-priced period");
-  assert.match(durationOffer, /Some items aren’t available for the extended dates/, "stock failures identify unavailable rental dates instead of implying an extra day cannot be booked");
+  assert.match(durationOffer, /Add one more day and save/, "the three-day offer leads with a saving only when the renter actually pays less");
+  assert.match(durationOffer, /3 days at the daily rate/, "the offer explains the reference price separately from the extra charge");
+  assert.match(durationOffer, /Unavailable for these dates/, "stock failures identify the proposed dates");
   assert.doesNotMatch(durationOffer, /extra day is not available in this kit|full kit isn’t available for the extra day/i, "duration availability copy does not use misleading kit-level wording");
   assert.match(durationOffer, /save \$\{formatGbp\(applied\.saving\)\} compared with daily pricing/, "the applied duration keeps its calculated saving visible");
   const quotedThreeDay = sharedQuote({ daily: 100, day3Total: 270 }, 3);

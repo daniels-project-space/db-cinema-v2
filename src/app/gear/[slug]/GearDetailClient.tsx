@@ -5,10 +5,8 @@ import { formatRate } from "@/lib/pricing";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent as ReactTouchEvent } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
-import { getSessionId } from "@/lib/session";
-import { trackGenerateLead } from "@/lib/analytics";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
 import { BookingPanel } from "@/components/booking/BookingPanel";
@@ -108,27 +106,23 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
   useEffect(() => setImgIdx(0), [slug]);
   const bookingPanelRef = useRef<HTMLDivElement>(null);
   const [bookingActionVisible, setBookingActionVisible] = useState(false);
-  const isMarketingOnly = !!listing && !!(listing as any).marketingOnly;
-  const cannotBookDirectly = !!listing && (!!(listing as any).displayOnly || isMarketingOnly);
-  const canBook = !!listing && !cannotBookDirectly && (listing as any).bookable !== false;
+  const canChooseDates = !!listing && (listing.marketingOnly || listing.bookable !== false);
   const [month, setMonth] = useState(() => {
     const t = new Date();
     return new Date(t.getFullYear(), t.getMonth(), 1);
   });
-  const track = useMutation(api.analytics.track);
-  const [registered, setRegistered] = useState(false);
 
   // The shared Gaffer launcher is fixed to the bottom of the viewport. When
   // the product date shortcut is present, move both the launcher and its chat
   // panel above that dock so it cannot cover the price or booking action.
   useEffect(() => {
     const body = document.body;
-    if (canBook && !bookingActionVisible) body.dataset.mobileBookingDock = "true";
+    if (canChooseDates && !bookingActionVisible) body.dataset.mobileBookingDock = "true";
     else delete body.dataset.mobileBookingDock;
     return () => {
       if (body.dataset.mobileBookingDock === "true") delete body.dataset.mobileBookingDock;
     };
-  }, [canBook, bookingActionVisible]);
+  }, [canChooseDates, bookingActionVisible]);
 
   function handleGalleryTouchStart(event: ReactTouchEvent<HTMLDivElement>) {
     if (event.touches.length !== 1) {
@@ -167,14 +161,14 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
   useEffect(() => {
     const panel = bookingPanelRef.current;
     const action = panel?.querySelector<HTMLElement>('[data-testid="booking-add-to-kit"]');
-    if (!action || !canBook || !("IntersectionObserver" in window)) return;
+    if (!action || !canChooseDates || !("IntersectionObserver" in window)) return;
     const observer = new IntersectionObserver(
       ([entry]) => setBookingActionVisible(entry.isIntersecting && entry.intersectionRatio >= 0.99),
       { rootMargin: "0px 0px -72px 0px", threshold: [0, 0.99, 1] },
     );
     observer.observe(action);
     return () => observer.disconnect();
-  }, [canBook, listing?._id]);
+  }, [canChooseDates, listing?._id]);
 
   if (listing === undefined)
     return (
@@ -400,63 +394,15 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
             )}
           </div>
 
-          {/* booking — or, for display-only items, register interest */}
           <div
             id="rental-booking-panel"
             ref={bookingPanelRef}
             tabIndex={-1}
-            aria-label={canBook ? "Choose rental dates and add this listing to your kit" : "Listing availability"}
+            aria-label={canChooseDates ? "Choose rental dates and add this listing to your kit" : "Listing availability"}
             className="page-in min-w-0 scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400/60 lg:sticky lg:top-24 lg:self-start"
             style={{ animationDelay: "0.15s" }}
           >
-            {cannotBookDirectly ? (
-              <div className="spot gradient-border rounded-2xl p-6">
-                <span className="rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-300">
-                  {isMarketingOnly ? "Marketing listing" : "Display only"}
-                </span>
-                <h2 className="mt-3 font-display text-lg font-semibold text-white/90">
-                  Not available to book directly
-                </h2>
-                <p className="mt-2 text-sm leading-relaxed text-white/55">
-                  {isMarketingOnly ? (
-                    <>This item is available to explore, but its rental isn&apos;t available to book directly. Register your interest and we&apos;ll let you know if its hire availability changes — it also tells us what crews want us to stock.</>
-                  ) : (
-                    <>This item is shown for reference. Register your interest and we&apos;ll let you know if it comes into the hire range — it also tells us what crews want us to stock.</>
-                  )}
-                </p>
-                <button
-                  onClick={() => {
-                    setRegistered(true);
-                    track({
-                      type: "register_interest",
-                      path: listing.slug,
-                      listingId: listing._id,
-                      title: listing.title,
-                      qty: 1,
-                      sessionId: getSessionId(),
-                    }).catch(() => {});
-                    trackGenerateLead({
-                      form_name: "quote",
-                      form_id: "gear-detail-interest",
-                      item_id: listing._id,
-                      item_name: listing.title,
-                      price: listing.pricing.daily,
-                      quantity: 1,
-                    });
-                  }}
-                  disabled={registered}
-                  className={`mt-5 flex w-full items-center justify-center gap-2 rounded-full py-3 text-sm font-semibold transition ${registered ? "bg-emerald-500/85 text-white" : "btn-primary"}`}
-                >
-                  {registered ? (
-                    <>
-                      <IconCheck className="h-4 w-4" /> Interest registered
-                    </>
-                  ) : (
-                    "Register interest"
-                  )}
-                </button>
-              </div>
-            ) : (listing as any).bookable === false ? (
+            {!canChooseDates ? (
               <GearDetailAlternatives
                 listing={listing as any}
                 start={start}
@@ -487,9 +433,10 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
           start={start}
           end={end}
           days={days}
+          onChooseDates={jumpToBookingPanel}
         />
       </main>
-      {canBook && !bookingActionVisible && (
+      {canChooseDates && !bookingActionVisible && (
         <div data-testid="mobile-booking-jump-bar" data-mobile-booking-dock="true" className="fixed inset-x-0 bottom-0 z-40 border-t border-white/10 bg-charcoal-950/95 px-4 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_36px_rgba(0,0,0,.35)] backdrop-blur-xl lg:hidden">
           <div className="mx-auto flex max-w-7xl items-center gap-3">
             <p className="min-w-0 shrink-0 whitespace-nowrap text-[11px] text-white/55 min-[360px]:text-xs">

@@ -24,23 +24,24 @@ function Rating({ label = "5 out of 5 stars" }: { label?: string }) {
 }
 
 function Reviewer({ review }: { review: VerifiedHyggloHighlight }) {
-  const photo = useRecoverablePhoto(review.authorImage);
-  const [loaded, setLoaded] = useState(false);
+  const { imageRef, loaded, failed, onLoad, onError } = useRecoverablePhoto(review.authorImage);
   const initials = review.author.trim().slice(0, 1).toUpperCase() || "R";
   return (
     <div className="flex h-6 min-w-0 items-center gap-2 overflow-hidden sm:h-10 sm:gap-3">
       <span data-testid={!loaded ? "reviewer-avatar-fallback" : undefined} aria-hidden="true" className="relative grid h-6 w-6 shrink-0 place-items-center overflow-hidden rounded-full border border-white/15 bg-white/10 text-[10px] font-semibold text-white/75 sm:h-10 sm:w-10 sm:text-xs">
         {!loaded && initials}
-        {!photo.failed && !!review.authorImage && (
+        {!failed && !!review.authorImage && (
         <img
+          key={review.authorImage}
+          ref={imageRef}
           src={review.authorImage}
           alt=""
           width={40}
           height={40}
           loading="lazy"
           referrerPolicy="no-referrer"
-          onLoad={() => setLoaded(true)}
-          onError={() => { setLoaded(false); photo.onError(); }}
+          onLoad={onLoad}
+          onError={onError}
           className={`absolute inset-0 h-full w-full rounded-full object-cover ${loaded ? "opacity-100" : "opacity-0"}`}
         />
         )}

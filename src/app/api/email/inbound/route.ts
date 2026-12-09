@@ -9,6 +9,7 @@ import { minimumRentalBasketLines } from "../../../../../shared/gafferEmailQuote
 import type { ResendDeliveryStatus } from "../../../../../shared/emailDeliveryStatus";
 import { redactAccountBearerLinks } from "../../../../../shared/redactAccountBearerLinks";
 import { emailHtmlToText } from "../../../../../shared/emailHtmlToText";
+import { accountAccessDestination } from "../../../../../shared/accountAccess";
 
 export const runtime = "nodejs";
 export const maxDuration = 180;
@@ -78,6 +79,7 @@ function referencesFrom(headers: any, field: string): string[] {
 type PriorEmailMessage = { providerId: string; subject: string; text: string; at: number };
 type InboundEmail = {
   gmailLease?: { generation: number; historical: boolean };
+  providerReceivedAt?: number;
   providerId: string;
   providerThreadId?: string;
   messageId?: string;
@@ -137,6 +139,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       secret,
       ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
       providerId: message.providerId,
+      ...(message.providerReceivedAt !== undefined ? { providerReceivedAt: message.providerReceivedAt } : {}),
       ...(message.noAutoReply || forwardingConfirmation ? { noAutoReply: true } : {}),
       ...(message.providerThreadId ? { providerThreadId: message.providerThreadId } : {}),
       references: message.references,
@@ -161,6 +164,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
     });
     if (claim.state === "done") return NextResponse.json({ ok: true, duplicate: true });
+    if (claim.state === "superseded") return NextResponse.json({ ok: true, superseded: true });
     if (claim.state === "human_waiting") return NextResponse.json({ ok: true, humanRequested: true });
     // A 2xx acknowledges the provider event permanently. Keep it retryable
     // while another delivery owns the lease so a crashed worker cannot strand
@@ -172,7 +176,18 @@ async function processGafferInboundEmail(message: InboundEmail) {
       );
     }
 
-    const assistant = await handleChat(
+    const addition = claim.equipmentAddition;
+    const assistant: Awaited<ReturnType<typeof handleChat>> = addition ? {
+      reply: [
+        addition.bookingId
+          ? addition.reviewAvailable
+            ? "I’ve got your equipment request in your rental conversation. The team can check stock and send the price there for you to review."
+            : "Your rental can’t accept changes automatically right now. Open its chat to follow the request with the team."
+          : "Open your rental chat and tell us what gear you want to add. The team can check the right booking and send a price there.",
+        `[Open rental chat](https://dbcinemarentals.com${accountAccessDestination(addition.bookingId ?? undefined, "chat")})`,
+      ].join("\n\n"),
+      cards: [], suggestions: [], booking: null, resolvedInquiry: false,
+    } : await handleChat(
       { messages: claim.history, channel: "email", emailSubject: safeSubject },
       claim.rentalContext ?? null,
     );
@@ -180,7 +195,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       throw new Error("Gaffer could not produce an email reply");
     }
     const quote = assistant.enquiry;
-    const customerEmailText = emailQuoteCustomerContext(safeSubject, claim.history ?? [], safeText);
+    const customerEmailText = addition ? "" : emailQuoteCustomerContext(safeSubject, claim.history ?? [], safeText);
     const alternativeConsent = emailAlternativeConsent(safeSubject, claim.history ?? [], assistant.enquiry);
     const alternativesAllowed = alternativeConsent.allowed;
     const mismatchedQuote = hasSpecificModelQuoteMismatch(customerEmailText, assistant.enquiry, alternativesAllowed, alternativeConsent.history);
@@ -198,8 +213,8 @@ async function processGafferInboundEmail(message: InboundEmail) {
         Array.from({ length: Math.min(100, line.quantity) }, () => ({ listingId: line.listingId as any, start: Date.parse(quote.start + "T00:00:00Z"), end: Date.parse(quote.end + "T00:00:00Z"), ...(quote.timed ? { pickupTime: quote.pickupTime, returnTime: quote.returnTime } : {}) }))));
       if (lines.length && lines.length <= 100) {
         const shareKey = createHmac("sha256", secret).update(`email-cart:${stored.inboundId}`).digest("base64url");
-        await client.mutation(api.emailInbox.prepareQuotedCart, { secret, inboundId: stored.inboundId, shareKey, lines: lines.map(line => ({ ...line, listingId: line.listingId as any })), ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
-        preparedBasketUrl = `https://dbcinemarentals.com/cart/quote/${shareKey}`;
+        const prepared = await client.mutation(api.emailInbox.prepareQuotedCart, { secret, inboundId: stored.inboundId, shareKey, lines: lines.map(line => ({ ...line, listingId: line.listingId as any })), ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
+        if (prepared?.ok) preparedBasketUrl = `https://dbcinemarentals.com/cart/quote/${shareKey}`;
       }
     }
     const replyText = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText, alternativesAllowed, alternativeConsent.history);
@@ -212,6 +227,7 @@ async function processGafferInboundEmail(message: InboundEmail) {
       resolvedInquiry,
       ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
     });
+    if (delivered?.superseded) return NextResponse.json({ ok: true, superseded: true });
     if (!delivered?.ok) {
       return NextResponse.json(
         { error: "Email reply is not complete; retry this delivery." },
@@ -417,6 +433,7 @@ async function processGmailMessage(raw: string) {
   const replyRoute = invalidRecipients ? { kind: "quarantine" as const } : inboundReplyRoute(process.env.INBOUND_REPLY_ADDRESS, to, recipients);
   return processGafferInboundEmail({
     providerId, from, to, text, references, gmailLease: { generation: gmailLease.generation, historical: gmailLease.historical },
+    ...(Number.isSafeInteger(message.providerReceivedAt) && message.providerReceivedAt > 0 ? { providerReceivedAt: message.providerReceivedAt } : {}),
     ...(message.noAutoReply === true ? { noAutoReply: true } : {}),
     ...(typeof message.providerThreadId === "string" && /^[A-Za-z0-9_-]{1,255}$/.test(message.providerThreadId) ? { providerThreadId: message.providerThreadId } : {}),
     subject: message.subject.replace(/[\r\n\t]+/g, " ").slice(0, 500),

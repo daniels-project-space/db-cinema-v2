@@ -58,7 +58,9 @@ console.log("PASS stage-aware reply templates: no unpaid/cancelled/returned pick
   const ctx = { db, scheduler: { runAfter: async () => {} } };
   const config = load("convex/settings.ts");
   assert.equal((await config.get.handler(ctx, {})).businessAddress, undefined, "Public settings never expose the pickup address");
-  assert.equal((await config.pickupAddress.handler(ctx, {})).businessAddress, settings.businessAddress, "Verified notifications can use the internal address");
+  assert.equal((await config.pickupAddress.handler(ctx, {})).businessAddress,
+    [TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS].join("\n"),
+    "Internal notifications use the fixed pickup point and ignore the mutable business address");
   const rental = put("bookings", { ...booking, guestEmail: account.email, accountId: account._id, lineItems: [{ ...booking.lineItems[0], listingId: fx3Listing._id, title: "Sony FX3 camera", qty: 1 }] });
   for (const status of ["pending_payment", "cancelled", "returned"]) {
     await db.patch(rental._id, { status });

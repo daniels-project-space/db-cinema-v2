@@ -73,7 +73,7 @@ const { useBasketPrice } = load("src/components/cart/useBasketPrice.ts");
   assert.match(cartPage, /useBasketPrice\(checkout\.enabled\)/, "cart page follows rental checkout readiness");
   assert.match(drawer, /useBasketPrice\(isOpen && checkout\.enabled\)/, "drawer follows rental checkout readiness");
   assert.match(cartPage, /CartThirdDayOffer[^>]+quoteEnabled=\{checkoutAvailable\}/, "cart duration offers stop quoting after the server reports paused checkout");
-  assert.match(drawer, /CartThirdDayOffer[^>]+quoteEnabled=\{checkoutAvailable\}/, "drawer duration offers stop quoting after the server reports paused checkout");
+  assert.match(drawer, /CartThirdDayOffer[^>]+quoteEnabled=\{checkoutAvailable && !hasUnavailableListings\}/, "drawer duration offers require open checkout and a rentable basket");
   assert.match(cartPage, /CartItemDates item=\{it\} quoteEnabled=\{checkoutAvailable\}/, "cart date editor follows server and client checkout readiness");
   assert.match(drawer, /CartItemDates item=\{it\} quoteEnabled=\{checkoutAvailable\}/, "drawer date editor follows server and client checkout readiness");
   const checkoutPage = fs.readFileSync(path.join(__dirname, "../src/app/checkout/page.tsx"), "utf8");
