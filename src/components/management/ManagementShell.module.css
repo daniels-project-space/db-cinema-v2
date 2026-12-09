@@ -27,10 +27,24 @@
   .management:has(.shell[data-management-role="renter"]) .managementHeader [data-testid="account-credit-shortcut"] { width: auto; padding-inline: 10px; font-size: 11px; white-space: nowrap; }
 }
 @media (max-width: 640px) {
+  .management:has(.shell[data-management-role=admin]) .managementHeader { flex-wrap:wrap; row-gap:4px; }
+  .management:has(.shell[data-management-role=admin]) .managementHeader .breadcrumb { min-width:4rem; }
+  .management:has(.shell[data-management-role=admin]) .managementHeader .actor {
+    max-width:100%;
+    min-width:0;
+    margin-inline-start:auto;
+    flex-wrap:wrap;
+    justify-content:flex-end;
+    gap:4px;
+  }
   .management:has(.shell[data-management-role=admin][data-management-screen=accounts]) .managementHeader { gap: 6px; padding-inline: 9px; }
   .management:has(.shell[data-management-role=admin][data-management-screen=accounts]) .managementHeader .headerLogo { font-size: 14px; gap: 2px; }
   .management:has(.shell[data-management-role=admin][data-management-screen=accounts]) .managementHeader .breadcrumb { gap: 4px; font-size: 10px; }
   .management .shell[data-management-role=admin][data-management-screen=accounts] .content { padding-top: 8px; }
+}
+@media (max-width: 360px) {
+  .management:has(.shell[data-management-role=admin]) .managementHeader .actor > :is(a,button),
+  .management:has(.shell[data-management-role=admin]) .managementHeader .actor > div > button { padding-inline:9px; }
 }
 .shell { font-family:var(--font-inter, Arial),sans-serif; --management-copper: #bd8d6c; display: grid; grid-template-columns: 237px minmax(0, 1fr); min-height: calc(100dvh - var(--management-site-header-height)); position: relative; isolation: isolate; background: #171817; color: #eeeae4; }
 .sidebar { background: #101213; border-right: 1px solid #ffffff0f; display: flex; flex-direction: column; position: sticky; top: var(--management-site-header-height); height: calc(100dvh - var(--management-site-header-height)); overflow-y: auto; }

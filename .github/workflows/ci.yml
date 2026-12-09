@@ -250,7 +250,10 @@ jobs:
           node scripts/test-account-verification-badge-browser.cjs
           npm run test:cart-replacement-snapshot
       - name: Customer workspace browser regression
-        run: node scripts/test-customer-workspace-browser.cjs
+        run: |
+          node scripts/test-optional-convex-query-browser.cjs
+          DBC_INBOX_LAYOUT_FIT_ONLY=1 node scripts/test-customer-workspace-browser.cjs
+          node scripts/test-customer-workspace-browser.cjs
   isolated-membership-browser:
     runs-on: ubuntu-latest
     timeout-minutes: 20

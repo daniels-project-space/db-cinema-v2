@@ -76,6 +76,7 @@ function detail(accountId) {
 
 const source = `
 import React from 'react';
+import { OwnerNotificationBell } from './src/components/admin/OwnerNotificationBell';
 import {createRoot} from 'react-dom/client';
 import {AccountAdmin} from './src/components/admin/AccountAdmin';
 import {AccountDocuments as RealDocuments} from './src/components/admin/AccountDocuments';
@@ -113,7 +114,7 @@ window.__renderOperatorInbox=(emailFocus=false)=>{
       focusRevision={1} onOpenAccountControl={target=>window.__accountControlTarget=target}
     />;
     operatorRoot.render(<AccountProvider><CartProvider>
-      {window.__inboxFitFixture ? <ManagementShell role="admin" title="Messages" name="DB Cinema team" active="inbox" nav={[{key:"accounts",label:"Customers",icon:"people"},{key:"inbox",label:"Messages",icon:"chat"}]} onNavigate={()=>{}}>{inbox}</ManagementShell> : inbox}
+      {window.__inboxFitFixture ? <ManagementShell role="admin" title="Messages" name="DB Cinema team" active="inbox" nav={[{key:"accounts",label:"Customers",icon:"people"},{key:"inbox",label:"Messages",icon:"chat"}]} onNavigate={()=>{}} actions={<><OwnerNotificationBell token="synthetic-admin"/><a href="/admin/reviews" className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65">Review queue</a><button type="button" className="rounded-lg border border-white/15 px-3 py-2 text-[10px] text-white/65">Lock</button></>}>{inbox}</ManagementShell> : inbox}
     </CartProvider></AccountProvider>);
   };
   render(emailFocus?1:0);
@@ -142,7 +143,11 @@ const mocks = {
         export const useQuery=(ref,args)=>{
           if(args==='skip')return undefined;
           if(ref==='rentalPriceState.preview')window.__queryCalls.push({ref,args});
-          if(ref==='rentalChat.getSendAttempt')return null;
+          if(ref==='rentalChat.getSendAttempt'){
+            if(window.__inboxFitFixture)window.__queryCalls.push({ref,args});
+            return null;
+          }
+          if(ref==='adminNotifications.device'&&window.__inboxFitFixture)return {enabled:true,configured:false};
           if(ref==='restrictedIdentityAlerts.attention'&&window.__inboxFitFixture)return Array.from({length:5},(_,i)=>({id:'job-'+i,bookingId:'booking-camera',attempts:i+1}));
           if(ref==='rentalChat.unreadBreakdown'&&window.__inboxChannelsFixture){window.__queryCalls.push({ref,args});return {rentals:2,general:1};}
           if(ref==='rentalChat.unreadTotals'&&window.__inboxChannelsFixture){window.__queryCalls.push({ref,args});return 3;}
@@ -275,6 +280,7 @@ const mocks = {
               {_id:'automated-refund-declined',accountId:args.accountId,bookingId:args.bookingId??null,sender:'system',text:'The team declined your refund request: This request is outside the accepted refund window. No refund was issued.',meta:{type:'rental_change_decision',requestKind:'refund',decision:'declined',outcome:'declined',changeRequestId:'change-synthetic-2'},at:Date.UTC(2029,11,28)-60000},
               {_id:'message-'+(args.bookingId??'support'),accountId:args.accountId,bookingId:args.bookingId??null,sender:'renter',text:'Can you confirm the kit for my next shoot?',at:Date.UTC(2029,11,28)}],isDone:true,continueCursor:'',escalated:false,replyState:{awaitingTeam:true,awaitingReply:false,renterAt:Date.UTC(2029,11,28)},quickReplies:[],renter:{name:'Jordan',phone:'+44 7700 900123',photo:null}};
           }
+          if(ref==='rentalChat.messages'&&args.bookingId==='booking-unlinked')return {page:[],isDone:true,continueCursor:'',quickReplies:[]};
           if(ref==='rentalChat.messages'){
             window.__rentalTargets.push({accountId:args.accountId??null,bookingId:args.bookingId??null});
             return {notificationScope:args.admin?null:"fixture-renter-account",notificationPromptMessageId:!args.admin&&location.search.includes('reply=1')?(location.search.includes('oldanchor=1')?'older-answer':location.search.includes('other=1')?'other-reply':'gaffer-first-answer'):null,page:[...requestCards,...(location.search.includes('catalogue=1')?[{_id:'gaffer-catalogue',sender:'bot',text:'Here is an FX3 option.',meta:{catalogueItems:[{title:'Sony FX3 camera',slug:'sony-fx3',category:'Cameras',daily:48,days:2,perDay:44,total:88,availability:'available',dates:'2030-01-02 → 2030-01-04',heroImage:${JSON.stringify(cameraListingPhoto)},imageSources:[${JSON.stringify(cameraListingPhoto)}]}]},at:Date.UTC(2029,11,28)+1000}]:[]),...(location.search.includes('handoff=1')?[{_id:'gaffer-offer',sender:'bot',text:'I can ask the team to help.',meta:{offerHuman:true},at:Date.UTC(2029,11,28)+2000}]:[]),...(location.search.includes('stale=1')?[{_id:'new-renter-message',sender:'renter',text:'Another question',at:Date.UTC(2029,11,28)+3000}]:[]),...(location.search.includes('reply=1')?[{_id:location.search.includes('other=1')?'other-reply':'gaffer-first-answer',sender:'bot',text:'Yes, I can help with that.',at:Date.UTC(2029,11,28)+1000}]:[]),...(location.search.includes('visual=1')&&args.admin?[{_id:'visual-renter-1',accountId:args.accountId,bookingId:args.bookingId??null,sender:'renter',text:'Could you confirm availability for the cine prime set this week?',at:Date.UTC(2029,11,28)-120000},{_id:'visual-owner-1',accountId:args.accountId,bookingId:args.bookingId??null,sender:'owner',text:'Yes, the set is available. Would you like me to reserve it for your upcoming shoot?',at:Date.UTC(2029,11,28)-60000}]:[]),{_id:'message-'+(args.bookingId??'support'),accountId:args.accountId,bookingId:args.bookingId??null,sender:'renter',text:'Can you confirm the kit for my next shoot?',at:Date.UTC(2029,11,28)}],isDone:true,continueCursor:'',escalated:location.search.includes('team=1'),replyState:{awaitingTeam:true,awaitingReply:false,renterAt:Date.UTC(2029,11,28)},quickReplies:[],renter:{name:'Jordan',phone:'+44 7700 900123',photo:null}};
@@ -293,7 +299,8 @@ const mocks = {
             if(inboxFixture)window.__queryCalls.push({ref,args});
             const camera={_id:'booking-camera',accountId:'account-jordan',guestEmail:'jordan@example.invalid',name:'Jordan Blake',status:'confirmed',updatedAt:Date.UTC(2029,11,28),start:Date.UTC(2030,0,2),end:Date.UTC(2030,0,4),total:180,items:[{listingId:'listing-camera',title:'Sony FX3 camera',qty:1,imageSources:[${JSON.stringify(cameraListingPhoto)}]}],unreadOwner:inboxFixture?2:0};
             const lens={...camera,_id:'booking-lens',name:'Read rental fixture',unreadOwner:0};
-            return {results:inboxFixture&&args.stage!=='unread'?[camera,lens]:[camera],status:'Exhausted',loadMore:()=>{}};
+            const unlinked={...camera,_id:'booking-unlinked',name:'Unlinked rental fixture',accountId:null,unreadOwner:0};
+            return {results:inboxFixture&&args.stage!=='unread'?[camera,lens,...(window.__inboxFitFixture?[unlinked]:[])]:[camera],status:'Exhausted',loadMore:()=>{}};
           }
           if(ref==='accountAdmin.searchMessages'){
             window.__lastSearchArgs=args;
@@ -1004,12 +1011,13 @@ const mocks = {
       return;
     }
     if (process.env.DBC_INBOX_LAYOUT_FIT_ONLY === "1") {
-      for (const width of [1440,390]) {
+      for (const width of [1440,390,320]) {
         await client.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:width<600});
         await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?inbox-fit=1`});
         await waitForBrowserState(() => client.evaluate("typeof window.__renderOperatorInbox"),state=>state==="function","owner Messages entry");
         await client.evaluate("window.__inboxFitFixture=true;window.__inboxChannelsFixture=true;window.__renderOperatorInbox()");
         await waitForBrowserState(() => client.evaluate(`!!document.querySelector('#operator-root [data-role="admin"] [data-message-id]')`),Boolean,"selected rental in owner Messages");
+        await waitForBrowserState(() => client.evaluate(`document.querySelector('#operator-root [aria-label="Enable phone alerts"]')?.textContent.includes('Reconnect alerts')`),Boolean,"owner alert control loads its signed-in state");
         await client.evaluate(`(async()=>{
           const fonts=document.createElement('link');fonts.rel='stylesheet';fonts.href='/site-fonts.css';
           await new Promise((resolve,reject)=>{fonts.onload=resolve;fonts.onerror=reject;document.head.append(fonts)});
@@ -1018,16 +1026,32 @@ const mocks = {
         })()`);
         const selected=await client.evaluate(`(()=>{
           const root=document.querySelector('#operator-root'), inbox=root.querySelector('#messages');
+          const header=root.querySelector('[class*="managementHeader"]');
+          const controls=[...header.querySelectorAll('button,a')].filter(node=>node.getClientRects().length);
           return {
             host:location.hostname,route:location.pathname,brand:root.querySelector('[aria-label="DB Cinema Rentals home"]')?.textContent,
             shell:root.querySelector('[data-management-role="admin"]')?.getAttribute('data-management-screen'),
             font:getComputedStyle(inbox).fontFamily,fontLoaded:[...document.fonts].some(font=>font.family==='Inter'&&font.status==='loaded'),
-            width:innerWidth,scrollWidth:document.documentElement.scrollWidth,
+            width:innerWidth,scrollWidth:document.documentElement.scrollWidth,headerWidth:header.clientWidth,headerScrollWidth:header.scrollWidth,
+            controls:controls.map(node=>({name:node.getAttribute('aria-label')||node.textContent.trim(),left:node.getBoundingClientRect().left,right:node.getBoundingClientRect().right,top:node.getBoundingClientRect().top})),
             sendBottom:root.querySelector('[aria-label="Send message"]').getBoundingClientRect().bottom
           };
         })()`);
         assert(selected.host==="127.0.0.1"&&selected.route==="/"&&selected.brand.includes("DB CINEMA")&&selected.shell==="messages"&&selected.font.includes("Inter")&&selected.fontLoaded,JSON.stringify(selected));
-        assert(selected.width===width&&selected.scrollWidth===width,"Opening an owner conversation preserves the viewport width");
+        assert(selected.width===width&&selected.scrollWidth===width&&selected.headerScrollWidth<=selected.headerWidth,
+          `The owner header preserves its viewport width: ${JSON.stringify(selected)}`);
+        const ownerControls = ["Enable phone alerts","Review queue","Lock"];
+        const actionTops = [];
+        for(const name of ownerControls) {
+          const control=selected.controls.find(control=>control.name===name);
+          assert(control&&control.left>=0&&control.right<=width,`${name} remains visible at ${width}px`);
+          actionTops.push(control.top);
+        }
+        assert(Math.max(...actionTops)-Math.min(...actionTops)<3,"The three owner controls occupy a single action row");
+        await client.evaluate(`document.querySelector('#operator-root header a[href="/admin/reviews"]').focus()`);
+        await client.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+        await client.cmd("Input.dispatchKeyEvent",{type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+        assert.equal(await client.evaluate("document.activeElement?.textContent.trim()"),"Lock","Tab reaches Lock after Review queue");
         if (width>=1151) assert(selected.sendBottom<=900,"Desktop Send stays visible below search and booking controls");
         fs.writeFileSync(`/tmp/dbc-owner-inbox-fit-selected-${width}.png`,Buffer.from((await client.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
         if (width<1151) {
@@ -1052,6 +1076,20 @@ const mocks = {
           return document.activeElement===links[links.length-1]&&notices.scrollTop>0;
         })()`),"Keyboard focus can reach the last verification retry inside the notice rail");
         assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref.startsWith('restrictedIdentityAlerts.')).length`),0,"Viewing notifications and moving focus never retries an identity check");
+        if (width===390) {
+          await client.evaluate(`[...document.querySelectorAll('#operator-root [class*="directoryCardButton"]')].find(row=>row.textContent.includes('Unlinked rental fixture')).click()`);
+          await waitForBrowserState(() => client.evaluate(`!!document.querySelector('#operator-root [data-testid="admin-rental-chat-unlinked"]')`),Boolean,"unlinked rental opens with a helpful messaging state");
+          const unlinked=await client.evaluate(`(()=>{
+            const root=document.querySelector('#operator-root #messages');
+            return {
+              tools:!!root.querySelector('[aria-label="Rental management controls"]'),
+              composer:!!root.querySelector('textarea[placeholder="Message…"]'),
+              handoff:[...root.querySelectorAll('button')].some(button=>button.textContent.includes('Pause Gaffer')),
+              sendAttempt:window.__queryCalls.some(call=>call.ref==='rentalChat.getSendAttempt'&&call.args.bookingId==='booking-unlinked')
+            };
+          })()`);
+          assert.deepEqual(unlinked,{tools:true,composer:false,handoff:false,sendAttempt:false},"An unlinked rental keeps its booking controls and avoids out-of-scope messaging actions");
+        }
         console.log(`PASS owner Messages at ${width}px, ${directory.height}px directory, visible composer and keyboard access to notices.`);
       }
       return;

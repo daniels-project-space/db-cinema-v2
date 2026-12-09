@@ -788,15 +788,9 @@ export const adminPage = query({
     return {
       ...page,
       page: await Promise.all(
-        page.page.map(async (b) => {
-          const a = await ctx.db
-            .query("accounts")
-            .withIndex("by_email", (q) =>
-              q.eq("email", (b.guestEmail ?? "").trim().toLowerCase()),
-            )
-            .first();
-          return bookingView(ctx, b, a, { admin: true });
-        }),
+        page.page.map(async (booking) =>
+          bookingView(ctx, booking, await accountForRental(ctx, booking), { admin: true }),
+        ),
       ),
     };
   },

@@ -140,6 +140,34 @@ process.env.ADMIN_TOKEN = "fixture-owner-only";
   assert(pendingVerificationPage.page.some((rental) => rental._id === contactBooking._id), "the admin verification-pending filter returns paid rentals awaiting Didit instead of rejecting the visible stage");
   const pendingCard = pendingVerificationPage.page.find((rental) => rental._id === contactBooking._id);
   assert.equal(pendingCard.items[0].physicalAllocation.id, "admin-inbox-allocation", "The authenticated paginated admin list retains allocation data");
+  const unclaimedRental = put("bookings", {
+    ...contactBooking,
+    _id: "bookings-pending-account-confirmation",
+    accountAccessRequired: true,
+  });
+  const explicitOwnerRental = put("bookings", {
+    ...contactBooking,
+    _id: "bookings-explicit-account",
+    guestEmail: other.email,
+  });
+  const pendingRentalDirectory = () => rental.adminPage.handler(ctx, {
+    token: "fixture-owner-only", stage: "pending_verification", paginationOpts: { numItems: 10, cursor: null },
+  });
+  const ownerDirectoryRows = (await pendingRentalDirectory()).page;
+  const conversationById = bookingId => rental.getConversation.handler(ctx, { token: "fixture-owner-only", bookingId, admin: true });
+  assert.equal(ownerDirectoryRows.find(row => row._id === unclaimedRental._id).accountId, null, "A pending account cannot be guessed from checkout email in the admin directory");
+  assert.equal((await conversationById(unclaimedRental._id)).accountId, null, "An otherwise valid rental is still visible by deep link while awaiting email confirmation");
+  const explicitOwnerRow = ownerDirectoryRows.find(row => row._id === explicitOwnerRental._id);
+  assert.equal(explicitOwnerRow.accountId, a._id, "An explicit rental owner takes precedence over a different account with the guest email");
+  assert.equal(explicitOwnerRow.accountId, (await conversationById(explicitOwnerRental._id)).accountId, "A directory click and a direct link use the same authorizing account");
+  assert.equal(await rental.getSendAttempt.handler(ctx, { token: "fixture-owner-only", bookingId: explicitOwnerRental._id, accountId: explicitOwnerRow.accountId, admin: true }), null, "The directory owner can open the real send status query");
+  assert(Array.isArray(await rental.ownerRenterActions.handler(ctx, { token: "fixture-owner-only", bookingId: explicitOwnerRental._id, accountId: explicitOwnerRow.accountId })), "The directory owner can load real renter request actions");
+  await db.patch(unclaimedRental._id, {accountAccessEmailVerifiedAt: Date.now()});
+  assert.equal((await pendingRentalDirectory()).page.find(row => row._id === unclaimedRental._id).accountId, a._id, "Email confirmation enables the pending rental chat");
+  assert.equal((await rental.adminPage.handler(ctx, { token: "fixture-owner-only", paginationOpts: { numItems: 20, cursor: null } })).page.find(row => row._id === booking._id).accountId, a._id, "Previously verified unique email ownership still resolves for legacy rentals");
+  await db.delete(unclaimedRental._id);
+  await db.delete(explicitOwnerRental._id);
+
   put("chat_threads", { accountId: a._id, bookingId: contactBooking._id, escalated: false, updatedAt: Date.now(), lastMessage: "Fixture message" });
   const adminInbox = await rental.adminInbox.handler(ctx, { token: "fixture-owner-only" });
   assert.equal(adminInbox.items.find(row => row._id === contactBooking._id).items[0].physicalAllocation.id, "admin-inbox-allocation", "The authenticated inbox keeps its admin projection");
