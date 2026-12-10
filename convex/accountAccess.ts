@@ -31,22 +31,32 @@ export const retryRentalAccess=internalAction({args:{},handler:async(ctx):Promis
  const due=await ctx.runQuery(internal.accountClaims.dueRentalAccess,{});
  for(const bookingId of due)await ctx.scheduler.runAfter(0,internal.accountAccess.sendForRental,{bookingId});
 }});
-export const requestSignIn=action({args:{email:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings"))},handler:async(ctx,{email,next,bookingId}):Promise<{ok:true}>=>{
+export const requestSignIn=action({args:{email:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings"))},handler:async(ctx,{email,next,bookingId}):Promise<{ok:true;delivery:"queued"|"unavailable"}>=>{
  if(process.env.ACCOUNT_ACCESS_SIGNIN_OUTBOX_ENABLED==="true"){
-  const nonce=randomBytes(32).toString("hex"),secret=outboxSecret(nonce);if(!secret)return {ok:true};
+  const nonce=randomBytes(32).toString("hex"),secret=outboxSecret(nonce);
+  const fingerprintEncoded=process.env.GMAIL_DELIVERY_FINGERPRINT_KEY??"",fingerprint=Buffer.from(fingerprintEncoded,"base64");
+  if(!secret){await reportSignInOutboxConfigurationFailure(ctx,"signing_key_unavailable");return {ok:true,delivery:"unavailable"};}
+  if(fingerprint.length!==32||fingerprint.toString("base64")!==fingerprintEncoded){await reportSignInOutboxConfigurationFailure(ctx,"fingerprint_unavailable");return {ok:true,delivery:"unavailable"};}
   const origin=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
   await ctx.runMutation(internal.accountClaims.prepareSignIn,{email,secretHash:hash(secret),outbox:{nonce,keyVersion:1,transport:"gmail",origin,...(next?{next}:{}),...(bookingId?{destinationBookingId:bookingId}:{})}});
-  return {ok:true};
+  return {ok:true,delivery:"queued"};
  }
  const secret=randomBytes(32).toString("base64url"),claim:any=await ctx.runMutation(internal.accountClaims.prepareSignIn,{email,secretHash:hash(secret)});
  if(claim)await ctx.scheduler.runAfter(0,internal.accountAccess.sendSignIn,{email:claim.email,secret,next,bookingId});
- return {ok:true};
+ return {ok:true,delivery:"queued"};
 }});
+async function reportSignInOutboxConfigurationFailure(ctx:any,reason:"signing_key_unavailable"|"fingerprint_unavailable"|"signing_key_rotated"|"fingerprint_rotated"){
+ try{await ctx.runMutation(internal.accountClaims.reportSignInOutboxConfigurationFailure,{reason});}
+ catch{console.error("Account sign-in outbox configuration failure could not be queued for admin review");}
+}
 export const sendSignInOutbox=internalAction({args:{linkId:v.id("account_access_links")},handler:async(ctx,{linkId}):Promise<void>=>{
  const claim=await ctx.runQuery(internal.accountClaims.signInOutbox,{linkId});if(!claim)return;
- const secret=outboxSecret(claim.nonce);if(!secret||hash(secret)!==claim.secretHash)return;
- const fingerprint=Buffer.from(process.env.GMAIL_DELIVERY_FINGERPRINT_KEY??"","base64");if(fingerprint.length!==32)return;
+ const secret=outboxSecret(claim.nonce);if(!secret){await reportSignInOutboxConfigurationFailure(ctx,"signing_key_unavailable");return;}
+ if(hash(secret)!==claim.secretHash){await reportSignInOutboxConfigurationFailure(ctx,"signing_key_rotated");return;}
+ const fingerprintEncoded=process.env.GMAIL_DELIVERY_FINGERPRINT_KEY??"",fingerprint=Buffer.from(fingerprintEncoded,"base64");
+ if(fingerprint.length!==32||fingerprint.toString("base64")!==fingerprintEncoded){await reportSignInOutboxConfigurationFailure(ctx,"fingerprint_unavailable");return;}
  const gmailAttemptKey=createHmac("sha256",fingerprint).update("event").update("\0").update(`account-signin:${linkId}`).digest("hex");
+ if(claim.gmailAttemptKey&&claim.gmailAttemptKey!==gmailAttemptKey){await reportSignInOutboxConfigurationFailure(ctx,"fingerprint_rotated");return;}
  if(!await ctx.runMutation(internal.accountClaims.fenceSignInDispatch,{linkId,gmailAttemptKey}))return;
  const html=`<h2>Your rental workspace</h2><p><a href="${claim.origin}/account/access${accessQuery(claim.next,claim.destinationBookingId)}#${encodeURIComponent(secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`;
  await sendGmail(ctx,{to:claim.email,subject:"Sign in to DB Cinema Rentals",html,deliveryKey:`account-signin:${linkId}`,privacyClass:"account_security"},{signInLinkId:linkId});

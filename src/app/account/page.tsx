@@ -2,6 +2,7 @@
 import {AccountCreditReceipts} from "@/components/account/AccountCreditReceipts";
 import { REVIEW_PRIZE_GBP } from "../../../shared/reviewPrize";
 import { accountAccessDestination, accountResetDestination } from "../../../shared/accountAccess";
+import { accountSignInRecoveryCopy } from "@/lib/accountSignInRecoveryCopy";
 import { ReferralPanel } from "@/components/account/ReferralPanel";
 import { EncoreCrest } from "@/components/account/LoyaltyCelebration";
 
@@ -67,6 +68,7 @@ function AuthForm() {
   const accountPolicy = useQuery(api.settings.get, mode === "signup" ? {} : "skip");
   const termsVersion = accountPolicy ? legalVersionForPolicy(accountPolicy) : null;
   const [linkSent, setLinkSent] = useState(false);
+  const [signInDelivery, setSignInDelivery] = useState<"queued" | "unavailable">("queued");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -229,8 +231,8 @@ function AuthForm() {
         {mode === "signin" && <>
           <Link href={resetHref} className="text-sm text-accent-300 hover:underline">Forgot password?</Link>
           <div className="mt-2 border-t border-white/10 pt-4 text-xs text-white/50">Booked without a password? Sign in with your rental email.</div>
-          <button type="button" className="btn-secondary py-3" disabled={busy || !email.trim()} onClick={async()=>{setBusy(true);setErr(null);setLinkSent(false);try{await requestSignIn({email,...authReturn()});setLinkSent(true);}catch{setErr("Could not request a link. Please try again.");}finally{setBusy(false);}}}>Email me a sign-in link</button>
-          {linkSent && <p role="status" className="text-xs text-accent-300">If an account uses this email, a private sign-in link is on its way. It expires in 15 minutes.</p>}
+          <button type="button" className="btn-secondary py-3" disabled={busy || !email.trim()} onClick={async()=>{setBusy(true);setErr(null);setLinkSent(false);try{const result=await requestSignIn({email,...authReturn()});setSignInDelivery(result.delivery);setLinkSent(true);}catch{setErr("Could not request a link. Please try again.");}finally{setBusy(false);}}}>Email me a sign-in link</button>
+          {linkSent && <p role="status" className="text-xs text-accent-300">{accountSignInRecoveryCopy(signInDelivery)} <Link href="/contact" className="underline underline-offset-2">Contact the team</Link>.</p>}
         </>}
       </form>
     </div>
