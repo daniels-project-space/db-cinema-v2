@@ -163,7 +163,13 @@ const args = {
   assert.equal(chatMessages.length, 2, "retrying email does not duplicate the chat card");
   assert.equal(emailAttempts, 2);
   assert.match(emailPayloads[0].html, /href="https:\/\/dbcinemarentals\.com\/cart\/quote\//);
-  assert.match(emailPayloads[0].html, />Review your kit</);
+  assert.match(emailPayloads[0].html, />Continue to guest checkout</);
+  assert.match(emailPayloads[0].html, /Continue as a guest at checkout; you do not need an account first/);
+  assert.match(emailPayloads[0].html, /automatically create or connect your DB Cinema account/);
+  assert.match(emailPayloads[0].html, /one-time sign-in link/);
+  assert.match(emailPayloads[0].html, /valid for one hour/);
+  assert.match(emailPayloads[0].html, /Account → Security/);
+  assert.match(emailPayloads[0].html, /Items are not reserved by opening this link/);
   const outbox = tables.get("email_messages");
   assert.equal(outbox.length, 1, "email retry reuses one centrally tracked outbox row");
   assert.equal(outbox[0].state, "sent");
@@ -238,7 +244,7 @@ const args = {
   const failedFinishCartCtx={runMutation:customerActionCtx.runMutation,runAction:async(_ref,args)=>inbox.sendCheckoutCartEmail.handler(failedFinishContext,args)};
   await assert.rejects(carts.email.handler(failedFinishCartCtx,finishArgs),/delivery is unclear/);assert.equal((tables.get("email_messages")??[]).find(row=>row.providerId===`out:checkout-cart:${finishKey}`).state,"uncertain");
   const afterFinishLoss=emailAttempts;await assert.rejects(carts.email.handler(customerActionCtx,finishArgs),/delivery is unclear/);assert.equal(emailAttempts,afterFinishLoss,"lost post-send persistence cannot trigger a second provider send");
-  const busyKey="m".repeat(43),busyArgs={email:"busy@example.invalid",shareKey:busyKey,lines:[{listingId:listing._id}]};await data.create.handler(ctx,busyArgs);await inbox.reserveCheckoutCartEmail.handler(emailContext,{email:busyArgs.email,shareKey:busyKey,text:`Your rental kit is ready.\n\nReview your kit: ${checkoutCartUrl(busyKey)}\n\nThis private link expires in seven days. Availability and final pricing are checked at checkout; opening the link does not reserve items or take payment.`});
+  const busyKey="m".repeat(43),busyArgs={email:"busy@example.invalid",shareKey:busyKey,lines:[{listingId:listing._id}]};await data.create.handler(ctx,busyArgs);await inbox.reserveCheckoutCartEmail.handler(emailContext,{email:busyArgs.email,shareKey:busyKey,text:`Your rental kit is ready.\n\nContinue as a guest at checkout; you do not need an account first. Review your kit: ${checkoutCartUrl(busyKey)}\n\nUse your own contact details and the same email address at checkout. Once your rental is paid and confirmed, we will automatically create or connect your DB Cinema account and send a separate, one-time sign-in link. That link is valid for one hour; after signing in, you can set a password in Account → Security.\n\nThis private kit link expires in seven days. Availability and final pricing are checked at checkout; opening the link does not reserve items or take payment.`});
   await assert.rejects(carts.email.handler(customerActionCtx,busyArgs),/still sending/,"a leased send cannot be reported as success");
   assert.equal((tables.get("reservations") ?? []).length, 0);
   const now = Date.now();
