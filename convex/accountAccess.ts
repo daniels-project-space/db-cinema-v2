@@ -4,7 +4,7 @@ import { createHash,createHmac,randomBytes } from "node:crypto";
 import { internalAction,action } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v,ConvexError } from "convex/values";
-import { sendMail } from "./lib/mailer";
+import { sendMail, sendBusinessMailTracked } from "./lib/mailer";
 import { sendGmail } from "./gmailTransport";
 const hash=(secret:string)=>createHash("sha256").update(secret).digest("hex");
 const outboxSecret=(nonce:string)=>{
@@ -63,7 +63,8 @@ export const requestGuestRecovery=action({args:{token:v.string(),bookingId:v.id(
 export const sendSignIn=internalAction({args:{email:v.string(),secret:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings")),attempt:v.optional(v.number())},handler:async(ctx,a):Promise<void>=>{
  if(!await ctx.runQuery(internal.accountClaims.signInDeliveryEligible,{email:a.email,secretHash:hash(a.secret)}))return;
  const app=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
- const ok=await sendMail(ctx, {to:a.email,subject:"Sign in to DB Cinema Rentals",html:`<h2>Your rental workspace</h2><p><a href="${app}/account/access${accessQuery(a.next,a.bookingId)}#${encodeURIComponent(a.secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`});
+ const delivery=await sendBusinessMailTracked({deliveryKey:`account-signin:${hash(a.secret)}`,to:a.email,subject:"Sign in to DB Cinema Rentals",html:`<h2>Your rental workspace</h2><p><a href="${app}/account/access${accessQuery(a.next,a.bookingId)}#${encodeURIComponent(a.secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`});
+ const ok=delivery.sent;
  if(!ok){
   const attempt=a.attempt??0;
   if(attempt<2){await ctx.scheduler.runAfter((attempt+1)*60000,internal.accountAccess.sendSignIn,{...a,attempt:attempt+1});return;}

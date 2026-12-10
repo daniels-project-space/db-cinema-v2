@@ -118,7 +118,7 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  process.env.INBOUND_EMAIL_SECRET='fixture-inbound-secret';
  assert.equal((await followUp.resolveInbound.handler(ctx,{secret:process.env.INBOUND_EMAIL_SECRET,replyKey:ownMail.replyKey,email:foreignMail.email})).ok,false,'A reply address cannot be claimed by a different sender');
  delete process.env.INBOUND_EMAIL_SECRET;
- let allowMail=false;const outbox=[];setMock('./lib/mailer',{sendMail:async(_ctx,message)=>{outbox.push(message);return allowMail;}});
+ let allowMail=false;const outbox=[];setMock('./lib/mailer',{sendMail:async(_ctx,message)=>{outbox.push(message);return allowMail;},sendBusinessMailTracked:async(message)=>{if(message.subject==='Sign in to DB Cinema Rentals')assert.match(message.deliveryKey??'',/^account-signin:[a-f0-9]{64}$/,'sign-in mail supplies a stable idempotency key');outbox.push(message);return {sent:allowMail};}});
  const access=load('convex/accountAccess.ts'),scheduledMail=[],actionCtx={...ctx,runMutation:async(ref,args)=>claims[ref.split('.')[1]].handler(ctx,args),runQuery:async(ref,args)=>claims[ref.split('.')[1]].handler(ctx,args),scheduler:{runAfter:async(delay,ref,args)=>scheduledMail.push({delay,ref,args})}};
  await assert.rejects(access.sendForRental.handler(actionCtx,{bookingId:paidCaller._id}),/queued for retry/);
  assert.equal(paidCaller.accountAccessEmailSentAt,undefined);assert.equal(paidCaller.accountAccessEmailLeaseUntil,undefined);assert(paidCaller.accountAccessEmailRetryAt>Date.now());
@@ -142,7 +142,7 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
   assert.deepEqual(accountAccessTarget('?next=https%3A%2F%2Fevil.example',''),{});
   await access.requestSignIn.handler(actionCtx,{email:actualAccount.email,next:'review',bookingId:paidCaller._id});
   const signinJob=scheduledMail.at(-1);assert.equal(signinJob.args.next,'review');assert.equal(signinJob.args.bookingId,paidCaller._id);
-  await access.sendSignIn.handler(actionCtx,signinJob.args);const signinLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^\"]*)"/)[1].replace(/&amp;/g,'&'));
+  await access.sendSignIn.handler(actionCtx,signinJob.args);assert.equal(outbox.at(-1).deliveryKey,`account-signin:${require('node:crypto').createHash('sha256').update(signinJob.args.secret).digest('hex')}`,'the stable key is derived from the one-use link without exposing its bearer');const signinLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^\"]*)"/)[1].replace(/&amp;/g,'&'));
   assert.equal(signinLink.searchParams.get('next'),'review');assert.equal(signinLink.searchParams.get('rental'),paidCaller._id,'Passwordless sign-in keeps the review target');
   await access.requestSignIn.handler(actionCtx,{email:actualAccount.email,next:'chat',bookingId:paidCaller._id});
   const chatJob=scheduledMail.at(-1);const priorOutbox=outbox.length;await access.sendSignIn.handler(actionCtx,signinJob.args);assert.equal(outbox.length,priorOutbox,'a superseded job must not email its revoked link');await access.sendSignIn.handler(actionCtx,chatJob.args);
