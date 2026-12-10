@@ -27,6 +27,7 @@ export const AccountCreditReceipts=()=>null,ReferralPanel=()=>null,EncoreCrest=(
 export function useCreditBalance(){return null}
 export const REVIEW_PRIZE_GBP=100,tierByKey=()=>null,TIERS=[];
 export const ACCOUNT_AUTH_MESSAGES={SIGNUP_TERMS_UPDATED:'The Terms and Conditions or Privacy Notice changed. Review the current versions and try again.'}
+export function accountSignInRecoveryCopy(delivery){return delivery==='unavailable'?'We couldn’t start sign-in email delivery just now. Nothing has been changed. Please try again later or contact the team.':'If an account uses this email, we’ll send a private sign-in link. Check your spam folder too. If it doesn’t arrive or has expired, contact the team before requesting another link.'}
 export function accountAuthErrorMessage(error,fallback){return error?.data?.code==='SIGNUP_TERMS_UPDATED'?ACCOUNT_AUTH_MESSAGES.SIGNUP_TERMS_UPDATED:fallback}
 export function legalVersionForPolicy(){return window.__termsVersion||'current-terms-v1'}
 export const CURRENT_PRIVACY_NOTICE_VERSION='current-privacy-v1';
