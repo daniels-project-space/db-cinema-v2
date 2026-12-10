@@ -120,7 +120,7 @@ export const prepareSignIn=internalMutation({args:{email:v.string(),secretHash:v
  const account=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",email)).unique();if(!account||account.blockedAt!=null)return null;
  const links=await ctx.db.query("account_access_links").withIndex("by_account",q=>q.eq("accountId",account._id)).collect();
  for(const link of links)if(!link.bookingId&&!link.usedAt&&link.expiresAt>Date.now())await ctx.db.patch(link._id,{expiresAt:Date.now()});
- const linkId=await ctx.db.insert("account_access_links",{accountId:account._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+15*60000,...(a.outbox?{signInOutbox:{...a.outbox,recipientEmail:email}}:{})});
+ const linkId=await ctx.db.insert("account_access_links",{accountId:account._id,secretHash:a.secretHash,createdAt:Date.now(),expiresAt:Date.now()+3600000,...(a.outbox?{signInOutbox:{...a.outbox,recipientEmail:email}}:{})});
  if(a.outbox)for(const delay of [0,6*60000,12*60000])await ctx.scheduler.runAfter(delay,internal.accountAccess.sendSignInOutbox,{linkId});
  return {email};
 }});

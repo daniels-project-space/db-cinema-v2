@@ -2,6 +2,7 @@ const assert=require('node:assert/strict');
 const {load,db,put,tables}=require('./lib/rentalTestHarness.cjs');
 process.env.ADMIN_TOKEN='fixture-marketing-admin';
 const admin=load('convex/marketingAdmin.ts'),sync=load('convex/sync.ts'),availability=load('convex/availability.ts'),replacements=load('convex/cartReplacements.ts'),catalog=load('convex/catalog.ts'),{assertRentalInventory}=load('convex/lib/rentalInventory.ts');
+const {marketingRedirect,automaticMarketingFields}=load('convex/lib/marketingInventory.ts');
 const ctx={db},start=Date.UTC(2030,1,1),end=start+2*86400000;
 const unit=put('inventory_units',{name:'FX3',quantityOwned:10,sku:'mi-fixture-camera',rmv2ItemId:'fixture-camera',active:true});
 const listing=(title,slug)=>put('listings',{title,slug,category:'Cameras',itemType:'camera-body',active:true,depositAmount:1000,pricing:{daily:40},components:[{inventoryUnitId:unit._id,qty:1}]});
@@ -11,6 +12,10 @@ const lines=l=>({items:[{listingId:l._id,start,end}]});
 const save=(l,marketingOnly,token=process.env.ADMIN_TOKEN,expectedUpdatedAt=l.marketingOnlyUpdatedAt)=>admin.save.handler(ctx,{token,changes:[{listingId:l._id,marketingOnly,expectedUpdatedAt}]});
 const importItem=(l,title=l.title)=>({hyggloProductId:l===owned?10:20,stockMappingStatus:'complete',stockComponents:[{masterItemId:'fixture-camera',name:'FX3',qty:1,quantityOwned:10,active:true,replacementCost:1000}],slug:l.slug,title,category:'Cameras',itemType:'camera-body',sizeScore:1,weightKg:1,sourceImages:[],pricing:{daily:40},depositAmount:1000,minimumRentalDays:1,unavailableDates:[]});
 (async()=>{
+ const fx3SeoTitle='Sony FX3 FX 3 4K Camera Full Frame Digital Cinema Camera A7SIII Video FX III';
+ assert.equal(marketingRedirect({title:fx3SeoTitle,itemType:'camera-body'}),undefined,'An owned FX3 must not become marketing-only because its SEO title also contains A7SIII');
+ assert.equal(automaticMarketingFields({title:fx3SeoTitle,itemType:'camera-body'}).marketingOnly,false,'The FX3/A7SIII title must auto-classify as rentable');
+ assert.ok(marketingRedirect({title:'Sony FX3 Camera | Search tags: Sony FX6',itemType:'camera-body'}),'Ignoring the FX3 listing’s A7SIII alias must not erase a separate FX6 marketing tag');
  await sync.applySharedStock.handler(ctx,{snapshot:{version:2,turnaroundBufferMinutes:60,checkedAt:Date.now(),units:[{masterItemId:'fixture-camera',active:true,quantityOwned:10,windows:[]}]}});
  assert.equal(await catalog.publicRevision.handler(ctx,{}),'v2:0');
  assert.deepEqual(await admin.list.handler(ctx,{token:'wrong'}),{authorized:false,items:[]});await assert.rejects(save(owned,true,'wrong'),/unauthorized/);assert.equal(owned.marketingOnly,undefined);
@@ -80,6 +85,8 @@ const importItem=(l,title=l.title)=>({hyggloProductId:l===owned?10:20,stockMappi
   assert.equal(new Set([batchBodies[0],batchBodies[1],batchBodies[4]].map(body=>body.requestId)).size,3,'Each manager chunk has a distinct idempotency key');assert(many.every(item=>item.marketingOnly===false),'All 112 choices apply only after every chunk is acknowledged');
   await admin.saveThroughManager.handler(bridgeCtx,batchRequest);assert.equal(batchBodies.length,5,'A completed 112-item save does not call the manager again');
  } finally {global.fetch=oldFetch;if(oldUrl===undefined)delete process.env.RMV2_WEBHOOK_URL;else process.env.RMV2_WEBHOOK_URL=oldUrl;if(oldSecret===undefined)delete process.env.RMV2_MARKETING_WRITE_SECRET;else process.env.RMV2_MARKETING_WRITE_SECRET=oldSecret;}
+ const actualFx3=listing('Sony FX3 FX 3 4K Camera Full Frame Digital Cinema Camera A7SIII Video FX III','sony-fx3-a7s-seo');Object.assign(actualFx3,{marketingOnly:true,marketingOnlySource:'auto',marketingOnlyUpdatedAt:1000});
+ await save(actualFx3,null);assert.equal(actualFx3.marketingOnly,false,'Resetting the automatic tag reclassifies the live FX3 SEO title as rentable');assert.equal(actualFx3.marketingOnlySource,'auto');assert.equal((await availability.forCart.handler(ctx,lines(actualFx3)))[actualFx3._id].ok,true,'The FX3 with A7SIII in its SEO title passes the actual cart stock check');
  assert(tables.get('admin_audit_log').some(l=>l.success&&l.fn==='marketingAdmin.save'));
  console.log('PASS marketing admin: protected reads/writes, seeded aliases, hidden public selection, cart/checkout guards and replacements, untag/reset, conflict-safe batches, import persistence and new-listing auto-tagging.');
 })().catch(e=>{console.error(e);process.exitCode=1});

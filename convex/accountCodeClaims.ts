@@ -72,7 +72,7 @@ export const prepare = internalMutation({args:{email:v.string(),name:v.optional(
  }
  for(const code of old)if(!code.usedAt)await ctx.db.patch(code._id,{expiresAt:Date.now()});
  const deliveryTransport=process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail" as const:"resend" as const;
- await ctx.db.insert("account_codes",{...a,email,name:a.name?.trim().slice(0,100),phone:a.phone?.trim().slice(0,40),attempts:0,expiresAt:Date.now()+15*60000,deliveryTransport,deliveryState:"sending"});
+ await ctx.db.insert("account_codes",{...a,email,name:a.name?.trim().slice(0,100),phone:a.phone?.trim().slice(0,40),attempts:0,expiresAt:Date.now()+3600000,deliveryTransport,deliveryState:"sending"});
  return {email,deliveryTransport};
 }});
 export const finishDelivery = internalMutation({args:{challengeHash:v.string(),result:v.union(v.literal("sent"),v.literal("failed"),v.literal("uncertain"))},handler:async(ctx,{challengeHash,result})=>{

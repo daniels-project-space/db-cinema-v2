@@ -26,12 +26,24 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let issued=0,bootstrapped=0,gatewayRow={revision:0,fingerprint:'empty',snapshot:{items:[],promo:null,membership:null}};
   const server = http.createServer((req, res) => { if (req.url === "/bundle.js") { res.setHeader("content-type", "text/javascript"); return res.end(bundle.outputFiles[0].text); } if(req.url==='/api/basket-v2'&&req.method==='POST'){let text='';req.on('data',chunk=>text+=chunk);req.on('end',()=>{const body=JSON.parse(text);let result;if(body.type==='issue'){issued++;result={...gatewayRow,capability:'shared-capability'};}else if(body.type==='execute'){if(body.expectedRevision!==gatewayRow.revision){res.statusCode=409;return res.end('{}');}const snapshot=body.command.type==='bootstrap'?body.command.snapshot:{...gatewayRow.snapshot,items:[...gatewayRow.snapshot.items,body.command.line]};if(body.command.type==='bootstrap')bootstrapped++;gatewayRow={revision:gatewayRow.revision+1,fingerprint:`revision-${gatewayRow.revision+1}`,snapshot};result=gatewayRow;}else result=gatewayRow;res.setHeader('content-type','application/json');res.end(JSON.stringify(result));});return;} res.setHeader("content-type", "text/html"); res.end('<div id="root"></div><script src="/bundle.js"></script>'); });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-time-race-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chromeErrors = [];
+  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: ["ignore", "ignore", "pipe"] });
+  chrome.stderr.on("data", chunk => chromeErrors.push(String(chunk)));
   let browser, secondBrowser;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
-    assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; browser = await connect();
+    let port;
+    const devToolsActivePort = path.join(profile, "DevToolsActivePort");
+    for (let attempt = 0; attempt < 300; attempt++) {
+      if (chrome.exitCode !== null) break;
+      try {
+        const candidate = fs.readFileSync(devToolsActivePort, "utf8").split("\n")[0];
+        if (/^\d+$/.test(candidate)) { port = candidate; break; }
+      } catch {}
+      await wait(100);
+    }
+    assert(port, `Headless Chrome did not publish DevToolsActivePort${chrome.exitCode !== null ? ` (exit ${chrome.exitCode})` : " within 30 seconds"}${chromeErrors.length ? `: ${chromeErrors.join("").slice(-1600)}` : ""}`);
+    process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; browser = await connect();
     await browser.cmd("Page.enable"); await browser.cmd("Runtime.enable"); await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!window.cart"); attempt++) await wait(50);
     const setup = `const item=(key,id)=>({key,listingId:id,slug:id,title:id,heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0});`;

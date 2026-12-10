@@ -13,6 +13,7 @@ const codeFromMail=()=>outbox.at(-1).html.match(/<strong>(\d{6})<\/strong>/)[1];
  const cart=await carts.email.handler(ctx,{email:'new@example.invalid',lines});assert(outbox.at(-1).html.includes(cart.url));
  const saved=await cartData.get.handler(ctx,{shareKey:cart.shareKey});assert.equal(saved.items[0].start,'2030-01-07');assert.equal(saved.available,null,'Dates without collection and return times cannot establish availability');assert.equal(saved.availabilityCheckFailed,false,'Missing times are not an inventory-system failure');
  const request=await codes.request.handler(ctx,{email:'new@example.invalid',name:'Booking Person',phone:'07700123456',purpose:'setup',cartKey:cart.shareKey});
+ const setupCodeRow=tables.get('account_codes')[0];assert.ok(setupCodeRow.expiresAt-Date.now()>=3599990&&setupCodeRow.expiresAt-Date.now()<=3600000,'setup code remains valid for one hour');assert.match(outbox.at(-1).html,/expires in one hour/);
  assert.equal((await db.query('accounts').collect()).length,0,'No account/session exists before email proof and password choice');
  const code=codeFromMail();assert.equal(tables.get('account_codes')[0].codeHash.includes(code),false);
  await assert.rejects(codes.complete.handler(ctx,{setupToken:request.challenge,password:'SecretPassword123'}),/expired|used/);
