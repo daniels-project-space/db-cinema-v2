@@ -35,6 +35,10 @@ export function marketingRedirect(listing: { title: string; itemType?: string | 
   if (!listing.title) return undefined;
   const type = listing.itemType ?? deriveItemType(listing.title);
   const title = listing.title.replace(/[–—−]/g, "-");
+  // The live FX3 listing includes "A7SIII" later in its SEO title. That is
+  // descriptive copy for the FX3, not the advertised A7SIII alternative.
+  // Trust the explicit primary model when it leads the title.
+  if (type === "camera-body" && /^\s*(?:\d+\s*[x×]\s*)?(?:sony\s+)?fx[ -]?3\b/i.test(title)) return undefined;
   // Owned Nanlite kits use competitor names in SEO comparison text. Their
   // advertised primary model, rather than a comparison, owns classification.
   if (type === "light" && /^(?:\d+\s*[x×]\s*)?nanlite\s*(?:forza\s*300\b|500\b|500b\b|pavotube\b)/i.test(title)) return undefined;
