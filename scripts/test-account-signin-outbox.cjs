@@ -22,9 +22,9 @@ const ctx={db:h.db,scheduler:{runAfter:async(delay,ref,args)=>jobs.push({delay,r
  assert.deepEqual(await access.requestSignIn.handler(ctx,{email:'unknown@example.invalid'}),{ok:true,delivery:'queued'});assert.equal(jobs.length,0,'unknown addresses remain generic');
  assert.deepEqual(await access.requestSignIn.handler(ctx,{email:account.email,next:'chat'}),{ok:true,delivery:'queued'});
  assert.equal(jobs.length,3);assert.deepEqual(jobs.map(job=>job.delay),[0,360000,720000]);assert.ok(jobs.every(job=>Object.keys(job.args).join()==='linkId'),'jobs carry only claim ID');
- const link=await h.db.get(jobs[0].args.linkId);assert.equal(link.signInOutbox.transport,'gmail');assert.equal(link.signInOutbox.recipientEmail,account.email);
+ const link=await h.db.get(jobs[0].args.linkId);assert.equal(link.signInOutbox.transport,'gmail');assert.equal(link.signInOutbox.recipientEmail,account.email);assert.ok(link.expiresAt-link.createdAt>=3599999&&link.expiresAt-link.createdAt<=3600000,'sign-in link remains valid for one hour');
  process.env.ACCOUNT_ACCESS_SIGNIN_OUTBOX_ENABLED='false';
- await access.sendSignInOutbox.handler(ctx,jobs[0].args);assert.equal(sent.length,1);assert.equal(sent[0].privacyClass,'account_security');
+ await access.sendSignInOutbox.handler(ctx,jobs[0].args);assert.equal(sent.length,1);assert.equal(sent[0].privacyClass,'account_security');assert.match(sent[0].html,/expires in one hour/);
  const secret=sent[0].html.match(/#([A-Za-z0-9_-]{43})/)[1];assert.equal(crypto.createHash('sha256').update(secret).digest('hex'),link.secretHash);
  assert.ok(!JSON.stringify(jobs).includes(secret)&&!JSON.stringify(link).includes(secret),'plaintext secret is absent from jobs and persisted claim');
  await access.sendSignInOutbox.handler(ctx,jobs[1].args);assert.equal(dispatch.size,1,'retry uses the same provider delivery key');assert.equal(sent[0].html,sent[1].html);

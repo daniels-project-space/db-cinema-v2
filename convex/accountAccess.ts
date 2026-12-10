@@ -58,7 +58,7 @@ export const sendSignInOutbox=internalAction({args:{linkId:v.id("account_access_
  const gmailAttemptKey=createHmac("sha256",fingerprint).update("event").update("\0").update(`account-signin:${linkId}`).digest("hex");
  if(claim.gmailAttemptKey&&claim.gmailAttemptKey!==gmailAttemptKey){await reportSignInOutboxConfigurationFailure(ctx,"fingerprint_rotated");return;}
  if(!await ctx.runMutation(internal.accountClaims.fenceSignInDispatch,{linkId,gmailAttemptKey}))return;
- const html=`<h2>Your rental workspace</h2><p><a href="${claim.origin}/account/access${accessQuery(claim.next,claim.destinationBookingId)}#${encodeURIComponent(secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`;
+ const html=`<h2>Your rental workspace</h2><p><a href="${claim.origin}/account/access${accessQuery(claim.next,claim.destinationBookingId)}#${encodeURIComponent(secret)}">Sign in securely</a></p><p>This private link works once and expires in one hour. Don’t forward it. If you didn’t request this email, ignore it.</p>`;
  await sendGmail(ctx,{to:claim.email,subject:"Sign in to DB Cinema Rentals",html,deliveryKey:`account-signin:${linkId}`,privacyClass:"account_security"},{signInLinkId:linkId});
 }});
 export const requestGuestRecovery=action({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,args):Promise<{sent:boolean}>=>{
@@ -73,7 +73,7 @@ export const requestGuestRecovery=action({args:{token:v.string(),bookingId:v.id(
 export const sendSignIn=internalAction({args:{email:v.string(),secret:v.string(),next:v.optional(v.union(v.literal("chat"),v.literal("review"),v.literal("verification"))),bookingId:v.optional(v.id("bookings")),attempt:v.optional(v.number())},handler:async(ctx,a):Promise<void>=>{
  if(!await ctx.runQuery(internal.accountClaims.signInDeliveryEligible,{email:a.email,secretHash:hash(a.secret)}))return;
  const app=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
- const delivery=await sendBusinessMailTracked({deliveryKey:`account-signin:${hash(a.secret)}`,to:a.email,subject:"Sign in to DB Cinema Rentals",html:`<h2>Your rental workspace</h2><p><a href="${app}/account/access${accessQuery(a.next,a.bookingId)}#${encodeURIComponent(a.secret)}">Sign in securely</a></p><p>This private link works once and expires in 15 minutes. Don’t forward it. If you didn’t request this email, ignore it.</p>`});
+ const delivery=await sendBusinessMailTracked({deliveryKey:`account-signin:${hash(a.secret)}`,to:a.email,subject:"Sign in to DB Cinema Rentals",html:`<h2>Your rental workspace</h2><p><a href="${app}/account/access${accessQuery(a.next,a.bookingId)}#${encodeURIComponent(a.secret)}">Sign in securely</a></p><p>This private link works once and expires in one hour. Don’t forward it. If you didn’t request this email, ignore it.</p>`});
  const ok=delivery.sent;
  if(!ok){
   const attempt=a.attempt??0;

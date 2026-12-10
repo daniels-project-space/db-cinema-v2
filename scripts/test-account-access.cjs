@@ -11,7 +11,7 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
  assert.equal(tables.get('account_access_links'),undefined,'unknown email never creates an account or link');
  await claims.prepareSignIn.handler(ctx,{email:' OWNER@example.invalid ',secretHash:'first'});
  const first=tables.get('account_access_links')[0];assert.equal(first.accountId,account._id);
- assert.ok(first.expiresAt-Date.now()<=15*60000);assert.equal(first.bookingId,undefined);
+ assert.ok(first.expiresAt-first.createdAt>=3599999&&first.expiresAt-first.createdAt<=3600000,'sign-in link remains valid for one hour');assert.equal(first.bookingId,undefined);
  await claims.prepareSignIn.handler(ctx,{email:account.email,secretHash:'second'});
  await assert.rejects(claims.exchange.handler(ctx,{secretHash:'first',sessionToken:'wrong'}),/expired/);
  const session=await claims.exchange.handler(ctx,{secretHash:'second',sessionToken:'authenticated'});
@@ -142,7 +142,7 @@ function attachAcceptedTerms(booking){const acceptedAt=Date.now(),signer=booking
   assert.deepEqual(accountAccessTarget('?next=https%3A%2F%2Fevil.example',''),{});
   await access.requestSignIn.handler(actionCtx,{email:actualAccount.email,next:'review',bookingId:paidCaller._id});
   const signinJob=scheduledMail.at(-1);assert.equal(signinJob.args.next,'review');assert.equal(signinJob.args.bookingId,paidCaller._id);
-  await access.sendSignIn.handler(actionCtx,signinJob.args);assert.equal(outbox.at(-1).deliveryKey,`account-signin:${require('node:crypto').createHash('sha256').update(signinJob.args.secret).digest('hex')}`,'the stable key is derived from the one-use link without exposing its bearer');const signinLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^\"]*)"/)[1].replace(/&amp;/g,'&'));
+  await access.sendSignIn.handler(actionCtx,signinJob.args);assert.equal(outbox.at(-1).deliveryKey,`account-signin:${require('node:crypto').createHash('sha256').update(signinJob.args.secret).digest('hex')}`,'the stable key is derived from the one-use link without exposing its bearer');assert.match(outbox.at(-1).html,/expires in one hour/);const signinLink=new URL(outbox.at(-1).html.match(/href="([^"]*account\/access[^\"]*)"/)[1].replace(/&amp;/g,'&'));
   assert.equal(signinLink.searchParams.get('next'),'review');assert.equal(signinLink.searchParams.get('rental'),paidCaller._id,'Passwordless sign-in keeps the review target');
   await access.requestSignIn.handler(actionCtx,{email:actualAccount.email,next:'chat',bookingId:paidCaller._id});
   const chatJob=scheduledMail.at(-1);const priorOutbox=outbox.length;await access.sendSignIn.handler(actionCtx,signinJob.args);assert.equal(outbox.length,priorOutbox,'a superseded job must not email its revoked link');await access.sendSignIn.handler(actionCtx,chatJob.args);
