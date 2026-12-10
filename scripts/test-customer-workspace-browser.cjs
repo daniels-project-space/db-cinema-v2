@@ -417,6 +417,7 @@ const mocks = {
         export function BookingReview(){return null}
         export function RentalVerificationSummary(){return null}
         export function RentalDeliveryQuoteApproval(){return null}
+        export function accountSignInRecoveryCopy(delivery){return delivery==='unavailable'?'We couldn’t start sign-in email delivery just now. Nothing has been changed. Please try again later or contact the team.':'If an account uses this email, we’ll send a private sign-in link. Check your spam folder too. If it doesn’t arrive or has expired, contact the team before requesting another link.'}
         export function ChatAvatar({sender,name,photo}){return <span data-avatar-sender={sender} data-avatar-name={name??''} data-avatar-photo={photo??''} className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-violet-300/15 text-xs font-semibold text-violet-200" aria-hidden="true">{sender==='owner'?'DB':name?.trim()[0]?.toUpperCase() ?? 'R'}</span>}
         export function GafferIcon(){return <span aria-hidden="true" />}
       `;

@@ -180,7 +180,7 @@ const plugin = {
       const real=actualAliases.get(args.path);
       return real ? {path:real} : {path:"stubs",namespace:"synthetic"};
     });
-    build.onResolve({filter:/^@\/lib\//},args=>["@/lib/bookingDisplay", "@/lib/chatSwitchGuard", "@/lib/chatImageCopy", "@/lib/convexHttpSite", "@/lib/profilePhoto", "@/lib/siteNavigation"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
+    build.onResolve({filter:/^@\/lib\//},args=>["@/lib/bookingDisplay", "@/lib/chatSwitchGuard", "@/lib/chatImageCopy", "@/lib/convexHttpSite", "@/lib/profilePhoto", "@/lib/siteNavigation", "@/lib/accountSignInRecoveryCopy"].includes(args.path) ? {path:path.join(root,"src/lib",`${args.path.split("/").pop()}.ts`)} : {path:"stubs",namespace:"synthetic"});
     build.onResolve({filter:/^\.\.\/\.\.\/(?:\.\.\/)?shared\/(chatAttachmentPolicy|kitCart|rentalHandover|rentalWindow)$/},args=>({path:path.join(root,"shared",`${args.path.split("/").pop()}.ts`)}));
     build.onResolve({filter:/^@cvx\/_generated\/|^convex\/react$|^convex-helpers\/react$|^next\/link$|^next\/image$|^next\/navigation$|^\.\.\/\.\.\/shared\/|^\.\.\/\.\.\/\.\.\/shared\//},()=>({path:"stubs",namespace:"synthetic"}));
     build.onLoad({filter:/^stubs$/,namespace:"synthetic"},()=>({loader:"jsx",resolveDir:root,contents:stubs}));
