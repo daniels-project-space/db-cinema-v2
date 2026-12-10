@@ -133,7 +133,17 @@ export const signInDeliveryEligible=internalQuery({args:{email:v.string(),secret
 export const signInOutbox=internalQuery({args:{linkId:v.id("account_access_links")},handler:async(ctx,{linkId})=>{
  const link=await ctx.db.get(linkId);if(!link?.signInOutbox||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now())return null;
  const account=await ctx.db.get(link.accountId);if(!account||account.blockedAt!=null||account.email.trim().toLowerCase()!==link.signInOutbox.recipientEmail)return null;
- return {email:account.email,secretHash:link.secretHash,...link.signInOutbox};
+ return {email:account.email,secretHash:link.secretHash,gmailAttemptKey:link.gmailAttemptKey,...link.signInOutbox};
+}});
+export const reportSignInOutboxConfigurationFailure=internalMutation({args:{reason:v.union(v.literal("signing_key_unavailable"),v.literal("fingerprint_unavailable"),v.literal("signing_key_rotated"),v.literal("fingerprint_rotated"))},handler:async(ctx,{reason})=>{
+ const day=Math.floor(Date.now()/86400000);
+ const details={
+  signing_key_unavailable:"The account sign-in outbox key is missing or invalid. Check ACCOUNT_ACCESS_OUTBOX_KEY_V1 in the deployed Convex environment.",
+  fingerprint_unavailable:"The Gmail delivery fingerprint key is missing or invalid. Check GMAIL_DELIVERY_FINGERPRINT_KEY in the deployed Convex environment.",
+  signing_key_rotated:"A queued sign-in link no longer matches the configured outbox key. Reconcile delivery before issuing a replacement.",
+  fingerprint_rotated:"A queued Gmail sign-in attempt no longer matches the configured fingerprint key. Reconcile its dispatch before issuing a replacement."
+ } as const;
+ return queueOwnerNotification(ctx,{eventKey:`account-signin-outbox-config:${reason}:${day}`,kind:"checkout_failure",title:"Sign-in email needs attention",body:`${details[reason]} Existing sign-in links and delivery fences were left unchanged.`});
 }});
 export const fenceSignInDispatch=internalMutation({args:{linkId:v.id("account_access_links"),gmailAttemptKey:v.string()},handler:async(ctx,{linkId,gmailAttemptKey})=>{
  const link=await ctx.db.get(linkId);if(!/^[a-f0-9]{64}$/.test(gmailAttemptKey)||!link?.signInOutbox||link.bookingId||link.purpose||link.usedAt||link.expiresAt<=Date.now()||(link.gmailAttemptKey&&link.gmailAttemptKey!==gmailAttemptKey))return false;

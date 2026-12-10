@@ -19,6 +19,7 @@ for (const [filename, names] of [
   ["convex/activeExchangeMirrorEvidence.ts", {acceptedProposal:"query"}],
   ["convex/accountBasketRevision.ts", {read:"query",commit:"mutation"}],
   ["convex/accountBasketSnapshot.ts", {read:"mutation",execute:"mutation",copyGuestBasket:"mutation",acceptMembership:"mutation",resolveOwner:"internalQuery",reserveCheckout:"internalMutation",purgeExpiredConsent:"internalMutation"}],
+  ["convex/accountClaims.ts", {reportSignInOutboxConfigurationFailure:"internalMutation"}],
   ["convex/guestBasketIngress.ts", {issue:"mutation",read:"mutation",execute:"mutation"}],
   ["convex/guestBasketRevision.ts", {read:"internalQuery",commit:"internalMutation"}],
   ["convex/guestBasketSnapshot.ts", {read:"internalQuery",initialize:"internalMutation",execute:"internalMutation",reserveValidatedCheckout:"internalMutation",releaseUnboundLease:"internalMutation",bindPendingBooking:"internalMutation",bindCheckout:"internalMutation",reconcileCheckout:"internalMutation",reconcileBooking:"internalMutation",alertRecovery:"internalMutation",recoverBooking:"internalAction"}],

@@ -658,6 +658,7 @@ export convex/accountClaims.ts:preparePendingVerification
 export convex/accountClaims.ts:prepareSignIn
 export convex/accountClaims.ts:prepareSignup
 export convex/accountClaims.ts:recoverPaidBootstraps
+export convex/accountClaims.ts:reportSignInOutboxConfigurationFailure
 export convex/accountClaims.ts:sent
 export convex/accountClaims.ts:signInDeliveryEligible
 export convex/accountClaims.ts:signInOutbox
