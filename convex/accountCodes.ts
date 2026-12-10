@@ -18,7 +18,7 @@ export const request = action({args:{email:v.string(),name:v.optional(v.string()
  if(claim){const app=new URL(process.env.APP_URL??"https://dbcinemarentals.com").origin;
 
   const url=new URL('/account/setup',app);url.searchParams.set('challenge',challenge);url.searchParams.set('purpose',a.purpose);if(next&&(next==='chat'||returnBookingId)){url.searchParams.set('next',next);if(returnBookingId)url.searchParams.set('rental',returnBookingId);}
-  const mail={to:claim.email,subject:a.purpose==="reset"?"Reset your DB Cinema Rentals password":"Set up your DB Cinema Rentals account",html:`<h2>${a.purpose==="reset"?"Reset your password":"Set up your account"}</h2><p>Your one-time code is <strong>${code}</strong>.</p><p><a href="${url}">Enter your code and choose a new password</a></p><p>The code works once and expires in 15 minutes. Never share it with Gaffer or anyone else. If you did not request this, ignore this email. Your password will only change after you enter the code and choose a new one.</p>`};
+  const mail={to:claim.email,subject:a.purpose==="reset"?"Reset your DB Cinema Rentals password":"Set up your DB Cinema Rentals account",html:`<h2>${a.purpose==="reset"?"Reset your password":"Set up your account"}</h2><p>Your one-time code is <strong>${code}</strong>.</p><p><a href="${url}">Enter your code and choose a new password</a></p><p>The code works once and expires in one hour. Never share it with Gaffer or anyone else. If you did not request this, ignore this email. Your password will only change after you enter the code and choose a new one.</p>`};
   let outcome:"sent"|"failed"|"uncertain"="uncertain";
   try {
    if(claim.deliveryTransport==="gmail"){
