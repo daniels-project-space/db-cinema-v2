@@ -15,6 +15,7 @@ const importItem=(l,title=l.title)=>({hyggloProductId:l===owned?10:20,stockMappi
  const fx3SeoTitle='Sony FX3 FX 3 4K Camera Full Frame Digital Cinema Camera A7SIII Video FX III';
  assert.equal(marketingRedirect({title:fx3SeoTitle,itemType:'camera-body'}),undefined,'An owned FX3 must not become marketing-only because its SEO title also contains A7SIII');
  assert.equal(automaticMarketingFields({title:fx3SeoTitle,itemType:'camera-body'}).marketingOnly,false,'The FX3/A7SIII title must auto-classify as rentable');
+ assert.ok(marketingRedirect({title:'Sony FX3 Camera | Search tags: Sony FX6',itemType:'camera-body'}),'Ignoring the FX3 listing’s A7SIII alias must not erase a separate FX6 marketing tag');
  await sync.applySharedStock.handler(ctx,{snapshot:{version:2,turnaroundBufferMinutes:60,checkedAt:Date.now(),units:[{masterItemId:'fixture-camera',active:true,quantityOwned:10,windows:[]}]}});
  assert.equal(await catalog.publicRevision.handler(ctx,{}),'v2:0');
  assert.deepEqual(await admin.list.handler(ctx,{token:'wrong'}),{authorized:false,items:[]});await assert.rejects(save(owned,true,'wrong'),/unauthorized/);assert.equal(owned.marketingOnly,undefined);
