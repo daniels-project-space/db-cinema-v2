@@ -63,6 +63,8 @@ jobs:
           node scripts/test-verification-source-consumers.cjs
           node scripts/test-verification-session-retention.cjs
           node scripts/test-historical-didit-webhook.cjs
+          node scripts/test-didit-data-update-reconciliation.cjs
+          node scripts/test-didit-failure-email.cjs
           node scripts/test-historical-verification-recovery.cjs
           node scripts/test-didit-reuse-profile-policy.cjs
           node scripts/test-active-exchange-stock-mapping.cjs

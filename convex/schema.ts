@@ -542,6 +542,7 @@ export default defineSchema({
     identityMatchSameAccountSourceBookingId: v.optional(v.id("bookings")),
     replacementValues: v.optional(v.array(v.object({ listingId: v.id("listings"), unitPence: v.number(), version: v.optional(v.literal("line-v1")), lineInstanceId: v.optional(v.string()) }))),
     verificationChecks: v.optional(v.object({ identity: v.string(), selfie: v.string(), address: v.string() })),
+    diditProviderCheckDiscrepancies: v.optional(v.array(v.object({ feature: v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")), state: v.string() }))),
     diditSessionId: v.optional(v.string()),
     diditShadowSourceId: v.optional(v.id("didit_shadow_verifications")),
     diditLaterHandoverSourceId: v.optional(v.id("didit_later_handover_claims")),

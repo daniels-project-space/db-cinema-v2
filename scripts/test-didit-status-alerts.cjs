@@ -28,8 +28,11 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   const concern=ongoingAlerts().find(row=>row.title==='Didit check needs attention'&&!row.read);
   assert(concern,'the unresolved document concern remains visible after the review state changes');
   assert.match(concern.body,/proof of address \(under review\)/i);
+  const issueEmails=()=> (harness.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===ongoing._id&&row.kind==='verification'&&row.verificationStatus==='processing');
+  assert.equal(issueEmails().length,1,'a newly flagged document queues one renter email with the verification link');
   await ongoingEvent('ongoing-processing-repeat',82,'processing','In Progress');
   assert.equal(ongoingAlerts().filter(row=>row.title==='Didit check needs attention').length,1,'repeated unchanged concerns do not duplicate alerts');
+  assert.equal(issueEmails().length,1,'repeated unchanged concerns do not duplicate renter emails');
   const mixed=harness.put('bookings',{accountId:retryAccount._id,guestEmail:retryAccount.email,status:'confirmed',verificationProvider:'didit',diditSessionId:'mixed-feature-session',idVerifyStatus:'processing',verificationChecks:{identity:'processing',selfie:'approved',address:'processing'},lineItems:[]});
   const mixedEvent=(eventId,eventAt,checks)=>bookings.setDiditResult.handler(ctx,{bookingId:mixed._id,sessionId:mixed.diditSessionId,eventId,eventAt,status:'requires_input',providerStatus:'Awaiting User',checks,poaPostcodes:[]});
   const mixedAlerts=()=> (harness.tables.get('admin_notifications')??[]).filter(row=>row.bookingId===mixed._id&&row.title==='Didit check needs attention');
@@ -133,7 +136,7 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(renterRetryEmail.to,resubmissionBooking.guestEmail,'the renter email uses the booking-owned recipient');
   assert.match(renterRetryEmail.subject,/verification/i);
   assert.match(renterRetryEmail.html,new RegExp(`/account/verification/${booking._id}`),'the message button returns the renter to this rental’s secure verification page');
-  assert.match(renterRetryEmail.html,/Your check needs another try\. Open your rental to see which documents need updating\./,'the email explains that the renter must continue verification');
+  assert.match(renterRetryEmail.html,/Open the verification page and follow its request/,'the email gives a clear next step to reconcile the document');
   const changedRequest = harness.put('bookings', { status:'confirmed', verificationProvider:'didit', diditSessionId:'changed-request-session', idVerifyStatus:'processing', guestEmail:'changed-request@example.invalid', lineItems:[] });
   const firstRequestedChecks={identity:'approved',selfie:'approved',address:'requires_input'};
   const secondRequestedChecks={identity:'requires_input',selfie:'approved',address:'approved'};
@@ -181,6 +184,7 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(missing.idVerifyStatus,'manual_review','missing address evidence cannot be presented as approved');
   assert.equal(missing.diditProviderStatus,'Approved','the provider decision is retained separately from incomplete site evidence');
   assert.equal(missing.status,'pending_verification','incomplete verification cannot leave the rental confirmed');
+  assert.deepEqual(missing.verificationChecks,{identity:'approved',selfie:'approved',address:'waiting'});
   assert(missingAlerts.some(row=>row.kind==='verification_failure'),'the owner is alerted to the incomplete checks');
   assert(missingAlerts.some(row=>row.title==='Verification needs review' && /approval.*missing/i.test(row.body)),'incomplete evidence is distinguished from a review requested by Didit');
   assert(!missingAlerts.some(row=>row.title==='Didit review needed'),'missing website evidence must not be labelled a Didit human-review decision');
@@ -193,8 +197,7 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(missing.idVerifyStatus,'manual_review','a forged verified label cannot change rental state');
   assert.equal(missing.diditEventId,'provider-review-after-missing','a rejected transition does not advance the provider replay fence');
   const normalizedApproval = await bookings.setDiditResult.handler(ctx, { bookingId:missing._id,sessionId:'missing-session',eventId:'provider-approved',eventAt:109,status:'verified',providerStatus:'Approved',checks:{identity:'approved',selfie:'processing',address:'waiting'},poaPostcodes:[] });
-  assert.equal(normalizedApproval,false,'incomplete provider evidence cannot be normalized to a complete verification');
-  assert.deepEqual(missing.verificationChecks,{identity:'approved',selfie:'approved',address:'waiting'});
+  assert.equal(normalizedApproval,false,'the persistence boundary rejects incomplete checks instead of inventing a review or approval');
   await bookings.flagDiditWebhookRejection.handler(ctx,{reason:'booking_binding',bookingId:booking._id,sessionRef:'0123456789ab',eventRef:'abcdef012345',providerStatus:'Approved'});
   const bindingAlerts=(harness.tables.get('admin_notifications')??[]).filter(row=>row.title==='Didit webhook rejected');
   assert.equal(bindingAlerts.length,1,'A signed callback rejected by the booking/session guard raises an admin alert');

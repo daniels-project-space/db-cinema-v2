@@ -22,5 +22,17 @@ const notify=h.load('convex/notify.ts'),{DIDIT_ID_PHOTO_MISSING,DIDIT_ADDRESS_UN
  b.verificationNote='PRIVATE_PROVIDER_CODE';
  const safe=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'rejected',prepareOnly:true});
  assert(!safe.html.includes('PRIVATE_PROVIDER_CODE'),'unreviewed provider details are never included in renter email');
- console.log('PASS failure email uses an actionable reason and verification link, without raw provider details.');
+ b.idVerifyStatus='requires_input';b.verificationChecks={identity:'approved',selfie:'approved',address:'requires_input'};
+ const input=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'requires_input',prepareOnly:true});
+ assert.match(input.html,/proof of address/i);assert.match(input.html,/full name and current address/i);
+ assert.match(input.html,/\/account\/verification\/fixture-booking/);assert.match(input.html,/Update documents/i);
+ b.idVerifyStatus='processing';b.verificationChecks={identity:'approved',selfie:'approved',address:'review'};
+ const flagged=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'processing',prepareOnly:true});
+ assert.match(flagged.html,/flagged proof of address/i);assert.match(flagged.html,/see its reason and next step/i);
+ assert.match(flagged.html,/\/account\/verification\/fixture-booking/);assert.match(flagged.html,/unedited image/i);
+ b.idVerifyStatus='manual_review';b.diditProviderStatus='Approved';b.verificationChecks={identity:'approved',selfie:'approved',address:'waiting'};
+ const reconciliation=await notify.verificationEmail.handler(ctx,{bookingId:'fixture-booking',status:'manual_review',prepareOnly:true});
+ assert.match(reconciliation.html,/Didit returned an approval/i);assert.match(reconciliation.html,/rental stays pending while we reconcile/i);
+ assert.match(reconciliation.html,/\/account\/verification\/fixture-booking/);
+ console.log('PASS verification emails explain the affected document, give safe next steps and link back to reconcile without exposing raw provider details.');
 })().catch(e=>{console.error(e);process.exitCode=1});
