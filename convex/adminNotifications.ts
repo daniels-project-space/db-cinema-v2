@@ -88,8 +88,24 @@ export const latest = query({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
     if (!await notificationAdminRead(ctx, token)) return [];
-    const notifications = await ctx.db.query("admin_notifications").withIndex("by_read_created", q => q.eq("read", false)).order("desc").take(30);
-    return presentNotifications(ctx, notifications);
+    const pageSize = 30;
+    const maxRowsToScan = 300;
+    const visible: any[] = [];
+    let cursor: string | null = null;
+    let isDone = false;
+    let scanned = 0;
+    while (visible.length < pageSize && !isDone && scanned < maxRowsToScan) {
+      const page = await ctx.db.query("admin_notifications")
+        .withIndex("by_read_created", q => q.eq("read", false))
+        .order("desc")
+        .paginate({ numItems: pageSize, cursor });
+      if (page.page.length === 0) break;
+      visible.push(...await presentNotifications(ctx, page.page));
+      scanned += page.page.length;
+      cursor = page.continueCursor;
+      isDone = page.isDone;
+    }
+    return visible.slice(0, pageSize);
   },
 });
 
