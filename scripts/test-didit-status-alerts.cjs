@@ -177,12 +177,11 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   const missing = harness.put('bookings', { status:'confirmed',verificationProvider:'didit',diditSessionId:'missing-session',idVerifyStatus:'processing',guestEmail:'missing@example.invalid',lineItems:[] });
   const mismatchedApproval = await bookings.setDiditResult.handler(ctx, { bookingId:missing._id,sessionId:'missing-session',eventId:'missing-address',eventAt:106,status:'manual_review',providerStatus:'Approved',checks:{identity:'approved',selfie:'approved',address:'waiting'},poaPostcodes:[] });
   const missingAlerts = (harness.tables.get('admin_notifications') ?? []).filter(row => row.bookingId === missing._id);
-  assert.equal(mismatchedApproval,true,'an overall approval with a missing required check is recorded for review');
-  assert.equal(missing.idVerifyStatus,'manual_review','missing address evidence cannot be presented as approved');
-  assert.equal(missing.diditProviderStatus,'Approved','the provider decision is retained separately from incomplete site evidence');
-  assert.equal(missing.status,'pending_verification','incomplete verification cannot leave the rental confirmed');
-  assert(missingAlerts.some(row=>row.kind==='verification_failure'),'the owner is alerted to the incomplete checks');
-  assert(missingAlerts.some(row=>row.title==='Verification needs review' && /approval.*missing/i.test(row.body)),'incomplete evidence is distinguished from a review requested by Didit');
+  assert.equal(mismatchedApproval,false,'an incomplete caller cannot invent a human-review state from Didit Approved');
+  assert.equal(missing.idVerifyStatus,'processing','a rejected incomplete transition leaves the current verification state intact');
+  assert.equal(missing.diditProviderStatus,undefined,'a rejected incomplete transition does not persist a provider decision');
+  assert.equal(missing.status,'confirmed','a rejected incomplete transition does not mutate rental state');
+  assert.equal(missingAlerts.length,0,'a rejected incomplete transition does not send a misleading review alert');
   assert(!missingAlerts.some(row=>row.title==='Didit review needed'),'missing website evidence must not be labelled a Didit human-review decision');
   assert(!scheduled.some(([,ref,args])=>String(ref).includes('verificationReviewAlert')&&args.bookingId===missing._id),'an incomplete approval must not trigger an inaccurate Didit human-review email');
   await bookings.setDiditResult.handler(ctx,{bookingId:missing._id,sessionId:'missing-session',eventId:'provider-review-after-missing',eventAt:107,status:'manual_review',providerStatus:'In Review',poaPostcodes:[]});
@@ -193,8 +192,8 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(missing.idVerifyStatus,'manual_review','a forged verified label cannot change rental state');
   assert.equal(missing.diditEventId,'provider-review-after-missing','a rejected transition does not advance the provider replay fence');
   const normalizedApproval = await bookings.setDiditResult.handler(ctx, { bookingId:missing._id,sessionId:'missing-session',eventId:'provider-approved',eventAt:109,status:'verified',providerStatus:'Approved',checks:{identity:'approved',selfie:'processing',address:'waiting'},poaPostcodes:[] });
-  assert.equal(normalizedApproval,false,'incomplete provider evidence cannot be normalized to a complete verification');
-  assert.deepEqual(missing.verificationChecks,{identity:'approved',selfie:'approved',address:'waiting'});
+  assert.equal(normalizedApproval,false,'the persistence boundary rejects incomplete checks instead of inventing a review or approval');
+  assert.equal(missing.verificationChecks,undefined,'a rejected incomplete transition does not write partial provider evidence');
   await bookings.flagDiditWebhookRejection.handler(ctx,{reason:'booking_binding',bookingId:booking._id,sessionRef:'0123456789ab',eventRef:'abcdef012345',providerStatus:'Approved'});
   const bindingAlerts=(harness.tables.get('admin_notifications')??[]).filter(row=>row.title==='Didit webhook rejected');
   assert.equal(bindingAlerts.length,1,'A signed callback rejected by the booking/session guard raises an admin alert');

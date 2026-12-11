@@ -3737,6 +3737,9 @@ export const setDiditResult = fencedInternalMutation({
     documentExpiresAt: v.optional(v.number()),
     personKey: v.optional(v.string()),
     checks: v.optional(v.object({ identity: v.string(), selfie: v.string(), address: v.string() })),
+    providerCheckDiscrepancies: v.optional(v.array(v.object({
+      feature: v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")), state: v.string(),
+    }))),
     manualApprovalOverride: v.optional(v.boolean()),
     resubmissionDetailsUnavailable: v.optional(v.boolean()),
     resubmissionFeatures: v.optional(v.array(v.union(v.literal("identity"), v.literal("selfie"), v.literal("address")))),
@@ -3755,7 +3758,7 @@ export const setDiditResult = fencedInternalMutation({
     archiveRefresh: v.optional(v.boolean()),
     adminReviewSessionToken: v.optional(v.string()),
   },
-  handler: async (ctx, { bookingId, sessionId, eventId, status, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, adminReviewSessionToken }) => {
+  handler: async (ctx, { bookingId, sessionId, eventId, status, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks, providerCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, adminReviewSessionToken }) => {
     if (adminReviewSessionToken !== undefined) {
       if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
       await assertAdminScopeSession(ctx, adminReviewSessionToken, "verification:write");
@@ -3920,9 +3923,7 @@ export const setDiditResult = fencedInternalMutation({
       // rewrite or release stock still claimed by an unacknowledged swap.
       await assertSwapStockReconciled(ctx, bookingId);
     }
-    const incompleteApproved = providerStatus === "Approved" &&
-      requiredChecks.some(key => verificationChecks?.[key] !== "approved");
-    if (status === "manual_review" && providerStatus !== "In Review" && !preservingVerifiedManualDecision && !incompleteApproved) return false;
+    if (status === "manual_review" && providerStatus !== "In Review" && !preservingVerifiedManualDecision) return false;
     if (b.idVerifyStatus === "verified" && status === "processing" && !incomingDiditConcern) {
       if (archiveRefresh) await queueVerificationArchive(ctx, b, true);
       const previousRevision = b.verificationEvidenceRevision;
@@ -4010,6 +4011,7 @@ export const setDiditResult = fencedInternalMutation({
       ...(b.status === "confirmed" && status !== "verified" && !hasValidPaidConfirmationTimestamp(b) ? { status: "pending_verification" } : {}),
       idVerificationSource: "didit",
       verificationChecks,
+      diditProviderCheckDiscrepancies: status === "verified" && providerStatus === "Approved" ? providerCheckDiscrepancies ?? [] : [],
       documentExpiresAt,
       identityMatchSameAccountSourceBookingId: identityMatchSameAccountSourceBookingId ?? undefined,
       verificationExpiresAt: verifiedAt != null ? verifiedAt + VERIFICATION_REUSE_DAYS * 86400000 : undefined,

@@ -1658,6 +1658,7 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   documentExpiresAt?: number;
   personKey?: string;
   checks?: ReturnType<typeof verificationChecks>;
+  providerCheckDiscrepancies?: { feature: "identity" | "selfie" | "address"; state: string }[];
   resubmissionDetailsUnavailable?: boolean;
   resubmissionFeatures?: (keyof ReturnType<typeof verificationChecks>)[];
   resubmissionApprovedFeatures?: (keyof ReturnType<typeof verificationChecks>)[];
@@ -1701,7 +1702,24 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   const secret = process.env.RESTRICTED_IDENTITY_HMAC_SECRET || process.env.INVOICE_SECRET;
   const personKey = secret && keys.length && new Set(keys).size === 1 ? createHmac("sha256", secret).update(`dbc-person-v1:${keys[0]}`).digest("hex") : undefined;
   const reportedChecks = verificationChecks(decision);
-  const checks = resubmission ? undefined : reportedChecks;
+  const fieldsByFeature: Record<keyof ReturnType<typeof verificationChecks>, string[]> = {
+    identity: ["id_verifications"],
+    selfie: ["liveness_checks", "face_matches"],
+    address: ["poa_verifications"],
+  };
+  const approvedChecks = { ...reportedChecks };
+  const providerCheckDiscrepancies: { feature: "identity" | "selfie" | "address"; state: string }[] = [];
+  if (rawStatus === "Approved" && !resubmission) {
+    for (const feature of ["identity", "selfie", "address"] as const) {
+      const observedState = approvedChecks[feature];
+      const detailWasReturned = fieldsByFeature[feature].some(field => Object.prototype.hasOwnProperty.call(decision ?? {}, field));
+      if (detailWasReturned && observedState !== "approved") providerCheckDiscrepancies.push({ feature, state: observedState });
+      // The final Didit verdict is authoritative. Keep stale or omitted check
+      // rows for audit, but do not let them hold a session Didit marked Approved.
+      approvedChecks[feature] = "approved";
+    }
+  }
+  const checks = resubmission ? undefined : approvedChecks;
   const resubmissionApprovedFeatures = resubmission?.features.length
     ? (["identity", "selfie", "address"] as const).filter(feature =>
         !resubmission.features.includes(feature) && reportedChecks[feature] === "approved")
@@ -1709,10 +1727,6 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   const requiredChecks = ["identity", "selfie", "address"] as const;
   const checksApproved = !!checks && requiredChecks.every(key => checks[key] === "approved");
   const manualApprovalOverride = rawStatus === "Approved" && checksApproved && decision?.decision_trace?.decided_by === "manual";
-  if (rawStatus === "Approved" && !checksApproved) {
-    status = "manual_review";
-    note = "Your verification needs a team review because one or more required checks could not be confirmed.";
-  }
   const decisionAt = typeof decision?.decision_trace?.decided_at === "string"
     ? Date.parse(decision.decision_trace.decided_at)
     : NaN;
@@ -1722,6 +1736,7 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
     note,
     poaPostcodes,
     checks,
+    ...(providerCheckDiscrepancies.length ? { providerCheckDiscrepancies } : {}),
     ...(resubmission?.detailsUnavailable ? { resubmissionDetailsUnavailable: true } : {}),
     ...(resubmission?.features.length ? { resubmissionFeatures: resubmission.features } : {}),
     ...(resubmissionApprovedFeatures.length ? { resubmissionApprovedFeatures } : {}),
@@ -1817,7 +1832,7 @@ export const webhook = internalAction({
     }
     if (!event.vendor_data.startsWith("dbc-booking-")) return reject("payload",true);
     const bookingId = event.vendor_data.slice("dbc-booking-".length);
-    if(HISTORICAL_WEBHOOK_ROUTING_READY){
+    if(HISTORICAL_WEBHOOK_ROUTING_READY && event.webhook_type === "status.updated"){
       try{
         const routed=await ctx.runMutation((internal as any).laterHandoverAuthority.routeHistoricalBookingEvent,{bookingId:bookingId as any,sessionId:event.session_id,eventId:event.event_id,eventAt:event.created_at*1000,providerStatus:event.status});
         if(routed==="accepted")return true;
@@ -1845,6 +1860,20 @@ export const webhook = internalAction({
         });
         if (!saved) throw Error("Verification changed while the provider status was being checked.");
       };
+      if (event.webhook_type === "data.updated") {
+        const booking: any = await ctx.runQuery(internal.bookings.verificationAccess, { bookingId: bookingId as any });
+        if (!booking || booking.verificationProvider !== "didit" || booking.diditSessionId !== event.session_id || !booking.guestEmail)
+          throw Error("Verification case does not match this rental.");
+        const readStartedAt = Date.now();
+        const report = await retrieveRentalSession(ctx, cfg.apiKey, cfg.workflowId, event.session_id, bookingId, booking.guestEmail);
+        if (report.workflow_id !== cfg.workflowId) throw Error("Verification workflow does not match this rental.");
+        if (report.status === "Approved" && !mapDecision(report.status, report)?.decisionAt)
+          await ctx.runMutation(internal.bookings.flagDiditProcessingFailure, { bookingId: bookingId as any, sessionId: event.session_id, reason: "missing_decision_time" });
+        // data.updated can omit a decision and does not mean the session status
+        // changed. Always reconcile the current, session-bound Didit decision.
+        await reconcileProviderSnapshot(booking, report, readStartedAt);
+        return true;
+      }
       const resubmissionHasDetails = hasResubmissionDetails(decision, event.resubmit_info);
       const reviewNeedsEnrichment = event.status === "In Review" &&
         diditReviewReason(decision) === "Didit requested a team review. The rental remains pending until the case is resolved.";
