@@ -1666,9 +1666,9 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   let status: "processing" | "manual_review" | "verified" | "requires_input" | "rejected";
   let poaPostcodes: string[] = [];
   if (rawStatus === "Approved") {
-    // Didit's final session status is authoritative. Its decision payload may
-    // omit feature details when they were not returned, which must not turn a
-    // completed provider approval into a manual review.
+    // A final Didit approval is authoritative when its required feature rows
+    // are present and any disagreement is only a stale per-check review state.
+    // Missing, skipped, or failed required checks remain held for reconciliation.
     status = "verified";
     if (Array.isArray(decision?.poa_verifications)) poaPostcodes = decision.poa_verifications.map((poa: any) =>
       String(poa?.poa_parsed_address?.postal_code ?? poa?.poa_formatted_address ?? poa?.poa_address ?? ""));
@@ -1712,11 +1712,20 @@ function mapDecision(rawStatus: unknown, decision: any, eventResubmitInfo?: any)
   if (rawStatus === "Approved" && !resubmission) {
     for (const feature of ["identity", "selfie", "address"] as const) {
       const observedState = approvedChecks[feature];
-      const detailWasReturned = fieldsByFeature[feature].some(field => Object.prototype.hasOwnProperty.call(decision ?? {}, field));
-      if (detailWasReturned && observedState !== "approved") providerCheckDiscrepancies.push({ feature, state: observedState });
-      // The final Didit verdict is authoritative. Keep stale or omitted check
-      // rows for audit, but do not let them hold a session Didit marked Approved.
-      approvedChecks[feature] = "approved";
+      if (observedState !== "approved") providerCheckDiscrepancies.push({ feature, state: observedState });
+    }
+    const requiredEvidencePresent = (Object.values(fieldsByFeature) as string[][]).every(fields =>
+      fields.every(field => Array.isArray(decision?.[field]) && decision[field].length > 0));
+    const onlyStaleReviewRows = requiredEvidencePresent && (Object.values(approvedChecks) as string[]).every(state =>
+      state === "approved" || state === "review");
+    if (onlyStaleReviewRows) {
+      // The provider's final approval resolves stale "In Review" feature rows,
+      // but never fills in an omitted, skipped, or failed required check.
+      for (const feature of ["identity", "selfie", "address"] as const)
+        if (approvedChecks[feature] === "review") approvedChecks[feature] = "approved";
+    } else {
+      status = "manual_review";
+      note = "Didit's final decision is missing an approved result for one or more required checks. The rental remains pending while the provider record is reconciled.";
     }
   }
   const checks = resubmission ? undefined : approvedChecks;

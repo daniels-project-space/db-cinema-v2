@@ -3923,7 +3923,9 @@ export const setDiditResult = fencedInternalMutation({
       // rewrite or release stock still claimed by an unacknowledged swap.
       await assertSwapStockReconciled(ctx, bookingId);
     }
-    if (status === "manual_review" && providerStatus !== "In Review" && !preservingVerifiedManualDecision) return false;
+    const incompleteApproved = providerStatus === "Approved" &&
+      requiredChecks.some(key => verificationChecks?.[key] !== "approved");
+    if (status === "manual_review" && providerStatus !== "In Review" && !preservingVerifiedManualDecision && !incompleteApproved) return false;
     if (b.idVerifyStatus === "verified" && status === "processing" && !incomingDiditConcern) {
       if (archiveRefresh) await queueVerificationArchive(ctx, b, true);
       const previousRevision = b.verificationEvidenceRevision;
@@ -4011,7 +4013,7 @@ export const setDiditResult = fencedInternalMutation({
       ...(b.status === "confirmed" && status !== "verified" && !hasValidPaidConfirmationTimestamp(b) ? { status: "pending_verification" } : {}),
       idVerificationSource: "didit",
       verificationChecks,
-      diditProviderCheckDiscrepancies: status === "verified" && providerStatus === "Approved" ? providerCheckDiscrepancies ?? [] : [],
+      diditProviderCheckDiscrepancies: providerStatus === "Approved" ? providerCheckDiscrepancies ?? [] : [],
       documentExpiresAt,
       identityMatchSameAccountSourceBookingId: identityMatchSameAccountSourceBookingId ?? undefined,
       verificationExpiresAt: verifiedAt != null ? verifiedAt + VERIFICATION_REUSE_DAYS * 86400000 : undefined,
