@@ -1859,7 +1859,7 @@ export const webhook = internalAction({
           bookingId: bookingId as any, sessionId: event.session_id,
           eventId: `webhook-snapshot-${randomUUID()}`, eventAt: readStartedAt, providerStatus: report.status,
           reconciliation: true, requireApplied: true,
-          ...(event.webhook_type === "data.updated" && booking.diditEventId !== event.event_id ? {archiveRefresh:true} : {}),
+          ...(event.webhook_type === "data.updated" && booking.diditEventId !== event.event_id ? {archiveRefresh:true,archiveRefreshEventId:event.event_id} : {}),
           expectedEventId: booking.diditEventId ?? null, expectedEventAt: booking.diditEventAt ?? null,
           expectedManualDecisionAt: booking.diditManualDecisionAt ?? null,
           expectedLateBlockedEventId: booking.verificationLateBlockedEventId ?? null,
@@ -1954,7 +1954,7 @@ export const webhook = internalAction({
         eventId: event.event_id,
         eventAt: event.created_at * 1000,
         providerStatus: event.status,
-        ...(event.webhook_type === "data.updated" ? { archiveRefresh:true } : {}),
+        ...(event.webhook_type === "data.updated" ? { archiveRefresh:true,archiveRefreshEventId:event.event_id } : {}),
         ...(providerReadFence ? {readFence:providerReadFence} : {}),
         ...mapped,
       });

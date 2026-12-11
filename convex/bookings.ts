@@ -3756,9 +3756,10 @@ export const setDiditResult = fencedInternalMutation({
     readFence: v.optional(v.object({email:v.string(),stateSnapshot:v.string(),ownerAccountId:v.union(v.id("accounts"),v.null())})),
     shadowFence: v.optional(v.object({shadowId:v.id("didit_shadow_verifications"),eventRevision:v.number()})),
     archiveRefresh: v.optional(v.boolean()),
+    archiveRefreshEventId: v.optional(v.string()),
     adminReviewSessionToken: v.optional(v.string()),
   },
-  handler: async (ctx, { bookingId, sessionId, eventId, status, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks, providerCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, adminReviewSessionToken }) => {
+  handler: async (ctx, { bookingId, sessionId, eventId, status, providerStatus, decisionAt, note, poaPostcodes, eventAt, documentExpiresAt, personKey, checks, providerCheckDiscrepancies, manualApprovalOverride, resubmissionDetailsUnavailable, resubmissionFeatures, resubmissionApprovedFeatures, reconciliation, requireApplied, sweepGeneration, expectedEventId, expectedEventAt, expectedManualDecisionAt, expectedLateBlockedEventId, expectedLateBlockedEventAt, renterOwnerCheck, readFence, shadowFence, archiveRefresh, archiveRefreshEventId, adminReviewSessionToken }) => {
     if (adminReviewSessionToken !== undefined) {
       if (!adminSessionMigrationReady()) throw Error("Admin session migration is not ready.");
       await assertAdminScopeSession(ctx, adminReviewSessionToken, "verification:write");
@@ -3768,6 +3769,16 @@ export const setDiditResult = fencedInternalMutation({
     if (sweepGeneration !== undefined && !(await currentDiditSweep(ctx, sweepGeneration))) return false;
     const b = await ctx.db.get(bookingId);
     if (!b || noHandoverClosureBlocksRentalTransition(b) || b.verificationProvider !== "didit" || b.diditSessionId !== sessionId) return false;
+    const queueArchiveRefreshOnce = async () => {
+      if (!archiveRefresh) return false;
+      const refreshId=archiveRefreshEventId ?? eventId;
+      if (!refreshId || refreshId.length > 256) return false;
+      const recent=b.diditArchiveEventSessionId===sessionId ? b.diditArchiveRecentEventIds ?? [] : [];
+      if (recent.includes(refreshId)) return false;
+      await queueVerificationArchive(ctx,b,true);
+      await ctx.db.patch(bookingId,{diditArchiveEventSessionId:sessionId,diditArchiveRecentEventIds:[...recent.slice(-31),refreshId]});
+      return true;
+    };
     if(b.diditShadowSourceId){
       const shadow=await ctx.db.get(b.diditShadowSourceId);
       if(!shadowFence||shadowFence.shadowId!==b.diditShadowSourceId||!shadow||shadow.state!=="promoted"||shadow.bookingId!==bookingId||shadow.sessionId!==sessionId||
@@ -3809,12 +3820,9 @@ export const setDiditResult = fencedInternalMutation({
         (b.verificationLateBlockedEventAt ?? null) !== expectedLateBlockedEventAt)) return !requireApplied;
     if (!reconciliation && b.diditEventId && b.diditEventId !== eventId && b.diditEventAt === eventAt) {
       if (archiveRefresh) {
-        if (!eventId || eventId.length > 256) return false;
-        const recent=b.diditArchiveEventSessionId===sessionId ? b.diditArchiveRecentEventIds ?? [] : [];
-        if (!recent.includes(eventId)) {
-          await queueVerificationArchive(ctx, b, true);
-          await ctx.db.patch(bookingId,{diditArchiveEventSessionId:sessionId,diditArchiveRecentEventIds:[...recent.slice(-31),eventId]});
-        }
+        const refreshId=archiveRefreshEventId ?? eventId;
+        if (!refreshId || refreshId.length > 256) return false;
+        await queueArchiveRefreshOnce();
       }
       await ctx.scheduler.runAfter(0, internal.didit.reconcileAmbiguousWebhook, {
         bookingId,
@@ -3893,7 +3901,7 @@ export const setDiditResult = fencedInternalMutation({
     if (reconciliation && resubmissionDetailsUnavailable && providerStatus === "Resubmitted" && status === "requires_input" &&
         b.diditProviderStatus === providerStatus && b.idVerifyStatus === status && b.verificationNote?.trim() &&
         b.verificationNote !== DIDIT_GENERIC_RESUBMISSION_NOTE) {
-      if (archiveRefresh) await queueVerificationArchive(ctx, b, true);
+      if (archiveRefresh) await queueArchiveRefreshOnce();
       return true;
     }
     const incomingDiditConcern = ["identity", "selfie", "address"].some(key =>
@@ -3901,7 +3909,7 @@ export const setDiditResult = fencedInternalMutation({
     const previousDiditConcern = hasCurrentDiditConcern(b);
     if (status === "processing" && !incomingDiditConcern &&
         await preserveReusableVerification(ctx, b, { eventId, eventAt })) {
-      if (archiveRefresh) await queueVerificationArchive(ctx, b, true);
+      if (archiveRefresh) await queueArchiveRefreshOnce();
       return true;
     }
     const preservingVerifiedManualDecision = b.idVerificationSource === "manual" && b.idVerifyStatus === "verified" &&
@@ -3927,7 +3935,7 @@ export const setDiditResult = fencedInternalMutation({
       requiredChecks.some(key => verificationChecks?.[key] !== "approved");
     if (status === "manual_review" && providerStatus !== "In Review" && !preservingVerifiedManualDecision && !incompleteApproved) return false;
     if (b.idVerifyStatus === "verified" && status === "processing" && !incomingDiditConcern) {
-      if (archiveRefresh) await queueVerificationArchive(ctx, b, true);
+      if (archiveRefresh) await queueArchiveRefreshOnce();
       const previousRevision = b.verificationEvidenceRevision;
       await ctx.db.patch(bookingId, { diditEventId: eventId, diditEventAt: eventAt, verificationEvidenceRevision: nextVerificationEvidenceRevision(b) });
       await verificationUpdateMessage(ctx, bookingId, "verified", "verified", undefined, previousRevision);
@@ -3936,7 +3944,8 @@ export const setDiditResult = fencedInternalMutation({
     }
     if (!repeatApprovedIdentityRecovery && (archiveRefresh || status!=="processing" || providerStatus==="In Progress" || Object.values(checks??{}).some(check=>check!=="waiting"))) {
       const changed=b.idVerifyStatus!==status || (["identity","selfie","address"] as const).some(key=>b.verificationChecks?.[key]!==verificationChecks?.[key]) || (b.documentExpiresAt??null)!==(documentExpiresAt??null);
-      await queueVerificationArchive(ctx,b,!reconciliation || changed || archiveRefresh === true);
+      if (archiveRefresh) await queueArchiveRefreshOnce();
+      else await queueVerificationArchive(ctx,b,!reconciliation || changed);
     }
     // Didit's signed provider decision can override feature-level review. Keep
     // the audit for the same approved session if a later reconciliation omits

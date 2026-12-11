@@ -132,26 +132,36 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
     const waiting={_id:'booking-waiting-documents',status:'pending_verification',lineItems:[],verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'processing',guestEmail:'waiting@example.invalid'};
     const db={get:async()=>waiting,patch:async(_id,patch)=>Object.assign(waiting,patch),query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[],order:()=>({take:async()=>[]})})})};
     const mutationCtx={db,scheduler:{runAfter:async()=>{}}};
-    const webhookCtx={runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?setDiditResult.handler(mutationCtx,args):true};
+    const report={session_id:'session-1',session_kind:'user',vendor_data:'dbc-booking-booking-waiting-documents',workflow_id:'workflow-1',status:'Not Started',contact_details:{email:waiting.guestEmail}};
+    const originalFetch=globalThis.fetch;
+    globalThis.fetch=async()=>({ok:true,status:200,json:async()=>report});
+    const webhookCtx={runQuery:async(ref,args)=>{assert.equal(ref,'bookings:verificationAccess');assert.equal(args.bookingId,'booking-waiting-documents');return waiting;},runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?setDiditResult.handler(mutationCtx,args):true};
     const dataEvent={...event,event_id:'waiting-document-update',vendor_data:'dbc-booking-booking-waiting-documents',webhook_type:'data.updated',status:'Not Started',decision:undefined};
     const before=archiveCalls.length;
-    assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true);
+    try { assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true); }
+    finally { globalThis.fetch=originalFetch; }
     assert.equal(archiveCalls.length,before+1,'a document update is archived even when the provider still reports Not Started');
     assert.equal(archiveCalls.at(-1)[2],true);
     assert.equal(waiting.idVerifyStatus,'processing','the document event cannot itself grant verification');
   }
   {
-    const approved={_id:'booking-archive-data',status:'active',lineItems:[],verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'verified',idVerificationSource:'didit',diditEventId:'previous',diditEventAt:(now-10)*1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
+    const approved={_id:'booking-archive-data',status:'active',lineItems:[],guestEmail:'archive@example.invalid',verificationProvider:'didit',diditSessionId:'session-1',idVerifyStatus:'verified',idVerificationSource:'didit',diditEventId:'previous',diditEventAt:(now-10)*1000,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}};
     const db={get:async()=>approved,patch:async(_id,patch)=>Object.assign(approved,patch),query:()=>({withIndex:()=>({first:async()=>null,collect:async()=>[],take:async()=>[],order:()=>({take:async()=>[]})})})};
     const mutationCtx={db,scheduler:{runAfter:async()=>{}}};
-    const webhookCtx={runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?setDiditResult.handler(mutationCtx,args):true};
+    const report={session_id:'session-1',session_kind:'user',vendor_data:'dbc-booking-booking-archive-data',workflow_id:'workflow-1',status:'In Progress',contact_details:{email:approved.guestEmail}};
+    const originalFetch=globalThis.fetch;
+    globalThis.fetch=async()=>({ok:true,status:200,json:async()=>report});
+    const webhookCtx={runQuery:async(ref,args)=>{assert.equal(ref,'bookings:verificationAccess');assert.equal(args.bookingId,'booking-archive-data');return approved;},runMutation:async(ref,args)=>ref==='bookings:setDiditResult'?setDiditResult.handler(mutationCtx,args):true};
     const dataEvent={...event,event_id:'document-update',vendor_data:'dbc-booking-booking-archive-data',webhook_type:'data.updated',status:'In Progress',decision:undefined};
     const before=archiveCalls.length;
-    assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true);
+    try { assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true); }
+    finally { globalThis.fetch=originalFetch; }
     assert.equal(approved.idVerifyStatus,'verified','transient provider progress does not revoke a previous approval');
     assert.equal(archiveCalls.length,before+1,'new authenticated document data refreshes the archive even while approval is preserved');
     assert.equal(archiveCalls.at(-1)[2],true);
-    assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true);
+    globalThis.fetch=async()=>({ok:true,status:200,json:async()=>report});
+    try { assert.equal(await webhook.handler(webhookCtx,signed(dataEvent)),true); }
+    finally { globalThis.fetch=originalFetch; }
     assert.equal(archiveCalls.length,before+1,'an event replay does not repeatedly refresh the archive');
   }
   const shadowCalls=[];const shadowCtx={runMutation:async(ref,args)=>{shadowCalls.push({ref,args});return true;}};
@@ -323,8 +333,9 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
   assert.equal(await webhook.handler(ctx, signed({...event, event_id:'event-warning', decision:flagged})), true);
   assert.equal(result.status, 'verified', 'an informational warning does not override Didit approval');
   assert.equal(await webhook.handler(ctx, signed({...event, event_id:'event-approved-feature-review', decision:{...event.decision,id_verifications:[{status:'In Review'}]}})), true);
-  assert.equal(result.status, 'manual_review', 'an unconfirmed required feature cannot be presented as fully verified');
-  assert.deepEqual(result.checks, {identity:'review',selfie:'approved',address:'approved'}, 'the stored checks reflect the provider evidence rather than invented approval');
+  assert.equal(result.status, 'verified', 'Didit final approval resolves a stale per-check review row when all required feature evidence is present');
+  assert.deepEqual(result.checks, {identity:'approved',selfie:'approved',address:'approved'}, 'the final provider decision resolves stale review state');
+  assert.deepEqual(result.providerCheckDiscrepancies, [{feature:'identity',state:'review'}], 'the stale per-check state remains available for audit');
   assert.equal(await webhook.handler(ctx, signed({...event, event_id:'event-malformed-feature-rows', decision:{...event.decision,
     id_verifications:[...event.decision.id_verifications, null], poa_verifications:[...event.decision.poa_verifications, null]}})), true);
   assert.equal(result.status, 'manual_review', 'null provider rows must not silently pass verification');
@@ -400,7 +411,8 @@ function signed(event, secret = process.env.DIDIT_WEBHOOK_SECRET) {
       report.poa_verifications=[{status:'In Review'}];
       result=undefined;
       await webhook.handler(sparseCtx,signed({...event,event_id:'sparse-review-incomplete-approval',status:'In Review',decision:{}}));
-      assert.equal(result.status,'manual_review','a provider approval without all required approved checks cannot grant verification');
+      assert.equal(result.status,'verified','Didit final approval resolves a stale address review row');
+      assert.deepEqual(result.providerCheckDiscrepancies,[{feature:'address',state:'review'}],'the stale address row remains auditable after approval');
     } finally { globalThis.fetch=oldFetch; }
   }
   await webhook.handler(ctx, signed(providerReviewEvent));
