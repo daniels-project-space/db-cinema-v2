@@ -4123,10 +4123,15 @@ export const setDiditResult = fencedInternalMutation({
     await verificationUpdateMessage(ctx, bookingId, previous, status, ["requires_input", "processing", "manual_review", "rejected"].includes(status) ? previousVerificationChecks : undefined, previousVerificationRevision);
     if (status !== "manual_review")
       await resolveDiditReviewAlerts(ctx, bookingId);
+    const concernChanged = (["identity", "selfie", "address"] as const).some(key => {
+      const concern = (value: unknown) => ["requires_input", "review", "rejected"].includes(value as string) ? value : null;
+      return concern(previousVerificationChecks[key]) !== concern(verificationChecks?.[key]);
+    });
     const shouldEmailVerifiedDiditRental = status === "verified" && providerStatus === "Approved" &&
       !identityRiskNotice && ["confirmed", "active"].includes(b.status);
-    if (verificationBookingOpen(b.status) && (previous !== status || status === "requires_input" && resubmissionChecksChanged(verificationChecks, previousVerificationChecks)) &&
-        (["manual_review", "requires_input", "rejected"].includes(status) || shouldEmailVerifiedDiditRental))
+    const verificationIssueChanged = previous !== status || concernChanged || status === "requires_input" && resubmissionChecksChanged(verificationChecks, previousVerificationChecks);
+    if (verificationBookingOpen(b.status) && verificationIssueChanged &&
+        (["manual_review", "requires_input", "rejected"].includes(status) || status === "processing" && incomingDiditConcern || shouldEmailVerifiedDiditRental))
       await queueRentalEmail(ctx,bookingId,"verification",{verificationStatus:status});
     if (verificationBookingOpen(b.status) && previous !== status && (status === "rejected" || status === "verified" && providerStatus === "Approved" && !identityRiskNotice)) {
       const account = await accountForRental(ctx, b);
@@ -4149,10 +4154,6 @@ export const setDiditResult = fencedInternalMutation({
         body: providerRequestedReview ? note ?? "Didit paused verification for a human decision. Open the rental for the provider's note." : "Didit reported approval, but required evidence is missing. Open verification and refresh the provider result." });
       if (providerRequestedReview) await ctx.scheduler.runAfter(0, internal.notify.verificationReviewAlert, { bookingId });
     }
-    const concernChanged = (["identity", "selfie", "address"] as const).some(key => {
-      const concern = (value: unknown) => ["requires_input", "review", "rejected"].includes(value as string) ? value : null;
-      return concern(previousVerificationChecks[key]) !== concern(verificationChecks?.[key]);
-    });
     const teamConcernDuringInput = status === "requires_input" && ["identity", "selfie", "address"].some(key => ["review", "rejected"].includes(verificationChecks?.[key as "identity" | "selfie" | "address"] ?? ""));
     if (verificationBookingOpen(b.status) && ((status === "processing" && incomingDiditConcern) || teamConcernDuringInput) && (previous !== status || !previousDiditConcern || concernChanged)) {
       const account = await accountForRental(ctx, b);

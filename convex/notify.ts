@@ -165,12 +165,27 @@ export const verificationEmail = internalAction({
     const verificationExpiryLabel = verificationExpiry != null
       ? new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "Europe/London" }).format(new Date(verificationExpiry))
       : null;
+    const featureLabels = { identity: "photo ID", selfie: "selfie", address: "proof of address" } as const;
+    const verificationChecks = b.verificationChecks ?? {};
+    const checksWithStatus = (states: string[]) => Object.entries(featureLabels)
+      .filter(([feature]) => states.includes(verificationChecks[feature]))
+      .map(([, label]) => label);
+    const needsUpdate = checksWithStatus(["requires_input"]);
+    const underReview = checksWithStatus(["review"]);
+    const notApproved = checksWithStatus(["rejected"]);
+    const unconfirmed = Object.entries(featureLabels)
+      .filter(([feature]) => verificationChecks[feature] !== "approved")
+      .map(([, label]) => label);
+    const joinLabels = (labels: string[]) => labels.length ? labels.join(", ") : "the requested document";
+    const documentTips = "Use a clear, unedited image with every edge and all text visible. For proof of address, choose a recent document showing your full name and current address, then follow any specific instructions on the verification page.";
     const messages:Record<string,{title:string;body:string;button:string}>={
       verified:{title:"Your rental is confirmed",body:`Payment and verification passed. Your verification approval is valid for 90 days from approval, until ${verificationExpiryLabel ?? "the expiry date shown in your account"}. Eligible future rentals on this account can reuse it if it is still valid at pickup.`,button:"Open your rental"},
-      manual_review:{title:"Your verification is in review",body:"Your checks need a team review. No action is needed; we’ll contact you if we need anything else.",button:"View verification progress"},
-      rejected:{title:"Your verification needs attention",body:`${customerDiditFailureNote(b.verificationNote) || "The automated checks could not approve your documents."} Use the button to review what to do next.`,button:"View your verification"},
-      processing:{title:"Your verification is processing",body:"Your checks are still processing. You can follow their progress in your rental.",button:"View verification progress"},
-      requires_input:{title:"Complete your verification",body:"Your check needs another try. Open your rental to see which documents need updating.",button:"Continue verification"},
+      manual_review:{title:"Your verification is being checked",body:b.diditProviderStatus === "Approved"
+        ? `Didit returned an approval, but its latest record is missing a confirmed result for ${joinLabels(unconfirmed)}. Your rental stays pending while we reconcile the provider record. You do not need to upload again unless the verification page asks you to.`
+        : `Didit has referred ${joinLabels(underReview)} for review. No action is needed now; we’ll contact you if a new document is required.`,button:"View verification status"},
+      rejected:{title:"Your verification needs attention",body:`${customerDiditFailureNote(b.verificationNote) || `Didit did not approve ${joinLabels(notApproved)}.`} Open the verification page to see the next step. ${documentTips}`,button:"Review verification"},
+      processing:{title:"A verification document needs attention",body:`Didit flagged ${joinLabels([...needsUpdate, ...underReview, ...notApproved])}. Open the verification page to see its reason and next step. ${documentTips}`,button:"Review verification"},
+      requires_input:{title:"Update your verification documents",body:`Didit needs an update to ${joinLabels(needsUpdate)}. Open the verification page and follow its request. ${documentTips}`,button:"Update documents"},
       canceled:{title:"Continue your verification",body:"Your verification session was cancelled. Open your rental to continue the required checks.",button:"Continue verification"},
     };
     const message=messages[status];if(!message)return null;
