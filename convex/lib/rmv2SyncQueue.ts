@@ -78,15 +78,14 @@ export async function isCanonicalRmv2SyncIncidentNotification(ctx: any, notifica
   const stage = rmv2SyncIncidentStage(notification.eventKey, notification.bookingId);
   if (!stage) return true;
   const booking = await ctx.db.get(notification.bookingId);
-  if (booking) {
-    const activeGeneration = booking.rmv2SyncIncidentGeneration;
-    if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
-    if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
-    if (stage === "attention" && (booking.rmv2SyncStatus !== "attention" || (booking.rmv2SyncAttempts ?? 0) < 12)) return false;
-    if (stage !== "attention" && booking.rmv2SyncStatus === "attention" && (booking.rmv2SyncAttempts ?? 0) >= 12) {
-      const escalation = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, "attention");
-      if (escalation.canonical) return false;
-    }
+  if (!booking) return false;
+  const activeGeneration = booking.rmv2SyncIncidentGeneration;
+  if (Number.isSafeInteger(activeGeneration) && activeGeneration !== generation) return false;
+  if (booking.rmv2SyncStatus === "delivered" && booking.rmv2DeliveredRevision === booking.rmv2Revision) return false;
+  if (stage === "attention" && (booking.rmv2SyncStatus !== "attention" || (booking.rmv2SyncAttempts ?? 0) < 12)) return false;
+  if (stage !== "attention" && booking.rmv2SyncStatus === "attention" && (booking.rmv2SyncAttempts ?? 0) >= 12) {
+    const escalation = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, "attention");
+    if (escalation.canonical) return false;
   }
   const group = await rmv2SyncIncidentNotifications(ctx, notification.bookingId, generation, stage);
   return group.canonical?._id === notification._id;
