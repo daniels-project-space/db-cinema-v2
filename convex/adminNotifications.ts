@@ -90,20 +90,16 @@ export const latest = query({
     if (!await notificationAdminRead(ctx, token)) return [];
     const pageSize = 30;
     const maxRowsToScan = 300;
+    // Convex only permits one paginated query per function invocation. Read
+    // one bounded window, then present it in small batches so stale alerts do
+    // not require repeated paginate() calls or a burst of hundreds of lookups.
+    const recent = await ctx.db.query("admin_notifications")
+      .withIndex("by_read_created", q => q.eq("read", false))
+      .order("desc")
+      .take(maxRowsToScan);
     const visible: any[] = [];
-    let cursor: string | null = null;
-    let isDone = false;
-    let scanned = 0;
-    while (visible.length < pageSize && !isDone && scanned < maxRowsToScan) {
-      const page = await ctx.db.query("admin_notifications")
-        .withIndex("by_read_created", q => q.eq("read", false))
-        .order("desc")
-        .paginate({ numItems: pageSize, cursor });
-      if (page.page.length === 0) break;
-      visible.push(...await presentNotifications(ctx, page.page));
-      scanned += page.page.length;
-      cursor = page.continueCursor;
-      isDone = page.isDone;
+    for (let offset = 0; offset < recent.length && visible.length < pageSize; offset += pageSize) {
+      visible.push(...await presentNotifications(ctx, recent.slice(offset, offset + pageSize)));
     }
     return visible.slice(0, pageSize);
   },
@@ -157,13 +153,37 @@ export const unreadPage = query({
     return { ...result, page: await presentNotifications(ctx, result.page) };
   },
 });
+async function priorityNotificationsForKind(ctx: QueryCtx, kind: string) {
+  const visibleLimit = 3;
+  const maxRowsToScan = 300;
+  const batchSize = 30;
+  // Skip superseded sync generations while keeping this to one bounded read.
+  const recent = await ctx.db.query("admin_notifications")
+    .withIndex("by_kind_read_created", q => q.eq("kind", kind).eq("read", false))
+    .order("desc")
+    .take(maxRowsToScan);
+  const visible: any[] = [];
+  for (let offset = 0; offset < recent.length && visible.length < visibleLimit; offset += batchSize) {
+    const presented = await presentNotifications(ctx, recent.slice(offset, offset + batchSize));
+    visible.push(...presented.filter(notification => notification.kind === kind));
+  }
+  return visible.slice(0, visibleLimit);
+}
 export const priorityUnread = query({
   args: { token: v.string() },
   handler: async (ctx, { token }) => {
     if (!await notificationAdminRead(ctx, token)) return [];
     const kinds = ["human_request", "verification_failure", "verification_archive", "identity_match", "checkout_failure", "deposit_refund_failure", "stripe_dispute", "gaffer_alert_failure", "gaffer_provider_failure", "gaffer_resume_failure", "rental_invoice_review", "membership_invoice_review", "membership_checkout_failure", "email_failure", "reminder_failure"];
-    const batches = await Promise.all(kinds.map(kind => ctx.db.query("admin_notifications").withIndex("by_kind_read_created", q => q.eq("kind", kind).eq("read", false)).order("desc").take(3)));
-    return presentNotifications(ctx, batches.flat().sort((left, right) => right.createdAt - left.createdAt));
+    const filteredKinds = new Set(["checkout_failure", "gaffer_resume_failure"]);
+    const batches = await Promise.all(kinds.map(async kind => {
+      if (filteredKinds.has(kind)) return priorityNotificationsForKind(ctx, kind);
+      const recent = await ctx.db.query("admin_notifications")
+        .withIndex("by_kind_read_created", q => q.eq("kind", kind).eq("read", false))
+        .order("desc")
+        .take(3);
+      return presentNotifications(ctx, recent);
+    }));
+    return batches.flat().sort((left, right) => right.createdAt - left.createdAt);
   },
 });
 export const acknowledge = mutation({
