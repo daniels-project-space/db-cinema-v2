@@ -30,6 +30,35 @@ type PaidCheckoutEvidence =
   | { status: "no_payment_required"; checkoutSessionId: string; paidAt: number };
 import { v } from "convex/values";
 
+/** Deliver only money and the review marker; never acknowledge stock or confirm a rental. */
+export const pushStockReviewFinancial = internalAction({
+  args: { bookingId: v.id("bookings"), attempt: v.number() },
+  handler: async (ctx, { bookingId, attempt }): Promise<{ ok: boolean; reason?: string }> => {
+    if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > 3) throw Error("Invalid financial sync attempt");
+    if (process.env.RMV2_OUTBOUND_ENABLED === "false") return { ok: false, reason: "delivery_disabled" };
+    const url = process.env.RMV2_WEBHOOK_URL, secret = process.env.RMV2_WEBHOOK_SECRET;
+    if (!url || !secret) return { ok: false, reason: "missing_config" };
+    const fact: any = await ctx.runQuery((internal as any).rmv2_sync.forRmv2StockReviewFinance, { bookingId });
+    if (!fact) return { ok: false, reason: "review_closed" };
+    if (fact.id !== String(bookingId) || !Number.isSafeInteger(fact.revision) || fact.revision <= 0)
+      return { ok: false, reason: "invalid_review" };
+    const retry = async () => {
+      if (attempt < 3) await ctx.scheduler.runAfter(attempt === 1 ? 5000 : 30000,
+        (internal as any).rmv2_webhook.pushStockReviewFinancial, { bookingId, attempt: attempt + 1 });
+      return { ok: false, reason: "delivery_failed" };
+    };
+    try {
+      const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json", "x-dbcinema-sync-token": secret },
+        body: JSON.stringify({ financialReview: fact }), signal: AbortSignal.timeout(15000) });
+      if (!response.ok) return response.status >= 500 || response.status === 408 || response.status === 429 ? retry() : { ok: false, reason: "delivery_rejected" };
+      const receipt = await response.json();
+      if (receipt?.ok !== true || receipt.version !== 1 || receipt.bookingId !== fact.id || receipt.revision !== fact.revision || receipt.kind !== "stock_review_financial")
+        return { ok: false, reason: "invalid_receipt" };
+      return { ok: true };
+    } catch { return retry(); }
+  },
+});
+
 export const push = internalAction({
   args: { bookingId: v.id("bookings") },
   handler: async (

@@ -4,6 +4,7 @@ import { paginationOptsValidator } from "convex/server";
 import { internal } from "./_generated/api";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalPaymentSources } from "./lib/rentalPaymentSources";
+import { queueRevenueEvidenceSync } from "./lib/rentalRevenueSync";
 import { checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 
@@ -82,16 +83,24 @@ async function observeRefund(ctx: any, args: { paymentIntentId:string; refundId:
     if (unmatched) await ctx.db.delete(unmatched._id);
     const previous = await ctx.db.query("cancellation_refund_observations").withIndex("by_refund", (q: any) => q.eq("refundId", args.refundId)).first();
     if (previous && (previous.bookingId !== booking._id || previous.paymentIntentId !== args.paymentIntentId)) throw Error("Refund payment identity changed; review required.");
+    let evidenceChanged = !previous || previous.status !== args.status;
     if (previous) await ctx.db.patch(previous._id, { status: args.status, updatedAt: Date.now() });
     else await ctx.db.insert("cancellation_refund_observations", { bookingId: booking._id, paymentIntentId: args.paymentIntentId, refundId: args.refundId, status: args.status, createdAt: args.createdAt, updatedAt: Date.now() });
-    if (stripeSuccess && !(await ctx.db.query("rental_refund_success_receipts")
-      .withIndex("by_refund", (q: any) => q.eq("refundId", args.refundId)).first())) {
+    const recorded = stripeSuccess ? await ctx.db.query("rental_refund_success_receipts")
+      .withIndex("by_refund", (q: any) => q.eq("refundId", args.refundId)).first() : null;
+    if (stripeSuccess && recorded && (recorded.bookingId !== booking._id || recorded.paymentIntentId !== args.paymentIntentId ||
+        recorded.amountPence !== stripeSuccess.amountPence || recorded.livemode !== stripeSuccess.livemode))
+      throw Error("The signed refund evidence conflicts with its existing receipt.");
+    if (stripeSuccess && !recorded) {
       const originalOwners = await ctx.db.query("bookings")
         .withIndex("by_stripePaymentIntentId", (q: any) => q.eq("stripePaymentIntentId", args.paymentIntentId)).take(2);
-      if (originalOwners.length <= 1)
+      if (originalOwners.length <= 1) {
         await ctx.db.insert("rental_refund_success_receipts", { ...stripeSuccess, bookingId: booking._id,
           paymentIntentId: args.paymentIntentId, refundId: args.refundId, currency: "GBP" });
+        evidenceChanged = true;
+      }
     }
+    if (evidenceChanged) await queueRevenueEvidenceSync(ctx, booking._id);
     if (!relevantStatuses.includes(args.status)) return;
     const decision = booking.cancellationDecision;
     const operatorOffer: any = decision?.operatorOfferId ? await ctx.db.get(decision.operatorOfferId) : null;

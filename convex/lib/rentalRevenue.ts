@@ -102,7 +102,7 @@ export async function bookingRentalRevenueBreakdown(ctx: any, booking: any): Pro
 
 async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashAllocation[]): Promise<RentalRevenueBreakdown> {
   if (booking.status === "cancelled" && !["credit", "refund", "no_refund"].includes(booking.cancellationDecision?.quote?.mode)) return { complete: false };
-  const [additions, extensions, priceChanges, deliveryQuotes, swaps, creditRows, refunds, securityCharges] = await Promise.all([
+  const [additions, extensions, priceChanges, deliveryQuotes, swaps, creditRows, refunds, securityCharges, refundObservations] = await Promise.all([
     boundedBookingRows(ctx, "rental_additions", booking._id),
     boundedBookingRows(ctx, "booking_change_requests", booking._id),
     boundedBookingRows(ctx, "rental_price_adjustments", booking._id),
@@ -111,8 +111,11 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
     boundedBookingRows(ctx, "rental_credit_reservations", booking._id),
     boundedBookingRows(ctx, "rental_refunds", booking._id),
     boundedBookingRows(ctx, "rental_security_charges", booking._id),
+    boundedBookingRows(ctx, "cancellation_refund_observations", booking._id),
   ]);
-  if (!additions || !extensions || !priceChanges || !deliveryQuotes || !swaps || !creditRows || !refunds || !securityCharges) return { complete: false };
+  if (!additions || !extensions || !priceChanges || !deliveryQuotes || !swaps || !creditRows || !refunds || !securityCharges || !refundObservations) return { complete: false };
+  const refundProofs = refundObservations.length ? await boundedBookingRows(ctx, "rental_refund_success_receipts", booking._id) : [];
+  if (!refundProofs) return { complete: false };
   const totalSecurity = safePence(booking.depositAmount);
   let addedSecurity = 0;
   for (const addition of additions) {
@@ -326,15 +329,17 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
   let securityChargeNetPence = 0;
   const cancellationPaymentSources = new Set(cashSources.keys());
   const seenRefundIds = new Set<string>();
+  const knownRefundStatuses = new Map<string, string>();
   for (const refund of [...refunds, ...priceAdjustmentRefunds]) {
-    if (refund.stripeRefundId) seenRefundIds.add(refund.stripeRefundId);
-    for (const part of refund.parts ?? []) if (part.stripeRefundId) seenRefundIds.add(part.stripeRefundId);
+    if (refund.stripeRefundId) { seenRefundIds.add(refund.stripeRefundId); knownRefundStatuses.set(refund.stripeRefundId, refund.status); }
+    for (const part of refund.parts ?? []) if (part.stripeRefundId) { seenRefundIds.add(part.stripeRefundId); knownRefundStatuses.set(part.stripeRefundId, part.status); }
   }
   const compensatedPaymentIds = new Set<string>();
   for (const extension of [...compensatedExtensions, ...exchange.compensations]) {
     if (cashSources.has(extension.paymentIntentId) || compensatedPaymentIds.has(extension.paymentIntentId) || seenRefundIds.has(extension.refundId)) return { complete: false };
     compensatedPaymentIds.add(extension.paymentIntentId);
     seenRefundIds.add(extension.refundId);
+    knownRefundStatuses.set(extension.refundId, "succeeded");
   }
   for (const swap of swaps) {
     if (swap.status !== "refunded" || !(swap.paymentConfirmedAt || swap.compensationStartedAt)) continue;
@@ -344,6 +349,7 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
         typeof refundId !== "string" || !refundId || seenRefundIds.has(refundId)) return { complete: false };
     compensatedPaymentIds.add(paymentId);
     seenRefundIds.add(refundId);
+    knownRefundStatuses.set(refundId, "succeeded");
   }
   for (const charge of securityCharges) {
     if (charge.state !== "paid") {
@@ -362,6 +368,7 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
       if (receipt.paymentIntentId !== charge.intentId || typeof receipt.stripeRefundId !== "string" || !receipt.stripeRefundId ||
           seenRefundIds.has(receipt.stripeRefundId) || amount === null || amount === 0) return { complete: false };
       seenRefundIds.add(receipt.stripeRefundId);
+      knownRefundStatuses.set(receipt.stripeRefundId, "succeeded");
       recordRefundAllocation(charge.intentId, receipt.stripeRefundId, amount, amount);
       evidencedRefundPence += amount;
       if (!Number.isSafeInteger(evidencedRefundPence)) return { complete: false };
@@ -401,6 +408,7 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
           quote.mode !== "refund" && amount > security) return { complete: false };
       cancellationSources.add(receipt.paymentIntentId);
       seenRefundIds.add(receipt.stripeRefundId);
+      knownRefundStatuses.set(receipt.stripeRefundId, "succeeded");
       receiptTotal += amount;
       const rentalPence = Math.max(0, amount - security);
       cashPence -= rentalPence;
@@ -426,6 +434,49 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
     if (issued === 0 ? issues.length !== 0 :
       issues.length !== 1 || issues[0].bookingId !== booking._id || issues[0].accountId !== booking.accountId || issues[0].amountPence !== issued) return { complete: false };
     if (issued > 0) creditPence = 0;
+  }
+  // Refunds initiated directly in Stripe may not have a rental refund job.
+  // Signed provider receipts still identify their payment and amount. Count
+  // only an unambiguous original rental-only payment; mixed security,
+  // membership and credit refunds remain unavailable until allocated.
+  const observationIds = new Set<string>();
+  const observedSecurityRefunds = new Map<string, number>();
+  for (const observed of refundObservations) {
+    if (typeof observed.refundId !== "string" || observationIds.has(observed.refundId)) return { complete: false };
+    observationIds.add(observed.refundId);
+    if (seenRefundIds.has(observed.refundId)) {
+      const knownStatus = knownRefundStatuses.get(observed.refundId);
+      if (knownStatus !== observed.status && !(knownStatus === "failed" && observed.status === "canceled")) return { complete: false };
+      continue;
+    }
+    const proofs = refundProofs.filter(row => row.refundId === observed.refundId);
+    const proof = proofs.length === 1 ? proofs[0] : null;
+    if (["failed", "canceled"].includes(observed.status)) {
+      if (proofs.length) return { complete: false };
+      continue;
+    }
+    const deposit = (booking.depositReturnReceipts ?? []).filter((row: any) => row.stripeRefundId === observed.refundId &&
+      row.paymentIntentId === observed.paymentIntentId && row.status === "succeeded");
+    if (deposit.length === 1 && proof && proof.paymentIntentId === observed.paymentIntentId &&
+        proof.amountPence === deposit[0].amountPence && observed.status === "succeeded") {
+      const total = (observedSecurityRefunds.get(observed.paymentIntentId) ?? 0) + proof.amountPence;
+      if (!Number.isSafeInteger(total) || total > (securitySources.get(observed.paymentIntentId) ?? 0)) return { complete: false };
+      observedSecurityRefunds.set(observed.paymentIntentId, total);
+      continue;
+    }
+    if (!["confirmed", "active", "returned", "pending_verification", "cancelled"].includes(booking.status) ||
+        booking.status === "cancelled" && !(booking.cancellationDecision?.quote?.mode === "no_refund" &&
+          booking.cancellationDecision.quote.refundAmount === 0 && booking.cancellationDecision.quote.creditAmount === 0) ||
+        observed.status !== "succeeded" ||
+        observed.paymentIntentId !== booking.stripePaymentIntentId || refundableSecurityPence !== 0 || booking.membershipCheckoutId ||
+        appliedCreditPence !== 0 || !proof || proof.bookingId !== booking._id || proof.paymentIntentId !== observed.paymentIntentId ||
+        proof.currency !== "GBP" || typeof proof.livemode !== "boolean" || !/^evt_[A-Za-z0-9_]+$/.test(proof.eventId ?? "") ||
+        !Number.isSafeInteger(proof.succeededAt) || proof.succeededAt % 1000 !== 0 ||
+        proof.succeededAt < Math.floor(booking._creationTime / 1000) * 1000 || proof.succeededAt > Date.now() + 60_000 ||
+        !Number.isSafeInteger(proof.amountPence) || proof.amountPence <= 0 ||
+        !recordSourceRefund(observed.paymentIntentId, observed.refundId, proof.amountPence)) return { complete: false };
+    seenRefundIds.add(observed.refundId);
+    cashPence -= proof.amountPence;
   }
   if (!Number.isSafeInteger(creditPence)) return { complete: false };
   if (cashAllocations) {
@@ -486,12 +537,14 @@ export async function bookingRentalCashLedger(ctx: any, booking: any): Promise<R
     }));
   }
   const hasRefund = allocations.some(event => event.kind === "refund");
-  const [checkoutReceipts, operationReceipts, refundReceipts] = await Promise.all([
+  const [checkoutReceipts, operationReceipts, refundReceipts, balanceReceipts] = await Promise.all([
     hasCheckoutPayment ? ctx.db.query("rental_checkout_payment_receipts")
       .withIndex("by_booking", (q: any) => q.eq("bookingId", booking._id)).take(2) : [],
     Promise.all(operationReads),
     hasRefund ? boundedBookingRows(ctx, "rental_refund_success_receipts", booking._id) : [],
+    boundedBookingRows(ctx, "rental_provider_balance_receipts", booking._id),
   ]);
+  if (!balanceReceipts) return { complete: false };
   const receipts = new Map<string, any | null>();
   const eventIds = new Map<string, string>();
   const recordReceipt = (key: string, row: any) => {
@@ -516,14 +569,41 @@ export async function bookingRentalCashLedger(ctx: any, booking: any): Promise<R
   for (const row of refundReceipts ?? [])
     recordReceipt(identity({ kind: "refund", paymentIntentId: row.paymentIntentId, stripeRefundId: row.refundId }), row);
 
+  // Stripe retains balance transactions longer than webhook events. A
+  // provider-verified transaction can date the exact checkout/refund when
+  // the signed event is no longer available, without guessing from a booking
+  // update or a payout date. Conflicting or duplicate proofs stay undated.
+  const balances = new Map<string, any | null>();
+  const transactionKeys = new Map<string, string>();
+  for (const row of balanceReceipts) {
+    if (row.bookingId !== booking._id || row.currency !== "GBP" || typeof row.livemode !== "boolean" ||
+        typeof row.transactionId !== "string" || !/^txn_[A-Za-z0-9_]+$/.test(row.transactionId) ||
+        !Number.isSafeInteger(row.occurredAt) || row.occurredAt <= 0 || row.occurredAt % 1_000 !== 0 || row.occurredAt > Date.now() + 60_000 ||
+        !Number.isSafeInteger(row.amountPence) || row.amountPence <= 0 || typeof row.paymentIntentId !== "string") continue;
+    const checkout = row.kind === "payment" && row.paymentIntentId === booking.stripePaymentIntentId &&
+      row.sessionId === booking.stripeCheckoutSessionId && /^ch_[A-Za-z0-9_]+$/.test(row.sourceId);
+    const refund = row.kind === "refund" && /^re_[A-Za-z0-9_]+$/.test(row.sourceId) && row.sessionId === undefined;
+    if (!checkout && !refund) continue;
+    const key = identity({ kind: row.kind, paymentIntentId: row.paymentIntentId, ...(refund ? { stripeRefundId: row.sourceId } : {}) });
+    const previousKey = transactionKeys.get(row.transactionId);
+    if (previousKey !== undefined) balances.set(previousKey, null);
+    transactionKeys.set(row.transactionId, key);
+    balances.set(key, previousKey !== undefined || balances.has(key) ? null : row);
+  }
+
   const undated = { count: 0, netPence: 0, receivedPence: 0, refundedPence: 0 };
   const dates = new Map<string, { occurredAt: number; livemode: boolean }>();
   for (const allocation of allocations) {
     const key = identity(allocation);
-    const evidence = receipts.get(key);
-    if (evidence && evidence.paymentIntentId === allocation.paymentIntentId &&
-        evidence.amountPence === allocation.providerAmountPence && allocation.providerAmountPence !== undefined)
-      dates.set(key, { occurredAt: evidence.succeededAt, livemode: evidence.livemode });
+    const evidence = receipts.get(key), balance = balances.get(key);
+    const matchingEvent = evidence && evidence.paymentIntentId === allocation.paymentIntentId &&
+      evidence.amountPence === allocation.providerAmountPence && allocation.providerAmountPence !== undefined ? evidence : null;
+    const matchingBalance = balance && balance.paymentIntentId === allocation.paymentIntentId &&
+      balance.amountPence === allocation.providerAmountPence && allocation.providerAmountPence !== undefined ? balance : null;
+    if (receipts.has(key) && evidence === null || balances.has(key) && balance === null ||
+        matchingEvent && matchingBalance && matchingEvent.livemode !== matchingBalance.livemode) continue;
+    if (matchingEvent) dates.set(key, { occurredAt: matchingEvent.succeededAt, livemode: matchingEvent.livemode });
+    else if (matchingBalance) dates.set(key, { occurredAt: matchingBalance.occurredAt, livemode: matchingBalance.livemode });
   }
   const events = allocations.map(({ providerAmountPence: _gross, operation: _operation, ...event }) => {
     const date = dates.get(identity(event));
