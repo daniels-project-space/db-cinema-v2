@@ -1523,6 +1523,9 @@ export convex/guestRentalClaims.ts:claimVerifiedPage
 export convex/guestRentalClaims.ts:dispatchDue
 export convex/guestRentalClaims.ts:retryReview
 export convex/guestRentalClaims.ts:reviewStatus
+export convex/historicalCheckoutRecovery.ts:apply
+export convex/historicalCheckoutRecovery.ts:candidate
+export convex/historicalCheckoutRecoveryActions.ts:recover
 export convex/holdRenewal.ts:authorizePickup
 export convex/holdRenewal.ts:pickupsDue
 export convex/holdRenewal.ts:reconcilePickupWebhook
@@ -2037,8 +2040,11 @@ export convex/lib/rentalRevenue.ts:bookingRentalCollectedPence
 export convex/lib/rentalRevenue.ts:bookingRentalRevenueBreakdown
 export convex/lib/rentalRevenue.ts:rentalAmountAfterRefundableSecurityPence
 export convex/lib/rentalRevenue.ts:rentalRefundAccounting
+export convex/lib/rentalRevenueSync.ts:flushRevenueEvidenceSync
 export convex/lib/rentalRevenueSync.ts:queueChangedRentalRevenue
+export convex/lib/rentalRevenueSync.ts:queueRevenueEvidenceSync
 export convex/lib/rentalRevenueSync.ts:rentalRevenueSnapshot
+export convex/lib/rentalRevenueSync.ts:scheduleStockReviewFinancial
 export convex/lib/rentalStripeBalance.ts:remainingRentalPayment
 export convex/lib/rentalStripePaymentMethods.ts:isCardOnlyRentalSession
 export convex/lib/rentalStripePaymentMethods.ts:rentalCardMethodExclusions
@@ -2767,12 +2773,14 @@ export convex/rmv2Delivery.ts:retry
 export convex/rmv2Delivery.ts:status
 export convex/rmv2RevenueHistory.ts:historyPage
 export convex/rmv2_sync.ts:buildDateStockTransferBookingProjection
+export convex/rmv2_sync.ts:forRmv2StockReviewFinance
 export convex/rmv2_sync.ts:forRmv2Sync
 export convex/rmv2_sync.ts:forRmv2SyncBooking
 export convex/rmv2_sync.ts:forRmv2SyncOne
 export convex/rmv2_sync.ts:forRmv2SyncPage
 export convex/rmv2_sync.ts:mapBookingForSync
 export convex/rmv2_webhook.ts:push
+export convex/rmv2_webhook.ts:pushStockReviewFinancial
 export convex/rmv2_webhook.ts:retryDue
 export convex/savedCardState.ts:alertRecoveryFailure
 export convex/savedCardState.ts:context

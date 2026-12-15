@@ -466,6 +466,20 @@ for (const required of [
   "export convex/emailInbox.ts:finishRentalContextEmail",
 ]) assert(actualSet.has(required), `Return/email access inventory missed ${required}`);
 const creditSource = fs.readFileSync(path.join(root, "convex/lib/checkoutCredit.ts"), "utf8");
+for (const [file, name, kind] of [
+  ["historicalCheckoutRecovery.ts", "candidate", "internalQuery"],
+  ["historicalCheckoutRecovery.ts", "apply", "internalMutation"],
+  ["historicalCheckoutRecoveryActions.ts", "recover", "internalAction"],
+  ["rmv2_sync.ts", "forRmv2StockReviewFinance", "internalQuery"],
+  ["rmv2_webhook.ts", "pushStockReviewFinancial", "internalAction"],
+]) {
+  const source = fs.readFileSync(path.join(root, "convex", file), "utf8");
+  assert.match(source, new RegExp(`export const ${name}\\s*=\\s*${kind}\\(`), `${name} must remain internal-only`);
+}
+const revenueSyncSource = fs.readFileSync(path.join(root, "convex/lib/rentalRevenueSync.ts"), "utf8");
+for (const helper of ["flushRevenueEvidenceSync", "queueRevenueEvidenceSync", "scheduleStockReviewFinancial"]) {
+  assert.match(revenueSyncSource, new RegExp(`export async function ${helper}\\(`), `${helper} must remain an internal helper`);
+}
 for (const helper of ["checkoutCreditSpentPence", "checkoutMembershipCreditSpentPence"]) {
   assert.match(creditSource, new RegExp(`export function ${helper}\\(`),
     `${helper} remains a pure internal helper rather than a callable Convex endpoint.`);
