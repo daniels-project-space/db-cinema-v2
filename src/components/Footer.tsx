@@ -6,6 +6,7 @@ import { Marquee } from "@/components/Marquee";
 import { GafferCall } from "@/components/GafferCall";
 import {HIRE_CATEGORIES} from "@/lib/hireCategories";
 import { HOURS_LABEL } from "@/lib/site";
+import { HolidayHoursNote } from "@/components/HolidayHours";
 import { EmailLink } from "@/components/EmailLink";
 import { CookieSettingsButton } from "@/components/CookieConsent";
 
@@ -53,6 +54,7 @@ export async function Footer() {
               <EmailLink className="transition-colors hover:text-white" />
             </div>
             <div>Open {cfg.openingHours ?? HOURS_LABEL}</div>
+            <HolidayHoursNote className="mt-1" />
           </address>
           <div className="mt-5">
             <GafferCall label="Talk to Gaffer" />
