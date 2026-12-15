@@ -683,6 +683,7 @@ export default defineSchema({
     rmv2SyncError: v.optional(v.string()), rmv2SyncDeliveredAt: v.optional(v.number()),
     rmv2SyncLeaseUntil: v.optional(v.number()),
     rmv2SyncLeaseGeneration: v.optional(v.number()),
+    rmv2RevenueEvidencePending: v.optional(v.boolean()),
     lateFeeAmount: v.optional(v.number()),
     lateFeeWaivedAmount: v.optional(v.number()),
     lateFeeWaiverReason: v.optional(v.string()),
@@ -1945,6 +1946,16 @@ export default defineSchema({
     eventId: v.string(), succeededAt: v.number(), amountPence: v.number(),
     currency: v.literal("GBP"), livemode: v.boolean(),
   }).index("by_refund", ["refundId"]).index("by_booking", ["bookingId"]).index("by_succeeded_at", ["succeededAt"]),
+
+  // Provider balance transactions remain available after Stripe's event
+  // retention window. They date a capture/refund only after their source,
+  // booking, currency, mode and full gross amount have been reconciled.
+  rental_provider_balance_receipts: defineTable({
+    bookingId: v.id("bookings"), kind: v.union(v.literal("payment"), v.literal("refund")),
+    sessionId: v.optional(v.string()), paymentIntentId: v.string(), sourceId: v.string(),
+    transactionId: v.string(), occurredAt: v.number(), amountPence: v.number(),
+    currency: v.literal("GBP"), livemode: v.boolean(),
+  }).index("by_booking", ["bookingId"]).index("by_transaction", ["transactionId"]),
 
   rental_addition_payment_receipts: defineTable({
     additionId: v.id("rental_additions"),

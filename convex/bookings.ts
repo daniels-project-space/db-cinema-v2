@@ -110,6 +110,7 @@ import { paginationOptsValidator } from "convex/server";
 import { belongsToRentalAccount, accountForRental, paidVerificationRecipient, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { cleanRentalCompletionAt } from "./lib/membershipTrialActivation";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { queueRevenueEvidenceSync, scheduleStockReviewFinancial } from "./lib/rentalRevenueSync";
 import { approvedRequest, startRequest, finishRequest, cancellationRequestKey } from "./lib/rentalRequestExecution";
 import { RENTAL_REQUEST_HISTORY_LIMIT, summarizeRentalRequests } from "./lib/rentalRequestStatus";
 import { inspectionInput } from "./lib/returnInspectionFields";
@@ -891,6 +892,7 @@ export async function recordPaidCheckoutReceiptInTransaction(ctx:MutationCtx, { 
       await ctx.db.patch(hold._id, { holdExpiresAt: undefined });
     if (stockNeedsReview) {
       await queueOwnerNotification(ctx,{eventKey:`checkout-local-stock-review:${bookingId}`,kind:"checkout_failure",bookingId,title:"Paid rental needs stock review",body:"Payment was recorded, but the equipment allocation needs review. Do not charge the renter again."});
+      if (changed) await scheduleStockReviewFinancial(ctx, bookingId);
       return { recorded:true, checkoutPaidAt, awaitingInventoryReview:true, localStockReview:true, requiresSavedCard:isSavedCardRental(booking) };
     }
     if (changed || holds.some((hold: any) => hold.status === "hold" && !hold.extensionRequestId && !hold.externalRef && hold.holdExpiresAt !== undefined))
@@ -958,8 +960,10 @@ export const recordStripeCheckoutSuccessReceipt = internalMutation({
       ctx.db.query("rental_checkout_payment_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
       ctx.db.query("rental_checkout_payment_receipts").withIndex("by_payment_intent", q => q.eq("paymentIntentId", evidence.paymentIntentId)).first(),
     ]);
-    if (!existingBooking && !existingIntent)
+    if (!existingBooking && !existingIntent) {
       await ctx.db.insert("rental_checkout_payment_receipts", { ...evidence, currency: "GBP" });
+      await queueRevenueEvidenceSync(ctx, booking._id);
+    }
   },
 });
 

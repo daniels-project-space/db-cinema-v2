@@ -48,7 +48,7 @@ import { v, ConvexError } from "convex/values";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { enqueueRentalReminderPlan } from "./lib/rentalReminderPlanQueue";
 import { assertFreshSharedStock, hasFreshSharedStock } from "./lib/shared_stock_sync";
-import { rentalRevenueSnapshot, queueChangedRentalRevenue } from "./lib/rentalRevenueSync";
+import { rentalRevenueSnapshot, queueChangedRentalRevenue, flushRevenueEvidenceSync } from "./lib/rentalRevenueSync";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
@@ -811,6 +811,7 @@ export const finishDateStockTransferCommit = fencedInternalMutation({ args: { tr
     rmv2SyncError: undefined, rmv2SyncDueAt: undefined, rmv2SyncLeaseUntil: undefined, activeDateStockTransferId: undefined,
   });
   await ctx.db.patch(args.transferId, { status: "committed", phase: "commit", receipt: args.receipt.dateStockTransferAcknowledgement, safeError: undefined, leaseToken: undefined, leaseUntil: undefined, completedAt: now, updatedAt: now });
+  await flushRevenueEvidenceSync(ctx, operation.bookingId);
   const detail = `${new Date(operation.targetStart).toISOString().slice(0, 10)} → ${new Date(operation.targetEnd).toISOString().slice(0, 10)}`;
   const account = await accountForRental(ctx, updatedBooking);
   if (account) await postRentalMessage(ctx, { accountId: account._id, bookingId: updatedBooking._id, sender: "system", text: `Your rental dates are confirmed for ${detail}. The booking and stock are synced. Your agreed charges and security are unchanged.`, ...(operation.changeRequestId ? { meta: { type: "rental_change_applied", changeRequestId: operation.changeRequestId } } : {}) });
@@ -848,6 +849,7 @@ export const finishDateStockTransferAbort = fencedInternalMutation({ args: { tra
   const externalRef = `date-transfer:${operation.operationId}`;
   for (const row of rows) if (row.externalRef === externalRef) await ctx.db.patch(row._id, { status: "cancelled" });
   await ctx.db.patch(booking._id, { activeDateStockTransferId: undefined });
+  await flushRevenueEvidenceSync(ctx, booking._id);
   await ctx.db.patch(args.transferId, { status: "aborted", phase: "abort", safeError: operation.safeError, receipt: args.receipt.dateStockTransferAcknowledgement, leaseToken: undefined, leaseUntil: undefined, completedAt: now, updatedAt: now });
   const detail = operation.safeError === "verification_expired" ? "The new dates need valid verification before this rental can move. Your original booking dates and stock are unchanged." : "The new dates could not be confirmed with Rental Manager. Your original booking dates and stock are unchanged.";
   if (operation.changeRequestId) {

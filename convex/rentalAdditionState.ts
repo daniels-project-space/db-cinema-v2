@@ -16,6 +16,7 @@ import { internal } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
 import { additionCreditChoiceAvailable } from "../shared/additionCreditDeadline";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { queueRevenueEvidenceSync } from "./lib/rentalRevenueSync";
 import type { Doc, Id } from "./_generated/dataModel";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { hasRentalFinanceReadAccess } from "./lib/adminRentalFinanceAccess";
@@ -174,6 +175,7 @@ export const recordStripeSuccessReceipt = internalMutation({
       paymentIntentId: evidence.paymentIntentId, eventId: evidence.eventId, amountPence: evidence.amountPence,
       succeededAt: evidence.succeededAt, currency: "GBP", livemode: evidence.livemode,
     });
+    if (addition.status === "applied") await queueRevenueEvidenceSync(ctx, addition.bookingId);
     return true;
   },
 });
