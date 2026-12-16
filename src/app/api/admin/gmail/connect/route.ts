@@ -1,3 +1,4 @@
+import { publicRequestOrigin } from "@/lib/cloudflareIngressProof";
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
@@ -10,6 +11,8 @@ export const dynamic = "force-dynamic";
 const STATE_COOKIE = "dbc_gmail_oauth_state";
 
 export async function POST(req: NextRequest) {
+  const origin = publicRequestOrigin(req);
+  if (!origin) return new NextResponse("Untrusted request", { status: 403 });
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
   const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI;
   const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
@@ -53,7 +56,7 @@ export async function POST(req: NextRequest) {
   catch { return NextResponse.json({ error: "Gmail OAuth is not configured on the server." }, { status: 503 }); }
   response.cookies.set(STATE_COOKIE, sealedState, {
     httpOnly: true,
-    secure: req.nextUrl.protocol === "https:",
+    secure: new URL(origin).protocol === "https:",
     sameSite: "lax",
     path: "/api/admin/gmail/callback",
     maxAge: 600,

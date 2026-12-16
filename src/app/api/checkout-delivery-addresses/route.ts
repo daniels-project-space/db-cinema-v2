@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { rateLimit } from "@/lib/ratelimit";
 import { deliveryAddressMatchesPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode } from "../../../../shared/deliveryPostcode";
 
@@ -90,7 +91,18 @@ async function openAddresses(postcode: string): Promise<string[]> {
   const compact = normalizeDeliveryPostcode(postcode);
   const outcode = compact.slice(0, -3).toLowerCase();
   try {
-    const raw = await readFile(join(process.cwd(), "public", "data", "checkout-addresses", `${outcode}.json`), "utf8");
+    let raw: string;
+    if (process.env.DBC_CF_RUNTIME === "1") {
+      // Worker static assets are available through the binding, not Node's filesystem.
+      const assets = (getCloudflareContext().env as unknown as { ASSETS?: { fetch(request: Request): Promise<Response> } }).ASSETS;
+      if (!assets) throw new Error("Address asset binding unavailable");
+      const response = await assets.fetch(new Request(`https://assets.internal/data/checkout-addresses/${outcode}.json`));
+      if (response.status === 404) return [];
+      if (!response.ok) throw new Error("Address asset unavailable");
+      raw = await response.text();
+    } else {
+      raw = await readFile(join(process.cwd(), "public", "data", "checkout-addresses", `${outcode}.json`), "utf8");
+    }
     const byPostcode: Record<string, unknown> = JSON.parse(raw);
     const choices = byPostcode[compact];
     if (!Array.isArray(choices)) return [];

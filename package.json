@@ -58,7 +58,11 @@
     "test:checkout-draft-browser": "node scripts/test-checkout-draft-browser.cjs",
     "test:saved-card-security": "node scripts/test-saved-card-security.cjs && node scripts/test-paid-pending-card.cjs",
     "submit:indexnow": "node scripts/submit-indexnow.cjs",
-    "test:invoice-snapshot": "node scripts/test-invoice-snapshot.cjs"
+    "test:invoice-snapshot": "node scripts/test-invoice-snapshot.cjs",
+    "build:cloudflare": "opennextjs-cloudflare build && node scripts/prepare-cloudflare-pdf.cjs",
+    "test:cloudflare-ingress": "node scripts/test-cloudflare-ingress.cjs",
+    "test:cloudflare-worker": "node scripts/test-cloudflare-worker-local.cjs",
+    "test:cloudflare-pdf": "node scripts/test-cloudflare-pdf-adapter.cjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1062.0",
@@ -72,9 +76,9 @@
     "ai": "^6.0.197",
     "chrono-node": "2.10.3",
     "convex": "^1.49.0",
-    "convex-helpers": "0.1.120",
+    "convex-helpers": "0.1.140",
     "heic-to": "1.6.7",
-    "next": "16.2.7",
+    "next": "16.5.1",
     "nodemailer": "^9.1.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -83,6 +87,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "1.21.0",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/nodemailer": "^8.0.1",
@@ -91,6 +96,11 @@
     "@types/web-push": "^3.6.4",
     "esbuild": "0.27.0",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "4.160.1"
+  },
+  "overrides": {
+    "cross-spawn@^7": "7.1.1",
+    "proxy-addr@^2": "2.0.8"
   }
 }
