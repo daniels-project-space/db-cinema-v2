@@ -1100,7 +1100,7 @@ const plugin = {
           try {
             if (await browser.evaluate(`document.readyState !== 'loading' && (${check})`)) return;
           } catch (error) {
-            if (!/^(Inspected target navigated or closed|Execution context was destroyed\.?|Cannot find context with specified id)$/.test(error.message)) throw error;
+            if (!/^(?:Runtime\.evaluate failed: )?(?:Inspected target navigated or closed|Execution context was destroyed\.?|Cannot find context with specified id)(?: \([\s\S]*\))?$/.test(error.message)) throw error;
           }
           await wait(50);
         }

@@ -55,13 +55,20 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
       assert.match(interviewBrief, /AUDIO OPTIONS/i, 'The interview pitch describes the available audio gear without promising a complete dialogue chain');
       assert.doesNotMatch(interviewBrief, /CLEAN DIALOGUE/i, 'A recorder-only catalogue does not imply dialogue capture is included');
       const turnTo = async (scene, stage) => {
-        for (let count = 0; count < 10; count++) {
-          if (await browser.evaluate(`(${card})?.dataset.scene === ${JSON.stringify(scene)} && (${card})?.dataset.stage === '${stage}' && (${card})?.dataset.changing === 'false'`)) return;
+        await browser.evaluate(`(${card})?.scrollIntoView({block:'start'})`);
+        const readStage = () => browser.evaluate(`(() => {const root=${card};return {scene:root?.dataset.scene,stage:root?.dataset.stage,changing:root?.dataset.changing}})()`);
+        for (let count = 0; count < 12; count++) {
+          const before = await readStage();
+          if (before.scene === scene && before.stage === String(stage) && before.changing === 'false') return;
           for (let attempt = 0; attempt < 30 && !await browser.evaluate(`typeof window.__advanceShowcase==='function'`); attempt++) await wait(50);
           await browser.evaluate(`window.__advanceShowcase()`);
-          await wait(650);
+          for (let attempt = 0; attempt < 50; attempt++) {
+            await wait(40);
+            const after = await readStage();
+            if ((after.scene !== before.scene || after.stage !== before.stage) && after.changing === 'false') break;
+          }
         }
-        assert.fail(`The real showcase did not reach ${scene} stage ${stage}`);
+        assert.fail(`The real showcase did not reach ${scene} stage ${stage}: ${JSON.stringify(await readStage())}`);
       };
       await turnTo('interview', 1);
       const interviewNeeds = await browser.evaluate(`(()=>{const root=${card};return{text:root.innerText,summary:root.querySelector('[data-showcase-summary]')?.textContent}})()`);
@@ -176,7 +183,13 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     assert(await browser.evaluate(`document.querySelector('[data-stage="2"]') !== null`), 'Budget scene appears');
     await waitForStableStage(2, 'interview');
     const snapshot = `(()=>{const root=document.querySelector('a[aria-labelledby="assembly-showcase-title"]'),panel=root.querySelector('[data-showcase-panel]'),dial=panel.querySelector('[role="img"]');return {label:dial?.getAttribute('aria-label'),total:dial?.textContent.trim(),needle:getComputedStyle(dial.querySelector('i')).transform,copy:panel.textContent,hasSlider:!!root.querySelector('[role="slider"],input[type="range"]'),hasFakeTrack:!!root.querySelector('[style*="--budget-position"]')};})()`;
-    const first = await browser.evaluate(snapshot); await wait(1850); const second = await browser.evaluate(snapshot);
+    const first = await browser.evaluate(snapshot);
+    let second;
+    for (let count = 0; count < 60; count++) {
+      second = await browser.evaluate(snapshot);
+      if (second.label === 'Kit budget: £180 per day' && /£180\s*PER DAY/.test(second.total)) break;
+      await wait(40);
+    }
     assert.equal(first.label, 'Kit budget: £55 per day', 'Starting build uses the actual lower daily rate');
     assert.equal(second.label, 'Kit budget: £180 per day', 'Higher-budget build uses the actual higher daily rate');
     assert.match(second.total, /£180\s*PER DAY/, 'Displayed amount settles on the actual higher daily rate');

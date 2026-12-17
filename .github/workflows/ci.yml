@@ -271,6 +271,11 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Build production app for browser regression
         run: npm run build
+      - name: Install PDF test tools
+        if: matrix.suite == 'finance'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Browser regression (${{ matrix.suite }})
         env:
           DBC_BROWSER_ROOT: http://127.0.0.1:41795

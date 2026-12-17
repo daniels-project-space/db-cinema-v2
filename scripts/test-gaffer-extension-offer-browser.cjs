@@ -22,7 +22,7 @@ const entry = `import React,{useState}from'react';
 import{createRoot}from'react-dom/client';
 import{GafferExtensionOfferCard}from'./src/components/rentals/GafferExtensionOfferCard';
 const root=createRoot(document.getElementById('root'));
-function Fixture(){const[offer,setOffer]=useState(window.fixture.offer);window.renderOffer=setOffer;return <GafferExtensionOfferCard offer={offer} bookingId={window.fixture.offer.bookingId} bookingItems={window.fixture.bookingItems} legacy={!offer.quoteStatus&&!offer.availableIndexes&&!offer.unavailableItems} />}
+function Fixture(){const[offer,setOffer]=useState(window.fixture.offer);window.renderOffer=setOffer;return <GafferExtensionOfferCard offer={offer} bookingId={window.fixture.bookingId ?? window.fixture.offer.bookingId} bookingItems={window.fixture.bookingItems} legacy={!offer.quoteStatus&&!offer.availableIndexes&&!offer.unavailableItems} />}
 root.render(<Fixture/>);`;
   const bundle = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: "tsx" },
@@ -122,7 +122,7 @@ root.render(<Fixture/>);`;
       };
       for (const width of [320, 768, 1280]) {
         await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
-        await client.evaluate(`window.fixture.bookingItems=${JSON.stringify([...rendered.items, ...(rendered.notSelectedItems ?? [])])};window.renderOffer(${JSON.stringify(rendered)})`);
+        await client.evaluate(`window.fixture.bookingId=${JSON.stringify(actual.bookingId)};window.fixture.bookingItems=${JSON.stringify([...rendered.items, ...(rendered.notSelectedItems ?? [])])};window.renderOffer(${JSON.stringify(rendered)})`);
         for (let attempt = 0; attempt < 80 && !await client.evaluate(`document.querySelector('[data-testid="extension-offer-available-items"]')?.textContent.includes('18:00')`); attempt++) await wait(50);
         const details = await client.evaluate(`document.querySelector('[data-testid="extension-offer-available-items"]').textContent`);
         assert(details.includes("18:00") && details.includes(line.title));

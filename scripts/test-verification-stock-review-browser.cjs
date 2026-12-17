@@ -39,8 +39,11 @@ const connect=new Function('require',source.slice(0,source.indexOf('const { Conv
   assert.match(uncertain,/do not pay again/i);
   await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?existing`});for(let attempt=0;attempt<100&&!await client.evaluate(`document.body?.innerText?.includes('Open verification')`);attempt++)await wait(100);assert.match(await client.evaluate('document.body.innerText'),/Open verification/,'An existing session remains usable');
   for (const withVerification of [false,true]) {
-   await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?reservation-sync${withVerification?'&with-verification':''}`});
-   for(let attempt=0;attempt<100&&!await client.evaluate(`document.body?.innerText?.includes('reservation syncing')`);attempt++)await wait(100);
+   const search = `?reservation-sync${withVerification?'&with-verification':''}`;
+   await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/${search}`});
+   for(let attempt=0;attempt<100&&!await client.evaluate(
+     `location.search === ${JSON.stringify(search)} && document.body?.innerText?.includes('reservation syncing')`
+   );attempt++)await wait(100);
    const syncing=await client.evaluate('document.body.innerText');
    assert.match(syncing,/payment is recorded/i);
    assert.match(syncing,/do not pay again/i);
@@ -115,22 +118,26 @@ const connect=new Function('require',source.slice(0,source.indexOf('const { Conv
   await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/?saved-card&full-page`});
   const card = `document.querySelector('[aria-label="Rental saved-card setup"]')`;
   const cardButton = `${card}?.querySelector('button')`;
+  const cardBusy = `(${cardButton})?.getAttribute('aria-disabled') === 'true'`;
   for(let attempt=0;attempt<100&&!await client.evaluate(`!!(${cardButton})`);attempt++)await wait(50);
   assert(await client.evaluate(`!!(${cardButton})`));
   await client.evaluate(`(() => {
     const nativeTimeout=window.setTimeout.bind(window);
-    window.setTimeout=(callback,delay,...args)=>nativeTimeout(callback,delay===45000?300:delay,...args);
+    window.setTimeout=(callback,delay,...args)=>delay===45000
+      ? nativeTimeout(callback,1000,...args)
+      : nativeTimeout(callback,delay,...args);
     (${cardButton}).click();
   })()`);
-  assert(await client.evaluate(`(${cardButton}).disabled`));
-  for(let attempt=0;attempt<100&&!await client.evaluate(`!!${card}?.querySelector('[role="alert"]')`);attempt++)await wait(50);
-  assert.match(await client.evaluate(`${card}?.innerText`),/couldn’t confirm the card check/i);
-  assert.equal(await client.evaluate(`(${cardButton}).disabled`),false);
-  await client.evaluate(`(${cardButton}).click();window.cardReplies[0]()`);
-  assert(await client.evaluate(`(${cardButton}).disabled`),'A late result cannot complete the retry');
-  assert.deepEqual(await client.evaluate('window.cardCalls'),Array(2).fill({token:'fixture-token',bookingId:'booking-fixture'}));
-  await client.evaluate('window.cardReplies[1]()');
-  for(let attempt=0;attempt<100&&!await client.evaluate(`!!${card}?.querySelector('[role="status"]')`);attempt++)await wait(50);
+  for(let attempt=0;attempt<100&&!await client.evaluate(cardBusy);attempt++)await wait(25);
+  assert(await client.evaluate(cardBusy),'The original card check is marked busy');
+  for(let attempt=0;attempt<100&&!await client.evaluate(`(${cardButton})?.textContent === 'Refresh card status'`);attempt++)await wait(50);
+  assert.match(await client.evaluate(`${card}?.innerText`),/original card check is still pending/i);
+  assert.equal(await client.evaluate(cardBusy),false);
+  await client.evaluate(`(${cardButton}).click()`);
+  assert.deepEqual(await client.evaluate('window.cardCalls'),[{token:'fixture-token',bookingId:'booking-fixture'}],
+    'Refreshing a stalled check must not start a second payment action');
+  await client.evaluate('window.cardReplies[0]()');
+  for(let attempt=0;attempt<100&&!await client.evaluate(`${card}?.innerText.includes('Check finished')`);attempt++)await wait(50);
   assert.match(await client.evaluate(`${card}?.innerText`),/Check finished/i);
   assert.doesNotMatch(await client.evaluate(`${card}?.innerText`),/Checkout card saved/i,'Only updated booking evidence can confirm setup');
   console.log('PASS actual verification UI: stock review, existing sessions and the verified receipt at 320px, 390px and 768px.');
