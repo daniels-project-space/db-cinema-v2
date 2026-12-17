@@ -29,7 +29,7 @@ import { bookingRentalCashLedger, bookingRentalRevenueBreakdown } from "./lib/re
 import { rentalCashTiming } from "./lib/rentalCashTiming";
 import { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
 import { listingRentalImages } from "./lib/catalogImages";
-import { bookingVerificationProvenance, checkoutLocalStockNeedsReview, isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid, renterRentalActionReady } from "../shared/renterRentalActionGate";
+import { bookingVerificationProvenance, checkoutLocalStockNeedsReview, managerFinancialStockReview, isPaidPendingVerificationBooking, paidPendingVerificationTimestampInvalid, renterRentalActionReady } from "../shared/renterRentalActionGate";
 import { bookingClaimItems } from "./lib/bookingStockClaim";
 import { assertRentalAllocation } from "./lib/rentalAllocation";
 import { readAgreementSnapshot } from "../shared/rentalAgreement";
@@ -120,7 +120,10 @@ export function mapBookingForSync(
   // the website's confirmed-rental gate; pending verification still requires
   // a current reusable pass before it can be confirmed.
   const bookingApprovalStillValid = PAID_STATUSES.has(b.status) || (verificationValidUntil(b) ?? 0) > Date.now();
-  const documentsApproved = !!verificationReadiness?.accountId && bookingVerificationProvenance(b) !== null &&
+  // The provider approved documents for this rental independently of whether
+  // its linked account has completed the separate booking-ownership proof.
+  // Never use document approval alone to authorize collection or account access.
+  const documentsApproved = !!verificationReadiness && bookingVerificationProvenance(b) !== null &&
     bookingApprovalStillValid &&
     verificationReadiness.sourceReady !== false &&
     verificationReadiness.archiveReady === true &&
@@ -176,7 +179,7 @@ export function mapBookingForSync(
       documentsApproved,
       // This projection supplies the evidence Manager needs to convert the
       // claim. Customer handover stays gated until the returned receipt.
-      approved: documentsApproved && renterRentalActionReady({ ...b, checkoutSubstitutionStockPending: undefined }) && securityReady(b) &&
+      approved: !!verificationReadiness?.accountId && documentsApproved && renterRentalActionReady({ ...b, checkoutSubstitutionStockPending: undefined }) && securityReady(b) &&
         (!(b.depositHoldAmount ?? 0) || (b.depositHoldExpiresAt ?? 0) > Date.now()),
     },
     ...(b.checkoutSubstitutionStockPending ? { checkoutSubstitutionStockPending: true } : {}),
@@ -454,6 +457,22 @@ async function withRentalRevenueProjection(ctx: any, booking: Doc<"bookings">, p
   };
 }
 
+async function stockReviewFinancialProjection(ctx: any, booking: Doc<"bookings">) {
+  if (booking.activeDateStockTransferId || !managerFinancialStockReview(booking)) return null;
+  const ledger = await bookingRentalCashLedger(ctx, booking).catch(() => null);
+  const breakdown = ledger?.complete ? ledger : await bookingRentalRevenueBreakdown(ctx, booking).catch(() => ({ complete: false as const }));
+  const timing = ledger?.complete ? rentalCashTiming(ledger) : null;
+  return { id: String(booking._id), revision: booking.rmv2Revision ?? 0, status: booking.status,
+    rentalRevenue: breakdown.complete ? { version: 1 as const, complete: true as const, currency: "GBP" as const,
+      cashPence: breakdown.cashPence, creditPence: breakdown.creditPence } : { version: 1 as const, complete: false as const, currency: "GBP" as const },
+    ...(timing ? { rentalCashTiming: timing } : {}) };
+}
+
+export const forRmv2StockReviewFinance = internalQuery({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  const booking = await ctx.db.get(bookingId);
+  return booking ? stockReviewFinancialProjection(ctx, booking) : null;
+} });
+
 async function verificationReadiness(ctx: any, b: Doc<"bookings">) {
   let archiveReady = false;
   if (b.idVerifyStatus === "verified") { try { await assertVerificationArchive(ctx,b); archiveReady = true; } catch {} }
@@ -472,8 +491,19 @@ export const forRmv2SyncPage = query({
     if (args.paginationOpts.numItems > 100) throw Error("Sync pages are limited to 100 rentals");
     const page = await ctx.db.query("bookings").order("desc").paginate(args.paginationOpts);
     const bookings = [];
-    for (const booking of page.page) if (!booking.activeDateStockTransferId && booking.status !== "pending_payment" && !checkoutLocalStockNeedsReview(booking) && !paidPendingVerificationTimestampInvalid(booking)) bookings.push(await loadBookingProjection(ctx, booking));
-    return { authorized: true, bookings, isDone: page.isDone, continueCursor: page.continueCursor };
+    const stockReviewFinancial = [];
+    for (const booking of page.page) {
+      if (booking.activeDateStockTransferId || booking.status === "pending_payment") continue;
+      if (managerFinancialStockReview(booking)) {
+        // This is a money-only observation. It must never be treated as an
+        // allocation, stock claim, or acknowledgement of the blocked mirror.
+        const fact = await stockReviewFinancialProjection(ctx, booking);
+        if (fact) stockReviewFinancial.push(fact);
+        continue;
+      }
+      if (!paidPendingVerificationTimestampInvalid(booking)) bookings.push(await loadBookingProjection(ctx, booking));
+    }
+    return { authorized: true, bookings, stockReviewFinancial, isDone: page.isDone, continueCursor: page.continueCursor };
   },
 });
 

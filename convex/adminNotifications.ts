@@ -606,15 +606,16 @@ export const latest = query({
     if (!await notificationAdminRead(ctx, token)) return [];
     const pageSize = 30;
     const maxRowsToScan = 300;
-    // Convex only permits one paginated query per query function. Read one
-    // bounded window, then discard stale/superseded alerts in memory.
+    // Read bounded windows, then present notifications in batches so a backlog
+    // of superseded incidents cannot trigger a burst of hundreds of lookups.
     const recent = operational
       ? (await Promise.all([...operationalNotificationKinds.map(kind => ctx.db.query("admin_notifications")
         .withIndex("by_kind_read_created", q => q.eq("kind", kind).eq("read", false))
         .order("desc").take(60)), readRentalRequestAlerts(ctx)])).flat().sort((left, right) => right.createdAt - left.createdAt)
       : await ctx.db.query("admin_notifications").withIndex("by_read_created", q => q.eq("read", false))
         .order("desc").take(maxRowsToScan);
-    return groupAdminAlertCards(await presentNotifications(ctx, recent)).slice(0, pageSize).map(group => group.alert);
+    const visible = await presentCurrentNotificationWindow(ctx, recent, pageSize);
+    return groupAdminAlertCards(visible).slice(0, pageSize).map(group => group.alert);
   },
 });
 
@@ -1886,6 +1887,17 @@ export const unreadPage = query({
     return { ...result, page: await presentNotifications(ctx, result.page) };
   },
 });
+async function presentCurrentNotificationWindow(ctx: QueryCtx, recent: Doc<"admin_notifications">[], visibleLimit: number, kind?: string) {
+  const batchSize = 30;
+  const visible: PresentedNotification[] = [];
+  for (let offset = 0; offset < recent.length; offset += batchSize) {
+    const presented = await presentNotifications(ctx, recent.slice(offset, offset + batchSize));
+    visible.push(...(kind === undefined ? presented : presented.filter(notification => notification.kind === kind)));
+    if (groupAdminAlertCards(visible).length >= visibleLimit) break;
+  }
+  return visible;
+}
+
 async function priorityNotificationsForKind(ctx: QueryCtx, kind: string) {
   const visibleLimit = 3;
   const maxRowsToScan = 300;
@@ -1895,8 +1907,7 @@ async function priorityNotificationsForKind(ctx: QueryCtx, kind: string) {
     .withIndex("by_kind_read_created", q => q.eq("kind", kind).eq("read", false))
     .order("desc")
     .take(maxRowsToScan);
-  const presented = await presentNotifications(ctx, recent);
-  const candidates = presented.filter(notification => notification.kind === kind);
+  const candidates = await presentCurrentNotificationWindow(ctx, recent, visibleLimit, kind);
   const visibleIds = new Set(groupAdminAlertCards(candidates).slice(0, visibleLimit).flatMap(group => group.ids));
   return candidates.filter(notification => visibleIds.has(notification._id));
 }

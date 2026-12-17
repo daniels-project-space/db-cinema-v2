@@ -1,3 +1,4 @@
+import { publicRequestOrigin } from "@/lib/cloudflareIngressProof";
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
@@ -10,10 +11,12 @@ export const dynamic = "force-dynamic";
 const STATE_COOKIE = "dbc_gmail_oauth_state";
 
 function resultRedirect(req: NextRequest, result: string) {
-  const url = new URL("/admin", req.nextUrl.origin);
+  const origin = publicRequestOrigin(req);
+  if (!origin) return new NextResponse("Untrusted request", { status: 403 });
+  const url = new URL("/admin", origin);
   url.searchParams.set("gmail", result);
   const response = NextResponse.redirect(url);
-  response.cookies.set(STATE_COOKIE, "", { httpOnly: true, secure: req.nextUrl.protocol === "https:", sameSite: "lax", path: "/api/admin/gmail/callback", maxAge: 0 });
+  response.cookies.set(STATE_COOKIE, "", { httpOnly: true, secure: new URL(origin).protocol === "https:", sameSite: "lax", path: "/api/admin/gmail/callback", maxAge: 0 });
   return response;
 }
 
@@ -24,6 +27,7 @@ function constantTimeEqual(a: string, b: string) {
 }
 
 export async function GET(req: NextRequest) {
+  if (!publicRequestOrigin(req)) return new NextResponse("Untrusted request", { status: 403 });
   const state = req.nextUrl.searchParams.get("state") ?? "";
   const cookieState = req.cookies.get(STATE_COOKIE)?.value ?? "";
   let saved: { state?: string; verifier?: string; token?: string; issuedAt?: number };

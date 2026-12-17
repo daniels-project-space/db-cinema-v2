@@ -70,7 +70,9 @@ for (const name of ["issue","read","execute"]) {
   if(name!=="issue") assert.match(body,/verifyGuestBasketCapability\(/,`${name} must verify capability ownership.`);
 }
 const basketRouteSource=fs.readFileSync(path.join(root,"src/app/api/basket-v2/route.ts"),"utf8");
-assert.match(basketRouteSource,/GUEST_BASKET_INGRESS_ENABLED[\s\S]*?GUEST_BASKET_TRUSTED_INGRESS[\s\S]*?VERCEL_ENV/,"Guest basket ingress must remain explicitly deployment gated.");
+assert.match(basketRouteSource,/if \(process\.env\.GUEST_BASKET_INGRESS_ENABLED !== "true" \|\| !\(directVercel \|\| \(isCloudflare && !!ip\)\)/,"Guest basket ingress requires the feature flag and a supported hosting boundary.");
+assert.match(basketRouteSource,/GUEST_BASKET_TRUSTED_INGRESS === "vercel-direct"[\s\S]*?VERCEL_ENV === "production"/,"Vercel guest basket ingress requires the production deployment.");
+assert.match(basketRouteSource,/GUEST_BASKET_TRUSTED_INGRESS === cloudflareIngressMode[\s\S]*?isCloudflare \? verifiedCloudflareClientIp\(request\)/,"Cloudflare guest basket ingress requires the verified Worker client address.");
 for (const [filename, names] of [
   ["convex/activeExchangeStockMapping.ts", {prepare:"internalMutation",claimLocal:"internalMutation"}],
   ["convex/activeExchangeSettlement.ts", {prepare:"internalMutation",conversionRequest:"internalQuery",acceptConversion:"internalMutation"}],
@@ -560,6 +562,20 @@ assert.match(reviewAvatarSource, /export function consentedReviewAvatar\(/,
   "Exact photo consent is resolved by an internal helper, not a callable Convex endpoint.");
 assert.match(fs.readFileSync(path.join(root, "convex/lib/chatCaseArchive.ts"), "utf8"), /export async function chatCaseArchiveStatus\(/,
   "The case archive ownership lookup stays an internal helper, not a callable Convex endpoint.");
+for (const [file, name, kind] of [
+  ["historicalCheckoutRecovery.ts", "candidate", "internalQuery"],
+  ["historicalCheckoutRecovery.ts", "apply", "internalMutation"],
+  ["historicalCheckoutRecoveryActions.ts", "recover", "internalAction"],
+  ["rmv2_sync.ts", "forRmv2StockReviewFinance", "internalQuery"],
+  ["rmv2_webhook.ts", "pushStockReviewFinancial", "internalAction"],
+]) {
+  const source = fs.readFileSync(path.join(root, "convex", file), "utf8");
+  assert.match(source, new RegExp(`export const ${name}\\s*=\\s*${kind}\\(`), `${name} must remain internal-only`);
+}
+const revenueSyncSource = fs.readFileSync(path.join(root, "convex/lib/rentalRevenueSync.ts"), "utf8");
+for (const helper of ["flushRevenueEvidenceSync", "queueRevenueEvidenceSync", "scheduleStockReviewFinancial"]) {
+  assert.match(revenueSyncSource, new RegExp(`export async function ${helper}\\(`), `${helper} must remain an internal helper`);
+}
 for (const helper of ["checkoutCreditSpentPence", "checkoutMembershipCreditSpentPence"]) {
   assert.match(creditSource, new RegExp(`export function ${helper}\\(`),
     `${helper} remains a pure internal helper rather than a callable Convex endpoint.`);

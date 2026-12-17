@@ -1,0 +1,7 @@
+graphify-out/
+.serena/
+.open-next/
+.wrangler/
+.next/
+node_modules/
+.env*

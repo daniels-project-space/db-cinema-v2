@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { queueRevenueEvidenceSync } from "./lib/rentalRevenueSync";
 import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { extensionCardDuePence } from "../shared/extensionFunding";
@@ -57,6 +58,7 @@ export const recordDeliverySuccess = internalMutation({
       sessionId: evidence.sessionId, paymentIntentId: evidence.paymentIntentId, eventId: evidence.eventId,
       succeededAt: evidence.succeededAt, amountPence: evidence.amountPence, currency: "GBP", livemode: evidence.livemode,
     });
+    if (quote.status === "paid") await queueRevenueEvidenceSync(ctx, quote.bookingId);
   },
 });
 

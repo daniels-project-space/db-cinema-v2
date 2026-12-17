@@ -1,10 +1,9 @@
 call convex/accountCodes.ts:settings.get
 call convex/accounts.ts:settings.get
-call convex/adminGaffer.ts:bookings.invoiceData
 call convex/adminGaffer.ts:rentalOperations.previewHandoverTimes
 call convex/checkout.ts:accounts.me
 call convex/checkout.ts:analytics.track
-call convex/checkout.ts:availability.forCart
+call convex/checkout.ts:availability.forCartLines
 call convex/checkout.ts:bookings.depositSettlementStatus
 call convex/checkout.ts:bookings.invoiceData
 call convex/checkout.ts:checkout.markReturned
@@ -121,7 +120,7 @@ call src/app/checkout/page.tsx:delivery.quote
 call src/app/checkout/page.tsx:delivery.quoteReplacement
 call src/app/checkout/page.tsx:rentalRequests.checkoutOverlap
 call src/app/checkout/page.tsx:rentalRequests.requestAdditionReview
-call src/app/checkout/page.tsx:sync.refreshCartDurationStock
+call src/app/checkout/page.tsx:sync.refreshCartStock
 call src/app/checkout/success/page.tsx:bookings.verificationProgress
 call src/app/checkout/success/page.tsx:checkout.finalize
 call src/app/checkout/success/page.tsx:checkout.syncHold
@@ -468,6 +467,7 @@ call src/components/cart/useCartStockCheck.ts:availability.forCartLines
 call src/components/cart/useCartStockCheck.ts:sync.refreshCartStock
 call src/components/cart/usePromo.ts:promo.validate
 call src/components/checkout/CheckoutAccessoryOffers.tsx:liveRecommendations.checkoutAccessoryOffers
+call src/components/checkout/CheckoutAccessoryOffers.tsx:sync.refreshCartStock
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.forCartLines
 call src/components/checkout/NextAvailableRentalOptions.tsx:availability.nextAvailableForCart
 call src/components/checkout/NextAvailableRentalOptions.tsx:checkout.priceQuote
@@ -492,6 +492,7 @@ call src/components/gaffer/useGafferTools.ts:voiceCatalog.search
 call src/components/management/AdminInvoiceLibrary.tsx:bookings.adminInvoicePage
 call src/components/management/AdminRentalCalendar.tsx:bookings.adminCalendarPage
 call src/components/management/InvoiceLibrary.tsx:bookings.invoiceData
+call src/components/management/InvoiceLibrary.tsx:bookings.returnStatementData
 call src/components/plans/CartPlanning.tsx:kitPlans.save
 call src/components/plans/KitPlanner.tsx:catalog.allBasic
 call src/components/plans/KitPlanner.tsx:checkoutRecovery.resume
@@ -879,6 +880,7 @@ export convex/adminGafferPayment.ts:selectedExtensionPayment
 export convex/adminGafferPayment.ts:selectedPriceAdjustmentInvoices
 export convex/adminGafferPayment.ts:selectedPriceProposal
 export convex/adminGafferPayment.ts:selectedRentalCash
+export convex/adminGafferPayment.ts:selectedRentalRefundCapacity
 export convex/adminGafferRequests.ts:selectedChatReminder
 export convex/adminGafferRequests.ts:selectedRentalRequests
 export convex/adminGafferScope.ts:assertAdminGafferRentalScope
@@ -977,6 +979,7 @@ export convex/bookings.ts:adminInvoicePage
 export convex/bookings.ts:adminList
 export convex/bookings.ts:adminPauseLateFee
 export convex/bookings.ts:adminRecheckInsuranceCapacity
+export convex/bookings.ts:adminRentalDocumentAvailability
 export convex/bookings.ts:adminRequestDiditRestart
 export convex/bookings.ts:adminRequireReverification
 export convex/bookings.ts:adminRetryPaidDiditConfirmation
@@ -1083,6 +1086,7 @@ export convex/bookings.ts:retryReplacementStockTiming
 export convex/bookings.ts:returnEvidenceAccessAttempt
 export convex/bookings.ts:returnEvidenceLinkFiles
 export convex/bookings.ts:returnStatementContext
+export convex/bookings.ts:returnStatementData
 export convex/bookings.ts:returnStatementEvidenceContext
 export convex/bookings.ts:reuseVerificationCandidate
 export convex/bookings.ts:reuseVerificationPotential
@@ -1119,6 +1123,7 @@ export convex/cancellationRecovery.ts:reportUnpaidRecoveryFailure
 export convex/cancellationRefundAlerts.ts:adminUnmatched
 export convex/cancellationRefundAlerts.ts:adminUnmatchedByRefund
 export convex/cancellationRefundAlerts.ts:alertObservedRefundsForCredit
+export convex/cancellationRefundAlerts.ts:currentCancellationCreditRefundAlert
 export convex/cancellationRefundAlerts.ts:dispatchUnmatched
 export convex/cancellationRefundAlerts.ts:observe
 export convex/cancellationRefundAlerts.ts:retryUnmatched
@@ -1167,10 +1172,12 @@ export convex/changes.ts:_changeAlert
 export convex/changes.ts:_decline
 export convex/changes.ts:_getRequest
 export convex/changes.ts:bindExtensionReview
+export convex/changes.ts:cancelUnsentExtensionReview
 export convex/changes.ts:checkExtensionAlert
 export convex/changes.ts:checkExtensionRequestAlert
 export convex/changes.ts:createExtensionReview
 export convex/changes.ts:extensionReview
+export convex/changes.ts:extensionReviewBeforeSend
 export convex/changes.ts:requestBookingChange
 export convex/changes.ts:resolveChange
 export convex/changes.ts:resolveExtensionReview
@@ -1366,6 +1373,7 @@ export convex/delivery.ts:quoteResolved
 export convex/delivery.ts:specsFor
 export convex/deliveryInvoice.ts:adminReceiptReview
 export convex/deliveryInvoice.ts:claimDeliveryInvoiceEmail
+export convex/deliveryInvoice.ts:currentDeliveryAdjustmentEmail
 export convex/deliveryInvoice.ts:customerReceiptData
 export convex/deliveryInvoice.ts:customerReceiptSummaries
 export convex/deliveryInvoice.ts:deliveryInvoiceData
@@ -1458,6 +1466,10 @@ export convex/emailInbox.ts:adminRentalEmailThread
 export convex/emailInbox.ts:adminThread
 export convex/emailInbox.ts:alertResolvedSummaryFailure
 export convex/emailInbox.ts:automaticReplyDispatchSafe
+export convex/emailInbox.ts:beforeRentalDeliveryAdjustmentEmail
+export convex/emailInbox.ts:beforeRentalExtensionEmail
+export convex/emailInbox.ts:beforeRentalRescheduleEmail
+export convex/emailInbox.ts:beforeRentalSwapAdjustmentEmail
 export convex/emailInbox.ts:beginFollowUpDispatch
 export convex/emailInbox.ts:businessEmailReadiness
 export convex/emailInbox.ts:cancelGmailReplyBeforeDispatch
@@ -1504,12 +1516,14 @@ export convex/emailInbox.ts:rentalOwnerEmailReceipt
 export convex/emailInbox.ts:rentalOwnerEmailRecipientCurrent
 export convex/emailInbox.ts:rentalOwnerEmailTarget
 export convex/emailInbox.ts:replyContext
+export convex/emailInbox.ts:reportExtensionEmailFailure
 export convex/emailInbox.ts:resendDeliveryCheckContext
 export convex/emailInbox.ts:reserveChatOwnerReply
 export convex/emailInbox.ts:reserveCheckoutCartEmail
 export convex/emailInbox.ts:reserveOwnerReply
 export convex/emailInbox.ts:resolveReplyKey
 export convex/emailInbox.ts:resolvedSummaryContext
+export convex/emailInbox.ts:returnStatementDispatchCurrent
 export convex/emailInbox.ts:scheduleHumanRequestAlertRetry
 export convex/emailInbox.ts:sendAssistantReply
 export convex/emailInbox.ts:sendChatOwnerReply
@@ -1655,6 +1669,9 @@ export convex/guestRentalClaims.ts:claimVerifiedPage
 export convex/guestRentalClaims.ts:dispatchDue
 export convex/guestRentalClaims.ts:retryReview
 export convex/guestRentalClaims.ts:reviewStatus
+export convex/historicalCheckoutRecovery.ts:apply
+export convex/historicalCheckoutRecovery.ts:candidate
+export convex/historicalCheckoutRecoveryActions.ts:recover
 export convex/holdRenewal.ts:authorizePickup
 export convex/holdRenewal.ts:pickupsDue
 export convex/holdRenewal.ts:reconcilePickupWebhook
@@ -1681,6 +1698,7 @@ export convex/invoice.ts:retryReturnStatements
 export convex/invoice.ts:returnSettlementEmail
 export convex/invoice.ts:swapAdjustmentEmail
 export convex/invoiceAdjustments.ts:claimSwapAdjustmentEmail
+export convex/invoiceAdjustments.ts:currentSwapAdjustmentEmail
 export convex/invoiceAdjustments.ts:dueSwapAdjustmentEmails
 export convex/invoiceAdjustments.ts:markSwapAdjustmentEmailSent
 export convex/invoiceAdjustments.ts:swapAdjustmentInvoiceData
@@ -1793,6 +1811,7 @@ export convex/lib/botModel.ts:botLanes
 export convex/lib/cancellationCheckoutCreditIntegrity.ts:assertCancellationCheckoutCreditIntegrity
 export convex/lib/cancellationCreditIssue.ts:cancellationCreditIssue
 export convex/lib/cancellationFields.ts:cancellationReceipt
+export convex/lib/cancellationFields.ts:cancellationReceiptAllocations
 export convex/lib/cancellationInventory.ts:assertCancellationInventoryRowsResolved
 export convex/lib/caseIdentity.ts:linkCaseIdentity
 export convex/lib/caseIdentity.ts:queueCaseIdentityBooking
@@ -1875,9 +1894,11 @@ export convex/lib/creditLedger.ts:creditRemainingPence
 export convex/lib/creditLedger.ts:membershipCreditDebt
 export convex/lib/creditLedger.ts:usableCredit
 export convex/lib/deliveryPaymentMessage.ts:activeDeliveryPaymentUrl
+export convex/lib/deliveryPaymentMessage.ts:currentExtensionPaymentMessage
 export convex/lib/deliveryPaymentMessage.ts:deliveryQuoteForPaymentMessage
 export convex/lib/deliveryPaymentMessage.ts:paymentLinkSafeMessage
 export convex/lib/deliverySettings.ts:deliveryPricingSettings
+export convex/lib/deliverySettlementReceipt.ts:confirmedDeliverySettlementReceipt
 export convex/lib/depositReturnReceipt.ts:depositReturnReceipt
 export convex/lib/diditAccountClaimBoundary.ts:conflictingDiditAccountClaim
 export convex/lib/diditCapacity.ts:assertDiditCheckoutCapacity
@@ -1931,6 +1952,10 @@ export convex/lib/equipmentEnquiry.ts:equipmentEnquiryDatesCurrent
 export convex/lib/equipmentEnquiry.ts:equipmentEnquiryForBooking
 export convex/lib/equipmentEnquiry.ts:equipmentEnquiryPickupCovered
 export convex/lib/equipmentEnquiry.ts:equipmentEnquiryRequestId
+export convex/lib/extensionSettlementReceipt.ts:confirmedExtensionInvoice
+export convex/lib/extensionSettlementReceipt.ts:confirmedPaidExtensionReceipt
+export convex/lib/extensionSettlementReceipt.ts:currentExtensionConfirmation
+export convex/lib/fetchInvoicePdf.ts:fetchInvoicePdf
 export convex/lib/firstOrderVoucher.ts:FIRST_ORDER_VOUCHER_CODE
 export convex/lib/firstOrderVoucher.ts:assertFirstOrderReservation
 export convex/lib/firstOrderVoucher.ts:firstOrderVoucherReason
@@ -2007,9 +2032,10 @@ export convex/lib/lateFee.ts:returnCustodyPricing
 export convex/lib/laterPickupProjection.ts:laterPickupProjection
 export convex/lib/laterPickupProjection.ts:renterHandoverDetails
 export convex/lib/legacyDeliveryTerms.ts:supportsDeliveryQuoteTerms
-export convex/lib/legacyInvoiceEvidence.ts:cancelledInvoiceAvailable
 export convex/lib/legacyInvoiceEvidence.ts:invoicePaymentEligible
 export convex/lib/legacyInvoiceEvidence.ts:legacyInvoiceCanUseCurrentBooking
+export convex/lib/legacyInvoiceEvidence.ts:originalRentalInvoiceAvailable
+export convex/lib/legacyInvoiceEvidence.ts:renterInvoicePaymentEligible
 export convex/lib/legacyReservationAttribution.ts:attributableLegacyLine
 export convex/lib/loyalty.ts:ENCORE_POLICY_VERSION
 export convex/lib/loyalty.ts:celebratedLoyaltyLevel
@@ -2081,6 +2107,8 @@ export convex/lib/pickupLocation.ts:TRAFALGAR_PICKUP_INSTRUCTIONS
 export convex/lib/pickupLocation.ts:isProtectedPickupPhone
 export convex/lib/pickupLocation.ts:pickupMapAvailable
 export convex/lib/pickupMap.ts:WATERSTONES_MAP_URL
+export convex/lib/priceAdjustmentSettlement.ts:confirmedPriceAdjustmentCharge
+export convex/lib/priceAdjustmentSettlement.ts:hasCompletePriceAdjustmentLedger
 export convex/lib/priceRefundRecovery.ts:requirePriceRefundRecovery
 export convex/lib/pricing.ts:PROTECTION_LABEL
 export convex/lib/pricing.ts:export { buildTiers, quote, type Pricing, type Tier, type Quote, type NextTier } from "../../shared/rentalPricing";
@@ -2163,6 +2191,7 @@ export convex/lib/rentalCreditPolicy.ts:assertCreditOffer
 export convex/lib/rentalCreditPolicy.ts:creditOfferFingerprint
 export convex/lib/rentalCreditReservationIntegrity.ts:assertRentalCreditReservationIntegrity
 export convex/lib/rentalDateMessage.ts:currentRentalDateMessage
+export convex/lib/rentalDateMessage.ts:rentalDateMessageIsCurrent
 export convex/lib/rentalDraftCredit.ts:assertDraftReplacementCreditReady
 export convex/lib/rentalDraftCredit.ts:draftReplacementNeedsCreditReview
 export convex/lib/rentalEmailQueue.ts:RentalEmailKind
@@ -2231,6 +2260,7 @@ export convex/lib/rentalRequestCapabilities.ts:currentActiveReplacementEnquiry
 export convex/lib/rentalRequestCapabilities.ts:hasBlockingRentalOperation
 export convex/lib/rentalRequestCapabilities.ts:paidPendingDiditCancellationReady
 export convex/lib/rentalRequestCapabilities.ts:paidRefundReviewReady
+export convex/lib/rentalRequestCapabilities.ts:rentalDeliveryRequestRouteAvailable
 export convex/lib/rentalRequestCapabilities.ts:rentalRequestCapabilities
 export convex/lib/rentalRequestExecution.ts:RequestOperation
 export convex/lib/rentalRequestExecution.ts:approvedRequest
@@ -2240,6 +2270,7 @@ export convex/lib/rentalRequestExecution.ts:handoverRequestKey
 export convex/lib/rentalRequestExecution.ts:rescheduleRequestKey
 export convex/lib/rentalRequestExecution.ts:startRequest
 export convex/lib/rentalRequestItems.ts:itemSelectionKey
+export convex/lib/rentalRequestItems.ts:itemSelectionMatches
 export convex/lib/rentalRequestItems.ts:legacyItemSelectionKey
 export convex/lib/rentalRequestItems.ts:publicItemSelectionKey
 export convex/lib/rentalRequestItems.ts:resolveRequestedItemIndexes
@@ -2256,8 +2287,11 @@ export convex/lib/rentalRevenue.ts:bookingRentalCollectedPence
 export convex/lib/rentalRevenue.ts:bookingRentalRevenueBreakdown
 export convex/lib/rentalRevenue.ts:rentalAmountAfterRefundableSecurityPence
 export convex/lib/rentalRevenue.ts:rentalRefundAccounting
+export convex/lib/rentalRevenueSync.ts:flushRevenueEvidenceSync
 export convex/lib/rentalRevenueSync.ts:queueChangedRentalRevenue
+export convex/lib/rentalRevenueSync.ts:queueRevenueEvidenceSync
 export convex/lib/rentalRevenueSync.ts:rentalRevenueSnapshot
+export convex/lib/rentalRevenueSync.ts:scheduleStockReviewFinancial
 export convex/lib/rentalStripeBalance.ts:remainingRentalPayment
 export convex/lib/rentalStripePaymentMethods.ts:isCardOnlyRentalSession
 export convex/lib/rentalStripePaymentMethods.ts:rentalCardMethodExclusions
@@ -2313,6 +2347,8 @@ export convex/lib/returnInspectionFields.ts:inspectionInput
 export convex/lib/returnInspectionFields.ts:inspectionRecord
 export convex/lib/returnStatementDelivery.ts:currentSecurityRefundMessage
 export convex/lib/returnStatementDelivery.ts:isCurrentReturnStatementMessage
+export convex/lib/returnStatementDelivery.ts:issuedRentalReturnStatement
+export convex/lib/returnStatementDelivery.ts:returnStatementDeliverySnapshot
 export convex/lib/returnStatementDelivery.ts:suppressUncollectedReturnStatement
 export convex/lib/reviewAvatar.ts:consentedReviewAvatar
 export convex/lib/reviewAvatar.ts:uploadedReviewAvatar
@@ -2348,8 +2384,8 @@ export convex/lib/sharedStockTransport.ts:StockRequest
 export convex/lib/sharedStockTransport.ts:StockTransportResult
 export convex/lib/sharedStockTransport.ts:sendSharedStockRequest
 export convex/lib/sharedStockTransport.ts:sharedStockTransportConfigured
-export convex/lib/shared_stock_sync.ts:CART_STOCK_SYNC_MAX_AGE_MS
 export convex/lib/shared_stock_sync.ts:assertFreshSharedStock
+export convex/lib/shared_stock_sync.ts:export { CART_STOCK_SYNC_MAX_AGE_MS } from "../../shared/cartStockFreshness";
 export convex/lib/shared_stock_sync.ts:hasCurrentStockGeneration
 export convex/lib/shared_stock_sync.ts:hasFreshSharedStock
 export convex/lib/shared_stock_sync.ts:isSharedStockSnapshotFresh
@@ -2561,6 +2597,8 @@ export convex/pickupSecurity.ts:saveCard
 export convex/pickupSecurity.ts:saveCustomer
 export convex/pickupSecurity.ts:schedulePickupHold
 export convex/priceAdjustmentInvoice.ts:confirmedPriceAdjustmentInvoice
+export convex/priceAdjustmentInvoice.ts:confirmedPriceAdjustmentInvoiceSummaries
+export convex/priceAdjustmentInvoice.ts:postedPriceAdjustmentInvoice
 export convex/priceAdjustmentInvoice.ts:priceAdjustmentInvoiceData
 export convex/priceAdjustmentInvoice.ts:priceAdjustmentInvoiceEmailContext
 export convex/privateVerificationPortrait.ts:availability
@@ -2692,6 +2730,7 @@ export convex/rentalChatReminders.ts:rearmCorrectedPickup
 export convex/rentalChatReminders.ts:recover
 export convex/rentalChatReminders.ts:reminderContext
 export convex/rentalChatReminders.ts:reminderDeadline
+export convex/rentalChatReminders.ts:reminderScheduleEligible
 export convex/rentalChatReminders.ts:reportFailure
 export convex/rentalChatReminders.ts:scheduleBooking
 export convex/rentalChatReminders.ts:scheduleRentalChatReminders
@@ -2720,6 +2759,7 @@ export convex/rentalDeliveryRecovery.ts:flagDuplicatePaid
 export convex/rentalDeliveryRecovery.ts:flagPaidUnapplied
 export convex/rentalDeliveryState.ts:accept
 export convex/rentalDeliveryState.ts:adminQuote
+export convex/rentalDeliveryState.ts:assertQuoteStillCurrent
 export convex/rentalDeliveryState.ts:authorizePaymentUrl
 export convex/rentalDeliveryState.ts:bindRecoveredSession
 export convex/rentalDeliveryState.ts:bindSession
@@ -2760,6 +2800,8 @@ export convex/rentalEmailDelivery.ts:ready
 export convex/rentalEmailDelivery.ts:recordProviderStatus
 export convex/rentalEmailDelivery.ts:reminderDue
 export convex/rentalEmailDelivery.ts:reminderEmailLines
+export convex/rentalEmailDelivery.ts:rentalReminderEmailScheduleCurrent
+export convex/rentalEmailDelivery.ts:rentalTimeChangeEmailCurrent
 export convex/rentalEmailDelivery.ts:reportReminderQueueFailure
 export convex/rentalEmailMail.ts:checkProvider
 export convex/rentalEmailMail.ts:deliver
@@ -2793,8 +2835,10 @@ export convex/rentalExtensions.ts:decline
 export convex/rentalExtensions.ts:declineFromOwnerWebhook
 export convex/rentalExtensions.ts:duplicatePaymentAttention
 export convex/rentalExtensions.ts:expirePendingCreditRequests
+export convex/rentalExtensions.ts:extensionEmailDocument
 export convex/rentalExtensions.ts:finishInvalidatedDiscovery
 export convex/rentalExtensions.ts:gafferPreview
+export convex/rentalExtensions.ts:lateExtensionOfferIsCurrent
 export convex/rentalExtensions.ts:pendingPayments
 export convex/rentalExtensions.ts:prepare
 export convex/rentalExtensions.ts:processCreditExpiry
@@ -2804,6 +2848,7 @@ export convex/rentalExtensions.ts:recordManagerExtensionReservation
 export convex/rentalExtensions.ts:refundAttention
 export convex/rentalExtensions.ts:refundCreationAttention
 export convex/rentalExtensions.ts:renterAlternatives
+export convex/rentalExtensions.ts:renterExtensionReviewIsCurrent
 export convex/rentalExtensions.ts:request
 export convex/rentalExtensions.ts:resetInvalidatedDiscovery
 export convex/rentalExtensions.ts:savedExtensionPaymentStatus
@@ -2825,6 +2870,7 @@ export convex/rentalOperations.ts:changeHandoverTimes
 export convex/rentalOperations.ts:changePickupTime
 export convex/rentalOperations.ts:changeRecipient
 export convex/rentalOperations.ts:claimDateStockTransfer
+export convex/rentalOperations.ts:currentRenterDateRequest
 export convex/rentalOperations.ts:dateStockTransferAuthorityReady
 export convex/rentalOperations.ts:dateStockTransferRolloutConfigured
 export convex/rentalOperations.ts:details
@@ -2866,6 +2912,7 @@ export convex/rentalPriceState.ts:accept
 export convex/rentalPriceState.ts:adminHistory
 export convex/rentalPriceState.ts:adminOrphanRefunds
 export convex/rentalPriceState.ts:applyPaid
+export convex/rentalPriceState.ts:assertCurrentRentalPriceProposal
 export convex/rentalPriceState.ts:auditUnlockedRefunds
 export convex/rentalPriceState.ts:authorizeAdminWrite
 export convex/rentalPriceState.ts:authorizeNewSession
@@ -2876,6 +2923,7 @@ export convex/rentalPriceState.ts:context
 export convex/rentalPriceState.ts:list
 export convex/rentalPriceState.ts:pending
 export convex/rentalPriceState.ts:preview
+export convex/rentalPriceState.ts:previewAdditionalPayment
 export convex/rentalPriceState.ts:propose
 export convex/rentalPriceState.ts:reconciliationResult
 export convex/rentalPriceState.ts:recordRefund
@@ -2915,6 +2963,7 @@ export convex/rentalSwapPayments.ts:withdraw
 export convex/rentalSwapState.ts:ASYNC_PAYMENT_FAILURE_RETRY_ERROR
 export convex/rentalSwapState.ts:accept
 export convex/rentalSwapState.ts:acceptActiveExchangeEstimate
+export convex/rentalSwapState.ts:activeExchangeEstimateFreshUntil
 export convex/rentalSwapState.ts:activeExchangeForRenter
 export convex/rentalSwapState.ts:apply
 export convex/rentalSwapState.ts:assertSettlementPlan
@@ -2931,6 +2980,7 @@ export convex/rentalSwapState.ts:customerDecline
 export convex/rentalSwapState.ts:customerProposal
 export convex/rentalSwapState.ts:finalizeAsyncPaymentFailure
 export convex/rentalSwapState.ts:finishCompensation
+export convex/rentalSwapState.ts:itemSwapOfferIsCurrent
 export convex/rentalSwapState.ts:list
 export convex/rentalSwapState.ts:listActiveExchangeDrafts
 export convex/rentalSwapState.ts:markRefundAmbiguityReview
@@ -3048,6 +3098,7 @@ export convex/rmv2Delivery.ts:retry
 export convex/rmv2Delivery.ts:status
 export convex/rmv2RevenueHistory.ts:historyPage
 export convex/rmv2_sync.ts:buildDateStockTransferBookingProjection
+export convex/rmv2_sync.ts:forRmv2StockReviewFinance
 export convex/rmv2_sync.ts:forRmv2Sync
 export convex/rmv2_sync.ts:forRmv2SyncBooking
 export convex/rmv2_sync.ts:forRmv2SyncOne
@@ -3055,6 +3106,7 @@ export convex/rmv2_sync.ts:forRmv2SyncPage
 export convex/rmv2_sync.ts:loadBookingProjection
 export convex/rmv2_sync.ts:mapBookingForSync
 export convex/rmv2_webhook.ts:push
+export convex/rmv2_webhook.ts:pushStockReviewFinancial
 export convex/rmv2_webhook.ts:retryDue
 export convex/savedCardState.ts:alertRecoveryFailure
 export convex/savedCardState.ts:context
@@ -3263,6 +3315,7 @@ export convex/voiceCatalog.ts:overview
 export convex/voiceCatalog.ts:recommend
 export convex/voiceCatalog.ts:search
 export convex/waitlist.ts:_claim
+export convex/waitlist.ts:_dispatchCurrent
 export convex/waitlist.ts:_finish
 export convex/waitlist.ts:_pending
 export convex/waitlist.ts:add

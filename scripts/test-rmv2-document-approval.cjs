@@ -39,6 +39,15 @@ const projection=()=>feed.forRmv2SyncOne.handler({db},{bookingId:booking._id});
   Object.assign(booking,fields);row=await projection();assert.equal(row.verification.documentsApproved,false,`${label} cannot be exported as an approved verification`);assert.equal(row.verification.approved,false);Object.assign(booking,snapshot);
  }
  booking.depositHoldStatus='held';booking.depositHoldExpiresAt=Date.now()+86400000;row=await projection();assert.equal(row.verification.approved,true);
+ booking.accountAccessRequired=true;booking.accountAccessEmailVerifiedAt=undefined;
+ row=await projection();assert.equal(row.verification.accountId,null,'A missing booking-specific ownership proof never exposes account access');
+ assert.equal(row.verification.documentsApproved,false,'An active source-level fence still withholds document approval until it is satisfied');
+ assert.equal(row.verification.approved,false,'The source-level fence cannot authorize collection');
+ const readyWithoutOwnership=feed.mapBookingForSync(booking,new Map(),new Map(),new Map(),[],[],
+   {archiveReady:true,sourceReady:true,requiresDroneLicence:false,accountId:null,sessionId:booking.diditSessionId});
+ assert.equal(readyWithoutOwnership.verification.documentsApproved,true,'Independently verified documents remain approved when only account ownership is missing');
+ assert.equal(readyWithoutOwnership.verification.approved,false,'Document approval cannot bypass booking-specific ownership for collection');
+ booking.accountAccessRequired=false;
  const {_id:sourceId,_creationTime:sourceCreation,...sourceFields}=booking;
  const reused=put('bookings',{...sourceFields,idVerificationSource:'reused_didit',verificationReusedFrom:sourceId});
  const reusedProjection=()=>feed.forRmv2SyncOne.handler({db},{bookingId:reused._id});

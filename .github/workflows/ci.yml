@@ -32,6 +32,8 @@ jobs:
           else
             npx --yes tsc --noEmit
           fi
+      - name: Verify holiday hours date gate
+        run: node scripts/test-holiday-hours.cjs
       - name: Verify checkout backend binding and required stock function
         # Invalid argument types are rejected before the action body runs.
         # A missing staged function must not be disguised as a browser timeout.

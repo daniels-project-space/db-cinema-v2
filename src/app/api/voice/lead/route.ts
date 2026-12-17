@@ -3,6 +3,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { NextResponse } from "next/server";
 import { api } from "@cvx/_generated/api";
 import { isIP } from "node:net";
+import { cloudflareIngressMode, verifiedCloudflareClientIp } from "@/lib/cloudflareIngressProof";
 
 export const runtime = "nodejs";
 
@@ -10,7 +11,7 @@ export async function POST(request: Request) {
   const secret = process.env.VOICE_WEBHOOK_SECRET;
   const url = process.env.NEXT_PUBLIC_CONVEX_URL;
   if (!secret || !url) return NextResponse.json({ error: "Voice enquiry is unavailable." }, { status: 503 });
-  const address = process.env.VERCEL === "1" ? request.headers.get("x-vercel-forwarded-for")?.trim() : undefined;
+  const address = process.env.DBC_CF_RUNTIME === "1" || process.env.DBC_CF_TRUSTED_INGRESS === cloudflareIngressMode ? verifiedCloudflareClientIp(request) : process.env.VERCEL === "1" ? request.headers.get("x-vercel-forwarded-for")?.trim() : undefined;
   if (!address || !isIP(address)) return NextResponse.json({ error: "Voice enquiry is unavailable." }, { status: 503 });
   const maxBytes = 16_384;
   const declaredLength = request.headers.get("content-length");

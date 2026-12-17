@@ -53,7 +53,7 @@ import { v, ConvexError } from "convex/values";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { enqueueRentalReminderPlan } from "./lib/rentalReminderPlanQueue";
 import { assertFreshSharedStock, hasFreshSharedStock } from "./lib/shared_stock_sync";
-import { rentalRevenueSnapshot, queueChangedRentalRevenue } from "./lib/rentalRevenueSync";
+import { rentalRevenueSnapshot, queueChangedRentalRevenue, flushRevenueEvidenceSync } from "./lib/rentalRevenueSync";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
@@ -1095,6 +1095,7 @@ export const finishDateStockTransferCommit = fencedInternalMutation({ args: { tr
     rmv2SyncError: undefined, rmv2SyncDueAt: undefined, rmv2SyncLeaseUntil: undefined, activeDateStockTransferId: undefined, ...paidCorrection,
   });
   await ctx.db.patch(args.transferId, { status: "committed", phase: "commit", receipt: args.receipt.dateStockTransferAcknowledgement, safeError: undefined, leaseToken: undefined, leaseUntil: undefined, completedAt: now, updatedAt: now });
+  await flushRevenueEvidenceSync(ctx, operation.bookingId);
   if (operation.handover) {
     const change = operation.handover;
     const account = await accountForRental(ctx, updatedBooking);
@@ -1164,6 +1165,7 @@ export const finishDateStockTransferAbort = fencedInternalMutation({ args: { tra
   const externalRef = `date-transfer:${operation.operationId}`;
   for (const row of rows) if (row.externalRef === externalRef) await ctx.db.patch(row._id, { status: "cancelled" });
   await ctx.db.patch(booking._id, { activeDateStockTransferId: undefined });
+  await flushRevenueEvidenceSync(ctx, booking._id);
   await ctx.db.patch(args.transferId, { status: "aborted", phase: "abort", safeError: operation.safeError, receipt: args.receipt.dateStockTransferAcknowledgement, leaseToken: undefined, leaseUntil: undefined, completedAt: now, updatedAt: now });
   const abortReasons: Partial<Record<DateTransferError, string>> = {
     verification_expired: "Complete verification before requesting new dates.",

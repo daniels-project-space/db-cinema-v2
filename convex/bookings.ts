@@ -121,6 +121,7 @@ import { paginationOptsValidator } from "convex/server";
 import { belongsToRentalAccount, accountForRental, hasVerifiedRentalEmail, paidVerificationRecipient, rentalOwnedByAccount, rentalAccountMayReceiveHandoverEmail } from "./lib/rentalAccount";
 import { cleanRentalCompletionAt } from "./lib/membershipTrialActivation";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { queueRevenueEvidenceSync, scheduleStockReviewFinancial } from "./lib/rentalRevenueSync";
 import { approvedRequest, startRequest, finishRequest, cancellationRequestKey } from "./lib/rentalRequestExecution";
 import { RENTAL_REQUEST_HISTORY_LIMIT, summarizeRentalRequests } from "./lib/rentalRequestStatus";
 import { inspectionInput } from "./lib/returnInspectionFields";
@@ -1028,6 +1029,7 @@ export async function recordPaidCheckoutReceiptInTransaction(ctx:MutationCtx, { 
         if (notification?.bookingId === bookingId && notification.kind === "checkout_failure")
           await ctx.db.patch(notificationId, { read: false, createdAt: Date.now() });
       }
+      if (changed) await scheduleStockReviewFinancial(ctx, bookingId);
       return { recorded:true, checkoutPaidAt, awaitingInventoryReview:true, localStockReview:true, replacementTimingNeedsRefresh, requiresSavedCard:isSavedCardRental(booking) };
     }
     if (stockRecovered) await resolveCheckoutStockReviewAlert(ctx, bookingId);
@@ -1123,8 +1125,10 @@ export const recordStripeCheckoutSuccessReceipt = internalMutation({
       ctx.db.query("rental_checkout_payment_receipts").withIndex("by_booking", q => q.eq("bookingId", booking._id)).first(),
       ctx.db.query("rental_checkout_payment_receipts").withIndex("by_payment_intent", q => q.eq("paymentIntentId", evidence.paymentIntentId)).first(),
     ]);
-    if (!existingBooking && !existingIntent)
+    if (!existingBooking && !existingIntent) {
       await ctx.db.insert("rental_checkout_payment_receipts", { ...evidence, currency: "GBP" });
+      await queueRevenueEvidenceSync(ctx, booking._id);
+    }
   },
 });
 

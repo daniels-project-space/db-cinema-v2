@@ -1,0 +1,61 @@
+{
+  "name": "db-cinema-rentals-production",
+  "main": "cloudflare-production-worker.ts",
+  "compatibility_date": "2026-11-17",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS",
+    "html_handling": "none",
+    "not_found_handling": "none",
+    "run_worker_first": true
+  },
+  "services": [
+    {
+      "binding": "WORKER_SELF_REFERENCE",
+      "service": "db-cinema-rentals-production"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "NEXT_INC_CACHE_R2_BUCKET",
+      "bucket_name": "db-cinema-v2"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "NEXT_CACHE_DO_QUEUE",
+        "class_name": "DOQueueHandler"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "DOQueueHandler"
+      ]
+    }
+  ],
+  "vars": {
+    "NEXT_PUBLIC_GOOGLE_CLIENT_ID": "261985579323-ek0trvhlq06kabjtukqoar6ldbi6dggf.apps.googleusercontent.com",
+    "GOOGLE_OAUTH_CLIENT_ID": "657620244929-g9qhhvtv25hoai7t8bl811vibf509v5c.apps.googleusercontent.com",
+    "GOOGLE_OAUTH_REDIRECT_URI": "https://dbcinemarentals.com/api/admin/gmail/callback",
+    "DBC_CF_TRUSTED_INGRESS": "cloudflare-worker-v1",
+    "APP_URL": "https://dbcinemarentals.com",
+    "NEXT_PUBLIC_SITE_URL": "https://dbcinemarentals.com",
+    "NEXT_PUBLIC_CONVEX_URL": "https://zany-wolf-18.convex.cloud",
+    "NEXT_PUBLIC_CONVEX_SITE_URL": "https://zany-wolf-18.convex.site",
+    "NEXT_PUBLIC_SITE_LIVE": "true",
+    "SETUP_INTENT_SECURITY_POLICY_ENABLED": "true",
+    "NEXT_INC_CACHE_R2_PREFIX": "dbc-next-cache-prod-20261216"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

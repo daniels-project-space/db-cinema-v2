@@ -32,6 +32,15 @@ const hold=b=>(tables.get('reservations')??[]).find(row=>row.bookingId===b._id);
  assert(!legacyFeed.bookings.some(row=>row.id===second._id),'The legacy bulk Manager feed must not bypass the local-stock review fence');
  const pagedFeed=await sync.forRmv2SyncPage.handler(ctx,{token:process.env.ADMIN_TOKEN,paginationOpts:{cursor:null,numItems:100}});
  assert(!pagedFeed.bookings.some(row=>row.id===second._id),'The paginated Manager feed also preserves the local-stock review fence');
+ const financialReview=pagedFeed.stockReviewFinancial.find(row=>row.id===second._id);
+ assert(financialReview,'A stock-review rental can still provide a separate financial observation');
+ assert.deepEqual(financialReview.rentalRevenue,{version:1,complete:false,currency:'GBP'});
+ assert.equal(financialReview.physicalReservations,undefined,'The financial observation must not pretend to be a stock allocation');
+ const unconfirmed=booking('unconfirmed-claim');Object.assign(unconfirmed,{status:'pending_verification',checkoutPaidAt:Date.now(),
+  checkoutLocalStockStatus:'allocated_local',rmv2SyncStatus:'pending',rmv2SyncError:'paid_pending_stock_claim_unconfirmed',rmv2Revision:4});
+ const retryingFeed=await sync.forRmv2SyncPage.handler(ctx,{token:process.env.ADMIN_TOKEN,paginationOpts:{cursor:null,numItems:100}});
+ assert(!retryingFeed.bookings.some(row=>row.id===unconfirmed._id),'A retrying, unconfirmed shared-stock claim cannot enter the ordinary mirror');
+ assert(retryingFeed.stockReviewFinancial.some(row=>row.id===unconfirmed._id),'Its money-only observation remains visible during the retry');
  await delivery.record.handler(ctx,{bookingId:second._id,revision:1,generation:lease.generation,ok:true});assert.equal(second.rmv2SyncStatus,'attention');assert.equal(second.rmv2DeliveredRevision,undefined);
  assert.equal((await bookings.confirm.handler(ctx,{bookingId:second._id,paymentIntentId:second.stripePaymentIntentId})).awaitingInventoryReview,true);
  assert.equal((await bookings.confirm.handler(ctx,{bookingId:second._id,paymentIntentId:'pi_foreign'})).duplicatePayment,true,'A stock-review state must not mask a different payment intent');

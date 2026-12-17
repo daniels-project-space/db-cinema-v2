@@ -2,6 +2,7 @@
 
 import { useId, useState } from "react";
 import { IconPlus } from "@/components/icons";
+import { HolidayHoursNote } from "@/components/HolidayHours";
 
 /** Animated FAQ accordion — grid-template-rows height transition. */
 export function Accordion({ items }: { items: { q: string; a: string }[] }) {
@@ -41,6 +42,7 @@ export function Accordion({ items }: { items: { q: string; a: string }[] }) {
             <div id={`${accordionId}-panel-${i}`} aria-hidden={!isOpen} inert={!isOpen} className={`acc-body motion-reduce:transition-none ${isOpen ? "open" : ""}`}>
               <div>
                 <p className="px-4 pb-4 text-sm leading-relaxed text-white/65 sm:px-5 sm:pb-5">{f.a}</p>
+                {f.q === "What are your opening hours?" && <HolidayHoursNote className="-mt-2 px-4 pb-4 sm:-mt-3 sm:px-5 sm:pb-5" />}
               </div>
             </div>
           </div>

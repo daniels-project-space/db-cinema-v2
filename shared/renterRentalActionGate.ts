@@ -23,6 +23,13 @@ export function checkoutLocalStockNeedsReview(booking: any): boolean {
     (booking?.checkoutLocalStockStatus === "capacity_conflict" || booking?.checkoutLocalStockStatus === "unknown");
 }
 
+/** Financial reporting may proceed separately while a paid stock claim is unresolved. */
+export function managerFinancialStockReview(booking: any): boolean {
+  return booking?.status === "pending_verification" && (checkoutLocalStockNeedsReview(booking) ||
+    ["paid_pending_stock_claim_unconfirmed", "paid_pending_stock_capacity_conflict",
+      "paid_pending_stock_evidence_missing", "paid_pending_stock_window_invalid"].includes(booking.rmv2SyncError ?? ""));
+}
+
 export function paidCheckoutStockReviewPending(booking: any, now = Date.now()): boolean {
   return checkoutLocalStockNeedsReview(booking) && Number.isSafeInteger(booking?.checkoutPaidAt) && booking.checkoutPaidAt > 0 && booking.checkoutPaidAt <= now;
 }

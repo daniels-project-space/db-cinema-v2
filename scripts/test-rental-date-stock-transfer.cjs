@@ -12,6 +12,7 @@ Object.assign(process.env, {
   SHARED_STOCK_WEBSITE_SECRET: "fixture-shared-stock-secret-over-32",
 });
 const operations = h.load("convex/rentalOperations.ts");
+const { queueRevenueEvidenceSync } = h.load("convex/lib/rentalRevenueSync.ts");
 const { rentalControlsSnapshot } = h.load("convex/lib/rentalControlsSnapshot.ts");
 const { stockAllocationFingerprint } = h.load("shared/stockAllocationFingerprint.ts");
 const { paidPendingStockItems, paidPendingStockFingerprint } = h.load("convex/lib/paidPendingStockItems.ts");
@@ -181,6 +182,10 @@ async function runWorker(fixture) {
     const success = await stage();
     const phases = installManager(success, { loseFirstCommit: true });
     const jobOffset = jobs.length;
+    await queueRevenueEvidenceSync(ctx, success.booking._id);
+    await queueRevenueEvidenceSync(ctx, success.booking._id);
+    assert.equal(success.booking.rmv2RevenueEvidencePending, true);
+    assert.equal(success.booking.rmv2Revision, 7, "New cash proof cannot disturb an in-flight stock transfer revision");
     await runWorker(success);
     assert.equal(success.operation.status, "prepared");
     success.operation.deltaWindows = success.operation.deltaWindows.map(({ end, itemId, quantity, start }) => ({ end, itemId, quantity, start }));
@@ -201,6 +206,9 @@ async function runWorker(fixture) {
     assert.equal(success.booking.lineItems[0].start, start + day);
     assert.equal(success.booking.rmv2DeliveredRevision, 8);
     assert.equal(success.booking.activeDateStockTransferId, undefined);
+    assert.equal(success.booking.rmv2Revision, 9, "The deferred cash proof is delivered after the stock commit");
+    assert.equal(success.booking.rmv2RevenueEvidencePending, undefined);
+    assert.equal(success.booking.rmv2SyncStatus, "pending");
     assert.equal(success.original.status, "cancelled");
     assert.equal(success.candidate.status, "cancelled");
     const dateEmails = jobs.slice(jobOffset).filter(([, ref]) => ref === "notify.changeEmail");
@@ -211,6 +219,7 @@ async function runWorker(fixture) {
 
     const blocked = await stage();
     const rejectedPhases = installManager(blocked, { capacityConflict: true });
+    await queueRevenueEvidenceSync(ctx, blocked.booking._id);
     await runWorker(blocked);
     assert.deepEqual(rejectedPhases, ["prepare", "abort"]);
     assert.equal(blocked.operation.status, "aborted");
@@ -218,6 +227,8 @@ async function runWorker(fixture) {
     assert.equal(blocked.original.status, "confirmed");
     assert.equal(blocked.booking.lineItems[0].start, start);
     assert.equal(blocked.booking.activeDateStockTransferId, undefined);
+    assert.equal(blocked.booking.rmv2RevenueEvidencePending, undefined);
+    assert.equal(blocked.booking.rmv2Revision, 8, "Aborting also delivers deferred financial proof");
 
     const interruptedAbort = await stage();
     const abortPhases = installManager(interruptedAbort, { capacityConflict: true, loseFirstAbort: true });
