@@ -1,23 +1,25 @@
 const fs = require("fs"),
   assert = require("assert/strict");
 async function connect(url, existingId) {
+  const endpoint = process.env.DBC_CDP_URL || "http://localhost:9224";
+  const signal = AbortSignal.timeout(15000);
   const tab = existingId
     ? (
-        await fetch(
-          `${process.env.DBC_CDP_URL || "http://localhost:9224"}/json/list`,
-        ).then((r) => r.json())
+        await fetch(`${endpoint}/json/list`, { signal }).then((r) => r.json())
       ).find((t) => t.id === existingId)
     : await fetch(
-        `${process.env.DBC_CDP_URL || "http://localhost:9224"}/json/new?${encodeURIComponent(url ?? "about:blank")}`,
-        { method: "PUT" },
+        `${endpoint}/json/new?${encodeURIComponent(url ?? "about:blank")}`,
+        { method: "PUT", signal },
       ).then((r) => r.json());
+  if (!tab?.webSocketDebuggerUrl) throw Error("Chrome debugger did not return a page target");
   const ws = new WebSocket(tab.webSocketDebuggerUrl),
     pending = new Map(),
     listeners = new Set();
   let serial = 0;
-  await new Promise((r, j) => {
-    ws.addEventListener("open", r, { once: true });
-    ws.addEventListener("error", j, { once: true });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error("Chrome debugger websocket timed out")), 15000);
+    ws.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+    ws.addEventListener("error", (error) => { clearTimeout(timer); reject(error.error ?? error); }, { once: true });
   });
   ws.addEventListener("message", (e) => {
     const m = JSON.parse(e.data);
