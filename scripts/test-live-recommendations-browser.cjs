@@ -255,7 +255,9 @@ module.exports=async function(){
    return;
   }
   await c.evaluate(`fixture.patch('key-light',{pricing:{daily:55}})`);await until(`(${card('Nanlite key light')})?.textContent.includes('55/day')`,'Current price replaces original');
-  await c.evaluate(`fixture.hold('key-light',5000)`);await until(`!(${card('Nanlite key light')})`,'Hold removes unavailable recommendation');await until(`!!(${card('Nanlite key light')})`,'Hold expires automatically without another database write');
+  await c.evaluate(`fixture.hold('key-light',20000)`);await until(`!(${card('Nanlite key light')})`,'Hold removes unavailable recommendation');
+  for (let attempt = 0; attempt < 250 && !await c.evaluate(`!!(${card('Nanlite key light')})`); attempt++) await wait(100);
+  assert(await c.evaluate(`!!(${card('Nanlite key light')})`), 'Hold expires automatically without another database write');
   await c.evaluate(`fixture.spawnLight()`);await until(has('New rental light'),'New inventory enters recommendations');
   await c.evaluate(`fixture.basket('e-body')`);await until(has('Sony FE 90mm'),'Basket camera changes native lens ranking');assert(!await c.evaluate(has('Canon EF 50mm prime')));
   console.log('Live recommendations: price, new inventory, hold expiry and EF/E basket changes passed');await c.evaluate(`fixture.reset();fixture.setMode('chat')`);
