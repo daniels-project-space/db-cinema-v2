@@ -15,3 +15,10 @@ export function billingAddressContainsPostcode(address: string, postcode: string
   if (ukPostcode) return postcodeFromAddress(address) === ukPostcode;
   return address.split(/[,\n]/).some(part => normalize(part) === compact);
 }
+
+export function billingAddressHasStreetOrLocality(address: string, postcode: string): boolean {
+  const normalize = (value: string) => value.replace(/[^\p{L}\p{N}]+/gu, "").toUpperCase();
+  const code = normalize(postcode);
+  const compact = normalize(address);
+  return code ? compact.replaceAll(code, "").length > 0 : compact.length > 0;
+}

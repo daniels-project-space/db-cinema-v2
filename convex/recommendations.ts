@@ -30,6 +30,7 @@ export const forContext = query({
     slug: v.optional(v.string()),
     cartListingIds: v.optional(v.array(v.id("listings"))),
     limit: v.optional(v.number()),
+    readAttempt: v.optional(v.number()),
   },
   handler: async (ctx, { slug, cartListingIds, limit }) => {
     const exclude = new Set<string>();

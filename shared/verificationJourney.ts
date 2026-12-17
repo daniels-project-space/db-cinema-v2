@@ -1,9 +1,15 @@
 import { bookingVerificationExpired, securityReady, verificationChecksApproved, verificationPickupIssue } from "./verificationProgress";
-import { hasBookingDiditApproval } from "./renterRentalActionGate";
-import type { VerificationBooking } from "./rentalReadiness";
+import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "./renterRentalActionGate";
+import { rentalStageLabel, type VerificationBooking } from "./rentalReadiness";
 import {isSavedCardRental} from './savedCardSecurity';
 
 export function verificationLinkLabel(booking: VerificationBooking, reviewed: boolean, now = Date.now()): string {
+  if (booking.status === "no_handover_closed") return "Closed without pickup · view rental";
+  if (booking.noHandoverClosurePending) return "Closing without pickup · view rental";
+  if (booking.status === "pending_verification" && !hasValidPaidCheckoutTimestamp(booking, now)) return "Payment needs checking · view status";
+  if (booking.status === "pending_verification" && booking.verificationConfirmationIssue) return `${rentalStageLabel(booking)} · view status`;
+  if (booking.status === "pending_verification" && booking.stockReviewPending) return "Equipment reservation under review · view status";
+  if (booking.verificationWindowClosed && booking.idVerifyStatus !== "verified") return "Verification window passed · view status";
   if (booking.diditProviderPendingRevision != null) return "Verification being checked · view progress";
   if (booking.idVerifyStatus === "verified" && !reviewed && bookingVerificationExpired(booking, now)) return "Verification expired · view next steps";
   if (booking.idVerifyStatus === "verified" && ["pending_verification", "confirmed"].includes(booking.status)) {
@@ -32,18 +38,20 @@ export function verificationJourney(
   },
   now = Date.now(),
 ) {
+  const noHandover = booking.status === "no_handover_closed" || !!booking.noHandoverClosurePending;
   const closed =
-    ["cancelled", "returned"].includes(booking.status) ||
+    noHandover || ["cancelled", "returned"].includes(booking.status) ||
     !!booking.cancellationPending ||
     !!booking.returnPending;
-  const paymentAt = booking.status === "pending_verification" ? booking.checkoutPaidAt : booking.paidConfirmedAt;
-  const paid = ["pending_verification", "confirmed", "active", "returned"].includes(booking.status) &&
+  const paymentAt = booking.status === "pending_verification" || noHandover ? booking.checkoutPaidAt : booking.paidConfirmedAt;
+  const paid = ["pending_verification", "confirmed", "active", "returned", "no_handover_closed"].includes(booking.status) &&
     Number.isSafeInteger(paymentAt) && paymentAt! > 0 && paymentAt! <= now;
   const unexpired = !bookingVerificationExpired(booking, now);
   const checksPassed = verificationChecksApproved(booking.verificationChecks);
   const verified = hasBookingDiditApproval(booking, now) && unexpired;
   const reviewed = verified;
-  const documents = unexpired && !["requires_input", "rejected"].includes(booking.idVerifyStatus ?? "") && (checksPassed || verified);
+  const providerChecking = booking.diditProviderPendingRevision != null;
+  const documents = !providerChecking && unexpired && !["requires_input", "rejected"].includes(booking.idVerifyStatus ?? "") && (checksPassed || verified);
   const drone =
     !booking.requiresDroneLicence || booking.droneLicenceStatus === "approved";
   const security =
@@ -58,23 +66,25 @@ export function verificationJourney(
   const laterPickupNeedsVerification = laterPickupStatus === "needs_verification";
   const laterPickupUnknown = laterPickupStatus === "unknown";
   const delivery = booking.fulfilment === "delivery";
+  const dateCorrectionRequired = !closed && booking.status === "pending_verification" && booking.verificationConfirmationIssue === "rental_window_expired";
   const ready = !closed && !pickupIssue && !laterPickupNeedsVerification && !laterPickupUnknown && booking.status !== "pending_verification" && paid && paymentConfirmed && reviewed && drone && security;
   const steps = [
     {
       label: "Payment",
-      detail: paid ? "Completed" : "Awaiting payment",
+      detail: paid ? "Completed" : noHandover ? "Check rental history" : "Awaiting payment",
       done: paid,
     },
     {
       label: "Documents",
-      detail: documents ? "Checks complete" : booking.diditProviderPendingRevision != null ? "Checking result" : booking.idVerifyStatus === "processing" ? "Verification in progress" : "Verify your identity",
+      detail: documents ? "Checks complete" : noHandover ? "Closed" : providerChecking ? "Checking result" : booking.idVerifyStatus === "processing" ? "Verification in progress" : "Verify your identity",
       done: documents,
     },
     {
       label: "Review",
       detail: reviewed
         ? "Approved"
-        : booking.diditProviderPendingRevision != null
+        : noHandover ? "Closed"
+        : providerChecking
             ? "Checking result"
         : booking.idVerifyStatus === "processing"
             ? "Verification in progress"
@@ -97,12 +107,12 @@ export function verificationJourney(
         ]
       : []),
     {
-      label: laterPickupUnknown
+      label: noHandover || dateCorrectionRequired ? "Handover" : laterPickupUnknown
         ? "Handover status"
         : laterPickupNeedsVerification
           ? delivery ? "Later delivery" : "Later pickup"
           : delivery ? "Ready for delivery" : "Ready for pickup",
-      detail: laterPickupUnknown ? "Needs checking" : laterPickupNeedsVerification ? "Verification needed" : ready
+      detail: noHandover ? "No handover" : dateCorrectionRequired ? "New dates needed" : laterPickupUnknown ? "Needs checking" : laterPickupNeedsVerification ? "Verification needed" : ready
         ? "All set"
         : booking.status === "pending_verification"
           ? "Booking confirmation pending"

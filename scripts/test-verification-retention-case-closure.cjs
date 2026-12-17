@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const h = require("./lib/rentalTestHarness.cjs");
 const review = h.load("convex/verificationRetentionReview.ts");
 const archiveApi = h.load("convex/verificationArchive.ts");
+const { currentAdminNotification } = h.load("convex/adminNotifications.ts");
 const inspections = h.load("convex/returnInspections.ts");
 const bookings = h.load("convex/bookings.ts");
 process.env.ADMIN_TOKEN = "case-closure-fixture";
@@ -15,8 +16,12 @@ const rentalCase = h.put("rental_damage_cases", { bookingId: booking._id, accoun
 const archive = h.put("verification_archives", { accountId: account._id, bookingId: booking._id, sessionId: "case-session", status: "complete" });
 async function drain() { let count = 0; while (queue.length) { assert(++count < 100); const task = queue.shift(); assert.equal(task.ref, "verificationRetentionReview.run"); await review.run.handler(ctx, task.args); } }
 (async () => {
+  await archiveApi.purgeExpired.handler(ctx, {});
+  const alert = h.tables.get("admin_notifications").find(row => row.eventKey === `verification-retention-case-closure:${archive._id}`);
+  assert(await currentAdminNotification(ctx, alert));
   await review.start.handler(ctx, { token: process.env.ADMIN_TOKEN, archiveId: archive._id, accountId: account._id, reason: "Investigate case closure" });
   await drain();
+  assert(await currentAdminNotification(ctx, alert), "A current scan confirming the missing case date preserves the alert");
   const job = h.tables.get("verification_archive_retention_reviews").find(row => row.archiveId === archive._id);
   const args = { token: process.env.ADMIN_TOKEN, archiveId: archive._id, generation: job.generation, caseId: rentalCase._id, closedAt: now - 20000, reason: "Confirmed from the case records" };
   assert.equal((await archiveApi.archiveRetention(ctx, archive)).invalidCaseClosure, true);
@@ -38,6 +43,7 @@ async function drain() { let count = 0; while (queue.length) { assert(++count < 
   await assert.rejects(() => review.recordMissingCaseClosure.handler(ctx, args), /History changed/);
   await drain();
   assert.equal((await archiveApi.archiveRetention(ctx, archive)).expiresAt, args.closedAt + 90 * 86400000);
+  assert.equal(await currentAdminNotification(ctx, alert), null, "A fresh scan after accepted evidence withdraws the case closure alert");
   assert(h.tables.get("verification_retention_audits").some(row => row.event === "closure_recorded" && row.caseId === rentalCase._id && row.reason === args.reason));
   rentalCase.closedAt = now - 10000;
   rentalCase.resolution = "Case resolved after investigation";

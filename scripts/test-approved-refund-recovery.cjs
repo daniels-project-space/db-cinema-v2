@@ -24,6 +24,7 @@ setMock('stripe', { default: Stripe });
 process.env.STRIPE_SECRET_KEY = 'sk_test_fixture'; process.env.ADMIN_TOKEN = 'fixture-owner';
 const recovery = load('convex/cancellationRecovery.ts'), bookings = load('convex/bookings.ts'), checkout = load('convex/checkout.ts');
 const helper = load('convex/lib/approvedRefund.ts'), requests = load('convex/rentalRequests.ts');
+const accountCredits = load('convex/accountCredits.ts');
 const account = put('accounts', { email: 'changed@rental-test.invalid' });
 const b = put('bookings', { accountId: account._id, status: 'confirmed', guestEmail: 'old@rental-test.invalid',
   stripePaymentIntentId: 'pi_main', stripeDepositIntentId: 'pi_hold', depositHoldStatus: 'held', depositHoldAmount: 100,
@@ -41,6 +42,7 @@ const ctx = { db, scheduler: { runAfter: async () => {} },
     if (ref.startsWith('bookings.')) return bookings[ref.split('.')[1]].handler(ctx, args);
     if (ref.startsWith('cancellationRecovery.')) return recovery[ref.split('.')[1]].handler(ctx, args);
     if (ref.startsWith('operatorCancellationState.')) return load('convex/operatorCancellationState.ts')[ref.split('.')[1]].handler(ctx,args);
+    if (ref === 'accountCredits.rentalItemCreditsForBooking') return accountCredits.rentalItemCreditsForBooking.handler(ctx,args);
     throw Error(ref);
   },
   runMutation: async (ref, args) => {
@@ -56,6 +58,23 @@ ctx.runAction=async(ref,args)=>{assert.equal(ref,'operatorCancellation.reconcile
   const linked=await db.query('rental_change_requests').withIndex('by_booking',q=>q.eq('bookingId',b._id)).first();
   await requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:b._id,id:linked._id,decision:'approved',note:'We agree to arrange cancellation under your accepted terms.'});
   const args = { changeRequestId: linked._id, token: process.env.ADMIN_TOKEN, bookingId: b._id, reason: 'Explicit owner cancellation' };
+  const renterView={token:'renter',bookingId:b._id};
+  assert.equal(await recovery.renterStatus.handler(ctx,renterView),null,'Approval alone does not start cancellation');
+  const operatorRental=put('bookings',{accountId:account._id,status:'cancelled',lineItems:[]});
+  const operatorOffer=put('operator_cancellation_offers',{bookingId:operatorRental._id,accountId:account._id,state:'waiting'});
+  await db.patch(operatorRental._id,{cancellationDecision:{kind:'full_refund',createdAt:Date.now(),operatorOfferId:operatorOffer._id}});
+  const operatorView={token:'renter',bookingId:operatorRental._id};
+  assert.equal(await recovery.renterStatus.handler(ctx,operatorView),null,'Waiting for choice does not claim settlement is processing');
+  await db.patch(operatorOffer._id,{state:'chosen'});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,operatorView),{status:'processing'});
+  await db.patch(operatorOffer._id,{state:'review'});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,operatorView),{status:'attention'});
+  await db.patch(operatorOffer._id,{accountId:'unrelated'});
+  assert.equal(await recovery.renterStatus.handler(ctx,operatorView),null,'A different account cannot project its offer into this booking');
+  await db.delete(operatorOffer._id);
+  await db.delete(operatorRental._id);
+  await bookings.prepareCancellation.handler(ctx,{bookingId:b._id,changeRequestId:linked._id,expectedAccountId:account._id});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,renterView),{status:'processing'},'A frozen cancellation is visible before a provider receipt exists');
   transientGet = true;
   await assert.rejects(checkout.cancelByAdmin.handler(ctx, args), /temporarily unavailable/);
   assert.equal(linked.execution.status,'processing');assert.equal(b.cancellationDecision.changeRequestId,linked._id);
@@ -89,6 +108,25 @@ ctx.runAction=async(ref,args)=>{assert.equal(ref,'operatorCancellation.reconcile
   const completedMessages=(await db.query('messages').collect()).length;
   await checkout.cancelByAdmin.handler(ctx,args);assert.equal((await db.query('messages').collect()).length,completedMessages,'Completed linked cancellation retry cannot send another customer confirmation');
   assert.equal(job.status, 'succeeded'); assert.equal(job.retryAt, undefined); assert.equal(creates, 1);
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,{token:'renter',bookingId:b._id}),{
+    status:'succeeded',settlement:{refundPence:4500,creditPence:0,unpaid:false},
+  });
+  const savedReceipts=job.receipts;
+  await db.patch(job._id,{receipts:savedReceipts.map(row=>({...row,amountPence:4400}))});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,{token:'renter',bookingId:b._id}),{status:'attention'},'A mismatched receipt keeps the settlement visible for review without claiming a refund amount');
+  await db.patch(job._id,{receipts:savedReceipts,accountId:'other-account'});
+  assert.equal(await recovery.renterStatus.handler(ctx,{token:'renter',bookingId:b._id}),null,'The job must match the current booking owner');
+  await db.patch(job._id,{accountId:account._id});
+  const originalDecision=b.cancellationDecision;
+  await db.patch(b._id,{cancellationDecision:{...originalDecision,quote:{...originalDecision.quote,creditAmount:20}},cancellationCreditSettlement:{issuedPence:0,offsetPence:2000}});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,{token:'renter',bookingId:b._id}),{status:'succeeded',settlement:{refundPence:4500,creditPence:0,creditOffsetPence:2000,unpaid:false}},'A known full offset still shows the confirmed card refund and the separate credit adjustment');
+  const creditId=put('credits',{accountId:account._id,amount:7,remaining:0})._id;
+  put('credit_issues',{requestId:`rental-cancellation-${b._id}`,bookingId:b._id,accountId:account._id,creditId,amountPence:700});
+  await db.patch(b._id,{creditIssuedId:creditId,cancellationCreditSettlement:{issuedPence:700,offsetPence:1300}});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,{token:'renter',bookingId:b._id}),{status:'succeeded',settlement:{refundPence:4500,creditPence:700,creditOffsetPence:1300,unpaid:false}},'Show receipt-backed credit, independent of the current balance');
+  await db.patch(b._id,{cancellationCreditSettlement:undefined});
+  assert.deepEqual(await recovery.renterStatus.handler(ctx,{token:'renter',bookingId:b._id}),{status:'succeeded',settlement:{refundPence:4500,creditPence:700,creditNeedsChecking:true,unpaid:false}},'Older credit receipts do not imply that the missing amount was offset');
+  await db.patch(b._id,{cancellationDecision:originalDecision,creditIssuedId:undefined});
   const reads = approvalGets; await checkout.reconcileCancellations.handler(ctx, {}); assert.equal(approvalGets, reads);
 
   const receipt = { paymentIntentId: 'pi_main', amountPence: 4500, attemptedAt: Date.now(), status: 'unknown' };

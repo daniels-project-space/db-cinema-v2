@@ -24,7 +24,7 @@ function App() {
     <section data-testid="resolved-answer"><ChatBubble role="assistant" text={answered} /></section>
     <section data-testid="unresolved-contact-answer"><ChatBubble role="assistant" text={unresolved} /></section>
     <section data-testid="rental-chat-contact-answer"><FormattedChatMessage text={unresolved} resolveLink={resolveRentalLink} tone="rental" /></section>
-    <section aria-label="Current rental conversation"><HumanHandoffOffer onRequest={async () => { (window as any).fixture.handoffCount++; }} /></section>
+    <section aria-label="Current rental conversation"><HumanHandoffOffer onRequest={async () => { (window as any).fixture.handoffCount++; return { ok: true }; }} /></section>
   </main>;
 }
 

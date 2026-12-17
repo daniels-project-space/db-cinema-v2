@@ -68,6 +68,7 @@ const dji2 = { ...dji1, _id: "dji-two", slug: "dji-two", title: "DJI Mic 2 Wirel
 const popular = Array.from({ length: 40 }, (_, i) => ({ ...a7Bundle, _id: `popular-${i}`, slug: `popular-${i}`, demandScore: 5000 - i }));
 const catalogue = [fx3Bundle, ...popular, a7Bundle, fx3, r5, plCamera, komodo, remus, sonyLens, namedLight, otherLight, dji1, dji2];
 let fx3Available = true;
+let fx3StockUnconfirmed = false;
 let remusAvailable = true;
 let expectedRefreshTimes = { pickupTime: "10:00", returnTime: "18:00" };
 
@@ -90,7 +91,10 @@ setMock("convex/browser", { ConvexHttpClient: class {
     if (name === "catalog.compatibilityKits") return [];
     if (name === "catalog.byItemType") throw Error("BadConvexFunctionIdentifier");
     if (name === "catalog.listListings") return catalogue.slice(0, args.limit ?? 500);
-    if (name === "availability.forListing") return { available: (args.listingId === fx3._id && !fx3Available) || (args.listingId === remus._id && !remusAvailable) ? 0 : 3, owned: 3 };
+    if (name === "availability.forListing") {
+      if (args.listingId === fx3._id && fx3StockUnconfirmed) return { available: 0, owned: 0, stockStatus: "refresh_required" };
+      return { available: (args.listingId === fx3._id && !fx3Available) || (args.listingId === remus._id && !remusAvailable) ? 0 : 3, owned: 3 };
+    }
     throw Error(`Unexpected query ${name}`);
   }
 } });
@@ -124,6 +128,14 @@ const { POST } = load("src/app/api/assemble/route.ts");
   assert.equal(cameraStage.cameraConstraint.model, "fx3");
   assert.equal(cameraStage.cameraConstraint.strict, true);
 
+  expectedRefreshTimes = { pickupTime: "09:30", returnTime: "17:30" };
+  const exactClocks = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", pickupTime: "09:30", returnTime: "17:30", note: "FX3 camera body only", cameras: 1 }) });
+  assert.equal(exactClocks.status, 200, "The assembly endpoint accepts exact valid checkout clocks");
+  const exactChoice = exactClocks.body.stages.find(stage => stage.key === "camera").options.find(option => option.listingId === fx3._id);
+  assert.deepEqual([exactChoice.pickupTime, exactChoice.returnTime], ["09:30", "17:30"], "The checked assembly choice keeps the offered clocks");
+  expectedRefreshTimes = { pickupTime: "10:00", returnTime: "18:00" };
+  const outsideHours = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", pickupTime: "08:30", returnTime: "17:30", note: "FX3 camera body only", cameras: 1 }) });
+  assert.equal(outsideHours.status, 400, "Outside-hours clocks still fail before catalogue or stock lookup");
   fx3Available = false;
   const unavailable = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", pickupTime: "10:00", returnTime: "18:00", note: "FX3 camera body only, no lens", cameras: 1 }) });
   const unavailableCamera = unavailable.body.stages.find(stage => stage.key === "camera");
@@ -131,6 +143,13 @@ const { POST } = load("src/app/api/assemble/route.ts");
   assert.equal(unavailableCamera.cameraPreferredId, fx3._id, "the unavailable exact body stays subscribed so it can become a pick when stock returns");
   assert.match(unavailableCamera.note, /requested model and configuration/);
   fx3Available = true;
+  fx3StockUnconfirmed = true;
+  const pendingStock = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", pickupTime: "10:00", returnTime: "18:00", note: "FX3 camera body only, no lens", cameras: 1 }) });
+  const pendingCamera = pendingStock.body.stages.find(stage => stage.key === "camera");
+  assert.equal(pendingCamera.recommendedId, "");
+  assert.match(pendingCamera.note, /could not confirm stock/i);
+  assert.equal(pendingCamera.cameraPreferredId, fx3._id, "Unconfirmed stock stays eligible for a later verified refresh");
+  fx3StockUnconfirmed = false;
   fx3.minimumRentalDays = 2;
   const minimumPeriod = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", pickupTime: "10:00", returnTime: "18:00", note: "FX3 camera body only", cameras: 1 }) });
   assert.equal(minimumPeriod.body.stages.find(stage => stage.key === "camera").recommendedId, "", "a one-day request cannot auto-pick a two-day-minimum listing");
@@ -164,7 +183,7 @@ const { POST } = load("src/app/api/assemble/route.ts");
   expectedRefreshTimes = undefined;
   const dateOnly = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", note: "FX3 camera body only", cameras: 1 }) });
   assert.equal(dateOnly.status, 200, "kit recommendations need dates, not exact pickup and return times");
-  assert.equal(refreshed, 12, "each assembly request refreshes the live Rental Manager stock once");
+  assert.equal(refreshed, 14, "each assembly request refreshes the live Rental Manager stock once");
   assert.equal(dateOnly.body.stages.find(stage => stage.key === "camera").recommendedId, fx3._id, "date-only stock checks still produce a real available recommendation");
   assert.equal(dateOnly.body.stages.find(stage => stage.key === "camera").options[0].pickupTime, undefined, "assembly candidates do not invent exact pickup times before checkout");
   const halfTime = await POST({ json: async () => ({ start: "2030-11-20", end: "2030-11-20", pickupTime: "10:00", note: "FX3 camera body only" }) });

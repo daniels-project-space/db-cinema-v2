@@ -47,7 +47,7 @@ function validEncoreReview(review:any,booking:any,account:any){
 /** Only clean, settled rentals count. Checkout and account reads share
  * a strict index-read ceiling; overflow is unknown rather than a guessed tier.
  * The email compatibility feed is capped before filtering linked rows. */
-async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCORE_BOOKING_SCAN){
+async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCORE_BOOKING_SCAN,requireCheckoutReceipt=false){
  if(!Number.isInteger(maxBookings)||maxBookings<1||maxBookings>MAX_ENCORE_BOOKING_SCAN)throw Error("Invalid loyalty history limit.");
  const uniqueLegacyOwner=await hasUniqueVerifiedRentalEmail(ctx,account);
  const [linked,byEmail]=await Promise.all([
@@ -67,7 +67,7 @@ async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCO
   const review=await ctx.db.query("reviews").withIndex("by_booking",(q:any)=>q.eq("verifiedBookingId",booking._id)).first();
   const reviewed=validEncoreReview(review,booking,account);
   if(!reviewed&&hasCleanCompletedRental&&!preserveLegacy)continue;
-  if(!await cleanCompletedRental(ctx,booking,account))continue;
+  if(!await cleanCompletedRental(ctx,booking,account,reviewed&&!requireCheckoutReceipt))continue;
   hasCleanCompletedRental=true;
   if(preserveLegacy)legacyClean.push(booking);
   if(reviewed)qualifying.push(booking);
@@ -81,8 +81,8 @@ async function calculateLoyaltyProgress(ctx:any,account:any,maxBookings=MAX_ENCO
  if(overLimit&&completed<3)return unresolved(account,historicalLevel,hasCleanCompletedRental?true:null);
  return resolved(account,completed,historicalLevel,hasCleanCompletedRental);
 }
-export async function loyaltyProgress(ctx:any,account:any){
- return calculateLoyaltyProgress(ctx,account);
+export async function loyaltyProgress(ctx:any,account:any,options?:{requireCheckoutReceipt?:boolean}){
+ return calculateLoyaltyProgress(ctx,account,MAX_ENCORE_BOOKING_SCAN,options?.requireCheckoutReceipt);
 }
 export async function loyaltyProgressWithin(ctx:any,account:any,maxBookings:number){
  const progress=await calculateLoyaltyProgress(ctx,account,maxBookings);

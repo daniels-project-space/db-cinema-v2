@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { GearCard } from "../../src/components/GearCard";
 import GearDetailClient from "../../src/app/gear/[slug]/GearDetailClient";
 import HowItWorksPage from "../../src/app/how-it-works/page";
+import FAQPage from "../../src/app/faq/page";
 
 const listing = {
   _id: "synthetic-arri-alexa-mini-lf",
@@ -64,9 +65,12 @@ function Fixture() {
       </div>
     </>;
   }
+  const cardListing = new URLSearchParams(window.location.search).has("marketing")
+    ? { ...listing, marketingOnly: true, bookable: false }
+    : listing;
   return (
     <main className="mx-auto max-w-3xl px-4 py-6 sm:px-6 sm:py-10">
-      <GearCard listing={listing as any} mobileCompact priorityImage />
+      <GearCard listing={cardListing as any} mobileCompact priorityImage />
     </main>
   );
 }
@@ -77,6 +81,8 @@ if (window.location.pathname === "/how-it-works") {
   // the resulting tree in the browser fixture, where React client roots cannot
   // render the component's Promise directly.
   void HowItWorksPage().then(page => root.render(page));
+} else if (window.location.pathname === "/faq") {
+  void FAQPage().then(page => root.render(page));
 } else {
   root.render(<Fixture />);
 }

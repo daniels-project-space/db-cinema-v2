@@ -235,7 +235,8 @@ async function signedDeliveryDateCases() {
     checkoutPaymentCurrency: 'GBP', checkoutPaymentAmountPence: 10000, stripePaymentIntentId: 'pi_delivery_base',
   });
   const delivery = put('rental_delivery_quotes', {
-    bookingId: settledBooking._id, status: 'creating_checkout', acceptedAt: (at - 300) * 1000,
+    bookingId: settledBooking._id, accountId: 'delivery-fixture-account', deliveryLegs: 'one_way',
+    status: 'creating_checkout', acceptedAt: (at - 300) * 1000,
     amountPence: 1200, cardDuePence: 1200, creditAppliedPence: 0,
   });
   const metadata = {
@@ -296,11 +297,113 @@ async function signedDeliveryDateCases() {
   assert.deepEqual((await bookingRentalCashLedger(ctx, settledBooking)).events.map(event => event.paymentIntentId),
     ['pi_delivery_base'], 'A date cannot add an unsettled delivery to rental revenue');
   Object.assign(delivery, { status: 'paid', paymentIntentId: payment.id, cardPaidPence: 1200 });
+  assert.deepEqual(await bookingRentalCashLedger(ctx, settledBooking), { complete: false });
+  put('rental_delivery_receipts', { quoteId: delivery._id, bookingId: settledBooking._id,
+    accountId: delivery.accountId, deliveryLegs: 'one_way', amountPence: 1200, cardPaidPence: 1200,
+    creditAppliedPence: 0, issuedAt: at * 1000 });
   const settled = await bookingRentalCashLedger(ctx, settledBooking);
   assert.equal(settled.cashPence, 11200);
   assert.deepEqual(settled.events.map(event => [event.amountPence, event.occurredAt]), [[10000, null], [1200, at * 1000]]);
   assert.doesNotMatch(JSON.stringify(delivery), /evt_delivery_date|succeededAt/);
   console.log('PASS signed standalone delivery dates bind to Checkout and count only when delivery is finalized');
+}
+
+async function signedExtensionDateCases() {
+  const at = Math.floor(Date.now() / 1000) - 60;
+  const rental = put('bookings', {
+    status: 'confirmed', total: 100, depositAmount: 0, checkoutPaymentStatus: 'paid',
+    checkoutPaymentCurrency: 'GBP', checkoutPaymentAmountPence: 10000, stripePaymentIntentId: 'pi_extension_base',
+  });
+  const receipts = () => (tables.get('rental_operation_payment_receipts') ?? []).filter(row => row.operation === 'extension');
+  const actionCtx = {
+    ...ctx,
+    runQuery: async (ref, args) => {
+      assert.equal(ref, 'rentalOperationPaymentReceipts.extensionTarget');
+      return operationPayments.extensionTarget.handler(ctx, args);
+    },
+    runMutation: async (ref, args) => {
+      assert.equal(ref, 'rentalOperationPaymentReceipts.recordExtensionSuccess');
+      return operationPayments.recordExtensionSuccess.handler(ctx, args);
+    },
+  };
+  const send = (event, signed = true) => {
+    const body = JSON.stringify(event);
+    const sig = signed ? stripeSigning.generateTestHeaderString({ payload: body, secret: signingSecret }) : 'forged';
+    return stripeWebhook.handler(actionCtx, { body, sig });
+  };
+  const cases = (suffix, status) => {
+    const paymentIntentId = `pi_extension_${suffix}`;
+    const request = put('booking_change_requests', {
+      bookingId: rental._id, type: 'extend', status,
+      approvedAt: (at - 300) * 1000, priceDelta: 40, cardDuePence: 4000,
+      ...(status === 'applied' ? { paymentIntentId, cardPaidPence: 4000, paidAt: Date.now() } : {}),
+    });
+    const metadata = { changeRequestId: request._id, cardDuePence: '4000', creditAppliedPence: '0' };
+    const checkout = {
+      id: `cs_test_extension_${suffix}`, mode: 'payment', status: 'open', payment_status: 'unpaid',
+      currency: 'gbp', livemode: false, amount_total: 4000, payment_intent: null, metadata,
+    };
+    const payment = {
+      id: paymentIntentId, object: 'payment_intent', status: 'succeeded', currency: 'gbp',
+      livemode: false, amount_received: 4000, metadata,
+    };
+    const event = {
+      id: `evt_extension_${suffix}`, type: 'payment_intent.succeeded', created: at,
+      livemode: false, data: { object: payment },
+    };
+    return { request, checkout, event, payment };
+  };
+  const first = cases('before_fulfilment', 'approved');
+  assert.equal(await send(first.event, false), false);
+  assert.equal(await send({ ...first.event, account: 'acct_foreign' }), true);
+  assert.equal(await send({ ...first.event, created: at - 900 }), true);
+  await assert.rejects(send(first.event), /not bound yet/);
+  Object.assign(first.request, { status: 'awaiting_payment', stripePaymentLinkId: first.checkout.id });
+  sessions.set(first.checkout.id, first.checkout);
+  await assert.rejects(send(first.event), /not visible/);
+  first.checkout.payment_intent = first.payment.id;
+  for (const mismatch of [
+    { ...first.checkout, metadata: { ...first.checkout.metadata, creditAppliedPence: '100' } },
+    { ...first.checkout, metadata: { ...first.checkout.metadata, changeRequestId: 'foreign' } },
+    { ...first.checkout, currency: 'usd' },
+    { ...first.checkout, livemode: true },
+    { ...first.checkout, amount_total: 5000 },
+    { ...first.checkout, payment_intent: 'pi_unrelated' },
+  ]) {
+    sessions.set(first.checkout.id, mismatch);
+    assert.equal(await send(first.event), true);
+  }
+  sessions.set(first.checkout.id, first.checkout);
+  assert.equal(await send({ ...first.event, data: { object: { ...first.payment, metadata: { ...first.payment.metadata, creditAppliedPence: '500' } } } }), true);
+  const reschedule = put('booking_change_requests', { type: 'reschedule', bookingId: rental._id });
+  for (const invalidTarget of ['unknown', reschedule._id]) {
+    assert.equal(await send({ ...first.event, data: { object: { ...first.payment, metadata: { ...first.payment.metadata, changeRequestId: invalidTarget } } } }), true);
+  }
+  assert.equal(receipts().length, 0);
+  const queueBefore = events.length;
+  assert.equal(await send(first.event), true);
+  assert.equal(first.request.status, 'awaiting_payment');
+  assert.equal((await bookingRentalCashLedger(ctx, rental)).cashPence, 10000);
+  assert.equal(events.length, queueBefore, 'An early receipt does not queue premature fulfilment or projection');
+  Object.assign(first.request, { status: 'applied', cardPaidPence: 4000, paymentIntentId: first.payment.id, paidAt: Date.now() });
+  const readsAfter = sessionReads;
+  assert.equal(await send(first.event), true);
+  assert.equal(sessionReads, readsAfter);
+  assert.equal(events.length, queueBefore, 'Webhook replays do not queue another revision');
+  assert.deepEqual((await bookingRentalCashLedger(ctx, rental)).events.map(event => [event.amountPence, event.occurredAt]),
+    [[10000, null], [4000, at * 1000]]);
+
+  const second = cases('after_fulfilment', 'applied');
+  second.request.stripePaymentLinkId = second.checkout.id;
+  Object.assign(second.checkout, { status: 'complete', payment_status: 'paid', payment_intent: second.payment.id });
+  sessions.set(second.checkout.id, second.checkout);
+  assert.equal(await send(second.event), true);
+  assert.equal(rental.rmv2Revision, 1, 'A late receipt queues the new cash timings to Rental Manager');
+  assert.deepEqual(events.slice(queueBefore).map(([, target]) => target), ['rmv2_webhook.push']);
+  assert.deepEqual(receipts().map(row => [row.operationId, row.succeededAt]), [[first.request._id, at * 1000], [second.request._id, at * 1000]]);
+  assert.deepEqual((await bookingRentalCashLedger(ctx, rental)).events.map(event => [event.amountPence, event.occurredAt]),
+    [[10000, null], [4000, at * 1000], [4000, at * 1000]]);
+  console.log('PASS signed funded extension date bound before or after fulfilment, with one late Manager refresh');
 }
 
 (async () => {
@@ -319,4 +422,5 @@ async function signedDeliveryDateCases() {
   await signedReceiptCases();
   await signedCheckoutAndRefundDateCases();
   await signedDeliveryDateCases();
+  await signedExtensionDateCases();
 })().catch(error => { console.error(error); process.exitCode = 1; });

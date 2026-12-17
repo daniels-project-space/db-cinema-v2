@@ -1,12 +1,14 @@
 "use client";
 import {AccountCreditReceipts} from "@/components/account/AccountCreditReceipts";
 import { REVIEW_PRIZE_GBP } from "../../../shared/reviewPrize";
-import { accountAccessDestination, accountResetDestination } from "../../../shared/accountAccess";
+import { accountAccessDestination, accountResetDestination, accountAccessTarget } from "../../../shared/accountAccess";
 import { accountSignInRecoveryCopy } from "@/lib/accountSignInRecoveryCopy";
+import { withActionDeadline } from "../../lib/withActionDeadline";
+import { renterFacingError } from "../../lib/renterFacingError";
 import { ReferralPanel } from "@/components/account/ReferralPanel";
 import { EncoreCrest } from "@/components/account/LoyaltyCelebration";
 
-import { useEffect, useRef, useState } from "react";
+import { Component, Suspense, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   useQuery,
   useMutation,
@@ -16,6 +18,7 @@ import { usePaginatedQuery } from "convex-helpers/react";
 import { api } from "@cvx/_generated/api";
 import type { Id } from "@cvx/_generated/dataModel";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useAccount } from "@/components/account/AccountProvider";
 import { GoogleSignIn } from "@/components/account/GoogleSignIn";
@@ -33,15 +36,20 @@ import { GuestChatHandoff } from "@/components/account/GuestChatHandoff";
 import { RenterOverview } from "@/components/account/RenterOverview";
 import { RentalCalendar } from "@/components/account/RentalCalendar";
 import { AvatarUpload } from "@/components/account/AvatarUpload";
-import { ManagementShell } from "@/components/management/ManagementShell";
+import { ManagementProfileMenuTrigger, ManagementShell } from "@/components/management/ManagementShell";
 import { InvoiceLibrary } from "@/components/management/InvoiceLibrary";
 import { ACCOUNT_AUTH_MESSAGES, accountAuthErrorMessage } from "../../../shared/accountAuth";
 import { PrivatePortraitPreference } from "@/components/account/PrivatePortraitPreference";
 import { useCreditBalance } from "@/components/account/useCreditBalance";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../../../shared/legalVersioning";
 import { GuestRentalRecovery } from "@/components/account/GuestRentalRecovery";
 import { canSwitchRenterConversation } from "@/lib/chatSwitchGuard";
+import { chatNotificationSetupTarget } from "@/lib/chatNotificationOffer";
 import { SAVED_SHOOT_LISTS_PATH } from "@/lib/siteNavigation";
+import { formatGbp } from "@/lib/pricing";
+import { AccountProfileReadRecovery } from "@/components/account/AccountProfileReadRecovery";
 
 export default function AccountPage() {
   const account = useAccount();
@@ -50,7 +58,7 @@ export default function AccountPage() {
       <>
         <SiteHeader />
         <main className="mx-auto max-w-md px-6 py-24 text-center text-white/30">
-          Loading…
+          {account.profileReadFailed ? <AccountProfileReadRecovery onRetry={account.retryProfileRead} /> : <p role="status">Loading your account…</p>}
         </main>
       </>
     );
@@ -69,6 +77,8 @@ function AuthForm() {
   const termsVersion = accountPolicy ? legalVersionForPolicy(accountPolicy) : null;
   const [linkSent, setLinkSent] = useState(false);
   const [signInDelivery, setSignInDelivery] = useState<"queued" | "unavailable">("queued");
+  const [existingAccountEmail, setExistingAccountEmail] = useState("");
+  const [existingAccountLinkSent, setExistingAccountLinkSent] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -77,6 +87,10 @@ function AuthForm() {
   const [termsNeedReacknowledgement, setTermsNeedReacknowledgement] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const signInLinkPending = useRef(false);
+  const emailField = useRef<HTMLInputElement>(null);
+  const currentSignInView = useRef({ mode, existingAccountEmail });
+  currentSignInView.current = { mode, existingAccountEmail };
   const [resetHref, setResetHref] = useState("/account/setup?purpose=reset");
   useEffect(() => {
     setResetHref(accountResetDestination(window.location.search, window.location.hash));
@@ -100,12 +114,48 @@ function AuthForm() {
   }, [mode, acceptedTermsVersion, termsVersion]);
 
   function authReturn() {
-    const params = new URLSearchParams(window.location.search);
-    const bookingId = params.get("rental");
-    if (params.get("review") === "1" && bookingId) return { next: "review" as const, bookingId: bookingId as Id<"bookings"> };
-    if (params.get("next") === "verification" && bookingId) return { next: "verification" as const, bookingId: bookingId as Id<"bookings"> };
-    if (window.location.hash.toLowerCase() === "#chat") return bookingId ? {next:"chat" as const,bookingId:bookingId as Id<"bookings">} : {next:"chat" as const};
-    return {};
+    const { next, bookingId } = accountAccessTarget(window.location.search, window.location.hash);
+    return { next, bookingId: bookingId as Id<"bookings"> | undefined };
+  }
+
+  async function sendSignInLink(targetEmail: string, fromSignup: boolean) {
+    if (busy || signInLinkPending.current) return;
+    signInLinkPending.current = true;
+    const view = currentSignInView.current;
+    const isCurrent = () => {
+      const current = currentSignInView.current;
+      return current.mode === view.mode &&
+        (fromSignup ? current.existingAccountEmail : emailField.current?.value.trim()) === targetEmail;
+    };
+    setBusy(true);
+    setErr(null);
+    if (!fromSignup) setLinkSent(false);
+    try {
+      const result = await withActionDeadline(requestSignIn({ email: targetEmail, ...authReturn() }), "Sign-in link request timed out");
+      if (!isCurrent()) return;
+      setSignInDelivery(result.delivery);
+      if (fromSignup) setExistingAccountLinkSent(true);
+      else setLinkSent(true);
+    } catch {
+      if (isCurrent()) setErr("We couldn’t confirm the email request. Check your inbox and spam folder before requesting another link.");
+    } finally {
+      signInLinkPending.current = false;
+      setBusy(false);
+    }
+  }
+
+  function sendLinkFromEmailField() {
+    const field = emailField.current;
+    if (!field || busy || signInLinkPending.current) return;
+    setLinkSent(false);
+    if (!field.checkValidity()) {
+      setErr("Enter your rental email address to get a sign-in link.");
+      field.focus();
+      return;
+    }
+    const targetEmail = field.value.trim();
+    setEmail(targetEmail);
+    void sendSignInLink(targetEmail, false);
   }
 
   async function go(values: FormData) {
@@ -119,6 +169,8 @@ function AuthForm() {
     setPassword(submittedPassword);
     setBusy(true);
     setErr(null);
+    setExistingAccountEmail("");
+    setExistingAccountLinkSent(false);
     try {
       if (mode === "signup") {
         if (!acceptedLegalTerms || !termsVersion || acceptedTermsVersion !== termsVersion) {
@@ -129,11 +181,17 @@ function AuthForm() {
         const target = authReturn();
         await account.signUp(submittedEmail, submittedPassword, submittedName || undefined, target.next, target.bookingId, { termsVersion, privacyNoticeVersion: CURRENT_PRIVACY_NOTICE_VERSION });
         setLinkSent(true);
+        // Signup mail is sent by a background action, so the browser cannot
+        // know whether delivery completed. Keep a direct, safe recovery path
+        // visible if the confirmation email never arrives.
+        setExistingAccountEmail(submittedEmail);
+        setExistingAccountLinkSent(false);
       }
       else await account.signIn(submittedEmail, submittedPassword);
     } catch (e: unknown) {
       const errorCode = e && typeof e === "object" && "data" in e ? (e as any).data?.code : undefined;
       if (mode === "signup" && errorCode === "SIGNUP_TERMS_UPDATED") requireCurrentTermsAcknowledgement();
+      if (mode === "signup" && errorCode === "ACCOUNT_EXISTS") setExistingAccountEmail(submittedEmail);
       setErr(accountAuthErrorMessage(e, mode === "signup"
         ? "We couldn't create your account right now. Please try again."
         : "We couldn't sign you in right now. Please try again or request an email sign-in link."));
@@ -159,7 +217,7 @@ function AuthForm() {
       <p className="mt-2 text-sm text-white/40">
         {mode === "signup" ? "Already have one? " : "New here? "}
         <button
-          onClick={() => { setMode(mode === "signup" ? "signin" : "signup"); setTermsAndPrivacyAcknowledged(false); setAcceptedTermsVersion(null); setTermsNeedReacknowledgement(false); setErr(null); setLinkSent(false); }}
+          onClick={() => { setMode(mode === "signup" ? "signin" : "signup"); setTermsAndPrivacyAcknowledged(false); setAcceptedTermsVersion(null); setTermsNeedReacknowledgement(false); setErr(null); setLinkSent(false); setExistingAccountEmail(""); setExistingAccountLinkSent(false); }}
           className="text-accent-400 underline-offset-2 hover:underline"
         >
           {mode === "signup" ? "Sign in" : "Create one"}
@@ -188,8 +246,8 @@ function AuthForm() {
           />
         )}
         <input
+          ref={emailField}
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
           placeholder="Email"
           type="email"
           aria-label="Email"
@@ -199,6 +257,16 @@ function AuthForm() {
           spellCheck={false}
           required
           className="input"
+          onChange={event => {
+            const value = event.target.value;
+            setEmail(value);
+            if (mode === "signin") setLinkSent(false);
+            if (value.trim().toLowerCase() !== existingAccountEmail.trim().toLowerCase()) {
+              setExistingAccountEmail("");
+              setExistingAccountLinkSent(false);
+              setErr(null);
+            }
+          }}
         />
         <input
           value={password}
@@ -223,20 +291,46 @@ function AuthForm() {
             {err}
           </div>
         )}
+        {mode === "signup" && existingAccountEmail.trim().toLowerCase() === email.trim().toLowerCase() && existingAccountEmail && (
+          existingAccountLinkSent ? (
+            <p role="status" data-testid="existing-account-signin-link-sent" className="rounded-lg border border-accent-300/15 bg-accent-300/5 px-3 py-2 text-xs leading-relaxed text-accent-200">
+              {accountSignInRecoveryCopy(signInDelivery)}
+            </p>
+          ) : (
+            <button
+              type="button"
+              data-testid="send-existing-account-signin-link"
+              className="btn-secondary py-3"
+              disabled={busy || !existingAccountEmail.trim()}
+              onClick={() => void sendSignInLink(existingAccountEmail, true)}
+            >
+              Email me a sign-in link
+            </button>
+          )
+        )}
         <button type="submit" disabled={busy || (mode === "signup" && !termsConsentCurrent)} className="btn-primary py-3">
           {busy ? "…" : mode === "signup" ? "Create account" : "Sign in"}
         </button>
-        {mode === "signup" && linkSent && <p role="status" className="text-xs text-accent-300">Check your email to confirm account creation and activate your password. Private rentals stay locked until then.</p>}
+        {mode === "signup" && linkSent && <p role="status" className="text-xs text-accent-300">Check your email to confirm account creation. If it doesn’t arrive, request a private sign-in link below. Private rentals stay locked until then.</p>}
         <GoogleSignIn onError={handleGoogleError} requireTermsAcceptance={mode === "signup"} termsAcceptance={mode === "signup" && termsConsentCurrent ? { termsVersion: termsVersion!, privacyNoticeVersion: CURRENT_PRIVACY_NOTICE_VERSION } : null} />
         {mode === "signin" && <>
           <Link href={resetHref} className="text-sm text-accent-300 hover:underline">Forgot password?</Link>
           <div className="mt-2 border-t border-white/10 pt-4 text-xs text-white/50">Booked without a password? Sign in with your rental email.</div>
-          <button type="button" className="btn-secondary py-3" disabled={busy || !email.trim()} onClick={async()=>{setBusy(true);setErr(null);setLinkSent(false);try{const result=await requestSignIn({email,...authReturn()});setSignInDelivery(result.delivery);setLinkSent(true);}catch{setErr("Could not request a link. Please try again.");}finally{setBusy(false);}}}>Email me a sign-in link</button>
+          <button type="button" className="btn-secondary py-3" disabled={busy} onClick={sendLinkFromEmailField}>Email me a sign-in link</button>
           {linkSent && <p role="status" className="text-xs text-accent-300">{accountSignInRecoveryCopy(signInDelivery)} <Link href="/contact" className="underline underline-offset-2">Contact the team</Link>.</p>}
         </>}
       </form>
     </div>
   );
+}
+
+function ChatAlertSetupNavigation({ onNavigate }: { onNavigate: RefObject<(() => void) | null> }) {
+  // Next can change the query on an already-open chat without a hashchange or popstate.
+  const search = useSearchParams()?.toString();
+  useEffect(() => {
+    if (new URLSearchParams(search).get("chatAlerts") === "setup") onNavigate.current?.();
+  }, [search, onNavigate]);
+  return null;
 }
 
 function Dashboard() {
@@ -248,11 +342,18 @@ function Dashboard() {
     if (params.get("next") === "verification" && bookingId)
       window.location.replace(accountAccessDestination(bookingId, "verification"));
   }, []);
-  const creditBalance = useCreditBalance(account.token ?? null);
+  const [creditReadRefresh, setCreditReadRefresh] = useState<{ token: string; at: number } | null>(null);
+  const creditRefreshAt = creditReadRefresh?.token === account.token ? creditReadRefresh?.at : undefined;
+  const creditBalance = useCreditBalance(account.token ?? null, creditRefreshAt);
+  const creditReadTimedOut = useChatReadTimeout(account.token && creditBalance === undefined
+    ? JSON.stringify([account.token, creditRefreshAt])
+    : null);
+  const creditUnavailable = creditBalance?.status === "unavailable" || creditReadTimedOut;
   const [tab, setTab] = useState<"rentals" | "calendar" | "invoices" | "chat" | "profile">("rentals");
   const activeTab = useRef(tab);
   activeTab.current = tab;
   const lastSafeAccountUrl = useRef<string | null>(null);
+  const openChatAlertSetupFromLocation = useRef<(() => void) | null>(null);
   function navigateToTab(nextTab: typeof tab, section: typeof tab | "credits" | "credit-history" = nextTab) {
     if (activeTab.current === "chat" && nextTab !== "chat" && !canSwitchRenterConversation()) return false;
     activeTab.current = nextTab;
@@ -268,9 +369,15 @@ function Dashboard() {
       api.rentalChat.unreadTotals,
       account.token ? { token: account.token } : "skip",
     ) ?? 0;
-  const availableCreditLabel = creditBalance?.status === "unavailable" ? "Unavailable" : creditBalance?.accountId === String(me._id)
-    ? `£${creditBalance.available.toFixed(2)}`
-    : "£—";
+  const availableCredit = creditBalance?.status === "available" && creditBalance.accountId === String(me._id)
+    ? formatGbp(creditBalance.available)
+    : null;
+  const availableCreditLabel = availableCredit ?? "£—";
+  const creditShortcutLabel = creditUnavailable
+    ? "Account credit unavailable"
+    : availableCredit !== null
+      ? `Account credit ${availableCredit} available`
+      : "Account credit loading";
   const encoreCompleted = me.loyaltyCompleted;
   const encoreMilestones = encoreCompleted === null ? 0 : Math.min(3, Math.max(0, encoreCompleted));
   const encoreAssigned = me.loyaltyAdminAssigned === true;
@@ -304,16 +411,6 @@ function Dashboard() {
             ? "Your earlier Encore III stays active. You’re already at the top tier."
             : `Your earlier Encore ${["", "I", "II", "III"][encoreHistoricalLevel]} stays active. Honest reviews build the next level.`
       : `Next clean rental + honest review earns ${[2, 4, 10][encoreMilestones]}% off. Every star counts; no subscription needed.`;
-  const rentalPages = usePaginatedQuery(
-    api.accounts.myBookingsPage,
-    account.token && ["rentals", "calendar", "invoices"].includes(tab)
-      ? { token: account.token }
-      : "skip",
-    { initialNumItems: 30 },
-  );
-  const bookings =
-    rentalPages.status === "LoadingFirstPage" ? undefined : rentalPages.results;
-
   const [name, setName] = useState(me.name ?? "");
   const [phone, setPhone] = useState(me.phone ?? "");
   const [address, setAddress] = useState(me.address ?? "");
@@ -322,32 +419,47 @@ function Dashboard() {
   const [saved, setSaved] = useState(false);
   const profileRevision = useRef(0);
   const profileSaveRequest = useRef(0);
+  const profileSaveBusy = useRef(false);
   const [saving, setSaving] = useState(false),
     [saveError, setSaveError] = useState<string | null>(null);
-  const [chatBooking, setChatBooking] = useState<string | null>(null);
+  const [chatFocus, setChatFocus] = useState<{ bookingId: string | null; revision: number }>({ bookingId: null, revision: 0 });
+  function focusChat(bookingId: string | null) {
+    setChatFocus(previous => ({ bookingId, revision: previous.revision + 1 }));
+  }
   const [notificationTargets, setNotificationTargets] = useState<string[]>([]);
   const [notificationSwitchBlocked, setNotificationSwitchBlocked] = useState(false);
+  const [notificationReadAttempt, setNotificationReadAttempt] = useState(0);
   const notificationTargetsRef = useRef<string[]>([]);
   const notificationTarget = notificationTargets[0];
-  const notificationRental = useQuery(api.rentalChat.getConversation,
-    account.token && notificationTarget && notificationTarget !== "general"
-      ? { token: account.token, bookingId: notificationTarget }
+  const notificationReadTarget = notificationTarget && notificationTarget !== "general" ? notificationTarget : null;
+  const { data: notificationRental, failed: notificationReadFailed } = useOptionalConvexQuery(api.rentalChat.getConversation,
+    account.token && notificationReadTarget
+      ? { token: account.token, bookingId: notificationReadTarget, ...(notificationReadAttempt ? { conversationReadAttempt: notificationReadAttempt } : {}) }
       : "skip");
+  const notificationReadTimedOut = useChatReadTimeout(account.token && notificationReadTarget &&
+    notificationRental === undefined && !notificationReadFailed
+      ? JSON.stringify([account.token, notificationReadTarget, notificationReadAttempt])
+      : null);
+  const notificationUnavailable = notificationReadFailed || notificationReadTimedOut;
+  const notificationChecking = !!notificationReadTarget && notificationRental === undefined && !notificationUnavailable;
 
   useEffect(() => {
     notificationTargetsRef.current = [];
     setNotificationTargets([]);
+    setNotificationSwitchBlocked(false);
+    setNotificationReadAttempt(0);
   }, [me._id]);
 
   function removeNotificationTarget() {
     setNotificationSwitchBlocked(false);
+    setNotificationReadAttempt(0);
     const remaining = notificationTargetsRef.current.slice(1);
     notificationTargetsRef.current = remaining;
     setNotificationTargets(remaining);
   }
 
   function openRentalChat(bookingId?: string | null) {
-    if (!canSwitchRenterConversation()) return;
+    if (!canSwitchRenterConversation()) return false;
     const url = new URL(window.location.href);
     const alreadyInMessages = url.hash.toLowerCase() === "#chat";
     url.searchParams.delete("rental");
@@ -357,14 +469,22 @@ function Dashboard() {
     url.hash = "chat";
     if (alreadyInMessages) window.history.replaceState(window.history.state, "", url);
     else window.history.pushState(window.history.state, "", url);
-    setChatBooking(bookingId ?? null);
+    focusChat(bookingId ?? null);
     navigateToTab("chat");
     lastSafeAccountUrl.current = window.location.href;
+    return true;
   }
 
-  useEffect(() => {
-    if (["calendar", "rentals"].includes(tab) && rentalPages.status === "CanLoadMore") rentalPages.loadMore(30);
-  }, [tab, rentalPages.status, rentalPages.loadMore]);
+  function openNotificationChat() {
+    if (!notificationTarget || (notificationTarget !== "general" && !notificationRental)) return;
+    const unsaved = { blocked: false };
+    window.dispatchEvent(new CustomEvent("dbc:check-unsaved-chat", { detail: unsaved }));
+    if (unsaved.blocked || !openRentalChat(notificationTarget)) {
+      setNotificationSwitchBlocked(true);
+      return;
+    }
+    removeNotificationTarget();
+  }
 
   useEffect(() => {
     const previous = lastProfile.current;
@@ -373,6 +493,7 @@ function Dashboard() {
     if (changedAccount) {
       profileRevision.current += 1;
       profileSaveRequest.current += 1;
+      profileSaveBusy.current = false;
       setSaved(false);
       setSaving(false);
       setSaveError(null);
@@ -389,23 +510,44 @@ function Dashboard() {
   // on Rentals wondering where the conversation went.
   useEffect(() => {
     const openCredit = () => openCreditSection("credits");
-    const openFavourites=()=>{setTab("rentals");requestAnimationFrame(()=>requestAnimationFrame(()=>{if(!["#favorites","#favourites"].includes(window.location.hash.toLowerCase()))return;const target=document.getElementById("favorites");if(target){target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("h2")?.focus({preventScroll:true})}}))};
-    const openProfileSection=(section:"membership"|"security")=>{setTab("profile");if(window.location.hash!==`#${section}`)window.location.hash=section;requestAnimationFrame(()=>requestAnimationFrame(()=>{if(window.location.hash.toLowerCase()!==`#${section}`)return;const target=document.getElementById(`profile-${section}`) as HTMLDetailsElement|null;if(target){target.open=true;target.scrollIntoView({block:"start",behavior:"smooth"});target.querySelector<HTMLElement>("summary")?.focus({preventScroll:true})}}))};
+    let active = true;
+    function openSection(tab: "rentals" | "profile", hash: string, id: string, focusSelector: string) {
+      setTab(tab);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!active || window.location.hash.toLowerCase() !== hash) return;
+        const target = document.getElementById(id);
+        if (!target) return;
+        if (target instanceof HTMLDetailsElement) target.open = true;
+        target.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+        target.querySelector<HTMLElement>(focusSelector)?.focus({ preventScroll: true });
+      }));
+    }
     const openFromLocation = () => {
-      const currentUrl = window.location.href;
-      if (currentUrl === lastSafeAccountUrl.current) return;
-      const section=window.location.hash.slice(1).toLowerCase();
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.href === lastSafeAccountUrl.current) return;
+      const setupTarget = chatNotificationSetupTarget(currentUrl);
+      const section=currentUrl.hash.slice(1).toLowerCase();
       if (activeTab.current === "chat" && lastSafeAccountUrl.current && !canSwitchRenterConversation()) {
-        window.history.replaceState(window.history.state, "", lastSafeAccountUrl.current);
+        window.history.replaceState(setupTarget ? null : window.history.state, "", lastSafeAccountUrl.current);
         return;
       }
-      lastSafeAccountUrl.current = currentUrl;
+      if (setupTarget) {
+        currentUrl.searchParams.delete("chatAlerts");
+        // Let Next preserve its history metadata and update the observed query for repeat setup links.
+        window.history.replaceState(null, "", currentUrl);
+        lastSafeAccountUrl.current = currentUrl.href;
+        setTab("chat");
+        focusChat(setupTarget);
+        window.dispatchEvent(new Event("dbc:open-renter-notifications"));
+        return;
+      }
+      lastSafeAccountUrl.current = currentUrl.href;
       if (section === "credits" || section === "credit-history") {
         setTab(section === "credits" ? "rentals" : "invoices");
         focusCreditSection(section);
       }
-      if(section==="favorites"||section==="favourites")openFavourites();
-      if(section==="membership"||section==="security")openProfileSection(section);
+      if (section === "favorites" || section === "favourites") openSection("rentals", `#${section}`, "favorites", "h2");
+      if (section === "membership" || section === "security") openSection("profile", `#${section}`, `profile-${section}`, "summary");
       else if(section==="plans")window.location.replace(SAVED_SHOOT_LISTS_PATH);
       else if (!section) setTab("rentals");
       else if (["rentals", "calendar", "invoices", "chat", "profile"].includes(section)) setTab(section as typeof tab);
@@ -414,18 +556,20 @@ function Dashboard() {
         const rental = new URLSearchParams(window.location.search).get(
           "rental",
         );
-        if (rental) setChatBooking(rental);
-        else setChatBooking(new URLSearchParams(window.location.search).get("conversation")==="general" ? "general" : null);
+        focusChat(rental || (new URLSearchParams(window.location.search).get("conversation")==="general" ? "general" : null));
       }
     };
-    openFromLocation();
+    openChatAlertSetupFromLocation.current = () => {
+      if (chatNotificationSetupTarget(new URL(window.location.href))) openFromLocation();
+    };
     const currentUrl = new URL(window.location.href);
     const legacyTab = currentUrl.searchParams.get("tab");
     if (legacyTab === "membership" || legacyTab === "security") {
       currentUrl.searchParams.delete("tab");
+      if (!currentUrl.hash) currentUrl.hash = legacyTab;
       window.history.replaceState(window.history.state, "", currentUrl);
-      if (!currentUrl.hash) openProfileSection(legacyTab);
     }
+    openFromLocation();
     const openChat = (event: Event) => {
       const id = (event as CustomEvent<{ bookingId?: string }>).detail?.bookingId;
       openRentalChat(id);
@@ -454,27 +598,51 @@ function Dashboard() {
     window.addEventListener("popstate", openFromLocation);
     window.addEventListener("dbc:open-rental-chat", openChat);
     navigator.serviceWorker?.addEventListener("message", fromPush);
-    return () => { window.removeEventListener("dbc:open-account-credit",openCredit); window.removeEventListener("hashchange", openFromLocation); window.removeEventListener("popstate", openFromLocation); window.removeEventListener("dbc:open-rental-chat", openChat); navigator.serviceWorker?.removeEventListener("message", fromPush); };
+    return () => {
+      active = false;
+      openChatAlertSetupFromLocation.current = null;
+      lastSafeAccountUrl.current = null;
+      window.removeEventListener("dbc:open-account-credit", openCredit);
+      window.removeEventListener("hashchange", openFromLocation);
+      window.removeEventListener("popstate", openFromLocation);
+      window.removeEventListener("dbc:open-rental-chat", openChat);
+      navigator.serviceWorker?.removeEventListener("message", fromPush);
+    };
   }, []);
 
   async function save() {
+    if (profileSaveBusy.current) return;
+    profileSaveBusy.current = true;
     const revision = profileRevision.current;
     const request = ++profileSaveRequest.current;
     setSaving(true);
     setSaved(false);
     setSaveError(null);
     try {
-      await account.updateProfile({
+      const write = account.updateProfile({
         name,
         phone,
         address,
         marketingEmails: marketing,
+        expectedRevision: me.profileWriteRevision ?? 0,
+        expected: { name: me.name ?? "", phone: me.phone ?? "", address: me.address ?? "", marketingEmails: me.marketingEmails },
       });
-      if (profileSaveRequest.current === request && profileRevision.current === revision) setSaved(true);
-    } catch (e: any) {
-      if (profileSaveRequest.current === request) setSaveError(e.message ?? "Profile could not be saved.");
+      void write.then(() => {
+        if (profileSaveRequest.current === request && profileRevision.current === revision) {
+          setSaveError(null);
+          setSaved(true);
+        }
+      }, () => {});
+      await withActionDeadline(write, "We couldn’t confirm your changes yet. Your draft is still here.");
+    } catch (error) {
+      if (profileSaveRequest.current === request && profileRevision.current === revision) {
+        setSaveError(renterFacingError(error, "Couldn’t save your profile. Review your details and try again."));
+      }
     } finally {
-      if (profileSaveRequest.current === request) setSaving(false);
+      if (profileSaveRequest.current === request) {
+        profileSaveBusy.current = false;
+        setSaving(false);
+      }
     }
   }
 
@@ -504,18 +672,35 @@ function Dashboard() {
       nav={[{ key: "rentals", label: "My rentals", icon: "rentals" }, { key: "calendar", label: "Calendar", icon: "calendar" }, { key: "chat", label: "Messages", icon: "messages", badge: unreadMessages }, { key: "invoices", label: "Invoices", icon: "documents" }, { key: "profile", label: "Profile", icon: "people" }]}
       onNavigate={key => { if (key === "chat") openRentalChat(); else navigateToTab(key as typeof tab); }} actions={<div className="flex items-center gap-1" data-testid="account-top-actions">
         <Link href="/gear" aria-label="Browse gear" title="Browse gear" className="grid h-9 w-9 place-items-center rounded-full border border-white/10 bg-white/[.04] text-white/65 transition hover:border-amber-100/30 hover:text-amber-100"><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M3 7h18v13H3zM6 7l2-4h8l2 4M7 20V9m10 11V9M9 13h6"/></svg></Link>
-        <a href="/account#credits" onClick={event => { event.preventDefault(); openCreditSection("credits"); }} aria-label={`Account credit ${availableCreditLabel} available`} title={`Account credit · ${availableCreditLabel}`} data-testid="account-credit-shortcut" className="grid h-9 min-w-9 place-items-center rounded-full border border-amber-100/20 bg-amber-100/[.06] px-1.5 text-[9px] font-semibold tabular-nums text-amber-100 transition hover:border-amber-100/40 hover:bg-amber-100/[.12]">{availableCreditLabel}</a>
+        <a href="/account#credits" onClick={event => { event.preventDefault(); openCreditSection("credits"); }} aria-label={creditShortcutLabel} title={`Account credit · ${availableCreditLabel}`} data-testid="account-credit-shortcut" className="grid h-9 min-w-9 place-items-center rounded-full border border-amber-100/20 bg-amber-100/[.06] px-1.5 text-[9px] font-semibold tabular-nums text-amber-100 transition hover:border-amber-100/40 hover:bg-amber-100/[.12]">{availableCreditLabel}</a>
         <RenterNotificationBell token={account.token!} accountId={String(me._id)} chatOpen={tab === "chat"}/>
       </div>} profileMenuActions={<button type="button" data-testid="account-menu-signout" onClick={() => account.signOut()}><svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M10 4H5v16h5M14 8l4 4-4 4M8 12h10"/></svg>Sign out</button>}>
-      {notificationTarget && <section role="status" aria-label="New chat notification" className="mb-4 flex flex-wrap items-center gap-3 rounded-2xl border border-amber-100/20 bg-neutral-900/90 p-4 text-sm text-white/80">
-        <p className="min-w-0 flex-1">{notificationTarget !== "general" && notificationRental === null ? "This conversation is not available to this account." : "A chat notification is ready. Your current conversation stays open until you choose to switch."}</p>
-        {notificationSwitchBlocked && <p className="basis-full text-amber-100">Finish or clear your current draft and attachments before switching chats.</p>}
-        <button type="button" disabled={notificationTarget !== "general" && !notificationRental} className="rounded-xl border border-amber-100/30 px-3 py-2 disabled:opacity-40" onClick={() => { const unsaved = { blocked: false }; window.dispatchEvent(new CustomEvent("dbc:check-unsaved-chat", { detail: unsaved })); if (unsaved.blocked) { setNotificationSwitchBlocked(true); return; } if (!window.confirm("Open this chat?")) return; const target = notificationTarget; removeNotificationTarget(); window.dispatchEvent(new CustomEvent("dbc:open-rental-chat", { detail: { bookingId: target } })); }}>Open chat</button>
-        <button type="button" className="rounded-xl px-3 py-2" onClick={removeNotificationTarget}>Dismiss</button>
+      <Suspense fallback={null}><ChatAlertSetupNavigation onNavigate={openChatAlertSetupFromLocation}/></Suspense>
+      {notificationTarget && <section role="status" aria-label="New chat notification" style={{ flex: "none" }} className="px-2 pt-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-100/20 bg-neutral-900/90 px-3 py-1.5 text-sm text-white/80">
+          <p className="min-w-0 flex-1" style={{ flexBasis: "8rem" }}>{notificationUnavailable ? "We couldn’t check this chat."
+            : notificationChecking ? "Checking this chat…"
+            : notificationReadTarget && notificationRental === null ? "This chat isn’t available to this account." : "New chat update"}</p>
+          <div className="flex shrink-0 gap-1">
+            <button type="button" aria-disabled={!!notificationReadTarget && !notificationRental && !notificationUnavailable} className="min-h-11 rounded-xl border border-amber-100/30 px-3 aria-disabled:opacity-40" onClick={() => {
+              if (notificationUnavailable) setNotificationReadAttempt(attempt => attempt + 1);
+              else openNotificationChat();
+            }}>{notificationUnavailable ? "Try again" : "Open chat"}</button>
+            <button type="button" className="min-h-11 rounded-xl px-3" onClick={removeNotificationTarget}>Dismiss</button>
+          </div>
+          {notificationSwitchBlocked && <p className="basis-full text-amber-100">Finish or clear your current draft and attachments before switching chats.</p>}
+        </div>
       </section>}
       {/* Profile identity and account details. */}
       {tab === "profile" && <AccountProfilePill tier={me.membershipActive ? me.membershipTier : null}>
-        <AccountFrame tier={me.membershipActive ? me.membershipTier : null}><ChatAvatar sender="renter" photo={me.avatarUrl} name={me.name || me.email} className="!h-12 !w-12" /></AccountFrame>
+        <ManagementProfileMenuTrigger verified={Boolean(me.idVerified)}>
+          <AccountFrame tier={me.membershipActive ? me.membershipTier : null}>
+            <ChatAvatar sender="renter" photo={me.avatarUrl} name={me.name || me.email} className={`!h-12 !w-12 ${me.idVerified ? "!border !border-white/80" : ""}`} />
+          </AccountFrame>
+          {me.idVerified && <span role="img" aria-label="Identity verified" data-testid="account-verification-badge" className="absolute bottom-1 right-0 z-10 grid h-4 w-4 place-items-center rounded-full border border-neutral-950 bg-white text-neutral-950 shadow-[0_1px_5px_#0009]">
+            <svg aria-hidden="true" viewBox="0 0 16 16" className="h-2.5 w-2.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m3.5 8.2 2.8 2.7 6.2-6" /></svg>
+          </span>}
+        </ManagementProfileMenuTrigger>
         <div className="min-w-0 flex-1">
           <div className="hud-label !text-accent-400/90">
             Your rental workspace
@@ -525,11 +710,6 @@ function Dashboard() {
           </h1>
           <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/45">
             <span className="truncate">{me.email}</span>
-            {me.idVerified && (
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-300">
-                ID verified
-              </span>
-            )}
             {me.membershipActive && me.membershipTier && (
               <span className="rounded-full bg-accent-500/15 px-2 py-0.5 font-medium text-accent-300">
                 {tierByKey(me.membershipTier)?.name ?? me.membershipTier} member
@@ -539,22 +719,32 @@ function Dashboard() {
         </div>
       </AccountProfilePill>}
 
-      {tab === "calendar" && <div className="mt-6 max-w-3xl"><RentalCalendar bookings={bookings as any} loading={rentalPages.status !== "Exhausted"} onOpenRental={openRentalChat} /></div>}
-      {tab === "invoices" && <><InvoiceLibrary rentals={bookings} token={account.token!} /><div id="credit-history" tabIndex={-1} aria-label="Credit history and expiry" className="scroll-mt-32 focus:outline-none"><AccountCreditReceipts token={account.token!}/></div></>}
-      {["calendar", "invoices"].includes(tab) && rentalPages.status === "CanLoadMore" && <button onClick={() => rentalPages.loadMore(30)} className="mt-5 rounded-lg border border-white/15 px-5 py-2 text-xs text-white/70">Load older rentals and documents</button>}
+      {tab === "calendar" && <RentalHistory key={JSON.stringify([account.token, tab])} token={account.token!} mode={tab}>
+        {(bookings, loading) => <div className="mt-6 max-w-3xl"><RentalCalendar bookings={bookings} loading={loading} onOpenRental={openRentalChat} /></div>}
+      </RentalHistory>}
+      {tab === "invoices" && <>
+        <RentalHistory key={JSON.stringify([account.token, tab])} token={account.token!} mode={tab}>
+          {bookings => <InvoiceLibrary rentals={bookings} token={account.token!} />}
+        </RentalHistory>
+        <div id="credit-history" tabIndex={-1} aria-label="Credit history and expiry" className="scroll-mt-32 focus:outline-none"><AccountCreditReceipts token={account.token!}/></div>
+      </>}
 
       {/* Renter overview: equipment, calendar and conversations first. */}
       {tab === "rentals" && <>
         <GuestRentalRecovery token={account.token!} />
-        <section className="mt-5 grid items-stretch gap-3 sm:grid-cols-2 lg:grid-cols-3" aria-label="Account benefits" data-testid="renter-benefit-tiles">
+        <section className="mt-5 grid items-stretch gap-3 sm:grid-cols-2 xl:grid-cols-3" aria-label="Account benefits" data-testid="renter-benefit-tiles">
           <article id="credits" tabIndex={-1} aria-labelledby="account-credit-heading" aria-describedby="account-credit-balance" className="group relative flex min-w-0 flex-col overflow-hidden rounded-2xl border border-white/10 bg-[radial-gradient(ellipse_at_100%_0%,rgba(210,174,132,.12),transparent_58%),linear-gradient(145deg,rgba(255,255,255,.055),rgba(18,20,20,.96)_68%)] p-3 transition hover:border-amber-100/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" data-testid="account-credit-tile">
             <span className="pointer-events-none absolute -right-5 -top-8 h-24 w-24 rounded-full border border-amber-100/10" aria-hidden="true" />
             <div className="flex items-center gap-2 text-amber-100/65">
               <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.4"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></svg>
               <p id="account-credit-heading" className="text-[11px] font-medium uppercase tracking-[.15em]">Account credit</p>
             </div>
-            <p className="mt-3 font-display text-3xl leading-none text-white" id="account-credit-balance" data-testid="account-credit-balance">{creditBalance?.status === "unavailable" ? "Unavailable" : creditBalance?.accountId === String(me._id) ? `£${creditBalance.available.toFixed(2)}` : "Loading…"}</p>
-            {creditBalance?.status === "unavailable" && <p className="mt-2 text-xs text-amber-100/70" role="status">We can’t check your credit right now. Please contact the team.</p>}
+            <p className="mt-3 break-words font-display text-3xl leading-none tabular-nums text-white" id="account-credit-balance" data-testid="account-credit-balance" aria-live="polite">{creditUnavailable ? "Unavailable" : availableCredit ?? "Loading…"}</p>
+            {creditUnavailable && <button type="button" className="mt-2 min-h-11 w-fit rounded-lg border border-amber-100/25 px-3 py-2 text-xs font-medium text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100" onClick={() => {
+              if (!account.token) return;
+              setCreditReadRefresh({ token: account.token, at: Math.max(Date.now(), (creditRefreshAt ?? 0) + 1) });
+              document.getElementById("credits")?.focus({ preventScroll: true });
+            }}>Retry balance</button>}
             <p data-testid="account-credit-summary" className="mt-2 text-xs leading-4 text-white/55">Earned credit competes with other savings. Refund credit can pay the remaining balance. Check each credit’s expiry.</p>
             <a href="/account#credit-history" onClick={event => { event.preventDefault(); openCreditSection("credit-history"); }} className="mt-auto inline-flex min-h-8 items-end pt-3 text-xs text-amber-100/75 underline decoration-amber-100/25 underline-offset-4">History &amp; expiry <span aria-hidden="true" className="ml-1">↗</span></a>
           </article>
@@ -569,18 +759,20 @@ function Dashboard() {
           </article>
           {account.token&&<div className="min-w-0 sm:col-span-2 lg:col-span-1"><ReferralPanel token={account.token}/></div>}
         </section>
-        <RenterOverview bookings={bookings as any} token={account.token!}
-          historyLoading={rentalPages.status !== "Exhausted"} unreadMessages={unreadMessages}
-          onOpenChat={openRentalChat}
-          onOpenCalendar={()=>navigateToTab("calendar")}/>
+        <RentalHistory key={JSON.stringify([account.token, tab])} token={account.token!} mode={tab}>
+          {(bookings, loading) => <RenterOverview bookings={bookings} token={account.token!}
+            historyLoading={loading} unreadMessages={unreadMessages}
+            onOpenChat={openRentalChat}
+            onOpenCalendar={()=>navigateToTab("calendar")}/>}
+        </RentalHistory>
         <Favourites />
         <Link href="/rental-stories" className="mt-5 inline-flex items-center gap-2 text-xs text-amber-200/80">Your set story could win £{REVIEW_PRIZE_GBP} · enter &amp; track →</Link>
       </>}
 
       {/* CHAT */}
       {tab === "chat" && (
-        <div className="tab-in mt-6" id="renter-chat">
-          <RenterChat focusBookingId={chatBooking} />
+        <div className="mt-6" id="renter-chat">
+          <RenterChat focusBookingId={chatFocus.bookingId} focusRevision={chatFocus.revision} />
         </div>
       )}
 
@@ -589,7 +781,7 @@ function Dashboard() {
         <div className="tab-in mt-6 space-y-6">
           <div className="grid gap-3 lg:grid-cols-2" data-testid="profile-membership-security">
             <details id="profile-membership" className="group rounded-2xl border border-white/10 bg-[#141414] p-5" data-testid="profile-membership-settings">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-sm text-white/80"><span><strong className="block font-medium">Membership</strong><span className="mt-1 block text-xs text-white/45">{me.membershipActive && me.membershipTier ? `${tierByKey(me.membershipTier)?.name ?? me.membershipTier} plan` : "Plans, billing and member benefits"}</span></span><span className="text-accent-200 transition group-open:rotate-45" aria-hidden="true">＋</span></summary>
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-sm text-white/80"><span><strong className="block font-medium">Membership</strong><span className="mt-1 block text-xs text-white/45">{me.membershipActive ? "Billing, credit and benefits" : "Explore plans and benefits"}</span></span><span className="text-accent-200 transition group-open:rotate-45" aria-hidden="true">＋</span></summary>
               <div className="mt-5"><Membership /><p className="mt-4 text-xs text-white/45">Pro and Studio weekend deals apply automatically to eligible website rentals.</p></div>
             </details>
 
@@ -599,7 +791,14 @@ function Dashboard() {
             </details>
           </div>
 
-          <section aria-label="Profile details" className="rounded-3xl border border-white/[0.07] bg-[#141414] p-6">
+          <form
+            aria-label="Profile details"
+            className="rounded-3xl border border-white/[0.07] bg-[#141414] p-4 sm:p-6"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!saving) void save();
+            }}
+          >
             <div className="mt-4">
               <AvatarUpload />
             </div>
@@ -611,7 +810,7 @@ function Dashboard() {
                 value={name}
                 onChange={(e) => { profileEdited(); setName(e.target.value); }}
                 placeholder="Name"
-                className="input"
+                className="input min-w-0 w-full"
               />
               </label>
               <label className="grid min-w-0 gap-1.5 text-xs font-medium text-white/60">Phone
@@ -622,7 +821,7 @@ function Dashboard() {
                 value={phone}
                 onChange={(e) => { profileEdited(); setPhone(e.target.value); }}
                 placeholder="Phone"
-                className="input"
+                className="input min-w-0 w-full"
               />
               </label>
               <label className="grid min-w-0 gap-1.5 text-xs font-medium text-white/60 sm:col-span-2">Default delivery address
@@ -632,8 +831,8 @@ function Dashboard() {
                 value={address}
                 onChange={(e) => { profileEdited(); setAddress(e.target.value); }}
                 placeholder="Default delivery address"
-                rows={2}
-                className="input"
+                rows={3}
+                className="input min-h-28 min-w-0 w-full resize-y sm:min-h-24"
               />
               </label>
             </div>
@@ -647,20 +846,21 @@ function Dashboard() {
               Email me offers and promotions
 
             </label>
-            <p className="mt-2 text-xs text-white/45">Booking reminders are separate from promotional emails and may be sent for your rentals.</p>
+            <p className="mt-2 text-xs text-white/45">Rental reminders are automatic; promotional emails are separate.</p>
             {saveError && (
               <p role="alert" className="mt-3 text-xs text-rose-300">
                 {saveError}
               </p>
             )}
             <button
-              disabled={saving}
-              onClick={save}
-              className="btn-primary mt-4 w-fit px-6 py-2.5 text-sm"
+              type="submit"
+              aria-disabled={saving}
+              className="btn-primary mt-4 min-h-11 w-full px-6 py-2.5 text-sm aria-disabled:cursor-wait aria-disabled:opacity-70 sm:w-fit"
             >
               {saving ? "Saving…" : saved ? "Saved" : "Save changes"}
             </button>
-          </section>
+            <span className="sr-only" role="status">{saving ? "Saving profile" : saved ? "Profile saved" : ""}</span>
+          </form>
 
           <section className="rounded-3xl border border-white/[0.07] bg-[#141414] p-6">
             <h2 className="font-display font-semibold text-white/80">
@@ -684,7 +884,12 @@ function Dashboard() {
 function Favourites() {
   const account = useAccount();
   const ids = (account.me?.favorites ?? []) as string[];
-  const favs = useQuery(api.catalog.listingsByIds, ids.length ? { ids } : "skip");
+  const [readAttempt, setReadAttempt] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const { data: favs, failed: readFailed } = useOptionalConvexQuery(api.catalog.listingsByIds, ids.length ? { ids, readAttempt } : "skip");
+  const readTimedOut = useChatReadTimeout(ids.length > 0 && favs === undefined && !readFailed
+    ? JSON.stringify([account.me?._id, ids, readAttempt])
+    : null);
   const removeFavorites = useMutation(api.accounts.removeFavorites);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
@@ -706,7 +911,7 @@ function Favourites() {
   return (
     <section id="favorites" className="mt-8 scroll-mt-32" data-testid="renter-favourites">
       <div className="flex flex-wrap items-baseline gap-3">
-        <h2 tabIndex={-1} className="font-display font-semibold text-white/80 focus:outline-none">Favourites</h2>
+        <h2 ref={heading} tabIndex={-1} className="font-display font-semibold text-white/80 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-amber-100">Favourites</h2>
         {favs && favs.length > 0 && (
           <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[11px] text-white/45">
             {favs.length}
@@ -721,6 +926,14 @@ function Favourites() {
           <Link href="/gear" className="text-accent-400 hover:underline">
             Browse gear →
           </Link>
+        </div>
+      ) : readFailed || readTimedOut ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.05] p-3 text-sm text-white/75">
+          <p role="status">Couldn’t load your favourites. Your saved items are still here.</p>
+          <button type="button" className="min-h-11 rounded-lg border border-amber-100/30 px-3 text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100" onClick={() => {
+            heading.current?.focus({ preventScroll: true });
+            setReadAttempt(attempt => attempt + 1);
+          }}>Retry favourites</button>
         </div>
       ) : favs === undefined ? (
         <p className="mt-3 text-sm text-white/45" role="status">Loading favourites…</p>
@@ -740,6 +953,45 @@ function Favourites() {
       {removeError && <p role="alert" className="mt-2 text-sm text-rose-300">{removeError}</p>}
     </section>
   );
+}
+
+type RentalHistoryProps = {
+  token: string;
+  mode: "calendar" | "invoices" | "rentals";
+  children: (bookings: ReturnType<typeof usePaginatedQuery<typeof api.accounts.myBookingsPage>>["results"] | undefined, loading: boolean) => ReactNode;
+};
+
+class RentalHistory extends Component<RentalHistoryProps, { failed: boolean; attempt: number }> {
+  state = { failed: false, attempt: 0 };
+  static getDerivedStateFromError() { return { failed: true }; }
+
+  render() {
+    if (this.state.failed) return <RentalHistoryRetry onRetry={() => this.setState(state => ({ failed: false, attempt: state.attempt + 1 }))} />;
+    return <RentalHistoryContent key={this.state.attempt} {...this.props} initialAttempt={this.state.attempt} />;
+  }
+}
+
+function RentalHistoryRetry({ onRetry, stalled = false }: { onRetry: () => void; stalled?: boolean }) {
+  return <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-amber-100/20 bg-amber-100/[.04] px-4 py-2 text-sm text-amber-100">
+    <p role="status">{stalled ? "Rental history is taking longer than usual." : "Couldn’t load your rental history."}</p>
+    <button type="button" className="min-h-11 rounded-lg border border-amber-100/25 px-3 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100" onClick={onRetry}>Retry rental history</button>
+  </div>;
+}
+
+function RentalHistoryContent({ token, mode, children, initialAttempt }: RentalHistoryProps & { initialAttempt: number }) {
+  const [readAttempt, setReadAttempt] = useState(initialAttempt);
+  const pages = usePaginatedQuery(api.accounts.myBookingsPage, { token, ...(readAttempt ? { readAttempt } : {}) }, { initialNumItems: 30 });
+  const timedOut = useChatReadTimeout(pages.status === "LoadingFirstPage" || pages.status === "LoadingMore"
+    ? JSON.stringify([token, readAttempt, pages.status, pages.results.length])
+    : null);
+  useEffect(() => {
+    if (mode !== "invoices" && pages.status === "CanLoadMore") pages.loadMore(30);
+  }, [mode, pages.status, pages.loadMore]);
+  return <>
+    {timedOut && <RentalHistoryRetry stalled onRetry={() => setReadAttempt(attempt => attempt + 1)} />}
+    {children(pages.status === "LoadingFirstPage" ? undefined : pages.results, pages.status !== "Exhausted")}
+    {mode === "invoices" && pages.status === "CanLoadMore" && <button type="button" onClick={() => pages.loadMore(30)} className="mt-5 min-h-11 rounded-lg border border-white/15 px-5 py-2 text-xs text-white/70">Load older rentals and documents</button>}
+  </>;
 }
 
 function AccountSecurity() {
@@ -876,28 +1128,33 @@ function Membership() {
   const [busy, setBusy] = useState(false);
   const [billingError,setBillingError]=useState("");
   const tokenRef=useRef(account.token),mounted=useRef(true);
+  const portalRequest=useRef<symbol|null>(null);
   tokenRef.current=account.token;
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  useEffect(()=>{setBillingError("");setBusy(false);},[account.token]);
+  useEffect(()=>{portalRequest.current=null;setBillingError("");setBusy(false);},[account.token]);
   const tier = account.me?.membershipActive
     ? tierByKey(account.me.membershipTier)
     : null;
   const hasBillingSubscription = account.me?.membershipHasBillingSubscription ?? !!account.me?.membershipBillingTier;
 
   async function manage() {
-    const token=account.token;if(!token||busy)return;
+    const token=account.token;
+    if(!token||portalRequest.current)return;
+    const request=Symbol();
+    portalRequest.current=request;
+    const current=()=>mounted.current&&tokenRef.current===token&&portalRequest.current===request;
     setBusy(true);
     setBillingError("");
     try {
-      const { url } = await portal({
-        token,
-        origin: window.location.origin,
-      });
-      if(mounted.current&&tokenRef.current===token)window.location.href = url;
+      const { url } = await withActionDeadline(
+        portal({token,origin:window.location.origin}),
+        "Billing settings did not open in time.",
+      );
+      if(current())window.location.href = url;
     } catch {
-      if(mounted.current&&tokenRef.current===token)setBillingError("We couldn't open billing settings. Please try again or contact the team in chat.");
+      if(current())setBillingError("We couldn't open billing settings. Please try again or contact the team in chat.");
     } finally {
-      if(mounted.current&&tokenRef.current===token)setBusy(false);
+      if(current()){portalRequest.current=null;setBusy(false);}
     }
   }
   async function join(_tierKey: string) { window.location.href = "/membership"; }

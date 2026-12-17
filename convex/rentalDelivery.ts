@@ -1,6 +1,6 @@
 import Stripe from "stripe";
 import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
@@ -14,7 +14,7 @@ import { tierByKey } from "./lib/membership";
 import { londonMonth } from "./lib/memberDelivery";
 import { renterHandoverDetailsReady } from "./lib/renterRentalActionGate";
 import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
-import { postcodeFromAddress } from "../shared/deliveryPostcode";
+import { deliveryAddressMatchesPostcode, formatDeliveryPostcode, postcodeFromAddress } from "../shared/deliveryPostcode";
 import { collectionQuoteStatusEligible } from "../shared/collectionQuoteEligibility";
 
 function stripe() {
@@ -25,34 +25,40 @@ function stripe() {
 
 export const createQuote = action({
   args: {
-    token: v.string(), bookingId: v.id("bookings"), requestId: v.string(), deliveryLegs: v.union(v.literal("one_way"), v.literal("round_trip"), v.literal("collection_only")), deliveryAddress: v.string(),
+    token: v.string(), expectedAccountId: v.optional(v.id("accounts")), bookingId: v.id("bookings"), expectedSourceAddress: v.optional(v.string()), expectedBookingFingerprint: v.optional(v.string()), requestId: v.string(), deliveryLegs: v.union(v.literal("one_way"), v.literal("round_trip"), v.literal("collection_only")), deliveryAddress: v.string(),
   },
   handler: async (ctx, args) => {
     await ctx.runMutation(internal.adminAuth.assertAdminInternal, { token: args.token, fn: "rentalDelivery.createQuote" });
     const deliveryAddress = args.deliveryAddress.trim();
-    if (!args.requestId.trim() || args.requestId.length > 100 || deliveryAddress.length < 10 || deliveryAddress.length > 300) throw Error("Enter the delivery address the renter gave you.");
+    if (!args.requestId.trim() || args.requestId.length > 100 || args.expectedSourceAddress !== undefined && args.expectedSourceAddress.length > 300 || args.expectedBookingFingerprint !== undefined && (!args.expectedBookingFingerprint || args.expectedBookingFingerprint.length > 16000) || deliveryAddress.length < 10 || deliveryAddress.length > 300) throw Error("Enter the delivery address the renter gave you.");
+    const context: any = await ctx.runQuery(internal.rentalDeliveryState.bookingContext, { bookingId: args.bookingId });
+    const booking = context?.booking;
+    const account = context?.account;
+    const expectedAccountId = args.expectedAccountId ?? account?._id;
+    const expectedSourceAddress = args.expectedSourceAddress ?? (booking?.address ?? "");
+    const expectedBookingFingerprint = args.expectedBookingFingerprint ?? (booking ? rentalDeliveryBookingFingerprint(booking) : "");
+    if (!booking || !account || account._id !== expectedAccountId || (booking.address ?? "") !== expectedSourceAddress || rentalDeliveryBookingFingerprint(booking) !== expectedBookingFingerprint)
+      throw Error("The selected rental changed. Refresh its delivery details and prepare a new quote.");
     const compactPostcode = postcodeFromAddress(deliveryAddress);
     const legacyMatch = compactPostcode || deliveryAddress.match(/[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}/i)?.[0].replace(/\s+/g, "").toUpperCase();
     if (legacyMatch) {
       const previousPostcode = `${legacyMatch.slice(0, -3)} ${legacyMatch.slice(-3)}`;
-      const existing: any = await ctx.runQuery(internal.rentalDeliveryState.retryQuote, { token: args.token, bookingId: args.bookingId, requestId: args.requestId, deliveryLegs: args.deliveryLegs, deliveryAddress, postcode: previousPostcode });
-      if (existing) return { id: existing._id, status: existing.status, amountPence: existing.amountPence, baseAmountPence: existing.baseAmountPence, discountPence: existing.discountPence, deliveryLegs: existing.deliveryLegs };
+      const existing: any = await ctx.runQuery(internal.rentalDeliveryState.retryQuote, { token: args.token, expectedAccountId, bookingId: args.bookingId, expectedSourceAddress, expectedBookingFingerprint, requestId: args.requestId, deliveryLegs: args.deliveryLegs, deliveryAddress, postcode: previousPostcode });
+      if (existing) return { id: existing._id, status: existing.status, amountPence: existing.amountPence, baseAmountPence: existing.baseAmountPence, discountPence: existing.discountPence, deliveryLegs: existing.deliveryLegs, replayed: true };
     }
     if (!compactPostcode) throw Error("One unambiguous UK postcode is required to calculate delivery.");
-    const postcode = `${compactPostcode.slice(0, -3)} ${compactPostcode.slice(-3)}`;
-    const context: any = await ctx.runQuery(internal.rentalDeliveryState.bookingContext, { bookingId: args.bookingId });
-    const booking = context?.booking;
-    const account = context?.account;
+    if (!deliveryAddressMatchesPostcode(deliveryAddress, compactPostcode)) throw Error("Enter the full delivery address, including the street and postcode.");
+    const postcode = formatDeliveryPostcode(compactPostcode);
     if (!booking || !account || account.blockedAt != null) throw Error("A valid renter account and rental conversation are required.");
     if (context.deliveryRequest && (context.deliveryRequest.status !== "approved" || context.deliveryRequest.requestedDeliveryLegs !== args.deliveryLegs))
       throw Error("Review the renter’s latest delivery request and quote its approved delivery type before sending a price.");
     const collectionOnly = args.deliveryLegs === "collection_only";
     if (collectionOnly && (process.env.RENTAL_COLLECTION_QUOTE_ENABLED !== "true" || !context.paidOneWayEvidence || !context.deliveryRequest || deliveryAddress !== booking.address))
       throw Error("The existing delivery needs checking before collection can be quoted.");
-    if (!renterHandoverDetailsReady(booking) || (collectionOnly ? !collectionQuoteStatusEligible(booking) : booking.status !== "confirmed") || (collectionOnly ? booking.fulfilment !== "delivery" || booking.deliveryLegs !== "one_way" : booking.fulfilment !== "pickup" || booking.deliveryLegs) || hasBlockingRentalOperation(booking))
-      throw Error("Only a paid, verified, confirmed rental with pickup selected can receive a delivery quote.");
     if (hasUnconfirmedDeliveryHandover(booking, args.deliveryLegs))
       throw Error("Confirm the item handover times before preparing a delivery quote.");
+    if (!renterHandoverDetailsReady(booking) || (collectionOnly ? !collectionQuoteStatusEligible(booking) : booking.status !== "confirmed") || (collectionOnly ? booking.fulfilment !== "delivery" || booking.deliveryLegs !== "one_way" : booking.fulfilment !== "pickup" || booking.deliveryLegs) || hasBlockingRentalOperation(booking))
+      throw Error("Only a paid, verified, confirmed rental with pickup selected can receive a delivery quote.");
     const items = bookingStockLines<{ listingId: Id<"listings">; qty: number; start: number; end: number; pickupTime?: string | null; returnTime?: string | null }>(booking)
       .flatMap(line => {
         if (!Number.isSafeInteger(line.qty) || line.qty < 1 || line.qty > 20) throw Error("The rental item list needs review before delivery can be quoted.");
@@ -78,7 +84,9 @@ export const createQuote = action({
     const termsText = deliveryQuoteTerms(DELIVERY_ACCEPTANCE_TEXT, args.deliveryLegs);
     const row: any = await ctx.runMutation(internal.rentalDeliveryState.prepareQuote, {
       token: args.token,
+      expectedAccountId,
       bookingId: args.bookingId,
+      expectedSourceAddress,
       requestId: args.requestId,
       deliveryLegs: args.deliveryLegs,
       deliveryAddress,
@@ -91,9 +99,9 @@ export const createQuote = action({
       isStudioBenefit: !!isStudioBenefit,
       termsVersion: deliveryQuoteTermsVersion(DELIVERY_TERMS_VERSION),
       termsText,
-      expectedFingerprint: rentalDeliveryBookingFingerprint(booking),
+      expectedFingerprint: expectedBookingFingerprint,
       expectedDeliveryRequestSnapshot: context.deliveryRequest?.snapshot ?? null,
-      expectedPriorDeliveryEvidence: collectionOnly ? JSON.stringify(context.paidOneWayEvidence) : undefined,
+      expectedPriorDeliveryEvidence: collectionOnly ? context.paidOneWayEvidence : undefined,
     });
     return { id: row._id, status: row.status, amountPence: row.amountPence, baseAmountPence: row.baseAmountPence, discountPence: row.discountPence, deliveryLegs: row.deliveryLegs };
   },
@@ -103,13 +111,13 @@ export const accept = action({
   args: { token: v.string(), id: v.id("rental_delivery_quotes"), accepted: v.boolean(), useAccountCredit: v.optional(v.boolean()) },
   handler: async (ctx, args): Promise<any> => {
     const quote: any = await ctx.runMutation(internal.rentalDeliveryState.accept, args);
-    if (quote.status === "paid") return { url: null, free: quote.amountPence === 0, paid: true, amountPence: quote.amountPence, cardDuePence: quote.cardDuePence ?? quote.amountPence, creditAppliedPence: quote.creditAppliedPence ?? 0 };
     if (quote.paymentReviewRequired) return { url: null, paid: false, review: true };
+    if (quote.status === "paid") return { url: null, free: quote.amountPence === 0, paid: true, amountPence: quote.amountPence, cardDuePence: quote.cardDuePence ?? quote.amountPence, creditAppliedPence: quote.creditAppliedPence ?? 0 };
     const acceptedFunding = { amountPence: quote.amountPence, cardDuePence: quote.cardDuePence ?? quote.amountPence, creditAppliedPence: quote.creditAppliedPence ?? 0, creditOptIn: !!quote.creditOptIn };
     if (quote.checkoutSessionId) {
       const existing = await stripe().checkout.sessions.retrieve(quote.checkoutSessionId);
       if (!deliverySessionMatches(existing, quote, quote.checkoutSessionId)) throw Error("The payment status needs checking. Please contact the team.");
-      const existingUrl = approvedStripeCheckoutUrl(existing.url);
+      const existingUrl = approvedStripeCheckoutUrl(existing.url, existing.id);
       if (existing.status === "open" && existing.payment_status === "unpaid" && existingUrl) {
         if (!quote.paymentUrl) {
           if (!quote.checkoutParams) throw Error("The payment status needs checking. Please contact the team.");
@@ -206,7 +214,8 @@ export const finalizePaid = internalAction({
     const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
     if(!paymentIntentId)throw Error("The delivery payment has no confirmed card transaction.");
     const intent=await stripe().paymentIntents.retrieve(paymentIntentId);
-    if(intent.id!==paymentIntentId||intent.status!=="succeeded"||intent.amount_received!==cardDuePence||intent.currency!=="gbp"||intent.metadata.rentalDeliveryQuoteId!==String(id)||intent.metadata.bookingId!==String(context.quote.bookingId)||context.quote.creditOptIn&&(intent.metadata.cardDuePence!==String(cardDuePence)||intent.metadata.creditAppliedPence!==String(context.quote.creditAppliedPence??0)))throw Error("Stripe's card payment does not match the accepted delivery balance.");
+    if(intent.id!==paymentIntentId||intent.status!=="succeeded"||intent.amount_received!==cardDuePence||intent.currency!=="gbp"||
+       !deliveryIntentMatchesQuote(intent, context.quote))throw Error("Stripe's card payment does not match the accepted delivery balance.");
     if (!context.quote.checkoutSessionId) {
       try {
         await ctx.runMutation(internal.rentalDeliveryState.bindRecoveredSession, { id, sessionId });
@@ -243,6 +252,31 @@ export const expire = internalAction({
   },
 });
 
+export const reconcileExpiredCheckout = internalAction({
+  args: { id: v.id("rental_delivery_quotes"), sessionId: v.string() },
+  handler: async (ctx, { id, sessionId }): Promise<{bookingId: string; paid: boolean; expired?: boolean; confirmed?: boolean}> => {
+    const context = await ctx.runQuery(internal.rentalDeliveryState.quoteContext, { id });
+    const quote = context?.quote;
+    if (!quote || quote.checkoutSessionId !== sessionId || !quote.acceptedAt)
+      throw Error("The delivery payment does not match its accepted quote.");
+    const client = stripe();
+    const session = await client.checkout.sessions.retrieve(sessionId);
+    if (!deliverySessionMatches(session, quote, sessionId)) throw Error("The delivery payment does not match its accepted quote.");
+    const bookingId = String(quote.bookingId);
+    if (session.status === "complete" && session.payment_status === "paid") {
+      const delivery = await ctx.runAction(internal.rentalDelivery.finalizePaid, { id, sessionId });
+      return { bookingId, paid: true, confirmed: delivery?.paid === true && !delivery.review && !!delivery.bookingId };
+    }
+    if (session.status !== "expired" || session.payment_status !== "unpaid" ||
+        !await deliveryIntentIsUnpaid(client, session, quote))
+      throw Error("The delivery payment outcome is still unresolved.");
+    if (quote.status === "expired") return { bookingId, paid: false, expired: true };
+    if (!await ctx.runMutation(internal.rentalDeliveryState.expire, { id, sessionId }))
+      throw Error("The delivery quote changed while its payment was being checked.");
+    return { bookingId, paid: false, expired: true };
+  },
+});
+
 function deliverySessionMatches(session: any, quote: any, sessionId: string) {
   return session.id === sessionId && session.mode === "payment" && session.metadata?.purpose === "rental_delivery" &&
     session.metadata?.rentalDeliveryQuoteId === String(quote._id) && session.metadata?.bookingId === String(quote.bookingId) &&
@@ -250,11 +284,30 @@ function deliverySessionMatches(session: any, quote: any, sessionId: string) {
     (!quote.creditOptIn || session.metadata?.cardDuePence === String(quote.cardDuePence) && session.metadata?.creditAppliedPence === String(quote.creditAppliedPence ?? 0));
 }
 
+type DeliveryIntentQuote = Pick<Doc<"rental_delivery_quotes">, "_id" | "bookingId" | "cardDuePence" | "amountPence" | "creditOptIn" | "creditAppliedPence">;
+
+function deliveryIntentMatchesQuote(intent: Stripe.PaymentIntent, quote: DeliveryIntentQuote) {
+  const metadata = intent.metadata;
+  return metadata?.rentalDeliveryQuoteId === String(quote._id) && metadata.bookingId === String(quote.bookingId) &&
+    (!quote.creditOptIn || (metadata.cardDuePence === String(quote.cardDuePence) &&
+      metadata.creditAppliedPence === String(quote.creditAppliedPence ?? 0)));
+}
+
+async function deliveryIntentIsUnpaid(client: Stripe, session: Stripe.Checkout.Session, quote: DeliveryIntentQuote) {
+  const intentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+  if (!intentId) return session.payment_intent == null;
+  const intent = await client.paymentIntents.retrieve(intentId);
+  return intent.id === intentId && intent.status === "canceled" && intent.amount_received === 0 &&
+    intent.currency === "gbp" && intent.amount === (quote.cardDuePence ?? quote.amountPence) &&
+    deliveryIntentMatchesQuote(intent, quote);
+}
+
 async function closeDeliveryFromProvider(ctx: any, id: any, sessionId: string, reason: "failed" | "expired"): Promise<boolean> {
   const context: any = await ctx.runQuery(internal.rentalDeliveryState.quoteContext, { id });
   const quote = context?.quote;
   if (!quote || quote.checkoutSessionId !== sessionId || !quote.acceptedAt || quote.status !== "checkout_open") return false;
-  const session = await stripe().checkout.sessions.retrieve(sessionId);
+  const client = stripe();
+  const session = await client.checkout.sessions.retrieve(sessionId);
   if (!deliverySessionMatches(session, quote, sessionId)) return false;
   if (session.status === "complete" && session.payment_status === "paid") {
     await ctx.runAction((internal as any).rentalDelivery.finalizePaid, { id, sessionId });
@@ -262,13 +315,13 @@ async function closeDeliveryFromProvider(ctx: any, id: any, sessionId: string, r
   }
   const expectedStatus = reason === "expired" ? "expired" : "complete";
   if (session.status !== expectedStatus || session.payment_status !== "unpaid") return false;
-  if (reason === "expired") return await ctx.runMutation(internal.rentalDeliveryState.expire, { id, sessionId });
+  if (reason === "expired")
+    return await deliveryIntentIsUnpaid(client, session, quote) && await ctx.runMutation(internal.rentalDeliveryState.expire, { id, sessionId });
   const paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
   if (!paymentIntentId) return false;
-  const intent = await stripe().paymentIntents.retrieve(paymentIntentId);
+  if (!await deliveryIntentIsUnpaid(client, session, quote)) return false;
   const amount = quote.cardDuePence ?? quote.amountPence;
-  if (intent.id !== paymentIntentId || intent.status !== "canceled" || intent.amount !== amount || intent.amount_received !== 0 || intent.currency !== "gbp") return false;
-  const refreshed = await stripe().checkout.sessions.retrieve(sessionId);
+  const refreshed = await client.checkout.sessions.retrieve(sessionId);
   const refreshedIntent = typeof refreshed.payment_intent === "string" ? refreshed.payment_intent : refreshed.payment_intent?.id;
   if (!deliverySessionMatches(refreshed, quote, sessionId) || refreshed.status !== "complete" || refreshed.payment_status !== "unpaid" || refreshedIntent !== paymentIntentId) return false;
   return await ctx.runMutation(internal.rentalDeliveryState.markFailed, { id, sessionId, evidence: { paymentIntentId, amountPence: amount, checkedAt: Date.now() } });
@@ -292,6 +345,7 @@ async function recoverQuotePaymentWithEvidence(ctx: any, id: any): Promise<{ sta
     if (!quote || !quote.acceptedAt || !quote.checkoutParams || !quote.checkoutExpiresAt) throw Error("This delivery payment has no recoverable checkout.");
     if (quote.status === "paid") return { status: "paid" };
     if (quote.status === "expired") return { status: "expired" };
+    if (quote.status === "failed") return { status: "failed" };
     if (!["creating_checkout", "checkout_open"].includes(quote.status)) throw Error("This delivery payment is closed.");
     const client = stripe();
     let sessionId = quote.checkoutSessionId;
@@ -306,7 +360,7 @@ async function recoverQuotePaymentWithEvidence(ctx: any, id: any): Promise<{ sta
     const cardDuePence = quote.cardDuePence ?? quote.amountPence;
     if (session.id !== sessionId || session.mode !== "payment" || session.currency !== "gbp" || session.amount_total !== cardDuePence || session.metadata?.rentalDeliveryQuoteId !== String(id) || session.metadata?.bookingId !== String(quote.bookingId) || session.metadata?.purpose !== "rental_delivery" || session.metadata?.cardDuePence !== String(cardDuePence) || session.metadata?.creditAppliedPence !== String(quote.creditAppliedPence ?? 0)) return { status: "needs_review" };
     if (session.status === "open" && (quote.checkoutExpiresAt ?? 0) > Date.now()) {
-      const url = approvedStripeCheckoutUrl(session.url);
+      const url = approvedStripeCheckoutUrl(session.url, session.id);
       if (!url) return { status: "needs_review" };
       await ctx.runMutation(internal.rentalDeliveryState.bindRecoveredSession, { id, sessionId });
       try {
@@ -315,6 +369,7 @@ async function recoverQuotePaymentWithEvidence(ctx: any, id: any): Promise<{ sta
         await closeStaleDeliverySession(ctx, id, sessionId);
         throw error;
       }
+      if (quote.paymentReviewRequired) return { status: "needs_review" };
       return { status: "open" };
     }
     await ctx.runMutation(internal.rentalDeliveryState.bindRecoveredSession, { id, sessionId });
@@ -326,9 +381,11 @@ async function recoverQuotePaymentWithEvidence(ctx: any, id: any): Promise<{ sta
     if (session.status === "open" && (quote.checkoutExpiresAt ?? 0) <= Date.now()) {
       try { await client.checkout.sessions.expire(sessionId); } catch {}
     }
-    if (await closeDeliveryFromProvider(ctx, id, sessionId, "expired")) return { status: "expired" };
+    const closure = session.status === "complete" && session.payment_status === "unpaid" ? "failed" : "expired";
+    if (await closeDeliveryFromProvider(ctx, id, sessionId, closure)) return { status: closure };
     const updated: any = await ctx.runQuery(internal.rentalDeliveryState.quoteContext, { id });
     if (updated?.quote?.status === "paid" && updated.quote.checkoutSessionId === sessionId) return { status: "paid" };
+    if (updated?.quote?.status === closure && updated.quote.checkoutSessionId === sessionId) return { status: closure };
     return { status: "processing" };
 }
 
@@ -396,6 +453,7 @@ export const reconcile = internalAction({
             }
           }
           if (session.status === "complete" && session.payment_status === "paid") await ctx.runAction((internal as any).rentalDelivery.finalizePaid, { id: quote._id, sessionId: session.id });
+          else if (session.status === "complete" && session.payment_status === "unpaid") await closeDeliveryFromProvider(ctx, quote._id, session.id, "failed");
           else if (session.status === "expired") await closeDeliveryFromProvider(ctx, quote._id, session.id, "expired");
           completed++;
           continue;

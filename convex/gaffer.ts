@@ -8,42 +8,52 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import { BOT_MODEL_DEFAULT, BOT_PROVIDER_ROUTING } from "./lib/botModel";
 import { verificationRecovery, verificationFollowUpMessage } from "./lib/gafferVerificationGuidance";
-import { addRequestedHandoverDetails, bookingRecovery, cancellationEligibilityRecovery, cancellationTimingFollowUp, combineBookingRecoveryAnswers, paymentFollowUpRecovery, paymentRecovery, recordedCourierCollection, recordedDeliveryTiming, recordedPickupForStatusQuestion, recordedReturnForStatusQuestion } from "./lib/gafferBookingGuidance";
+import { addRequestedHandoverDetails, bookingNeedsVerificationBeforePickup, bookingRecovery, cancellationCreditStatusRecovery, cancellationEligibilityRecovery, cancellationTimingFollowUp, combineBookingRecoveryAnswers, paymentFollowUpRecovery, paymentRecovery, recordedCourierCollection, recordedDeliveryTiming, recordedPickupForStatusQuestion, recordedReturnForStatusQuestion, rentalExtensionStatusRecovery, rentalPaymentStatusRecovery, rentalRefundStatusRecovery } from "./lib/gafferBookingGuidance";
 import { isPersonalReturnDueQuestion } from "../shared/gafferReturnIntent";
+import { suggestedRenterHandoverTime, suggestedRenterItemRequest, suggestedRenterStartDate, type RenterChatAction } from "../shared/renterChatAction";
+import { requestedGafferDeliveryLeg } from "../shared/gafferDeliveryQuote";
 import { stockReviewRecovery } from "../shared/gafferStockReview";
+import { cancellationStatusRecovery } from "../shared/gafferCancellationGuidance";
+import { gafferCheckoutDetailsHelp } from "../shared/gafferCheckoutDetails";
+import { missingRentalInvoice, rentalDocumentLibraryAction, requestedRentalDocument } from "../shared/gafferRentalDocuments";
 import { gafferDeliveryLegExplanation } from "../shared/gafferDeliveryLeg";
 import { explicitlyRequestsHuman, explicitlyRequestsRentalCancellation, explicitlyRequestsRentalRefund, requiresUrgentHumanReview, requiresImmediateNonCancellationReview, hasImmediateSafetyRisk } from "./lib/gafferHumanIntent";
 import { containsGafferHumanHandoffOffer, removeGafferHumanHandoffOffers } from "../shared/gafferHumanHandoff";
 import { catalogueRequestNeedsSelection, gafferCatalogIntent } from "./lib/gafferCatalogIntent";
-import { equipmentModelTokens, explicitEquipmentQuantityNearModel, normalizeEquipmentName } from "../shared/equipmentIdentity";
+import { equipmentModelTokens, explicitEquipmentQuantityNearModel, normalizeEquipmentName, relativeEquipmentQuantity } from "../shared/equipmentIdentity";
 import { faqsForSecurityPolicy, isCancellationProtectionEnabled } from "../shared/gafferPublicKnowledge";
-import { gafferPickupDisclosureInstruction } from "../shared/pickupLocation";
+import { gafferPickupDisclosureInstruction, TRAFALGAR_PICKUP_AREA } from "../shared/pickupLocation";
 import { quote } from "./lib/pricing";
+import { formatGbp } from "../src/lib/pricing";
 import { sameDayRentalFeePence } from "../shared/sameDayRentalFee";
 import { rentalPricingDays } from "../shared/rentalDuration";
 import { bestBenefit, memberRentalBenefitCandidates } from "../shared/rentalBenefits";
 import { weekendDays } from "../shared/membership";
-import { dayMs } from "../src/lib/dates";
+import { dayMs, londonDateIso } from "../src/lib/dates";
 import { rentalEnquiryWindow } from "../src/lib/rentalEnquiryWindow";
 import { alternativeBudgetNeedsBasis } from "../shared/gafferEmailQuote";
 import { originalReturnDeadlineNote, plannerAlternativeCards, plannerClarificationQuestion, plannerServiceUrl, readPlannerResponse, shouldRunRentalPlanner } from "./lib/gafferRentalPlanner";
-import { eligibleGafferSuggestion, GAFFER_SUGGESTED_ACTIONS, multipleGafferRentalChanges, requestsReturnCollection } from "./lib/gafferSuggestedAction";
+import { clarifiedRentalChange, eligibleGafferSuggestion, GAFFER_SUGGESTED_ACTIONS, multipleGafferRentalChanges, RENTAL_CHANGE_CLARIFICATION, requestsReturnCollection } from "./lib/gafferSuggestedAction";
 
-import { hasExplicitExtensionDate, parseRentalExtensionIntent, rentalExtensionItemSelection } from "../shared/rentalExtensionConversation";
+import { clarifyExtensionReturnClock, extensionReturnClock, hasExplicitExtensionDate, parseRentalExtensionIntent, rentalExtensionItemSelection, revisedExtensionDateRequest } from "../shared/rentalExtensionConversation";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, CARD_HOLD_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy, hasCashDepositPolicy, isImmediateClaimSecurityPolicy, isScaledImmediateClaimSecurityPolicy, isSetupIntentSecurityPolicy } from "../shared/rentalSecurity";
 
 function currentFaqFacts(hours: string) {
-  const currentImmediateClaimTerms = process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED === "true";
+  const securityPolicyVersion = currentRentalSecurityPolicy(process.env);
+  const currentImmediateClaimTerms = isImmediateClaimSecurityPolicy(securityPolicyVersion);
+  const setupIntentSecurityEnabled = isSetupIntentSecurityPolicy(securityPolicyVersion);
+  const assessmentSecurityEnabled = securityPolicyVersion === ASSESSMENT_SECURITY_POLICY_VERSION;
   const faqs = faqsForSecurityPolicy({
-    setupIntentSecurityEnabled: currentImmediateClaimTerms,
-    immediateClaimCapScaled: currentImmediateClaimTerms,
-    cardHoldSecurityEnabled: process.env.CARD_HOLD_SECURITY_POLICY_ENABLED === "true",
-    assessmentSecurityEnabled: process.env.ASSESSMENT_SECURITY_POLICY_ENABLED === "true",
-    cancellationProtectionEnabled: isCancellationProtectionEnabled({ cancellationProtectionEnabled: process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true", assessmentSecurityEnabled: process.env.ASSESSMENT_SECURITY_POLICY_ENABLED === "true" }),
+    setupIntentSecurityEnabled,
+    immediateClaimCapScaled: isScaledImmediateClaimSecurityPolicy(securityPolicyVersion),
+    cardHoldSecurityEnabled: securityPolicyVersion === CARD_HOLD_SECURITY_POLICY_VERSION,
+    assessmentSecurityEnabled,
+    cancellationProtectionEnabled: isCancellationProtectionEnabled({ cancellationProtectionEnabled: process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true", assessmentSecurityEnabled }),
     cancellationPolicyEnabled: currentImmediateClaimTerms,
     inclusiveSevenDayCancellationBoundary: currentImmediateClaimTerms,
     lessThan48HourCancellationBoundary: currentImmediateClaimTerms,
     companyCancellationForAnyReasonEnabled: currentImmediateClaimTerms,
-    refundableDepositEnabled: process.env.ASSESSMENT_SECURITY_POLICY_ENABLED === "true" || process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED === "true",
+    refundableDepositEnabled: hasCashDepositPolicy(securityPolicyVersion),
   });
   return faqs.map((faq) => {
     const answer = currentImmediateClaimTerms && faq.q === "How do cancellations work?"
@@ -55,6 +65,15 @@ function currentFaqFacts(hours: string) {
   });
 }
 
+function asksWhetherDbCinemaSetsUpEquipment(text: string) {
+  if (!/\b(?:set\s*up|setup|install(?:ed|ation)?|assembl(?:e|ed|y)|rig(?:ged|ging)?|operate|operation)\b/i.test(text)) return false;
+  const asksTeam = /\b(?:do|does|can|could|will|would)\s+(?:you|your team|your staff|staff|the team|db\s*cinema|delivery|the delivery team|courier|the courier)\b/i.test(text);
+  const asksForService = /\b(?:can|could|would)\s+(?:i|we)\s+(?:have|request)\b.{0,60}\b(?:set\s*up|setup|install(?:ed|ation)?|assembl(?:e|ed)|rig(?:ged)?)\b/i.test(text);
+  const asksWhetherIncluded = /\b(?:is|are)\b.{0,36}\b(?:set\s*up|setup|install(?:ation)?|assembl(?:y|ed)|rigging|operation)\b.{0,36}\b(?:included|provided|available|part of|offered?)\b/i.test(text)
+    || /\b(?:set\s*up|setup|install(?:ation)?|assembl(?:y|ed)|rigging|operation)\b.{0,36}\b(?:included|provided|available|part of|offered?)\b/i.test(text);
+  return asksTeam || asksForService || asksWhetherIncluded;
+}
+
 function londonToday() {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Europe/London",
@@ -64,6 +83,36 @@ function londonToday() {
   }).formatToParts(new Date());
   const part = (type: string) => parts.find((value) => value.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+const equipmentAdditionRequest = /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:add|include)\s+([^.!?;\n]+)/i;
+const equipmentAdditionClarification = /^(?:Which (?:(?:battery model|item) and which rental day do you mean|rental date do you need it for)\?|I couldn’t (?:match that date to your current rental|find an exact listing for that model)\.)/;
+const equipmentAdditionCatalogueUnavailable = "I couldn’t check the catalogue just now. Say ‘try again’ to check this equipment and date again.";
+
+function isEquipmentAdditionRequest(text: string) {
+  const item = equipmentAdditionRequest.exec(text)?.[1];
+  return !!item && (/\b(?:batter(?:y|ies)|chargers?|accessor(?:y|ies)|equipment|items?|kit|gear|cameras?|lenses?|lights?|microphones?|tripods?|monitors?)\b/i.test(item)
+    || equipmentModelTokens(item.replace(/\b(?:for|on|to|during)\b.*$/i, "")).length > 0);
+}
+
+function exactEquipmentAdditionModel(text: string) {
+  const name = text.trim().replace(/^(?:a|an|one|the)\s+/i, "");
+  if (!/^[a-z0-9 -]{2,64}$/i.test(name)
+    || /^(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s|\b(?:and|or|not|instead|maybe|different|another|for|with|on)\b/i.test(name)) return null;
+  const models = [...new Set(equipmentModelTokens(name))];
+  if (models.length !== 1) return null;
+  return { model: models[0], category: gafferCatalogIntent(`Which ${name} is in stock?`)?.category };
+}
+
+function equipmentAdditionDetails(text: string, today: string) {
+  const cleaned = text.trim().replace(/(?:\s+please)?[?.!]*$/i, "").trim();
+  const exactDate = /^(?:(?:(.*?)\s+)?(?:for|on)\s+)?(\d{4}-\d{2}-\d{2})$/i.exec(cleaned);
+  const name = exactDate ? exactDate[1] ?? "" : cleaned.replace(/\s+for (?:a|one) day$/i, "");
+  return {
+    item: exactEquipmentAdditionModel(name),
+    date: exactDate && exactDate[2] >= today ? dayMs(exactDate[2]) || null : null,
+    dateOnly: !!exactDate && !name,
+  };
 }
 
 function gafferAskedForExactTimes(cx: any, latestRenter: any) {
@@ -153,22 +202,58 @@ export const gafferReply = internalAction({
     let verificationRefresh: string | null = null;
     let latestRenter = [...cx.messages].reverse().find((message: any) => message.sender === "renter");
     const requestText = typeof latestRenter?.text === "string" ? latestRenter.text.trim() : "";
+    function deliveryDraftChoice(text: string) {
+      return /\b(?:what if|suppose|hypothetically|not|don['’]?t|never|no longer|without)\b/i.test(text) ? undefined : requestedGafferDeliveryLeg(text);
+    }
+    const suggestedDeliveryLegs = deliveryDraftChoice(requestText);
+    const hasDateDraft = !!suggestedRenterStartDate(requestText);
+    const datedStartRequest = hasDateDraft && (
+      /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|please\s+)(?:move|shift|change|reschedule)\s+(?:my|our|the|this)\s+(?:booking|rental)\s+so\s+it\s+(?:starts|begins)\s+on\s+\d/i.test(requestText) ||
+      /^(?:(?:i|we)\s+(?:want|need|would like)|(?:i|we)['’]d\s+like)\s+(?:my|our|the|this)\s+(?:booking|rental)\s+to\s+(?:start|begin)\s+on\s+\d/i.test(requestText) ||
+      /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|please\s+)(?:move|shift|change)\s+the\s+start(?:\s+date)?\s+of\s+(?:my|our|the|this)\s+(?:booking|rental)\s+to\s+\d/i.test(requestText)
+    );
+    function withDraftChoice(action: RenterChatAction, text = requestText): RenterChatAction {
+      if (action.kind === "items") {
+        const suggestedItemRequest = suggestedRenterItemRequest(text);
+        if (suggestedItemRequest) return { ...action, suggestedItemRequest };
+      }
+      if (action.kind === "delivery") {
+        const legs = deliveryDraftChoice(text);
+        if (legs) return { ...action, suggestedDeliveryLegs: legs };
+      }
+      if (action.kind === "dates") {
+        const date = suggestedRenterStartDate(text);
+        if (date && date >= londonDateIso()) return { ...action, suggestedStartDate: date };
+      }
+      if (action.kind === "handover") {
+        const time = suggestedRenterHandoverTime(text);
+        if (time) return { ...action, suggestedTime: time };
+      }
+      return action;
+    }
+    const deliveryRouteRequest = suggestedDeliveryLegs && /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?(?:get|have|request|book|arrange|quote|switch\s+(?:(?:my|our|the|this)\s+(?:rental|booking)\s+)?to)|(?:i|we)\s+(?:want|need|would like))\s+(?:a\s+)?(?:quote\s+for\s+)?(?:one[- ]way\s+delivery|delivery\s+only|round[- ]trip\s+delivery|delivery\s*(?:\+|and|&)\s*collection)(?:\s+quote)?(?:\s+please)?[?.!]*$/i.test(requestText);
     const simpleRentalAction = /^(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?(?:request|ask\s+for)\s+(?:a\s+)?(delivery\s+quote|refund|cancellation)\s*[?.!]*$/i.exec(requestText);
-    const actionKind = simpleRentalAction ? (/^delivery/i.test(simpleRentalAction[1]) ? "delivery" : /^refund/i.test(simpleRentalAction[1]) ? "refund" : "cancel")
+    const simpleDeliveryQuote = /^(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?(?:get|have)\s+(?:a\s+)?delivery\s+quote\s*[?.!]*$/i.test(requestText);
+    const deliveryEstimateRequest = /^(?:how\s+much|what)\s+would\s+(?:(?:one[- ]way|round[- ]trip)\s+)?delivery(?:\s+(?:and|&)\s+collection)?\s+cost(?:\s+for\s+(?:my|our|this|the)\s+(?:rental|booking))?\s*[?.!]*$/i.test(requestText);
+    const actionKind = simpleDeliveryQuote || deliveryRouteRequest || deliveryEstimateRequest ? "delivery" : simpleRentalAction ? (/^delivery/i.test(simpleRentalAction[1]) ? "delivery" : /^refund/i.test(simpleRentalAction[1]) ? "refund" : "cancel")
       : /^(?:(?:can|could|would)\s+you\s+(?:please\s+)?(?:give|send)\s+(?:me|us)|(?:i|we)\s+(?:want|need|would like))\s+(?:a\s+)?delivery\s+quote\s*[?.!]*$/i.test(requestText) ? "delivery"
       : /^(?:(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+)(?:have|get)\s+(?:my|our|the|this)\s+(?:rental|booking|equipment|kit|gear|order)\s+delivered(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "delivery"
+      : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:switch|change|move)\s+(?:(?:(?:my|our|the|this|it)\s+)?(?:rental|booking|equipment|kit|gear|order)\s+)?(?:(?:from\s+pickup\s+)?to\s+delivery|over\s+to\s+delivery)(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "delivery"
       : /^(?:(?:i|we)\s+(?:want|need|would like)\s+to\s+|(?:can|could|would)\s+(?:i|we|you)\s+(?:please\s+)?)(?:change|move|reschedule)\s+(?:my|our|the)\s+(?:rental|booking)\s+dates\s*[?.!]*$/i.test(requestText) ? "dates"
       : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:reschedule|move)\s+(?:my|our|the|this)\s+(?:rental|booking)(?:\s+dates?)?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "dates"
+      : datedStartRequest || hasDateDraft && /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:reschedule|move|change)\s+(?:my|our|the|this)\s+(?:rental|booking)(?:\s+dates?)?\s+(?:to|on)\s+\d/i.test(requestText) ? "dates"
       : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:reschedule|move|change)\s+(?:my|our|the|this)\s+(?:rental|booking)(?:\s+dates?)?\s+to\s+(?:(?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:\d{4}-\d{2}-\d{2}))(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "dates"
       : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:change|move)\s+(?:my|our|the)\s+dates(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "dates"
-      : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:change|swap|replace)\s+(?:an?\s+|my\s+|our\s+|the\s+)?(?:booked\s+)?(?:item|items|equipment|kit|gear)(?:\s+(?:in|on)\s+(?:my|our|the)\s+(?:rental|booking))?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "items"
+      : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:change|swap|replace)\s+(?:an?\s+|my\s+|our\s+|the\s+)?(?:booked\s+)?(?:items?|equipment|kit|gear|cameras?|lenses?|lights?|microphones?|tripods?|batter(?:y|ies)|chargers?|accessor(?:y|ies)|monitors?)(?:\s+(?:in|on)\s+(?:my|our|the)\s+(?:rental|booking))?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "items"
       : /^(?:(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+|please\s+)(?:change|swap|replace)\s+(?:my|our|the)\s+(?:camera|lens|light|microphone|tripod)(?:\s+(?:in|on)\s+(?:my|our|the)\s+(?:rental|booking))?(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "items"
+      : suggestedRenterItemRequest(requestText) ? "items"
       : /^(?:i|we)\s+(?:want|need|would like)\s+(?:a\s+)?refund\s*[?.!]*$/i.test(requestText) ? "refund"
       : /^(?:(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+)get\s+(?:my|our)\s+money\s+back(?:\s+please)?\s*[?.!]*$/i.test(requestText) ? "refund"
       : /^(?:(?:i|we)\s+(?:want|need|would like)\s+to\s+cancel\s+(?:my|our|the)\s+(?:rental|booking)|(?:can|could|may|would)\s+(?:i|we)\s+(?:please\s+)?cancel\s+(?:my|our|the|this)\s+(?:rental|booking|reservation)(?:\s+please)?)\s*[?.!]*$/i.test(requestText) ? "cancel" : null;
     const actionAvailable = bookingId && typeof cx.replyEvidence === "string" && actionKind && (actionKind === "refund" || actionKind === "cancel" ? ["confirmed", "active", "pending_verification", "pending_payment"].includes(cx.booking?.stage) : cx.booking?.stage === "confirmed") && (actionKind !== "delivery" || cx.booking?.fulfilment === "pickup");
     const requestEvidence = bookingId && typeof cx.replyEvidence === "string" && cx.replyEvidence
       ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : null;
+    const lockedChangeText = "Another rental change or review is in progress. Check the existing request in this rental chat before starting a new one.";
     const financialAction = actionKind === "refund" || actionKind === "cancel" ? actionKind : null;
     const cancelRequested = financialAction === "cancel" || explicitlyRequestsRentalCancellation(requestText, !!bookingId);
     const refundRequested = financialAction === "refund" || explicitlyRequestsRentalRefund(requestText);
@@ -177,7 +262,7 @@ export const gafferReply = internalAction({
     const reviewAction = reviewKind && requestEvidence && !cx.booking?.changeLocked && reviewStages.includes(cx.booking?.stage) && !hasImmediateSafetyRisk(requestText)
       ? { kind: reviewKind } : null;
     const canOfferReturnCollection = requestEvidence && ["confirmed", "active"].includes(cx.booking?.stage) && cx.booking?.returnCollectionEligible === true && !cx.booking?.changeLocked;
-    const returnCollectionReply = "You can request a return collection quote below. The team will review it. Your existing return arrangements have not changed.";
+    const returnCollectionReply = "Open the return collection quote request below and enter your collection postcode. The team will confirm the price. Your current return arrangements still apply.";
     if (latestRenter && requiresImmediateNonCancellationReview(latestRenter.text, !!bookingId)) {
       const message = latestRenter.text;
       const text = hasImmediateSafetyRisk(message)
@@ -194,8 +279,283 @@ export const gafferReply = internalAction({
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "I'll connect you with the team here.", handoff: true });
       return;
     }
+    const asksCancellationOptions = /^(?:(?:show\s+(?:me|us)|what\s+are|(?:can|could|may)\s+(?:i|we)\s+(?:please\s+)?(?:see|view|review))\s+(?:(?:my|our|the)\s+)?cancellation\s+options)(?:\s+for\s+(?:my|our|this|the)\s+(?:rental|booking))?\s*[?.!]*$/i.test(requestText);
+    if (asksCancellationOptions) {
+      const current = requestEvidence ? cx.booking : null;
+      const canReview = current && !current.changeLocked && !current.cancellation?.decisionPending &&
+        ["confirmed", "active", "pending_payment", "pending_verification"].includes(current.stage);
+      const text = canReview ? "Review the cancellation options below for this rental. Nothing has been cancelled or refunded."
+        : !bookingId ? "Open the chat for the rental to see its cancellation options."
+        : current?.cancellation?.decisionPending ? "A cancellation decision is already recorded. Check its update in this rental chat."
+        : current?.changeLocked ? lockedChangeText
+        : current?.stage === "cancelled" || current?.stage === "returned" ? "This rental is already closed. Check the rental chat for any refund or credit updates."
+        : "I can’t check the cancellation options for this rental right now. You can ask the team here.";
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text,
+        ...(canReview ? { meta: { renterAction: { kind: "cancel" } } } : {}), ...requestEvidence,
+      });
+      return;
+    }
+    const checkoutDetailsHelp = !bookingId && latestRenter ? gafferCheckoutDetailsHelp(latestRenter.text) : null;
+    if (checkoutDetailsHelp) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: checkoutDetailsHelp });
+      return;
+    }
+    const asksDepositRefund = /^(?:(?:has|was)\s+(?:my|our|the)\s+(?:refundable\s+|rental\s+)?deposit\s+(?:been\s+)?(?:refunded|returned)|(?:has|did)\s+(?:my|our|the)\s+(?:rental\s+)?deposit refund\s+(?:gone through|go through|been processed)|(?:where(?:'s| is)|what(?:'s| is) the status of)\s+(?:my|our|the)\s+(?:rental\s+)?deposit refund)(?:\s+yet)?\s*[?.!]*$/i.test(requestText);
+    if (asksDepositRefund) {
+      const { securityRefundAmountRecorded, securityRefundConfirmed } = requestEvidence ? cx.booking?.payment ?? {} : {};
+      const amount = securityRefundAmountRecorded;
+      const text = !bookingId ? "Open the chat for the rental so I can check its deposit refund."
+        : securityRefundConfirmed === true && typeof amount === "number" && amount > 0 && Number.isSafeInteger(Math.round(amount * 100))
+          ? `The ${formatGbp(amount)} deposit refund is recorded as processed. I can’t see when your bank posts it. Check the original payment method if it hasn’t appeared yet.`
+          : "I can’t confirm a completed deposit refund from this rental’s current record. The team can check it here. Please don’t send card or bank details in chat.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksLateFee = /^(?:was\s+i\s+charged\s+(?:a|the)\s+late fee|did\s+you\s+charge\s+me\s+(?:a|the)\s+late fee|what(?:'s| is| was)\s+(?:my|our|the)\s+late fee|has\s+(?:my|our|the)\s+late fee\s+been\s+(?:charged|paid|collected))\s*[?.!]*$/i.test(requestText);
+    if (asksLateFee) {
+      const {lateFee, lateFeeStatus} = requestEvidence ? cx.booking?.payment ?? {} : {};
+      const recordedAmount = typeof lateFee === "number" && lateFee > 0 && Number.isSafeInteger(Math.round(lateFee * 100));
+      const text = !bookingId ? "Open the chat for the rental so I can check its late fee."
+        : !requestEvidence ? "I can’t check the late fee from this rental’s current record."
+        : !recordedAmount ? "No late fee amount is recorded on this rental. If you see a charge, tell me the amount and date without sharing card details."
+        : `The recorded late fee is ${formatGbp(lateFee)}.${["charging", "processing"].includes(lateFeeStatus) ? " The payment is processing." : ""} I can’t confirm from this record alone whether it was collected. Check your return statement or tell me what you see in your banking app, without sharing card details.`;
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksDeliveryFee = /^(?:what(?:'s| is| was)\s+(?:my|our|the|this rental['’]s)\s+(?:recorded\s+)?delivery\s+(?:fee|cost|charge)|how\s+much\s+(?:is|was)\s+(?:my|our|the)\s+(?:recorded\s+)?delivery\s+(?:fee|cost|charge))\s*[?.!]*$/i.test(requestText);
+    if (asksDeliveryFee) {
+      const { fulfilment, delivery } = requestEvidence ? cx.booking ?? {} : {};
+      const fee = delivery?.recordedFee;
+      const text = !bookingId ? "Open the chat for the rental so I can check its recorded delivery fee."
+        : fulfilment === "pickup" ? "This rental is recorded as customer pickup. There’s no delivery fee recorded for the current fulfilment."
+        : fulfilment === "delivery" && typeof fee === "number" && fee >= 0 && Number.isSafeInteger(Math.round(fee * 100))
+          ? `This rental’s recorded delivery fee is ${formatGbp(fee)}. Check the rental’s payment history if you need to confirm a charge or refund.`
+          : "I can’t confirm the delivery fee from this rental’s current record. The team can check it here.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksRentalReference = /^(?:(?:what(?:'s| is)|where (?:do|can) (?:i|we) find)\s+(?:my|our|the|this)\s+(?:booking|rental|reservation)\s+reference(?: number)?|(?:can|could)\s+you\s+(?:show|tell)\s+(?:me|us)\s+(?:my|our|the|this)\s+(?:booking|rental|reservation)\s+reference(?: number)?)\s*[?.!]*$/i.test(requestText);
+    if (asksRentalReference) {
+      const suffix = requestEvidence && bookingId ? String(bookingId).slice(-8).toUpperCase() : "";
+      const text = /^[A-Z0-9]{8}$/.test(suffix)
+        ? `Your booking reference is DBC-${suffix}.`
+        : "Open the chat for the rental so I can check its booking reference.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksRentalTotal = /^(?:what(?:'s| is)\s+(?:my|our|the|this)\s+(?:rental|booking)\s+total|what(?:'s| is)\s+the\s+total\s+(?:for|of)\s+(?:my|our|this)\s+(?:rental|booking)|how\s+much\s+is\s+(?:my|our|this)\s+(?:rental|booking)\s+in\s+total)\s*[?.!]*$/i.test(requestText);
+    if (asksRentalTotal) {
+      const amount = requestEvidence ? cx.booking?.rentalPrice?.recordedAmountExcludingSecurity : null;
+      const text = !bookingId ? "Open the chat for the rental so I can check its recorded amount."
+        : typeof amount === "number" && amount >= 0 && Number.isSafeInteger(Math.round(amount * 100))
+          ? `This rental’s recorded amount is ${formatGbp(amount)}. It excludes refundable security and separate membership charges. To check your current balance, look at the payment and refund records in this rental.`
+          : "I can’t confirm the rental amount from the current record. The team can check this booking’s details.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksAdditionPayment = /^(?:(?:where(?:'s| is)|how (?:can|do) (?:i|we) (?:find|open))\s+(?:my|our|the)\s+(?:equipment addition|extra equipment|add[- ]on) payment link|(?:my|our|the)\s+(?:equipment addition|extra equipment|add[- ]on) payment link\s+(?:is missing|(?:has )?expired))\s*[?.!]*$/i.test(requestText);
+    if (asksAdditionPayment) {
+      const addition = requestEvidence ? cx.booking?.pendingItemAddition : null;
+      const text = addition?.paymentReviewRequired ? "Your equipment addition payment is being checked. Please don’t pay again while the team reviews it."
+        : addition?.status === "expired" || addition?.status === "awaiting_payment" && addition?.paymentExpired ? "The equipment addition payment link has expired. Ask the team here to check before trying to pay again."
+        : addition?.status === "awaiting_payment" ? "Open the current equipment addition in this rental chat to check whether payment is available. If it’s missing, ask the team here before trying to pay."
+        : addition?.status === "awaiting_acceptance" ? "Review the existing equipment addition quote in this rental chat before paying."
+        : !bookingId ? "Open the chat for the rental so I can check its equipment addition."
+        : !addition ? "There is no current equipment addition recorded for this rental. Ask the team here to check."
+        : "I can’t confirm a current payment request for this equipment addition. Ask the team in this rental chat to check before paying.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksDeliveryPayment = /^(?:(?:where(?:'s| is)|how (?:can|do) (?:i|we) (?:find|open))\s+(?:my|our|the)\s+delivery payment link|(?:my|our|the)\s+delivery payment link\s+(?:is missing|(?:has )?expired))\s*[?.!]*$/i.test(requestText);
+    if (asksDeliveryPayment) {
+      const state = requestEvidence ? cx.booking?.deliveryQuoteStatus : null;
+      const quoteId = (state === "open_payment" || state === "awaiting_acceptance") && typeof cx.booking?.deliveryQuoteId === "string"
+        ? cx.booking.deliveryQuoteId : null;
+      const text = state === "review" ? "Your delivery payment is being checked. Please don’t pay again while the team reviews it."
+        : state === "quote_conflict" ? "There’s more than one open delivery quote. Ask the team here which quote is current before paying."
+        : state === "expired" ? "The delivery quote has closed. Ask the team here for a fresh quote."
+        : state === "failed" ? "The delivery payment failed and this quote made no changes to your rental. Ask the team here for a fresh quote."
+        : state === "declined" ? "The delivery quote was declined. Ask the team here for a fresh quote if you still need delivery."
+        : state === "awaiting_acceptance" ? "Review and accept the current delivery quote in this rental chat before paying."
+        : state === "preparing_payment" ? "Your delivery payment is being prepared. Check the existing quote in this rental chat for the next step."
+        : state === "open_payment" ? "Open the current delivery quote in this rental chat to continue secure payment."
+        : state === "settled" ? "The delivery payment is confirmed. There’s nothing more to pay for that quote."
+        : state === "none" ? "There is no current delivery quote recorded for this rental. Ask the team here to check."
+        : !bookingId ? "Open the chat for the rental so I can check its delivery quote."
+        : "I can’t confirm a current delivery quote for this rental. Ask the team here to check before paying.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...(quoteId ? { meta: { kind: "delivery_quote", quoteId } } : {}), ...requestEvidence });
+      return;
+    }
+    const asksSwapStatus = /^(?:has|was|is|did)\s+(?:my|our|the)\s+(?:equipment|gear|item)\s+(?:swap|change|replacement)(?: request)?\s+(?:been\s+)?(?:approved|applied|accepted|confirmed|declined|go through|gone through)(?:\s+yet)?\s*[?.!]*$/i.test(requestText);
+    if (asksSwapStatus) {
+      const { stage, swapStatus } = requestEvidence ? cx.booking ?? {} : {};
+      const currentKit = "Your current kit still applies.";
+      const text = !bookingId ? "Open the chat for the rental so I can check its equipment change."
+        : stage === "cancelled" || stage === "returned" ? `This rental is recorded as ${stage}. Check its rental history for any past equipment changes.`
+        : swapStatus === "applied" ? "The equipment change was applied. Check the current kit in this rental."
+        : swapStatus === "refund_pending" ? "The equipment change was applied. The related refund is still pending. Check the current kit in this rental."
+        : swapStatus === "awaiting_acceptance" ? `The equipment change is waiting for you to accept it in this rental chat. ${currentKit}`
+        : swapStatus === "awaiting_payment" ? `The equipment change is awaiting payment. If you already paid, please don’t pay again. ${currentKit}`
+        : swapStatus === "accepted" ? `The equipment change was accepted and is being processed. ${currentKit}`
+        : swapStatus === "expired" ? `The equipment change has expired. ${currentKit}`
+        : swapStatus === "declined" || swapStatus === "withdrawn" ? `The equipment change was ${swapStatus}. ${currentKit}`
+        : swapStatus === "refunded" ? "The equipment change did not go through. Check the current kit in this rental."
+        : swapStatus === "none" ? "No equipment change is recorded for this rental."
+        : "I can’t confirm that the equipment change went through. Check the latest equipment update in this rental chat before relying on a replacement.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const scheduleStatusQuestion = /^(?:has|was|is|did)\s+(?:my|our|the)\s+(?:(pickup|return)\s+time\s+change|(?:rental |booking )?date change|reschedule)(?: request)?\s+(?:been\s+)?(?:approved|applied|accepted|declined|go through|gone through)(?:\s+yet)?\s*[?.!]*$/i.exec(requestText);
+    if (scheduleStatusQuestion) {
+      const handover = scheduleStatusQuestion[1]?.toLowerCase() as "pickup" | "return" | undefined;
+      const booking = requestEvidence ? cx.booking : null;
+      const request = booking?.scheduleRequests?.[handover ?? "dates"];
+      const change = handover ? `${handover} time change` : "date change";
+      const currentSchedule = handover ? `The current ${handover} time still applies.` : "The current dates still apply.";
+      const text = !bookingId ? `Open the chat for the rental so I can check its ${change}.`
+        : !booking?.scheduleRequests ? `I can’t check the ${change} from this rental’s current record.`
+        : booking.stage === "cancelled" || booking.stage === "returned" ? `This rental is recorded as ${booking.stage}. Check its rental history for any past changes.`
+        : request?.applied ? `Your ${change} was applied. Check the current item ${handover ? "times" : "dates"} in this rental for the schedule.`
+        : request?.status === "approved" ? `The team approved your request. The change hasn’t taken effect yet. ${currentSchedule}`
+        : request?.status === "declined" ? `Your ${change} was declined. ${currentSchedule}`
+        : request?.status === "pending" ? `Your ${change} is waiting for approval. ${currentSchedule}`
+        : `No ${change} is recorded for this rental. ${currentSchedule}`;
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksCourierStatus = /^(?:(?:has|have)\s+(?:my|our|the)\s+(?:courier|delivery)\s+been\s+(?:booked|confirmed|dispatched)|(?:is|was)\s+(?:my|our|the)\s+(?:courier|delivery)\s+(?:booked|confirmed|dispatched)|(?:do (?:i|we)|does (?:my|our) delivery)\s+have\s+(?:a\s+)?(?:courier\s+)?tracking number)(?:\s+yet)?\s*[?.!]*$/i.test(requestText);
+    if (asksCourierStatus) {
+      const { stage, fulfilment, deliveryQuoteStatus } = requestEvidence ? cx.booking ?? {} : {};
+      let text = "I can’t confirm a courier booking or tracking number from the current rental record.";
+      if (!bookingId) text = "Open the chat for the rental so I can check its recorded delivery status.";
+      else if (stage === "cancelled" || stage === "returned") text = `This rental is recorded as ${stage}. There is no upcoming delivery for it.`;
+      else if (fulfilment === "delivery" && deliveryQuoteStatus === "review") text = "The delivery payment is still being checked. Please don’t pay again. Ask the team here to confirm the courier arrangements.";
+      else if (fulfilment === "delivery") text = "Delivery is recorded for this rental. I can’t confirm a courier booking or tracking number from its current record. Check this rental chat for any courier update.";
+      else if (fulfilment === "pickup") {
+        const quoteUpdate = deliveryQuoteStatus === "review" ? "The delivery payment is still being checked. Please don’t pay again."
+          : deliveryQuoteStatus === "quote_conflict" ? "There’s more than one open delivery quote. Ask the team to check which one is current."
+          : deliveryQuoteStatus === "open_payment" ? "The delivery quote is awaiting payment."
+          : deliveryQuoteStatus === "awaiting_acceptance" ? "The delivery quote is awaiting acceptance."
+          : deliveryQuoteStatus === "preparing_payment" ? "Payment for the delivery quote is being prepared."
+          : deliveryQuoteStatus === "expired" ? "The delivery quote has expired."
+          : deliveryQuoteStatus === "failed" ? "The delivery payment failed."
+          : "";
+        text = quoteUpdate ? `${quoteUpdate} Pickup remains the recorded plan.` : "Pickup is the recorded plan for this rental. I can’t confirm a courier booking.";
+      }
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const savedCardQuestion = /^(?:(?:did|have)\s+you\s+(?:charge|charged|hold|held)\s+(?:my|our|the)\s+saved[- ]card\s+(?:allowance|limit)|(?:is|was)\s+(?:my|our|the)\s+saved[- ]card\s+(?:allowance|limit)\s+(?:charged|held)|what(?:'s| is)\s+(?:my|our|the)\s+saved[- ]card\s+(?:allowance|limit))\s*[?.!]*$/i.test(requestText);
+    if (savedCardQuestion) {
+      const { securityPolicyVersion, savedCardLimit } = (requestEvidence && cx.booking?.payment) || {};
+      const text = isSetupIntentSecurityPolicy(securityPolicyVersion) && typeof savedCardLimit === "number" && savedCardLimit >= 0 && Number.isSafeInteger(Math.round(savedCardLimit * 100))
+        ? `The recorded ${formatGbp(savedCardLimit)} saved-card allowance is a future claim limit, not a charge or hold. I can’t confirm what your bank shows. If there’s a transaction you don’t recognise, tell me the amount and date here without sharing card details.`
+        : "I can’t confirm a saved-card allowance from this rental’s current record. If you see a charge or hold you don’t recognise, tell me the amount and date without sharing card details.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksHandoverContact = /^(?:what(?:'s| is)\s+(?:leo['’]s|the (?:pickup|collection|return|handover))\s+(?:phone\s+|contact\s+)?number|who\s+(?:do|can|should)\s+(?:i|we)\s+(?:call|contact)\s+for\s+(?:pickup|collection|return|handover))\s*[?.!]*$/i.test(requestText);
+    if (asksHandoverContact) {
+      const { stage } = cx.booking ?? {};
+      const text = requestEvidence && typeof cx.handoverPhone === "string" && cx.handoverPhone
+        ? `You can call Leo on ${cx.handoverPhone} for handover. Please keep any booking updates in this rental chat.`
+        : requestEvidence && (stage === "cancelled" || stage === "returned")
+          ? "There is no upcoming handover for this rental. Keep any questions about it in this rental chat."
+          : "Leo’s handover number appears in the rental chat after payment, verification and booking confirmation. You can message us here in the meantime.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const asksPickupLocation = /^(?:where\s+(?:(?:do|can|should)\s+(?:i|we)\s+(?:collect|pick up)(?:\s+(?:it|the (?:gear|kit|equipment)|my (?:hire|rental|booking)))?|is\s+(?:my|our|the)\s+(?:pickup|collection|meeting point))|what(?:'s| is)\s+(?:my|our|the)\s+(?:pickup|collection)\s+(?:address|location|postcode))\s*[?.!]*$/i.test(requestText);
+    const asksReturnLocation = /^(?:where\s+(?:(?:do|can|should)\s+(?:i|we)\s+(?:return|drop[ -]?off|bring back)(?:\s+(?:it|the (?:gear|kit|equipment)|my (?:hire|rental|booking)))?|is\s+(?:my|our|the)\s+(?:return|drop[ -]?off)\s+(?:address|location|postcode|meeting point))|what(?:'s| is)\s+(?:my|our|the)\s+(?:return|drop[ -]?off)\s+(?:address|location|postcode))\s*[?.!]*$/i.test(requestText);
+    if (asksPickupLocation || asksReturnLocation) {
+      const { stage, fulfilment, delivery } = cx.booking ?? {};
+      const inPerson = fulfilment === "pickup" || asksReturnLocation && fulfilment === "delivery" && delivery?.legs === "one_way";
+      const handover = asksReturnLocation ? "return" : "pickup";
+      const text = requestEvidence && (stage === "cancelled" || stage === "returned")
+        ? `This rental is recorded as ${stage}. There is no upcoming ${handover} for it.`
+        : requestEvidence && fulfilment === "delivery" && !inPerson
+          ? asksReturnLocation && delivery?.legs === "round_trip"
+            ? "Courier return collection is recorded for this rental. Check this rental chat for the collection details."
+            : "This rental is recorded as delivery. Check this rental chat for your handover details."
+          : requestEvidence && inPerson && typeof cx.location === "string" && cx.location
+            ? `${asksReturnLocation ? "Return your rental" : "Collect your rental"} at ${cx.location}.`
+            : `In-person ${handover} is in ${TRAFALGAR_PICKUP_AREA}. The exact meeting point is available in your rental after payment, verification and booking confirmation.`;
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
+    const needsEquipmentPhotoIdentification = /\b(?:from|in|shown in|based on|using)\s+(?:(?:this|the|my|a)\s+)?(?:attached\s+)?(?:photo|image|picture)\b/i.test(requestText) &&
+      /\b(?:identif(?:y|ication)|what\s+(?:(?:brand|model|camera|lens|equipment)\b|(?:this|that|it)\s+is\b)|which\s+(?:brand|model|camera|lens)\b|(?:rent|hire|book|quote)\b.{0,50}\b(?:camera|lens|kit|gear|equipment|tripod|light))\b/i.test(requestText) &&
+      !/\b(?:id|identity|passport|licence|verification|profile|damage|damaged|broken|missing)\b/i.test(requestText);
+    if (needsEquipmentPhotoIdentification) {
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text: "Please type the brand and model from the equipment label so I can check the catalogue. I can’t identify an exact rental item from a photo here.",
+      });
+      return;
+    }
+    const asksReturnStatus = /^(?:(?:has|have)\s+(?:my|our|the|this)\s+(?:rental|booking|equipment|kit|gear)\s+been\s+(?:marked (?:as )?returned|recorded (?:as )?returned|checked in)|(?:is|was)\s+(?:my|our|the|this)\s+(?:rental|booking)\s+marked (?:as )?returned|did\s+you\s+(?:record|log)\s+(?:my|our|the)\s+return)\s*(?:yet\s*)?[?.!]*$/i.test(requestText);
+    if (asksReturnStatus) {
+      const { stage, returnStatementIssued } = requestEvidence ? cx.booking ?? {} : {};
+      const text = !bookingId ? "Open the chat for the rental so I can check whether its return has been recorded."
+        : !stage ? "I can’t confirm the return status from this rental’s current record."
+        : stage === "returned" ? returnStatementIssued
+          ? `This rental is marked returned. Its return statement is available in Invoices.\n\n${rentalDocumentLibraryAction()}`
+          : "This rental is marked returned. A return statement is not yet recorded for it."
+        : stage === "cancelled" ? "This rental is marked cancelled. There is no completed return in its current record."
+        : "There is no completed return in this rental’s current record. If you already dropped off the equipment, tell us here when you returned it so we can check.";
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text, ...requestEvidence, offerReturnDownload: stage === "returned" && returnStatementIssued === true,
+      });
+      return;
+    }
+    const rentalDocument = requestedRentalDocument(requestText);
+    if (rentalDocument) {
+      const missingInvoiceHelp = bookingId && rentalDocument === "invoice" && missingRentalInvoice(requestText) &&
+        !["pending_payment", "pending_verification"].includes(cx.booking?.stage);
+      const text = !bookingId
+        ? "Open Invoices in your account to find documents for your rentals."
+        : rentalDocument === "return"
+          ? cx.booking?.returnStatementIssued ? "Your return statement is ready in Invoices." : "A return statement isn’t available for this rental yet. It will appear in Invoices once the return has been recorded and the statement is issued."
+          : ["pending_payment", "pending_verification"].includes(cx.booking?.stage) ? "This rental’s invoice will be available after payment and booking confirmation. Open Invoices to view any documents already issued."
+            : "Open Invoices to view any documents issued for this rental.";
+      const missingHelp = missingInvoiceHelp ? " If this rental’s invoice is missing or won’t open, tell me what you see so we can check the record." : "";
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text: text + missingHelp + "\n\n" + rentalDocumentLibraryAction(), ...requestEvidence,
+        offerReturnDownload: rentalDocument === "return" && !!requestEvidence && cx.booking?.returnStatementIssued === true,
+        offerInvoiceDownload: rentalDocument === "invoice" && !!requestEvidence && !missingInvoiceHelp,
+      });
+      return;
+    }
+    if (latestRenter && asksWhetherDbCinemaSetsUpEquipment(requestText)) {
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId,
+        bookingId,
+        generation: cx.gafferGeneration,
+        replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text: "DB Cinema transports the equipment but does not set it up, assemble, install, rig or operate it. Setup and operation are the renter’s responsibility.",
+      });
+      return;
+    }
+    const asksReturnCare = bookingId && ["confirmed", "active", "returned"].includes(cx.booking?.stage) &&
+      /\b(?:clean(?:ing)?|wipe(?:\s+down)?|wash)\b/i.test(requestText) &&
+      /\b(?:return(?:ing)?|drop[\s-]?off|bring(?:ing)?\s+back|give\s+back|equipment|gear|kit)\b/i.test(requestText) &&
+      !/\b(?:damage|damaged|crack(?:ed)?|broken|missing|stolen|lost|leak(?:ing)?|wet|issue|problem)\b/i.test(requestText);
+    if (asksReturnCare) {
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId,
+        bookingId,
+        generation: cx.gafferGeneration,
+        replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text: "No routine cleaning is needed before return. Pack each item securely in its supplied case. Routine dirt and minor removable marks are excluded from damage claims under your rental terms. If anything is damaged or missing, reply here and the team can help.",
+        meta: { kind: "return_care_guidance" },
+      });
+      return;
+    }
     if (requestEvidence && ["confirmed", "active"].includes(cx.booking?.stage) && multipleGafferRentalChanges(requestText)) {
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "Which change would you like me to help with first? Nothing has changed yet.", ...requestEvidence });
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: RENTAL_CHANGE_CLARIFICATION, ...requestEvidence });
       return;
     }
     if (canOfferReturnCollection && requestsReturnCollection(requestText)) {
@@ -206,8 +566,28 @@ export const gafferReply = internalAction({
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "Your rental already has a delivery option recorded. What would you like to change? Nothing has been changed or booked.", replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 });
       return;
     }
+    if (bookingId && requestEvidence && actionKind === "items" && cx.booking?.stage === "active") {
+      const offer = cx.booking.canRequestActiveReplacement;
+      const text = offer ? "Choose the equipment you need replaced. The team will review your request."
+        : cx.booking.changeLocked ? lockedChangeText
+        : "Tell me which equipment you need replaced so the team can check the handover.";
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text, ...(offer ? { meta: { renterAction: { kind: "replacement" } } } : {}), ...requestEvidence,
+      });
+      return;
+    }
     if (actionAvailable) {
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: actionKind === "items" ? "You can request an equipment change below. Choose what you want to change and the team will review it. Nothing has changed yet." : "You can review the available options below. Nothing has been submitted or changed.", meta: { renterAction: { kind: actionKind } }, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 });
+      if (cx.booking?.changeLocked && requestEvidence && (actionKind === "delivery" || actionKind === "dates" || actionKind === "items")) {
+        await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: lockedChangeText, ...requestEvidence });
+        return;
+      }
+      const text = actionKind === "delivery"
+        ? "Delivery is priced by postcode. Open the request below to enter yours and ask for a quote. Your pickup stays as booked until the change is confirmed."
+        : actionKind === "items"
+          ? "You can request an equipment change below. Choose what you want to change and the team will review it. Nothing has changed yet."
+          : "You can review the available options below. Nothing has been submitted or changed.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, meta: { renterAction: withDraftChoice({ kind: actionKind }) }, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 });
       return;
     }
     let precedingGafferText = "";
@@ -229,7 +609,87 @@ export const gafferReply = internalAction({
         }
       }
     }
-    let extensionIntent = latestRenter ? parseRentalExtensionIntent(latestRenter.text, precedingGafferText) : { requested: false, extraDays: null };
+    const selectedChange = clarifiedRentalChange(requestText, precedingRenterText, precedingGafferText);
+    if (requestEvidence && selectedChange) {
+      const action = !cx.booking?.changeLocked
+        ? eligibleGafferSuggestion("none", { bookingId, replyEvidence: cx.replyEvidence, renterText: selectedChange, booking: cx.booking })
+        : null;
+      if (action && action.kind !== "extension") {
+        await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "You can review the change you chose below. The team must approve it before your rental changes.", meta: { renterAction: withDraftChoice(action, selectedChange) }, ...requestEvidence });
+        return;
+      }
+      if (!action) {
+        await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "That change is currently unavailable for this rental. Your booking stays as it is.", ...requestEvidence });
+        return;
+      }
+    }
+    const addition = isEquipmentAdditionRequest(requestText);
+    const retryAddition = precedingGafferText === equipmentAdditionCatalogueUnavailable &&
+      /^(?:please\s+)?(?:try|check)\s+again(?:\s+please)?[?.!]*$/i.test(requestText) &&
+      isEquipmentAdditionRequest(precedingRenterText);
+    const additionFollowUp = equipmentAdditionClarification.test(precedingGafferText) &&
+      /^(?:\d{4}-\d{2}-\d{2}|(?:on|for)\s+\d{4}-\d{2}-\d{2})\b|\b(?:for|on)\s+\d{4}-\d{2}-\d{2}\b/i.test(requestText) &&
+      !/\b(?:cancel|refund|stop|no longer|changed my mind)\b/i.test(requestText);
+    if (bookingId && requestEvidence && latestRenter && (addition || additionFollowUp || retryAddition)) {
+      const today = londonToday();
+      const currentText = retryAddition ? precedingRenterText : requestText;
+      const current = equipmentAdditionDetails(currentText.replace(equipmentAdditionRequest, "$1"), today);
+      const previous = !addition && current.dateOnly
+        ? equipmentAdditionDetails(precedingRenterText.replace(equipmentAdditionRequest, "$1"), today)
+        : null;
+      const item = current.item ?? previous?.item;
+      const replyTo = messageId ?? cx.latestRenterId ?? undefined;
+      const post = { accountId, bookingId, generation: cx.gafferGeneration, replyTo, ...requestEvidence };
+      if (!["confirmed", "active"].includes(cx.booking?.stage) || cx.booking.changeLocked) {
+        await ctx.runMutation(internal.chat._postBot, { ...post, text: "Equipment additions are currently unavailable for this rental. Your booking stays as it is." });
+        return;
+      }
+      if (item && current.date) {
+        const date = current.date;
+        const withinRental = cx.booking.lineItemsComplete === true && Array.isArray(cx.booking.items) &&
+          cx.booking.items.some((line: any) => dayMs(line?.start) <= date && date <= dayMs(line?.end));
+        if (!withinRental) {
+          await ctx.runMutation(internal.chat._postBot, { ...post, text: "I couldn’t match that date to your current rental. Please give me an item and a date within your booking in YYYY-MM-DD format." });
+          return;
+        }
+        const result = await ctx.runQuery(internal.gafferCatalogue.lookup, { search: item.model, ...(item.category ? { category: item.category } : {}) }).catch(() => null);
+        if (!result) {
+          const text = addition ? equipmentAdditionCatalogueUnavailable
+            : "I couldn’t check the catalogue just now. Please try again with the model and rental date in one message.";
+          await ctx.runMutation(internal.chat._postBot, { ...post, text });
+          return;
+        }
+        if (result.listings.length) {
+          await ctx.runMutation(internal.chat._postBot, {
+            ...post,
+            text: "Choose the listing you’d like to add. The team will check stock and price before confirming any changes.",
+            meta: { catalogueItems: result.listings.map(({ listingId, title, slug, category, imageSources }) => ({
+              listingId, title, slug, category, imageSources, availability: "unchecked",
+              additionEnquiryDate: date,
+            })) },
+          });
+          return;
+        }
+        await ctx.runMutation(internal.chat._postBot, { ...post, text: "I couldn’t find an exact listing for that model. Try the model as it appears on the gear page, with the rental date in YYYY-MM-DD format." });
+        return;
+      }
+      const model = /\bbatter(?:y|ies)\b/i.test(addition ? requestText : precedingRenterText) ? "battery model" : "item";
+      const question = item ? "Which rental date do you need it for?" : `Which ${model} and which rental day do you mean?`;
+      await ctx.runMutation(internal.chat._postBot, { ...post, text: `${question} Please include the date in YYYY-MM-DD format. I can’t confirm availability or price for an equipment addition yet. The team must review and confirm it.` });
+      return;
+    }
+    const extensionStatus = rentalExtensionStatusRecovery(requestText, requestEvidence ? cx.booking : null, !!bookingId);
+    if (extensionStatus) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: extensionStatus, ...requestEvidence });
+      return;
+    }
+    let extensionIntent = latestRenter ? parseRentalExtensionIntent(selectedChange ?? latestRenter.text, precedingGafferText) : { requested: false, extraDays: null };
+    const revisedExtensionClockText = !extensionIntent.requested && latestRenter &&
+      /^(?:What exact return time should I check\?|I checked live availability for the extra days shown\.|I couldn’t confirm an extension for these dates\.)/i.test(precedingGafferText) &&
+      parseRentalExtensionIntent(precedingRenterText).requested
+      ? clarifyExtensionReturnClock(precedingRenterText, latestRenter.text)
+      : null;
+    if (revisedExtensionClockText) extensionIntent = parseRentalExtensionIntent(revisedExtensionClockText);
     if (bookingId && latestRenter && extensionIntent.requested && extensionIntent.extraDays === null && /\b(?:days?|nights?)\b/i.test(precedingGafferText) && /\bweeks?\b/i.test(precedingGafferText) && !/\b(?:days?|nights?|weeks?)\b/i.test(latestRenter.text) && parseRentalExtensionIntent(latestRenter.text, "How many extra days would you like?").extraDays !== null) {
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "Do you mean days or weeks? Nothing has changed yet.", ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
       return;
@@ -272,6 +732,17 @@ export const gafferReply = internalAction({
       }
     }
     let extensionDateRequestText: string | undefined;
+    if (!extensionIntent.requested && latestRenter && cx.booking && Array.isArray(cx.booking.items) &&
+        /^(?:I checked live availability for the extra days shown\.|I couldn’t confirm an extension for these dates\.)/i.test(precedingGafferText) &&
+        parseRentalExtensionIntent(revisedOfferScope).requested) {
+      const dateRevision = revisedExtensionDateRequest(latestRenter.text);
+      const previousSelection = rentalExtensionItemSelection(revisedOfferScope, cx.booking.items);
+      if (dateRevision && previousSelection.kind !== "clarify") {
+        extensionIntent = { requested: true, extraDays: null };
+        extensionDateRequestText = dateRevision;
+        revisedOfferDuration = true;
+      }
+    }
     if (!extensionIntent.requested && latestRenter && cx.booking && Array.isArray(cx.booking.items) &&
         /^(?:I checked live availability for the extra days shown\.|I couldn’t confirm an extension for these dates\.)/i.test(precedingGafferText) &&
         parseRentalExtensionIntent(revisedOfferScope).requested) {
@@ -337,11 +808,13 @@ export const gafferReply = internalAction({
         });
         return;
       }
-      if (cx.booking.pendingExtension) {
+      if (cx.booking.pendingExtension && cx.booking.pendingExtension.status !== "applied") {
         await ctx.runMutation(internal.chat._postBot, {
           accountId, bookingId, generation: cx.gafferGeneration, replyTo, ...replyEvidence,
           text: cx.booking.pendingExtension.ambiguous
             ? "I can’t confirm the current extension status. The team needs to check it; your rental dates have not changed."
+            : cx.booking.pendingExtension.paymentReviewRequired
+            ? "The team needs to check the earlier extension payment before preparing another one. Please don’t pay again while they check."
             : cx.booking.pendingExtension.lateOffer?.awaitingRenterAcceptance
             ? "The team has sent a late-return offer in this chat. Please review it; your rental dates have not changed, and any required payment must complete."
             : cx.booking.pendingExtension.lateOffer
@@ -384,11 +857,13 @@ export const gafferReply = internalAction({
         }
         const retainPreviousScope = revisedOfferDuration ||
           (durationOnly && (parseRentalExtensionIntent(precedingRenterText).requested || followedItemClarification));
+        const keptClock = revisedOfferDuration ? extensionReturnClock(revisedOfferScope) : null;
         offer = await ctx.runQuery((internal as any).rentalExtensions.gafferPreview, {
           accountId, bookingId,
           ...(extensionIntent.extraDays !== null ? { extraDays: extensionIntent.extraDays } : {}),
-          requestText: retainPreviousScope ? (revisedOfferDuration ? revisedOfferScope : precedingRenterText) : latestRenter.text,
-          ...(extensionDateRequestText ? { dateRequestText: extensionDateRequestText } : {}),
+          requestText: selectedChange ?? revisedExtensionClockText ?? (retainPreviousScope ? (revisedOfferDuration ? revisedOfferScope : precedingRenterText) : latestRenter.text),
+          ...(extensionDateRequestText || revisedOfferDuration ? { dateRequestText: extensionDateRequestText ?? latestRenter.text } : {}),
+          ...(keptClock?.kind === "exact" ? { requestedReturnTime: keptClock.time } : {}),
         });
       } catch {}
       if (!offer) {
@@ -399,6 +874,13 @@ export const gafferReply = internalAction({
         return;
       }
       if (offer.quoteStatus === "clarify") {
+        if (offer.clarificationReason === "return_time") {
+          await ctx.runMutation(internal.chat._postBot, {
+            accountId, bookingId, generation: cx.gafferGeneration, replyTo, ...replyEvidence,
+            text: "What exact return time should I check? Use London time, for example 18:00. Nothing has changed.",
+          });
+          return;
+        }
         if (offer.clarificationReason === "quantity") {
           await ctx.runMutation(internal.chat._postBot, {
             accountId, bookingId, generation: cx.gafferGeneration, replyTo, ...replyEvidence,
@@ -413,12 +895,15 @@ export const gafferReply = internalAction({
         });
         return;
       }
+      const returnClocks = new Set((offer.items ?? []).map((item: any) => item.returnTime ?? null));
+      const onlyReturnClock = returnClocks.size === 1 ? returnClocks.values().next().value : null;
+      const checkedClock = typeof onlyReturnClock === "string" ? ` I checked return at ${onlyReturnClock} London time.` : "";
       const text = offer.quoteStatus === "duration_required"
         ? "How many extra days would you like? I’ve shown your actual rental items and original return deadlines below. Nothing changes until the team approves your request."
         : offer.quoteStatus === "partial"
-          ? "I checked live availability for the extra days shown. This is an estimate; the return time can change the price. Unavailable items remain due at their original deadlines. Alternatives are suggestions. Your dates change only after team approval and any required payment."
+          ? `I checked live availability for the extra days shown.${checkedClock} This is an estimate; the return time can change the price. Unavailable items remain due at their original deadlines. Alternatives are suggestions. Your dates change only after team approval and any required payment.`
           : offer.quoteStatus === "available"
-            ? "I checked live availability for the extra days shown. This is an estimate; the return time can change the price. Items not included remain due at their original return times. Use the request control to see your final quote. Your dates change only after team approval and any required payment."
+            ? `I checked live availability for the extra days shown.${checkedClock} This is an estimate; the return time can change the price. Items not included remain due at their original return times. Use the request control to see your final quote. Your dates change only after team approval and any required payment.`
             : "I couldn’t confirm an extension for these dates. Unavailable items remain due at their original deadlines. Any alternatives shown are suggestions only; your rental changes only after team approval and any required payment.";
       await ctx.runMutation(internal.chat._postBot, {
         accountId, bookingId, generation: cx.gafferGeneration, replyTo, ...replyEvidence,
@@ -428,7 +913,7 @@ export const gafferReply = internalAction({
       return;
     }
     const verificationThreadMessage = () => verificationFollowUpMessage(cx.messages.map((message: any) => ({ role: message.sender === "renter" ? "user" : message.sender === "bot" ? "assistant" : message.sender === "owner" ? "owner" : "system", content: String(message.text ?? "") })));
-    if (bookingId && latestRenter && !cx.booking?.stockReviewPending && /\b(verif(?:y|ied|ication)|didit|identity|selfie|proof of address|upload(?:ed|ing|s)?|(?:my|our)\s+id)\b/i.test(verificationThreadMessage())) {
+    if (bookingId && latestRenter && !cx.booking?.stockReviewPending && !cx.booking?.verification?.windowClosed && /\b(verif(?:y|ied|ication)|didit|identity|selfie|proof of address|upload(?:ed|ing|s)?|(?:my|our)\s+id)\b/i.test(verificationThreadMessage())) {
       try {
         const result = await ctx.runAction(internal.didit.refreshForGaffer, {accountId, bookingId});
         verificationRefresh = result.status;
@@ -448,12 +933,52 @@ export const gafferReply = internalAction({
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "You can check this rental’s current verification status here. Please don’t send ID documents in chat.", meta: { renterAction: { kind: "verification" } }, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 });
       return;
     }
+    const balanceRequest = requestText.toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ")
+      .replace(/[?.!]+$/, "").replace(/ (?:right now|now|please)$/, "");
+    const balanceQuestion = /^what(?:'s| is) (?:my|our) (?:account )?credit(?: balance)?$/.test(balanceRequest) ||
+      /^how much (?:account )?credit (?:do (?:i|we) have(?: (?:left|available))?|is (?:left|available)(?: (?:for me|for us|in (?:my|our) account))?)$/.test(balanceRequest) ||
+      /^(?:do (?:i|we) have|is there) any (?:account )?credit(?: (?:left|available|in (?:my|our) account))?$/.test(balanceRequest) ||
+      /^(?:can|could) you (?:please )?(?:check|show(?: me| us)?|confirm|tell (?:me|us)) (?:my|our) (?:account )?credit(?: balance)?$/.test(balanceRequest);
+    const creditExpiryQuestion = /^when (?:does|will) (?:my|our) (?:available )?account credit expire$/.test(balanceRequest) ||
+      /^(?:what(?:'s| is) (?:the )?|when is the )expir(?:y|ation) date (?:for|of|on) (?:my|our) (?:available )?account credit$/.test(balanceRequest);
+    if (balanceQuestion || creditExpiryQuestion) {
+      const evidence = typeof cx.replyEvidence === "string" && cx.replyEvidence ? cx.replyEvidence : null;
+      const balance = cx.accountCredit?.available;
+      const hasBalance = evidence && cx.accountCredit?.status !== "unavailable" && cx.accountCredit?.currency === "GBP" &&
+        typeof balance === "number" && balance >= 0 && Number.isSafeInteger(Math.round(balance * 100));
+      const expiry = cx.accountCredit?.earliestExpiryAt;
+      const expiryDate = typeof expiry === "number" && Number.isFinite(new Date(expiry).getTime())
+        ? new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "Europe/London" }).format(expiry)
+        : null;
+      let text = "I can’t confirm your account credit balance right now. Please try again shortly.";
+      let answerComplete = Boolean(hasBalance);
+      if (creditExpiryQuestion) {
+        answerComplete = Boolean(hasBalance && (balance === 0 || expiryDate));
+        if (hasBalance && balance === 0) text = "You don’t have any available account credit right now.";
+        else if (hasBalance && expiryDate) text = `Your earliest available account credit expires on ${expiryDate}. You can check the expiry dates for your other credits in your account.`;
+        else text = "I can’t confirm when your available account credit expires right now. Check your account credit history or try again shortly.";
+      } else if (hasBalance) {
+        text = `You have ${formatGbp(balance)} in available account credit.${balance > 0 ? " Select Use account credit at checkout to see how much can be applied." : ""}`;
+      }
+      await ctx.runMutation(internal.chat._postBot, {
+        accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined,
+        text,
+        ...(evidence ? { replyEvidence: evidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}),
+        ...(answerComplete ? { answerComplete: true } : {}),
+      });
+      return;
+    }
     const statusRecovery = bookingId && latestRenter ? bookingRecovery(latestRenter.text, cx.booking) : null;
     const verificationAnswer = bookingId && latestRenter ? verificationRecovery(verificationMessage, cx.booking?.verification) : null;
     const bookingAnswers = combineBookingRecoveryAnswers(
-      bookingId && latestRenter ? paymentFollowUpRecovery(cx.messages, cx.booking) ?? paymentRecovery(latestRenter.text, cx.booking) : null,
+      latestRenter ? (bookingId ? paymentFollowUpRecovery(cx.messages, cx.booking) : null)
+        ?? paymentRecovery(latestRenter.text, bookingId ? cx.booking : null) : null,
+      latestRenter ? rentalPaymentStatusRecovery(latestRenter.text, requestEvidence ? cx.booking : null, !!bookingId) : null,
       verificationAnswer,
       statusRecovery,
+      latestRenter ? rentalRefundStatusRecovery(latestRenter.text, requestEvidence ? cx.booking : null, !!bookingId) : null,
+      latestRenter ? cancellationCreditStatusRecovery(latestRenter.text, requestEvidence ? cx.booking : null, !!bookingId) : null,
+      latestRenter ? cancellationStatusRecovery(latestRenter.text, requestEvidence ? cx.booking : null, !!bookingId) : null,
       latestRenter ? cancellationTimingFollowUp(cx.messages, cx.booking) ?? cancellationEligibilityRecovery(latestRenter.text, cx.booking, Array.isArray(cx.accountRentals) ? cx.accountRentals.length : undefined) : null,
     );
     if (cx.accountCredit?.status === "unavailable" && latestRenter && /\b(?:account\s+credit|credit\s+balance|(?:my|available|remaining)\s+credit)\b/i.test(latestRenter.text)) {
@@ -466,17 +991,41 @@ export const gafferReply = internalAction({
       : null;
     if (recovery) {
       const recoveryReply = bookingId && latestRenter ? addRequestedHandoverDetails(recovery, latestRenter.text, cx.booking) : recovery;
-      const timeAction = !verificationAnswer && !cx.booking?.stockReviewPending && latestRenter && !requiresUrgentHumanReview(latestRenter.text, !!bookingId)
+      const currentVerification = cx.booking?.verification;
+      const offerVerification = !currentVerification?.windowClosed && !currentVerification?.lateApprovalBlocked &&
+        !(currentVerification?.status === "rejected" && currentVerification.retryAvailable === false) &&
+        (verificationAnswer || (statusRecovery && !cx.booking?.stockReviewPending && bookingNeedsVerificationBeforePickup(cx.booking)));
+      const timeAction = !offerVerification && !cx.booking?.stockReviewPending && latestRenter && !requiresUrgentHumanReview(latestRenter.text, !!bookingId)
         ? eligibleGafferSuggestion("none", { bookingId, replyEvidence: cx.replyEvidence, renterText: latestRenter.text, booking: cx.booking }) : null;
       const reply = timeAction ? `${recoveryReply}\n\nYou can request the time change below. Nothing changes until you submit it and the team approves it.` : recoveryReply;
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: reply, ...(verificationAnswer && typeof cx.replyEvidence === "string" ? { meta: { renterAction: { kind: "verification" } } } : timeAction ? { meta: { renterAction: timeAction }, unavailableActionText: recoveryReply } : {}), ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: reply, ...(offerVerification && typeof cx.replyEvidence === "string" ? { meta: { renterAction: { kind: "verification" } } } : timeAction ? { meta: { renterAction: timeAction }, unavailableActionText: recoveryReply } : {}), ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
       return;
     }
 
+    if (requestEvidence && /^(?:what|which)\s+delivery\s+(?:did\s+i|have\s+i)\s+(?:select|selected|choose|chosen)\s*[?.!]*$/i.test(requestText)) {
+      const { stage, fulfilment, delivery } = cx.booking ?? {};
+      const text = stage === "cancelled" || stage === "returned"
+        ? `This rental is recorded as ${stage}. There is no upcoming delivery for it.`
+        : fulfilment === "pickup"
+          ? "This rental is recorded as customer pickup. Check your rental for the pickup and return details."
+          : fulfilment !== "delivery" || !["one_way", "round_trip"].includes(delivery?.legs)
+            ? "I can’t confirm the delivery option from this rental’s current record."
+            : delivery.legs === "one_way"
+              ? "The recorded option is one-way delivery. Return is in person in Trafalgar Square. Check your rental for current handover details."
+              : "The recorded option includes delivery and return collection. Check your rental for current handover details.";
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...requestEvidence });
+      return;
+    }
     if (bookingId && latestRenter && /^[^?.!;\n]+[?.!]*\s*$/.test(latestRenter.text) && !/\b(?:or|but|if|suppose|imagine)\b/i.test(latestRenter.text)) {
-      const collection = recordedCourierCollection(latestRenter.text, cx.booking);
+      const collectionFollowUp = /^(?:and|what about|how about)\s+(?:the\s+|my\s+)?(?:return\s+)?(?:courier\s+)?collection\s*[?.!]*$/i.test(requestText) &&
+        precedingGafferText.startsWith("These are the recorded rental start details, not a confirmed courier arrival window:") &&
+        !!recordedDeliveryTiming(precedingRenterText, cx.booking);
+      const collection = recordedCourierCollection(collectionFollowUp ? "When will you collect it?" : latestRenter.text, cx.booking);
       if (collection) { await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: collection, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) }); return; }
-      const delivery = recordedDeliveryTiming(latestRenter.text, cx.booking);
+      const deliveryFollowUp = requestEvidence && /^(?:and|what about|how about)\s+(?:the\s+|my\s+|our\s+)?delivery(?:\s+time)?\s*[?.!]*$/i.test(requestText) &&
+        precedingGafferText.startsWith("Return collection is included in the recorded delivery option. These are the rental’s scheduled return deadlines, not a confirmed courier arrival window:") &&
+        !!recordedCourierCollection(precedingRenterText, cx.booking);
+      const delivery = recordedDeliveryTiming(deliveryFollowUp ? "When will my delivery arrive?" : latestRenter.text, cx.booking);
       if (delivery) { await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: delivery, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) }); return; }
     }
     if (bookingId && latestRenter && isPersonalReturnDueQuestion(latestRenter.text) && /^[^?.!;\n]+[?.!]*\s*$/.test(latestRenter.text) && !/\b(?:and|or|but|if|suppose|imagine)\b/i.test(latestRenter.text)) {
@@ -521,13 +1070,31 @@ export const gafferReply = internalAction({
     const handoverTimeFollowUp = latestRenter && /^(?:(?:can|could|would)\s+(?:i|we)\s+(?:move|change)\s+(?:it|that)(?:\s+to\s+(?:(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:am|pm)?|(?:1[0-2]|0?[1-9])\s*(?:am|pm)))?|(?:can|could|would)\s+you\s+(?:please\s+)?(?:make|move)\s+it\s+(?:earlier|later)|(?:can|could)\s+(?:it|that)\s+be\s+(?:earlier|later))(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.test(latestRenter.text.trim());
     const pickupTimeFollowUp = cx.booking?.stage === "confirmed" && cx.booking?.fulfilment === "pickup" && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && previousAnswer.text.startsWith("Recorded scheduled pickup details (not confirmation that the rental can proceed):") && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && /\b(?:my|our)\s+(?:pickup|pick[ -]?up)\b/i.test(previousQuestion.text);
     const returnTimeFollowUp = ["confirmed", "active"].includes(cx.booking?.stage) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && previousAnswer.text.startsWith("Recorded scheduled return details (not confirmation that the rental can proceed):") && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && isPersonalReturnDueQuestion(previousQuestion.text);
+    const repliedToNotice = cx.messages[latestRenterIndex - 1];
+    const reminderDayChange = /^(?:can|could|may|would)\s+(?:i|we|you)\s+(?:please\s+)?(?:move|change|reschedule)\s+(?:it|that)\s+to\s+(?:today|tomorrow|(?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|\d{4}-\d{2}-\d{2})(?:\s+instead)?(?:\s+please)?[?.!]*$/i.test(requestText);
+    if (bookingId && requestEvidence && repliedToNotice?.historicalReminder && (handoverTimeFollowUp || reminderDayChange)) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: "That reminder may be out of date. Which handover do you want to move? I can check the current rental details. Nothing has changed yet.", ...requestEvidence });
+      return;
+    }
+    const reminderHandover = repliedToNotice?.sender === "system" && !cx.booking?.changeLocked
+      ? repliedToNotice.reminderKind === "pickup" && cx.booking?.fulfilment === "pickup" ? "pickup"
+        : repliedToNotice.reminderKind === "return" && (cx.booking?.fulfilment === "pickup" || cx.booking?.delivery?.legs === "one_way") ? "return" : null
+      : null;
+    if (requestEvidence && reminderDayChange && reminderHandover && (cx.booking?.stage === "confirmed" || cx.booking?.stage === "active" && reminderHandover === "return")) {
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: `Do you want to move only the ${reminderHandover} or change the rental dates? Nothing has changed yet.`, ...requestEvidence });
+      return;
+    }
     const relativeHandoverRequest = latestRenter && /^(?:(?:can|could|may|would)\s+(?:i|we)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+)(pick\s*up|collect|return|drop\s*off)\s+(?:my|our|the|this|it|(?:the\s+)?(?:kit|gear|equipment))?(?:\s+(?:rental|booking|kit|gear|equipment|order))?\s*(earlier|later)(?:\s+please)?\s*[?.!]*$/i.exec(latestRenter.text.trim());
     const timedHandoverRequest = latestRenter && /^(?:(?:can|could|may|would)\s+(?:i|we)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+)(pick\s*up|collect|return|drop\s*off)(?:\s+(?:(?:my|our|the|this)\s+)?(?:rental|booking|kit|gear|equipment|order)|\s+it)?\s+at\s+(?:(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:am|pm)?|(?:1[0-2]|0?[1-9])\s*(?:am|pm))(?:\s+(?:today|tomorrow|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)))?(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.exec(latestRenter.text.trim());
     const naturalHandoverRequest = latestRenter && /^(?:(?:can|could|may|would)\s+(?:i|we)\s+(?:please\s+)?|(?:i|we)\s+(?:want|need|would like)\s+to\s+)(pick\s+(?:it|(?:(?:my|our|the|this)\s+)?(?:kit|gear|equipment|order))\s+up|bring\s+(?:it|(?:(?:my|our|the|this)\s+)?(?:kit|gear|equipment|order))\s+back|(?:return|collect|pick\s*up|drop\s*off)\s+(?:it|(?:(?:my|our|the|this)\s+)?(?:kit|gear|equipment|order)))\s+(?:(?:a\s+(?:bit|little)\s+)?(?:earlier|later)|at\s+(?:(?:[01]?\d|2[0-3]):[0-5]\d\s*(?:am|pm)?|(?:1[0-2]|0?[1-9])\s*(?:am|pm)))(?:\s+(?:today|tomorrow|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)))?(?:\s+instead)?(?:\s+please)?\s*[?.!]*$/i.exec(latestRenter.text.trim());
     const explicitHandover = directHandoverTimeRequest ?? handoverTimeOfRequest;
-    const requestedHandover = explicitHandover ? (/^(?:return|drop)/i.test(explicitHandover[1]) ? "return" : "pickup") : collectionTimeRequest ? "pickup" : relativeHandoverRequest || timedHandoverRequest || naturalHandoverRequest ? (/^(?:return|drop|bring)/i.test((relativeHandoverRequest ?? timedHandoverRequest ?? naturalHandoverRequest)![1]) ? "return" : "pickup") : handoverTimeFollowUp && (pickupTimeFollowUp || returnTimeFollowUp) ? (returnTimeFollowUp ? "return" : "pickup") : null;
+    const requestedHandover = explicitHandover ? (/^(?:return|drop)/i.test(explicitHandover[1]) ? "return" : "pickup") : collectionTimeRequest ? "pickup" : relativeHandoverRequest || timedHandoverRequest || naturalHandoverRequest ? (/^(?:return|drop|bring)/i.test((relativeHandoverRequest ?? timedHandoverRequest ?? naturalHandoverRequest)![1]) ? "return" : "pickup") : handoverTimeFollowUp ? reminderHandover ?? (returnTimeFollowUp ? "return" : pickupTimeFollowUp ? "pickup" : null) : null;
     if (bookingId && latestRenter && requestedHandover && typeof cx.replyEvidence === "string" && (cx.booking?.stage === "confirmed" || cx.booking?.stage === "active" && requestedHandover === "return")) {
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: `You can request a ${requestedHandover} time change below. Choose the items and time; we’ll check availability and the team must approve your request. Nothing has changed yet.`, meta: { renterAction: { kind: "handover", handoverKind: requestedHandover } }, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+      if (cx.booking.changeLocked && requestEvidence) {
+        await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: lockedChangeText, ...requestEvidence });
+        return;
+      }
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: `You can request a ${requestedHandover} time change below. Choose the items and time; we’ll check availability and the team must approve your request. Nothing has changed yet.`, meta: { renterAction: withDraftChoice({ kind: "handover", handoverKind: requestedHandover }) }, replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 });
       return;
     }
     if (bookingId && latestRenter && /^(?:and|what about|how about)\s+(?:the\s+|my\s+)?status\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && previousAnswer.text.startsWith("Recorded scheduled pickup details (not confirmation that the rental can proceed):") && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && /\b(?:my|our)\s+(?:pickup|pick[ -]?up)\b/i.test(previousQuestion.text)) {
@@ -544,28 +1111,50 @@ export const gafferReply = internalAction({
         return;
       }
     }
-    if (bookingId && latestRenter && /^(?:(?:and|also)\s+)?how\s+many\s+of\s+each\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && /^(?:what|which\s+items)\s+(?:did|have)\s+(?:i|we)\s+(?:rent|rented|book|booked|hire|hired)\s*[?.!]*$/i.test(previousQuestion.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && /\b(?:rental|booking|rented|booked)\b/i.test(previousAnswer.text) && !/\b(?:alternative|recommend\w*|instead|different\s+(?:camera|lens|kit|item))\b/i.test(previousAnswer.text)) {
-      const items = cx.booking?.items;
+    const rentalItemsQuestion = /^(?:what|which\s+(?:items|equipment|gear))\s+(?:did|have)\s+(?:i|we)\s+(?:rent|rented|book|booked|hire|hired)\s*[?.!]*$/i;
+    const asksRentalItems = rentalItemsQuestion.test(requestText);
+    const asksItemQuantities = /^(?:(?:and|also)\s+)?how\s+many\s+of\s+each\s*[?.!]*$/i.test(requestText) && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && rentalItemsQuestion.test(previousQuestion.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && /\b(?:rental|booking|rented|booked)\b/i.test(previousAnswer.text) && !/\b(?:alternative|recommend\w*|instead|different\s+(?:camera|lens|kit|item))\b/i.test(previousAnswer.text);
+    if (asksRentalItems || bookingId && asksItemQuantities) {
+      const items = requestEvidence ? cx.booking?.items : null;
       const lines = Array.isArray(items) && items.length <= 50 ? items.flatMap((item: any) => {
         const title = typeof item?.title === "string" ? item.title.replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 160) : "";
         if (!title) return [];
         const quantity = Number.isSafeInteger(item.qty) && item.qty > 0 ? String(item.qty) : "quantity not recorded";
         return [`• ${title}: ${quantity}`];
       }) : [];
-      const reply = lines.length ? `Recorded rental quantities:\n${lines.join("\n")}${cx.booking?.lineItemsComplete !== true || lines.length !== items.length ? "\nThe item list is incomplete, so I can’t confirm the rest." : ""}` : "I can’t confirm the rental quantities from the recorded item list yet.";
+      const reply = !bookingId ? "Open the chat for the rental so I can check its equipment list."
+        : lines.length ? `Recorded rental ${asksRentalItems ? "items" : "quantities"}:\n${lines.join("\n")}${cx.booking?.lineItemsComplete !== true || lines.length !== items.length ? "\nThe item list is incomplete, so I can’t confirm the rest." : ""}`
+        : "I can’t confirm the equipment from the recorded item list yet.";
       await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: reply, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
       return;
     }
-    if (bookingId && latestRenter && cx.booking?.fulfilment === "delivery" && /^(?:(?:and|also)\s+)?(?:(?:is|was)\s+(?:the\s+)?return\s+collection\s+included|(?:will|do)\s+you\s+collect\s+(?:it|the\s+(?:gear|kit|equipment))\s+(?:afterwards|after|at\s+the\s+end))\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && /\b(?:delivery|rental)\b/i.test(previousAnswer.text) && !/\b(?:alternative|recommend\w*|instead|different\s+(?:camera|lens|kit|item))\b/i.test(previousAnswer.text) && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && /^(?:what|which)\s+delivery\s+(?:did\s+i|have\s+i)\s+(?:select|selected|choose|chosen)\s*[?.!]*$/i.test(previousQuestion.text.trim())) {
-      const legs = cx.booking.delivery?.legs;
-      const reply = legs === "one_way" ? "Return collection is not included in the recorded delivery option." : legs === "round_trip" ? "Return collection is included in the recorded delivery option." : "I can’t confirm whether return collection is included because the delivery option isn’t recorded.";
-      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: `${reply} This does not by itself confirm payment or the booking.`, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
+    if (bookingId && latestRenter && requestEvidence && /^(?:(?:and|also)\s+)?(?:(?:is|was)\s+(?:the\s+)?return\s+collection\s+included|(?:will|do)\s+you\s+collect\s+(?:it|the\s+(?:gear|kit|equipment))\s+(?:afterwards|after|at\s+the\s+end))\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && /\b(?:delivery|rental)\b/i.test(previousAnswer.text) && !/\b(?:alternative|recommend\w*|instead|different\s+(?:camera|lens|kit|item))\b/i.test(previousAnswer.text) && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && /^(?:what|which)\s+delivery\s+(?:did\s+i|have\s+i)\s+(?:select|selected|choose|chosen)\s*[?.!]*$/i.test(previousQuestion.text.trim())) {
+      const { stage, fulfilment, delivery } = cx.booking ?? {};
+      let text: string;
+      if (stage === "cancelled" || stage === "returned") {
+        text = `This rental is recorded as ${stage}. There is no upcoming courier collection for it.`;
+      } else if (fulfilment === "pickup") {
+        text = "This rental is currently recorded as customer pickup. Please check the return arrangement in your rental.";
+      } else if (fulfilment !== "delivery" || !["one_way", "round_trip"].includes(delivery?.legs)) {
+        text = "I can’t confirm whether return collection is included because the delivery option isn’t recorded.";
+      } else {
+        text = `${delivery.legs === "one_way" ? "Return collection is not included" : "Return collection is included"} in the recorded delivery option. This does not by itself confirm payment or the booking.`;
+      }
+      await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
       return;
     }
     const pickupFollowUp = latestRenter && /^(?:and|what about|how about)\s+(?:the\s+|my\s+)?(?:pickup|pick[ -]?up)\s*[?.!]*$/i.test(latestRenter.text.trim()) && previousAnswer?.sender === "bot" && typeof previousAnswer.text === "string" && previousAnswer.text.startsWith("Recorded scheduled return details (not confirmation that the rental can proceed):") && previousQuestion?.sender === "renter" && typeof previousQuestion.text === "string" && isPersonalReturnDueQuestion(previousQuestion.text);
     if (bookingId && latestRenter && cx.booking?.fulfilment === "pickup" && (pickupFollowUp || (/\b(?:my|our)\s+(?:pickup|pick[ -]?up)\b/i.test(latestRenter.text) && /^[^?.!;\n]+[?.!]*\s*$/.test(latestRenter.text) && !/\b(?:and|or|but|if|suppose|imagine)\b/i.test(latestRenter.text)))) {
       const reply = recordedPickupForStatusQuestion(pickupFollowUp ? "When is my pickup?" : latestRenter.text, cx.booking);
       if (reply) {
+        if (cx.booking?.stage === "active" && cx.booking.laterPickupBlocked && requestEvidence) {
+          await ctx.runMutation(internal.chat._postBot, {
+            accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined,
+            text: "The remaining pickup is not cleared yet. Check this rental’s verification status before heading to collect more equipment.",
+            meta: { renterAction: { kind: "verification" } }, ...requestEvidence,
+          });
+          return;
+        }
         await ctx.runMutation(internal.chat._postBot, { accountId, bookingId, generation: cx.gafferGeneration, replyTo: messageId ?? cx.latestRenterId ?? undefined, text: reply, ...(typeof cx.replyEvidence === "string" ? { replyEvidence: cx.replyEvidence, evidenceAttempt: evidenceAttempt ?? 0 } : {}) });
         return;
       }
@@ -622,6 +1211,29 @@ export const gafferReply = internalAction({
     let catalogueIntent = rentalContentsQuestion ? null : initialCatalogueIntent;
     let catalogueFollowUpStart: number | null = null;
     let namedAlternativeFollowUp = false;
+    let catalogueQuantityOverride: number | undefined;
+    const revisedQuantity = relativeEquipmentQuantity(requestText);
+    if (!catalogueIntent && revisedQuantity !== undefined && precedingGafferText.startsWith("You asked for ")) {
+      for (let index = latestRenterIndex - 1; index >= 0; index--) {
+        const message = cx.messages[index];
+        if (message.sender === "owner") break;
+        if (message.sender !== "renter") continue;
+        const intent = gafferCatalogIntent(String(message.text ?? ""));
+        if (intent?.search && !catalogueRequestNeedsSelection([message.text], intent)) {
+          const namesOnlySelectedModel = new Set(equipmentModelTokens(message.text)).size === 1;
+          const compatibleCategory = !/\bcameras?\b/i.test(requestText) || intent.category === "Cameras";
+          const compatibleLens = !/\b(?:lens|lenses)\b/i.test(requestText) || intent.category === "Lenses";
+          if (namesOnlySelectedModel && compatibleCategory && compatibleLens) {
+            catalogueIntent = intent;
+            catalogueFollowUpStart = index;
+            catalogueQuantityOverride = revisedQuantity;
+          }
+          break;
+        }
+        if (!gafferAskedForDates({ messages: cx.messages.slice(0, index + 1) }, message) &&
+            !gafferAskedForExactTimes({ messages: cx.messages.slice(0, index + 1) }, message)) break;
+      }
+    }
     if (!catalogueIntent && previousAnswer?.sender === "bot" && /^Which alternative model would you like me to check\?/i.test(String(previousAnswer.text ?? ""))) {
       const model = String(latestRenter?.text ?? "").trim();
       if (/^(?:(?:the|a|an)\s+)?(?:(?:sony|canon|blackmagic|dji|nanlite|aputure)\s+)?[a-z]+[\s-]*\d[a-z0-9\s-]*(?:\s+please)?[.!]?$/i.test(model)) {
@@ -746,10 +1358,12 @@ export const gafferReply = internalAction({
         const candidatePrice = canCheckWindow && rentalDays && !minimumRequired && !minimumInvalid && validDailyRate ? quote(listing.pricing, rentalDays) : null;
         const priced = candidatePrice && candidatePrice.total > 0 && Number.isSafeInteger(Math.round(candidatePrice.total * 100)) && Number.isFinite(candidatePrice.perDay) ? candidatePrice : null;
         let memberBenefit: any = null;
-        if (priced && memberAccount && catalogueWindow && rentalDays && !bookingId) {
+        if (priced && memberAccount && catalogueWindow && rentalDays) {
           const startDay = dayMs(new Date(catalogueWindow.start).toISOString().slice(0, 10));
           const endDay = dayMs(new Date(catalogueWindow.end).toISOString().slice(0, 10));
-          const weekendSaving = weekendDays(startDay, endDay) > 0
+          // A catalogue card in an existing rental chat may show the renter's
+          // Encore benefit, but must not issue another subscription weekend deal.
+          const weekendSaving = !bookingId && weekendDays(startDay, endDay) > 0
             ? Math.max(0, priced.total - quote(listing.pricing, Math.max(1, rentalDays - 1)).total)
             : 0;
           const benefit = bestBenefit(memberRentalBenefitCandidates({
@@ -822,12 +1436,14 @@ export const gafferReply = internalAction({
       `6A. PERSONAL RENTAL PRICES: booking.rentalPrice.recordedAmountExcludingSecurity is a mutable booking figure excluding refundable security and separate membership charges. It may include later changes before their credit adjustments and does not subtract later refunds. It is not the original checkout total, an outstanding balance, or proof of payment. The saved subtotal, discount, original checkout credit and delivery figures are context only. Never add line amounts to infer payment or claim this figure was paid. If the recorded figure is null, say it is unavailable rather than guessing.`,
       `6B. SECURITY REFUNDS: payment.securityRefundAmountRecorded is a recorded amount, not evidence that it was returned. Only when payment.securityRefundConfirmed is true may you say the cash-deposit refund was processed; this does not prove the customer's bank has credited their account. If it is false or null, do not claim the refund was completed; offer to ask the team to check its status.`,
       `7. PRIVACY & LOCATIONS: never read out, repeat, or confirm the customer's home or delivery address. Share only the general pickup area before payment, verification and booking confirmation all pass; reveal the exact depot pickup or return point only when the shared disclosure policy below provides it for this rental. For a delivery booking, explain its recorded one-way or round-trip selection and recorded delivery fee from FACTS; do not claim the fee was separately paid/refunded unless payment facts say so.`,
+      `7A. DELIVERY SCOPE: DB Cinema transports rental equipment; staff do not set it up, assemble, install, rig, or operate it at the renter's location. Never imply on-site setup is included. If asked, say setup is not included.`,
       ``,
       `FACTS YOU MAY USE:`,
       `Opening hours: ${cx.hours}.`,
       `CURRENT GENERAL CUSTOMER FAQ FACTS: ${JSON.stringify(currentFaqFacts(cx.hours))}. For this renter's own booking, its recorded status and signed policy facts below take precedence over general FAQ wording. Never present a current general policy as the terms of an existing rental unless that rental's recorded policy matches it.`,
       `ACCOUNT MEMBERSHIP FACTS: ${JSON.stringify(cx.membership ?? null)}. An active plan is not by itself proof that rental benefits apply: only say rental perks are currently eligible when rentalBenefitsActive is true. The plan's monthly credit is not the current spendable account-credit balance; use the separate accountCredit fact for that. No usage state is provided for a monthly delivery benefit, so don't claim it is unused or applied. Never imply an unconfirmed delivery quote is priced or paid.`,
       gafferPickupDisclosureInstruction(cx.pickupArea, cx.location, b?.fulfilment === "delivery" && b.delivery?.legs === "one_way"),
+      b?.laterPickupBlocked ? "The rental is active, but clearance for any remaining collection has not been verified. Direct the renter to the rental's verification page for pickup and the current rental details for returns." : "",
       b?.fulfilment === "delivery" ? `RECORDED DELIVERY DIRECTION: ${gafferDeliveryLegExplanation(b.delivery?.legs)}` : "",
       b
         ? `This customer's most relevant rental — STATUS: ${b.status}. Gear: ${b.summary}. Overall date range: ${b.dates}. ${b.lineItemsComplete === false ? "The recorded item list is incomplete; do not treat the shown items as the whole rental, infer omitted equipment, or offer a change based on a partial list." : "The recorded item list is complete."} Fulfilment: ${b.fulfilment === "delivery" ? `delivery to the address on their order (you do NOT have that address and must NOT recite or guess it); ${b.delivery?.legs === "one_way" ? "one-way delivery" : b.delivery?.legs === "round_trip" ? "delivery and collection" : "delivery leg not recorded"}${typeof b.delivery?.recordedFee === "number" ? `; recorded delivery fee £${b.delivery.recordedFee.toFixed(2)}` : ""}` : b.fulfilment === "pickup" ? "the customer collects it themselves" : "not recorded; do not assume pickup or delivery"}. Item-specific dates and London times: ${JSON.stringify((b.items ?? []).map((item:any)=>({title:item.title,qty:item.qty,start:item.start,pickupTime:item.pickupTime,end:item.end,returnTime:item.returnTime})))}. The overall range does not mean every item shares the same dates or times. If a time is missing, say it needs confirmation.`
@@ -842,7 +1458,7 @@ export const gafferReply = internalAction({
       `CHECKOUT UI: ${JSON.stringify(cx.checkoutUi)}. Describe free cancellation protection only when cancellationProtectionEnabled is true. Operator cancellation facts: ${JSON.stringify(b?.operatorCancellation??null)}. Waiting/email delivery/selected settlement are distinct from a confirmed bank refund or issued credit. An eligible operator cancellation offers full original-payment cash or 130% rental credit with the deposit separately returned; only the secure email review and explicit confirmation select it. Never select a choice for the renter or invent an email link.`,
       `A securityAmountOnBooking is an amount recorded on the booking, not proof that money was charged or held. A saved-card limit is not a hold or a payment. Do not infer payment, a hold or a bank refund from booking status.`,
       b?.cancellation?.termsText?`SIGNED CANCELLATION TERMS: ${b.cancellation.termsText} Accepted version: ${b.cancellation.termsVersion}. Current server calculation from the recorded rental start and pickup time: ${b.cancellation.policy ?? "unavailable"}${b.cancellation.timingBasis ? ` (${b.cancellation.timingBasis})` : ""}. Use this signed text and current calculation for this rental; do not substitute the general FAQ or another booking's terms. Answer eligibility questions directly without handoff. This does not mean cancellation, refund or credit has been processed; security is separate.`:"",
-      b?.payment?`CUSTOMER SETTLEMENT FACTS: ${JSON.stringify({items:b.items,rentalPrice:b.rentalPrice,payment:b.payment,cancellation:b.cancellation,pendingItemAddition:b.pendingItemAddition,pendingExtension:b.pendingExtension})}. A listed rental line amount is not proof of the amount paid for that item after discounts, credit or refunds. Do not invent an allocation; explain what is recorded and say when the item's paid amount cannot be confirmed. These facts do not promise that a bank refund has arrived. Changes, additions, rescheduling and refunds require the team; never say you applied them.`:"",
+      b?.payment?`CUSTOMER SETTLEMENT FACTS: ${JSON.stringify({items:b.items,rentalPrice:b.rentalPrice,payment:b.payment,cancellation:b.cancellation?{...b.cancellation,rentalRefunds:undefined,cardRefund:undefined}:null,pendingItemAddition:b.pendingItemAddition,pendingExtension:b.pendingExtension})}. A listed rental line amount is not proof of the amount paid for that item after discounts, credit or refunds. Do not invent an allocation; explain what is recorded and say when the item's paid amount cannot be confirmed. For rental-charge card refunds use only refundSettlement; confirmed and pending pence are separate totals for this rental. Null means the team needs to check the records. Account credit and security refunds are separate. These facts do not promise that a bank refund has arrived. Changes, additions, rescheduling and refunds require the team; never say you applied them.`:"",
       `CANCELLATION CREDIT OPTION: When cancellation.fullRefundDays is null, the signed terms are unavailable or conflicting: set offerCredit=false and ask the team to check; never guess a window. When the customer asks to cancel a legacy booking with a known cancellation.fullRefundDays other than 7, set offerCredit=true if they may want its existing full-value credit offer. For v16/seven-day bookings set offerCredit=false and use their recorded cancellation schedule or the operator email choice. The server separately checks eligibility using the recorded rental terms, quotes the remaining paid value and displays a consent button. Never claim a quote, refund, credit or cancellation has happened in your reply. The generated offer tile states its exact value, expiry and security treatment for that booking. Do not infer that security funds are included or a card hold is released; those details vary by the signed security policy. The customer must explicitly accept the displayed offer. Keep handoff=true for cancellation requests so the team can assist with cash refunds or ineligible offers. Otherwise set offerCredit=false.`,
       `CURRENT CUSTOMER UI: Each rental has its own chat, item basket and request-extension controls. Handle the renter's question yourself first. Do not proactively offer a human choice; an explicit human request is handed to the team immediately. After a resolved answer with ten minutes of renter silence, the system sends an INTERNAL team notification only; it does not send the renter a follow-up or reveal a handoff control. After an explicit human handoff, Gaffer resumes after four hours without a human reply. An operator reviews replacements, date/price changes and refunds before applying them; never claim that you applied one. DB10OFF gives signed-in accounts 10% off their first order only, cannot combine with other discounts, and is checked by checkout. Explain existing refund/payment status without requesting a human unless action is requested.`,
       `TROUBLESHOOTING: First address the customer's actual question or complaint using the recorded rental facts and any verification refresh result. Explain the recorded status and give a specific safe next step, or ask one useful question if the cause is unclear. Never call a rental confirmed while its verification is outstanding. A pending payment is not proof that payment failed: if the customer sees a bank charge, do not ask them to pay again. An expected security amount is not a paid deposit. Do not treat frustration, a complaint, or an ordinary technical problem alone as a request to transfer the chat. Do not proactively show the team-request control; an explicit request to speak with a person is handed off immediately. A resolved answer followed by ten minutes of renter silence creates an internal team notification only, with no customer-facing follow-up or handoff button. You cannot repair an external provider, change booking details, issue money, or guarantee a result.`,
@@ -932,16 +1548,16 @@ export const gafferReply = internalAction({
       const first = catalogueFollowUpStart ?? cx.messages.lastIndexOf(latestRenter);
       const quantityMessages = cx.messages.slice(Math.max(0, first)).filter((message: any) => message.sender === "renter");
       const quantities = quantityMessages.map((message: any) => explicitEquipmentQuantityNearModel(String(message.text ?? ""), catalogueIntent!.search!, false)).filter((quantity: any) => quantity !== undefined);
-      if (quantities.some((quantity: number) => quantity > 1)) {
+      if (catalogueQuantityOverride !== undefined || quantities.some((quantity: number) => quantity > 1)) {
         const item = catalogueItems[0];
         const model = normalizeEquipmentName(catalogueIntent.search);
         const repeatedModel = quantityMessages.some((message: any) => equipmentModelTokens(String(message.text ?? "")).filter(token => token === model).length > 1);
-        const quantity = quantities.length === 1 && !repeatedModel ? quantities[0] : null;
+        const quantity = catalogueQuantityOverride ?? (quantities.length === 1 && !repeatedModel ? quantities[0] : null);
         reply = quantity === null
           ? "How many units would you like? I’ll check the quantity and the total for your dates."
           : Number.isSafeInteger(item.availableUnits)
             ? `You asked for ${quantity}. The latest check found ${item.availableUnits} ${item.availableUnits === 1 ? "unit" : "units"} of ${item.title} available for these dates and times.${item.availableUnits < quantity ? " That is fewer than requested." : " Availability can change until booked."} The card price is for one unit; checkout confirms the combined price and checks any other items together.${item.availableUnits < quantity ? " Would you like me to check alternatives?" : ""}`
-            : `You asked for ${quantity} units of ${item.title}. I can’t confirm the full quantity yet; the card price is for one unit. Please check the dates and times before booking.`;
+            : `You asked for ${quantity} units of ${item.title}. I can’t confirm the full quantity yet; the card price is for one unit. ${item.availability === "unchecked" ? "Use “Ask Gaffer to check” on the card to refresh the stock count for those dates and times." : "Check the dates and times before booking."}`;
         resolved = false;
         offerCredit = false;
       }
@@ -953,7 +1569,7 @@ export const gafferReply = internalAction({
         resolved = false;
         offerCredit = false;
       } else if (item.availability === "unchecked") {
-        reply = `I can’t confirm availability for ${item.title} yet. Please check the dates and times before booking.`;
+        reply = `I can’t confirm availability for ${item.title} yet. Use “Ask Gaffer to check” on the card to retry those dates and times.`;
         resolved = false;
         offerCredit = false;
       } else if (item.availability === "dates_required") {
@@ -978,7 +1594,8 @@ export const gafferReply = internalAction({
     }
     if (!reply){await fallback();return;}
 
-    const suggested = eligibleGafferSuggestion(suggestedAction, { bookingId, replyEvidence: cx.replyEvidence, renterText: latestRenter?.text, booking: cx.booking, handoff, catalogueItems });
+    const suggestion = eligibleGafferSuggestion(suggestedAction, { bookingId, replyEvidence: cx.replyEvidence, renterText: latestRenter?.text, booking: cx.booking, handoff, catalogueItems });
+    const suggested = suggestion ? withDraftChoice(suggestion) : null;
     if (suggested) {
       reply = "You can review the request below. Nothing changes until you submit it and the team approves it.";
       resolved = false;

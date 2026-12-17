@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { rateLimit } from "@/lib/ratelimit";
 import { deliveryAddressMatchesPostcode, formatDeliveryPostcode, normalizeDeliveryPostcode } from "../../../../shared/deliveryPostcode";
 
@@ -40,11 +41,11 @@ async function addressResults(response: Response, postcode: string, provider: Pr
     reader.releaseLock();
   }
 
-  const data = JSON.parse(raw + decoder.decode()) as { results?: Array<ProviderResult | null>; postcode?: unknown };
+  const data = JSON.parse(raw + decoder.decode()) as { results?: Array<ProviderResult | null>; postcode?: unknown; header?: {totalresults?: unknown} };
   const expectedPostcode = normalizeDeliveryPostcode(postcode);
   if (!Array.isArray(data?.results)) {
-    if (provider === "addressconnect") throw new Error("Missing postcode lookup results");
-    return [];
+    if (provider === "os" && data?.results === undefined && data?.header?.totalresults === 0) return [];
+    throw new Error("Missing postcode lookup results");
   }
   if (provider === "addressconnect" && (
     typeof data.postcode !== "string" || normalizeDeliveryPostcode(data.postcode) !== expectedPostcode
@@ -90,7 +91,18 @@ async function openAddresses(postcode: string): Promise<string[]> {
   const compact = normalizeDeliveryPostcode(postcode);
   const outcode = compact.slice(0, -3).toLowerCase();
   try {
-    const raw = await readFile(join(process.cwd(), "public", "data", "checkout-addresses", `${outcode}.json`), "utf8");
+    let raw: string;
+    if (process.env.DBC_CF_RUNTIME === "1") {
+      // Worker static assets are available through the binding, not Node's filesystem.
+      const assets = (getCloudflareContext().env as unknown as { ASSETS?: { fetch(request: Request): Promise<Response> } }).ASSETS;
+      if (!assets) throw new Error("Address asset binding unavailable");
+      const response = await assets.fetch(new Request(`https://assets.internal/data/checkout-addresses/${outcode}.json`));
+      if (response.status === 404) return [];
+      if (!response.ok) throw new Error("Address asset unavailable");
+      raw = await response.text();
+    } else {
+      raw = await readFile(join(process.cwd(), "public", "data", "checkout-addresses", `${outcode}.json`), "utf8");
+    }
     const byPostcode: Record<string, unknown> = JSON.parse(raw);
     const choices = byPostcode[compact];
     if (!Array.isArray(choices)) return [];
@@ -112,17 +124,20 @@ export async function GET(request: Request) {
   const limit = await rateLimit(request, "delivery-addresses", 5, 60_000, { failOpen: false });
   if (!limit.allowed) return reply([], 429, limit.retryAfterSec);
 
-  const osKey = process.env.DBC_OS_PLACES_API_KEY?.trim();
-  const addressConnectKey = process.env.DBC_ADDRESSCONNECT_API_KEY?.trim();
-  const key = osKey || addressConnectKey;
-  const provider: Provider = osKey ? "os" : "addressconnect";
+  const providers: Array<[Provider, string | undefined]> = [
+    ["os", process.env.DBC_OS_PLACES_API_KEY?.trim()],
+    ["addressconnect", process.env.DBC_ADDRESSCONNECT_API_KEY?.trim()],
+  ];
   let upstreamUnavailable = false;
   let addressConnectResponded = false;
-  if (key) {
+  for (const [provider, key] of providers) {
+    if (!key || request.signal.aborted) continue;
     try {
       const { addresses, notFound } = await licensedAddresses(request, postcode, provider, key);
+      upstreamUnavailable = false;
       addressConnectResponded = !notFound && provider === "addressconnect";
       if (addresses.length) return reply(addresses, 200, undefined, addressConnectResponded ? "addressconnect" : undefined);
+      break;
     } catch {
       upstreamUnavailable = true;
     }

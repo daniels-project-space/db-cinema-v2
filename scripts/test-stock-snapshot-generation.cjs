@@ -1,10 +1,12 @@
 const assert = require('node:assert/strict');
 const { load, db, put } = require('./lib/rentalTestHarness.cjs');
 const sync = load('convex/sync.ts');
+const { hasFreshSharedStock } = load('convex/lib/shared_stock_sync.ts');
+const { stockTimePrecision } = load('convex/lib/stockWindows.ts');
 const ctx = { db, scheduler: { runAfter: async () => {} } };
 put('inventory_units', { name: 'Camera', rmv2ItemId: 'camera', active: true, quantityOwned: 1 });
 const now = Date.now();
-const makeSnapshot = (extra = {}) => ({ version: 1, checkedAt: now, units: [{ masterItemId: 'camera', active: true, quantityOwned: 1, windows: [] }], ...extra });
+const makeSnapshot = (extra = {}) => ({ version: 2, turnaroundBufferMinutes: 60, checkedAt: now, units: [{ masterItemId: 'camera', active: true, quantityOwned: 1, windows: [] }], ...extra });
 const apply = snapshot => sync.applySharedStock.handler(ctx, { snapshot });
 const cursor = async () => JSON.parse((await db.query('rmv2_sync_state').withIndex('by_key', q => q.eq('key', 'shared-stock-v1')).first()).cursor);
 (async () => {
@@ -22,5 +24,20 @@ const cursor = async () => JSON.parse((await db.query('rmv2_sync_state').withInd
   await apply(makeSnapshot({ checkedAt: now + 2, stockGeneration: 3 }));
   await apply(makeSnapshot({ checkedAt: now + 3, stockGeneration: 4 }));
   assert.equal((await cursor()).stockGeneration, 4);
+  delete process.env.SHARED_STOCK_SNAPSHOT_GENERATION_EXPERIMENTAL;
+  await apply(makeSnapshot({ checkedAt: now + 4 }));
+  assert.equal((await cursor()).stockGeneration, undefined, 'A legacy receipt provides no current generation evidence');
+  assert.equal((await cursor()).maxStockGeneration, 4, 'A legacy sync preserves previously authenticated stock generation');
+  process.env.SHARED_STOCK_SNAPSHOT_GENERATION_EXPERIMENTAL = 'true';
+  assert.equal(await hasFreshSharedStock(ctx), false, 'Generation mode requires an attested current receipt before checkout can use the stock');
+  assert.equal(await stockTimePrecision(ctx), false, 'The same legacy receipt cannot qualify exact timing');
+  assert.equal(await sync.sharedStockSyncFreshness.handler(ctx, { maxAgeMs: 300000 }), null, 'Foreground cache cannot bypass the required Manager generation read');
+  await assert.rejects(apply(makeSnapshot({ checkedAt: now + 5, stockGeneration: 3 })), /Stale shared stock generation/, 'Re-enabling generation fencing cannot accept an older Manager ledger');
+  await assert.rejects(apply(makeSnapshot({ checkedAt: now + 5, stockGeneration: 4, units: [] })), /Conflicting shared stock generation/, 'The same prior generation must still match its authenticated fingerprint');
+  await apply(makeSnapshot({ checkedAt: now + 5, stockGeneration: 4 }));
+  assert.equal((await cursor()).stockGeneration, 4);
+  assert.equal(await hasFreshSharedStock(ctx), true, 'A verified current generation restores normal checks');
+  assert.equal(await stockTimePrecision(ctx), true);
+  assert.equal((await sync.sharedStockSyncFreshness.handler(ctx, { maxAgeMs: 300000 })).checkedAt, now + 5);
   console.log('PASS experimental stock generation import: off path, required/invalid, rollback, conflict, replay and advance (synthetic database).');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -28,6 +28,10 @@ MAX_RESULTS = 100
 MAX_ADDRESS_LENGTH = 180
 MAX_SHARD_BYTES = 5 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
+# This postcode is part of the private in-person collection address. Do not
+# publish it through the public postcode suggestion endpoint; delivery users
+# can still enter an address manually.
+PRIVATE_PICKUP_POSTCODES = {"WC2N5EJ"}
 
 
 def address_part(value):
@@ -46,7 +50,7 @@ class Premises:
     def read_address(self, element):
         tags = element.tags
         postcode = "".join(tags.get("addr:postcode", "").upper().split())
-        if not POSTCODE.fullmatch(postcode) or tags.get("addr:interpolation"):
+        if postcode in PRIVATE_PICKUP_POSTCODES or not POSTCODE.fullmatch(postcode) or tags.get("addr:interpolation"):
             return
         country = tags.get("addr:country", "").upper().strip()
         if country and country not in {"GB", "UK", "GBR", "UNITED KINGDOM", "ENGLAND"}:
@@ -129,6 +133,7 @@ def write_readme(staging, timestamp, digest, summary):
         f"Each list contains up to {MAX_RESULTS} distinct results in deterministic order.\n"
         f"This snapshot has {summary['premises']:,} suggestions across\n"
         f"{summary['postcodes']:,} postcodes and {summary['shards']} shards.\n"
+        "The private in-person collection postcode is intentionally omitted.\n"
         "\n"
         "The source contains only OpenStreetMap records. We use explicitly tagged\n"
         "house numbers or names with street and postcode. Unit IDs are included when\n"

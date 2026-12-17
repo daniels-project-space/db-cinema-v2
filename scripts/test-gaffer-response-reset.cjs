@@ -30,6 +30,13 @@ assert.equal(gate.suppressAudio, false, 'An anonymous replay of the active start
 assert.equal(gate.acceptPart({ type: 'delta', event_id: 13, response_id: 'active', text: 'Still speaking.' }, true), true);
 assert.equal(gate.acceptMessage({ event_id: 14, message: 'Still speaking.' }, true), true);
 gate.reset();
+assert.equal(gate.noteCallerTurn({event_id:15}),true);
+assert.equal(gate.acceptPart({type:'start',event_id:16,response_id:'speaking'},true),true);
+assert.equal(gate.acceptPart({type:'start',event_id:17,response_id:'overlapping'},true),false);
+assert.equal(gate.canPlayAudio({event_id:18,response_id:'overlapping'}),false,'The identified competing answer cannot play');
+assert.equal(gate.canPlayAudio({event_id:19}),false,'An uncorrelated frame remains suppressed after a competing answer');
+assert.equal(gate.canPlayAudio({event_id:20,response_id:'speaking'}),true,'The same identified spoken answer continues after a second start');
+gate.reset();
 assert.equal(gate.acceptPart({ type: 'start', event_id: 1 }, true), true);
 assert.equal(gate.acceptPart({ type: 'start', event_id: 2 }, true), false);
 assert.equal(gate.isAmbiguous, true);
@@ -50,6 +57,13 @@ assert.equal(gate.interrupt({ event_id: 23, response_id: 'current' }), true,
 assert.equal(gate.hasActiveResponse, false);
 assert.equal(gate.canInterrupt({ event_id: 22 }), false,
   'An interruption older than the most recent response start is rejected before provider audio state changes');
+assert.equal(gate.canInterrupt({ event_id: 23 }), false,
+  'A duplicate interruption cannot flush the audio again');
+assert.equal(gate.noteCallerTurn({event_id:24}),true);
+assert.equal(gate.acceptPart({type:'start',event_id:25,response_id:'replacement'},true),true);
+assert.equal(gate.canPlayAudio({event_id:24}),false,'An older audio chunk cannot play over the replacement');
+assert.equal(gate.canPlayAudio({event_id:26,response_id:'current'}),false,'A closed response cannot resume by using a newer chunk ID');
+assert.equal(gate.canPlayAudio({event_id:26,response_id:'replacement'}),true);
 gate.reset();
 assert.equal(gate.noteCallerTurn({ event_id: 40 }), true);
 assert.equal(gate.acceptPart({ type: 'start', event_id: 41, response_id: 'old-answer' }, true), true);
@@ -100,4 +114,15 @@ assert.equal(gate.acceptPart({ type: 'start', event_id: 309, response_id: 'anoth
 assert.equal(gate.acceptPart({ type: 'delta', event_id: 310, response_id: 'another-answer', text: 'I will check' }), true);
 assert.equal(gate.acceptMessage({ event_id: 311, message: 'I will check.' }, true), true,
   'Old interrupted text must not reject a later final transcript with harmless formatting differences');
+gate.reset();
+assert.equal(gate.noteCallerTurn({ event_id: 400 }), true);
+assert.equal(gate.acceptPart({ type: 'start', response_id: 'current-without-event-id' }, true), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 399, response_id: 'earlier-answer' }, true), false);
+assert.equal(gate.suppressAudio, false, 'A provably stale start must not mute an active answer whose start lacked an event ID');
+gate.reset();
+assert.equal(gate.noteCallerTurn({ event_id: 500 }), true);
+assert.equal(gate.acceptPart({ type: 'start', event_id: 505, response_id: 'current' }, true), true);
+assert.equal(gate.acceptPart({ type: 'stop', event_id: 504, response_id: 'current' }, true), false,
+  'Even a matching response ID cannot finish the current stream before its start');
+assert.equal(gate.acceptPart({ type: 'delta', event_id: 506, response_id: 'current', text: 'Still checking.' }, true), true);
 console.log('Gaffer response reset regression passed');

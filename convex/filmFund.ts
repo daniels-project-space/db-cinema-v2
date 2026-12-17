@@ -13,12 +13,16 @@ export const notify=mutation({args:{email:v.string(),consent:v.boolean()},handle
  const email=a.email.trim().toLowerCase();if(!a.consent||email.length>254||!/^\S+@\S+\.\S+$/.test(email))throw Error("Enter a valid email and consent to Film Fund launch updates.");
  if(!(await bump(ctx,`fund-signup:${email}`,3,3600000)).allowed)throw Error("Please try again later.");
  const existing=await ctx.db.query("film_fund_signups").withIndex("by_email",q=>q.eq("email",email)).unique();
- if(existing)await ctx.db.patch(existing._id,{active:true,consentAt:Date.now()});else await ctx.db.insert("film_fund_signups",{email,active:true,consentAt:Date.now(),createdAt:Date.now()});
- if(!existing?.active)await ctx.scheduler.runAfter(0,internal.filmFundNotifications.confirm,{email});
+ if(!existing?.active){
+  const consentAt=Math.max(Date.now(),(existing?.consentAt??0)+1);
+  if(existing)await ctx.db.patch(existing._id,{active:true,consentAt});else await ctx.db.insert("film_fund_signups",{email,active:true,consentAt,createdAt:Date.now()});
+  await ctx.scheduler.runAfter(0,internal.filmFundNotifications.confirm,{email,consentAt});
+ }
  return {saved:true};
 }});
 export const notificationSchedule=internalQuery({args:{},handler:async(ctx)=>({rounds:await rounds(ctx)})});
 export const notificationActive=internalQuery({args:{email:v.string()},handler:async(ctx,a)=>!!(await ctx.db.query("film_fund_signups").withIndex("by_email",q=>q.eq("email",a.email)).unique())?.active});
+export const notificationConsent=internalQuery({args:{email:v.string()},handler:async(ctx,a)=>{const signup=await ctx.db.query("film_fund_signups").withIndex("by_email",q=>q.eq("email",a.email)).unique();return signup?.active?{id:signup._id,consentAt:signup.consentAt}:null;}});
 export const unsubscribeNotification=internalMutation({args:{email:v.string()},handler:async(ctx,a)=>{const row=await ctx.db.query("film_fund_signups").withIndex("by_email",q=>q.eq("email",a.email)).unique();if(row)await ctx.db.patch(row._id,{active:false});return {unsubscribed:true};}});
 export const mine=query({args:{token:v.string()},handler:async(ctx,{token})=>{const a=await accountForToken(ctx,token);if(!a)return [];return ctx.db.query("film_fund_projects").withIndex("by_account",q=>q.eq("accountId",a._id)).collect();}});
 const crew=v.array(v.object({name:v.string(),role:v.string(),profile:v.string(),bio:v.string()}));

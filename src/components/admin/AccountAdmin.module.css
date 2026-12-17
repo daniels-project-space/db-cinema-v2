@@ -344,6 +344,21 @@
   margin: 0 18px;
   gap: 21px;
 }
+.detailRecovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(241, 192, 132, .2);
+  background: rgba(241, 192, 132, .055);
+  font-size: .75rem;
+  color: #ebd5b9;
+}
+
+.detailRecovery button { min-height: 44px; }
+
 .profileBody {
   padding: 17px 18px 20px;
 }
@@ -787,6 +802,8 @@
 .profileTabs { flex-wrap:wrap; }
 .mobileWorkspaceNav { display:none; }
 .mobileConversationTools { display:none; }
+.profileToggleShort { display:inline; }
+.profileToggleLong { display:none; }
 
 .pageTools { grid-column:1/-1; }
 @media(max-width:1100px){ .root { grid-template-columns:minmax(0,1fr); } }
@@ -847,7 +864,7 @@
 .controlSearchInput input { min-width:0; width:100%; outline:0; border:0; background:transparent; color:#f5eee5; font-size:13px; }
 .controlSearchInput input::placeholder { color:#aaa39b; }
 .controlResults { position:absolute; top:calc(100% - 4px); left:12px; right:12px; max-height:min(380px,55vh); overflow:auto; padding:5px; border:1px solid #d3b28a55; border-radius:14px; background:#1c1c1dea; box-shadow:0 16px 45px #000b; backdrop-filter:blur(18px); }
-.controlResults button { display:flex; justify-content:space-between; align-items:center; width:100%; gap:10px; padding:9px 10px; border:0; border-radius:9px; background:transparent; text-align:left; color:#e9c69e; }
+.controlResults button { display:flex; justify-content:space-between; align-items:center; width:100%; min-height:44px; gap:10px; padding:9px 10px; border:0; border-radius:9px; background:transparent; text-align:left; color:#e9c69e; overflow-wrap:anywhere; }
 .controlResults button:hover,.controlResults button:focus-visible,.controlResults button[aria-selected="true"] { background:#ffffff10; outline:1px solid #e5be8d55; }
 .controlResults button span:first-child { display:grid; gap:2px; min-width:0; }
 .controlResults strong { color:#f3eee7; font-size:13px; font-weight:600; }
@@ -963,7 +980,7 @@
 .profileIdentity h2 { min-width:0; flex:1 1 auto; margin:0; overflow:hidden; color:#f0e8de; font:600 14px/1.25 var(--font-inter,Arial),sans-serif; text-overflow:ellipsis; white-space:nowrap; }
 .profileCall { display:inline-flex; flex:0 0 auto; align-items:center; gap:4px; min-height:27px; padding:4px 7px; border:1px solid #c59a724a; border-radius:8px; color:#ddc2a4; font-size:10px; }
 .profileCall svg { width:13px; height:13px; }
-.profilePhone { display:block; margin-top:2px; overflow:hidden; color:#9fa49f; font-size:10px; line-height:1.2; text-overflow:ellipsis; white-space:nowrap; }
+.profilePhone { display:block; min-width:0; margin-top:2px; color:#9fa49f; font-size:10px; line-height:1.35; overflow-wrap:anywhere; white-space:normal; }
 .profileHeader { gap:8px; padding-right:42px!important; }
 .profileContact { width:100%; }
 .profileIdentity { gap:10px; }
@@ -973,6 +990,7 @@
 .profileTabs::before { content:none; display:none; }
 .profileSubtabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; margin:0 10px 8px; padding:3px; border:1px solid #ffffff16; border-radius:11px; background:linear-gradient(150deg,#ffffff08,#ffffff02); }
 .profileSubtabsTwo { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.profileBody:focus-visible { outline:2px solid #e6bb8f; outline-offset:-2px; border-radius:12px; }
 .profileBody nav[aria-label="Rental view"] { grid-template-columns:repeat(2,minmax(0,1fr)); }
 .profileSubtab { display:flex; min-width:0; min-height:44px; align-items:center; justify-content:center; gap:4px; padding:5px 4px; overflow:hidden; border:1px solid transparent; border-radius:8px; color:#b8b9b7; font-size:10px; line-height:1.1; text-align:center; text-overflow:ellipsis; white-space:nowrap; transition:background .18s ease,border-color .18s ease,color .18s ease; }
 .profileSubtab[aria-pressed="true"] { border-color:#d2a87b60; background:linear-gradient(130deg,#b88c6430,#ffffff08); color:#fff3e5; box-shadow:inset 0 1px #ffffff10; }
@@ -1094,9 +1112,18 @@
 .filterActions { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center; gap:10px; min-width:0; text-align:left; }
 .filterActions summary { cursor:pointer; color:#a9aaa5; font-size:11px; list-style:none; }
 .filterActions select { margin-top:5px; }
-.filterActions:has(details[open]) { grid-column:1/-1; display:flex; justify-content:space-between; align-items:center; gap:10px; }
-.filterActions details[open] { display:flex; align-items:center; gap:10px; }
-.filterActions details[open] select { min-width:175px; }
+.filterActions:has(details[open]) {
+  display:grid;
+  grid-column:1/-1;
+  grid-template-columns:auto minmax(0,1fr);
+  justify-items:stretch;
+  align-items:start;
+  gap:10px;
+}
+.filterActions details[open] { min-width:0; }
+.filterActions details[open] summary { padding:5px 0; white-space:normal; }
+.filterActions details[open] select { display:block; min-width:0; width:100%; max-width:18rem; }
+.filterActions:has(details[open]) .clearFilters { justify-self:start; }
 .selectionTools { display:flex; justify-content:flex-end; align-items:center; min-height:25px; color:#aaa; font-size:10px; }
 .selectionTools button { color:#cba889; }
 .selectAll { padding:4px 8px; }
@@ -1583,30 +1610,6 @@
 .profileTabs::before { content:none!important; display:none!important; }
 .profileHeader { flex:0 0 auto; }
 
-.currentRentalCard {
-  margin: 12px 10px 0;
-  padding: 13px;
-  border-color: #d7ab7b38;
-  border-radius: 12px;
-  background: linear-gradient(145deg, #d7ab7b0d, #ffffff03 68%);
-  box-shadow: inset 0 1px #ffffff08;
-}
-.currentRentalCard > header { align-items: flex-start; margin-bottom: 10px; }
-.currentRentalHeading { min-width: 0; }
-.currentRentalHeading h3 { color: #d8b995; font-size: 10px; letter-spacing: .06em; text-transform: uppercase; }
-.currentRentalHeading strong { display: block; margin-top: 4px; color: #f2eee7; font-size: 13px; font-weight: 550; line-height: 1.35; overflow-wrap: anywhere; }
-.currentRentalPhotos { display: flex; gap: 7px; min-width: 0; overflow: hidden; }
-.currentRentalPhoto { width: 60px; height: 54px; flex: 0 0 60px; border: 1px solid #ffffff12; border-radius: 8px; background: #111313; object-fit: contain; }
-.currentRentalOverflow { align-self: center; color: #b9b7b0; font-size: 11px; }
-.currentRentalDates { margin-top: 9px; color: #aaa9a2; font-size: 10px; line-height: 1.4; }
-.currentRentalManage { display: flex; justify-content: space-between; align-items: center; width: 100%; margin-top: 11px; padding: 8px 10px; border: 1px solid #d7ab7b39; border-radius: 8px; background: #d7ab7b0a; color: #e7c59e; font-size: 10px; font-weight: 600; transition: border-color .16s ease, background .16s ease; }
-.currentRentalManage:hover { border-color: #e5c19780; background: #d7ab7b16; }
-.currentRentalManage:focus-visible { outline: 2px solid #e5c197; outline-offset: 2px; }
-@media(max-width:600px) {
-  .currentRentalCard { margin: 9px 10px 0; padding: 11px; }
-  .currentRentalPhoto { width: 50px; height: 46px; flex-basis: 50px; }
-  .currentRentalManage { min-height: 38px; }
-}
 
 /* Keep the customer list in view on phones; secondary filters can be opened
    when needed, while search and conversation status remain immediately visible. */
@@ -1680,11 +1683,6 @@
   :global([data-management-screen="accounts"]) .threadTabs button { min-height:33px; padding:7px 8px; border-radius:7px; font-size:10.5px; }
   :global([data-management-screen="accounts"]) .summary { background:linear-gradient(145deg,#ffffff08,#ffffff02); box-shadow:0 9px 24px #0002,inset 0 1px #ffffff08; }
   :global([data-management-screen="accounts"]) .profileTabs button { min-height:42px; margin-bottom:8px; padding:9px 12px; border-radius:10px; }
-  :global([data-management-screen="accounts"]) .currentRentalCard { padding:13px; border-color:#d7ad7a42; background:linear-gradient(150deg,#25221e,#191b1b 58%); box-shadow:0 10px 24px #0002,inset 0 1px #ffffff08; }
-  :global([data-management-screen="accounts"]) .currentRentalHeading h3 { font-size:11px; }
-  :global([data-management-screen="accounts"]) .currentRentalHeading > strong { font-size:14px; line-height:1.3; }
-  :global([data-management-screen="accounts"]) .currentRentalDates { font-size:11px; }
-  :global([data-management-screen="accounts"]) .currentRentalManage { min-height:40px; font-size:11px; }
 }
 
 @media (min-width:1351px) and (max-width:1600px) {
@@ -1862,3 +1860,403 @@
 .quickReturnCopy small { overflow:hidden; color:#aaa49c; font-size:10px; line-height:1.2; text-overflow:ellipsis; white-space:nowrap; }
 .quickReturnArrow { justify-self:end; color:#d5ac70; font-size:13px; }
 @media (prefers-reduced-motion:reduce) { .quickReturnAction { transition:none; } }
+
+/* Responsive account workspace: readable directory, roomy conversation, compact rail. */
+@media (min-width:1101px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(210px,.82fr) minmax(380px,2fr) clamp(195px,16vw,220px);
+    grid-template-rows:minmax(0,1fr);
+    gap:10px;
+    height:calc(100dvh - var(--management-site-header-height,68px) - 48px);
+    min-height:0;
+    max-height:calc(100dvh - var(--management-site-header-height,68px) - 48px);
+    align-items:stretch;
+  }
+  :global([data-management-screen="accounts"]) .directory,
+  :global([data-management-screen="accounts"]) .conversationPane,
+  :global([data-management-screen="accounts"]) .detail {
+    grid-row:1;
+    height:100%;
+    min-width:0;
+    min-height:0;
+    max-height:none;
+    align-self:stretch;
+  }
+  :global([data-management-screen="accounts"]) .directory { grid-column:1; padding:10px 9px 12px; overflow:hidden; }
+  :global([data-management-screen="accounts"]) .conversationPane { grid-column:2; overflow:hidden; }
+  :global([data-management-screen="accounts"]) .detail {
+    grid-column:3;
+    overflow-x:hidden;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    overflow-wrap:anywhere;
+    scrollbar-width:thin;
+  }
+  :global([data-management-screen="accounts"]) .conversationPane > section {
+    display:flex;
+    height:100%;
+    min-height:0;
+    flex-direction:column;
+  }
+  :global([data-management-screen="accounts"]) .conversationPane :global([data-conversation-scope]) { height:100%; min-height:0; }
+  :global([data-management-screen="accounts"]) .conversationPane :global(.management-conversation-main) { min-height:0; flex:1 1 auto; }
+  :global([data-management-screen="accounts"]) .conversationPane :global(.management-conversation-messages) { height:auto; min-height:0; flex:1 1 auto; }
+  :global([data-management-screen="accounts"]) .directoryToolbar {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:7px;
+  }
+  :global([data-management-screen="accounts"]) .viewFilters { display:flex; width:100%; min-width:0; }
+  :global([data-management-screen="accounts"]) .viewFilters button {
+    min-width:0;
+    flex:1 1 0;
+    justify-content:center;
+    padding-inline:7px;
+    font-size:11px;
+    white-space:nowrap;
+  }
+  :global([data-management-screen="accounts"]) .filters { grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+}
+@media (min-width:1220px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(280px,.82fr) minmax(450px,2fr) clamp(205px,16vw,230px);
+  }
+}
+@media (min-width:1351px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(335px,.82fr) minmax(510px,2fr) clamp(215px,16vw,230px);
+  }
+  :global([data-management-screen="accounts"]) .threadTabs { scrollbar-width:none; }
+  :global([data-management-screen="accounts"]) .threadTabs::-webkit-scrollbar { display:none; }
+}
+/* At 1440px the directory toolbar stacks so every view label stays on one
+   line; wider screens fit search and view controls side by side. */
+@media (min-width:1351px) and (max-width:1449px) {
+  :global([data-management-screen="accounts"]) .directoryToolbar { grid-template-columns:minmax(0,1fr); }
+  :global([data-management-screen="accounts"]) .viewFilters button { padding-inline:10px; font-size:12px; }
+}
+@media (min-width:1450px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(360px,.82fr) minmax(530px,2fr) minmax(250px,.68fr);
+  }
+  :global([data-management-screen="accounts"]) .directoryToolbar {
+    grid-template-columns:minmax(135px,.85fr) minmax(185px,1.15fr);
+    gap:7px;
+  }
+}
+@media (min-width:1500px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(380px,.82fr) minmax(590px,2fr) minmax(260px,.68fr);
+  }
+  :global([data-management-screen="accounts"]) .directoryToolbar {
+    grid-template-columns:minmax(150px,.85fr) minmax(195px,1.15fr);
+    gap:8px;
+  }
+  :global([data-management-screen="accounts"]) .viewFilters button { padding-inline:6px; font-size:11px; }
+}
+@media (min-width:1601px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(440px,.82fr) minmax(650px,1.6fr) minmax(280px,.58fr);
+  }
+  :global([data-management-screen="accounts"]) .directoryToolbar {
+    grid-template-columns:minmax(160px,.85fr) minmax(205px,1.15fr);
+  }
+  :global([data-management-screen="accounts"]) .filters { grid-template-columns:repeat(2,minmax(0,1fr)) minmax(145px,.8fr); gap:8px; }
+  :global([data-management-screen="accounts"]) .filterActions { grid-column:3; flex-direction:row; align-items:center; justify-content:flex-end; gap:4px; }
+}
+/* Tablet and phone panes use the dynamic viewport to avoid a blank scroll tail. */
+@media (max-width:1100px) {
+  :global([data-management-screen="accounts"]) .root { min-height:0; }
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="directory"] > .directory {
+    height:calc(100dvh - var(--management-site-header-height,64px) - 76px);
+    min-height:0;
+    max-height:none;
+  }
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="conversation"] > .conversationPane,
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="conversation"] > .conversationEmpty {
+    height:calc(100dvh - var(--management-site-header-height,64px) - 16px);
+    min-height:0;
+    max-height:none;
+  }
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="profile"] > .detail {
+    height:calc(100dvh - var(--management-site-header-height,64px) - 80px);
+    min-height:0;
+    max-height:calc(100dvh - var(--management-site-header-height,64px) - 80px);
+  }
+  :global([data-management-screen="accounts"]) .conversationPane :global([data-conversation-scope][data-role="admin"] > header) { flex-wrap:wrap; }
+  :global([data-management-screen="accounts"]) .conversationPane :global([data-conversation-scope][data-role="admin"] > header > div:first-child) { flex:1 1 100%; width:100%; }
+  :global([data-management-screen="accounts"]) .conversationPane :global([data-conversation-scope][data-role="admin"] > header > div:last-child) { flex:1 1 100%; justify-content:flex-end; margin-left:0; }
+  :global([data-management-screen="accounts"]) .conversationPane :global([data-testid="admin-chat-profile-name"]) { min-width:0; white-space:nowrap; overflow-wrap:normal; }
+}
+
+/* Final workspace sizing pass: retain three genuinely usable desktop panes and
+   give the account rail enough room for names, verification context and actions. */
+@media (min-width:1351px) and (max-width:1499px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(300px,.85fr) minmax(500px,1.45fr) minmax(250px,.7fr);
+    gap:10px;
+  }
+}
+@media (min-width:1500px) and (max-width:1600px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(380px,.9fr) minmax(560px,1.45fr) minmax(285px,.7fr);
+    gap:10px;
+  }
+}
+@media (min-width:1601px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(420px,.95fr) minmax(680px,1.45fr) minmax(300px,.72fr);
+    gap:12px;
+  }
+}
+@media (min-width:1351px) {
+  :global([data-management-screen="accounts"]) .detail {
+    font-size:12px;
+    overflow-wrap:anywhere;
+  }
+  :global([data-management-screen="accounts"]) .detail :is(p,dt,dd,small,strong,summary) {
+    min-width:0;
+    max-width:100%;
+    overflow-wrap:anywhere;
+  }
+  :global([data-management-screen="accounts"]) .detail button {
+    min-width:0;
+    max-width:100%;
+    white-space:normal;
+    line-height:1.35;
+  }
+  :global([data-management-screen="accounts"]) .profileTabs button {
+    min-height:38px;
+    gap:8px;
+    line-height:1.3;
+  }
+  :global([data-management-screen="accounts"]) .actionLabel {
+    min-width:0;
+    gap:8px;
+    overflow-wrap:anywhere;
+  }
+}
+
+/* Compact desktops keep account actions in a reachable drawer. */
+@media (min-width:1351px) and (max-width:1439px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(250px,.72fr) minmax(0,1.28fr);
+    gap:12px;
+  }
+  :global([data-management-screen="accounts"]) .conversationPane,
+  :global([data-management-screen="accounts"]) .conversationEmpty { grid-column:2; }
+  :global([data-management-screen="accounts"]) .detail { display:none; }
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="profile"] > .detail {
+    position:fixed;
+    z-index:90;
+    top:calc(var(--management-site-header-height,64px) + 10px);
+    right:12px;
+    bottom:12px;
+    display:flex;
+    width:min(390px,calc(100vw - 24px));
+    height:auto;
+    min-height:0;
+    max-height:none;
+    margin:0!important;
+    overflow-y:auto;
+    box-sizing:border-box;
+    box-shadow:0 24px 70px #000b,inset 0 1px #ffffff12;
+  }
+  :global([data-management-screen="accounts"]) .mobileConversationTools {
+    display:flex;
+    flex:0 0 auto;
+    min-height:42px;
+    align-items:center;
+    justify-content:flex-end;
+    padding:4px 10px;
+    border-bottom:1px solid #ffffff12;
+    background:linear-gradient(110deg,#1d2020,#191a1a);
+  }
+  :global([data-management-screen="accounts"]) .mobileConversationTools > button:first-child { display:none; }
+  :global([data-management-screen="accounts"]) .profileDrawerToggle {
+    min-height:34px;
+    padding:6px 11px;
+    border:1px solid #d3a57766;
+    border-radius:9px;
+    background:#d3a57714;
+    color:#f0d7b8;
+    font-size:12px;
+    line-height:1.25;
+  }
+  :global([data-management-screen="accounts"]) .profileDrawerToggle:focus-visible {
+    outline:2px solid #e3bd96;
+    outline-offset:2px;
+  }
+  :global([data-management-screen="accounts"]) .profileToggleShort { display:none; }
+  :global([data-management-screen="accounts"]) .profileToggleLong { display:inline; }
+}
+
+@media (max-width:1439px) {
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="profile"] .detail > .profileHeader {
+    min-height:52px !important;
+    /* Reserve the 44px Close target, its 8px inset and space beside Call. */
+    padding-right:59px !important;
+  }
+  :global([data-management-screen="accounts"]) .root[data-mobile-pane="profile"] .detail > .profileHeader > .close {
+    top:4px;
+    right:8px;
+    display:grid;
+    place-items:center;
+    width:44px;
+    height:44px;
+    padding:0;
+    border:1px solid #ffffff24;
+    border-radius:11px;
+    background:#ffffff0b;
+  }
+}
+
+/* At 1440px and wider, there is room for the profile rail beside the chat.
+   Keep the directory compact and reserve the main share of space for messages. */
+@media (min-width:1440px) and (max-width:1499px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(300px,300px) minmax(0,1fr) minmax(280px,280px);
+    gap:10px;
+  }
+  :global([data-management-screen="accounts"]) .conversationPane,
+  :global([data-management-screen="accounts"]) .conversationEmpty { grid-column:2; }
+  :global([data-management-screen="accounts"]) .directoryToolbar {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:8px;
+  }
+  :global([data-management-screen="accounts"]) .viewFilters { width:100%; justify-content:space-around; }
+  :global([data-management-screen="accounts"]) .filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  :global([data-management-screen="accounts"]) .detail {
+    display:flex;
+    grid-column:3;
+    grid-row:1;
+    position:relative;
+    width:auto;
+    min-width:0;
+    height:100%;
+    min-height:0;
+    max-height:none;
+    margin:0;
+    overflow-y:auto;
+    box-sizing:border-box;
+  }
+  :global([data-management-screen="accounts"]) .mobileConversationTools { display:none; }
+  :global([data-management-screen="accounts"]) .detail > .profileHeader > .close { display:none; }
+}
+@media (min-width:1500px) and (max-width:1600px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(340px,340px) minmax(0,1fr) minmax(320px,320px);
+    gap:10px;
+  }
+  :global([data-management-screen="accounts"]) .directoryToolbar {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:8px;
+  }
+  :global([data-management-screen="accounts"]) .viewFilters { width:100%; justify-content:space-around; }
+  :global([data-management-screen="accounts"]) .filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  :global([data-management-screen="accounts"]) .root .directoryToolbar { display:flex!important; flex-direction:column!important; align-items:stretch; }
+  :global([data-management-screen="accounts"]) .detail .close { display:none!important; }
+}
+
+/* Final directory/chat/profile balance: the older fixed desktop widths made
+   the customer previews too narrow at 1440px even though the chat had room.
+   Scale the two rails smoothly and let the conversation use the remainder. */
+@media (min-width:1440px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:clamp(400px,27.1vw,450px) minmax(0,1fr) clamp(270px,18.5vw,310px);
+    gap:10px;
+  }
+  :global([data-management-screen="accounts"]) .root .directoryToolbar {
+    display:grid!important;
+    grid-template-columns:minmax(160px,.9fr) minmax(210px,1.1fr);
+    gap:8px;
+  }
+  :global([data-management-screen="accounts"]) .viewFilters { width:100%; justify-content:space-around; }
+  :global([data-management-screen="accounts"]) .filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  :global([data-management-screen="accounts"]) .filterActions {
+    grid-column:1/-1;
+    flex-direction:row;
+    align-items:center;
+    justify-content:space-between;
+    gap:8px;
+  }
+  :global([data-management-screen="accounts"]) .detail {
+    display:flex;
+    grid-column:3;
+    grid-row:1;
+    position:relative;
+    width:auto;
+    min-width:0;
+    height:100%;
+    min-height:0;
+    max-height:none;
+    margin:0;
+    overflow-y:auto;
+    box-sizing:border-box;
+  }
+  :global([data-management-screen="accounts"]) .mobileConversationTools { display:none; }
+  :global([data-management-screen="accounts"]) .detail > .profileHeader > .close { display:none; }
+}
+
+/* At the reference 1440px viewport, reserve more of the middle column for
+   the active conversation while keeping the directory and account rail usable. */
+@media (min-width:1440px) and (max-width:1499px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(300px,300px) minmax(0,1fr) minmax(260px,260px);
+    gap:10px;
+  }
+}
+@media (min-width:1500px) and (max-width:1599px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(400px,400px) minmax(0,1fr) minmax(280px,280px);
+    gap:12px;
+  }
+}
+@media (min-width:1600px) and (max-width:1600px) {
+  :global([data-management-screen="accounts"]) .root {
+    grid-template-columns:minmax(360px,360px) minmax(0,1fr) minmax(300px,300px);
+    gap:12px;
+  }
+}
+
+/* At compact desktop widths the directory cannot fit search, all three view
+   filters, and its padding on one line. Stack the toolbar instead of clipping
+   Starred behind the conversation pane. */
+@media (min-width:1440px) and (max-width:1499px), (min-width:1600px) and (max-width:1600px) {
+  :global([data-management-screen="accounts"]) .root .directoryToolbar {
+    grid-template-columns:minmax(0,1fr);
+    gap:8px;
+  }
+}
+
+/* At compact desktop widths, let rental tabs shrink to fit the common four-tab
+   case. Longer histories retain an explicit scrollbar. The column widths are
+   defined once above so a stale override cannot squeeze the account rail. */
+@media (min-width:1351px) and (max-width:1499px) {
+  :global([data-management-screen="accounts"]) .threadTabs button {
+    max-width:142px;
+  }
+}
+@media (min-width:1351px) and (max-width:1499px) {
+  :global([data-management-screen="accounts"]) .threadTabs {
+    scrollbar-width:thin!important;
+  }
+  :global([data-management-screen="accounts"]) .threadTabs::-webkit-scrollbar {
+    display:block!important;
+    height:3px;
+  }
+}
+
+@media (max-width: 768px) {
+  .mobileConversationTools {
+    flex-basis: auto;
+    min-height: 48px;
+    padding-block: 2px;
+  }
+  .mobileConversationTools button {
+    min-height: 44px;
+    padding-inline: 12px;
+  }
+}

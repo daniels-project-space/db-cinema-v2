@@ -7,7 +7,7 @@ harness.setMock("../adminAccountSessionV2", { ...access, adminSessionMigrationRe
 let afterRefundRead = async () => {}, providerReads = 0, providerWrites = 0;
 const id = "booking_change_requests-fixture";
 const providerSession = { id: "cs_fixture", mode: "payment", status: "complete", payment_status: "paid", currency: "gbp", amount_total: 1500, payment_intent: "pi_fixture", metadata: { changeRequestId: id, cardDuePence: "1500", creditAppliedPence: "0" } };
-const providerIntent = { id: "pi_fixture", status: "succeeded", currency: "gbp", amount_received: 1500, metadata: { changeRequestId: id } };
+const providerIntent = { id: "pi_fixture", status: "succeeded", currency: "gbp", amount_received: 1500, metadata: { ...providerSession.metadata } };
 const providerRefund = { id: "re_fixture", status: "succeeded", currency: "gbp", amount: 1500, payment_intent: "pi_fixture" };
 harness.setMock("stripe", { default: class {
   constructor() {
@@ -39,6 +39,11 @@ ctx.runMutation = async (ref, args) => {
   process.env.STRIPE_SECRET_KEY = "sk_test_fixture";
   await sessions.createSession.handler(ctx, { tokenDigest: hash(token), principalId: `admin:${hash(identity)}`, scopes: ["payments:write"], expiresAt: Date.now() + 60_000 });
   const args = { token, requestId: id };
+  providerIntent.metadata.creditAppliedPence = "1";
+  await assert.rejects(payments.reconcileHistoricalRefund.handler(ctx, args), /original extension payment needs manual review/i);
+  assert.equal(request.refundEvidence, undefined);
+  assert.equal(schedulerCalls.length, 0);
+  providerIntent.metadata.creditAppliedPence = "0";
   assert.deepEqual(await payments.reconcileHistoricalRefund.handler(ctx, args), { ok: true });
   assert.deepEqual(request.refundEvidence, { refundId: "re_fixture", paymentIntentId: "pi_fixture", amountPence: 1500, currency: "gbp", status: "succeeded" });
   assert.equal(booking.rmv2Revision, 1); assert.equal(schedulerCalls.length, 1); assert.equal(providerWrites, 0);
@@ -52,6 +57,6 @@ ctx.runMutation = async (ref, args) => {
   afterRefundRead = async () => { await sessions.revoke.handler(ctx, { tokenDigest: hash(token) }); };
   await assert.rejects(payments.reconcileHistoricalRefund.handler(ctx, args), /unauthorized/);
   assert.equal(request.refundEvidence, undefined); assert.equal(booking.rmv2Revision, 1);
-  assert.equal(providerWrites, 0); assert.equal(providerReads, 12);
+  assert.equal(providerWrites, 0); assert.equal(providerReads, 14);
   console.log("PASS extension refund V2 synthetic provider path: exact evidence, replay, stale funding and revoked session.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

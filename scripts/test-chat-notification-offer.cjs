@@ -11,11 +11,23 @@ const helperModule = new Module(helperPath, module);
 helperModule.filename = helperPath;
 helperModule.paths = Module._nodeModulePaths(path.dirname(helperPath));
 helperModule._compile(compiled.outputFiles[0].text, helperPath);
-const { chatNotificationOfferKey, chatNotificationSetupUrl, clearChatNotificationOfferDismissal, dismissChatNotificationOffer, isChatNotificationOfferDismissed, isChatNotificationOfferReady, latestAnsweredQuestionReplyId, visibleChatNotificationOfferAnchor } = helperModule.exports;
+const { chatNotificationOfferKey, chatNotificationSetupTarget, chatNotificationSetupUrl, clearChatNotificationOfferDismissal, dismissChatNotificationOffer, isChatNotificationOfferDismissed, isChatNotificationOfferReady, latestAnsweredQuestionReplyId, visibleChatNotificationOfferAnchor } = helperModule.exports;
 
-assert.equal(chatNotificationSetupUrl(null),'/account?conversation=general#chat','General support remains selected even when active rentals exist');
-assert.equal(chatNotificationSetupUrl('booking-1'),'/account?rental=booking-1#chat','A rental chat remains selected in notification setup');
-assert.equal(chatNotificationSetupUrl('booking&next=other'),'/account?rental=booking%26next%3Dother#chat','A rental identifier cannot inject navigation parameters');
+assert.equal(chatNotificationSetupUrl(null),'/account?conversation=general&chatAlerts=setup#chat','General support remains selected even when active rentals exist');
+assert.equal(chatNotificationSetupUrl('booking-1'),'/account?rental=booking-1&chatAlerts=setup#chat','A rental chat remains selected in notification setup');
+assert.equal(chatNotificationSetupUrl('booking&next=other'),'/account?rental=booking%26next%3Dother&chatAlerts=setup#chat','A rental identifier cannot inject navigation parameters');
+const setupTarget = href => chatNotificationSetupTarget(new URL(href, "https://fixture.invalid"));
+assert.equal(setupTarget(chatNotificationSetupUrl(null)), "general");
+assert.equal(setupTarget(chatNotificationSetupUrl("booking-1")), "booking-1");
+assert.equal(setupTarget("/account?rental=booking-1&chatAlerts=setup&view=recent#chat"), "booking-1");
+for (const href of [
+  "/account?chatAlerts=setup#chat",
+  "/account?rental=booking-1&rental=booking-2&chatAlerts=setup#chat",
+  "/account?rental=booking-1&conversation=general&chatAlerts=setup#chat",
+  "/account?rental=general&chatAlerts=setup#chat",
+  "/account?rental=booking-1&chatAlerts=setup&chatAlerts=setup#chat",
+  "/account?rental=booking-1&chatAlerts=setup#rentals",
+]) assert.equal(setupTarget(href), null, href);
 
 const oldHistory = [
   { _id: "renter-old", sender: "renter", text: "An earlier question" },
@@ -68,29 +80,31 @@ const botBubble = fs.readFileSync(path.join(root, "src/components/BotBubble.tsx"
 const rentalConversation = fs.readFileSync(path.join(root, "src/components/rentals/RentalConversation.tsx"), "utf8");
 const notificationBell = fs.readFileSync(path.join(root, "src/components/account/RenterNotificationBell.tsx"), "utf8");
 const permissionFlow = notificationBell.match(/async function enable\(\)\s*\{([\s\S]*?)\n  \}/)?.[1] ?? "";
+assert.doesNotMatch(notificationBell, /\bdismissChatNotificationOffer\(/, "active subscription status never persists a Not now choice");
+assert.match(botBubble, /setActiveNotificationAccount\(detail\.status === "active" \? String\(accountId\) : null\)/, "storefront uses current subscription status to hide setup temporarily");
 assert.equal((notificationBell.match(/Notification\.requestPermission\(\)/g) ?? []).length, 1, "browser permission is requested only once, inside the explicit enable flow");
 assert.doesNotMatch(notificationBell.split("async function enable")[0], /Notification\.requestPermission\(\)/, "mounting the chat or opening settings never silently requests browser permission");
-assert.match(notificationBell, /onClick=\{\(\)=>void enable\(\)\}/, "the browser permission request can only start from the renter's Enable button");
+assert.match(notificationBell, /onClick=\{event=>\{[\s\S]*?void enable\(\);\s*\}\}/, "the browser permission request can only start from the renter's Enable button");
 assert(permissionFlow.indexOf("await subscribe({token,deviceId,endpoint:json.endpoint,p256dh:json.keys.p256dh,auth:json.keys.auth})") < permissionFlow.indexOf("setConnected(true)"), "the UI reports alerts active only after the server accepts the device subscription");
-assert.match(notificationBell, /onClick=\{async\(\)=>\{try\{await install\.prompt\(\)/, "app installation is optional and only starts from the explicit install button");
-const storefrontSetupAction = botBubble.match(/function openNotificationSetup\(\)\s*\{([^}]*)\}/)?.[1] ?? "";
-assert.match(storefrontSetupAction, /sessionStorage\.setItem\("dbc_open_chat_notification_settings", "1"\)/, "the storefront enable button hands off to the persistent notification setup");
-assert.doesNotMatch(storefrontSetupAction, /dismissChatNotificationOffer|setNotificationOfferDismissed/, "opening setup does not dismiss the invitation");
-assert.match(botBubble, /onClick=\{openNotificationSetup\}/, "the real storefront enable button uses the one-time handoff");
+assert.equal((notificationBell.match(/install\.prompt\(\)/g) ?? []).length, 1, "there is one browser installation prompt");
+assert.match(notificationBell, /async function addToHomeScreen\([\s\S]*?Promise\.all\(\[install\.prompt\(\), install\.userChoice\]\)/, "installation waits for the optional browser prompt result");
+assert.match(notificationBell, /onClick=\{event=>void addToHomeScreen\(event\.currentTarget\)\}>Add to Home Screen<\/button>/, "installation only starts from the explicit install button");
 assert.match(botBubble, /accountThread\?\.find\(message => message\.notificationPromptAnchor\)/, "the storefront uses the server's actual answer anchor, not proactive messages");
-assert.match(botBubble, /onStreamComplete=\{m\.id && m\.id === notificationPromptReplyId \? \(\) => setStreamedNotificationReplyId\(m\.id!\) : undefined\}/, "the exact answer completion releases the notification invitation");
-assert.match(botBubble, /isChatNotificationOfferReady\(notificationPromptReplyId, streamedNotificationReplyId, m\.role === "assistant" && mi === msgs\.length - 1 && !busy\)/, "the invitation follows the same streaming condition as the answer");
+assert.match(botBubble, /onStreamComplete=\{streamReply \? \(\) => \{\s*if \(m\.id === notificationPromptReplyId\) setStreamedNotificationReplyId\(m\.id!\)/, "the exact answer completion releases the notification invitation");
+assert.match(botBubble, /isChatNotificationOfferReady\(notificationPromptReplyId, streamedNotificationReplyId, streamReply\)/, "the invitation follows the same streaming condition as the answer");
 assert.match(botBubble, /m\.id === notificationPromptReplyId/, "the chat-alert prompt is placed immediately after that answer");
-assert.equal((botBubble.match(/Get replies here with chat alerts\. On iPhone or iPad, add this site to your Home Screen first\./g) ?? []).length, 2, "both storefront invitation paths explain alerts and iPhone setup consistently");
-assert.match(botBubble, /<Link href=\{chatNotificationSetupUrl\(rentalBookingId\)\}[\s\S]*?>Open setup<\/Link>/, "the chat CTA opens notification setup on the selected conversation");
+assert.equal((botBubble.match(/Get replies here\. On iPhone or iPad, add this site to your Home Screen first\./g) ?? []).length, 2, "both storefront invitation paths use short, clear notification setup guidance");
+assert.match(botBubble, /<Link href=\{chatNotificationSetupUrl\(rentalBookingId\)\}[\s\S]*?>Set up chat alerts<\/Link>/, "the chat CTA opens notification setup on the selected conversation");
 assert.doesNotMatch(botBubble, /Tap to enable|>Turn on notifications<\/Link>/, "chat copy does not imply the navigation tap itself enables browser permission");
 const rentalInvitationAction = rentalConversation.match(/function dismissNotificationInvitation\(openSettings: boolean\)\s*\{([\s\S]*?)\n  \}/)?.[1] ?? "";
 assert.match(rentalInvitationAction, /if \(openSettings\)\s*\{\s*window\.dispatchEvent\(new Event\("dbc:open-renter-notifications"\)\);\s*return;/, "the in-chat enable action opens persistent notification settings");
 assert.doesNotMatch(rentalInvitationAction.split("if (openSettings)")[1]?.split("dismissChatNotificationOffer")[0] ?? "", /dismissChatNotificationOffer|setNotificationInvitation/, "opening settings leaves the invitation visible until permission is active or Not now is chosen");
 assert.match(rentalInvitationAction, /dismissChatNotificationOffer\(String\(invitationAccount\)\)[\s\S]*setNotificationInvitation\(\{ id: invitationId, visible: false \}\)/, "choosing Not now dismisses the in-chat invitation");
-assert.ok(notificationBell.includes("const openFromChat=()=>{if(panelRef.current){panelRef.current.focus();return;}focusOnOpen.current=true;setOpen(true);};") && notificationBell.includes('window.addEventListener("dbc:open-renter-notifications",openFromChat)'), "the persistent bell opens setup without requiring the invitation to disappear");
+assert.match(notificationBell, /const openFromChat\s*=\s*\(\)\s*=>\s*\{[\s\S]*?if\(panelRef.current\)\{panelRef.current.focus\(\);return;\}\s*focusOnOpen.current=true;setOpen\(true\);/, "the persistent bell focuses or opens setup from the chat action");
+assert.match(notificationBell, /window.addEventListener\("dbc:open-renter-notifications",openFromChat\)/, "the persistent bell listens for the chat setup action");
 assert.match(rentalConversation, /visibleInvitationId === String\(m\._id\) && notificationInvitation\?\.id === invitationId && notificationInvitation\?\.visible/, "the invitation stays bound to the current conversation and is placed after an answered question");
-assert.match(rentalConversation, /notificationDesktop[^>]*>Turn on chat alerts to get replies here\. Installing the app is optional\./, "desktop invitation clearly explains chat alerts");
-assert.match(rentalConversation, /onClick=\{\(\) => dismissNotificationInvitation\(true\)\}>Set up chat alerts<\/button>/, "rental-chat CTA opens the notification panel without pretending to grant permission");
+assert.match(rentalConversation, /platform === "ios" \? <>[\s\S]*?Open DB Cinema from there to enable alerts\.[\s\S]*?Turn on chat alerts to get replies here\. Installing the app is optional\./, "guidance follows the actual device and installation state");
+assert.match(rentalConversation, /onClick=\{onSetup\}>Set up chat alerts<\/button>/, "rental-chat CTA opens the notification panel without pretending to grant permission");
+assert.equal(rentalConversation.match(/<ChatNotificationInvitation platform=\{notificationPlatform\} onSetup=\{\(\) => dismissNotificationInvitation\(true\)\}/g)?.length, 2, "both placements use the same device guidance and setup action");
 
 console.log("PASS chat notification invitation: first-answer anchor, persistent setup handoff, Not now dismissal, account/device scoping, and reset.");

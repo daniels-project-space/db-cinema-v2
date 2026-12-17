@@ -4,9 +4,17 @@ const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 process.env.ADMIN_TOKEN = "qa-price-invoice-owner";
 process.env.INVOICE_SECRET = "qa-price-invoice-server-key";
 process.env.GMAIL_TRANSACTIONAL_ENABLED = "false";
+process.env.INBOUND_REPLY_ADDRESS = "support@reply.example.invalid";
+const sentMail = [];
+setMock("./mailer", { sendBusinessMailTracked: async mail => {
+  sentMail.push(mail);
+  return { sent:true, resendEmailId:`receipt-${sentMail.length}` };
+} });
 
 const state = load("convex/rentalPriceState.ts");
-const ctx = { db, scheduler: { runAfter: async () => {} } };
+const notifications = load("convex/adminNotifications.ts");
+const jobs = [];
+const ctx = { db, scheduler: { runAfter: async (...args) => jobs.push(args) } };
 const now = Date.now();
 const owner = put("accounts", { email: "renter@example.invalid", name: "Renter Fixture", emailVerifiedAt: now - 1000 });
 const outsider = put("accounts", { email: "outsider@example.invalid" });
@@ -15,6 +23,7 @@ for (const [token, account] of [["owner-session", owner], ["outsider-session", o
 }
 
 function rental(label, withOriginal = true) {
+  const stripeSuffix = label.replaceAll("-", "_");
   const line = { listingId: "camera", title: "Camera", qty: 1, start: 1893456000000, end: 1893542400000, lineTotal: 80 };
   const initialInvoice = Object.freeze({ number: `DBC-ORIGINAL-${label}`, total: 80, customerName: owner.name, lineItems: [line] });
   const booking = put("bookings", {
@@ -23,11 +32,11 @@ function rental(label, withOriginal = true) {
   });
   const adjustment = put("rental_price_adjustments", {
     bookingId: booking._id, accountId: owner._id, status: "awaiting_payment", currentTotal: 80, newTotal: 105,
-    delta: 25, acceptedAt: now - 100, acceptanceText: "I accept an additional payment of £25.00.",
-    note: "Agreed extra service", sessionId: `cs_${label}`,
+    delta: 25, acceptedAt: now - 100, acceptedEmail: owner.email, acceptanceText: "I accept an additional payment of £25.00.",
+    note: "Agreed extra service", sessionId: `cs_${stripeSuffix}`,
   });
   booking.activePriceAdjustmentId = adjustment._id;
-  return { booking, adjustment, initialInvoice, args: { id: adjustment._id, sessionId: adjustment.sessionId, paymentIntentId: `pi_${label}`, amountPence: 2500 } };
+  return { booking, adjustment, initialInvoice, args: { id: adjustment._id, sessionId: adjustment.sessionId, paymentIntentId: `pi_${stripeSuffix}`, amountPence: 2500 } };
 }
 
 function attachOriginalEvidence(booking) {
@@ -82,12 +91,17 @@ function attachOriginalEvidence(booking) {
   assert.equal(renter?.customerName, owner.name);
   assert.doesNotMatch(JSON.stringify(renter), /cs_paid|pi_paid|owner-session|qa-price-invoice-server-key/);
   assert.deepEqual(await details({ token: process.env.ADMIN_TOKEN }), renter);
+  assert.deepEqual(await details({ token: process.env.ADMIN_TOKEN, expectedAccountId: owner._id }), renter);
+  assert.equal(await details({ token: process.env.ADMIN_TOKEN, expectedAccountId: outsider._id }), null);
+  assert.equal(await details({ token: "owner-session", expectedAccountId: owner._id }), null);
+  assert.equal(await details({ key: process.env.INVOICE_SECRET, expectedAccountId: owner._id }), null);
   assert.deepEqual(await details({ key: process.env.INVOICE_SECRET }), renter);
   assert.equal(await details({ token: "outsider-session" }), null);
   assert.equal(await details({}), null);
   assert.equal(await details({ key: "unauthorized" }), null);
   process.env.ADMIN_SESSION_BILLING_PORTAL_V2 = "enabled";
   assert.equal(await details({ token: process.env.ADMIN_TOKEN }), null, "billing-session migration cannot be bypassed with the legacy admin token");
+  assert.equal(await details({ token: process.env.ADMIN_TOKEN, expectedAccountId: owner._id }), null);
   assert.deepEqual(await details({ token: "owner-session" }), renter, "a renter retains scoped access when billing-session migration is enabled");
   delete process.env.ADMIN_SESSION_BILLING_PORTAL_V2;
   const pending = rental("pending");
@@ -98,6 +112,16 @@ function attachOriginalEvidence(booking) {
   paid.adjustment.accountId = outsider._id;
   assert.equal(await details({ token: process.env.ADMIN_TOKEN }), null, "an inconsistent receipt cannot be downloaded even by an admin");
   paid.adjustment.accountId = owner._id;
+  const { selectedPriceAdjustmentInvoices } = load("convex/adminGafferPayment.ts");
+  const listArgs = { bookingId: paid.booking._id, accountId: owner._id, token: process.env.ADMIN_TOKEN };
+  assert.deepEqual(await selectedPriceAdjustmentInvoices.handler(ctx, listArgs), {
+    documents: [{ adjustmentId: paid.adjustment._id, number: document.number }], incomplete: false,
+  });
+  await assert.rejects(selectedPriceAdjustmentInvoices.handler(ctx, { ...listArgs, accountId: outsider._id }), /Conversation unavailable/);
+  await assert.rejects(selectedPriceAdjustmentInvoices.handler(ctx, { ...listArgs, token: "owner-session" }), /unauthorized/);
+  paid.adjustment.paymentIntentId = undefined;
+  assert.deepEqual(await selectedPriceAdjustmentInvoices.handler(ctx, listArgs), { documents: [], incomplete: true });
+  paid.adjustment.paymentIntentId = paid.args.paymentIntentId;
 
   const expectedSummary = [{ adjustmentId: paid.adjustment._id, number: document.number, issuedAt: document.issuedAt, amountPence: document.amountPence }];
   const renterPage = await load("convex/accounts.ts").myBookingsPage.handler(ctx, { token: "owner-session", paginationOpts: { cursor: null, numItems: 10 } });
@@ -107,6 +131,19 @@ function attachOriginalEvidence(booking) {
     assert.equal(row.receiptTotal, 80, "the original document row must still show the original paid total");
     assert.deepEqual(row.priceAdjustmentDocuments, expectedSummary, "the supplementary entry contains only its safe summary");
   }
+  const pages = () => Promise.all([
+    load("convex/accounts.ts").myBookingsPage.handler(ctx, { token:"owner-session", paginationOpts:{cursor:null,numItems:10} }),
+    load("convex/bookings.ts").adminInvoicePage.handler(ctx, { token:process.env.ADMIN_TOKEN, paginationOpts:{cursor:null,numItems:10} }),
+  ]);
+  for (const invalidPayment of [undefined, "pi-invalid"]) {
+    paid.adjustment.paymentIntentId = invalidPayment;
+    for (const result of await pages()) {
+      const row = result.page.find(entry => entry._id === paid.booking._id);
+      assert.deepEqual(row.priceAdjustmentDocuments, [], "the library does not offer a PDF whose payment evidence is missing or invalid");
+      assert.equal(row.receiptTotal, 80);
+    }
+  }
+  paid.adjustment.paymentIntentId = paid.args.paymentIntentId;
 
   const built = esbuild.buildSync({
     entryPoints: ["src/app/api/invoice/[id]/route.ts"], bundle: true, write: false,
@@ -153,6 +190,12 @@ function attachOriginalEvidence(booking) {
     }
     assert.equal((await request("outsider-session")).status, 403);
     assert.equal((await request("owner-session", pending.booking._id)).status, 403);
+    url.searchParams.set("expectedAccountId", owner._id);
+    assert.equal((await request(process.env.ADMIN_TOKEN)).status, 200);
+    assert.equal((await request("owner-session")).status, 403);
+    url.searchParams.set("expectedAccountId", outsider._id);
+    assert.equal((await request(process.env.ADMIN_TOKEN)).status, 403);
+    url.searchParams.delete("expectedAccountId");
     url.searchParams.set("token", "owner-session");
     assert.equal((await request()).status, 403, "this download cannot take a session token in its URL");
 
@@ -226,11 +269,28 @@ function attachOriginalEvidence(booking) {
   assert.equal(history.page[0].invoiceReview, adminRow.invoiceReview);
   const [renterRow] = await state.list.handler(ctx, { bookingId: legacy.booking._id, token: "owner-session" });
   assert.equal(Object.hasOwn(renterRow, "invoiceReview"), false, "invoice incident details stay admin-only");
+  assert.equal(renterRow.invoiceReady, false);
+  for (let i=0;i<32;i++) put("rental_price_adjustments", { bookingId:paid.booking._id, accountId:owner._id, status:"withdrawn" });
+  const historical = await state.list.handler(ctx, { bookingId:paid.booking._id, token:"owner-session", adjustmentId:paid.adjustment._id });
+  assert.deepEqual(historical.map(row=>[row.id,row.invoiceReady]),[[paid.adjustment._id,true]]);
+  assert.deepEqual(await state.list.handler(ctx, { bookingId:legacy.booking._id, token:"owner-session", adjustmentId:paid.adjustment._id }),[]);
+  assert.equal(renterRow.settlementNeedsReview, false, "missing original invoice is not a ledger mismatch");
+  const legacyCharges = legacy.booking.priceAdjustmentCharges;
+  await db.patch(legacy.booking._id, { priceAdjustmentCharges: [] });
+  const [unpostedRenterRow] = await state.list.handler(ctx, { bookingId: legacy.booking._id, token: "owner-session" });
+  assert.equal(unpostedRenterRow.settlementNeedsReview, true);
+  assert.equal(Object.hasOwn(unpostedRenterRow, "settlementPaymentReference"), false);
+  const unpostedHistory = await state.adminHistory.handler(ctx, { ...adminArgs, paginationOpts: { cursor: null, numItems: 10 } });
+  assert.equal(unpostedHistory.page[0].settlementNeedsReview, true);
+  assert.equal(unpostedHistory.page[0].settlementPaymentReference, legacy.args.paymentIntentId);
+  assert.equal(unpostedHistory.page[0].invoiceReview, undefined, "a missing charge creates a payment review before any invoice review");
+  await db.patch(legacy.booking._id, { priceAdjustmentCharges: legacyCharges });
   const notices = await db.query("admin_notifications").withIndex("by_event", q => q.eq("eventKey", `price-adjustment-invoice-review:${legacy.adjustment._id}`)).collect();
   assert.equal(notices.length, 1, "provider replay creates no second invoice review alert");
   assert.equal(notices[0].bookingId, legacy.booking._id);
   assert.equal(notices[0].kind, "rental_invoice_review");
-  assert.doesNotMatch(JSON.stringify(notices[0]), /pi_missing-original|owner-session|Renter Fixture/);
+  assert.doesNotMatch(JSON.stringify(notices[0]), /pi_missing_original|owner-session|Renter Fixture/);
+  assert(await notifications.currentAdminNotification(ctx, notices[0]), "The settled adjustment with missing evidence remains actionable");
 
   const atProposal = rental("before-proposal", false);
   attachOriginalEvidence(atProposal.booking);
@@ -262,6 +322,21 @@ function attachOriginalEvidence(booking) {
   assert.equal((await db.query("rental_email_deliveries").collect()).filter(row => row.bookingId === inFlight.booking._id && row.kind === "price_adjustment_invoice").length, 1);
   const issued = await state.list.handler(ctx, { ...adminArgs, bookingId: inFlight.booking._id });
   assert.equal(issued[0].invoiceReview, undefined);
+  // Use the trusted fields from a real issued document to model backfilled evidence
+  // for the original incident, including its own immutable adjustment ID and receipt time.
+  const recoveredOriginal = inFlight.booking.invoiceSnapshot;
+  const charge = legacy.booking.priceAdjustmentCharges[0];
+  const recoveredInvoice = {
+    ...inFlight.booking.priceAdjustmentCharges[0].invoice,
+    number: load("shared/priceAdjustmentInvoice.ts").priceAdjustmentInvoiceNumber(legacy.adjustment._id),
+    issuedAt: legacy.adjustment.paidAt,
+  };
+  await db.patch(legacy.booking._id, { invoiceSnapshot: recoveredOriginal, priceAdjustmentCharges: [{ ...charge, invoice: { ...recoveredInvoice, amountPence: 2501 } }] });
+  assert(await notifications.currentAdminNotification(ctx, notices[0]), "A mismatching invoice amount cannot clear payment review");
+  await db.patch(legacy.booking._id, { priceAdjustmentCharges: [{ ...charge, invoice: recoveredInvoice }] });
+  assert(await details({ token: "owner-session", bookingId: legacy.booking._id, adjustmentId: legacy.adjustment._id }), "Recovered invoice passes the renter's actual invoice read");
+  assert.equal(await notifications.currentAdminNotification(ctx, notices[0]), null, "Exact recovered invoice retires the earlier review alert");
+  assert(await db.get(notices[0]._id), "Payment review history is retained");
 
   const olderReceipt = rental("historical-receipt", false);
   attachOriginalEvidence(olderReceipt.booking);
@@ -309,5 +384,30 @@ function attachOriginalEvidence(booking) {
     assert.equal(unsafe.booking.invoiceSnapshot, undefined);
     assert.equal(unsafe.booking.priceAdjustmentCharges[0].invoice, undefined);
   }
+  const inbox = load("convex/emailInbox.ts");
+  const notify = load("convex/notify.ts");
+  const operations = load("convex/rentalOperations.ts");
+  const emailCtx = {
+    ...ctx,
+    runQuery: (ref, args) => ref === "rentalPriceState.context" ? state.context.handler(ctx, args)
+      : operations.changeRecipient.handler(ctx, args),
+    runMutation: (ref, args) => inbox[ref.split(".").at(-1)].handler(ctx, args),
+  };
+  const receiptJob = fixture => jobs.find(([, ref, args]) =>
+    ref === "notify.priceAdjustmentReceipt" && args.adjustmentId === fixture.adjustment._id)?.[2];
+  assert.ok(receiptJob(edited), "An applied adjustment with no original invoice queues an explicit payment receipt");
+  await notify.priceAdjustmentReceipt.handler(emailCtx, receiptJob(edited));
+  await notify.priceAdjustmentReceipt.handler(emailCtx, receiptJob(edited));
+  assert.equal(sentMail.length, 1, "The same adjustment cannot send two plain receipts");
+  assert.equal(sentMail[0].to, owner.email);
+  assert.match(sentMail[0].text, /additional payment is confirmed/i);
+  assert.match(sentMail[0].text, /£25\.00/);
+  assert.match(sentMail[0].text, new RegExp(`rental=${edited.booking._id}#chat`));
+  assert.equal(sentMail[0].attachments, undefined, "A plain receipt does not fabricate a supplementary invoice");
+  await db.patch(changedHistory.booking._id, { accountId: outsider._id, guestEmail: outsider.email });
+  await notify.priceAdjustmentReceipt.handler(emailCtx, receiptJob(changedHistory));
+  await notify.priceAdjustmentReceipt.handler(emailCtx, { ...receiptJob(edited), bookingId: feeMismatch.booking._id });
+  await notify.priceAdjustmentReceipt.handler(emailCtx, { bookingId: paid.booking._id, adjustmentId: paid.adjustment._id });
+  assert.equal(sentMail.length, 1, "Reassignment, cross-booking IDs and an existing invoice all suppress the fallback");
   console.log("PASS paid price adjustments preserve or recover signed unchanged originals, issue private supplementary PDFs once, and flag unprovable originals to the team without blocking settlement. Synthetic only.");
 })().catch(error => { console.error(error); process.exitCode = 1; });

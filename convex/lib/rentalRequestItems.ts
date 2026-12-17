@@ -11,6 +11,12 @@ export const publicItemSelectionKey = async (line: any) => {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
   return `sha256:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")}`;
 };
+export async function itemSelectionMatches(lines: any[], indexes: number[], expectedKeys: string[] | undefined) {
+  if (!indexes.length || !expectedKeys || indexes.length !== expectedKeys.length ||
+      indexes.some(index => !Number.isSafeInteger(index) || index < 0 || !lines[index])) return false;
+  const keys = await Promise.all(indexes.map(index => publicItemSelectionKey(lines[index])));
+  return keys.every((key, index) => key === expectedKeys[index]);
+}
 export const resolveRequestedItemIndexes = (requestedItems: any, lineItems: any[]): number[] | null => {
   const selections = requestedItems?.selections;
   if (!Array.isArray(selections) || !selections.length || selections.length !== requestedItems.lineIndexes?.length) return null;

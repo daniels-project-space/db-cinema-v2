@@ -10,6 +10,8 @@ import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAcco
 import { assertAdmin } from "./adminAuth";
 import { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } from "../shared/legalVersioning";
 import { membershipCreditDebt } from "./lib/creditLedger";
+import { isFoldedDraftCreditReservation } from "./lib/checkoutCredit";
+import { assertNormalizedAccountEmailAvailable, findAccountByNormalizedEmail } from "./lib/normalizedAccountEmail";
 
 const intro = v.union(v.literal("trial"), v.literal("credit"), v.literal("none"));
 
@@ -214,7 +216,9 @@ export const bootstrapCheckoutAccount = internalMutation({
   if(!a.termsAndPrivacyAcknowledged||a.accountTermsVersion!==legalVersionForPolicy(policy)||a.privacyNoticeVersion!==CURRENT_PRIVACY_NOTICE_VERSION)
    throw Error("Accept the current account Terms and Privacy Notice before creating a membership account.");
   const email=a.email.trim().toLowerCase();
-  const existing=await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",email)).unique();
+  const emailLookup=await findAccountByNormalizedEmail(ctx,email);
+  if(emailLookup.ambiguous)throw Error("An account with that email already exists. Sign in to your existing account.");
+  const existing=emailLookup.account;
   const acceptedAt=Date.now();
   if(existing){
    if(existing.checkoutSeedHash===a.seedHash&&!existing.hash&&!existing.googleId&&!existing.stripeSubscriptionId){
@@ -223,6 +227,7 @@ export const bootstrapCheckoutAccount = internalMutation({
    }
    throw Error("Sign in to your existing account before adding a membership.");
   }
+  await assertNormalizedAccountEmailAvailable(ctx,email);
   const id=await ctx.db.insert("accounts",{email,normalizedEmail:email.trim().toLowerCase(),name:a.name,checkoutSeedHash:a.seedHash,emailVerificationRequired:true,accountTermsVersion:a.accountTermsVersion,accountTermsAcceptedAt:acceptedAt,privacyNoticeVersion:a.privacyNoticeVersion,privacyNoticeAcknowledgedAt:acceptedAt,createdAt:acceptedAt});await ensureReferralCode(ctx,id);return (await ctx.db.get(id))!;
  }
 });
@@ -290,7 +295,7 @@ async function revokeRefundedInvoiceInMutation(ctx:MutationCtx,a:{invoiceId:stri
   for(const b of pending.filter(b=>b.creditAllocations))for(const allocation of b.creditAllocations!)reservedBySource.set(allocation.creditId,(reservedBySource.get(allocation.creditId)??0)+Math.round(allocation.amount*100));
   const operations=await ctx.db.query("rental_credit_reservations").withIndex("by_account_state",q=>q.eq("accountId",grant.accountId).eq("state","reserved")).take(501);
   if(operations.length>500)throw Error("Open credit reservations need reconciliation before reversing membership credit.");
-  for(const operation of operations)for(const allocation of operation.allocations){if(!Number.isSafeInteger(allocation.amountPence)||allocation.amountPence<0)throw Error("An account-credit reservation needs reconciliation.");reservedBySource.set(String(allocation.creditId),(reservedBySource.get(String(allocation.creditId))??0)+allocation.amountPence);}
+  for(const operation of operations){if(await isFoldedDraftCreditReservation(ctx,operation,grant.accountId))continue;for(const allocation of operation.allocations){if(!Number.isSafeInteger(allocation.amountPence)||allocation.amountPence<0)throw Error("An account-credit reservation needs reconciliation.");reservedBySource.set(String(allocation.creditId),(reservedBySource.get(String(allocation.creditId))??0)+allocation.amountPence);}}
   let reserved=Math.max(0,pending.filter(b=>!b.creditAllocations).reduce((n,b)=>n+Math.round(((b.creditApplied??0)-(b.membershipCreditApplied??0))*100),0)-credits.filter(c=>c.status==="active").reduce((n,c)=>n+(c.revokedPendingPence??0),0));
   // Cancellation can restore first-month credit into a new linked credit row.
   // Revoke that balance too; a returned rental must not turn it into free money.

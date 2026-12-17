@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useMutation, useQuery } from "convex/react";
@@ -9,6 +9,28 @@ export function FilmFundInvite({compact=false}:{compact?:boolean}) {
  const schedule=useQuery(api.filmFund.schedule,{}),open=schedule?.rounds.find(r=>r.state==="open"&&r.opensAt<=Date.now()&&r.deadline>Date.now());
  const Heading=compact?"h1":"h2";
  const notify=useMutation(api.filmFund.notify);const[email,setEmail]=useState(""),[consent,setConsent]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState("");
+ const signupPending = useRef(false);
+ const emailId = compact ? "fund-email-page" : "fund-email-home";
+
+ async function subscribe(event: FormEvent<HTMLFormElement>) {
+   event.preventDefault();
+   if (!consent || signupPending.current) return;
+   signupPending.current = true;
+   setBusy(true);
+   setResult("");
+   try {
+     const receipt = await notify({ email, consent });
+     if (!receipt.saved) throw Error("Signup was not saved.");
+     setResult(open && compact ? "You’re on the list. Explore the application below." : "You’re on the list. We’ll email you about the Film Fund.");
+     setEmail("");
+     setConsent(false);
+   } catch {
+     setResult("Couldn’t sign you up. Try again.");
+   } finally {
+     signupPending.current = false;
+     setBusy(false);
+   }
+ }
  return <section className={`fund-invite ${compact?"fund-invite-page":"section-window px-5 py-20 sm:px-8"}`} aria-labelledby="film-fund-title">
   <div className="fund-shell mx-auto max-w-7xl">
    <div className="fund-hero-grid">
@@ -33,10 +55,15 @@ export function FilmFundInvite({compact=false}:{compact?:boolean}) {
     </figure>
    </div>
    <div className="fund-signup-strip">
-    <div className="fund-signup-heading"><FilmFundHeart className="fund-signup-heart"/><div><h3>Be here for the first take.</h3><p>{open?"Get updates for this and future rounds.":"Get the opening announcement. No entries or payments are open yet."}</p></div></div>
-    <form className="fund-signup-form" onSubmit={async e=>{e.preventDefault();if(busy)return;setBusy(true);setResult("");try{await notify({email,consent});setResult(open?"You’re on the list. Explore the application below.":"You’re on the list. We’ll email when the fund opens.");setEmail("");}catch(e:any){setResult(e.message??"Please try again.");}finally{setBusy(false);}}}>
-     <label htmlFor={compact?"fund-email-page":"fund-email-home"} className="sr-only">Email address</label><div className="fund-email-row"><input id={compact?"fund-email-page":"fund-email-home"} type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} placeholder="Your email address" className="input min-w-0 flex-1"/><button disabled={busy||!consent} className="fund-button fund-notify-button disabled:opacity-40">{busy?"Saving…":"Keep me in the loop"}<span aria-hidden>♡</span></button></div>
-     <label className="fund-consent"><input type="checkbox" checked={consent} onChange={e=>setConsent(e.target.checked)}/><span>Email me about the DB Cinema Film Fund. I can unsubscribe at any time.</span></label><p role="status" className="fund-form-result">{result}</p>
+    <div className="fund-signup-heading"><FilmFundHeart className="fund-signup-heart"/><div><h3>Film Fund updates</h3><p>{open?"Get news about this and future rounds.":"Find out when applications open."}</p></div></div>
+    <form className="fund-signup-form" onSubmit={subscribe} aria-busy={busy}>
+     <label htmlFor={emailId} className="sr-only">Email address</label>
+     <div className="grid gap-3">
+      <input id={emailId} type="email" autoComplete="email" required disabled={busy} maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} placeholder="Your email address" className="input min-h-11 w-full min-w-0 rounded-full px-4 text-sm"/>
+      <label className="flex min-h-11 items-center gap-2.5 text-xs leading-relaxed text-[#b8bbaf]"><input type="checkbox" className="size-4 shrink-0 accent-[#efbb96]" required disabled={busy} checked={consent} onChange={e=>setConsent(e.target.checked)}/><span>Email me about the Film Fund. I can unsubscribe anytime.</span></label>
+      <button type="submit" disabled={busy||!consent} className="fund-button min-h-11 w-full justify-between disabled:opacity-40 sm:w-fit">{busy?"Saving…":"Get Film Fund updates"}<span aria-hidden>♡</span></button>
+     </div>
+     <p role="status" className="fund-form-result">{result}</p>
     </form>
    </div>
   </div>

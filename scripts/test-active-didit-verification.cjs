@@ -1,13 +1,17 @@
 const assert = require('node:assert/strict');
 const {load,db,put,tables,setMock}=require('./lib/rentalTestHarness.cjs');
-setMock('./lib/rmv2SyncQueue',{queueRmv2Sync:async()=>{}});
+const rmv2SyncQueue=load('convex/lib/rmv2SyncQueue.ts');
+setMock('./lib/rmv2SyncQueue',{...rmv2SyncQueue,queueRmv2Sync:async()=>{}});
 const archiveLink=load('convex/lib/verificationArchiveLink.ts');
 setMock('./lib/verificationArchiveLink',{...archiveLink,retainVerificationArchiveLink:async()=>{}});
 setMock('./lib/restrictedIdentityAlerts',{queueRestrictedIdentityCheck:async()=>{},notifyRestrictedIdentityMatch:async()=>false});
 setMock('./lib/rentalEmailQueue',{queueRentalEmail:async()=>{}});
-setMock('./lib/adminPush',{queueOwnerNotification:async()=>{}});
+const adminPush=load('convex/lib/adminPush.ts');
+setMock('./lib/adminPush',{...adminPush,queueOwnerNotification:async(ctx,alert)=>put('admin_notifications',{...alert,createdAt:Date.now(),read:false})});
 setMock('./rentalChat',{postRentalMessage:async()=>null});
 const bookings=load('convex/bookings.ts');
+const notifications=load('convex/adminNotifications.ts');
+const manager=load('convex/managerNotifications.ts');
 const claimSession=bookings.claimDiditSessionSlot.handler;
 bookings.claimDiditSessionSlot.handler=(ctx,args)=>claimSession(ctx,{protocolVersion:1,...args});
 const applyReuse=bookings.applyVerificationReuse.handler;
@@ -193,6 +197,12 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
 
  const uncertain=pendingRental(approvedRenter,{diditCreationUnknown:true,diditCreationAttemptId:'original-attempt'});
  approvedRenter.activeDiditVerification={bookingId:uncertain._id,claimId:'original-attempt',leaseUntil:now+300000};
+ await bookings.flagDiditCreationUnknown.handler(ctx,{bookingId:uncertain._id,claimId:'original-attempt'});
+ const unknownAlert=tables.get('admin_notifications').find(row=>row.eventKey===`didit-creation-unknown:${uncertain._id}:original-attempt`);
+ assert.ok(await notifications.currentAdminNotification(ctx,unknownAlert),'the current provider creation issue needs review');
+ await db.patch(unknownAlert._id,{managerStatus:'queued',managerAttempts:0,managerDueAt:0});
+ const managerClaim=await manager.claim.handler(ctx,{notificationId:unknownAlert._id});
+ assert.ok(managerClaim?.generation);
  const projection=await bookings.verificationAccess.handler(ctx,{bookingId:uncertain._id});
  assert.equal(projection.accountAccessRequired,false,'the actual projection supplies the account eligibility');
  assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:uncertain._id,sourceBookingId:approvedSource._id,personKey:approvedSource.renterPersonKey}),false,'reuse cannot discard an uncertain provider request');
@@ -211,6 +221,8 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
  assert.equal(await bookings.setDiditSession.handler(ctx,{bookingId:uncertain._id,sessionId:'recovered-unused-session',claimId:'original-attempt',recovered:true}),false,'the recovered session waits for provider revalidation');
  assert.equal(uncertain.diditRecoveredUnusedSessionId,'recovered-unused-session');
  assert.equal(uncertain.diditCreationUnknown,undefined);
+ assert.equal(await notifications.currentAdminNotification(ctx,unknownAlert),null,'finding the exact provider session retires its creation alert');
+ assert.equal(await manager.beforeDelivery.handler(ctx,{notificationId:unknownAlert._id,generation:managerClaim.generation}),null,'recovery after claim cancels the obsolete alert');
  assert.equal(uncertain.idVerifyStatus,'required','a recovered session cannot apply a locally stored pass without rereading Didit');
  assert.equal((await bookings.verificationAccess.handler(ctx,{bookingId:uncertain._id})).diditRecoveredUnusedSessionId,'recovered-unused-session');
  assert.ok(scheduledJobs.slice(scheduledBeforeRecovery).some(job=>job[1]==='didit.reuseVerification'&&job[2].bookingId===uncertain._id),'recovery schedules the shared provider-read and snapshot-CAS path');
@@ -218,6 +230,22 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
  assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:uncertain._id,sourceBookingId:approvedSource._id,personKey:approvedSource.renterPersonKey}),true,'provider-validated reuse can complete after recovery');
  assert.equal(uncertain.idVerifyStatus,'verified');
  assert.equal(uncertain.diditRecoveredUnusedSessionId,undefined,'a completed pass does not leave an obsolete deferred link that could block a later fresh verification');
+
+ const linkRenter=account('link-retry@example.invalid');
+ const linkRental=pendingRental(linkRenter,{diditSessionId:'opening-failure-session',verificationEvidenceRevision:4});
+ await bookings.flagDiditOpeningFailure.handler(ctx,{bookingId:linkRental._id,sessionId:linkRental.diditSessionId});
+ const openingAlert=tables.get('admin_notifications').find(row=>row.eventKey.startsWith(`didit-opening-failed:${linkRental._id}:`));
+ assert.ok(openingAlert.eventKey.endsWith(':4'),'opening alerts capture the exact evidence revision');
+ assert.ok(await notifications.currentAdminNotification(ctx,openingAlert),'the current failed link still needs attention');
+ await db.patch(linkRental._id,{verificationEvidenceRevision:5,diditEventAt:openingAlert.createdAt+1});
+ assert.equal(await notifications.currentAdminNotification(ctx,openingAlert),null,'progress supersedes an earlier link problem');
+ const legacyOpening={...openingAlert,eventKey:openingAlert.eventKey.slice(0,-2)};
+ assert.equal(await notifications.currentAdminNotification(ctx,legacyOpening),null,'later provider progress also retires a legacy link alert');
+ await bookings.flagDiditOpeningFailure.handler(ctx,{bookingId:linkRental._id,sessionId:linkRental.diditSessionId});
+ const newOpeningAlert=tables.get('admin_notifications').find(row=>row.eventKey.startsWith(`didit-opening-failed:${linkRental._id}:`)&&row.eventKey.endsWith(':5'));
+ assert.ok(await notifications.currentAdminNotification(ctx,newOpeningAlert),'a subsequent failed link can open a fresh incident');
+ await db.patch(linkRental._id,{status:'cancelled'});
+ assert.equal(await notifications.currentAdminNotification(ctx,newOpeningAlert),null,'closing the rental retires its link incident');
 
  const normalRace=pendingRental(approvedRenter,{diditCreationAttemptId:'normal-attempt'});
  approvedRenter.activeDiditVerification={bookingId:normalRace._id,claimId:'normal-attempt',leaseUntil:now+300000};
@@ -292,8 +320,23 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
   const parallelOwner=account('parallel-guest@example.invalid');
   put('sessions',{token:'parallel-guest',accountId:parallelOwner._id,expiresAt:now+600000});
   const guestProof={accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000};
-  const parallelSource=pendingRental(parallelOwner,{...guestProof,diditSessionId:'parallel-guest-existing',idVerifyStatus:'processing'});
-  const parallelTarget=pendingRental(parallelOwner,guestProof);
+  const overlappingDate=Math.floor(now/day)*day+5*day;
+  function paidParallelRental(label, value, date=overlappingDate, fields={}) {
+   const unit=put('inventory_units',{active:true,quantityOwned:1,rmv2ItemId:label});
+   const equipment=put('listings',{title:label,active:true,depositAmount:value,components:[{inventoryUnitId:unit._id,qty:1}]});
+   return pendingRental(parallelOwner,{
+    ...guestProof,...fields,
+    lineItems:[{listingId:equipment._id,title:label,qty:1,start:date,end:date,pickupTime:'10:00',returnTime:'17:00',lineTotal:100}],
+    stripeCheckoutSessionId:`cs_${label}`,stripePaymentIntentId:`pi_${label}`,
+    total:100,currency:'GBP',checkoutPaymentStatus:'paid',checkoutPaymentAmountPence:10000,
+    checkoutExpectedAmountPence:10000,checkoutPaymentCurrency:'GBP',
+   });
+  }
+  const parallelSource=paidParallelRental('parallel-source',6000,overlappingDate,{diditSessionId:'parallel-guest-existing',idVerifyStatus:'processing'});
+  const parallelTarget=paidParallelRental('parallel-target',2000);
+  delete process.env.GUEST_VERIFICATION_REUSE_ENABLED;
+  assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:parallelTarget._id,claimId:'parallel-guest-default',protocolVersion:1}),{kind:'waiting',sourceBookingId:parallelSource._id},'the default shares an in-progress guest verification without opening a second Didit session');
+  process.env.GUEST_VERIFICATION_REUSE_ENABLED='true';
   assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:parallelTarget._id,claimId:'parallel-guest-blocked',protocolVersion:1}),{kind:'waiting',sourceBookingId:parallelSource._id});
   assert.equal(parallelTarget.verificationInProgressFrom,parallelSource._id,'an attested paid guest stores the shared source so it survives reload');
   const statusArgs={bookingId:parallelTarget._id,token:'parallel-guest'};
@@ -308,7 +351,7 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
   assert.equal(parallelTarget.verificationInProgressFrom,undefined,'a genuine provider decline clears the waiting link');
   assert.equal((await bookings.verificationProgress.handler(ctx,statusArgs)).verificationWaitingForBookingId,null);
   parallelSource.idVerifyStatus='processing';
-  const dependents=[parallelTarget,pendingRental(parallelOwner,guestProof),pendingRental(parallelOwner,guestProof)];
+  const dependents=[parallelTarget,paidParallelRental('parallel-second-dependent',2000),paidParallelRental('parallel-third-dependent',2000)];
   for(const dependent of dependents) {
    assert.deepEqual(await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:dependent._id,claimId:`busy-${dependent._id}`,protocolVersion:1}),{kind:'waiting',sourceBookingId:parallelSource._id});
    assert.equal(dependent.verificationInProgressFrom,parallelSource._id);
@@ -328,6 +371,15 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
   const beforeResume=scheduledJobs.length;
   await parallelArchiveApi.resumeReuses.handler(ctx,{...resume[2],cursor:'1|'});
   const resumed=scheduledJobs.slice(beforeResume).filter(([,job])=>job==='didit.reuseVerification').map(([, ,args])=>args.bookingId);
+  const retiredPointerSource=paidParallelRental('older-closed-source',1000,overlappingDate-day,
+   {status:'no_handover_closed',diditSessionId:'older-closed-session',idVerifyStatus:'requires_input',
+    noHandoverClosureFence:{decisionId:'older-closure',decidedAt:now,evidence:{providerSessionId:'different-session'}}});
+  parallelOwner.activeDiditVerification={bookingId:retiredPointerSource._id,sessionId:retiredPointerSource.diditSessionId};
+  assert.equal(await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:parallelTarget._id}),null,
+   'mismatched closure cannot bypass the competing provider pointer');
+  retiredPointerSource.noHandoverClosureFence.evidence.providerSessionId=retiredPointerSource.diditSessionId;
+  assert.equal((await bookings.reuseVerificationCandidate.handler(ctx,{bookingId:parallelTarget._id}))?.source._id,parallelSource._id,
+   'a proven retired pointer allows the existing readable approval before starting a new check');
   for(const dependent of dependents) {
    assert(resumed.includes(dependent._id),'the archive continuation schedules every paid waiting guest rental');
    assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:dependent._id,sourceBookingId:parallelSource._id,personKey}),true);
@@ -336,6 +388,25 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
    assert.equal(dependent.idVerifiedAt,approvedAt);
    assert.equal(dependent.verificationExpiresAt,approvedAt+90*day);
   }
+  parallelOwner.activeDiditVerification=undefined;
+  const confirmTrackedPayment=rental=>bookings.confirm.handler(ctx,{bookingId:rental._id,paymentIntentId:rental.stripePaymentIntentId});
+  const overlappingRentals=[parallelSource,...dependents];
+  assert.equal(new Set(overlappingRentals.map(rental=>rental.stripePaymentIntentId)).size,4,'The shared verification retains four independent payments');
+  for(const rental of overlappingRentals) {
+   assert.deepEqual(await confirmTrackedPayment(rental),{already:false},'All four overlapping paid rentals can confirm with exactly £12,000 of equipment');
+   assert.equal(rental.status,'confirmed');
+  }
+  const aboveLimit=paidParallelRental('parallel-above-limit',1);
+  const separateWindow=paidParallelRental('parallel-separate-window',6000,overlappingDate+day);
+  for(const rental of [aboveLimit,separateWindow]) {
+   assert.equal(await bookings.applyVerificationReuse.handler(ctx,{bookingId:rental._id,sourceBookingId:parallelSource._id,personKey}),true);
+   assert.equal(rental.diditSessionId,undefined,'The later booking uses the existing approval without opening a new provider case');
+   assert.equal(rental.idVerifiedAt,approvedAt);
+  }
+  assert.deepEqual(await confirmTrackedPayment(aboveLimit),{awaitingExposureReview:true},'£1 above the concurrent limit blocks confirmation without clearing verification');
+  assert.equal(aboveLimit.verificationConfirmationIssue,'renter_exposure_review');
+  assert.equal(aboveLimit.idVerifyStatus,'verified');
+  assert.deepEqual(await confirmTrackedPayment(separateWindow),{already:false},'A separate hire window can still confirm under the same verification');
   const guestOwner=account('guest-retry-race@example.invalid');
   const guestSource=pendingRental(guestOwner,{accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000,idVerifyStatus:'rejected',diditSessionId:'guest-retry-session',diditEventId:'guest-declined',diditEventAt:now});
   const guestOther=pendingRental(guestOwner,{accountAccessRequired:true});
@@ -362,6 +433,16 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
   const jobsBeforeProofReplay=scheduledJobs.length;
   assert.equal(await archiveApi.recordReadProof.handler(ctx,proofArgs),false);
   assert.equal(guestOwner.activeDiditVerification.bookingId,guestSource._id,'a completed proof cannot be replayed to release a later slot');
+  guestOwner.activeDiditVerification={bookingId:guestSource._id,claimId:'newer-pending-claim',leaseUntil:now+300000,protocolVersion:1};
+  assert.equal(await archiveApi.saveAccountDiditVerificationWithArchive(ctx,guestSource,guestSource.idVerifiedAt,guestSource.documentExpiresAt,guestSource.verificationChecks,guestSource.renterPersonKey),true);
+  assert.deepEqual(guestOwner.activeDiditVerification,{bookingId:guestSource._id,claimId:'newer-pending-claim',leaseUntil:now+300000,protocolVersion:1},'a stale approval cannot clear a pending claim with no provider session ID');
+  guestOwner.activeDiditVerification={bookingId:guestSource._id,claimId:'newer-session-claim',sessionId:'newer-session'};
+  assert.equal(await archiveApi.saveAccountDiditVerificationWithArchive(ctx,guestSource,guestSource.idVerifiedAt,guestSource.documentExpiresAt,guestSource.verificationChecks,guestSource.renterPersonKey),true);
+  assert.deepEqual(guestOwner.activeDiditVerification,{bookingId:guestSource._id,claimId:'newer-session-claim',sessionId:'newer-session'},'a delayed old-session approval cannot clear a newer session on the same booking');
+  guestOwner.activeDiditVerification={bookingId:guestOther._id,sessionId:'newer-booking-session'};
+  assert.equal(await archiveApi.saveAccountDiditVerificationWithArchive(ctx,guestSource,guestSource.idVerifiedAt,guestSource.documentExpiresAt,guestSource.verificationChecks,guestSource.renterPersonKey),true);
+  assert.deepEqual(guestOwner.activeDiditVerification,{bookingId:guestOther._id,sessionId:'newer-booking-session'},'a delayed approval cannot clear another booking’s active session');
+  guestOwner.activeDiditVerification={bookingId:guestSource._id,sessionId:guestSource.diditSessionId};
   await archiveApi.saveAccountDiditVerificationWithArchive(ctx,guestSource,guestSource.idVerifiedAt,guestSource.documentExpiresAt,guestSource.verificationChecks,guestSource.renterPersonKey);
   assert.equal(guestOwner.activeDiditVerification,undefined,'readable archived approval releases only its matching account slot');
   assert.equal(guestOwner.rentalVerification.sourceBookingId,guestSource._id,'the reusable pass is recorded before the slot is released');
@@ -424,8 +505,20 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
  assert.equal(await retryClaims.reconcileConfirmed.handler(ctx,adminAuditArgs),true,'an audited admin resubmission can resolve after Didit approval');
  assert.equal(adminAuditOwner.activeDiditVerification,undefined,'the archived approved identity releases its active verification slot');
  assert.equal(adminAuditOwner.rentalVerification.sourceBookingId,adminAuditSource._id,'the approved account receives its archive-backed reuse record');
+ const directOwner=account('direct-admin-audit@example.invalid');
+ const directSource=pendingRental(directOwner,{status:'confirmed',idVerifyStatus:'verified',idVerificationSource:'didit',diditProviderStatus:'Approved',diditSessionId:'direct-admin-audit-session',idVerifiedAt:now,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditReviewClaim:{requestId:'direct-admin-audit',sessionId:'direct-admin-audit-session',decision:'approve',startedAt:now-1000,outcomeUnknown:true,auditMarker:'a'.repeat(32)}});
+ directOwner.activeDiditVerification={bookingId:directSource._id,sessionId:directSource.diditSessionId};
+ const directArchive=put('verification_archives',{accountId:directOwner._id,bookingId:directSource._id,sessionId:directSource.diditSessionId,status:'complete',generation:1});
+ require('./lib/verificationFiles.cjs').seedVerificationFiles(put,directArchive);
+ const directArgs={bookingId:directSource._id,sessionId:directSource.diditSessionId,providerStatus:'Approved',expectedMarker:'a'.repeat(32)};
+ const beforeDirectJobs=scheduledJobs.length;
+ assert.equal(await retryClaims.reconcileConfirmed.handler(ctx,directArgs),true,'direct staff approval reconciles through the same provider audit receipt');
+ assert.equal(directOwner.activeDiditVerification,undefined,'readable direct approval releases the exact shared account slot');
+ assert.equal(directOwner.rentalVerification.verifiedAt,now,'the reusable pass starts at provider approval');
+ assert.equal(await retryClaims.reconcileConfirmed.handler(ctx,directArgs),false);
+ assert.equal(scheduledJobs.slice(beforeDirectJobs).filter(job=>job[1]==='verificationArchive.resumeReuses').length,1,'only the first audit receipt wakes waiting rentals');
  const pendingAuditOwner=account('audit-proof-pending@example.invalid');
- const pendingAuditSource=pendingRental(pendingAuditOwner,{status:'confirmed',idVerifyStatus:'verified',idVerificationSource:'didit',diditProviderStatus:'Approved',diditSessionId:'pending-audit-session',idVerifiedAt:now,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditReviewClaim:{requestId:'pending-audit',sessionId:'pending-audit-session',decision:'renter-resubmit',startedAt:now-1000,outcomeUnknown:true,auditMarker:'e'.repeat(32)}});
+ const pendingAuditSource=pendingRental(pendingAuditOwner,{status:'confirmed',idVerifyStatus:'verified',idVerificationSource:'didit',diditProviderStatus:'Approved',diditSessionId:'pending-audit-session',idVerifiedAt:now,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},diditReviewClaim:{requestId:'pending-audit',sessionId:'pending-audit-session',decision:'approve',startedAt:now-1000,outcomeUnknown:true,auditMarker:'e'.repeat(32)}});
  pendingAuditOwner.activeDiditVerification={bookingId:pendingAuditSource._id,sessionId:pendingAuditSource.diditSessionId};
  const pendingAuditArchive=put('verification_archives',{accountId:pendingAuditOwner._id,bookingId:pendingAuditSource._id,sessionId:pendingAuditSource.diditSessionId,status:'pending',generation:1});
  require('./lib/verificationFiles.cjs').seedVerificationFiles(put,pendingAuditArchive);
@@ -436,5 +529,5 @@ const ctx={db,scheduler:{runAfter:async(...args)=>scheduledJobs.push(args)}};
  assert.equal(await pendingApi.recordReadProof.handler(ctx,{archiveId:pendingAuditArchive._id,generation:1,proofGeneration:1,snapshot:load('convex/lib/verificationReadProof.ts').verificationReadSnapshot(pendingCandidate.documents)}),true);
  assert.equal(pendingAuditOwner.activeDiditVerification,undefined,'later byte proof safely releases the audited approval');
 
- console.log('PASS active Didit source: serialized concurrent claims, source-bound session, waiting/replay, review and decline transitions, independent payments/stock, archive-gated reuse, and exact 90-day expiry.');
+ console.log('PASS active Didit source: shared pending session, independent payments/stock, review and decline, archive-gated reuse, 90-day expiry, and £12,000 overlapping equipment limit.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 
-export { BUSINESS_GMAIL_ADDRESS } from "./businessGmailAddress";
+export { BUSINESS_GMAIL_ADDRESS, BUSINESS_GMAIL_ACCOUNT_EMAIL, hasVerifiedBusinessGmailSenderAlias, isBusinessGmailAccountEmail } from "./businessGmailAddress";
 
 function encryptionKey(encoded: string): Buffer {
   const key = Buffer.from(encoded, "base64");

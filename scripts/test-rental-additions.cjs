@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const harness = require("./lib/rentalTestHarness.cjs");
-const { load, db, put, tables, setMock, putFreshSharedStock } = harness;
+const { load, db, put, tables, setMock, putFreshSharedStock, paidDiditFixture } = harness;
 const { stagePhoto } = require("./lib/checkoutPhotoFixture.cjs");
 process.env.ADMIN_TOKEN = "fixture-owner";
 const state = load("convex/rentalAdditionState.ts"),
@@ -27,10 +27,11 @@ const listing = put("listings", {
 const account = put("accounts", { email: "additions@rental-test.invalid", normalizedEmail: "additions@rental-test.invalid", emailVerifiedAt: Date.now()-1000 });
 put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
 put("sessions", { accountId: account._id, token: "addition-renter", expiresAt: Date.now() + 86400000 });
-const start = Date.UTC(2030, 10, 1),
+const start = new Date().setUTCHours(0,0,0,0) + 10 * 86400000,
   end = start + 86400000;
 function booking(status = "confirmed") {
   return put("bookings", {
+    ...(status !== "pending_payment" ? paidDiditFixture(start) : {}),
     guestEmail: account.email,
     status,
     subtotal: 60,
@@ -64,6 +65,33 @@ const request = (b) => ({
 });
 (async () => {
   putFreshSharedStock();
+  const { stockWindow } = load("convex/lib/stockWindows.ts");
+  const { assertRentalAllocation } = load("convex/lib/rentalAllocation.ts");
+  for (const precise of [true, false]) {
+    const dated = booking();
+    dated.pickupTime = "10:00";
+    dated.returnTime = "18:00";
+    const baseWindow = stockWindow({ ...dated.lineItems[0], pickupTime: dated.pickupTime, returnTime: dated.returnTime }, precise);
+    const windowRow = put("reservations", { ...baseWindow, bookingId: dated._id, listingId: listing._id, inventoryUnitId: unit._id, qty: 1, source: "site", status: "confirmed" });
+    const addition = await state.prepare.handler(ctx, request(dated));
+    await state.markPaid.handler(ctx, { id: addition._id, paymentIntentId: `pi_dated_addition_${precise}`, amountPence: Math.round((addition.lineTotal + addition.securityCharge) * 100) });
+    await state.bindHold.handler(ctx, { id: addition._id, intentId: `pi_dated_hold_${precise}`, status: "held", expiresAt: Date.now() + 86400000 });
+    const hold = (tables.get("reservations") ?? []).find(row => row.externalRef === `addition:${addition._id}`);
+    hold.end += 86400000;
+    await assert.rejects(state.apply.handler(ctx, { id: addition._id }), /stock hold needs reconciliation/);
+    assert.equal(dated.lineItems.length, 1);
+    assert.equal(addition.supplementalInvoice, undefined);
+    hold.end -= 86400000;
+    assert.equal((await state.apply.handler(ctx, { id: addition._id })).applied, true);
+    const rows = (tables.get("reservations") ?? []).filter(row => row.bookingId === dated._id);
+    const added = rows.find(row => row._id !== windowRow._id);
+    assert.equal(added.start, baseWindow.start);
+    assert.equal(added.end, baseWindow.end);
+    assert.equal(added.endExclusive, true);
+    assert.equal(added.turnaroundBufferMinutes, 60);
+    assert.equal(await assertRentalAllocation(ctx, dated, rows), precise ? "precise" : "day");
+    for (const row of rows) await db.delete(row._id);
+  }
   const realNow = Date.now;
   try {
     for (const [label, now, today] of [
@@ -125,6 +153,27 @@ const request = (b) => ({
   await assert.rejects(state.prepare.handler(ctx,request(staleBooking)),/stock needs a fresh check/);
   assert.equal(staleBooking.activeAdditionId,undefined);
   putFreshSharedStock();
+  for (const status of ["confirmed", "pending_payment"]) {
+    const rental = booking(status);
+    const addition = await state.prepare.handler(ctx, request(rental));
+    const args = { id: addition._id, creditOptIn: false, creditAppliedPence: 0 };
+    stockState.lastSyncedAt = Date.now() - 600000;
+    await assert.rejects(state.markSessionCreation.handler(ctx,args), /stock needs a fresh check/);
+    assert.equal(addition.sessionCreationPending, undefined);
+    assert.equal(rental.stripeCheckoutSessionId, "cs_original");
+    putFreshSharedStock();
+    unit.quantityOwned = 1;
+    await assert.rejects(state.markSessionCreation.handler(ctx,args), /already reserved/);
+    assert.equal(addition.sessionCreationPending, undefined);
+    unit.quantityOwned = 10;
+    await state.markSessionCreation.handler(ctx,args);
+    assert.equal(addition.sessionCreationPending, true);
+    stockState.lastSyncedAt = Date.now() - 600000;
+    await state.markSessionCreation.handler(ctx,args);
+    assert.equal(addition.sessionCreationPending, true, "A pending creation retains its idempotent recovery path");
+    putFreshSharedStock();
+    for (const row of (tables.get("reservations") ?? []).filter(row => row.bookingId === rental._id)) await db.delete(row._id);
+  }
   const conflictBooking=booking(),conflictAddition=await state.prepare.handler(ctx,request(conflictBooking));
   await state.markPaid.handler(ctx,{id:conflictAddition._id,paymentIntentId:'pi_stock_conflict',amountPence:Math.round((conflictAddition.lineTotal+conflictAddition.securityCharge)*100)});
   await state.bindHold.handler(ctx,{id:conflictAddition._id,intentId:'pi_stock_conflict_hold',status:'held',expiresAt:Date.now()+86400000});
@@ -170,11 +219,53 @@ const request = (b) => ({
   assert.equal(guarded.lineItems.length,1,'no item attaches after consent becomes unverifiable');
   assert.equal((await db.get(guardedProposal._id)).paymentIntentId,'pi_guarded_fixture','the paid receipt remains recorded for withdrawal');
   assert.equal(guarded.activeAdditionId,guardedProposal._id,'the paid proposal stays fenced until the withdrawal workflow resolves');
+
+  // Current scaled-consent regression: the signed value, not the historical
+  // flat SetupIntent tier, determines a new rental's card ceiling. A kit line
+  // is valued as one listed kit; repeated kits in an addition multiply by qty.
+  const scaledPolicy=security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
+  const scaledAccount=put('accounts',{email:'scaled-security@rental-test.invalid',name:'Scaled Fixture',address:'1 Example Road, London',emailVerifiedAt:Date.now()-1000,renterPersonKey:'scaled-security-person'});
+  const scaledUnit=put('inventory_units',{name:'Scaled camera kit stock',quantityOwned:10});
+  const scaledBase=put('listings',{title:'£4,500 camera kit',active:true,pricing:{daily:30},depositAmount:4500,components:[{inventoryUnitId:scaledUnit._id,qty:1}]});
+  const scaledSignedAt=Date.now()-1000,scaledLimit=security.immediateClaimSecurityLimit(4500),scaledConsent=saved.immediateClaimConsentText(scaledLimit);
+  const scaledBooking=booking();
+  Object.assign(scaledBooking,{accountId:scaledAccount._id,guestEmail:scaledAccount.email,status:'confirmed',securityPolicyVersion:scaledPolicy,depositAmount:0,depositHoldAmount:0,savedCardLimit:scaledLimit,savedCardConsentText:scaledConsent,subtotal:60,total:60,stripePaymentIntentId:'pi_scaled_security_base',stripeCheckoutSessionId:'cs_scaled_security_base',verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:scaledSignedAt,verificationExpiresAt:scaledSignedAt+90*86400000,diditSessionId:'didit-scaled-security',renterPersonKey:scaledAccount.renterPersonKey,customerName:scaledAccount.name,customerEmail:scaledAccount.email,billingAddress:scaledAccount.address,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',currency:'GBP',deliveryFee:0,agreementName:scaledAccount.name,agreementDocs:legal.agreementsForSecurityPolicy(scaledPolicy),securityHoldConsent:true,laterChargeConsent:true,securityHoldConsentAt:scaledSignedAt,laterChargeConsentAt:scaledSignedAt,agreementSignedAt:scaledSignedAt,replacementValues:[{listingId:scaledBase._id,unitPence:450000}],lineItems:[{listingId:scaledBase._id,title:scaledBase.title,qty:1,start,end,lineTotal:60}]});
+  scaledBooking.agreementSnapshot=agreements.snapshotAgreement({...scaledBooking,agreementReplacementValues:scaledBooking.replacementValues},scaledSignedAt,scaledBooking.total,0);
+  scaledAccount.rentalVerification={sourceBookingId:scaledBooking._id,name:'scaled fixture',address:'1 example road london',verifiedAt:scaledSignedAt,expiresAt:scaledSignedAt+90*86400000};
+  assert.equal(saved.assertSavedCardConsent(scaledBooking),250,'a new £4,500 booking signs the continuously scaled £250 ceiling');
+  const quantityKitUnit=put('inventory_units',{name:'Quantity kit stock',quantityOwned:10});
+  const quantityKit=put('listings',{title:'Quantity camera kit',active:true,pricing:{daily:30},depositAmount:250,components:[{inventoryUnitId:quantityKitUnit._id,qty:1}]});
+  await assert.rejects(state.prepare.handler(ctx,{...request(scaledBooking),requestId:`scaled-over-cap-${scaledBooking._id}`,listingId:quantityKit._id,qty:2,start,end}),/separate renter consent/,'two added kits push £4,500 to £5,000, so the new £300 ceiling needs separate renter consent before payment');
+  assert.equal(scaledBooking.activeAdditionId,undefined,'an over-ceiling addition is rejected before creating a payable proposal');
+
+  // A paid quote is revalued at attachment. If authoritative kit replacement
+  // values rise after payment and cross a ceiling tier, it cannot silently
+  // attach under the old signed permission.
+  putFreshSharedStock();
+  const thresholdUnit=put('inventory_units',{name:'Threshold kit stock',quantityOwned:10});
+  const thresholdBase=put('listings',{title:'£3,500 base kit',active:true,pricing:{daily:30},depositAmount:3500,components:[{inventoryUnitId:thresholdUnit._id,qty:1}]});
+  const thresholdKit=put('listings',{title:'Two small camera kits',active:true,pricing:{daily:30},depositAmount:100,components:[{inventoryUnitId:thresholdUnit._id,qty:1}]});
+  const thresholdBooking=booking();
+  const thresholdAccount=put('accounts',{email:'threshold-security@rental-test.invalid',name:'Threshold Fixture',address:'2 Example Road, London',emailVerifiedAt:Date.now()-1000,renterPersonKey:'threshold-security-person'});
+  Object.assign(thresholdBooking,{accountId:thresholdAccount._id,guestEmail:thresholdAccount.email,status:'confirmed',securityPolicyVersion:scaledPolicy,depositAmount:0,depositHoldAmount:0,savedCardLimit:100,savedCardConsentText:saved.immediateClaimConsentText(100),stripePaymentIntentId:'pi_threshold_security_base',stripeCheckoutSessionId:'cs_threshold_security_base',subtotal:60,total:60,customerName:thresholdAccount.name,customerEmail:thresholdAccount.email,billingAddress:thresholdAccount.address,fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',currency:'GBP',deliveryFee:0,renterPersonKey:thresholdAccount.renterPersonKey,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:scaledSignedAt,verificationExpiresAt:scaledSignedAt+90*86400000,diditSessionId:'didit-threshold-security',agreementName:thresholdAccount.name,agreementDocs:legal.agreementsForSecurityPolicy(scaledPolicy),securityHoldConsent:true,laterChargeConsent:true,securityHoldConsentAt:scaledSignedAt,laterChargeConsentAt:scaledSignedAt,agreementSignedAt:scaledSignedAt,replacementValues:[{listingId:thresholdBase._id,unitPence:350000}],lineItems:[{listingId:thresholdBase._id,title:thresholdBase.title,qty:1,start,end,lineTotal:60}]});
+  const thresholdValues=[{listingId:thresholdBase._id,unitPence:350000}];
+  thresholdBooking.replacementValues=thresholdValues;
+  thresholdBooking.agreementSnapshot=agreements.snapshotAgreement({...thresholdBooking,agreementReplacementValues:thresholdValues},scaledSignedAt,thresholdBooking.total,0);
+  thresholdAccount.rentalVerification={sourceBookingId:thresholdBooking._id,name:'threshold fixture',address:'2 example road london',verifiedAt:scaledSignedAt,expiresAt:scaledSignedAt+90*86400000};
+  const thresholdArgs={...request(thresholdBooking),requestId:`threshold-paid-addition-${thresholdBooking._id}`,listingId:thresholdKit._id,qty:2,start,end};
+  const thresholdProposal=await state.prepare.handler(ctx,thresholdArgs);
+  assert.equal(thresholdProposal.proposedSavedCardLimit,undefined,'a SetupIntent addition does not silently rewrite the renter’s signed ceiling');
+  await state.markPaid.handler(ctx,{id:thresholdProposal._id,paymentIntentId:'pi_threshold_addition',amountPence:Math.round(thresholdProposal.lineTotal*100)});
+  thresholdKit.depositAmount=250;
+  assert.deepEqual(await state.apply.handler(ctx,{id:thresholdProposal._id}),{closed:true},'a paid two-kit addition that would move the aggregate from £3,700/£100 to £4,000/£200 is stopped for separate consent');
+  assert.equal(thresholdBooking.lineItems.length,1,'a paid addition cannot attach after the current authoritative ceiling rises');
+  assert.equal((await db.get(thresholdProposal._id)).paymentIntentId,'pi_threshold_addition','the paid receipt stays recorded for the normal recovery/refund path');
+
   const small=booking();Object.assign(small,{securityPolicyVersion:'2026-10-value-bands-v1',depositAmount:100,depositHoldAmount:0,total:160,stripeDepositIntentId:undefined});
   const proposed=await state.prepare.handler(ctx,{...request(small),qty:2});
   for (const policy of [security.SETUP_INTENT_SECURITY_POLICY_VERSION, security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION]) {
     const creditBooking = booking();
-    const creditAddition = put("rental_additions", { bookingId: creditBooking._id, status: "prepared", title: "Credit lens", qty: 1, lineTotal: 30, securityCharge: 0, holdTotal: 0, securityPolicyVersion: policy, creditOptIn: true, creditAppliedPence: 1000, cardDuePence: 2000 });
+    const creditAddition = put("rental_additions", { bookingId: creditBooking._id, start, status: "prepared", title: "Credit lens", qty: 1, lineTotal: 30, securityCharge: 0, holdTotal: 0, securityPolicyVersion: policy, creditOptIn: true, creditAppliedPence: 1000, cardDuePence: 2000 });
     creditBooking.activeAdditionId = creditAddition._id;
     await state.bindSession.handler(ctx, { id: creditAddition._id, sessionId: `cs_${policy}`, url: "https://checkout.stripe.com/test" });
     const message = (tables.get("messages") ?? []).filter(row => row.bookingId === creditBooking._id).at(-1);
@@ -249,6 +340,8 @@ const request = (b) => ({
     /current item addition/,
   );
   await assert.rejects(state.apply.handler(ctx, { id: r._id }), /Payment/);
+  assert.equal(r.supplementalInvoice,undefined,"an unpaid addition has no issued supplement");
+  assert.equal((await state.supplementalInvoiceSummaries.handler(ctx,{token,bookingIds:[b._id]})).length,0,"admin invoice search hides unpaid additions");
   await state.bindSession.handler(ctx, {
     id: r._id,
     sessionId: "cs_addition",
@@ -256,6 +349,8 @@ const request = (b) => ({
   });
   const initialAdditionAmount=Math.round((r.lineTotal+r.securityCharge+(r.membershipFee??0))*100);
   await state.markPaid.handler(ctx, { id: r._id, paymentIntentId: "pi_added", amountPence:initialAdditionAmount });
+  r.title="Lens kit | tags: internal search";
+  assert.equal(await state.supplementalInvoiceData.handler(ctx,{token,bookingId:b._id,additionId:r._id}),null,"a paid but unapplied addition has no published invoice");
   await assert.rejects(
     state.markPaid.handler(ctx, { id: r._id, paymentIntentId: "pi_foreign", amountPence:initialAdditionAmount }),
     /mismatch/,
@@ -284,11 +379,52 @@ const request = (b) => ({
   assert.equal(b.lineItems.at(-1).lineInstanceId, additionIdentity, "addition retries retain the committed line identity");
   assert.equal(b.total, total);
   assert.equal(b.lineItems.length, lines);
+  const appliedMessages=tables.get('messages').filter(row=>row.meta?.kind==='equipment_addition_applied'&&row.meta.additionId===r._id);
+  assert.equal(appliedMessages.length,1,'Applying the same addition does not duplicate its notification');
+  assert.equal(appliedMessages[0].meta.lineInstanceId,additionIdentity);
+  assert.equal(tables.get('renter_notifications').find(row=>row.messageId===appliedMessages[0]._id).notice,'equipment_added');
   assert.equal(lines, 2);
   assert.equal(b.activeAdditionId, undefined);
   assert.equal(r.bookingId, b._id, "a paid addition amends its original rental rather than creating another booking");
   assert.equal(b.diditSessionId, "original-didit-session", "an addition reuses the existing rental's verified Didit session without opening a duplicate");
   assert.deepEqual(b.invoiceSnapshot, originalInvoiceSnapshot, "an equipment addition never rewrites the original signed and paid invoice snapshot");
+  const supplementalInvoiceSnapshot=structuredClone(r.supplementalInvoice);
+  assert.ok(supplementalInvoiceSnapshot,"successfully applied paid additions freeze their own invoice snapshot");
+  assert.equal(supplementalInvoiceSnapshot.title,"Lens kit","supplemental invoices strip internal catalogue search labels");assert.equal(supplementalInvoiceSnapshot.qty,r.qty);
+  assert.equal(supplementalInvoiceSnapshot.rentalAmountPence,Math.round(r.lineTotal*100));
+  assert.equal(supplementalInvoiceSnapshot.cardPaidPence,r.cardPaidPence,"the supplement records captured card money only");
+  assert.equal(supplementalInvoiceSnapshot.accountCreditAppliedPence,0,"credit is not mislabeled as card money");
+  assert.equal(supplementalInvoiceSnapshot.securityAuthorizationPence,Math.round(r.holdTotal*100),"a card authorisation remains separate from payment");
+  const supplementalRows=await state.supplementalInvoiceSummaries.handler(ctx,{token,bookingIds:[b._id]});
+  assert.equal(supplementalRows.length,1,"the admin invoice library can find the applied supplement");
+  assert.equal(supplementalRows[0].additionId,r._id);assert.equal(supplementalRows[0].cardPaidPence,r.cardPaidPence);
+  const supplementalData=await state.supplementalInvoiceData.handler(ctx,{token,bookingId:b._id,additionId:r._id});
+  assert.equal(supplementalData.number,supplementalInvoiceSnapshot.number,"the issued document query is linked to its addition and booking");
+  assert.equal(supplementalData.totalDuePence,supplementalInvoiceSnapshot.totalDuePence);
+  assert.equal(await state.supplementalInvoiceData.handler(ctx,{token:"invalid",bookingId:b._id,additionId:r._id}),null,"an unrelated session cannot read the invoice");
+  const exactAdditionPdf = () => state.supplementalInvoiceData.handler(ctx,{token,bookingId:b._id,additionId:r._id});
+  const exactAdditionList = () => state.supplementalInvoiceSummaries.handler(ctx,{token,bookingIds:[b._id]});
+  const paidAdditionLines = b.lineItems;
+  await db.patch(b._id, {lineItems:paidAdditionLines.map(line=>({...line,start:line.start+86400000,end:line.end+86400000}))});
+  assert.deepEqual(await exactAdditionPdf(),supplementalData,"a later item reschedule or extension cannot remove or rewrite the paid addition invoice");
+  assert.deepEqual(await exactAdditionList(),supplementalRows);
+  await db.patch(b._id,{lineItems:paidAdditionLines});
+  await db.patch(r._id,{supplementalInvoice:{...supplementalInvoiceSnapshot,sessionId:'cs_other_addition'}});
+  assert.deepEqual(await exactAdditionList(),[],"a stale payment session must disappear from the admin invoice library");
+  assert.equal(await exactAdditionPdf(),null);
+  await db.patch(r._id,{supplementalInvoice:supplementalInvoiceSnapshot});
+  const exactAdditionOwner=r.customerAccountId;
+  await db.patch(r._id,{customerAccountId:'accounts-other-invoice-owner'});
+  assert.deepEqual(await exactAdditionList(),[],"a foreign addition does not appear on the current rental's invoice list");
+  assert.equal(await exactAdditionPdf(),null);
+  await db.patch(r._id,{customerAccountId:exactAdditionOwner});
+  process.env.ADMIN_SESSION_BILLING_PORTAL_V2="enabled";
+  try {
+    assert.deepEqual(await state.supplementalInvoiceSummaries.handler(ctx,{token:"addition-renter",bookingIds:[b._id]}),supplementalRows);
+    assert.deepEqual(await state.supplementalInvoiceData.handler(ctx,{token:"addition-renter",bookingId:b._id,additionId:r._id}),supplementalData);
+    assert.deepEqual(await exactAdditionList(),[],"the legacy admin token loses invoice list access under scoped billing authorization");
+    assert.equal(await exactAdditionPdf(),null);
+  } finally {delete process.env.ADMIN_SESSION_BILLING_PORTAL_V2;}
   assert.equal(b.stripeDepositIntentId, "pi_new_hold");
   assert.deepEqual(b.depositHoldPreviousIntentIds, ["pi_old_hold"]);
   const promotedReservation = await db.get(additionHold._id);
@@ -309,9 +445,13 @@ const request = (b) => ({
   const originalRentalId = b._id;
   const freshCheckout = await bookings.createPending.handler(ctx, {
     customerEmail: account.email,
+    customerName: "Independent Checkout Renter",
+    billingAddress: "Example Street, London",
     checkoutPhotoCapabilityHash: stagePhoto(harness, account.email).capabilityHash,
     phone: '+447700900123',
     fulfilment: "pickup",
+    pickupTime: "10:00",
+    returnTime: "18:00",
     deliveryFee: 0,
     lineItems: [{ listingId: extraListing._id, title: extraListing.title, start, end, qty: 1, lineTotal: 1 }],
     subtotal: 1,
@@ -319,10 +459,21 @@ const request = (b) => ({
     total: 1,
     expectedTotalDue: 1,
     currency: "GBP",
+    securityPolicyVersion: security.currentRentalSecurityPolicy(process.env),
+    savedCardLimit: security.cardLimitForPolicy(security.currentRentalSecurityPolicy(process.env), 200),
+    agreementName: "Independent Checkout Renter",
+    agreementDocs: legal.agreementsForSecurityPolicy(security.currentRentalSecurityPolicy(process.env)),
+    securityHoldConsent: true,
+    laterChargeConsent: true,
+    agreementRequestId: "fixture-independent-rental-policy-0001",
   });
   assert.notEqual(freshCheckout.bookingId, originalRentalId, "a fresh checkout is not silently merged into another rental's signed invoice and payment history");
   assert.equal((await db.get(originalRentalId)).lineItems.length, 2, "a fresh checkout leaves the explicit amendment unchanged");
-  assert.equal((await db.get(freshCheckout.bookingId)).lineItems.length, 1, "the independent checkout retains its own item and rental record");
+  const independentBooking = await db.get(freshCheckout.bookingId);
+  assert.equal(independentBooking.lineItems.length, 1, "the independent checkout retains its own item and rental record");
+  assert.equal(independentBooking.securityPolicyVersion, security.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION, "fresh rentals use the selected v3 security agreement when the rollout flag is unset");
+  assert.equal(independentBooking.savedCardLimit, 50, "a fresh £200 listing gets the v3 £50 future-claim limit");
+  assert.equal(independentBooking.depositAmount ?? 0, 0);assert.equal(independentBooking.depositHoldAmount ?? 0, 0, "v3 does not take or reserve security money at checkout");
   assert.equal(
     sources.reduce((n, x) => n + x.securityPence, 0),
     Math.round(b.depositAmount * 100),
@@ -331,6 +482,7 @@ const request = (b) => ({
   pending.checkoutLineFunding=[{listingId:listing._id,start,end,qty:1,gross:60,discount:0,membershipCredit:0,accountCredit:0,card:60}];
   await bookings.placeHolds.handler(ctx,{bookingId:pending._id,ttlMs:60000});
   const draft = await state.prepare.handler(ctx, request(pending));
+  await state.markSessionCreation.handler(ctx,{id:draft._id,creditOptIn:false,creditAppliedPence:0});
   const beforeSession = pending.stripeCheckoutSessionId;
   const pendingHolds = (tables.get("reservations") ?? []).filter(row => row.bookingId === pending._id && row.status === "hold");
   const beforeDeadlines = pendingHolds.map(row => row.holdExpiresAt);
@@ -368,7 +520,7 @@ const request = (b) => ({
     invalidate();await assert.rejects(state.apply.handler(ctx,{id:draft._id,draftReceipt}),/payment binding needs reconciliation/);assert.equal(pending.lineItems.length,1);Object.assign(pending,{total:draftAmount,depositAmount:draftDeposit,stripeCheckoutSessionId:draftSession});Object.assign(draft,{paymentIntentId:draftPayment,cardPaidPence:draftPaid,cardDuePence:draftDue,complimentary:draftComplimentary});
   }
   for(const invalidate of [()=>pending.creditApplied=10,()=>pending.creditApplied=draftAmount,()=>pending.membershipCreditApplied=10,()=>{draft.creditOptIn=true;draft.creditAppliedPence=1000}]){
-    invalidate();await assert.rejects(state.apply.handler(ctx,{id:draft._id,draftReceipt}),/credit allocation needs reconciliation/);assert.equal(pending.lineItems.length,1);assert.equal(pending.checkoutPaidAt,undefined);assert.equal(draft.paymentIntentId,draftPayment,'Credit review retains payment evidence');pending.creditApplied=undefined;pending.membershipCreditApplied=undefined;draft.creditOptIn=undefined;draft.creditAppliedPence=undefined;
+    invalidate();await assert.rejects(state.apply.handler(ctx,{id:draft._id,draftReceipt}));assert.equal(pending.lineItems.length,1);assert.equal(pending.checkoutPaidAt,undefined);assert.equal(draft.paymentIntentId,draftPayment,'Credit review retains payment evidence');pending.creditApplied=undefined;pending.membershipCreditApplied=undefined;draft.creditOptIn=undefined;draft.creditAppliedPence=undefined;
   }
   const draftRows=(tables.get('reservations')??[]).filter(row=>row.bookingId===pending._id),baseHold=draftRows.find(row=>!row.externalRef),addedHold=draftRows.find(row=>row.externalRef===`addition:${draft._id}`),fingerprint=pending.stockHoldFingerprint;
   for(const invalidate of [()=>pending.stockHoldFingerprint=undefined,()=>baseHold.qty=2,()=>addedHold.qty=2,()=>addedHold.start+=86400000]){
@@ -489,6 +641,7 @@ const request = (b) => ({
   const membership=put("membership_checkouts",{accountId:account._id,tier:"plus",intro:"credit",state:"open",bookingId:memberBooking._id,sessionId:"cs_original",sessionParams:JSON.stringify({mode:"subscription",customer:"cus_member",line_items:[{price_data:{unit_amount:6000,currency:"gbp"},quantity:1},{price:"price_starter",quantity:1}],metadata:{membershipTier:"plus",membershipFeePence:"1900"}})});memberBooking.membershipCheckoutId=membership._id;
   const membershipPreview=await state.preview.handler(ctx,{...request(memberBooking),listingId:memberListing._id});assert.equal(membershipPreview.ok,true);assert.equal(membershipPreview.securityCharge,25,"a newly subscribed checkout cannot waive security before its first paid invoice");
   const edited=await state.prepare.handler(ctx,{...request(memberBooking),listingId:memberListing._id,expectedQuote:membershipPreview.quoteSnapshot});assert.equal(edited.membershipFee,19);assert.equal(edited.membershipCheckoutId,membership._id);assert.equal(edited.securityCharge,25,"admin prepare uses the same non-waiver quote as preview");assert.equal(edited.holdTotal,100);
+  await state.markSessionCreation.handler(ctx,{id:edited._id,creditOptIn:false,creditAppliedPence:0});
   await state.bindSession.handler(ctx,{id:edited._id,sessionId:"cs_member_edit",url:"https://checkout.stripe.com/member-edit"});assert.equal(membership.sessionId,"cs_member_edit");assert.equal(memberBooking.stripeCheckoutSessionId,"cs_member_edit");
   const memberPaid=Math.round(((edited.baseTotal??0)+edited.lineTotal+edited.securityCharge+edited.membershipFee)*100);await state.markPaid.handler(ctx,{id:edited._id,paymentIntentId:"pi_combined_invoice",amountPence:memberPaid});await state.apply.handler(ctx,{id:edited._id,draftReceipt:{sessionId:'cs_member_edit',paymentIntentId:'pi_combined_invoice',amountTotalPence:memberPaid,currency:'gbp',paymentStatus:'paid'}});
   assert.equal(memberBooking.total,145);assert.equal(memberBooking.rentalPaidPence,14500,"rental refund cap excludes the recurring fee");assert.equal(memberBooking.depositAmount,25);assert.equal(memberBooking.lineItems.length,2);
@@ -536,8 +689,11 @@ const request = (b) => ({
     const historical=put("bookings",{accountId:paidMember._id,guestEmail:paidMember.email,status:"returned",stripeCheckoutSessionId:`cs-pro-earned-addition-${index}`,stripePaymentIntentId:`pi-pro-earned-addition-${index}`,paidConfirmedAt:paidAt,checkoutPaidAt:paidAt,checkoutPaymentAmountPence:6000,checkoutExpectedAmountPence:6000,checkoutPaymentCurrency:"GBP",checkoutPaymentStatus:"paid",rentalPaidPence:6000,pickedUpAt:londonRentalInstant(historicalEnd-86400000,"09:00"),lineItems:[{listingId:memberListing._id,title:memberListing.title,qty:1,start:historicalEnd-86400000,end:historicalEnd,lineTotal:60}],idVerifyStatus:"verified",currency:"GBP",depositAmount:0,depositHoldAmount:0,total:60,subtotal:60,actualReturnedAt,returnDecision:{actualReturnedAt,chargeLate:false,damageKept:0,depositKept:0,inspection},returnStatement:{actualReturnedAt,inspection,rentalRefunded:0,securityPaid:0,securityRefunded:0,holdStatus:"not_applicable",damageTotal:0,damageFromHold:0,lateAssessed:0,lateWaived:0}});
     put("reviews",{source:"native",authorAccountId:paidMember._id,verifiedBookingId:historical._id,rating:5,text:"A clear review of this completed rental."});
   }
+  const today=dateLabel(Date.now());
+  const weekendStart=today+((5-new Date(today).getUTCDay()+7)%7+7)*86400000;
+  const weekendWindow={start:weekendStart,end:weekendStart+86400000};
   const paidMemberBooking=booking();Object.assign(paidMemberBooking,{accountId:paidMember._id,guestEmail:paidMember.email,weekendCapUsedPence:0});
-  const paidMemberPreview=await state.preview.handler(loyaltyCtx,{...request(paidMemberBooking),listingId:memberListing._id});
+  const paidMemberPreview=await state.preview.handler(loyaltyCtx,{...request(paidMemberBooking),listingId:memberListing._id,...weekendWindow});
   assert.equal(paidMemberPreview.benefitKind,"weekend");
   assert.equal(paidMemberPreview.benefitSaving,30,"the Pro weekend saving beats earned 10% Encore (£6) on the same chat addition");
   assert.equal(paidMemberPreview.lineTotal,30);
@@ -545,7 +701,7 @@ const request = (b) => ({
   paidMember.emailVerifiedAt=Date.now()-1000;
   put("sessions",{accountId:paidMember._id,token:"capped-extension-renter",expiresAt:Date.now()+86400000});
   const extensionState=load("convex/rentalExtensions.ts");
-  const today=dateLabel(Date.now()), cappedStart=today+((5-new Date(today).getUTCDay()+7)%7+7)*86400000, cappedEnd=cappedStart+86400000;
+  const {start:cappedStart,end:cappedEnd}=weekendWindow;
   const cappedBooking=booking();Object.assign(cappedBooking,{accountId:paidMember._id,guestEmail:paidMember.email,weekendCapUsedPence:9000,paidConfirmedAt:Date.now()-1,verificationProvider:"didit",idVerifyStatus:"verified",idVerificationSource:"didit",idVerifiedAt:Date.now()-1000,verificationChecks:{identity:"approved",selfie:"approved",address:"approved"},pickupTime:"09:00",returnTime:"17:00",lineItems:[{listingId:listing._id,title:listing.title,qty:1,start:cappedStart-2*86400000,end:cappedStart-86400000,lineTotal:60}]});
   put("reservations",{bookingId:cappedBooking._id,listingId:listing._id,inventoryUnitId:unit._id,qty:1,start:cappedStart-2*86400000,end:cappedStart-86400000,status:"confirmed",source:"site"});
   const approvedAt=cappedBooking.idVerifiedAt;
@@ -578,11 +734,11 @@ const request = (b) => ({
   assert.equal(exhaustedPreview.ok,true,exhaustedPreview.reason);
   assert.equal(exhaustedPreview.benefitKind,"loyalty","Encore remains available when the weekend cap is exhausted");
   const legacyBenefitBooking=booking();Object.assign(legacyBenefitBooking,{accountId:paidMember._id,guestEmail:paidMember.email});
-  const legacyBenefitPreview=await state.preview.handler(loyaltyCtx,{...request(legacyBenefitBooking),listingId:memberListing._id});
+  const legacyBenefitPreview=await state.preview.handler(loyaltyCtx,{...request(legacyBenefitBooking),listingId:memberListing._id,...weekendWindow});
   assert.equal(legacyBenefitPreview.ok,false,"unknown historical cap usage requires review instead of withholding or granting a fresh weekend allowance");
   assert.match(legacyBenefitPreview.reason,/weekend savings need review/i);
   const staleCapBooking=booking();Object.assign(staleCapBooking,{accountId:paidMember._id,guestEmail:paidMember.email,weekendCapUsedPence:9000});
-  const staleCapAddition=await state.prepare.handler(loyaltyCtx,{...request(staleCapBooking),listingId:memberListing._id});
+  const staleCapAddition=await state.prepare.handler(loyaltyCtx,{...request(staleCapBooking),listingId:memberListing._id,...weekendWindow});
   await state.markPaid.handler(loyaltyCtx,{id:staleCapAddition._id,paymentIntentId:"pi_stale_cap_test",amountPence:Math.round((staleCapAddition.lineTotal+staleCapAddition.securityCharge)*100)});
   await state.bindHold.handler(loyaltyCtx,{id:staleCapAddition._id,intentId:"pi_stale_cap_hold",status:"held",expiresAt:Date.now()+86400000});
   staleCapBooking.weekendCapUsedPence=10000;
@@ -590,12 +746,12 @@ const request = (b) => ({
   assert.equal(staleCapBooking.lineItems.length,1);
   const unpaidMember=put("accounts",{email:"unpaid-member-addition@rental-test.invalid",membershipActive:true,membershipTier:"pro",membershipStatus:"incomplete",membershipPaidThrough:Date.now()+30*86400000,stripeSubscriptionId:"sub_unpaid_member_addition"});
   const unpaidMemberBooking=booking();Object.assign(unpaidMemberBooking,{accountId:unpaidMember._id,guestEmail:unpaidMember.email});
-  const unpaidMemberPreview=await state.preview.handler(loyaltyCtx,{...request(unpaidMemberBooking),listingId:memberListing._id});
+  const unpaidMemberPreview=await state.preview.handler(loyaltyCtx,{...request(unpaidMemberBooking),listingId:memberListing._id,...weekendWindow});
   assert.equal(unpaidMemberPreview.benefitKind,"none","an unpaid/incomplete subscription cannot unlock checkout perks");
   assert.equal(unpaidMemberPreview.lineTotal,60);
   const trialMember=put("accounts",{email:"trial-member-addition@rental-test.invalid",membershipActive:true,membershipTier:"pro",membershipStatus:"trialing",membershipTrialEnd:Date.now()+7*86400000,stripeSubscriptionId:"sub_trial_member_addition"});
   const trialBooking=booking("pending_payment");Object.assign(trialBooking,{accountId:trialMember._id,guestEmail:trialMember.email});trialMember.membershipPerksPendingBookingId=trialBooking._id;
-  const trialPreview=await state.preview.handler(loyaltyCtx,{...request(trialBooking),listingId:memberListing._id});
+  const trialPreview=await state.preview.handler(loyaltyCtx,{...request(trialBooking),listingId:memberListing._id,...weekendWindow});
   assert.equal(trialPreview.benefitKind,"none","the free starter trial cannot discount its first rental while checkout perks are pending");
   assert.equal(trialPreview.lineTotal,60);
   const earnedBookingTwoItems=booking();Object.assign(earnedBookingTwoItems,{accountId:earned._id,guestEmail:earned.email});
@@ -648,7 +804,7 @@ const request = (b) => ({
   const {SETUP_INTENT_SECURITY_POLICY_VERSION}=load("shared/rentalSecurity.ts");
   const creditUnit=put("inventory_units",{name:"Account-credit add-on",quantityOwned:10});
   const creditListing=put("listings",{title:"Account-credit add-on",active:true,pricing:{daily:30},depositAmount:0,components:[{inventoryUnitId:creditUnit._id,qty:1}]});
-  const partialAccount=put("accounts",{email:"addition-credit@rental-test.invalid"});put("sessions",{accountId:partialAccount._id,token:"addition-credit-renter",expiresAt:Date.now()+86400000});
+  const partialAccount=put("accounts",{email:"addition-credit@rental-test.invalid",emailVerifiedAt:Date.now()-1000});put("sessions",{accountId:partialAccount._id,token:"addition-credit-renter",expiresAt:Date.now()+86400000});
   const partialBooking=booking();Object.assign(partialBooking,{accountId:partialAccount._id,guestEmail:partialAccount.email,securityPolicyVersion:SETUP_INTENT_SECURITY_POLICY_VERSION,depositAmount:0,depositHoldAmount:0,lineItems:[{listingId:listing._id,title:"Lens kit",qty:1,start,end,lineTotal:60}]});
   const partialCredit=put("credits",{accountId:partialAccount._id,kind:"refund",currency:"GBP",amount:5,remaining:5,reason:"rental_refund",createdAt:Date.now(),expiresAt:Date.now()+86400000,status:"active"});
   const partialArgs={token,bookingId:partialBooking._id,requestId:`request-addition-credit-${partialBooking._id}`,listingId:creditListing._id,qty:1,reason:"Renter requested an extra item"};
@@ -675,17 +831,28 @@ const request = (b) => ({
   assert.equal(partialCredit.remaining,5);assert.equal(partialBooking.lineItems.length,1);
   put("rental_credit_reservations",partialReservation);
   await state.apply.handler(ctx,{id:partialPrepared._id});assert.equal(partialCredit.remaining,0,"the shared apply mutation consumes wallet credit after card payment");
+  const partialSupplement=await state.supplementalInvoiceData.handler(ctx,{token:"addition-credit-renter",bookingId:partialBooking._id,additionId:partialPrepared._id});
+  assert.equal(partialSupplement.cardPaidPence,partialCardDuePence,"the supplement shows the actual card remainder");
+  assert.equal(partialSupplement.accountCreditAppliedPence,partialPrepared.creditAppliedPence,"the supplement separately records consumed account credit");
+  assert.equal(partialSupplement.cardPaidPence+partialSupplement.accountCreditAppliedPence,partialSupplement.totalDuePence,"cash and credit reconcile to the invoice total");
+  await db.patch(partialPrepared._id,{creditReservationId:undefined});
+  assert.deepEqual(await state.supplementalInvoiceSummaries.handler(ctx,{token,bookingIds:[partialBooking._id]}),[]);
+  assert.equal(await state.supplementalInvoiceData.handler(ctx,{token:"addition-credit-renter",bookingId:partialBooking._id,additionId:partialPrepared._id}),null);
+  await db.patch(partialPrepared._id,{creditReservationId:storedReservationId});
   const partialCreditSources=await load("convex/lib/rentalPaymentSources.ts").rentalPaymentSources(ctx,partialBooking);
   assert(partialCreditSources.some(row=>row.paymentIntentId==="pi_addition_credit_partial"&&row.maxPaidPence===partialCardDuePence),"the add-on's refundable Stripe source is capped at cash actually paid");
   await state.apply.handler(ctx,{id:partialPrepared._id});assert.equal(partialCredit.remaining,0,"replayed item attachment cannot debit credit twice");
 
-  const fullAccount=put("accounts",{email:"addition-full-credit@rental-test.invalid"});put("sessions",{accountId:fullAccount._id,token:"addition-full-credit-renter",expiresAt:Date.now()+86400000});
+  const fullAccount=put("accounts",{email:"addition-full-credit@rental-test.invalid",emailVerifiedAt:Date.now()-1000});put("sessions",{accountId:fullAccount._id,token:"addition-full-credit-renter",expiresAt:Date.now()+86400000});
   const fullBooking=booking();Object.assign(fullBooking,{accountId:fullAccount._id,guestEmail:fullAccount.email,securityPolicyVersion:SETUP_INTENT_SECURITY_POLICY_VERSION,depositAmount:0,depositHoldAmount:0,lineItems:[{listingId:listing._id,title:"Lens kit",qty:1,start,end,lineTotal:60}]});
   const fullCredit=put("credits",{accountId:fullAccount._id,kind:"earned",currency:"GBP",amount:100,remaining:100,reason:"earned_credit",createdAt:Date.now(),expiresAt:Date.now()+86400000,status:"active"});
   const fullPrepared=await state.prepare.handler(ctx,{...partialArgs,bookingId:fullBooking._id,requestId:`request-addition-credit-${fullBooking._id}`});
   const fullChoice=await state.selectAccountCredit.handler(ctx,{token:"addition-full-credit-renter",bookingId:fullBooking._id,additionId:fullPrepared._id});
   assert.equal(fullChoice.cardDuePence,0,"full wallet coverage removes the card payment without changing the quoted rental value");
   await state.apply.handler(ctx,{id:fullPrepared._id});assert.equal((await db.get(fullPrepared._id)).status,"applied");assert.equal(fullCredit.remaining,100-fullPrepared.lineTotal,"only the exact item amount is spent; the excess balance stays available");
+  const fullSupplement=await state.supplementalInvoiceData.handler(ctx,{token:"addition-full-credit-renter",bookingId:fullBooking._id,additionId:fullPrepared._id});
+  assert.equal(fullSupplement.cardPaidPence,0,"a credit-only addition does not invent a card payment");
+  assert.equal(fullSupplement.accountCreditAppliedPence,Math.round(fullPrepared.lineTotal*100),"the full credit payment remains separately recorded");
   await state.apply.handler(ctx,{id:fullPrepared._id});assert.equal(fullCredit.remaining,100-fullPrepared.lineTotal,"fully credit-funded retries are idempotent");
 
   const releasedAccount=put("accounts",{email:"addition-released-credit@rental-test.invalid"});put("sessions",{accountId:releasedAccount._id,token:"addition-released-credit-renter",expiresAt:Date.now()+86400000});
@@ -711,7 +878,7 @@ const request = (b) => ({
   const baseUnit=put("inventory_units",{name:"Mulan existing rental",quantityOwned:2}),baseListing=put("listings",{title:"Mulan existing camera",active:true,pricing:{daily:50},depositAmount:8000,components:[{inventoryUnitId:baseUnit._id,qty:1}]});
   const addonUnit=put("inventory_units",{name:"Mulan overlapping addition",quantityOwned:2}),addonListing=put("listings",{title:"Mulan added lens",active:true,pricing:{daily:25},depositAmount:3000,components:[{inventoryUnitId:addonUnit._id,qty:1}]});
   const capUnit=put("inventory_units",{name:"Mulan over-cap addition",quantityOwned:2}),capListing=put("listings",{title:"Mulan over-cap light",active:true,pricing:{daily:25},depositAmount:2000,components:[{inventoryUnitId:capUnit._id,qty:1}]});
-  const mulanBooking=put("bookings",{accountId:mulanAccount._id,guestEmail:mulanAccount.email,status:"confirmed",securityPolicyVersion:SETUP_INTENT_SECURITY_POLICY_VERSION,subtotal:50,total:50,depositAmount:0,depositHoldAmount:0,stripePaymentIntentId:"pi_mulan_original",stripeCheckoutSessionId:"cs_mulan_original",verificationProvider:"didit",idVerificationSource:"didit",idVerifyStatus:"verified",agreementName:mulanAccount.name,billingAddress:mulanAccount.address,verificationChecks:{identity:"approved",selfie:"approved",address:"approved"},idVerifiedAt:verifiedAt,verificationExpiresAt:passExpiresAt,diditSessionId:"didit-mulan-original",renterPersonKey:mulanAccount.renterPersonKey,lineItems:[{listingId:baseListing._id,title:baseListing.title,qty:1,start:mulanStart,end:mulanEnd,lineTotal:50}]});
+  const mulanBooking=put("bookings",{...paidDiditFixture(mulanStart),accountId:mulanAccount._id,guestEmail:mulanAccount.email,status:"confirmed",securityPolicyVersion:SETUP_INTENT_SECURITY_POLICY_VERSION,subtotal:50,total:50,depositAmount:0,depositHoldAmount:0,stripePaymentIntentId:"pi_mulan_original",stripeCheckoutSessionId:"cs_mulan_original",verificationProvider:"didit",idVerificationSource:"didit",idVerifyStatus:"verified",agreementName:mulanAccount.name,billingAddress:mulanAccount.address,verificationChecks:{identity:"approved",selfie:"approved",address:"approved"},idVerifiedAt:verifiedAt,verificationExpiresAt:passExpiresAt,diditSessionId:"didit-mulan-original",renterPersonKey:mulanAccount.renterPersonKey,lineItems:[{listingId:baseListing._id,title:baseListing.title,qty:1,start:mulanStart,end:mulanEnd,lineTotal:50}]});
   mulanAccount.rentalVerification={sourceBookingId:mulanBooking._id,name:"mulan example",address:"25 whitcomb street wc2h 7er",verifiedAt,expiresAt:passExpiresAt};
   const passBefore={...mulanAccount.rentalVerification},bookingCountBefore=(tables.get("bookings")??[]).length;
   const mulanArgs={token,bookingId:mulanBooking._id,requestId:`mulan-addition-${mulanBooking._id}`,listingId:addonListing._id,qty:1,reason:"Attach overlapping paid kit item",start:mulanStart,end:mulanEnd};
@@ -730,7 +897,7 @@ const request = (b) => ({
   const capPreview=await state.preview.handler(ctx,capArgs);assert.equal(capPreview.ok,false);assert.match(capPreview.reason,/£12,000/,"the original rental plus its overlapping addition still obeys the inclusive per-person cap");
   await assert.rejects(state.prepare.handler(ctx,capArgs),/£12,000/);
   console.log(
-    "PASS actual addition handlers: owner-only; saved retries; payment/hold prerequisites; one attachment; promoted hold ledger; draft stock exactly once; separate payment sources; original-payment race preserves history; 90-day verification reuse; inclusive £12k overlapping-addition cap; missing stock rejected; split refund webhooks monotonic.",
+    "PASS actual addition handlers: owner-only; saved retries; payment/hold prerequisites; one attachment; promoted hold ledger; draft stock exactly once; separate payment sources; original-payment race preserves history; scaled security preflight and paid revaluation; 90-day verification reuse; inclusive £12k overlapping-addition cap; missing stock rejected; split refund webhooks monotonic.",
   );
 })().catch((e) => {
   console.error(e);

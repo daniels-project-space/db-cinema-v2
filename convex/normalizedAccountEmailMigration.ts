@@ -1,4 +1,5 @@
 import { internalMutation } from "./_generated/server";
+import { internal } from "./_generated/api";
 
 export const backfill = internalMutation({
   args: {},
@@ -15,6 +16,10 @@ export const backfill = internalMutation({
     const next = { cursor: page.isDone ? null : page.continueCursor, complete: page.isDone, updatedAt: Date.now() };
     if (state) await ctx.db.patch(state._id, next);
     else await ctx.db.insert("normalized_account_email_migrations", { key: "accounts-v1", ...next });
+    // Keep progressing in bounded transactions after the cron starts the
+    // migration. Account creation stays fail-closed until the final page is
+    // committed, without requiring an operator to manually replay pages.
+    if (!page.isDone) await ctx.scheduler.runAfter(0, internal.normalizedAccountEmailMigration.backfill, {});
     return { complete: page.isDone, processed: page.page.length };
   },
 });

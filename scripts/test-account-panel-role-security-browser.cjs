@@ -67,11 +67,20 @@ async function browserRoleCheck() {
       const module = (loader, contents) => ({ loader, contents, resolveDir: root });
       if (args.path === "convex/react") return module("jsx", `${fixtureData}
         export const useQuery=(ref,args)=>{if(args==='skip')return undefined;if(ref==='rentalChat.messages')return {page:rentalMessages,isDone:true,continueCursor:'',escalated:false,replyState:{awaitingTeam:false,awaitingReply:false}};if(ref==='rentalChat.ownerRenterActions')return [{kind:'handover',handoverKind:'return'},{kind:'refund'}];if(ref==='rentalChat.getConversation')return bookingView;if(ref==='rentalChat.unreadBreakdown')return {general:0};if(ref==='rentalRequests.context')return requestContext;if(ref==='rentalOperations.renterReschedulePreview')return {ok:true,start:args.start,end:args.start+(window.__changedSchedule?3:2)*86400000,controlsSnapshot:window.__changedSchedule?'updated-reschedule-snapshot':'synthetic-reschedule-snapshot'};if(ref==='cancellationRecovery.renterStatus')return null;if(ref==='rentalRequests.history')return [];if(ref==='bookings.verificationProgress')return renterBooking;if(ref==='rentalOperations.details')return adminBooking;if(ref==='securityChargeState.list')return args?.admin?adminCharges:renterCharges;return null;};
-        export const usePaginatedQuery=()=>({results:[bookingView],status:'Exhausted',loadMore:()=>{}});
-        export const useMutation=ref=>async args=>{window.__mutationCalls.push({ref,args});if(ref==='rentalRequests.submit'&&args.kind==='dates'&&window.__rejectDate){window.__rejectDate=false;window.__changedSchedule=true;throw Object.assign(Error('Stale proposal'),{data:{code:'DATE_PREVIEW_CHANGED'}})}return ref==='rentalChat.beginSendAttempt'?{requestId:'fixture-owner-return-card',state:'pending'}:{status:'synthetic-only'};};
+        export const useQueries=(queries)=>({current:queries?.current?useQuery(queries.current.query,queries.current.args):undefined});
+        export const usePaginatedQuery_experimental=({query,args})=>{try{const result=usePaginatedQuery(query,args);const first=result.status==='LoadingFirstPage';return {data:first?undefined:result.results,status:first||result.status==='LoadingMore'?'pending':'success',canLoadMore:result.status==='CanLoadMore',loadMore:result.loadMore}}catch(error){return{data:[],status:'error',canLoadMore:false,loadMore:()=>{},error}}};export const usePaginatedQuery=()=>({results:[bookingView],status:'Exhausted',loadMore:()=>{}});
+        export const useMutation=ref=>async args=>{window.__mutationCalls.push({ref,args});if(ref==='rentalRequests.submit'&&args.kind==='dates'&&window.__rejectDate){window.__rejectDate=false;window.__changedSchedule=true;throw Object.assign(Error('Stale proposal'),{data:{code:'DATE_PREVIEW_CHANGED'}})}return ref==='rentalChat.beginSendAttempt'?{requestId:'fixture-owner-return-card',state:'pending'}:ref==='rentalRequests.submit'?{ok:true,messageId:'fixture-rental-request'}:{status:'synthetic-only'};};
         import { useCallback } from 'react';
         export const useAction=ref=>useCallback(async args=>{window.__actionCalls.push({ref,args});return ref==='chatAttachments.availability'?true:{status:'synthetic-only'};},[ref]);
-        export const useConvex=()=>({query:async()=>({synthetic:true})});
+        export const useConvex=()=>({query:async(ref,args)=>{
+          if(ref==='chatAttachments.uploadReceipt'){
+            window.__receiptCalls=(window.__receiptCalls||[]).concat(args);
+            const result=window.__receiptResults?.shift()??null;
+            if(window.__holdReceiptCheck)await new Promise(resolve=>window.__releaseReceiptCheck=resolve);
+            return result;
+          }
+          return {synthetic:true};
+        }});
       `);
       if (args.path.endsWith("_generated/api")) return module("js", `export const api=new Proxy({}, {get:(_,group)=>new Proxy({}, {get:(_,method)=>String(group)+'.'+String(method)})});`);
       if (args.path === "next/link") return module("jsx", `import React from 'react';export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`);
@@ -87,7 +96,7 @@ async function browserRoleCheck() {
       if (args.path === "./VerificationProgress") return module("jsx", `import React from 'react';export const VerificationBar=()=> <div>Verification progress</div>;`);
       if (args.path === "./useVerificationRefresh") return module("js", `export const useVerificationRefresh=()=>null;`);
       if (args.path === "./RentalRequestHistory") return module("jsx", `import React from 'react';export const RentalRequestHistory=()=> <div>Request history</div>;`);
-      return module("jsx", `import React from 'react';export const RentalAdditionApproval=()=>null, RentalPricePanel=()=>null, RentalCreditOffer=()=>null, BookingReview=()=>null, RentalExtensionPanel=()=>null, RentalVerificationSummary=()=> <a href="/account/verification/booking-renter">Open verification and uploads ↗</a>, RentalDeliveryQuoteApproval=()=>null, AttachmentAdminControls=()=>null, RentalSwapApproval=()=>null, HumanHandoffOffer=()=>null, GafferExtensionOfferCard=()=>null;`);
+      return module("jsx", `import React from 'react';export const RentalAdditionApproval=()=>null,RentalAdditionApprovalCard=()=>null,useRentalAdditionRead=()=>({}), RentalPricePanel=()=>null, RentalCreditOffer=()=>null, BookingReview=()=>null, RentalExtensionPanel=()=>null, RentalVerificationSummary=()=> <a href="/account/verification/booking-renter">Open verification and uploads ↗</a>, RentalDeliveryQuoteApproval=()=>null, AttachmentAdminControls=()=>null, RentalSwapApproval=()=>null, HumanHandoffOffer=()=>null, GafferExtensionOfferCard=()=>null;`);
     });
   }};
   let browser, client, server;
@@ -103,7 +112,7 @@ async function browserRoleCheck() {
       const chatStyles = showStyledChat
         ? '<link rel="stylesheet" href="/global.css"><link rel="stylesheet" href="/fixture.css"><style>html,body,#root{min-height:100%;margin:0}body{background:#121314;color:#f5f1eb}#root{max-width:980px;margin:auto}</style>'
         : '';
-      response.setHeader("content-type", "text/html"); response.end('<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + chatStyles + '<main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];window.__renterRequestOpen=null;window.addEventListener("dbc:open-renter-request",event=>window.__renterRequestOpen=event.detail);const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const result=window.__attachmentResponses.shift()??200;const status=typeof result==="number"?result:result.status;return new Response(typeof result==="number"?(status===200?"ok":"Not shared"):JSON.stringify(result.body),{status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
+      response.setHeader("content-type", "text/html"); response.end('<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + chatStyles + '<main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];window.__renterRequestOpen=null;window.addEventListener("dbc:open-renter-request",event=>window.__renterRequestOpen=event.detail);const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const result=window.__attachmentResponses.shift()??200;if(result===200)return Response.json({ok:true});if(typeof result==="number")return new Response("Attachment unavailable.",{status:result});return Response.json(result.body,{status:result.status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const profile = path.join(directory, "chrome"); browser = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
@@ -169,7 +178,7 @@ async function browserRoleCheck() {
     assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-rental-tools"] [role="status"]')?.textContent||''`), /request sent with your delivery details/i, 'the post-submit guidance remains visible');
     assert.equal(await client.evaluate(`!![...document.querySelectorAll('button')].find(node=>node.textContent.includes('Review and approve £12.00 with your bank'))`), true, "renter retains their bank authentication action");
     assert.equal(await client.evaluate(`!![...document.querySelectorAll('summary')].find(node=>node.textContent.includes('Question this charge'))`), true, "renter retains their dispute path");
-    for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Find the existing Stripe payment", "Download claim evidence and consent", "Restrict account", "Restore access", "Admin-only customer notes", "Account management", "Account details", "Verification needs review", "Possible identity match", "View private archive"]) {
+    for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Find the existing Stripe payment", "Download claim evidence and consent", "Restrict account", "Restore access", "Admin-only customer notes", "Account management", "Account details", "Verification needs review", "Restricted identity match", "View private archive"]) {
       assert.equal(renter.body.includes(text), false, `renter DOM excludes admin-only control: ${text}`);
     }
     for (const scenario of [
@@ -251,12 +260,38 @@ async function browserRoleCheck() {
     await client.evaluate(`window.__attachmentResponses=[403,200]`);
     await chooseFile("uncertain-note.txt", "text/plain", "uncertain synthetic note");
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
-    assert.match(await client.evaluate(`document.body.innerText`), /couldn’t confirm whether the file was shared/i, "A generic server error cannot prove publication failed");
+    const genericErrorCopy = await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`);
+    assert.match(genericErrorCopy, /file sharing couldn’t be confirmed/i, "A generic server error cannot prove publication failed");
+    assert.doesNotMatch(genericErrorCopy, /file wasn’t shared|didn’t pass/i);
     const uncertainFirst = await client.evaluate(`window.__attachmentRequests.at(-1)`);
     await client.evaluate(`document.querySelector('[data-testid="chat-attachment-retry"]').click()`);
     for (let attempt = 0; attempt < 100 && await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-upload-status"]')`); attempt++) await wait(25);
     const uncertainRetry = await client.evaluate(`window.__attachmentRequests.at(-1)`);
     assert.equal(new URL(uncertainFirst).searchParams.get('key'), new URL(uncertainRetry).searchParams.get('key'), "A generic server error retains the same authoritative upload identity");
+    await client.evaluate(`window.__attachmentResponses=[{status:200,body:{}}];window.__receiptResults=[null,{messageId:'published-existing-message'}]`);
+    await chooseFile("receipt-note.txt", "text/plain", "synthetic note with an unconfirmed response");
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-check-receipt"]')`); attempt++) await wait(25);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-upload-status"]').textContent`), /file sharing couldn’t be confirmed/i, "A success status without a structured confirmation can still be checked");
+    const receiptUrl = await client.evaluate(`window.__attachmentRequests.at(-1)`);
+    const beforeReceipt = await client.evaluate(`window.__attachmentRequests.length`);
+    await client.evaluate(`document.querySelector('[data-testid="chat-attachment-check-receipt"]').click()`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-receipt-result"]')?.textContent.includes('hasn’t been confirmed')`); attempt++) await wait(25);
+    assert.match(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-receipt-result"]').textContent`), /hasn’t been confirmed/i);
+    await client.evaluate(`(()=>{window.__holdReceiptCheck=true;const button=document.querySelector('[data-testid="chat-attachment-check-receipt"]');button.focus();button.click()})()`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!window.__releaseReceiptCheck`); attempt++) await wait(25);
+    const composerFocused = await client.evaluate(`(()=>{const composer=document.querySelector('textarea[aria-label="Message"]');composer.focus();return document.activeElement===composer;})()`);
+    assert.equal(composerFocused, true, "The renter can move to the message composer while the receipt check is in progress");
+    await client.evaluate(`window.__releaseReceiptCheck()`);
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('[data-testid="chat-attachment-receipt-result"]')?.textContent.includes('File shared')`); attempt++) await wait(25);
+    assert.equal(await client.evaluate(`document.querySelector('[data-testid="chat-attachment-receipt-result"]').textContent`), "File shared in this conversation.");
+    assert.equal(await client.evaluate(`window.__attachmentRequests.length`), beforeReceipt, "Receipt recovery never uploads the file again");
+    assert.equal(await client.evaluate(`document.activeElement?.matches('textarea[aria-label="Message"]')`), true, "A completed receipt preserves focus when the renter has moved to the composer");
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`), false, "A confirmed file no longer offers the upload retry");
+    const receiptCalls = await client.evaluate(`window.__receiptCalls`);
+    assert.equal(receiptCalls.length, 2);
+    for (const call of receiptCalls) assert.deepEqual(call, {
+      token: "synthetic-renter-session", bookingId: "booking-renter", admin: false, requestKey: new URL(receiptUrl).searchParams.get('key'),
+    }, "Receipt checks keep the exact authenticated rental upload scope");
     await client.evaluate(`window.__attachmentResponses=[403]`);
     await chooseFile("stop-retry.txt", "text/plain", "uncertain second note");
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="chat-attachment-retry"]')`); attempt++) await wait(25);
@@ -290,7 +325,9 @@ async function browserRoleCheck() {
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.body.innerText.includes('Damage & late-fee collections')`); attempt++) await wait(50);
     const adminText = await client.evaluate("document.body.innerText");
     for (const text of ["Start a damage or late-fee claim", "Refund this card payment", "Check payment status", "Find the existing Stripe payment", "Download claim evidence and consent"]) assert(adminText.includes(text), `admin positive control renders ${text}`);
-    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?admin-chat=1&active=1` }); await wait(250);
+    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?admin-chat=1&active=1` });
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="admin-renter-action-choice"]')`); attempt++) await wait(50);
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-renter-action-choice"]')`), true, "The linked admin rental conversation renders its request-card picker");
     const availableOptions = await client.evaluate(`Array.from(document.querySelector('[data-testid="admin-renter-action-choice"]').options).map(option=>option.value)`);
     assert.deepEqual(availableOptions, ["", "handover:return", "refund"], "The admin picker only offers eligible requests");
     assert.equal(await client.evaluate(`document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="admin-renter-action-receipt"]').textContent.includes("Request card sent to renter")`), true, "Staff can see the persisted card receipt after eligibility changes");
@@ -304,7 +341,8 @@ async function browserRoleCheck() {
     assert.deepEqual(actionCalls.map(call=>call.ref), ["rentalChat.beginSendAttempt", "rentalChat.sendOwner"], "Sending an eligible card uses the two existing recoverable calls");
     assert(actionCalls.every(call=>call.args.bookingId==="booking-renter" && call.args.renterAction?.kind==="handover" && call.args.renterAction?.handoverKind==="return"), "Both calls keep exact booking and action scope");
     await client.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?stale-owner-card=1&active=1` }); await wait(250);
+    await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?stale-owner-card=1&active=1` });
+    for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="owner-renter-action"]')`); attempt++) await wait(50);
     assert.match(await client.evaluate(`document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="owner-renter-action"]')?.textContent || ''`), /currently unavailable/i, "The renter sees that a previously delivered item card no longer applies");
     assert.equal(await client.evaluate(`!!document.querySelector('[data-message-id="owner-stale-item-request"] [data-testid="owner-renter-action-open"]')`), false, "The stale card never opens a dead-end request form");
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="admin-renter-action-composer"]')`), false, "The renter cannot see the admin composer");

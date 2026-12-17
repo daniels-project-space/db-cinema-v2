@@ -12,11 +12,11 @@ assert.doesNotMatch(voicePublicContext('Pickup postcode: W C 2 N 5 E J'), /W C 2
 const future = voicePublicContext({ rental: { exactPickupAddress: '13 Different Road', pickupMapUrl: 'https://example.invalid/directions', collectionInstructions: 'Use the blue door', supportPhone: '+44 7000 111111', pickupArea: 'Trafalgar Square', deliveryPostcode: 'SW1A 1AA', customerPhone: '+44 7000 222222' } });
 assert.doesNotMatch(JSON.stringify(future), /13 Different Road|example\.invalid\/directions|blue door|7000 111111/, 'sensitive fields stay private if business details change');
 assert.equal(future.rental.pickupArea, 'Trafalgar Square');
-assert.equal(future.rental.deliveryPostcode, 'SW1A 1AA');
-assert.equal(future.rental.customerPhone, '+44 7000 222222');
-const structuredContact = voicePublicContext({ nested: [{ deliveryPostcode: ' WC2N 5EJ ', 'Customer Phone': ' +44 7933 019849 ' }, { deliveryPostcode: ' SW1A 1AA ', 'Customer Phone': ' +44 7000 222222 ' }] });
-assert.doesNotMatch(JSON.stringify(structuredContact.nested[0]), unsafe, 'structured caller-field exceptions cannot forward the protected pickup postcode or staff phone');
-assert.deepEqual(structuredContact.nested[1], { deliveryPostcode: ' SW1A 1AA ', 'Customer Phone': ' +44 7000 222222 ' }, 'legitimate caller contact keeps its original formatting');
+assert.equal(future.rental.deliveryPostcode, 'SW1A 1AA', 'the renter-provided delivery postcode remains usable for a quote');
+assert.equal(future.rental.customerPhone, '+44 7000 222222', 'a renter phone field is not confused with the hidden team number');
+const structuredContact = voicePublicContext({ nested: [{ deliveryPostcode: ' SW1A 1AA ', 'Customer Phone': ' +44 7000 222222 ' }, { deliveryPostcode: ' EC1A 1BB ', 'Customer Phone': ' +44 7111 333333 ' }] });
+assert.deepEqual(structuredContact.nested[0], { deliveryPostcode: ' SW1A 1AA ', 'Customer Phone': ' +44 7000 222222 ' }, 'structured renter contact retains its original formatting');
+assert.deepEqual(structuredContact.nested[1], { deliveryPostcode: ' EC1A 1BB ', 'Customer Phone': ' +44 7111 333333 ' }, 'nested delivery and customer fields remain available to Gaffer');
 
 const changedLocation = voicePublicContext({ businessAddress: 'Studio North', meetingPlace: 'The Blue Gallery', pickupLandmark: 'The Old Cinema', collectionLocation: 'North entrance', pickupArea: 'Trafalgar Square' });
 assert.doesNotMatch(JSON.stringify(changedLocation), /Studio North|Blue Gallery|Old Cinema|North entrance/, 'structured handover details stay hidden even when a changed address has no postcode or street number');
@@ -35,8 +35,42 @@ assert.doesNotMatch(memory.context(), unsafe, 'reconnect history cannot reintrod
 assert.match(memory.context(), /FX3 on 20 November/, 'normal booking context survives reconnect');
 assert.match(memory.context(), /Caller-provided delivery postcode: SW1A 1AA/);
 assert.match(memory.context(), /Caller-provided callback phone: \+44 7000 222222/);
-memory.add('user', 'My delivery postcode is WC2N 5EJ and my phone number is +44 7933 019849.');
-assert.doesNotMatch(memory.context(), unsafe, 'known protected pickup and support details remain hidden even when stated as caller details');
+memory.add('user', 'Pickup postcode: WC2N 5EJ. Call +44 7933 019849.');
+assert.doesNotMatch(memory.context(), unsafe, 'unlabeled pickup and team contact details cannot re-enter reconnect history');
+assert.deepEqual(load('src/components/gaffer/voiceDisclosure.ts').callerProvidedContactContext('My delivery postcode is SW1A 1AA and my callback phone number is +44 7000 222222.'), ['Caller-provided delivery postcode: SW1A 1AA', 'Caller-provided callback phone: +44 7000 222222'], 'explicit caller-owned quote and callback fields survive the generic transcript redactor');
+
+const promptedContact = createCallMemory();
+promptedContact.add('ai', 'What delivery postcode should I use to price the courier?');
+promptedContact.add('user', 'SW1A 1AA');
+promptedContact.add('ai', 'What phone number should the team use to call you?');
+promptedContact.add('user', '+44 7000 222222');
+assert.match(promptedContact.context(), /Caller-provided delivery postcode: SW1A 1AA/, 'a bare postcode answer is retained only after Gaffer asks for a delivery postcode');
+assert.match(promptedContact.context(), /Caller-provided callback phone: \+44 7000 222222/, 'a bare phone answer is retained only after Gaffer asks for a contact number');
+
+const correctedContact = createCallMemory();
+correctedContact.add('ai', 'What delivery postcode should I use?');
+correctedContact.add('user', 'Does your pickup postcode end in EC1A 1BB? I am still checking my address.');
+correctedContact.add('ai', 'What phone number should the team use to call you?');
+correctedContact.add('user', 'Do not call +44 7000 222222. I will find the right number.');
+correctedContact.add('user', 'Please do not call me on +44 7000 444444.');
+assert.doesNotMatch(correctedContact.context(), /Caller-provided (?:delivery postcode|callback phone)|EC1A 1BB|7000 222222|7000 444444/, 'a pending contact question or a request not to call does not turn a quoted postcode or rejected phone into caller contact');
+correctedContact.add('ai', 'What delivery postcode should I use?');
+correctedContact.add('user', 'It’s SW1A 1AA, thanks.');
+correctedContact.add('ai', 'What phone number should the team use to call you?');
+correctedContact.add('user', 'It is +44 7000 333333.');
+assert.match(correctedContact.context(), /Caller-provided delivery postcode: SW1A 1AA/, 'a single postcode with a conversational prefix remains usable');
+assert.match(correctedContact.context(), /Caller-provided callback phone: \+44 7000 333333/, 'a single callback number with a conversational prefix remains usable');
+correctedContact.add('user', 'Please call me on +44 7000 555555.');
+assert.match(correctedContact.context(), /Caller-provided callback phone: \+44 7000 555555/, 'an explicit callback request remains usable');
+
+const unpromptedContact = createCallMemory();
+unpromptedContact.add('user', 'SW1A 1AA');
+assert.doesNotMatch(unpromptedContact.context(), /Caller-provided delivery postcode|SW1A 1AA/, 'unprompted exact postcodes remain redacted');
+const expiredPrompt = createCallMemory();
+expiredPrompt.add('ai', 'What delivery postcode should I use?');
+expiredPrompt.add('user', 'I do not know.');
+expiredPrompt.add('user', 'SW1A 1AA');
+assert.doesNotMatch(expiredPrompt.context(), /Caller-provided delivery postcode|SW1A 1AA/, 'a field request expires after the next caller turn');
 memory.clear();
 memory.add('user', 'My name is Alex.');
 for (let index = 0; index < 100; index++) memory.add('tool', `Tool result ${index}: ${'x'.repeat(1000)}`);

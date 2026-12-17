@@ -1,16 +1,18 @@
 import {ConvexHttpClient} from "convex/browser";
 import {api} from "@cvx/_generated/api";
 import { legalVersionForPolicy, type LegalPolicyFlags } from "../../shared/legalVersioning";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, CARD_HOLD_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy, isSetupIntentSecurityPolicy, REFUNDABLE_DEPOSIT_POLICY_VERSION } from "../../shared/rentalSecurity";
 export { legalVersionForPolicy } from "../../shared/legalVersioning";
 
 function configuredPolicyFlags(): LegalPolicyFlags {
- const assessmentSecurityEnabled=process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true";
+ const securityPolicyVersion=currentRentalSecurityPolicy(process.env);
+ const assessmentSecurityEnabled=securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION;
  return {
-  setupIntentSecurityEnabled:process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED==="true",
-  cardHoldSecurityEnabled:process.env.CARD_HOLD_SECURITY_POLICY_ENABLED==="true",
+  setupIntentSecurityEnabled:isSetupIntentSecurityPolicy(securityPolicyVersion),
+  cardHoldSecurityEnabled:securityPolicyVersion===CARD_HOLD_SECURITY_POLICY_VERSION,
   assessmentSecurityEnabled,
   cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true"&&assessmentSecurityEnabled,
-  refundableDepositEnabled:assessmentSecurityEnabled||process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED==="true",
+  refundableDepositEnabled:assessmentSecurityEnabled||securityPolicyVersion===REFUNDABLE_DEPOSIT_POLICY_VERSION,
  };
 }
 

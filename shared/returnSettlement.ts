@@ -13,6 +13,19 @@ export function hasUnclaimedReturnHold(booking: {
     Boolean(booking.stripeDepositIntentId || booking.depositHoldIntentId || booking.depositHoldRenewalIntentId || booking.depositHoldPreviousIntentIds?.length);
 }
 
+export function isZeroSecurityCleanReturn(booking: {
+  depositAmount?: number | null;
+  depositHoldAmount?: number | null;
+  stripeDepositIntentId?: string | null;
+  depositHoldIntentId?: string | null;
+  depositHoldRenewalIntentId?: string | null;
+  depositHoldPreviousIntentIds?: readonly string[];
+}, decision: Parameters<typeof hasUnclaimedReturnHold>[1]) {
+  return booking.depositAmount === 0 && (booking.depositHoldAmount ?? 0) === 0 && !decision.chargeLate &&
+    (decision.damageKept ?? 0) === 0 && (decision.depositKept ?? 0) === 0 &&
+    !hasUnclaimedReturnHold(booking, decision);
+}
+
 /** Cash refunds and unused authorisations are distinct. All arithmetic uses pence. */
 export function returnSecurityPlan(input: {
   deposit: number; capturedSecurity: number; damage: number;

@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { accountForRental, rentalOwnedByAccount } from "./lib/rentalAccount";
 import { PROPOSED_DATE_REVERIFICATION_READY, verificationCoversPickups, verificationProposalStillValid } from "../shared/verificationPickupValidity";
-import { isPaidPendingVerificationBooking, renterRentalActionReady } from "../shared/renterRentalActionGate";
+import { bookingVerificationProvenance, isPaidPendingVerificationBooking, renterRentalActionReady } from "../shared/renterRentalActionGate";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
 import { reuseSourceSessionMatches } from "./lib/verificationSourceIdentity";
 import { LATER_HANDOVER_REVERIFICATION_READY } from "../shared/laterHandoverRollout";
@@ -12,14 +12,17 @@ import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { linkVerificationCopies } from "./lib/verificationOwnership";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { deletePrivateFile } from "./lib/privateStorage";
-import { verificationReadSnapshot } from "./lib/verificationReadProof";
+import { verificationReadSnapshot, VERIFICATION_PROOF_BACKLOG_AGE_MS } from "./lib/verificationReadProof";
 import { saveAccountDiditVerification, VERIFICATION_REUSE_DAYS } from "./lib/verificationReuse";
+import { guestVerificationReuseEnabled } from "./lib/diditRollout";
 import { retainVerificationArchiveLink, verificationRetentionSessionMatches } from "./lib/verificationArchiveLink";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import { retentionCaseClosedAt, retentionRentalClosedAt, retentionReviewSnapshot, retentionReviewStatus } from "./verificationRetentionReview";
 import { resolveRotatedVerificationSource, verificationSourceReady } from "./lib/verificationSourceFence";
 import { verificationDocumentMetadataMatches } from "./lib/verificationDocumentCopy";
 import { diditProposedDateBinding } from "./lib/diditProposedDateBinding";
+import { hasBlockingRentalOperation } from "./lib/rentalOperationFence";
+import { noHandoverClosureBlocksRentalTransition } from "./lib/noHandoverClosureFence";
 
 async function verificationAdminRead(ctx: QueryCtx, token: string): Promise<boolean> {
   if (process.env.ADMIN_SESSION_VERIFICATION_V2 === "enabled") {
@@ -291,7 +294,10 @@ export const shadowEvidenceCandidate=internalQuery({args:{shadowId:v.id("didit_s
 export async function saveAccountDiditVerificationWithArchive(ctx:any,booking:any,verifiedAt:number,documentExpiresAt:number|undefined,checks:any,personKey:string|undefined,options?:{suppressResume?:boolean}){
   const saved=await saveAccountDiditVerification(ctx,booking,verifiedAt,documentExpiresAt,checks,personKey,{assertArchive:assertVerificationArchive,hasIntegrity:verificationArchiveHasIntegrity});
   const account=booking.accountId?await ctx.db.get(booking.accountId):null;
-  if(saved && !booking.diditReviewClaim?.outcomeUnknown && account?.activeDiditVerification?.bookingId===booking._id && account.activeDiditVerification.sessionId===booking.diditSessionId) {
+  const completedSessionId=typeof booking.diditSessionId==="string"&&booking.diditSessionId.length>0?booking.diditSessionId:null;
+  // Only release the exact provider session after its archive has passed the read check.
+  // In particular, a pending claim with no session ID must survive a stale approval replay.
+  if(saved && completedSessionId && !booking.diditReviewClaim?.outcomeUnknown && account?.activeDiditVerification?.bookingId===booking._id && account.activeDiditVerification.sessionId===completedSessionId) {
     try { await assertVerificationArchive(ctx,booking); } catch { return saved; }
     await ctx.db.patch(account._id,{activeDiditVerification:undefined});
     if(!options?.suppressResume && account.rentalVerification?.sourceBookingId)
@@ -317,6 +323,12 @@ export const readProofCandidate=internalQuery({args:{archiveId:v.id("verificatio
   const documents=requiredReadDocuments(copies);if(!documents)return null;
   return {archiveId:archive._id,generation:archive.generation??0,documents};
 }});
+function canWakePaidConfirmation(booking: any) {
+  return isPaidPendingVerificationBooking(booking) &&
+    bookingVerificationProvenance(booking) === "didit" &&
+    !noHandoverClosureBlocksRentalTransition(booking) && !hasBlockingRentalOperation(booking);
+}
+
 async function syncArchiveRentals(ctx:any,archive:any){
   if (archive.laterHandoverClaimId) {
     if(!LATER_HANDOVER_REVERIFICATION_READY)return;
@@ -328,6 +340,14 @@ async function syncArchiveRentals(ctx:any,archive:any){
   const revision=(current.rmv2ReadinessRevision??0)+1;
   await ctx.db.patch(archive._id,{rmv2ReadinessRevision:revision});
   const booking=await ctx.db.get(archive.bookingId);
+  if(current.source!=="drone"&&current.status==="complete"&&hasFreshReadProof(current)&&booking&&
+      (booking.accountId??null)===(current.accountId??null)&&booking.diditSessionId===current.sessionId&&
+      canWakePaidConfirmation(booking)){
+    // A provider approval can arrive before private document copying finishes.
+    // The first confirmation attempt then correctly stays pending; wake it again
+    // when the archive has passed its full-set byte/readability proof.
+    await ctx.scheduler.runAfter(0,internal.checkout.confirmAfterVerification,{bookingId:booking._id});
+  }
   if(booking&&["confirmed","active"].includes(booking.status))await queueRmv2Sync(ctx,booking._id);
   await ctx.scheduler.runAfter(0,internal.verificationArchive.syncReusedRentals,{archiveId:archive._id,revision,cursor:null});
 }
@@ -349,10 +369,16 @@ export const syncReusedRentals=internalMutation({args:{archiveId:v.id("verificat
   if(!archive||archive.rmv2ReadinessRevision!==args.revision)return;
   const page=await ctx.db.query("bookings").withIndex("by_verification_reused",query=>query.eq("verificationReusedFrom",archive.bookingId)).paginate({numItems:20,cursor:args.cursor});
   const marker=`${archive._id}:${args.revision}`;
+  const archiveReady=archive.source!=="drone"&&archive.status==="complete"&&hasFreshReadProof(archive);
+  const source=archiveReady ? await ctx.db.get(archive.bookingId) : null;
   for(const booking of page.page){
     if(!(["confirmed","active"].includes(booking.status)||isPaidPendingVerificationBooking(booking))||booking.rmv2ArchiveSyncMarker===marker)continue;
     await ctx.db.patch(booking._id,{rmv2ArchiveSyncMarker:marker});
     await queueRmv2Sync(ctx,booking._id);
+    if(archiveReady&&source&&booking.accountId===archive.accountId&&canWakePaidConfirmation(booking)&&
+      (booking.verificationReusedSourceSessionId??source.diditSessionId)===archive.sessionId&&
+      await verificationSourceReady(ctx,booking))
+      await ctx.scheduler.runAfter(0,internal.checkout.confirmAfterVerification,{bookingId:booking._id});
   }
   if(!page.isDone)await ctx.scheduler.runAfter(0,internal.verificationArchive.syncReusedRentals,{...args,cursor:page.continueCursor});
 }});
@@ -385,7 +411,7 @@ export const scheduleReadProofs=internalMutation({args:{},handler:async ctx=>{
   const dueQuery=()=>ctx.db.query("verification_archives").withIndex("by_status_read_proof",query=>query.eq("status","complete").gte("readProofDueAt",0).lte("readProofDueAt",now));
   const missingQuery=(version:number)=>ctx.db.query("verification_archives").withIndex("by_status_read_version_due",query=>query.eq("status","complete").eq("readProofVersion",version).eq("readProofDueAt",undefined));
   const [legacy,due,missingV1,missingV2]=await Promise.all([legacyQuery().take(20),dueQuery().take(20),missingQuery(1).take(10),missingQuery(2).take(10)]);
-  if(due[0]&&now-(due[0].readProofDueAt??now)>6*3600000)await queueOwnerNotification(ctx,{eventKey:`verification-proof-backlog:${Math.floor(now/86400000)}`,kind:"verification_archive",title:"Verification document checks are delayed",body:"Private document integrity checks are behind schedule. Some verification badges may be temporarily unavailable; review the archive worker capacity."});
+  if(due[0]&&now-(due[0].readProofDueAt??now)>VERIFICATION_PROOF_BACKLOG_AGE_MS)await queueOwnerNotification(ctx,{eventKey:`verification-proof-backlog:${Math.floor(now/86400000)}`,kind:"verification_archive",title:"Verification document checks are delayed",body:"Private document integrity checks are behind schedule. Some verification badges may be temporarily unavailable; review the archive worker capacity."});
   const rows:any[]=[],selected=new Set<string>();
   const add=(archive:any)=>{if(rows.length<20&&!selected.has(String(archive._id))){selected.add(String(archive._id));rows.push(archive);}};
   const missing=[...missingV1.slice(0,3),...missingV2.slice(0,2),...missingV1.slice(3),...missingV2.slice(2)];
@@ -454,7 +480,7 @@ export const resumeReuses=internalMutation({args:{accountId:v.id("accounts"),sou
   const status=statuses[statusIndex];
   const page=await ctx.db.query("bookings").withIndex("by_account_status",query=>query.eq("accountId",args.accountId).eq("status",status)).paginate({numItems:20,cursor:pageCursor});
   let scheduled=0;
-  for(const booking of page.page)if((booking.accountAccessRequired===false||process.env.GUEST_VERIFICATION_REUSE_ENABLED==="true")&&booking.verificationProvider==="didit"&&!booking.diditSessionId&&
+  for(const booking of page.page)if((booking.accountAccessRequired===false||guestVerificationReuseEnabled())&&booking.verificationProvider==="didit"&&!booking.diditSessionId&&
     ((["required","processing"].includes(booking.idVerifyStatus??"required")&&!booking.diditSessionId)||
       ["requires_input","manual_review","rejected"].includes(booking.idVerifyStatus??"required"))&&
     booking.idVerificationSource!=="manual"&&!booking.diditManualDecisionAt){

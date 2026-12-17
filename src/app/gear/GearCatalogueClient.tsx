@@ -1,19 +1,23 @@
 "use client";
 
 import { Suspense, useState, useEffect, useRef, useMemo } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { IconSearch } from "@/components/icons";
 import { AssemblyShowcase, assemblyShowcaseListingTypes } from "@/components/AssemblyShowcase";
 import { CategoryIcon } from "@/components/CategoryIcon";
 import { GearLoopBanner } from "@/components/GearLoopBanner";
-import { useQuery, useMutation } from "convex/react";
+import { useMutation } from "convex/react";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { api } from "@cvx/_generated/api";
 import { GearCard, type GearListing } from "@/components/GearCard";
 import { HireProfessionals } from "@/components/HireProfessionals";
 import { SiteHeader } from "@/components/SiteHeader";
 import { Reveal } from "@/components/Reveal";
 import { firstPartySessionId, trackFirstPartyEvent } from "@/lib/firstPartyAnalytics";
+import { COMPLETE_SEARCH_HIT, COMPLETE_SEARCH_MISS } from "../../../shared/analyticsTraffic";
 import { gearSearchIntent } from "@/lib/gearSearchIntent";
 
 /** Both spellings are in the wild: links use ?cat / ?q, Gaffer's navigate_to
@@ -82,6 +86,13 @@ function GearPageInner() {
   const [maxDailyPrice, setMaxDailyPrice] = useState("");
   const [packageFilter, setPackageFilter] = useState("all");
   const [showMobileFilters, setShowMobileFilters] = useState(false);
+  const [catalogReadAttempt, setCatalogReadAttempt] = useState(0);
+  const [assemblyReadAttempt, setAssemblyReadAttempt] = useState(0);
+  const assemblySection = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const filterToggle = useRef<HTMLButtonElement>(null);
+  const firstRefinement = useRef<HTMLSelectElement>(null);
+  const focusMobileFilters = useRef(false);
 
   // Gaffer filters this page by pushing a new URL. Without this the page is
   // already mounted, so the initialisers above never run again and the grid
@@ -100,29 +111,44 @@ function GearPageInner() {
     setPackageFilter("all");
   }, [urlCat, urlQ]);
 
-  const cats = useQuery(api.catalog.categories) ?? [];
+  const { data: categories } = useOptionalConvexQuery(api.catalog.categories, {});
+  const cats = categories ?? [];
   const catalogueSearch = useMemo(() => gearSearchIntent(search, cats), [search, cats]);
-  const bestResults = useQuery(api.catalog.bestSellers, { limit: 6 });
+  const { data: bestResults } = useOptionalConvexQuery(api.catalog.bestSellers, { limit: 6 });
   const best = bestResults ?? [];
   const normalizedSearch = search.trim().replace(/\s+/g, " ").toLowerCase();
   const hasDepartmentWords = catalogueSearch.search !== normalizedSearch;
   const queryCategory = cat !== "All"
     ? cat
     : hasDepartmentWords && catalogueSearch.categories.length === 1 ? catalogueSearch.categories[0] : undefined;
-  const filteredListings =
-    useQuery(api.catalog.listListings, {
+  const readAttempt = catalogReadAttempt ? { readAttempt: catalogReadAttempt } : {};
+  const { data: filteredListings, failed: filteredReadFailed } =
+    useOptionalConvexQuery(api.catalog.listListings, {
       category: queryCategory,
       search: catalogueSearch.search || undefined,
-    }) ?? undefined;
+      ...readAttempt,
+    });
   const catalogueIsNarrowed = !!(queryCategory || catalogueSearch.search);
-  const crossDepartmentListings = useQuery(api.catalog.byItemType, catalogueIsNarrowed ? { types: assemblyShowcaseListingTypes } : "skip");
+  const { data: crossDepartmentListings, failed: assemblyReadFailed } = useOptionalConvexQuery(
+    api.catalog.byItemType, catalogueIsNarrowed ? { types: assemblyShowcaseListingTypes, ...(assemblyReadAttempt ? { readAttempt: assemblyReadAttempt } : {}) } : "skip",
+  );
+  const assemblyReadTimedOut = useChatReadTimeout(catalogueIsNarrowed && crossDepartmentListings === undefined && !assemblyReadFailed
+    ? String(assemblyReadAttempt) : null);
   const assemblyInventory = catalogueIsNarrowed ? crossDepartmentListings : filteredListings;
+  const assemblyUnavailable = catalogueIsNarrowed ? assemblyReadFailed || assemblyReadTimedOut : filteredReadFailed;
   // Voice matching understands model aliases and spoken requests; literal title
   // search does not. Render the actual returned picks on the voice shortlist.
   const shortlist = params.get("gaffer") === "1" && cat === (urlCat || "All") && search === (urlQ ?? "");
-  const pickedListings = useQuery(api.catalog.listingsByIds,
-    shortlist && suggestedIds.length ? { ids: suggestedIds as any } : "skip");
-  const listings = shortlist && suggestedIds.length ? pickedListings : filteredListings;
+  const showingShortlist = shortlist && suggestedIds.length > 0;
+  const { data: pickedListings, failed: pickedReadFailed } = useOptionalConvexQuery(api.catalog.listingsByIds,
+    showingShortlist ? { ids: suggestedIds, ...readAttempt } : "skip");
+  const shortlistExpired = showingShortlist && pickedListings?.length === 0;
+  const listings = showingShortlist ? pickedListings : filteredListings;
+  const readFailed = showingShortlist ? pickedReadFailed : filteredReadFailed;
+  const readTimedOut = useChatReadTimeout(listings === undefined && !readFailed
+    ? JSON.stringify([queryCategory, catalogueSearch.search, showingShortlist ? suggestedIds : null, catalogReadAttempt])
+    : null);
+  const listingsUnavailable = readFailed || readTimedOut;
   const route = "/gear" + (params.toString() ? `?${params.toString()}` : "");
 
   const total = cats.reduce((n, c) => n + c.count, 0);
@@ -153,10 +179,11 @@ function GearPageInner() {
       window.removeEventListener("resize", updateEdges);
     };
   }, [tabs.length]);
-  const brandOptions = useMemo(
-    () => [...new Set((listings ?? []).map((listing) => brandForTitle(listing.title)))].sort((a, b) => a.localeCompare(b)),
-    [listings],
-  );
+  const brandOptions = useMemo(() => {
+    const brands = new Set<string>((listings ?? []).map((listing) => brandForTitle(listing.title)));
+    if (brandFilter !== "all") brands.add(brandFilter);
+    return [...brands].sort((a, b) => a.localeCompare(b));
+  }, [listings, brandFilter]);
   const visibleListings = useMemo(() => (listings ?? []).filter((listing) => {
     if (brandFilter !== "all" && brandForTitle(listing.title) !== brandFilter) return false;
     if (maxDailyPrice && listing.pricing.daily > Number(maxDailyPrice)) return false;
@@ -168,6 +195,12 @@ function GearPageInner() {
   const hasActiveSelection = hasRefinements || !!search.trim() || cat !== "All";
   const activeRefinementCount = Number(brandFilter !== "all") + Number(!!maxDailyPrice) + Number(packageFilter !== "all");
 
+  useEffect(() => {
+    if (!showMobileFilters || !focusMobileFilters.current) return;
+    focusMobileFilters.current = false;
+    firstRefinement.current?.focus();
+  }, [showMobileFilters]);
+
   function clearFilters() {
     setSearch("");
     setCat("All");
@@ -178,6 +211,12 @@ function GearPageInner() {
     router.replace("/gear", { scroll: false });
   }
 
+  function browseShortlistCategory() {
+    const browseParams = new URLSearchParams();
+    if (queryCategory) browseParams.set("cat", queryCategory);
+    router.push(queryCategory ? `/gear?${browseParams}` : "/gear", { scroll: false });
+  }
+
   // log searches that return nothing (demand signal for the owner dashboard)
   const track = useMutation(api.analytics.track);
   const recordedSearch = useRef<string | null>(null);
@@ -185,17 +224,17 @@ function GearPageInner() {
   useEffect(() => {
     const q = search.trim();
     if (!q) { recordedSearch.current = null; return; }
-    if (listings === undefined) return;
+    if (showingShortlist || listings === undefined) return;
     const key = JSON.stringify([cat, q.toLowerCase()]);
     if (recordedSearch.current === key) return;
     const timer = setTimeout(() => {
       if (!firstPartySessionId()) return;
       recordedSearch.current = key;
-      void trackFirstPartyEvent(track, { type: "search", path: q }).catch(() => { if (recordedSearch.current === key) recordedSearch.current = null; });
-      if (listings.length === 0) void trackFirstPartyEvent(track, { type: "search_no_results", path: q }).catch(() => {});
+      void trackFirstPartyEvent(track, { type: listings.length ? COMPLETE_SEARCH_HIT : COMPLETE_SEARCH_MISS, path: q })
+        .catch(() => { if (recordedSearch.current === key) recordedSearch.current = null; });
     }, 700);
     return () => clearTimeout(timer);
-  }, [cat, search, listings, track]);
+  }, [cat, search, showingShortlist, listings, track]);
 
   return (
     <>
@@ -208,11 +247,21 @@ function GearPageInner() {
         sub="Cameras, lenses, lighting and audio for hire across London."
       />
       <main data-gaffer-route={route} data-gaffer-ready={listings !== undefined && cat === (urlCat || "All") && search === (urlQ ?? "")} className="section-window mx-auto flex min-h-screen min-w-0 max-w-7xl flex-col px-4 pb-12 pt-3 sm:px-6 sm:pt-8">
-        <div id="ai-item-assembly" className="order-5 scroll-mt-24 px-2 lg:order-1 sm:px-4 xl:px-6">
-          <AssemblyShowcase
+        <div id="ai-item-assembly" ref={assemblySection} tabIndex={-1} className="order-5 scroll-mt-24 px-2 lg:order-1 sm:px-4 xl:px-6">
+          {assemblyUnavailable ? <section aria-label="Gaffer kit preview" className="rounded-2xl border border-white/10 bg-white/[.025] p-5 text-sm text-white/75">
+            <p role="status">Couldn’t load the kit preview.</p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-ghost min-h-11 px-4" onClick={()=>{
+                assemblySection.current?.focus({preventScroll:true});
+                if (catalogueIsNarrowed) setAssemblyReadAttempt(attempt=>attempt+1);
+                else setCatalogReadAttempt(attempt=>attempt+1);
+              }}>Retry kit preview</button>
+              <Link href="/assemble" className="inline-flex min-h-11 items-center px-4 text-accent-400 hover:text-white">Open kit builder</Link>
+            </div>
+          </section> : <AssemblyShowcase
             listings={assemblyInventory ?? []}
             loading={assemblyInventory === undefined}
-          />
+          />}
         </div>
 
         {/* hire professionals — crew for hire, booked through us (shows on every
@@ -232,7 +281,7 @@ function GearPageInner() {
             it, filtering to a category and finding several matches left the
             customer still looking at the hero/assembly card up top, with the
             actual results a full screen below the fold. */}
-        <div id="gear-toolbar" className="order-1 scroll-mt-24 -mx-4 mt-2 rounded-2xl border border-white/10 border-b border-white/[0.06] bg-white/[0.035] px-3 py-2 backdrop-blur-xl lg:order-3 sm:-mx-6 sm:mt-8 sm:px-6 sm:py-4">
+        <div id="gear-toolbar" data-catalogue-ready={categories !== undefined && filteredListings !== undefined && bestResults !== undefined ? "true" : undefined} className="order-1 scroll-mt-24 -mx-4 mt-2 rounded-2xl border border-white/10 border-b border-white/[0.06] bg-white/[0.035] px-3 py-2 backdrop-blur-xl lg:order-3 sm:-mx-6 sm:mt-8 sm:px-6 sm:py-4">
           <div className="flex min-w-0 flex-col gap-2.5 lg:flex-row lg:items-center lg:gap-3">
             <div className="flex min-w-0 gap-2 sm:block sm:w-full sm:max-w-md">
             <div className="relative min-w-0 flex-1 sm:w-full sm:max-w-md sm:flex-none">
@@ -240,13 +289,18 @@ function GearPageInner() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                ref={searchInput}
                 placeholder="Search gear…"
                 className="input h-11 w-full rounded-full !border-white/15 !bg-white/[0.04] !pl-11 shadow-inner focus:!border-accent-300/50"
               />
             </div>
             <button
+              ref={filterToggle}
               type="button"
-              onClick={() => setShowMobileFilters((open) => !open)}
+              onClick={event => {
+                focusMobileFilters.current = !showMobileFilters && event.detail === 0;
+                setShowMobileFilters(!showMobileFilters);
+              }}
               aria-expanded={showMobileFilters}
               aria-controls="gear-refinements"
               className="glass inline-flex h-11 shrink-0 items-center gap-2 rounded-full px-3 text-xs font-semibold text-white/80 transition hover:border-accent-300/40 hover:text-white sm:hidden"
@@ -315,14 +369,20 @@ function GearPageInner() {
             </div>
           </div>
           <div className="mt-2 grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 sm:mt-4 sm:flex sm:flex-wrap sm:gap-3">
-          <div id="gear-refinements" className={`${showMobileFilters ? "grid" : "hidden"} col-span-2 min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 sm:col-span-1 sm:flex sm:flex-wrap sm:gap-3`}>
+          <div id="gear-refinements" onKeyDown={event => {
+            if (event.key !== "Escape" || !showMobileFilters || !filterToggle.current?.getClientRects().length) return;
+            event.preventDefault();
+            setShowMobileFilters(false);
+            filterToggle.current.focus();
+          }} className={`${showMobileFilters ? "grid" : "hidden"} col-span-2 min-w-0 grid-cols-2 items-end gap-x-3 gap-y-2 [&_select]:!py-1 [&_select]:!pl-2.5 sm:col-span-1 sm:flex sm:flex-wrap sm:gap-3 sm:[&_select]:!pl-4`}>
             <label className="grid min-w-0 gap-1.5 text-[10px] uppercase tracking-[0.12em] text-white/40">
               Brand
               <select
+                ref={firstRefinement}
                 value={brandFilter}
                 onChange={(e) => setBrandFilter(e.target.value)}
                 aria-label="Filter gear by brand"
-                className="input h-9 w-full min-w-0 rounded-full !bg-white/[0.04] text-sm normal-case tracking-normal text-white/80 sm:h-10 sm:w-auto sm:min-w-[145px]"
+                className="input h-11 w-full min-w-0 rounded-full !bg-white/[0.04] text-sm normal-case tracking-normal text-white/80 sm:w-auto sm:min-w-[145px]"
               >
                 <option value="all">All brands</option>
                 {brandOptions.map((brand) => <option key={brand} value={brand}>{brand}</option>)}
@@ -334,7 +394,7 @@ function GearPageInner() {
                 value={maxDailyPrice}
                 onChange={(e) => setMaxDailyPrice(e.target.value)}
                 aria-label="Filter by maximum daily rental price"
-                className="input h-9 w-full min-w-0 rounded-full !bg-white/[0.04] text-sm normal-case tracking-normal text-white/80 sm:h-10 sm:w-auto sm:min-w-[155px]"
+                className="input h-11 w-full min-w-0 rounded-full !bg-white/[0.04] text-sm normal-case tracking-normal text-white/80 sm:w-auto sm:min-w-[155px]"
               >
                 <option value="">Any daily rate</option>
                 <option value="25">Up to £25/day</option>
@@ -349,7 +409,7 @@ function GearPageInner() {
                 value={packageFilter}
                 onChange={(e) => setPackageFilter(e.target.value)}
                 aria-label="Filter by kit type"
-                className="input h-9 w-full min-w-0 rounded-full !bg-white/[0.04] text-sm normal-case tracking-normal text-white/80 sm:h-10 sm:w-auto sm:min-w-[155px]"
+                className="input h-11 w-full min-w-0 rounded-full !bg-white/[0.04] text-sm normal-case tracking-normal text-white/80 sm:w-auto sm:min-w-[155px]"
               >
                 <option value="all">All gear</option>
                 <option value="packages">Complete kits</option>
@@ -359,8 +419,9 @@ function GearPageInner() {
           </div>
           <div className="col-span-2 flex min-w-0 items-center justify-between gap-3 border-t border-white/[0.06] pt-2 text-[11px] text-white/45 sm:col-span-1 sm:ml-auto sm:border-0 sm:pt-0 sm:pb-2 sm:text-xs">
             <div role="status" aria-live="polite" className="min-w-0">
-              {listings === undefined
+              {listingsUnavailable ? "Results unavailable" : listings === undefined
                 ? "Loading gear…"
+                : shortlistExpired ? ""
                 : `${visibleListings.length} ${visibleListings.length === 1 ? "item" : "items"} ${hasRefinements ? `${visibleListings.length === 1 ? "matches" : "match"} these filters` : search.trim() ? `${visibleListings.length === 1 ? "matches" : "match"} your search` : cat !== "All" ? "in this category" : "in the catalogue"}`}
             </div>
             {hasActiveSelection && (
@@ -382,7 +443,7 @@ function GearPageInner() {
             <div className="dim-grid mt-4 grid grid-cols-1 gap-3 min-[360px]:grid-cols-2 sm:gap-4 md:grid-cols-3 lg:grid-cols-6">
               {best.map((l, i) => (
                 <Reveal key={l._id} delay={i * 40}>
-                  <GearCard listing={l} />
+                  <GearCard listing={l} mobileCompact />
                 </Reveal>
               ))}
             </div>
@@ -392,12 +453,23 @@ function GearPageInner() {
 
         {/* grid */}
         <div className="order-4 lg:order-5">
-        {listings === undefined ? (
-          <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+        {listingsUnavailable ? (
+          <div className="mt-4 rounded-2xl border border-white/10 bg-white/[.025] p-5 text-sm text-white/75 sm:mt-8" role="status">
+            <p>Couldn’t load the gear results.</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-ghost min-h-11 px-4" onClick={() => {
+                searchInput.current?.focus({ preventScroll: true });
+                setCatalogReadAttempt(attempt => attempt + 1);
+              }}>Retry gear results</button>
+              <Link href="/contact" className="inline-flex min-h-11 items-center px-4 text-accent-400 hover:text-white">Ask about your kit</Link>
+            </div>
+          </div>
+        ) : listings === undefined ? (
+          <div className="gear-listing-grid mt-4 sm:mt-8">
             {Array.from({ length: 8 }).map((_, i) => (
               <div key={i} className="glass overflow-hidden rounded-2xl">
-                <div className="aspect-[4/3] animate-pulse bg-charcoal-800" />
-                <div className="space-y-2 p-4">
+                <div className="aspect-[16/10] animate-pulse bg-charcoal-800" />
+                <div className="space-y-2 p-2.5 sm:p-3">
                   <div className="h-3 w-1/3 animate-pulse rounded bg-charcoal-800" />
                   <div className="h-3 w-2/3 animate-pulse rounded bg-charcoal-800" />
                   <div className="h-5 w-1/4 animate-pulse rounded bg-charcoal-800" />
@@ -405,10 +477,17 @@ function GearPageInner() {
               </div>
             ))}
           </div>
+        ) : shortlistExpired ? (
+          <div className="mt-4 rounded-2xl border border-white/10 bg-white/[.025] p-5 text-sm text-white/75 sm:mt-8">
+            <p role="status">Gaffer’s picks are no longer listed.</p>
+            <button type="button" className="btn-ghost mt-3 min-h-11 px-4" onClick={browseShortlistCategory}>
+              {queryCategory ? `Browse ${queryCategory}` : "Browse all gear"}
+            </button>
+          </div>
         ) : visibleListings.length === 0 ? (
           <div className="mt-20 text-center">
             <div className="hud-label">No matches</div>
-            <p className="mt-3 text-white/40">Nothing matches that search.</p>
+            <p className="mt-3 text-white/55">{hasRefinements ? "No gear matches these filters." : "Nothing matches that search."}</p>
             <button
               type="button"
               onClick={clearFilters}
@@ -418,9 +497,9 @@ function GearPageInner() {
             </button>
           </div>
         ) : (
-          <div className={`dim-grid mt-4 grid gap-3 sm:mt-8 sm:gap-4 ${visibleListings.length === 1 ? "mx-auto w-full max-w-sm grid-cols-1" : "grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6"}`}>
+          <div className={`dim-grid gear-listing-grid mt-4 sm:mt-8 ${visibleListings.length === 1 ? "gear-listing-grid--single" : ""}`}>
             {visibleListings.map((l, i) => (
-              <Reveal key={l._id} delay={Math.min(i, 8) * 50}>
+              <Reveal key={l._id} delay={Math.min(i, 8) * 50} className="min-w-0">
                 <GearCard listing={l} mobileCompact priorityImage={i < 2} />
               </Reveal>
             ))}

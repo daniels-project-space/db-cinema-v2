@@ -16,4 +16,13 @@ const changedTimes = rentalEnquiryWindow([initial, { role: "user", content: "Cha
 assert.equal(changedTimes.pickupTime, "09:00");
 assert.equal(changedTimes.returnTime, "17:00");
 assert.equal(changedTimes.returnTimeWindow, undefined);
+for (const [content, field, expected] of [
+  ["FX3 20–21 November, pick it up at 09:30", "pickupTime", "09:30"],
+  ["FX3 20–21 November, drop it off at 17:30", "returnTime", "17:30"],
+  ["FX3 20–21 November, bring them back at 18:30", "returnTime", "18:30"],
+]) {
+  const result = rentalEnquiryWindow([{ role: "user", content }], today);
+  assert.equal(result[field], expected);
+  assert.equal(result[field === "pickupTime" ? "returnTime" : "pickupTime"], undefined);
+}
 console.log("Joint pickup and return date corrections passed.");

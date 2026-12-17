@@ -9,7 +9,7 @@ function money(value:unknown):number {
   return Math.round(value*100);
 }
 
-export function validateDraftFunding(input:{booking:any;addition:any;reservation:any;credits:any[];membershipGrant:any;receipt:any}) {
+export function validateDraftFunding(input:{booking:any;addition:any;reservation:any;credits:any[];membershipGrant:any;receipt:any}, options:{requireReceipt?:boolean}={}) {
   const {booking,addition,reservation,credits,membershipGrant,receipt}=input;
   if(!booking?.accountId || !addition?.draftReplacement || addition.bookingId!==booking._id || !Array.isArray(booking.lineItems) || !Array.isArray(booking.checkoutLineFunding) || booking.lineItems.length!==booking.checkoutLineFunding.length)throw Error("Incomplete booking funding");
   if(booking.checkoutCreditState != null && booking.checkoutCreditState!=="unspent" || booking.paidConfirmedAt != null)throw Error("Checkout credit was already settled or needs reconciliation");
@@ -50,7 +50,7 @@ export function validateDraftFunding(input:{booking:any;addition:any;reservation
   let additionCredit=0;
   const combinedReserved=new Map<string,number>();
   for(const row of allocations)combinedReserved.set(String(row.creditId),(combinedReserved.get(String(row.creditId))??0)+money(row.amount));
-  if(addition.creditOptIn){
+  if(addition.creditOptIn && (addition.creditAppliedPence??0)>0){
     assertRentalCreditReservationIntegrity(reservation);
     if(reservation._id!==addition.creditReservationId || reservation.operationType!=='addition' || reservation.operationId!==String(addition._id) || reservation.bookingId!==booking._id || reservation.accountId!==booking.accountId || addition.customerAccountId!==booking.accountId || reservation.state!=='reserved' || reservation.amountPence!==addition.creditAppliedPence)throw Error("Addition reservation changed");
     for(const row of reservation.allocations){const credit=verify(row.creditId,row.kind,reservation.createdAt);if(String(credit.membershipGrantId??'')!==String(row.membershipGrantId??'')||String(credit.membershipInvoiceId??'')!==String(row.membershipInvoiceId??''))throw Error("Addition credit source changed");combinedReserved.set(String(row.creditId),(combinedReserved.get(String(row.creditId))??0)+row.amountPence);}
@@ -60,13 +60,17 @@ export function validateDraftFunding(input:{booking:any;addition:any;reservation
   const line=money(addition.lineTotal),security=money(addition.securityCharge),fee=money(addition.membershipFee??0);
   if(additionCredit>line)throw Error("Addition credit requires wider allocation");
   const due=money(booking.total)+line+security+fee-additionCredit;
-  const savedReceipt=addition.draftPaymentReceipt;
-  if(!Number.isSafeInteger(due)||due<0||!addition.sessionId||booking.stripeCheckoutSessionId!==addition.sessionId||addition.cardDuePence!==due||receipt?.sessionId!==addition.sessionId||receipt.amountTotalPence!==due||receipt.currency?.toLowerCase()!=='gbp'||!savedReceipt||savedReceipt.sessionId!==receipt.sessionId||savedReceipt.amountTotalPence!==due||savedReceipt.paymentStatus!==receipt.paymentStatus||savedReceipt.paymentIntentId!==receipt.paymentIntentId||(due===0?receipt.paymentStatus!=='no_payment_required'||!!receipt.paymentIntentId||!!addition.paymentIntentId:receipt.paymentStatus!=='paid'||!receipt.paymentIntentId||addition.paymentIntentId!==receipt.paymentIntentId||addition.cardPaidPence!==due))throw Error("Replacement receipt does not balance");
+  if(!Number.isSafeInteger(due)||due<0)throw Error("Replacement due does not balance");
+  if(options.requireReceipt!==false){
+    const savedReceipt=addition.draftPaymentReceipt;
+    if(!addition.sessionId||booking.stripeCheckoutSessionId!==addition.sessionId||addition.cardDuePence!==due||receipt?.sessionId!==addition.sessionId||receipt.amountTotalPence!==due||receipt.currency?.toLowerCase()!=='gbp'||!savedReceipt||savedReceipt.sessionId!==receipt.sessionId||savedReceipt.amountTotalPence!==due||savedReceipt.paymentStatus!==receipt.paymentStatus||savedReceipt.paymentIntentId!==receipt.paymentIntentId||(due===0?receipt.paymentStatus!=='no_payment_required'||!!receipt.paymentIntentId||!!addition.paymentIntentId:receipt.paymentStatus!=='paid'||!receipt.paymentIntentId||addition.paymentIntentId!==receipt.paymentIntentId||addition.cardPaidPence!==due))throw Error("Replacement receipt does not balance");
+  }
   return {duePence:due,nonItemCreditPence:byLine.get(-1)??0,additionCreditPence:additionCredit,additionCardPence:line-additionCredit};
 }
 
-export function buildDraftFundingPlan(input:{booking:any;addition:any;reservation:any;credits:any[];membershipGrant:any;receipt:any}) {
-  const balance=validateDraftFunding(input);
+export function buildDraftFundingPlan(input:{booking:any;addition:any;reservation:any;credits:any[];membershipGrant:any;receipt:any}, options:{requireReceipt?:boolean}={}) {
+  const requireReceipt=options.requireReceipt!==false;
+  const balance=validateDraftFunding(input,{requireReceipt});
   const {booking,addition,reservation,receipt}=input;
   const addedFunding={listingId:addition.listingId,start:addition.start,end:addition.end,qty:addition.qty,gross:addition.lineTotal,discount:0,membershipCredit:0,accountCredit:balance.additionCreditPence/100,card:balance.additionCardPence/100};
   if(!addition.listingId||!Number.isFinite(addition.start)||!Number.isFinite(addition.end)||addition.start>=addition.end||!Number.isSafeInteger(addition.qty)||addition.qty<=0)throw Error("Invalid addition funding line");
@@ -101,8 +105,8 @@ export function buildDraftFundingPlan(input:{booking:any;addition:any;reservatio
   let itemCardPence=0;
   const itemPaymentLedger=lineFunding.map((row:any)=>{
     const card=money(row.card);itemCardPence+=card;
-    if(!Number.isSafeInteger(itemCardPence)||card>0&&!receipt.paymentIntentId)throw Error("Item card funding needs reconciliation");
-    return {listingId:row.listingId,qty:row.qty,sources:card?[{paymentIntentId:receipt.paymentIntentId,amountPence:card}]:[]};
+    if(!Number.isSafeInteger(itemCardPence)||requireReceipt&&card>0&&!receipt?.paymentIntentId)throw Error("Item card funding needs reconciliation");
+    return {listingId:row.listingId,qty:row.qty,sources:card&&receipt?.paymentIntentId?[{paymentIntentId:receipt.paymentIntentId,amountPence:card}]:[]};
   });
   if(itemCardPence>balance.duePence)throw Error("Item card funding exceeds the replacement receipt");
   return {...balance,lineFunding,creditSources,itemPaymentLedger,allocations,canonicalSourceCompatible,canonicalLineCompatible,creditApplied:creditAppliedPence/100,refundCreditApplied:refundAppliedPence/100,earnedCreditApplied:earnedAppliedPence/100};

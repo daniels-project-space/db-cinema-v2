@@ -4,6 +4,7 @@
  * The now-owned DZOFilm Vespid set supersedes its historical marketing redirect.
  * Storefront selection is deliberately independent of checkout eligibility.
  */
+import { displayListingTitle } from "../../shared/verifiedRentalCopy";
 import { deriveItemType } from "./taxonomy";
 const redirects: { match: RegExp; types: string[]; alternative: RegExp }[] = [
   { match: /\bx100\s*vi\b/i, types: ["camera-body", "accessory"], alternative: /\ba7[ -]?(v|5)\b/i },
@@ -33,8 +34,10 @@ const redirects: { match: RegExp; types: string[]; alternative: RegExp }[] = [
 ];
 export function marketingRedirect(listing: { title: string; itemType?: string | null }) {
   if (!listing.title) return undefined;
-  const type = listing.itemType ?? deriveItemType(listing.title);
-  const title = listing.title.replace(/[–—−]/g, "-");
+  // Search tags are discovery aliases. Classify the advertised equipment.
+  const advertisedTitle = displayListingTitle(listing.title);
+  const type = listing.itemType ?? deriveItemType(advertisedTitle);
+  const title = advertisedTitle.replace(/[–—−]/g, "-");
   // The live FX3 listing includes "A7SIII" later in its SEO title. Ignore that
   // alias when FX3 is the primary model, while still honoring other explicit
   // marketing-only models elsewhere in the title.
@@ -51,12 +54,21 @@ export function isMarketingOnly(listing: MarketingListing) {
   if (listing.marketingOnlySource === "admin" || listing.marketingOnlySource === "rental_manager") return !!listing.marketingOnly;
   return !!listing.marketingOnly || !!marketingRedirect(listing);
 }
+export function conflictsWithCurrentManagerTag(existing: MarketingListing, incoming: { marketingOnly: boolean; marketingOnlyMode: "automatic" | "manual"; marketingOnlyUpdatedAt: number }) {
+  if (existing.marketingOnlySource !== "rental_manager") return false;
+  const savedAt = existing.marketingOnlyUpdatedAt ?? 0;
+  return savedAt > incoming.marketingOnlyUpdatedAt ||
+    savedAt === incoming.marketingOnlyUpdatedAt &&
+    (existing.marketingOnlyMode === "manual" || incoming.marketingOnlyMode === "manual") &&
+    (existing.marketingOnly !== incoming.marketingOnly || existing.marketingOnlyMode !== incoming.marketingOnlyMode);
+}
 /** Catalog imports classify new models without overwriting an owner's choice. */
 export function automaticMarketingFields(listing: MarketingListing, existing?: MarketingListing | null) {
   if (listing.marketingOnlySource === "rental_manager" && typeof listing.marketingOnly === "boolean") {
     const incomingAt = listing.marketingOnlyUpdatedAt ?? 0;
-    if (existing?.marketingOnlySource === "rental_manager" &&
-        (existing.marketingOnlyUpdatedAt ?? 0) > incomingAt) return {};
+    if (existing && listing.marketingOnlyMode && conflictsWithCurrentManagerTag(existing, {
+      marketingOnly: listing.marketingOnly, marketingOnlyMode: listing.marketingOnlyMode, marketingOnlyUpdatedAt: incomingAt,
+    })) return {};
     if (existing?.marketingOnlySource === "rental_manager" &&
         existing.marketingOnly === listing.marketingOnly &&
         existing.marketingOnlyMode === listing.marketingOnlyMode &&

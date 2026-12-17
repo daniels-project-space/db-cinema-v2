@@ -19,7 +19,7 @@ process.env.ADMIN_SESSION_SCOPES_V2 = JSON.stringify({ [identity]: ["verificatio
   for (const [value, scopes] of [[token, ["verification:write"]], [readToken, ["verification:read"]]])
     await sessions.createSession.handler(ctx, { tokenDigest: hash(value), principalId: `admin:${hash(identity)}`, scopes, expiresAt: Date.now() + 60000 });
   const booking = harness.put("bookings", {
-    status: "pending_verification", verificationProvider: "didit", idVerifyStatus: "manual_review", diditSessionId: "fixture-session", diditEventId: "event-one",
+    status: "pending_verification", verificationProvider: "didit", diditProviderStatus: "In Review", idVerifyStatus: "manual_review", diditSessionId: "fixture-session", diditEventId: "event-one",
     verificationEvidenceRevision: 2, checkoutPaymentStatus: "paid", checkoutPaidAt: Date.now(), checkoutPaymentAmountPence: 1000, checkoutExpectedAmountPence: 1000,
     checkoutPaymentCurrency: "GBP", currency: "GBP", stripeCheckoutSessionId: "cs_test", stripePaymentIntentId: "pi_test", syntheticArchiveReadProof: true,
     lineItems: [{ start: Date.now() + 86400000, pickupTime: "12:00" }], pickupTime: "12:00",

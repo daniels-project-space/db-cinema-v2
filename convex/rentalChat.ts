@@ -3,9 +3,11 @@ import { laterPickupBlocked } from "../shared/rentalHandover";
 import { laterPickupProjection, renterHandoverDetails } from "./lib/laterPickupProjection";
 import { verificationDocumentProjection } from "./lib/verificationDocumentProjection";
 import { verificationExpiryForDocumentReadiness } from "../shared/documentReadiness";
-import { reminderHistoryNeedsChecking } from "./lib/reminderHistory";
+import { diditRenterRetryPending } from "../shared/diditRenterRetryPending";
+import { latestTimedReminderReceipt, reminderHistoryNeedsChecking } from "./lib/reminderHistory";
 import { paymentLinkSafeMessage } from "./lib/deliveryPaymentMessage";
 import { renterMessageTime } from "./lib/renterMessageTime";
+import { firstDialablePhone } from "../shared/checkoutPhone";
 import {
   query,
   mutation,
@@ -18,7 +20,7 @@ import type { Id } from "./_generated/dataModel";
 import { ConvexError, v } from "convex/values";
 import { renterHandoverDetailsReady, renterRentalActionReadyWithSource, rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { paidCheckoutStockReviewPending } from "../shared/renterRentalActionGate";
-import { renterSafeMessage } from "./lib/renterMessageDisclosure";
+import { HISTORICAL_VERIFICATION_SUMMARY, renterSafeMessage } from "./lib/renterMessageDisclosure";
 import { emailSafeMessage, emailSafeThreadPreview } from "./lib/emailHistoryDisclosure";
 import { paginationOptsValidator } from "convex/server";
 import { stream, mergedStream } from "convex-helpers/server/stream";
@@ -28,6 +30,11 @@ import { assertChatSendNotAbandoned, chatSendAttempt, validateChatSendAttempt, m
 import { assertNoConflictingEmailSend } from "./lib/ownerCrossChannel";
 import { adminSessionMigrationReady, assertCustomerReadSession, assertCustomerWriteSession } from "./adminAccountSessionV2";
 import { listingRentalImages } from "./lib/catalogImages";
+import { currentSecurityRefundMessage, isCurrentReturnStatementMessage, issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
+import { currentRentalDateMessage } from "./lib/rentalDateMessage";
+import { confirmedRentalAdditionMessage } from "./lib/rentalAdditionMessage";
+import { confirmedRentalExtensionMessage } from "./lib/rentalExtensionMessage";
+import { confirmedRentalSwapMessage } from "./lib/rentalSwapMessage";
 import {
   createAvailabilityReadCache,
   getAvailabilityListing,
@@ -38,7 +45,7 @@ import { rentalReplyTemplates } from "./lib/rentalReplyTemplates";
 import { acknowledgeOwnerNotifications } from "./lib/adminPush";
 import { accountForRental, belongsToRentalAccount, rentalOwnedByAccount, hasUniqueVerifiedRentalEmail, rentalsForAccount } from "./lib/rentalAccount";
 import { bookingStockLines } from "../shared/rentalWindow";
-import { verificationPickupIssue, verificationWindowClosed } from "../shared/verificationProgress";
+import { verificationBookingOpen, verificationNoticeBlocked, verificationPickupIssue, verificationWindowClosed } from "../shared/verificationProgress";
 import { normalizeRenterChatAction, renterChatActionMessage, renterRequestActionAvailable, sameRenterChatAction, type RenterChatAction } from "../shared/renterChatAction";
 import { availableRentalRequestCards } from "./lib/rentalRequestCapabilities";
 import {
@@ -50,6 +57,7 @@ import { redactPickupDisclosureText } from "../shared/pickupLocation";
 import {
   accountForToken,
   activeChatNotificationPrompt,
+  clearedGafferProviderFailure,
   ownedBooking,
   postRentalMessage,
   rentalThread,
@@ -94,8 +102,9 @@ async function markLinkedEmailThreadsRead(ctx: any, accountId: any, bookingId: a
   if (threads.length > 100) return;
 
   for (const emailThread of threads) {
-    if ((emailThread.unreadOwner ?? 0) <= 0 || !emailThread.latestInboundMessageId) continue;
-    const latestInbound = await ctx.db.get(emailThread.latestInboundMessageId);
+    const inboundId = emailThread.lastInboundMessageId ?? emailThread.latestInboundMessageId;
+    if ((emailThread.unreadOwner ?? 0) <= 0 || !inboundId) continue;
+    const latestInbound = await ctx.db.get(inboundId);
     if (
       !latestInbound ||
       latestInbound.threadId !== emailThread._id ||
@@ -140,7 +149,7 @@ async function bookingView(
     options.thread ??
     (account ? await rentalThread(ctx, account._id, b._id) : null);
   const safePreview = thread ? await emailSafeThreadPreview(ctx, thread) : null;
-  const pickupPreviewSuperseded = laterPickupBlocked(laterPickupStatus) && thread?.lastSender === "system";
+  const pickupPreviewSuperseded = laterPickupBlocked(laterPickupStatus);
   const renterLastMessage = safePreview == null ? null : renterSafeHandoverPreview(safePreview, b, handoverReady && !pickupPreviewSuperseded);
   const items = await Promise.all(
     bookingStockLines(b).map(async (li: any) => {
@@ -201,16 +210,19 @@ async function bookingView(
     ...(options.includeAvailability ? { searchText, lastRenterAt: await renterMessageTime(ctx, b, account) } : {}),
     _id: b._id,
     status: b.status,
+    hasReturnStatement: !!issuedRentalReturnStatement(b),
     idVerifyStatus: b.idVerifyStatus ?? "required",
     paidConfirmedAt: b.paidConfirmedAt ?? null,
     checkoutPaidAt: b.checkoutPaidAt ?? null,
     stockReviewPending: paidCheckoutStockReviewPending(b),
+    verificationConfirmationIssue: b.verificationConfirmationIssue ?? null,
     verificationProvider: b.verificationProvider ?? null,
     diditProviderPendingRevision: pendingRevision,
+    verificationRetryPending: diditRenterRetryPending(b),
     idVerifiedAt: b.idVerifiedAt ?? null,
     verificationReadinessExpiresAt: verificationExpiryForDocumentReadiness(b, Date.now(), reuseSourceVerified),
     pickupVerificationIssue: ["pending_verification", "confirmed"].includes(b.status) && b.idVerifyStatus === "verified" ? verificationPickupIssue(b) : null,
-    verificationWindowClosed: verificationWindowClosed(b),
+    verificationWindowClosed: !verificationBookingOpen(b.status) || verificationNoticeBlocked(b) || verificationWindowClosed(b),
     idVerificationSource: b.idVerificationSource ?? null,
     verificationChecks: options.admin || documentChecksCurrent ? b.verificationChecks ?? null : null,
     verificationArchiveReady,
@@ -310,6 +322,8 @@ export const messages = query({
     admin: v.optional(v.boolean()),
     accountId: v.optional(v.id("accounts")),
     paginationOpts: paginationOptsValidator,
+    // A retry gets a fresh subscription for the same authorized page.
+    historyReadAttempt: v.optional(v.number()),
   },
   handler: async (
     ctx,
@@ -353,19 +367,29 @@ export const messages = query({
       ["identity", "selfie", "address"].flatMap(key => permittedChecks.has(renterBooking.verificationChecks[key]) ? [[key, renterBooking.verificationChecks[key]]] : []),
     ) : null;
     const paymentBooking = bookingId ? (renterBooking ?? await ctx.db.get(bookingId)) : null;
-    const hasTimedReminder = projectedPage.some((message: any) => message.sender === "system" && message.meta?.kind === "rental_chat_reminder" && ["pickup", "return"].includes(message.meta?.reminderKind));
-    const latestReceipt = bookingId && hasTimedReminder ? await ctx.db.query("rental_handover_receipts").withIndex("by_booking", q => q.eq("bookingId", bookingId)).order("desc").first() : null;
+    const latestReceipt = await latestTimedReminderReceipt(ctx, bookingId, projectedPage);
     const safePage = await Promise.all(projectedPage.map(async (message: any) => {
-      const safe = await paymentLinkSafeMessage(ctx, message, paymentBooking);
-      const projected = currentChecks && !safe.verificationSuperseded && safe.sender === "system" && safe.meta?.kind === "verification_update"
+      if (!admin && message.verificationSuperseded) {
+        return { ...message, text: HISTORICAL_VERIFICATION_SUMMARY, meta: { kind: "verification_update", status: message.meta.status } };
+      }
+      const safe = await paymentLinkSafeMessage(ctx, message, paymentBooking, admin ? "admin" : "renter");
+      const rentalDateUpdate = !admin ? await currentRentalDateMessage(ctx, paymentBooking, safe) : null;
+      const rentalAdditionConfirmation = !admin ? await confirmedRentalAdditionMessage(ctx, paymentBooking, safe) : null;
+      const rentalExtensionConfirmation = !admin ? await confirmedRentalExtensionMessage(ctx, paymentBooking, safe) : null;
+      const rentalSwapConfirmation = !admin ? await confirmedRentalSwapMessage(ctx, paymentBooking, safe) : null;
+      const projected = rentalAdditionConfirmation ? { ...safe, rentalAdditionConfirmation } : rentalExtensionConfirmation ? { ...safe, rentalExtensionConfirmation } : rentalSwapConfirmation ? { ...safe, rentalSwapConfirmation } : rentalDateUpdate ? { ...safe, rentalDateUpdate } : currentChecks && !safe.verificationSuperseded && safe.sender === "system" && safe.meta?.kind === "verification_update"
         ? { ...safe, currentVerificationChecks: currentChecks } : safe;
-      return await reminderHistoryNeedsChecking(projected, paymentBooking, latestReceipt) ? { ...projected, reminderNeedsChecking: true } : projected;
+      const returnStatementReady = !admin && isCurrentReturnStatementMessage(paymentBooking, safe, Date.now());
+      const securityRefund = !admin ? currentSecurityRefundMessage(paymentBooking, safe, Date.now()) : null;
+      const presentation = securityRefund ? { ...projected, securityRefund } : returnStatementReady ? { ...projected, returnStatementReady } : projected;
+      return await reminderHistoryNeedsChecking(presentation, paymentBooking, latestReceipt) ? { ...presentation, reminderNeedsChecking: true } : presentation;
     }));
     const replyBooking=admin&&bookingId?await ctx.db.get(bookingId):null;
     const replySourceAllowed=replyBooking?await rentalVerificationSourceAllowed(ctx,replyBooking):false;
     return {
       ...page,
       page: safePage,
+      serverNow: Date.now(),
       notificationScope: admin ? null : String(a._id),
       notificationPromptMessageId: admin ? null : activeChatNotificationPrompt(thread) ?? null,
       escalated: !!thread?.escalated,
@@ -379,9 +403,7 @@ export const messages = query({
         : [],
       renter: {
         name: a.name?.split(/\s+/)[0] ?? "Renter",
-        phone: admin
-          ? (bookingId ? (await ctx.db.get(bookingId))?.guestPhone : null) || a.phone || null
-          : null,
+        phone: admin ? firstDialablePhone(replyBooking?.guestPhone, a.phone) : null,
         photo:
           (a.avatarStorageId && a.avatarStorageId === a.avatarOwnedStorageId
             ? await ctx.storage.getUrl(a.avatarStorageId)
@@ -407,7 +429,7 @@ export const ownerDraftContext = internalQuery({
 });
 const sendScopeArgs = { token: v.string(), bookingId: v.optional(v.id("bookings")), accountId: v.optional(v.id("accounts")), admin: v.boolean() };
 const renterChatActionValidator = v.object({
-  kind: v.union(v.literal("items"), v.literal("dates"), v.literal("handover"), v.literal("delivery"), v.literal("cancel"), v.literal("refund"), v.literal("extension")),
+  kind: v.union(v.literal("items"), v.literal("replacement"), v.literal("dates"), v.literal("handover"), v.literal("delivery"), v.literal("cancel"), v.literal("refund"), v.literal("extension")),
   handoverKind: v.optional(v.union(v.literal("pickup"), v.literal("return"))),
 });
 async function authorizeSendScope(ctx: any, args: { token: string; bookingId?: any; accountId?: any; admin: boolean }) {
@@ -425,7 +447,7 @@ async function authorizeSendScope(ctx: any, args: { token: string; bookingId?: a
 const publicAttempt = (attempt: any) => attempt ? { requestId: attempt.requestId, textDigest: attempt.textDigest, state: attempt.state, ...(attempt.renterAction ? { renterAction: attempt.renterAction } : {}) } : null;
 
 export const getSendAttempt = query({
-  args: sendScopeArgs,
+  args: { ...sendScopeArgs, readAttempt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     let account: any;
     if (args.admin) {
@@ -696,7 +718,7 @@ export const setHandler = mutation({
     if (t && !!t.escalated === !gaffer) return;
     const now=Date.now();
     if (t)
-      await ctx.db.patch(t._id, { escalated: !gaffer, escalatedAt:!gaffer?now:undefined,lastHumanActivityAt:undefined,tgMessageId:undefined, gafferGeneration: (t.gafferGeneration ?? 0) + 1, updatedAt: Math.max(now, (t.updatedAt ?? 0) + 1) });
+      await ctx.db.patch(t._id, { ...clearedGafferProviderFailure(t), escalated: !gaffer, escalatedAt:!gaffer?now:undefined,lastHumanActivityAt:undefined,tgMessageId:undefined, gafferGeneration: (t.gafferGeneration ?? 0) + 1, updatedAt: Math.max(now, (t.updatedAt ?? 0) + 1) });
     else
       await ctx.db.insert("chat_threads", {
         accountId: a._id,
@@ -721,7 +743,7 @@ export const setHandler = mutation({
 });
 
 export const minePage = query({
-  args: { token: v.string(), paginationOpts: paginationOptsValidator },
+  args: { token: v.string(), paginationOpts: paginationOptsValidator, readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, paginationOpts }) => {
     const a = await accountForToken(ctx, token);
     if (!a) return { page: [], isDone: true, continueCursor: "" };
@@ -753,6 +775,7 @@ export const adminPage = query({
   args: {
     token: v.string(),
     stage: v.optional(v.string()),
+    readAttempt: v.optional(v.number()),
     paginationOpts: paginationOptsValidator,
   },
   handler: async (ctx, { token, stage, paginationOpts }) => {
@@ -855,7 +878,7 @@ function historySnippet(text: string, search: string) {
   return `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
 }
 export const searchOwnerMessageHistory = query({
-  args: { token: v.string(), search: v.string(), paginationOpts: paginationOptsValidator },
+  args: { token: v.string(), search: v.string(), paginationOpts: paginationOptsValidator, readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, search, paginationOpts }) => {
     if (!await ownerCustomerReadAuthorized(ctx, token)) return { page: [], isDone: true, continueCursor: "" };
     const term = search.trim();
@@ -881,7 +904,7 @@ export const searchOwnerMessageHistory = query({
   },
 });
 export const generalOwnerPage = query({
-  args: { token: v.string(), paginationOpts: paginationOptsValidator },
+  args: { token: v.string(), paginationOpts: paginationOptsValidator, readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, paginationOpts }) => {
     if (!await ownerCustomerReadAuthorized(ctx, token))
       return { page: [], isDone: true, continueCursor: "" };
@@ -905,6 +928,7 @@ export const getConversation = query({
     token: v.string(),
     bookingId: v.string(),
     admin: v.optional(v.boolean()),
+    conversationReadAttempt: v.optional(v.number()),
   },
   handler: async (ctx, { token, bookingId, admin }) => {
     const normalizedBookingId = ctx.db.normalizeId("bookings", bookingId);
@@ -983,7 +1007,7 @@ export const migrateLegacyUnread = internalMutation({
 });
 
 export const unreadBreakdown = query({
-  args: { token: v.string(), admin: v.optional(v.boolean()) },
+  args: { token: v.string(), admin: v.optional(v.boolean()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, admin }) => {
     if (admin && !await ownerCustomerReadAuthorized(ctx, token)) return { rentals: 0, general: 0 };
     const account = admin ? null : await accountForToken(ctx, token);

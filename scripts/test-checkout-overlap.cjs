@@ -89,8 +89,8 @@ const lookup = (token, lines = [line(target)]) => checkoutOverlap.handler({ db }
   assert.equal(JSON.stringify([...tables]), before, "Lookup never mutates booking, payment or verification state");
   assert.deepEqual((await lookup("renter", [line(target), line(target + day), line(target)])).rentals
     .find(row => row.bookingId === pending._id).enquiryLineIndexes, [0, 2], "Only exact overlapping cart periods are offered for enquiries");
-  const camera = put("listings", { title: "Sony FX3 Camera", active: true });
-  const lens = put("listings", { title: "Sony 24–70mm Lens", active: true });
+  const camera = put("listings", { title: "Sony FX3 Camera", active: true, reviewedImageUrls: ["/camera-reviewed.jpg"], sourceImages: ["/camera-retired.jpg"] });
+  const lens = put("listings", { title: "Sony 24–70mm Lens", active: true, r2Images: ["/lens-real.jpg"] });
   const notBookable = put("listings", { title: "Unbookable", active: true, marketingOnly: true });
   const ctx = { db, scheduler: { runAfter: async () => {} } };
   const enquiry = {
@@ -120,6 +120,12 @@ const lookup = (token, lines = [line(target)]) => checkoutOverlap.handler({ db }
   assert.equal(inbox.page[0]._id, receipt.messageId);
   assert.equal(inbox.page[0].text.match(/Sony FX3 Camera/g).length, 2, "Two units keep two lines in the enquiry");
   assert.match(inbox.page[0].text, /Sony 24–70mm Lens/);
+  assert.deepEqual(inbox.page[0].meta.gear, [
+    { title: "Sony FX3 Camera", qty: 2, start: target, end: target, imageSources: ["/camera-reviewed.jpg"] },
+    { title: "Sony 24–70mm Lens", qty: 1, start: target, end: target + day, imageSources: ["/lens-real.jpg"] },
+  ]);
+  assert.equal(inbox.page[0].meta.gearCount, 2);
+  assert.equal(inbox.page[0].meta.items.length, 3, "The compact photo preview leaves each exact selected quantity row available to the quote handler");
   const adminInbox = await messages.handler(ctx, { token: process.env.ADMIN_TOKEN, admin: true, bookingId: pending._id, paginationOpts: { cursor: null, numItems: 10 } });
   assert.equal(adminInbox.page[0]._id, receipt.messageId, "The staff view sees the same message in this rental");
   assert.equal((await read("renter", confirmed._id)).page.length, 0, "A sibling rental does not see the enquiry");

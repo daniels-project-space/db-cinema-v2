@@ -1,9 +1,11 @@
 import { bookingVerificationExpired } from "../../shared/verificationProgress";
 import { cancellationEligibilityRecovery as cancellationEligibilityRecoveryShared } from "../../shared/gafferCancellationGuidance";
 import { gafferVerificationCheckFacts } from "../../shared/gafferVerificationFacts";
+import { gafferVerificationNeedsRenewal } from "../../shared/gafferVerificationGuidance";
 import { hasValidPaidConfirmationTimestamp, renterRentalActionReady } from "../../shared/renterRentalActionGate";
 import { isPersonalReturnDueQuestion } from "../../shared/gafferReturnIntent";
 import { explicitlyRequestsHuman } from "./gafferHumanIntent";
+import { formatGbp } from "../../src/lib/pricing";
 
 type BookingStatus = {status:string;idVerifyStatus?:string|null;idVerificationSource?:string|null;verificationChecks?:Record<string,string>|null;verificationExpiresAt?:number|null;documentExpiresAt?:number|null};
 
@@ -30,7 +32,11 @@ export function cancellationEligibilityRecovery(message:string, booking:Cancella
 export function cancellationTimingFollowUp(messages:{sender?:string;text?:unknown}[], booking:CancellationEligibilityBooking|null|undefined):string|null {
   const conversation = messages.filter(message => message.sender !== 'system');
   if (conversation.length < 3) return null;
-  const timing = (value:unknown) => typeof value === 'string' ? value.trim().match(/^(?:(?:and|but)\s+)?(?:(?:what\s+if|what\s+about)\s+)?(tomorrow|later|tonight|next\s+(?:week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|in\s+\d+\s+(?:hours?|days?|weeks?))\s*[?.!]*$/i)?.[1] : undefined;
+  const timing = (value:unknown) => {
+    if (typeof value !== 'string') return;
+    const phrase = value.trim().replace(/[?.!]+$/, '').replace(/^(?:(?:and|but)\s+)?(?:(?:what\s+if|what\s+about)\s+)?/i, '');
+    if (/^(?:yesterday|tomorrow|later|tonight|(?:this|last|next)\s+(?:week|weekend|month|year)|(?:on\s+|last\s+|next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|at\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midnight)|in\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|a\s+few|a\s+couple\s+of|several)\s+(?:minutes?|hours?|days?|weeks?))$/i.test(phrase)) return phrase;
+  };
   const followUp=conversation.at(-1);
   const selectedTiming=followUp?.sender === 'renter' ? timing(followUp.text) : undefined;
   if (!selectedTiming) return null;
@@ -44,7 +50,7 @@ export function cancellationTimingFollowUp(messages:{sender?:string;text?:unknow
   return null;
 }
 
-function duplicatePaymentReport(message: string): boolean {
+export function duplicatePaymentReport(message: string): boolean {
   return /\b(?:charged|charge|paid|payment|payments|transaction|transactions|debited)\b.{0,35}\b(?:twice|duplicate|duplicated|two times|three times|multiple times)\b|\b(?:twice|duplicate|duplicated|double|triple)\b.{0,35}\b(?:charged|charge|paid|payment|payments|transaction|transactions|debited)\b|\b(?:two|three|2|3)\s+(?:charges|payments|transactions)\b/i.test(message);
 }
 
@@ -55,9 +61,102 @@ export function paymentRecovery(message:string, booking:{stage?:string;paymentCo
   const duplicate=duplicatePaymentReport(text) || (moneyTaken && /\b(?:twice|duplicate|duplicated|two times|three times|multiple times)\b/.test(text));
   const failedBooking=/\b(?:checkout|booking|payment|order|rental)\b.{0,45}\b(?:failed|error|stuck|not (?:working|confirmed)|isn.t confirmed|wasn.t confirmed|(?:didn.t|did not) (?:work|confirm|go through))\b|\b(?:failed|error|stuck|not confirmed)\b.{0,45}\b(?:checkout|booking|payment|order|rental)\b/.test(text);
   const checkout=failedBooking && (moneyTaken || /\b(?:charged|charge|paid|payment|bank)\b/.test(text));
-  if((!duplicate && !checkout) || !booking?.stage)return null;
+  if (!duplicate && (!checkout || !booking?.stage)) return null;
+  if (!booking?.stage) return "I can’t establish here whether a bank charge settled or was duplicated. Please don’t pay again if your bank shows a charge. Open the chat for the affected rental if you see one. Otherwise, tell me the checkout date and whether both charges are pending or completed. Please don’t share card or bank details.";
   const status=booking.paymentConfirmationRecorded===true?"The website has a payment confirmation on file for this rental, but that does not identify or reconcile each bank entry. ":booking.stage==="pending_payment"?"The website has not yet confirmed payment for this rental. ":"";
   return `${status}I can't establish here whether a bank charge settled or was duplicated. Please don't pay again if your bank shows a charge. Check whether the charges are pending or completed in your banking app, and tell me what you see. Don't post card or bank details in chat.`;
+}
+
+export function rentalPaymentStatusRecovery(message: string, booking?: {stage?: string; paymentConfirmationRecorded?: boolean} | null, hasRentalSelection = !!booking): string | null {
+  const text = message.trim().replace(/[’‘]/g, "'");
+  const paymentQuestion = /^(?:(?:has|did) (?:my|our|the) (?:rental |booking )?payment (?:gone through|go through|been received|been confirmed|come through)|(?:have|did) you (?:received|receive|get) (?:my|our|the) (?:rental |booking )?payment|what(?:'s| is) (?:my|our|the) (?:rental |booking )?payment status)(?: yet)?[?.!]*$/i;
+  if (!paymentQuestion.test(text)) return null;
+  if (!hasRentalSelection) return "Open the chat for the rental so I can check its payment record. If your bank shows a charge, please don’t pay again.";
+  if (booking?.paymentConfirmationRecorded !== true) return "I can’t confirm payment from this rental’s current record. If your bank shows a charge, please don’t pay again. The team can check this booking if you still need help.";
+  switch (booking.stage) {
+    case "pending_verification": return "Payment confirmation is recorded. This rental is still awaiting verification and is not cleared for handover.";
+    case "pending_payment": return "Payment confirmation is recorded, but the rental is still marked pending payment. Please don’t pay again. The team can check the conflicting status.";
+    case "cancelled": return "Payment confirmation was recorded before this rental was cancelled. A refund is a separate transaction. You can ask me to check its status for this rental.";
+    case "returned": return "Payment confirmation was recorded for this returned rental. Check Invoices for any issued return statement and subsequent adjustments.";
+    default: return "Payment confirmation is recorded for this rental. This doesn’t establish the current balance or confirm handover clearance.";
+  }
+}
+
+export function rentalExtensionStatusRecovery(message: string, booking?: {
+  stage?: string;
+  pendingExtension?: { status?: string; ambiguous?: boolean; paymentReviewRequired?: boolean; paymentLinkExpiry?: "current" | "expired" | null; lateOffer?: { awaitingRenterAcceptance?: boolean } | null } | null;
+} | null, hasRentalSelection = !!booking): string | null {
+  const text = message.trim().replace(/[’‘]/g, "'");
+  const extension = "(?:my|our|the|this) (?:rental |booking )?extension(?: request)?";
+  const asksStatus = new RegExp(`^(?:(?:has|have) ${extension} (?:gone through|been approved|been accepted|been confirmed|been applied)|(?:is|was) ${extension} (?:approved|accepted|confirmed|applied)|(?:what(?:'s| is) the status of|can you (?:please )?check the status of) ${extension})(?: yet)?[?.!]*$`, "i");
+  const asksPaymentLink = /^(?:(?:where(?:'s| is)|how (?:can|do) (?:i|we) (?:find|open))\s+(?:my|our|the)\s+(?:rental )?extension payment link|(?:my|our|the)\s+extension payment link\s+(?:is missing|(?:has )?expired))\s*[?.!]*$/i.test(text);
+  if (!asksPaymentLink && !asksStatus.test(text)) return null;
+  if (!hasRentalSelection) return "Open the chat for the rental so I can check its extension status.";
+  if (!booking?.stage) return "I can’t confirm the extension status from this rental’s current record.";
+  if (booking.stage === "cancelled" || booking.stage === "returned") return `The rental is marked ${booking.stage}. There is no upcoming extension for it.`;
+  const extensionRecord = booking.pendingExtension;
+  if (!extensionRecord) return "I don’t see an open extension request in the current record. The current return times in this rental still apply.";
+  if (extensionRecord.status === "settlement_review") return "The team needs to check this extension payment and confirm the return times. Please don’t pay again while they check.";
+  if (extensionRecord.status === "applied") return "The extension payment is confirmed and the extension was applied. Check the return times shown in this rental.";
+  const returnNote = " The current return times still apply until the rental shows an updated schedule.";
+  if (extensionRecord.ambiguous) return "I can’t confirm the extension status. The team can check the conflicting records." + returnNote;
+  if (extensionRecord.lateOffer?.awaitingRenterAcceptance) return "A late-return offer is waiting for your review in this rental chat." + returnNote;
+  switch (extensionRecord.status) {
+    case "pending": return "Your extension request is recorded and waiting for team approval." + returnNote;
+    case "awaiting_payment":
+      if (extensionRecord.paymentReviewRequired) return "This extension payment needs to be checked. Please don’t pay again while the team checks it." + returnNote;
+      if (extensionRecord.paymentLinkExpiry === "expired") return "The extension payment link has expired. Ask the team here to check the request before trying to pay again." + returnNote;
+      if (asksPaymentLink && extensionRecord.paymentLinkExpiry !== "current") return "I can’t confirm the existing extension payment link is still current. Ask the team in this rental chat before trying to pay." + returnNote;
+      return "Your extension is waiting for payment. Check the existing payment request in this rental chat." + returnNote;
+    case "approved": return "Team approval is recorded for the extension, but I can’t confirm that the update has completed." + returnNote;
+    case "refund_pending": return "The extension payment is being reconciled. The team can check its status." + returnNote;
+    default: return "I can’t confirm the extension status from this rental’s current record." + returnNote;
+  }
+}
+
+export function rentalRefundStatusRecovery(message: string, booking?: {
+  cancellation?: { refundSettlement?: { confirmedPence: number; pendingPence: number; failedAttemptRecorded?: boolean } | null };
+} | null, hasRentalSelection = !!booking): string | null {
+  const text = message.trim().replace(/[’‘]/g, "'");
+  const refund = "(?:my|our|the|this) (?:(?:rental|booking)(?: charge)? )?refund";
+  const outcome = "(?:been (?:processed|issued|sent|completed|confirmed)|gone through|come through|settled)";
+  const statusQuestion = new RegExp(`^(?:(?:has|have) ${refund} ${outcome}|(?:what(?:'s| is) the status of|can you (?:please )?(?:check|confirm) the status of) ${refund}|(?:can|could) you (?:please )?(?:check|confirm) (?:if|whether) ${refund} (?:has|have) ${outcome})(?: yet)?[?.!]*$`, "i");
+  const paymentDestination = "(?:my|our|the) (?:bank(?: account)?|card|original payment method)";
+  const arrival = "(?:reach(?:ed)?|arriv(?:e|ed) (?:in|on)|(?:show|appear)(?:ed)? (?:up )?(?:in|on)|been credited to)";
+  const bankQuestion = new RegExp(`^(?:(?:has|have|when will|when should) ${refund} ${arrival} ${paymentDestination}|(?:i|we) (?:can't|cannot|don't|do not) see ${refund} (?:in|on) ${paymentDestination}|${refund} (?:isn't|is not|hasn't|has not) (?:showing|appeared) (?:up )?(?:in|on) ${paymentDestination})(?: yet)?[?.!]*$`, "i");
+  const asksAboutBank = bankQuestion.test(text);
+  const trackingQuestion = new RegExp(
+    `^(?:(?:where(?:'s| is)|can (?:i|we) track|how (?:can|do) (?:i|we) track) ${refund}|is ${refund} (?:still )?pending|how much (?:has|have) been refunded for (?:my|our|the|this) (?:rental|booking))[?.!]*$`,
+    "i",
+  );
+  if (!asksAboutBank && !statusQuestion.test(text) && !trackingQuestion.test(text)) return null;
+  if (!hasRentalSelection) return "Please open the chat for the rental so I can check its refund. If you have similar bookings, match the pickup date or booking reference.";
+  const settlement = booking?.cancellation?.refundSettlement;
+  if (!settlement) return "I can’t confirm the rental refund from its current records. The team can check this booking’s refund history.";
+  const { confirmedPence, pendingPence, failedAttemptRecorded } = settlement;
+  if (confirmedPence === 0 && pendingPence === 0 && failedAttemptRecorded) {
+    return "The rental record shows a refund attempt failed. The team can check what happened and advise on the next step.";
+  }
+  const confirmed = confirmedPence > 0 ? `${formatGbp(confirmedPence / 100)} is confirmed as refunded for this rental.` : "There’s no confirmed rental refund in the current record.";
+  const bankNote = asksAboutBank
+    ? " I can’t see when your bank posts it. Check the original payment method and tell me here if you still can’t find it."
+    : " Your bank may take time to show it.";
+  return `${confirmed}${pendingPence > 0 ? ` ${formatGbp(pendingPence / 100)} is still pending.` : ""}${confirmedPence > 0 ? bankNote : ""}`;
+}
+
+export function cancellationCreditStatusRecovery(message: string, booking?: {
+  cancellation?: { verifiedCreditIssuedPence?: number | null };
+} | null, hasRentalSelection = !!booking): string | null {
+  const question = message.trim().replace(/[’‘]/g, "'");
+  const credit = "(?:my|our|the|this) (?:(?:rental|booking) cancellation|cancellation|rental|booking) (?:account )?credit";
+  const statusQuestion = new RegExp(`^(?:(?:has|have) ${credit} been (?:added|issued|applied|credited)|(?:what(?:'s| is) the status of|can you (?:please )?check the status of) ${credit}|where is ${credit})(?: yet)?[?.!]*$`, "i");
+  if (!statusQuestion.test(question)) return null;
+  if (!hasRentalSelection) return "Open the chat for the rental so I can check its cancellation credit.";
+  const issuedPence = booking?.cancellation?.verifiedCreditIssuedPence;
+  if (typeof issuedPence !== "number" || !Number.isSafeInteger(issuedPence) || issuedPence <= 0) {
+    return "I can’t confirm that cancellation credit was issued for this rental. The team can check its cancellation record.";
+  }
+  return `${formatGbp(issuedPence / 100)} in account credit was issued for this cancellation. You can check your current balance in Account credit and receipts.`;
 }
 
 export function paymentFollowUpRecovery(messages: { sender?: string; text?: unknown }[], booking: { stage?: string; paymentConfirmationRecorded?: boolean } | null | undefined): string | null {
@@ -183,7 +282,14 @@ export function gafferBookingStatus(booking: BookingStatus): string {
   return ({confirmed:"confirmed",active:"out now (rental in progress)",returned:"completed and returned",cancelled:"cancelled"} as Record<string,string>)[booking.status] ?? booking.status;
 }
 
-export function bookingRecovery(message:string, booking:{stage?:string;handoverReady?:boolean;paymentConfirmationRecorded?:boolean;verification?:{status?:string|null;expired?:boolean;lateApprovalBlocked?:boolean;providerPending?:boolean;source?:string|null;checks?:Record<string,string>|null}}|null|undefined):string|null {
+type BookingRecoveryRecord = {stage?:string;handoverReady?:boolean;paymentConfirmationRecorded?:boolean;verification?:{status?:string|null;expired?:boolean;pickupIssue?:"expires"|"unknown"|null;lateApprovalBlocked?:boolean;windowClosed?:boolean;providerPending?:boolean;approvalProven?:boolean;source?:string|null;checks?:Record<string,string>|null}} | null | undefined;
+
+export function bookingNeedsVerificationBeforePickup(booking: BookingRecoveryRecord): boolean {
+  return !!booking && (booking.stage === "confirmed" || booking.stage === "pending_verification") &&
+    gafferVerificationNeedsRenewal(booking.verification);
+}
+
+export function bookingRecovery(message:string, booking:BookingRecoveryRecord):string|null {
   const text=message.toLowerCase();
   if (!/\b(?:booking|rental|reservation|order|hire)\b.{0,35}\b(?:confirm(?:ed|ation)?|status)\b|\b(?:confirm(?:ed|ation)?|status)\b.{0,35}\b(?:booking|rental|reservation|order|hire)\b|\b(?:my|our|the|this)\s+(?:booking|rental|reservation|order|hire)\b.{0,40}\b(?:pending|awaiting (?:verification|review)|stuck (?:in|under) review)\b/.test(text)) return null;
   if (requiresNonRoutineHandling(message)) return null;
@@ -194,7 +300,17 @@ export function bookingRecovery(message:string, booking:{stage?:string;handoverR
     ? "The website has a payment confirmation on file, but this booking is still marked pending and is not confirmed. Please don't pay again; the team needs to check the conflicting status."
     : "The website has not yet confirmed payment for this rental. If your bank shows a charge, please don't pay again. Otherwise, if Retry secure checkout is still visible, you can use it without changing the submitted details.";
   if (booking?.stage === "pending_verification" && booking.verification?.lateApprovalBlocked) return "This rental's verification cutoff has passed, and the rental is not confirmed. The team can check whether this specific rental can still proceed. This does not affect future rentals.";
+  if (["pending_verification", "confirmed"].includes(booking?.stage ?? "") && booking?.verification?.windowClosed) return "Online verification is closed for this rental. Message the team here to check what happens next. Please don’t pay again if your bank shows a charge.";
   if (["pending_verification", "confirmed"].includes(booking?.stage ?? "") && booking?.verification?.providerPending) return "The latest verification result is being checked, so I can’t confirm this rental is ready for handover yet. Please don’t pay again if your bank shows a charge; we’ll update you here.";
+  if (bookingNeedsVerificationBeforePickup(booking)) {
+    const payment = booking?.paymentConfirmationRecorded === true
+      ? "Your payment is recorded."
+      : "I can’t confirm payment from the available record. Please don’t pay again if your bank shows a charge.";
+    const expiry = booking?.verification?.expired === true
+      ? "Your previous verification has expired."
+      : "Your verification expires before pickup.";
+    return `${payment} ${expiry} Please verify again before handover. Open verification in this rental to see the next step.`;
+  }
   if (booking?.stage === "pending_verification") {
     const payment = booking.paymentConfirmationRecorded === true
       ? "Your payment is recorded, but this rental is not confirmed for handover. "

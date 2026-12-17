@@ -1,6 +1,8 @@
 import { assertRentalCreditReservationIntegrity } from "./rentalCreditReservationIntegrity";
 import { assertRentalCreditAllocationSources, assertRentalCreditReservationOwner } from "./rentalCreditFunding";
 import { rentalOwnedByAccount } from "./rentalAccount";
+import { hasCompletePriceAdjustmentLedger } from "./priceAdjustmentSettlement";
+import { confirmedDeliverySettlementReceipt } from "./deliverySettlementReceipt";
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 
@@ -94,9 +96,18 @@ export async function rentalPaymentSources(ctx: any, b: any) {
   const extensions = await ctx.db.query("booking_change_requests").withIndex("by_booking", (q: any) => q.eq("bookingId", b._id)).take(101);
   if(extensions.length>100)throw Error("Rental extension history needs manual review.");
   const priceChanges=await ctx.db.query("rental_price_adjustments").withIndex("by_booking",(q:any)=>q.eq("bookingId",b._id)).take(101);
-  if(priceChanges.length>100)throw Error("Rental price history needs manual review.");
+  if(priceChanges.length>100||!hasCompletePriceAdjustmentLedger(b,priceChanges))throw Error("Rental price history needs manual review.");
   const deliveryQuotes=await ctx.db.query("rental_delivery_quotes").withIndex("by_booking",(q:any)=>q.eq("bookingId",b._id)).take(101);
   if(deliveryQuotes.length>100)throw Error("Rental delivery history needs manual review.");
+  const deliverySources: {paymentIntentId:string;maxPaidPence:number;securityPence:0}[] = [];
+  for (const quote of deliveryQuotes as Doc<"rental_delivery_quotes">[]) {
+    if (quote.status !== "paid") continue;
+    const receipt = await confirmedDeliverySettlementReceipt(ctx, quote);
+    if (!receipt || (b.accountId && b.accountId !== receipt.accountId)) throw Error("Rental delivery history needs manual review.");
+    if (receipt.cardPaidPence > 0 && quote.paymentIntentId) deliverySources.push({
+      paymentIntentId: quote.paymentIntentId, maxPaidPence: receipt.cardPaidPence, securityPence: 0,
+    });
+  }
   const swaps=await ctx.db.query("rental_item_swaps").withIndex("by_booking",(q:any)=>q.eq("bookingId",b._id)).take(101);
   if(swaps.length>100)throw Error("Rental equipment change history needs manual review.");
   const paidSwaps=swaps.filter((row:any)=>row.status==="applied"&&row.quote?.deltaPence>0);
@@ -125,7 +136,7 @@ export async function rentalPaymentSources(ctx: any, b: any) {
       securityPence: Math.round(r.securityCharge * 100),
     })),
     ...extensions.filter((r: any) => r.type === "extend" && r.status === "applied" && r.paymentIntentId).map((r: any) => ({ paymentIntentId:r.paymentIntentId, maxPaidPence:r.cardPaidPence??r.cardDuePence??Math.max(0,Math.round((r.priceDelta-(r.creditAppliedPence??0)/100)*100)), securityPence:0 })),
-    ...deliveryQuotes.filter((r:any)=>r.status==="paid"&&r.paymentIntentId).map((r:any)=>({paymentIntentId:r.paymentIntentId,maxPaidPence:r.cardPaidPence??r.cardDuePence??Math.max(0,r.amountPence-(r.creditAppliedPence??0)),securityPence:0})),
+    ...deliverySources,
     ...swapSources,
     ...exchangeSources,
   ];

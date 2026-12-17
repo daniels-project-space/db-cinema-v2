@@ -4,7 +4,7 @@ import { v } from 'convex/values';
 import { assertAdmin, checkAdminToken } from './adminAuth';
 import { adminSessionMigrationReady, assertAdminScopeSession } from './adminAccountSessionV2';
 import { accountForToken, ownedBooking, postRentalMessage } from './lib/rentalChat';
-import { assertSavedCardCollection, retainedDepositPence, isSavedCardRental, SECURITY_COLLECTION_NOTICE_HOURS, SECURITY_COLLECTION_DAYS } from '../shared/savedCardSecurity';
+import { assertSavedCardCollection, retainedDepositPence, retainedReturnSecurityPence, isSavedCardRental, allowsExcessInvoice, SECURITY_COLLECTION_NOTICE_HOURS, SECURITY_COLLECTION_DAYS } from '../shared/savedCardSecurity';
 import { internal } from './_generated/api';
 import type { Id } from './_generated/dataModel';
 import { queueOwnerNotification } from './lib/adminPush';
@@ -18,6 +18,14 @@ import {stripeApprovalLink} from '../shared/stripeApprovalLink';
 import {cashDepositSettlementConfirmed} from '../shared/depositRefundStatus';
 const released = (state:string) => ['failed','voided'].includes(state);
 const idArgs={id:v.id('rental_security_charges')};
+const RECEIPT_LEASE_MS=120_000;
+const MAX_RECEIPT_ATTEMPTS=5;
+async function reportReceiptForReview(ctx:MutationCtx,r:{_id:Id<'rental_security_charges'>;bookingId:Id<'bookings'>;accountId:Id<'accounts'>}){
+ await queueOwnerNotification(ctx,{
+  eventKey:`security-payment-receipt-review:${r._id}`,kind:'email_failure',bookingId:r.bookingId,accountId:r.accountId,
+  title:'Assessment payment receipt needs attention',body:'The card payment is recorded. Check the rental email and assessment statement before sending the receipt again.',
+ });
+}
 function ambiguousLateAssessment(booking:any,charge:any){
  if(charge.kind!=='late'&&!(charge.returnAssessment?.lateAmountPence>0))return false;
  if(!Array.isArray(booking?.lineItems))return true;
@@ -45,7 +53,7 @@ async function authorizePaymentWrite(ctx:MutationCtx,token:string,operation:stri
 export const authorizeAdminPayment=internalMutation({args:{token:v.string(),operation:v.string()},handler:async(ctx,a)=>{
  await authorizePaymentWrite(ctx,a.token,a.operation);
 }});
-export const list = query({args:{token:v.string(),bookingId:v.id('bookings'),admin:v.optional(v.boolean())},handler:async(ctx,a)=>{
+export const list = query({args:{token:v.string(),bookingId:v.id('bookings'),admin:v.optional(v.boolean()),readAttempt:v.optional(v.number())},handler:async(ctx,a)=>{
  if(a.admin){
   if(process.env.ADMIN_SESSION_BILLING_PORTAL_V2==='enabled')await authorizePaymentRead(ctx,a.token);
   else if(!checkAdminToken(a.token))return null;
@@ -53,11 +61,13 @@ export const list = query({args:{token:v.string(),bookingId:v.id('bookings'),adm
  const b=await ctx.db.get(a.bookingId);if(!isSavedCardRental(b))return null;
  const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',a.bookingId)).order('desc').take(100);
  const gross=b!.savedCardChargePaidPence??0,refunded=rows.reduce((n,r)=>n+(r.refundedPence??0),0);
- return {depositPaid:b!.depositAmount??0,depositRetained:retainedDepositPence(b)/100,depositRefunded:b!.depositRefundAmount??0,depositRefundConfirmed:cashDepositSettlementConfirmed(b),remaining:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:Math.max(0,Math.round((b!.savedCardLimit??0)*100)-gross-(b!.savedCardChargeReservedPence??0)-retainedDepositPence(b))/100,limit:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:b!.savedCardLimit??0,used:gross/100,paid:Math.max(0,gross-refunded)/100,reserved:(b!.savedCardChargeReservedPence??0)/100,cardStatus:b!.savedCardStatus??'awaiting_payment',
+ let retainedSecurityPence: number | null;
+ try { retainedSecurityPence = retainedReturnSecurityPence(b); } catch { retainedSecurityPence = null; }
+ return {depositPaid:b!.depositAmount??0,depositRetained:retainedDepositPence(b)/100,depositRefunded:b!.depositRefundAmount??0,depositRefundConfirmed:cashDepositSettlementConfirmed(b),remaining:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION||retainedSecurityPence===null?null:Math.max(0,Math.round((b!.savedCardLimit??0)*100)-gross-(b!.savedCardChargeReservedPence??0)-retainedSecurityPence)/100,limit:b!.securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION?null:b!.savedCardLimit??0,used:gross/100,paid:Math.max(0,gross-refunded)/100,reserved:(b!.savedCardChargeReservedPence??0)/100,cardStatus:b!.savedCardStatus??'awaiting_payment',
   damageAssessed:b!.savedCardDamageAssessed??b!.returnDecision?.damageKept??0,lateAssessed:b!.lateFeeAmount??0,returnedAt:b!.actualReturnedAt??null,
-  securityPolicyVersion:b!.securityPolicyVersion??null,requireClaimEvidence:isSavedCardRental(b),damageItems:(b!.returnDecision?.inspection??[]).filter((item:any)=>item.condition!=='good').map((item:any)=>({key:item.key,title:item.title,details:item.details})),rows:rows.map(r=>({id:r._id,kind:r.kind,claimBasis:r.claimBasis??null,amount:r.amountPence/100,reason:r.reason,...(r.returnAssessment?{returnAssessment:r.returnAssessment}:{}),...(a.admin?{evidenceIds:r.evidenceIds??[]}:{evidenceCount:r.evidenceIds?.length??0}),state:r.state,paid:(r.paidPence??0)/100,createdAt:r.createdAt,noticeAt:r.noticeAt??null,collectAfter:r.collectAfter??null,disputeReason:r.disputeReason??null,disputeResolution:r.disputeResolution??null,disputeResolvedAt:r.disputeResolvedAt??null,refunded:(r.refundedPence??0)/100,refundStatus:r.refundReceipt?.status??null,refundReason:r.refundReason??null,refundEmailStatus:r.refundEmailStatus??null,...(a.admin?{refundApprovalUrl:r.refundReceipt?.status==='awaiting_approval'?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId)??null:null,receiptNoticeAt:r.receiptNoticeAt??null,refundEmailAt:r.refundEmailAt??null,refundEmailError:r.refundEmailError??null}:{}),error:r.error??null}))};
+  securityPolicyVersion:b!.securityPolicyVersion??null,requireClaimEvidence:isSavedCardRental(b),damageItems:(b!.returnDecision?.inspection??[]).filter((item:any)=>item.condition!=='good').map((item:any)=>({key:item.key,title:item.title,details:item.details})),rows:rows.map(r=>({id:r._id,kind:r.kind,claimBasis:r.claimBasis??null,amount:r.amountPence/100,cardAmount:(r.cardAmountPence??r.amountPence)/100,excessInvoiceAmount:(r.excessInvoicePence??0)/100,excessInvoiceDamage:(r.excessInvoiceDamagePence??0)/100,excessInvoiceLate:(r.excessInvoiceLatePence??0)/100,excessInvoiceStatus:r.excessInvoiceStatus??null,excessInvoiceUrl:r.excessInvoiceHostedUrl??null,excessInvoiceDueAt:r.excessInvoiceDueAt??null,excessInvoicePaidAt:r.excessInvoicePaidAt??null,reason:r.reason,...(r.returnAssessment?{returnAssessment:r.returnAssessment}:{}),...(a.admin?{evidenceIds:r.evidenceIds??[],excessInvoiceError:r.excessInvoiceError??null}:{evidenceCount:r.evidenceIds?.length??0}),state:r.state,paid:(r.paidPence??0)/100,createdAt:r.createdAt,noticeAt:r.noticeAt??null,collectAfter:r.collectAfter??null,disputeReason:r.disputeReason??null,disputeResolution:r.disputeResolution??null,disputeResolvedAt:r.disputeResolvedAt??null,refunded:(r.refundedPence??0)/100,refundStatus:r.refundReceipt?.status??null,refundReason:r.refundReason??null,refundEmailStatus:r.refundEmailStatus??null,...(a.admin?{refundApprovalUrl:r.refundReceipt?.status==='awaiting_approval'?stripeApprovalLink(r.refundReceipt.approvalUrl,r.refundReceipt.approvalRequestId)??null:null,receiptNoticeAt:r.receiptNoticeAt??null,refundEmailAt:r.refundEmailAt??null,refundEmailError:r.refundEmailError??null}:{}),error:r.error??null}))};
 }});
-export const evidenceOptions = query({args:{token:v.string(),bookingId:v.id('bookings')},handler:async(ctx,{token,bookingId})=>{
+export const evidenceOptions = query({args:{token:v.string(),bookingId:v.id('bookings'),refreshKey:v.optional(v.number())},handler:async(ctx,{token,bookingId})=>{
  await authorizePaymentRead(ctx,token);
  const booking=await ctx.db.get(bookingId);if(!booking||!['confirmed','active','returned'].includes(booking.status)||!booking.accountId)return [];
  const rows=await ctx.db.query('chat_attachment_attempts').withIndex('by_booking_created',q=>q.eq('bookingId',bookingId)).order('desc').take(50);
@@ -108,7 +118,8 @@ async function prepareClaim(ctx:MutationCtx,a:PrepareArgs, frozenReturnValidated
  }
  const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',a.bookingId)).take(100);
  if(rows.length>=100)throw Error('Charge history requires manual review.');
- const retainedCashPence=retainedDepositPence(b);
+ if(b!.status==='returned'&&allowsExcessInvoice(b)&&rows.some(r=>!released(r.state)||r.attemptedAt||r.intentId||r.state==='paid'))throw Error('This returned rental already has its single combined claim or saved-card attempt. Resume its existing excess invoice or review that claim; do not start a second card claim.');
+ const retainedSecurityPence=retainedReturnSecurityPence(b);
  const isReturnAssessment=!!a.returnAssessment;
  if(isReturnAssessment&&(!Number.isSafeInteger(a.returnAssessment!.damageAmountPence)||!Number.isSafeInteger(a.returnAssessment!.damageOffsetPence)||!Number.isSafeInteger(a.returnAssessment!.lateAmountPence)||a.returnAssessment!.damageAmountPence<0||a.returnAssessment!.damageOffsetPence<0||a.returnAssessment!.damageOffsetPence>a.returnAssessment!.damageAmountPence||a.returnAssessment!.lateAmountPence<0||a.returnAssessment!.damageAmountPence-a.returnAssessment!.damageOffsetPence+a.returnAssessment!.lateAmountPence!==amountPence||a.kind!==(a.returnAssessment!.damageAmountPence>0?'damage':'late')))throw Error('The combined return assessment does not match its itemised amounts.');
  if(isReturnAssessment&&rows.some(r=>r.returnAssessment))throw Error('A combined return assessment already exists for this rental; resume or reconcile that exact record.');
@@ -118,11 +129,18 @@ async function prepareClaim(ctx:MutationCtx,a:PrepareArgs, frozenReturnValidated
  const assessed=isReturnAssessment
   ?Math.round(((b!.savedCardDamageAssessed??b!.returnDecision?.damageKept??0)+(b!.lateFeeAmount??0))*100)
   :firstPendingQuote?amountPence:Math.round((a.kind==='damage'?(b!.savedCardDamageAssessed??b!.returnDecision?.damageKept??0):(b!.lateFeeAmount??0))*100);
- if(isReturnAssessment&&amountPence>assessed-retainedCashPence)throw Error('The combined return claim exceeds assessed damage and late fees after retained deposit is applied.');
- const allocated=(a.kind==='damage'?retainedCashPence:0)+rows.filter(r=>r.kind===a.kind&&!released(r.state)).reduce((n,r)=>n+(r.state==='paid'?(r.paidPence??0):r.amountPence),0);
+ if(isReturnAssessment&&amountPence>assessed-retainedSecurityPence)throw Error('The combined return claim exceeds assessed damage and late fees after retained security is applied.');
+ const allocated=(a.kind==='damage'?retainedSecurityPence:0)+rows.filter(r=>r.kind===a.kind&&!released(r.state)).reduce((n,r)=>n+(r.state==='paid'?(r.paidPence??0):r.amountPence),0);
  if(!isReturnAssessment&&amountPence>assessed-allocated)throw Error('The amount exceeds the remaining recorded assessment; do not charge the same loss twice.');
- const reserved=b!.savedCardChargeReservedPence??0,paid=b!.savedCardChargePaidPence??0,limit=Math.round(b!.savedCardLimit!*100);
- if(b!.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION && amountPence>limit-reserved-paid-retainedCashPence)throw Error('The combined damage and late-fee card limit would be exceeded. Request separate payment consent for any further amount.');
+ const reserved=b!.savedCardChargeReservedPence??0,paid=b!.savedCardChargePaidPence??0,limit=Math.round(b!.savedCardLimit!*100),remainingCardAllowance=Math.max(0,limit-reserved-paid-retainedSecurityPence);
+ const excessInvoiceAllowed=allowsExcessInvoice(b);
+ if(b!.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION&&!excessInvoiceAllowed&&amountPence>remainingCardAllowance)throw Error('The combined damage and late-fee card limit would be exceeded. Request separate payment consent for any further amount.');
+ const cardAmountPence=excessInvoiceAllowed?Math.min(amountPence,remainingCardAllowance):amountPence;
+ const excessInvoicePence=excessInvoiceAllowed?amountPence-cardAmountPence:0;
+ const assessedDamagePence=isReturnAssessment?Math.max(0,a.returnAssessment!.damageAmountPence-a.returnAssessment!.damageOffsetPence):a.kind==='damage'?amountPence:0;
+ const assessedLatePence=isReturnAssessment?a.returnAssessment!.lateAmountPence:a.kind==='late'?amountPence:0;
+ const excessInvoiceDamagePence=Math.max(0,assessedDamagePence-Math.min(assessedDamagePence,cardAmountPence));
+ const excessInvoiceLatePence=Math.max(0,assessedLatePence-Math.max(0,cardAmountPence-assessedDamagePence));
  if(firstPendingQuote)await ctx.db.patch(b!._id,{savedCardDamageAssessed:a.amount});
  const now=Date.now();
  let caseId:Id<'rental_damage_cases'>|undefined;
@@ -138,10 +156,10 @@ async function prepareClaim(ctx:MutationCtx,a:PrepareArgs, frozenReturnValidated
   const caseRecord=await ctx.db.get(caseId);if(!caseRecord)throw Error('The damage case could not be archived with the assessment.');
   await archiveCaseConversation(ctx,caseRecord);
  }
- const id=await ctx.db.insert('rental_security_charges',{bookingId:a.bookingId,accountId:b!.accountId,requestId:a.requestId,kind:a.kind,...(a.claimBasis?{claimBasis:a.claimBasis}:{}),...(itemKey?{itemKey}:{}),...(evidenceIds.length?{evidenceIds}:{}),...(caseId?{caseId}:{}),...(a.returnAssessment?{returnAssessment:a.returnAssessment}:{}),amountPence,reason,customerId:b!.savedCardCustomerId!,paymentMethodId:b!.savedCardPaymentMethodId!,consentSnapshot:b!.agreementSnapshot!,state:'notice_pending',createdAt:now,updatedAt:now});
- await ctx.db.patch(b!._id,{savedCardChargeReservedPence:reserved+amountPence});
+ const id=await ctx.db.insert('rental_security_charges',{bookingId:a.bookingId,accountId:b!.accountId,requestId:a.requestId,kind:a.kind,...(a.claimBasis?{claimBasis:a.claimBasis}:{}),...(itemKey?{itemKey}:{}),...(evidenceIds.length?{evidenceIds}:{}),...(caseId?{caseId}:{}),...(a.returnAssessment?{returnAssessment:a.returnAssessment}:{}),amountPence,reason,cardAmountPence,...(excessInvoicePence>0?{excessInvoicePence,excessInvoiceDamagePence,excessInvoiceLatePence,excessInvoiceStatus:'pending' as const,excessInvoiceNextAt:now}:{}),customerId:b!.savedCardCustomerId!,paymentMethodId:b!.savedCardPaymentMethodId!,consentSnapshot:b!.agreementSnapshot!,state:'notice_pending',createdAt:now,updatedAt:now});
+ await ctx.db.patch(b!._id,{savedCardChargeReservedPence:reserved+cardAmountPence});
  const basisText=a.claimBasis==='loss'?' · lost or unreturned item':a.claimBasis==='severe_cosmetic_damage'?' · severe, permanent cosmetic damage':'';
- const renterNotice=immediatePolicy?`The itemised claim invoice and selected supporting evidence will be emailed before one saved-card attempt.`:`The itemised claim invoice and selected supporting evidence will be emailed with at least seven days to query or dispute before any collection attempt.`;
+ const renterNotice=immediatePolicy?cardAmountPence===0&&excessInvoicePence>0?`No saved-card allowance remains, so there will be no card attempt. The documented amount will be sent as a separate itemised invoice due within seven days.`:`The itemised claim and selected supporting evidence will be emailed before one saved-card attempt of up to £${(cardAmountPence/100).toFixed(2)}.${excessInvoicePence>0?` Any supported excess of £${(excessInvoicePence/100).toFixed(2)} will be invoiced separately and due within seven days; it will not be charged to the saved card.`:''}`:`The itemised claim invoice and selected supporting evidence will be emailed with at least seven days to query or dispute before any collection attempt.`;
  await postRentalMessage(ctx,{accountId:b!.accountId,bookingId:b!._id,sender:'system',text:`An itemised ${a.returnAssessment?'return':a.kind==='late'?'late-return':'damage/loss'} assessment${basisText} of £${a.amount.toFixed(2)} has been prepared. No payment has been taken. ${renterNotice} ${reason}`});
  if(!immediatePolicy)await ctx.scheduler.runAfter(0,internal.securityCharges.sendNotice,{id});return id;
 }
@@ -158,9 +176,10 @@ export const prepareFromFrozenReturnDecision=internalMutation({args:prepareArgs,
  if(!b||b.status!=='returned'||b.actualReturnedAt!==d?.actualReturnedAt||!d||typeof d.ownerClaimAuthorizedAt!=='number'||!Number.isSafeInteger(d.ownerClaimAuthorizedAt)||d.ownerClaimAuthorizedAt<=0)throw Error('A frozen owner-authorized returned decision is required.');
  const safeBookingId=String(a.bookingId).replace(/[^A-Za-z0-9-]/g,'-').slice(-36);
  if(a.returnAssessment){
-  const assessment=a.returnAssessment,damageAmountPence=Math.round(d.damageKept*100),damageOffsetPence=Math.round((d.depositKept??0)*100),lateAmountPence=d.chargeLate?Math.round((b.lateFeeAmount??0)*100):0;
+  const assessment=a.returnAssessment,damageAmountPence=Math.round(d.damageKept*100),damageOffsetPence=retainedReturnSecurityPence(b),lateAmountPence=d.chargeLate?Math.round((b.lateFeeAmount??0)*100):0;
+  const depositOffsetPence = retainedDepositPence(b), holdOffsetPence = damageOffsetPence - depositOffsetPence;
   const savedEvidence=[...(d.claimEvidenceIds??[])].map(String).sort(),providedEvidence=[...(a.evidenceIds??[])].map(String).sort();
-  const expectedReason=[...(assessment.damageAmountPence?[`Damage/loss ${(assessment.damageAmountPence/100).toFixed(2)}: ${assessment.damageReason.trim()}`,...(assessment.damageOffsetPence?[`Deposit retained: -${(assessment.damageOffsetPence/100).toFixed(2)}`]:[])]:[]),...(assessment.lateAmountPence?[`Late fee ${(assessment.lateAmountPence/100).toFixed(2)}: ${assessment.lateReason.trim()}`]:[])].join('\n');
+  const expectedReason=[...(assessment.damageAmountPence?[`Damage/loss ${(assessment.damageAmountPence/100).toFixed(2)}: ${assessment.damageReason.trim()}`,...(depositOffsetPence?[`Deposit retained: -${(depositOffsetPence/100).toFixed(2)}`]:[]),...(holdOffsetPence?[`Captured hold retained: -${(holdOffsetPence/100).toFixed(2)}`]:[])]:[]),...(assessment.lateAmountPence?[`Late fee ${(assessment.lateAmountPence/100).toFixed(2)}: ${assessment.lateReason.trim()}`]:[])].join('\n');
   if(a.requestId!==`return-${safeBookingId}-${Math.trunc(d.actualReturnedAt)}-combined`||assessment.damageAmountPence!==damageAmountPence||assessment.damageOffsetPence!==damageOffsetPence||assessment.lateAmountPence!==lateAmountPence||assessment.damageReason.trim()!==(d.damageNote??'').trim()||assessment.lateReason.trim()!==(d.lateClaimReason??'').trim()||a.amount!==(damageAmountPence-damageOffsetPence+lateAmountPence)/100||a.reason.trim()!==expectedReason||JSON.stringify(savedEvidence)!==JSON.stringify(providedEvidence)||damageAmountPence>0&&(!d.claimBasis||a.claimBasis!==d.claimBasis||a.itemKey!==(d.claimItemKey??undefined))||damageAmountPence===0&&a.claimBasis!==undefined)
    throw Error('The combined claim does not match the frozen owner-authorized return decision.');
   return prepareClaim(ctx,a,true);
@@ -173,7 +192,7 @@ export const prepareFromFrozenReturnDecision=internalMutation({args:prepareArgs,
   if(!d.chargeLate||a.claimBasis!==undefined||reason!==(d.lateClaimReason??'').trim()||amountPence!==Math.round((b.lateFeeAmount??0)*100)||amountPence<=0||JSON.stringify(savedEvidence)!==JSON.stringify(providedEvidence))
    throw Error('The late charge does not match the frozen owner-authorized return decision.');
  }else{
-  const expectedAmount=Math.max(0,Math.round(d.damageKept*100)-Math.round((d.depositKept??0)*100));
+  const expectedAmount=Math.max(0,Math.round(d.damageKept*100)-retainedReturnSecurityPence(b));
   const savedEvidence=[...(d.claimEvidenceIds??[])].map(String).sort(),providedEvidence=[...(a.evidenceIds??[])].map(String).sort();
   if(d.damageKept<=0||amountPence!==expectedAmount||reason!==(d.damageNote??'').trim()||a.claimBasis!==d.claimBasis||a.itemKey!==(d.claimItemKey??undefined)||JSON.stringify(savedEvidence)!==JSON.stringify(providedEvidence)||
    !d.inspection?.some((item:any)=>item.condition!=='good'))throw Error('The damage charge does not match the frozen owner-authorized return decision.');
@@ -181,6 +200,76 @@ export const prepareFromFrozenReturnDecision=internalMutation({args:prepareArgs,
  return prepareClaim(ctx,{...a,immediate:true});
 }});
 export const context=internalQuery({args:idArgs,handler:async(ctx,{id})=>{const charge=await ctx.db.get(id);if(!charge)return null;const booking=await ctx.db.get(charge.bookingId),account=await ctx.db.get(charge.accountId);const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',charge.bookingId)).take(100);return {charge,booking,account,collectionPaused:rows.some(r=>r.disputedAt&&!r.disputeResolvedAt)||!!booking?.cancellationDecision||!account||account.blockedAt!=null};}});
+export const byExcessInvoice=internalQuery({args:{invoiceId:v.string()},handler:async(ctx,{invoiceId})=>ctx.db.query('rental_security_charges').withIndex('by_excess_invoice',q=>q.eq('excessInvoiceId',invoiceId)).unique()});
+export const claimExcessInvoice=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
+ const r=await ctx.db.get(id);if(!r||!(r.excessInvoicePence??0))return null;
+ const b=await ctx.db.get(r.bookingId),account=await ctx.db.get(r.accountId),now=Date.now();
+ if(!b||!account||account.blockedAt!=null||b.accountId!==r.accountId||!allowsExcessInvoice(b)||r.consentSnapshot!==b.agreementSnapshot||!r.noticeAt||!r.excessInvoiceStatus)return null;
+ if((r.cardAmountPence??r.amountPence)>0&&(r.state!=='paid'||r.paidPence!==r.cardAmountPence)){if(r.state==='failed')await ctx.db.patch(id,{excessInvoiceStatus:'blocked',excessInvoiceNextAt:undefined,excessInvoiceError:'The saved-card attempt did not succeed. No excess-only invoice was sent.'});return null;}
+ if((r.cardAmountPence??r.amountPence)===0&&r.state!=='notice_sent')return null;
+ const rows=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',r.bookingId)).take(100);
+ if(rows.some(row=>row.disputedAt&&!row.disputeResolvedAt)||b.cancellationDecision||typeof b.actualReturnedAt!=='number'||!Number.isSafeInteger(b.actualReturnedAt)||now>b.actualReturnedAt+SECURITY_COLLECTION_DAYS*86400000)return null;
+ if(['open','paid','blocked','attention'].includes(r.excessInvoiceStatus))return null;
+ if((r.excessInvoiceLeaseUntil??0)>now)return null;
+ if(r.excessInvoiceAttemptedAt&&now>r.excessInvoiceAttemptedAt+23*3600000&&!r.excessInvoiceId){await ctx.db.patch(id,{excessInvoiceStatus:'attention',excessInvoiceNextAt:undefined,excessInvoiceLeaseUntil:undefined,excessInvoiceError:'The Stripe invoice result is uncertain beyond the idempotency window. Reconcile the existing invoice before retrying.'});return null;}
+ await ctx.db.patch(id,{excessInvoiceStatus:'creating',excessInvoiceAttemptedAt:r.excessInvoiceAttemptedAt??now,excessInvoiceLeaseUntil:now+120000,excessInvoiceNextAt:now+120000,updatedAt:now,excessInvoiceError:undefined});
+ return {charge:r,booking:b,account};
+}});
+export const recordExcessInvoice=internalMutation({args:{...idArgs,status:v.union(v.literal('creating'),v.literal('open'),v.literal('uncertain'),v.literal('attention')),invoiceId:v.optional(v.string()),hostedUrl:v.optional(v.string()),dueAt:v.optional(v.number()),createdAt:v.optional(v.number()),retryAt:v.optional(v.number()),error:v.optional(v.string())},handler:async(ctx,a)=>{
+ const r=await ctx.db.get(a.id);if(!r)return;
+ if(a.invoiceId){const bound=await ctx.db.query('rental_security_charges').withIndex('by_excess_invoice',q=>q.eq('excessInvoiceId',a.invoiceId)).unique();if(bound&&bound._id!==r._id)throw Error('This Stripe invoice is already bound to another rental claim.');if(r.excessInvoiceId&&r.excessInvoiceId!==a.invoiceId)throw Error('A different Stripe invoice is already bound to this claim.');}
+ // Provider reads can finish out of order. An already observed payment is terminal.
+ if(r.excessInvoiceStatus==='paid')return 'paid' as const;
+ const leaseUntil=a.status==='creating'?r.excessInvoiceLeaseUntil:undefined;
+ const retryAt=leaseUntil==null?a.retryAt:Math.max(a.retryAt??0,leaseUntil);
+ await ctx.db.patch(a.id,{excessInvoiceStatus:a.status,...(a.invoiceId?{excessInvoiceId:a.invoiceId}:{}),...(a.hostedUrl?{excessInvoiceHostedUrl:a.hostedUrl}:{}),...(a.dueAt?{excessInvoiceDueAt:a.dueAt}:{}),...(a.createdAt?{excessInvoiceCreatedAt:a.createdAt}:{}),excessInvoiceLeaseUntil:leaseUntil,excessInvoiceNextAt:retryAt,excessInvoiceError:a.error,updatedAt:Date.now()});
+ return a.status;
+}});
+export const claimExcessInvoiceEmail=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
+ const r=await ctx.db.get(id);if(!r||r.excessInvoiceStatus!=='open'||!r.excessInvoiceId||!r.excessInvoiceHostedUrl||r.excessInvoiceEmailSentAt||(r.excessInvoiceEmailLeaseUntil??0)>Date.now())return null;
+ await ctx.db.patch(id,{excessInvoiceEmailStatus:'sending',excessInvoiceEmailLeaseUntil:Date.now()+120000});return r;
+}});
+export const finishExcessInvoiceEmail=internalMutation({args:{...idArgs,sent:v.boolean(),error:v.optional(v.string())},handler:async(ctx,{id,sent,error})=>{
+ const r=await ctx.db.get(id);if(!r)return;
+ if(r.excessInvoiceEmailSentAt)return;
+ const now=Date.now();
+ const delivery={excessInvoiceEmailLeaseUntil:undefined,excessInvoiceEmailStatus:sent?'sent' as const:'failed' as const,...(sent?{excessInvoiceEmailSentAt:now}:{}),updatedAt:now};
+ if(r.excessInvoiceStatus==='paid'){
+  await ctx.db.patch(id,delivery);
+  return;
+ }
+ await ctx.db.patch(id,{...delivery,...(sent?{excessInvoiceNextAt:now+6*3600000,excessInvoiceError:undefined}:{excessInvoiceNextAt:now+5*60000,excessInvoiceError:error??'Invoice email delivery failed; it will retry.'})});
+ if(sent&&r.excessInvoiceHostedUrl)await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:'system',text:`An additional itemised claim of £${((r.excessInvoicePence??0)/100).toFixed(2)} is due within seven days. It is a separate invoice, not a second rental charge. Review the damage and late-fee breakdown and pay securely: ${r.excessInvoiceHostedUrl}`});
+}});
+export const pendingExcessInvoices=internalQuery({args:{},handler:async(ctx)=>{
+ const now=Date.now();
+ const receipts=await ctx.db.query('rental_security_charges').withIndex('by_excess_invoice_due',q=>q.eq('excessInvoiceStatus','paid').gt('excessInvoiceNextAt',0).lte('excessInvoiceNextAt',now)).take(15);
+ const ids=receipts.map(r=>r._id);
+ for(const status of ['pending','creating','open','uncertain'] as const){
+  const batch=await ctx.db.query('rental_security_charges').withIndex('by_excess_invoice_due',q=>q.eq('excessInvoiceStatus',status).lte('excessInvoiceNextAt',now)).take(25);
+  ids.push(...batch.filter(r=>(r.excessInvoiceLeaseUntil??0)<=now).map(r=>r._id));
+ }
+ return ids.slice(0,50);
+}});
+export const markExcessInvoicePaid=internalMutation({args:{...idArgs,invoiceId:v.string(),paidAt:v.number()},handler:async(ctx,{id,invoiceId,paidAt})=>{
+ const r=await ctx.db.get(id);if(!r||r.excessInvoiceId!==invoiceId||!r.excessInvoicePence)return;
+ if(r.excessInvoiceStatus==='paid')return;
+ await ctx.db.patch(id,{excessInvoiceStatus:'paid',excessInvoicePaidAt:paidAt,excessInvoiceNextAt:Date.now(),excessInvoiceEmailLeaseUntil:undefined,excessInvoiceError:undefined,updatedAt:Date.now()});
+ await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:'system',text:`Stripe confirmed payment of the £${(r.excessInvoicePence/100).toFixed(2)} excess claim invoice ${String(r._id).slice(-8)}. This settled only the documented amount above the saved-card allowance.`});
+}});
+export const finishExcessInvoiceReceipt = internalMutation({
+ args:{...idArgs,status:v.union(v.literal("sent"),v.literal("retry"),v.literal("review"))},
+ handler:async(ctx,{id,status})=>{
+  const r=await ctx.db.get(id);
+  if(!r||r.excessInvoiceStatus!=='paid'||r.excessInvoiceReceiptSentAt||typeof r.excessInvoiceNextAt!=='number')return;
+  const now=Date.now();
+  await ctx.db.patch(id,status==="sent"
+   ? {excessInvoiceReceiptSentAt:now,excessInvoiceNextAt:undefined,updatedAt:now}
+   : status==="review"
+     ? {excessInvoiceNextAt:undefined,excessInvoiceError:"Payment received. Check receipt email delivery before sending again.",updatedAt:now}
+     : {excessInvoiceNextAt:now+5*60_000,updatedAt:now});
+ },
+});
 export const noticeEvidence=internalQuery({args:idArgs,handler:async(ctx,{id})=>{
  const charge=await ctx.db.get(id);if(!charge)return [];
  const files=[];
@@ -193,14 +282,39 @@ export const noticeEvidence=internalQuery({args:idArgs,handler:async(ctx,{id})=>
  }
  return files;
 }});
-export const claimNotice=internalMutation({args:{...idArgs,receipt:v.optional(v.boolean())},handler:async(ctx,{id,receipt})=>{
+export const claimNotice=internalMutation({args:{...idArgs,receipt:v.optional(v.boolean()),manualReceipt:v.optional(v.boolean())},handler:async(ctx,{id,receipt,manualReceipt})=>{
  const r=await ctx.db.get(id);if(!r)return false;const now=Date.now();
- if(receipt){if(r.state!=='paid'||r.receiptNoticeAt||(r.receiptLeaseUntil??0)>now)return false;await ctx.db.patch(id,{receiptLeaseUntil:now+120000});}
+ if(receipt){
+  if(r.state!=='paid'||r.receiptNoticeAt||(r.receiptLeaseUntil??0)>now)return false;
+  if(!manualReceipt&&(r.receiptAttempts??0)>=MAX_RECEIPT_ATTEMPTS){
+   await ctx.db.patch(id,{receiptRetryAt:undefined,receiptLeaseUntil:undefined});
+   await reportReceiptForReview(ctx,r);
+   return false;
+  }
+  const lease=now+RECEIPT_LEASE_MS;
+  await ctx.db.patch(id,{receiptLeaseUntil:lease,receiptRetryAt:lease,receiptAttempts:(r.receiptAttempts??0)+1});
+  return lease;
+ }
  else{if(r.state!=='notice_pending'||(r.noticeLeaseUntil??0)>now)return false;const b=await ctx.db.get(r.bookingId);if(ambiguousLateAssessment(b,r)){await ctx.db.patch(id,{error:'Late rate needs reconciliation before notice or collection.',updatedAt:now});return false;}await ctx.db.patch(id,{noticeLeaseUntil:now+120000});}return true;
 }});
-export const noticeResult=internalMutation({args:{...idArgs,sent:v.boolean(),receipt:v.optional(v.boolean()),recipient:v.optional(v.string()),subject:v.optional(v.string()),html:v.optional(v.string())},handler:async(ctx,{id,sent,receipt,recipient,subject,html})=>{
+export const pendingPaymentReceipts=internalQuery({args:{},handler:async(ctx)=>{
+ const now=Date.now();
+ return (await ctx.db.query('rental_security_charges').withIndex('by_receipt_retry',q=>q.gt('receiptRetryAt',0).lte('receiptRetryAt',now)).take(20)).map(row=>row._id);
+}});
+export const noticeResult=internalMutation({args:{...idArgs,sent:v.boolean(),receipt:v.optional(v.boolean()),receiptLease:v.optional(v.number()),receiptNeedsReview:v.optional(v.boolean()),recipient:v.optional(v.string()),subject:v.optional(v.string()),html:v.optional(v.string())},handler:async(ctx,{id,sent,receipt,receiptLease,receiptNeedsReview,recipient,subject,html})=>{
  const r=await ctx.db.get(id);if(!r)return;
- if(receipt){await ctx.db.patch(id,{receiptLeaseUntil:undefined,...(sent?{receiptNoticeAt:Date.now(),receiptEmail:recipient,receiptSubject:subject,receiptHtml:html}: {})});return;}
+ if(receipt){
+  if(!receiptLease||r.receiptLeaseUntil!==receiptLease||r.receiptNoticeAt)return;
+  const now=Date.now(),attempts=r.receiptAttempts??1;
+  const needsReview=!sent&&(receiptNeedsReview||attempts>=MAX_RECEIPT_ATTEMPTS);
+  await ctx.db.patch(id,{
+   receiptLeaseUntil:undefined,
+   receiptRetryAt:sent||needsReview?undefined:now+Math.min(3_600_000,60_000*2**attempts),
+   ...(sent?{receiptNoticeAt:now,receiptEmail:recipient,receiptSubject:subject,receiptHtml:html}:{}),
+  });
+  if(needsReview)await reportReceiptForReview(ctx,r);
+  return;
+ }
  if(r.state!=='notice_pending')return;
  const now=Date.now();
  const b=await ctx.db.get(r.bookingId),immediate=!!b&&isImmediateClaimSecurityPolicy(b.securityPolicyVersion);
@@ -211,7 +325,7 @@ export const claim=internalMutation({args:idArgs,handler:async(ctx,{id})=>{
  const b=await ctx.db.get(r.bookingId);assertSavedCardCollection(b);
  if(ambiguousLateAssessment(b,r))throw Error('The late rate needs reconciliation before collection. Reconcile any existing bank attempt without retrying it.');
  if(!(r.evidenceIds??[]).length)throw Error('Supporting evidence is required before collection. Withdraw this assessment and prepare a new one with evidence from the rental chat.');
- if(b!.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION && (b!.savedCardChargeReservedPence??0)+(b!.savedCardChargePaidPence??0)+retainedDepositPence(b)>Math.round(b!.savedCardLimit!*100))throw Error('The deposit and later card collections exceed the combined accepted limit.');
+ if(b!.securityPolicyVersion!==ASSESSMENT_SECURITY_POLICY_VERSION && (b!.savedCardChargeReservedPence??0)+(b!.savedCardChargePaidPence??0)+retainedReturnSecurityPence(b)>Math.round(b!.savedCardLimit!*100))throw Error('The retained security and later card collections exceed the combined accepted limit.');
  const account=await ctx.db.get(r.accountId);if(!account||account.blockedAt!=null)throw Error('The account requires review before collection.');
  if(r.consentSnapshot!==b!.agreementSnapshot||r.accountId!==b!.accountId)throw Error('The retained rental/account consent changed.');
  const reviews=await ctx.db.query('rental_security_charges').withIndex('by_booking',q=>q.eq('bookingId',r.bookingId)).take(100);
@@ -230,14 +344,15 @@ export const record=internalMutation({args:{...idArgs,intentId:v.optional(v.stri
  if(a.intentId){const bound=await ctx.db.query('rental_security_charges').withIndex('by_intent',q=>q.eq('intentId',a.intentId)).unique();if(bound&&bound._id!==r._id)throw Error('This bank payment is already recorded against another assessment.');}
  if(r.state==='paid')return;
  if(released(r.state)&&a.state!=='failed')throw Error('A closed charge cannot acquire a new payment.');
- if(!Number.isSafeInteger(a.paidPence)||a.paidPence<0||a.paidPence>r.amountPence||a.state!=='paid'&&a.paidPence!==0)throw Error('Invalid provider payment receipt.');
+ const cardAmountPence=r.cardAmountPence??r.amountPence;
+ if(!Number.isSafeInteger(a.paidPence)||a.paidPence<0||a.paidPence>cardAmountPence||a.state!=='paid'&&a.paidPence!==0)throw Error('Invalid provider payment receipt.');
  const b=await ctx.db.get(r.bookingId);if(!b)throw Error('Rental missing.');
  const close=a.state==='paid'||a.state==='failed';
- if(close&&!released(r.state))await ctx.db.patch(b._id,{savedCardChargeReservedPence:Math.max(0,(b.savedCardChargeReservedPence??0)-r.amountPence),savedCardChargePaidPence:(b.savedCardChargePaidPence??0)+a.paidPence});
+ if(close&&!released(r.state))await ctx.db.patch(b._id,{savedCardChargeReservedPence:Math.max(0,(b.savedCardChargeReservedPence??0)-cardAmountPence),savedCardChargePaidPence:(b.savedCardChargePaidPence??0)+a.paidPence});
  const count=(r.reconcileCount??0)+1;
  const next=close?undefined:a.state==='requires_action'?Math.max(Date.now()+300000,(b.actualReturnedAt??Date.now())+SECURITY_COLLECTION_DAYS*86400000+1000):count>=20?undefined:Date.now()+Math.min(6*3600000,300000*2**Math.min(count,7));
  const revenueBefore=await rentalRevenueSnapshot(ctx,r._id);
- await ctx.db.patch(a.id,{state:a.state,intentId:a.intentId??r.intentId,paidPence:a.paidPence,leaseUntil:undefined,updatedAt:Date.now(),error:a.error,reconcileCount:count,reconcileFailures:0,reconcileNextAt:next});
+ await ctx.db.patch(a.id,{state:a.state,intentId:a.intentId??r.intentId,paidPence:a.paidPence,leaseUntil:undefined,updatedAt:Date.now(),error:a.error,reconcileCount:count,reconcileFailures:0,reconcileNextAt:next,...(a.state==='paid'?{receiptRetryAt:Date.now()}:{}),...(a.state==='failed'&&(r.excessInvoicePence??0)>0?{excessInvoiceStatus:'blocked' as const,excessInvoiceNextAt:undefined,excessInvoiceError:'The saved-card attempt did not succeed. No excess-only invoice was sent.'}:{})});
  await queueChangedRentalRevenue(ctx,r.bookingId,r._id,revenueBefore);
  if(a.state==='paid'){
   const latePaidPence=latePaidContributionPence(r,a.paidPence);
@@ -265,7 +380,7 @@ export const closePrepared=mutation({args:{token:v.string(),...idArgs,reason:v.s
  await authorizePaymentWrite(ctx,a.token,'securityChargeState.closePrepared');const r=await ctx.db.get(a.id);if(!r)throw Error('Charge missing.');
  if(r.attemptedAt||!['notice_pending','notice_sent'].includes(r.state))throw Error('A bank attempt exists; reconcile or refund it rather than deleting its history.');
  if(a.reason.trim().length<5)throw Error('Record why this assessment is withdrawn.');const b=await ctx.db.get(r.bookingId);if(!b)throw Error('Rental missing.');
- await ctx.db.patch(b._id,{savedCardChargeReservedPence:Math.max(0,(b.savedCardChargeReservedPence??0)-r.amountPence)});await ctx.db.patch(r._id,{state:'voided',updatedAt:Date.now(),error:a.reason.trim()});
+  await ctx.db.patch(b._id,{savedCardChargeReservedPence:Math.max(0,(b.savedCardChargeReservedPence??0)-(r.cardAmountPence??r.amountPence))});await ctx.db.patch(r._id,{state:'voided',updatedAt:Date.now(),error:a.reason.trim(),excessInvoiceStatus:r.excessInvoiceStatus==='pending'?'blocked':r.excessInvoiceStatus});
  if(await ctx.db.get(r.accountId))await postRentalMessage(ctx,{accountId:r.accountId,bookingId:r.bookingId,sender:'system',text:`Security assessment ${String(r._id).slice(-8)} withdrawn without collection: ${a.reason.trim()}`});
 }});
 export const pending=internalQuery({args:{},handler:async(ctx)=>{

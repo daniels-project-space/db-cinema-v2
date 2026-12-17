@@ -43,7 +43,7 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  assert.deepEqual(await analytics.adminSummary.handler(ctx,{token:'wrong',now}),{authorized:false});assert.equal(eventReads,0);
  const summary=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
  assert.equal(summary.views24,2);assert.equal(summary.views7,3);assert.equal(summary.live,1);
- assert.equal(summary.purchases24,1);assert.equal(summary.checkouts24,1);assert.equal(summary.conversion,50);
+ assert.equal(summary.purchases24,1);assert.equal(summary.checkouts24,1);assert.equal(Object.hasOwn(summary,'conversion'),false,'Paid receipts span analytics-consent choices and cannot be divided by opted-in page views');
  assert.deepEqual(summary.topPages,[['/first',1],['/second',1]],'Future-dated events never enter current page rankings');
  assert.deepEqual(summary.topMisses,[['boundary miss',1]]);
  assert.equal(summary.ongoing.length,6,'All active rentals remain visible, including very overdue equipment and records needing date review');
@@ -51,7 +51,52 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  assert.deepEqual(summary.paidPendingVerification.map(row=>row._id),[pendingVerificationBooking._id],'Paid but unconfirmed rentals appear separately in admin');assert.equal(summary.paidPendingVerification[0].verificationConfirmationIssue,'inventory_unavailable');assert.equal(summary.paidPendingVerificationTruncated,false);
  assert.equal(summary.overdueCount,1);assert.equal(summary.awaitingCollection[0].verification,'required','Legacy missing verification remains required rather than implied approved');
  assert.equal(summary.itemsOut,9,"Equipment units include actual quantities across active rentals only");
- assert.deepEqual(summary.ongoing.find(row=>row._id===onHire._id).calendarLines,[{title:onHire.lineItems[0].title,qty:3,start:onHire.lineItems[0].start,end:onHire.lineItems[0].end,returnTime:onHire.lineItems[0].returnTime}]);
+ assert.equal(eventReads,6,'The initial admin summary only reads seven-day events up to the current time');
+ await db.patch(onHire._id,{pickedUpAt:now-10*DAY,lineItems:[{...onHire.lineItems[0],lineInstanceId:'partially-out-camera'}]});
+ const pickup=put('rental_handover_receipts',{bookingId:onHire._id,items:[{lineInstanceId:'partially-out-camera',quantity:1}]});
+ const afterPartialPickup=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
+ assert.equal(afterPartialPickup.itemsOut,7,'The dashboard counts only handed-over equipment once custody has been recorded');
+ assert.equal(afterPartialPickup.ongoing.find(row=>row._id===onHire._id).calendarLines[0].handedOver,1,'Planning keeps the booking quantity while recording actual custody');
+ assert.equal(afterPartialPickup.ongoing.find(row=>row._id===onHire._id).unrecordedPickupUnits,2,'Only uncollected units past an agreed pickup time need a pickup record.');
+ assert.equal(summary.ongoing.find(row=>row._id===onHire._id).unrecordedPickupUnits,0,'A legacy hire without item receipts does not manufacture an outstanding count.');
+ await db.patch(pickup._id,{items:[{lineInstanceId:'partially-out-lens',quantity:1}]});
+ await db.patch(onHire._id,{lineItems:[...onHire.lineItems,{...onHire.lineItems[0],lineInstanceId:'partially-out-lens',qty:1,start:now+DAY,end:now+2*DAY,returnTime:'14:30'}]});
+ const pickupWithUncollectedOverdueLine=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
+ assert.equal(pickupWithUncollectedOverdueLine.ongoing.find(row=>row._id===onHire._id).overdue,false,'An uncollected overdue booking line does not create an equipment-return warning');
+ await db.patch(pickup._id,{items:[{lineInstanceId:'partially-out-camera',quantity:1}]});
+ const partialReturn=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
+ const partialReturnRow=partialReturn.ongoing.find(row=>row._id===onHire._id);
+ assert.equal(partialReturnRow.returnTime,'18:00','An uncollected item’s later return time must not replace the scheduled return for gear in custody.');
+ assert.equal(partialReturnRow.returnDay,onHire.lineItems[0].end,'The return date belongs to the same collected item.');
+ assert.equal(partialReturnRow.overdue,true,'Collected equipment is still overdue at the time displayed to the admin.');
+ assert.equal(partialReturnRow.unrecordedPickupUnits,2,'The separately scheduled lens does not count before its pickup.');
+ assert.equal(partialReturnRow.calendarLines.length,2,'Both reserved items remain visible in the planning calendar.');
+ await db.delete(pickup._id);
+ await db.patch(onHire._id,{pickedUpAt:undefined,lineItems:[onHire.lineItems[0]]});
+ eventReads=0;
+ // A large backlog of unpaid pending verification bookings must not evict paid
+ // reservations from the admin summary. The newest paid rows sort by their
+ // payment timestamp, and a stock-conflict booking remains visible to admins.
+ const unpaidBacklog=[];
+ for(let i=0;i<130;i++)unpaidBacklog.push(put('bookings',{_creationTime:now-5000+i,status:'pending_verification',lineItems:[],total:25,currency:'GBP'}));
+ const paidBacklog=[];
+ for(let i=0;i<105;i++)paidBacklog.push(put('bookings',{_creationTime:now-10000+i,status:'pending_verification',lineItems:[{title:`Paid hold ${i}`,start:now+DAY,end:now+2*DAY}],total:25,currency:'GBP',checkoutPaidAt:now-i-1}));
+ const paidConflict=put('bookings',{_creationTime:now-10001,status:'pending_verification',checkoutLocalStockStatus:'unknown',lineItems:[{title:'Paid stock conflict',start:now+DAY,end:now+2*DAY}],total:25,currency:'GBP',checkoutPaidAt:now});
+ const paidCheckoutConflict=put('bookings',{_creationTime:now-9999.5,status:'pending_payment',checkoutLocalStockStatus:'capacity_conflict',lineItems:[{title:'Paid checkout conflict',start:now+DAY,end:now+2*DAY}],checkoutPaidAt:now-1,total:25,currency:'GBP'});
+ const unpaidCheckoutConflict=put('bookings',{status:'pending_payment',checkoutLocalStockStatus:'capacity_conflict',lineItems:paidCheckoutConflict.lineItems,total:25,currency:'GBP'});
+ const futurePaid=put('bookings',{_creationTime:now,status:'pending_verification',lineItems:[],total:25,currency:'GBP',checkoutPaidAt:now+1});
+ const backloggedSummary=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
+ assert.equal(backloggedSummary.paidPendingVerification.length,100,'Only the 100 newest valid paid pending bookings appear in the summary');
+ assert.equal(backloggedSummary.paidPendingVerification[0]._id,paidConflict._id,'A paid stock conflict stays visible for admin resolution');
+ assert.equal(backloggedSummary.paidPendingVerification[2]._id,paidCheckoutConflict._id,'Paid checkout stock review is visible before transition to verification.');
+ assert.equal(backloggedSummary.paidPendingVerification[2].stockReviewPending,true);
+ assert(!backloggedSummary.paidPendingVerification.some(row=>row._id===unpaidCheckoutConflict._id),'An unpaid checkout is excluded even when it reports a stock conflict.');
+ assert.equal(backloggedSummary.paidPendingVerification[1]._id,paidBacklog[0]._id,'The newest paid hold remains visible despite 130 newer unpaid rows');
+ assert.equal(backloggedSummary.paidPendingVerification.at(-1)._id,paidBacklog[97]._id,'The feed is ordered by paid time and caps the displayed list at 100');
+ assert.equal(backloggedSummary.paidPendingVerificationTruncated,true,'The dashboard indicates additional paid pending cases beyond the visible 100');
+ assert(!backloggedSummary.paidPendingVerification.some(row=>row._id===pendingVerificationBooking._id),'Older paid pending cases are below the 100-row recent window');
+ for(const row of [...unpaidBacklog,...paidBacklog,paidConflict,paidCheckoutConflict,unpaidCheckoutConflict,futurePaid])await db.delete(row._id);
+ assert.deepEqual(summary.ongoing.find(row=>row._id===onHire._id).calendarLines,[{listingId:listing._id,title:onHire.lineItems[0].title,qty:3,start:onHire.lineItems[0].start,end:onHire.lineItems[0].end,heroImage:'https://fixture.invalid/fx3.jpg',imageSources:['https://fixture.invalid/fx3.jpg','https://fixture.invalid/backup.jpg'],returnTime:onHire.lineItems[0].returnTime}]);
  const active=summary.ongoing.find(row=>row._id===onHire._id);assert.equal(active.overdue,true);assert.equal(active.customerName,'Known customer');assert.equal(active.kit[0].qty,3);
  assert.deepEqual(active.kit[0].imageSources,['https://fixture.invalid/fx3.jpg','https://fixture.invalid/backup.jpg']);assert.equal(active.kit[0].heroImage,'https://fixture.invalid/fx3.jpg');
  const multi=summary.ongoing.find(row=>row._id===multiItemBooking._id);
@@ -65,6 +110,20 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  assert.equal(summary.ongoing.find(row=>row._id===noTime._id).returnTime,null);
  assert.equal(summary.ongoing.find(row=>row._id===empty._id).start,null);assert.equal(summary.ongoing.find(row=>row._id===empty._id).end,null);
  assert.equal(summary.ongoing.find(row=>row._id===invalidTime._id).deadlineNeedsReview,true);assert.equal(summary.ongoing.find(row=>row._id===invalidTime._id).returnTime,null,'Bad legacy times do not crash the dashboard or become invented slots');
+ for (const [date, label] of [[Date.UTC(2026,2,29),'skipped'],[Date.UTC(2026,9,25),'repeated']]) {
+   const clockChange=put('bookings',{status:'active',guestEmail:'clock-change@example.invalid',lineItems:[{title:'Clock change camera',start:date-DAY,end:date,returnTime:'01:30'}],total:25});
+   const adjacentRoom=put('bookings',{status:'active',guestEmail:'valid-clock@example.invalid',lineItems:[{title:'Adjacent valid clock',start:date-DAY,end:date,returnTime:'02:30'}],total:25});
+   const clockSummary=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now:date+5*3600000});
+   const invalid=clockSummary.ongoing.find(row=>row._id===clockChange._id);
+   assert.equal(invalid.returnTime,null,`The ${label} London clock must never be shown as an agreed return time`);
+   assert.equal(invalid.overdue,false);
+   assert.equal(invalid.deadlineNeedsReview,true);
+   const adjacent=clockSummary.ongoing.find(row=>row._id===adjacentRoom._id);
+   assert.equal(adjacent.returnTime,'02:30');
+   assert.equal(adjacent.overdue,true);
+   await db.delete(clockChange._id);
+   await db.delete(adjacentRoom._id);
+ }
  assert(!JSON.stringify(summary).includes('private-verification'));assert(!JSON.stringify(summary).includes('Private billing address'));
  assert.equal(eventReads,6,'only seven-day events up to the current time are read, including the exact boundary');
  const replay=await analytics.adminSummary.handler(ctx,{token:'fixture-owner',now});
@@ -101,13 +160,14 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  assert(!insights.pages.some(row=>row[0]==='/future'));
  const sampledContext=(eventCount,bookingCount)=>({db:{...db,normalizeId:()=>null,query(table){
    if(table==='events'||table==='bookings')return {withIndex:()=>({order:()=>({take:async limit=>{
-     const sample=table==='events'?{type:'view',path:'/gear',at:now,sessionId:'one-browser'}:paidAnalyticsFixture;
+     const sample=table==='events'?{type:'listing_open',path:'/gear',at:now,sessionId:'one-browser',listingId:'one-listing'}:paidAnalyticsFixture;
      return Array.from({length:Math.min(limit,table==='events'?eventCount:bookingCount)},()=>sample);
    }})})};
    return db.query(table);
  }}});
  const eventTruncated=await analytics.insights.handler(sampledContext(20001,0),{token:'fixture-owner',days:30,now});
  assert.equal(eventTruncated.eventsPartial,true);assert.equal(eventTruncated.purchasesPartial,false);assert.equal(eventTruncated.partial,true);
+ assert.equal(eventTruncated.topOpened[0].browserActivity,null,'An incomplete sample cannot imply a complete open-to-basket count');
  assert(eventTruncated.series.slice(0,-1).every(row=>row.coverage==='unavailable'),'Earlier omitted days are unavailable instead of measured zero');
  assert.equal(eventTruncated.series.at(-1).coverage,'partial','The day at the sample cutoff is not a complete daily count');
  const demandTruncated=await analytics.cartDemand.handler(sampledContext(10001,0),{token:'fixture-owner',days:30,now});
@@ -121,12 +181,15 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  const partialPurchases=analyticsExportCoverage(bookingsTruncated.eventsPartial,bookingsTruncated.purchasesPartial);
  assert.match(partialTraffic[0][2],/Partial.*20,000/);assert.doesNotMatch(partialTraffic[1][2],/Partial/);
  assert.doesNotMatch(partialPurchases[0][2],/Partial/);assert.match(partialPurchases[1][2],/Partial.*10,000/);
- assert.match(partialTraffic[2][2],/not a count of people/);
+ assert.match(partialTraffic[2][2],/anonymous IDs, not people/);
  assert.match(require('node:fs').readFileSync('src/components/admin/AdminInsights.tsx','utf8'),/rows\.splice\(1,0,\.\.\.analyticsExportCoverage\(data\.eventsPartial,data\.purchasesPartial\)\)/);
  for(const file of ['src/components/admin/AdminDashboard.tsx','src/components/admin/AdminInsights.tsx']){
    const source=require('node:fs').readFileSync(file,'utf8');
    assert.match(source,/eventsPartial[^\n]+20,000 events/);assert.match(source,/purchasesPartial[^\n]+10,000 payment records/);
  }
+ const dashboardSource=require('node:fs').readFileSync('src/components/admin/AdminDashboard.tsx','utf8');
+ assert.match(dashboardSource,/Paid receipts across all analytics choices/,'The dashboard keeps all-source receipts separate from opted-in activity');
+ assert.doesNotMatch(dashboardSource,/summary\.conversion/,'No mixed-source conversion ratio is rendered');
  await db.delete(paidAnalyticsFixture._id);
  // Recorded receipts must exclude security, unpaid checkouts and other currencies.
  let panelReads=0;const panelCtx={db:{...db,query(table){panelReads++;return db.query(table)}}};
@@ -144,17 +207,24 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  const creditOnlyReceipt=receipt({checkoutPaymentStatus:'no_payment_required',checkoutPaymentAmountPence:0,stripePaymentIntentId:undefined,status:'returned',total:35,depositAmount:0,creditApplied:35,checkoutCreditState:'spent'});
  put('listings',{active:true,category:'Cameras'});put('listings',{active:true,category:'Cameras'});put('listings',{active:true,category:'Lenses'});put('listings',{active:false,category:'Inactive'});
  const panels=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
- assert.equal(panels.months.length,6);assert.equal(panels.months[0].rentalPence,2000);assert.equal(panels.months[4].rentalPence,0,'A delayed checkout is not assigned to its booking creation month');assert.equal(panels.months[5].rentalPence,20500,'A verified receipt counts while its booking awaits verification, excluding refundable security and credit usage');
- assert.equal(panels.totalPence,22500);assert.equal(panels.cashTotalPence,22500);assert.equal(panels.creditTotalPence,4500);assert.equal(panels.receiptCount,6);assert.equal(panels.partialReceipts,false);
+ assert.equal(panels.months.length,6);assert.equal(panels.months[0].rentalPence,100000,'A booking paid just after London midnight on the first reporting day is included in that local month');assert.equal(panels.months[4].rentalPence,0,'A delayed checkout is not assigned to its booking creation month');assert.equal(panels.months[5].rentalPence,20500,'A verified receipt counts while its booking awaits verification, excluding refundable security and credit usage');
+ assert.equal(panels.totalPence,120500);assert.equal(panels.cashTotalPence,120500);assert.equal(panels.creditTotalPence,4500);assert.equal(panels.receiptCount,7);assert.equal(panels.partialReceipts,false);
+ const beforeLondonMonthBoundary=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
+ const londonMonthBoundaryReceipt=receipt({_creationTime:Date.UTC(2026,8,30,23,29),checkoutPaidAt:Date.UTC(2026,8,30,23,30),total:40,depositAmount:0});
+ const afterLondonMonthBoundary=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
+ const monthCash=(report,month)=>report.months.find(row=>new Date(row.at).toISOString().slice(0,7)===month)?.cashPence;
+ assert.equal(monthCash(afterLondonMonthBoundary,'2026-09')-monthCash(beforeLondonMonthBoundary,'2026-09'),0,'A 23:30 UTC payment on 30 September belongs to October in London, not September');
+ assert.equal(monthCash(afterLondonMonthBoundary,'2026-10')-monthCash(beforeLondonMonthBoundary,'2026-10'),4000,'Booking-attributed and signed-cash series use the same London payment month at BST boundaries');
+ await db.delete(londonMonthBoundaryReceipt._id);
  const olderPaidReceipt=receipt({_creationTime:Date.UTC(2026,3,1),checkoutPaidAt:Date.UTC(2026,9,4),total:30,depositAmount:0});
  const delayedPanels=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
- assert.equal(delayedPanels.totalPence,25500,'A rental created before the reporting window is included when its verified payment falls inside it');
+ assert.equal(delayedPanels.totalPence,123500,'A rental created before the reporting window is included when its verified payment falls inside it');
  assert.equal(delayedPanels.months[5].rentalPence,23500,'The delayed receipt appears in its payment month');
- assert.equal(delayedPanels.receiptCount,7,'Rows appearing in both indexed reads are counted only once');
+ assert.equal(delayedPanels.receiptCount,8,'Rows appearing in both indexed reads are counted only once');
  await db.delete(olderPaidReceipt._id);
  const undatedReceipt=receipt({_creationTime:Date.UTC(2026,6,1),checkoutPaidAt:undefined,paidConfirmedAt:Date.UTC(2026,9,7),stripePaymentIntentId:'pi_undated',total:30,depositAmount:0});
  const undatedPanels=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
- assert.equal(undatedPanels.verifiedCashTotalPence,25500,'A verified receipt with no payment date contributes to known cash');
+ assert.equal(undatedPanels.verifiedCashTotalPence,123500,'A verified receipt with no payment date contributes to known cash');
  assert.equal(undatedPanels.unassignedVerifiedReceiptCount,1);
  assert.equal(undatedPanels.unassignedVerifiedCashPence,3000);
  assert.equal(undatedPanels.months[2].verifiedReceiptCount,0,'A creation date cannot assign verified cash to a payment month');
@@ -164,7 +234,7 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  const futurePanels=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
  assert.equal(futurePanels.receiptsAvailable,false,'A future-dated payment cannot inflate current revenue');
  assert.equal(futurePanels.totalPence,null,'An inconsistent payment date cannot produce a complete total');
- assert.equal(futurePanels.verifiedCashTotalPence,22500,'An invalid payment date leaves other verified cash visible');
+ assert.equal(futurePanels.verifiedCashTotalPence,120500,'An invalid payment date leaves other verified cash visible');
  assert.equal(futurePanels.unassignedReceiptIssueCount,1,'An invalid payment date cannot be attributed to an invented month');
  await db.delete(futureReceipt._id);
  const impossibleReceipt=receipt({checkoutPaidAt:Date.UTC(2026,8,30),total:30,depositAmount:0});
@@ -237,10 +307,10 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  put('rental_refunds',{bookingId:ambiguous._id,status:'pending',amountPence:1000,refundAmbiguity:{paymentIntentId:'pi_ambiguous'}});
  const unavailable=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
  assert.equal(unavailable.receiptsAvailable,false);assert.equal(unavailable.totalPence,null);assert(unavailable.receiptUnavailableReason.includes('reconciliation'));
- assert.equal(unavailable.verifiedCashTotalPence,22500,'Only verified cash is included in the partial amount');
+ assert.equal(unavailable.verifiedCashTotalPence,120500,'Only verified cash is included in the partial amount');
  assert.equal(unavailable.verifiedCreditTotalPence,4500,'Known credit use remains separate from cash');
  assert.equal(unavailable.months.length,6,'An ambiguous receipt cannot erase the reporting window');
- assert.equal(unavailable.months[0].cashPence,2000,'An unrelated month retains its verified cash');
+ assert.equal(unavailable.months[0].cashPence,100000,'An unrelated month retains its verified cash');
  assert.equal(unavailable.months[0].receiptIssueCount,0);
  assert.equal(unavailable.months[5].cashPence,20500,'The affected month retains only verified cash');
  assert.equal(unavailable.months[5].receiptIssueCount,2,'The affected month counts unresolved rental receipts, not transactions');
@@ -251,20 +321,23 @@ const ctx={db:{...db,normalizeId(table,id){return tables.get(table)?.some(row=>r
  assert.equal(unknownOnlyMonth.receiptIssueCount,0,'A booking date cannot place an unresolved receipt in a payment month');
  assert.equal(unknownOnlyPanels.unassignedReceiptIssueCount,1,'An undated unresolved receipt makes month coverage uncertain');
  assert.equal(unknownOnlyPanels.receiptIssueCount,3,'An undated unresolved receipt still counts towards reconciliation');
- assert.equal(unknownOnlyPanels.verifiedCashTotalPence,22500,'An undated unresolved receipt does not hide verified cash');
+ assert.equal(unknownOnlyPanels.verifiedCashTotalPence,120500,'An undated unresolved receipt does not hide verified cash');
  await db.delete(unknownOnlyBooking._id);
  const draftIds=Array.from({length:1001},(_,index)=>put('bookings',{_creationTime:now-2000+index,status:'pending_payment',currency:'GBP'})._id);
  const cappedPanels=await analytics.dashboardPanels.handler(panelCtx,{token:'fixture-owner',now});
  assert.equal(cappedPanels.partialReceipts,true,'A capped reporting query cannot claim complete coverage');
  assert.equal(cappedPanels.totalPence,null);
- assert.equal(cappedPanels.verifiedCashTotalPence,22500,'The checked window still exposes verified cash when the sample is capped');
+ assert.equal(cappedPanels.verifiedCashTotalPence,120500,'The checked window still exposes verified cash when the sample is capped');
  assert.equal(cappedPanels.receiptIssueCount,2,'Plain unpaid drafts do not become unresolved cash receipts');
  for(const id of draftIds) await db.delete(id);
  const ledgerBooking=put('bookings',{_creationTime:Date.UTC(2026,3,1),status:'returned',currency:'GBP',total:100,depositAmount:25,stripePaymentIntentId:'pi_ledger_base',checkoutPaymentAmountPence:10000,checkoutPaymentCurrency:'GBP',checkoutPaymentStatus:'paid',checkoutCreditState:'spent',creditApplied:8});
  const addition=put('rental_additions',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_addition',cardPaidPence:3000,cardDuePence:3000,creditAppliedPence:2000,securityCharge:5,lineTotal:45});
  const extension=put('booking_change_requests',{bookingId:ledgerBooking._id,type:'extend',status:'applied',settlementKind:'stripe',paymentIntentId:'pi_ledger_extension',cardPaidPence:2000,cardDuePence:2000,creditAppliedPence:1000,priceDelta:30});
- const delivery=put('rental_delivery_quotes',{bookingId:ledgerBooking._id,status:'paid',cardPaidPence:0,cardDuePence:0,creditAppliedPence:1000,amountPence:1000});
- put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_adjustment',delta:40});
+ const deliveryAccount=put('accounts',{email:'delivery-ledger@example.invalid'});
+ const delivery=put('rental_delivery_quotes',{bookingId:ledgerBooking._id,accountId:deliveryAccount._id,deliveryLegs:'one_way',status:'paid',cardPaidPence:0,cardDuePence:0,creditAppliedPence:1000,amountPence:1000});
+ put('rental_delivery_receipts',{quoteId:delivery._id,bookingId:ledgerBooking._id,accountId:deliveryAccount._id,deliveryLegs:'one_way',issuedAt:now,amountPence:1000,cardPaidPence:0,creditAppliedPence:1000,emailState:'sent',lastAttemptAt:now});
+ const priceAdjustment=put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_adjustment',delta:40,acceptedAt:now-1000,paidAt:now,acceptanceText:'Agreed price adjustment',sessionId:'cs_ledger_adjustment'});
+ ledgerBooking.priceAdjustmentCharges=[{id:priceAdjustment._id,lineTotal:40}];
  put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'refunded',paymentIntentId:'pi_closed_price_refund',delta:15,refundReceipt:{paymentIntentId:'pi_closed_price_refund',amountPence:1500,attemptedAt:now,stripeRefundId:'re_closed_price_refund',status:'succeeded'}});
  put('rental_price_adjustments',{bookingId:ledgerBooking._id,status:'refund_review',paymentIntentId:'pi_closed_price_failed',delta:7,refundReceipt:{paymentIntentId:'pi_closed_price_failed',amountPence:700,attemptedAt:now,stripeRefundId:'re_closed_price_failed',status:'failed'}});
  const swap=put('rental_item_swaps',{bookingId:ledgerBooking._id,status:'applied',paymentIntentId:'pi_ledger_swap',quote:{deltaPence:5000,restore:[{amountPence:700}]}});

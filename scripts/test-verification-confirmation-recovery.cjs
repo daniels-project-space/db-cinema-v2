@@ -4,11 +4,12 @@ const h = require('./lib/rentalTestHarness.cjs');
 process.env.STRIPE_SECRET_KEY = 'sk_test_confirmation_fixture';
 let retrievalFailures = 0;
 let wrongSession = false;
+let wrongSessionId = false;
 let webhookEvent;
 class StripeFixture {
   checkout = { sessions: { retrieve: async () => {
     if (retrievalFailures > 0) { retrievalFailures--; throw new Error('temporary Stripe outage'); }
-    return { id: 'cs_confirmation_fixture', status: 'complete', payment_status: 'paid', payment_intent: 'pi_confirmation_fixture',amount_total:10000,currency:'gbp', metadata: { bookingId: wrongSession ? 'another-booking' : 'bookings-fixture' } };
+    return { id: wrongSessionId ? 'cs_another_checkout_fixture' : 'cs_confirmation_fixture', status: 'complete', payment_status: 'paid', payment_intent: 'pi_confirmation_fixture',amount_total:10000,currency:'gbp', metadata: { bookingId: wrongSession ? 'another-booking' : 'bookings-fixture' } };
   } } };
   paymentIntents={retrieve:async id=>({id,status:'succeeded',amount_received:10000,currency:'gbp'})};
   webhooks={constructEvent:()=>webhookEvent};
@@ -68,7 +69,15 @@ async function quietExpectedError(run) {
     runAction: async () => { throw Error('unqualified verification must not access stock or payment'); },
     scheduler: { runAfter: async () => { throw Error('unqualified verification must not schedule confirmation'); } },
   }, { bookingId: booking._id });
+  const blockedBooking = { ...booking, paidConfirmationTransitionBlocked: true };
   retrievalFailures = 1;
+  await checkout.confirmAfterVerification.handler({
+    ...ctx,
+    runQuery: async ref => ref === 'bookings.verificationAccess' ? blockedBooking : ctx.runQuery(ref),
+    runMutation: async () => { throw Error('A competing transition must leave payment and booking state untouched'); },
+    scheduler: { runAfter: async () => { throw Error('A competing transition must never enqueue another confirmation'); } },
+  }, { bookingId: booking._id });
+  assert.equal(retrievalFailures, 1, 'A pre-existing scheduled confirmation exits before accessing Stripe when another rental transition has started');
   await quietExpectedError(() => checkout.confirmAfterVerification.handler(ctx, { bookingId: booking._id, attempt: 0 }));
   assert.equal(scheduled.at(-1).delay, 15 * 60000);
   assert.equal(scheduled.at(-1).args.attempt, 1);
@@ -146,6 +155,14 @@ async function quietExpectedError(run) {
   assert.equal(trackedPurchases, 2);
 
   wrongSession = false;
+  wrongSessionId = true;
+  const beforeWrongSessionId = { failures, confirmations, trackedPurchases, scheduled: scheduled.length };
+  await checkout.confirmAfterVerification.handler(ctx,{bookingId:booking._id,attempt:0});
+  assert.equal(failures,beforeWrongSessionId.failures+1,'Matching booking metadata cannot substitute for the exact saved Stripe session');
+  assert.equal(confirmations,beforeWrongSessionId.confirmations);
+  assert.equal(trackedPurchases,beforeWrongSessionId.trackedPurchases);
+  assert.equal(scheduled.length,beforeWrongSessionId.scheduled);
+  wrongSessionId = false;
   booking.idVerifyStatus = 'processing';
   booking.status = 'pending_verification';
   booking.paidConfirmedAt = undefined;
@@ -169,7 +186,7 @@ async function quietExpectedError(run) {
   const beforeExposure = { scheduled: scheduled.length, failures, trackedPurchases, confirmations };
   await checkout.confirmAfterVerification.handler(ctx, { bookingId: booking._id, attempt: 3 });
   const exposurePage = await checkout.finalize.handler(ctx, { sessionId: 'cs_confirmation_fixture' });
-  assert.deepEqual(exposurePage, { bookingId: booking._id, paid: true, verificationPending: true, originalRentalCheckout: true });
+  assert.deepEqual(exposurePage, { bookingId: booking._id, paid: true, verificationPending: true, confirmationReview: 'insurance', originalRentalCheckout: true });
   await checkout.stripeWebhook.handler(ctx, { body: 'fixture-event', sig: 'fixture-signature' });
   assert.equal((await checkout.reconcilePendingPayments.handler(reconcileCtx, {})).confirmed, 0);
   assert.equal(confirmations, beforeExposure.confirmations + 4, 'provider replay, checkout, scheduled callback and payment reconciliation share the same gate');

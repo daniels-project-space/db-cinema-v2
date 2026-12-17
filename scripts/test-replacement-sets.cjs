@@ -21,11 +21,15 @@ function make(title,capacity=1,extra={}){const unit=put('inventory_units',{name:
  const ambiguousSets=await sets.handler(ctx,{items:[{key:'plain-request',listingId:source._id,start,end}],sourceKey:'plain-request',limit:20});
  assert(!ambiguousSets.singles.some(item=>item.listingId===mixedAvailable._id),'Ambiguous candidate kits are excluded from separate suggestions too');
  const one=[{key:'one-request',listingId:source._id,start,end}];
- for(const badUnit of [source.components[0].inventoryUnitId,a.components[0].inventoryUnitId]){
-  const flakyCtx={db:{...db,get:async id=>{if(id===badUnit)throw Error('Synthetic stock read failure');return db.get(id)}}};
-  assert.equal((await sets.handler(flakyCtx,{items:one,sourceKey:'one-request'})).status,'refresh_required','An unknown stock read is not reported as a checked replacement set');
-  assert.equal((await forCart.handler(flakyCtx,{items:one,limit:20})).status,'refresh_required',`An unknown stock read for ${badUnit} is not reported as a checked individual replacement`);
- }
+ const flakySourceCtx={db:{...db,get:async id=>{if(id===source.components[0].inventoryUnitId)throw Error('Synthetic source stock read failure');return db.get(id)}}};
+ assert.equal((await sets.handler(flakySourceCtx,{items:one,sourceKey:'one-request'})).status,'refresh_required','An unknown source read must block replacement sets');
+ const unconfirmed = await forCart.handler(flakySourceCtx,{items:one,limit:20});
+ assert.equal(unconfirmed.lineStatusByKey['one-request'],'unconfirmed','An unknown source read must block individual replacements');
+ assert.deepEqual(unconfirmed.results['one-request'],[]);
+ const independentlyAvailable = await forCart.handler(flakySourceCtx,{items:[
+  ...one,{key:'independent',listingId:a._id,start:start+7*86400000,end:end+7*86400000},
+ ]});
+ assert.equal(independentlyAvailable.lineStatusByKey.independent,'available','A different period survives another inventory pool read failure');
  const timedSource={key:'morning-request',listingId:source._id,start,end:start,pickupTime:'09:00',returnTime:'10:00'};
  const laterSameListing={key:'later-camera',listingId:a._id,start,end:start,pickupTime:'14:00',returnTime:'16:00'};
  const sameDay=await forCart.handler(ctx,{items:[timedSource,laterSameListing],limit:20});
@@ -41,13 +45,25 @@ function make(title,capacity=1,extra={}){const unit=put('inventory_units',{name:
  const competing=put('listings',{...a,_id:'competing-a',title:'Competing camera'});
  check=await sets.handler(ctx,{items:[unrelated[0],{key:'competing',listingId:competing._id,start,end}],sourceKey:'available'});
  assert(check.options.length, 'A retained kit competing for the same physical unit still needs alternatives');
+ await db.patch(competing._id,{active:false});
  const items=Array.from({length:3},(_,i)=>({key:'request-'+i,listingId:source._id,start,end}));
  await db.patch(a.components[0].inventoryUnitId,{quantityOwned:2});
- let retainedMatch=await sets.handler(ctx,{items:[{key:'requested-one',listingId:source._id,start,end},{key:'already-in-kit',listingId:a._id,start,end}],sourceKey:'requested-one',limit:20});
+ const retainedSamePeriod=[{key:'requested-one',listingId:source._id,start,end},{key:'already-in-kit',listingId:a._id,start,end}];
+ let retainedMatch=await sets.handler(ctx,{items:retainedSamePeriod,sourceKey:'requested-one',limit:20});
  assert(retainedMatch.options.some(option=>option.items.some(item=>item.listingId===a._id)), 'An existing rental of the same listing does not prevent offering an independently available second unit');
+ const findRetainedAlternative=async()=>(await forCart.handler(ctx,{items:retainedSamePeriod,limit:20})).results['requested-one'].some(item=>item.listingId===a._id);
+ assert(await findRetainedAlternative(),'The individual switch also offers a second copy for the same dates if physical stock covers both');
  await db.patch(a.components[0].inventoryUnitId,{quantityOwned:1});
- retainedMatch=await sets.handler(ctx,{items:[{key:'requested-one',listingId:source._id,start,end},{key:'already-in-kit',listingId:a._id,start,end}],sourceKey:'requested-one',limit:20});
+ retainedMatch=await sets.handler(ctx,{items:retainedSamePeriod,sourceKey:'requested-one',limit:20});
  assert(!retainedMatch.options.some(option=>option.items.some(item=>item.listingId===a._id)), 'The second unit is never offered when the retained rental consumes the only one');
+ assert(!await findRetainedAlternative(),'An individual switch cannot take the only copy when it is already in the basket');
+ const blockedAlias=put('listings',{...a,_id:'blocked-alias',title:'Camera A with a blocked date',unavailableDates:['2030-02-02']});
+ const blockedBasket=[{key:'requested-one',listingId:source._id,start,end},{key:'blocked-alias',listingId:blockedAlias._id,start,end}];
+ const checkedWithBlocked=await forCart.handler(ctx,{items:blockedBasket,limit:20});
+ assert(checkedWithBlocked.results['requested-one'].some(item=>item.listingId===a._id),'A blocked retained listing cannot hide a checked candidate using the same stock');
+ const setsWithBlocked=await sets.handler(ctx,{items:blockedBasket,sourceKey:'requested-one',limit:20});
+ assert(setsWithBlocked.options.some(option=>option.items.some(item=>item.listingId===a._id)),'Complete set recovery agrees with the basket about blocked neighbour demand');
+ await db.patch(blockedAlias._id,{active:false});
  let result=await sets.handler(ctx,{items,sourceKey:items[0].key});
  assert.equal(result.requested,3);assert.equal(result.keys.length,3);assert(result.options.length);
  assert.equal(result.originalTotal,324,'Compare the full requested quantity at the same discounted rental duration');
@@ -66,7 +82,42 @@ function make(title,capacity=1,extra={}){const unit=put('inventory_units',{name:
  const current=[{key:'one',start:'2030-02-01',end:'2030-02-03'},{key:'keep',start:'2030-02-01',end:'2030-02-03'}];
  const replacement={key:'new',start:'2030-02-01',end:'2030-02-03'};
  assert.deepEqual(switchCartSet(current,JSON.stringify(current),['one'],[replacement]),[current[1],replacement]);
+ const legacy=[current[0],{...current[1],pickupTime:null,returnTime:''}];
+ assert.deepEqual(switchCartSet(legacy,JSON.stringify(legacy),['one','keep'],[replacement]),[replacement],'Applying the set respects the same date-only grouping as its quote');
+ assert.deepEqual(addCartReplacement(legacy,JSON.stringify(legacy),'keep',replacement),[...legacy,replacement]);
+ assert.throws(()=>switchCartSet(legacy,JSON.stringify(legacy),['one','keep'],[{...replacement,returnTime:'17:00'}]),/dates/);
  const full=Array.from({length:100},(_,index)=>({key:`line-${index}`,start:'2030-02-01',end:'2030-02-03'}));
+ const fullBasketSource=make('2x Offline camera pack',0,{category:'Full basket cameras'});
+ const splitCandidate=make('Live camera body',2,{category:'Full basket cameras'});
+ const fullBasket=[{key:'offline-pack',listingId:fullBasketSource._id,start,end},
+  ...Array.from({length:99},(_,index)=>({key:`old-${index}`,listingId:a._id,start:start-3650*86400000,end:end-3650*86400000}))];
+ const fullBasketQuote=await sets.handler(ctx,{items:fullBasket,sourceKey:'offline-pack'});
+ assert(!fullBasketQuote.options.some(option=>option.items.some(item=>item.listingId===splitCandidate._id)),'A full basket cannot apply a longer replacement set while expired lines remain in it');
+ assert.deepEqual(fullBasketQuote.singles,[],'A full basket cannot apply standalone additions');
+ const withRoom=await sets.handler(ctx,{items:fullBasket.slice(0,99),sourceKey:'offline-pack'});
+ assert(withRoom.options.some(option=>option.items.length===2&&option.items.every(item=>item.listingId===splitCandidate._id)),'Freeing one basket slot allows the verified two-item set');
+ const sameSizeCandidate=make('2x Live cameras',2,{category:'Full basket cameras'});
+ const sameSizeQuote=await sets.handler(ctx,{items:fullBasket,sourceKey:'offline-pack'});
+ assert(sameSizeQuote.options.some(option=>option.items.some(item=>item.listingId===sameSizeCandidate._id)),'A full basket can still switch to a one-line replacement');
+ assert.equal(sameSizeQuote.canAddAlongside,false,'A one-line replacement could still overflow the basket if added alongside');
+ assert.equal(withRoom.canAddAlongside,true,'The add-alongside action becomes valid once the basket has room');
+ const sharedReplacement=make('Shared camera alternate',1,{category:'Shared replacement pool'});
+ const independentReplacement=make('Independent camera alternate',1,{category:'Shared replacement pool'});
+ const sharedSource=put('listings',{...sharedReplacement,_id:'shared-replacement-source',title:'Shared original camera'});
+ const sharedGroup=Array.from({length:2},(_,index)=>({key:`shared-${index}`,listingId:sharedSource._id,start,end}));
+ const sharedQuote=await sets.handler(ctx,{items:sharedGroup,sourceKey:'shared-0',limit:20});
+ const sharedSet=sharedQuote.options.find(option=>option.items.some(item=>item.listingId===sharedReplacement._id)&&option.items.some(item=>item.listingId===independentReplacement._id));
+ assert(sharedSet,'Replacing two originals with one shared and one independent camera fits');
+ assert.equal(sharedSet.items.find(item=>item.listingId===sharedReplacement._id).canAddAlongside,false,'Keeping the original copies makes the shared-pool alternate unavailable as an addition');
+ assert.equal(sharedSet.items.find(item=>item.listingId===independentReplacement._id).canAddAlongside,true,'An independently stocked alternate remains addable');
+ const sharedPackUnit=put('inventory_units',{name:'Three cameras shared by pack and single',quantityOwned:3});
+ const missingPackUnit=put('inventory_units',{name:'Unavailable original tripod',quantityOwned:0});
+ const originalPack=put('listings',{...sharedSource,_id:'pack-with-missing-component',title:'Camera pack with tripod',category:'Pack with shared pool',
+  components:[{inventoryUnitId:sharedPackUnit._id,qty:1},{inventoryUnitId:missingPackUnit._id,qty:1}]});
+ const replacementPack=put('listings',{...sharedReplacement,_id:'replacement-with-stock',title:'Alternative camera pack',category:originalPack.category,
+  components:[{inventoryUnitId:sharedPackUnit._id,qty:1}]});
+ const independentStock=await sets.handler(ctx,{items:[{key:'missing-part',listingId:originalPack._id,start,end}],sourceKey:'missing-part'});
+ assert(independentStock.singles.some(item=>item.listingId===replacementPack._id&&item.canAddAlongside),'Available shared capacity can still support an add when the original is unavailable for another component');
  assert.equal(switchCartSet(full,JSON.stringify(full),['line-0'],[replacement]).length,100,'A replacement can preserve a 100-line basket');
  assert.throws(()=>switchCartSet(full,JSON.stringify(full),['line-0'],[replacement,{...replacement,key:'extra'}]),/up to 100/,'A set replacement cannot exceed the checkout line limit');
  const oversized=[...full,{...replacement,key:'legacy-extra'}];

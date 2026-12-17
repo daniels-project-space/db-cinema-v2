@@ -17,7 +17,10 @@ const ctx = { db, scheduler: { runAfter: async (_delay, ref, args) => scheduled.
     const swap = put('rental_item_swaps', { bookingId: paid._id, status: 'expired' });
     return put('reservations', { bookingId: paid._id, status: 'hold', externalRef: `swap:${swap._id}`, holdExpiresAt: now - 1000 });
   });
-  await Promise.all([releaseExpiredHolds.handler(ctx, {}), releaseExpiredHolds.handler(ctx, {})]);
+  const cancelled = put('bookings', { status: 'cancelled' });
+  const boundaryHold = put('reservations', { bookingId: cancelled._id, source: 'site', status: 'hold', holdExpiresAt: now });
+  const nextHold = put('reservations', { bookingId: cancelled._id, source: 'site', status: 'hold', holdExpiresAt: now + 1 });
+  await Promise.all([releaseExpiredHolds.handler(ctx, { cutoff: now }), releaseExpiredHolds.handler(ctx, { cutoff: now })]);
   while (scheduled.length) {
     const task = scheduled.shift();
     assert.equal(task.ref, 'bookings.releaseExpiredHolds');
@@ -27,6 +30,11 @@ const ctx = { db, scheduler: { runAfter: async (_delay, ref, args) => scheduled.
   assert(await db.get(paidHold._id), 'paid pending verification holds must remain');
   assert(await db.get(permanent._id), 'rows without expiry must remain');
   for (const row of terminal) assert.equal(await db.get(row._id), null, 'later terminal amendment holds cannot starve');
+  assert.equal(await db.get(boundaryHold._id), null, 'a hold is expired at the sweep cutoff');
+  assert(await db.get(nextHold._id), 'pagination keeps the original cutoff and preserves later expiries');
+  await releaseExpiredHolds.handler(ctx, { cutoff: now + 1 });
+  while (scheduled.length) await releaseExpiredHolds.handler(ctx, scheduled.shift().args);
+  assert.equal(await db.get(nextHold._id), null);
 
   const first = await pendingCheckoutSessions.handler(ctx, {});
   assert.equal(first.page.length, 50);

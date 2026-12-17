@@ -111,6 +111,12 @@ assert.equal(bookingCancelKind(multiItemV34,at(2026,11,4,15)),'store_credit','v3
 assert.equal(bookingCancelKind(multiItemV34,at(2026,11,8,15)-1),'store_credit','v34 permits credit until the exact 48-hour cutoff');
 assert.equal(bookingCancelKind(multiItemV34,at(2026,11,8,15)),'no_refund','v34 gives no refund or credit exactly 48 hours before pickup');
 assert.equal(bookingCancelKind(multiItemV34,at(2026,11,8,15)+1),'no_refund','v34 gives no refund or credit inside 48 hours');
+const multiItemV35={...multiItemV34,agreementDocs:[{kind:'cancellation',version:'2026-12-v35'}]};
+assert.equal(bookingCancelKind(multiItemV35,at(2026,11,3,15)),'full_refund','v35 preserves the full-refund or 100% credit choice exactly seven London calendar days out');
+assert.equal(bookingCancelKind(multiItemV35,at(2026,11,4,15)),'store_credit','v35 gives account credit only between seven days and more than 48 hours before pickup');
+assert.equal(bookingCancelKind(multiItemV35,at(2026,11,8,15)-1),'store_credit','v35 permits credit only until the exact 48-hour cutoff');
+assert.equal(bookingCancelKind(multiItemV35,at(2026,11,8,15)),'no_refund','v35 gives no refund or credit exactly 48 hours before pickup');
+assert.equal(bookingCancelKind(multiItemV35,at(2026,11,8,15)+1),'no_refund','v35 gives no refund or credit inside 48 hours');
 const currentV22={...currentV21,agreementDocs:[{kind:'cancellation',version:'2026-11-v22'}]};
 const currentV23={...currentV21,agreementDocs:[{kind:'cancellation',version:'2026-11-v23'}]};
 const currentV24={...currentV21,agreementDocs:[{kind:'cancellation',version:'2026-11-v24'}]};
@@ -299,9 +305,16 @@ assert.equal(v27Cap,v26Cap,'v27 preserves v26 scaled future-claim cap language e
 assert.match(v27Cap,/increases continuously by £100 for each additional £1,000.*proportionally to the penny/);
 assert.equal(archivedV28['deposit-agreement'].sections.find(section=>section.h==='2. Future-claim ceiling and permitted reasons').p,v27Cap,'v28 changes only renter cancellation timing and leaves the v27 saved-card terms intact');
 const currentCap=archivedV34['deposit-agreement'].sections.find(section=>section.h==='2. Future-claim ceiling and permitted reasons').p;
-assert.equal(currentCap,v27Cap,'the current v34 agreement retains the accepted continuous saved-card ceiling');
-assert.match(archivedV34['rental-terms'].sections.find(section=>section.h==='2. Saved-card security claims').p,/increases continuously by £100 for each additional £1,000.*proportionally to the penny/,'the renter-facing rental terms disclose the current scaled cap');
-assert.match(archivedV34['rental-agreement'].sections.find(section=>section.h==='5A. Saved-card authority').p,/Saved Card & Future Security Payments Agreement/,'the rental agreement points to the separately accepted agreement carrying the exact claim ceiling');
+assert.equal(currentCap,v27Cap,'the v34 archive retains its accepted continuous saved-card ceiling');
+const currentV35=load('shared/legalDocuments.ts').LEGAL_ARCHIVE['2026-12-v35'];
+for (const [kind,heading] of [['terms','Cancellation and refunds'],['rental-terms','Cancellation and refunds'],['rental-agreement','Cancellation and refunds'],['cancellation','Your cancellation']]) {
+ assert.equal(currentV35[kind].sections.find(section=>section.h===heading)?.p,archivedV34[kind].sections.find(section=>section.h===heading)?.p,`v35 preserves the accepted v34 renter cancellation wording in ${kind}`);
+}
+assert.match(archivedV34['rental-terms'].sections.find(section=>section.h==='2. Saved-card security claims').p,/increases continuously by £100 for each additional £1,000.*proportionally to the penny/,'the v34 renter-facing rental terms remain archived unchanged');
+assert.match(currentV35['deposit-agreement'].sections.find(section=>section.h==='2. Future-claim ceiling and permitted reasons').p,/increases continuously by £100 for each additional £1,000.*proportionally to the penny/,'the v35 saved-card agreement retains the exact scaled cap');
+assert.match(currentV35['deposit-agreement'].sections.find(section=>section.h==='2. Future-claim ceiling and permitted reasons').p,/each commenced 24-hour period after that item's accepted London return time/,'the v35 saved-card agreement explains the late-fee calculation');
+assert.match(currentV35['deposit-agreement'].sections.find(section=>section.h==='2. Future-claim ceiling and permitted reasons').p,/reasonable evidenced repair cost.*equivalent replacement.*age, condition and depreciation/,'the v35 saved-card agreement explains the damage calculation');
+assert.match(archivedV34['rental-agreement'].sections.find(section=>section.h==='5A. Saved-card authority').p,/Saved Card & Future Security Payments Agreement/,'the v34 rental agreement remains unchanged in the archive');
 const v27CompanyCancellation=archivedV27.terms.sections.find(section=>section.h==='Free cancellation protection').p;
 const v28CompanyCancellation=archivedV28.terms.sections.find(section=>section.h==='Free cancellation protection').p;
 assert.equal(v28CompanyCancellation,v27CompanyCancellation,'v28 retains the same company-cancellation guarantee as v27');
@@ -310,19 +323,23 @@ assert.match(v28CompanyCancellation,/rejected or restricted.*terms violation/);
 const {legalVersionForPolicy}=load('shared/legalVersioning.ts');
 const {IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION}=load('shared/rentalSecurity.ts');
 const legalModule=load('src/lib/legal.ts');
-assert.equal(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-11-v34','New checkout terms use v34 for the corrected exact-48-hour cancellation window');
-assert.equal(legalVersionForPolicy({setupIntentSecurityEnabled:true}),'2026-11-v34','New setup-intent rentals receive the v34 agreement');
-assert.equal(legalModule.agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION).find(document=>document.kind==='cancellation')?.version,'2026-11-v34','Checkout signs the matching v34 cancellation agreement');
-assert.equal(legalModule.agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION).find(document=>document.kind==='deposit-agreement')?.version,'2026-11-v34','Checkout also signs the v34 deposit agreement containing the scaled-cap disclosure');
+assert.equal(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSION,'2026-12-v36','New checkout terms use v36 for the consolidated saved-card agreement');
+assert.equal(legalVersionForPolicy({setupIntentSecurityEnabled:true}),'2026-12-v36','New setup-intent rentals receive the v36 agreement');
+assert.equal(legalModule.agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION).find(document=>document.kind==='cancellation')?.version,'2026-12-v36','Checkout signs the matching v36 cancellation agreement');
+assert.equal(legalModule.agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION).find(document=>document.kind==='deposit-agreement')?.version,'2026-12-v36','Checkout also signs the v36 deposit agreement containing the scaled-cap disclosure');
 assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v28'),'Previously accepted v28 agreements remain recognized');
 assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v29'),'Previously accepted v29 agreements remain recognized after the v30 update');
 assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v30'),'Previously accepted v30 agreements remain recognized after the v31 update');
 assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v31'),'Previously accepted v31 agreements remain recognized after the v32 update');
 assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v32'),'Previously accepted v32 agreements remain recognized after the v33 update');
 assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v33'),'Previously accepted v33 agreements remain recognized after the v34 update');
+assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-11-v34'),'Previously accepted v34 agreements remain recognized after v36');
+assert(legalModule.IMMEDIATE_CLAIM_LEGAL_VERSIONS.includes('2026-12-v35'),'Previously accepted v35 excess-invoice agreements remain recognized after v36');
 assert(legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-11-v28'),'v28 historical agreements retain their own cutoff');
 assert(legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-11-v33'),'Historical v33 agreements keep their strict under-48-hour cutoff');
-assert(!legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-11-v34'),'New v34 agreements put exactly 48 hours in the no-refund/no-credit window');
+assert(!legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-11-v34'),'v34 keeps exactly 48 hours in the no-refund/no-credit window');
+assert(!legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-12-v35'),'v35 preserves the exact-48-hour no-refund/no-credit window');
+assert(!legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-12-v36'),'New v36 agreements preserve the exact-48-hour no-refund/no-credit window');
 assert(!legalModule.LESS_THAN_48_HOUR_CANCELLATION_LEGAL_VERSIONS.includes('2026-11-v32'),'v32 keeps its immutable exact-48-hour no-refund rule');
 assert(archivedV32.cancellation.sections.find(section=>section.h==='Your cancellation').p.includes('48 hours or less before the scheduled London pickup time gives no rental refund'),'v32 historical cancellation terms remain unchanged');
 for(const [kind,heading] of [['terms','Cancellation and refunds'],['rental-terms','Cancellation and refunds'],['rental-agreement','Cancellation and refunds'],['cancellation','Your cancellation']]) {
@@ -402,8 +419,8 @@ const howItWorks=fs.readFileSync(path.join(__dirname,'../src/app/how-it-works/pa
 const chatPolicy=fs.readFileSync(path.join(__dirname,'../convex/chat.ts'),'utf8');
 const gafferPolicy=fs.readFileSync(path.join(__dirname,'../src/components/gaffer/useGafferTools.ts'),'utf8');
 const gafferKnowledge=fs.readFileSync(path.join(__dirname,'../shared/gafferPublicKnowledge.ts'),'utf8');
-assert(guide.includes('companyCancellationForAnyReason')&&guide.includes('Restricted or rejected accounts cannot receive 130% credit')&&!guide.includes('eligible renters'));
-assert(guide.includes('More than 7 days before first item starts')&&guide.includes('7 days or less'));
+assert(guide.includes('companyCancellationForAnyReason')&&guide.includes('Restricted or rejected accounts are not eligible for 130% credit')&&!guide.includes('eligible renters'));
+assert(guide.includes('7+ days before the first item starts')&&guide.includes('7 days or less'));
 assert(guide.includes('Full rental refund')&&guide.includes('Account credit')&&guide.includes('London calendar days'));
 assert(guide.includes('scheduled London pickup')&&guide.includes('cancellationStages.map')&&guide.includes('lg:grid-cols-3'));
 assert(guide.includes('companyCancellationLabel')&&guide.includes('companyCancellationForAnyReason'));
@@ -416,12 +433,19 @@ const bookingMutations=fs.readFileSync(path.join(__dirname,'../convex/bookings.t
 const rentalRequests=fs.readFileSync(path.join(__dirname,'../convex/rentalRequests.ts'),'utf8');
 const cancellationEmail=fs.readFileSync(path.join(__dirname,'../convex/notify.ts'),'utf8');
 assert(bookingMutations.includes('of separately refundable security is being returned to your card')&&bookingMutations.includes('No rental cash refund is issued for the amount converted to credit'),'The renter chat distinguishes a separately returned security amount from rental cash refund during credit-only cancellation');
-assert(cancellationEmail.includes('mode==="no_refund"||mode==="credit"?"Separately refundable security to original payment method"')&&cancellationEmail.includes('No rental cash refund is issued for the amount converted to credit'),'The cancellation email distinguishes a separate security return from rental cash refund during credit-only cancellation');
+assert(cancellationEmail.includes('mode==="no_refund"||mode==="credit"?"Separately refundable security to original payment method"')&&cancellationEmail.includes('No rental cash refund is issued for the amount settled as credit'),'The cancellation email distinguishes a separate security return from rental cash refund during credit-only cancellation');
 assert(renterTools.includes('<RenterCancellationOptions')&&/no rental refund or account credit/i.test(renterCancellationOptions)&&renterCancellationOptions.includes('100% account credit only'),'Renter cancellation UI mounts the shared window card and states no-refund and credit-only outcomes in that card');
 assert(requestApply.includes('No rental refund or account credit')&&requestApply.includes('customerChoice'));
-for(const consumer of [renterTools,requestApply,requestHistory,rentalRequests])
+for(const consumer of [renterCancellationOptions,requestApply,requestHistory,rentalRequests])
  assert(consumer.includes('cancellationTimingBasis'),'Renter, chat and admin cancellation explanations use the shared v21/v22 timing basis');
-assert(adminRentalTools.includes('This starts a team-initiated cancellation') && adminRentalTools.includes('api.checkout.cancelByAdmin'), 'The separate admin cancellation control describes and invokes the team-initiated path rather than the renter policy');
+assert(adminRentalTools.includes('This declined-verification rental follows the renter’s accepted terms') &&
+ adminRentalTools.includes('Choose a card refund, account credit or split below') &&
+ adminRentalTools.includes('together they cannot exceed the eligible rental balance') &&
+ adminRentalTools.includes('Blank = all eligible rental value') && adminRentalTools.includes('choice:adminCancelChoice') &&
+ adminRentalTools.includes('rentalRefundPence:readAdminCancellationPence(adminCancelRefund)') &&
+ adminRentalTools.includes('accountCreditPence:readAdminCancellationPence(adminCancelCredit)') &&
+ adminRentalTools.includes('api.checkout.cancelByAdmin'),
+ 'The admin form distinguishes accepted terms for declined verification from the bounded staff settlement for confirmed rentals');
 assert(gafferKnowledge.includes('more than 48 hours before scheduled pickup, but within seven or fewer London calendar days of the earliest equipment start'));
 assert(gafferKnowledge.includes('If DB Cinema cancels a confirmed rental before pickup for any reason'));
 assert(gafferKnowledge.includes('If equipment is unexpectedly unavailable and DB Cinema cancels before pickup'));
@@ -431,10 +455,11 @@ for(const consumer of [renterTools,requestApply,requestHistory,bookingMutations,
   assert(consumer.includes('isNoRefundWithin48HoursCancellationVersion'),'Renter/admin UI and server request/settlement guards use the shared versioned cancellation predicate');
 for(const copy of [homeProtection,checkoutProtection,chatPolicy,gafferPolicy])assert(!copy.includes('eligible renters'));
 assert(homeProtection.includes('If DB Cinema cancels your confirmed rental before pickup')&&checkoutProtection.includes('If DB Cinema cancels your confirmed rental before pickup')&&chatPolicy.includes('all accounts can receive a refund'));
+assert(homeProtection.includes('href={`/legal/cancellation?version=${encodeURIComponent(version)}`}')&&homeProtection.includes('version={version}'),'The landing protection tile links to the cancellation policy version used for its displayed copy');
 assert(guide.includes('Statutory rights apply'));
 assert(howItWorks.includes('currentLegalVersion()')&&howItWorks.includes('<CancellationPolicyQuickGuide version={cancellationVersion} />'),'How it works displays the policy matching the active agreement version');
 assert(legalPage.includes('const showCancellationGuide = ["cancellation", "terms"].includes(slug)')&&legalPage.includes('...IMMEDIATE_CLAIM_LEGAL_VERSIONS].includes(version)')&&legalPage.includes('showQuickGuide={showCancellationGuide}')&&legalPage.includes('{showCancellationGuide && <CancellationPolicyQuickGuide version={version} />}'), 'The public cancellation route and generic terms page show the version-matched quick guide for active immediate-claim agreements, including v22');
-assert(cancellationExplainer.includes('Full policy wording')&&cancellationExplainer.includes('{section.p}')&&cancellationExplainer.includes('<CancellationPolicyQuickGuide version={version} presentation="editorial" />'),'The dedicated public cancellation explainer preserves the full legal source text and uses the editorial presentation of the shared versioned guide');
+assert(cancellationExplainer.includes('Full policy wording')&&cancellationExplainer.includes('{section.p}')&&cancellationExplainer.includes('<CancellationPolicyQuickGuide version={version} presentation="editorial" termsLink={termsLink} />'),'The dedicated public cancellation explainer preserves the full legal source text and uses the editorial presentation of the shared versioned guide');
 assert(checkoutProtection.includes('showV16RenterPolicy && <CancellationPolicyQuickGuide includeCompanyCancellation={false} version="2026-10-v16" />'));
 assert(checkoutProtection.includes('cancellationPolicySummary(version)')&&checkoutProtection.includes('renterPolicySummary.split(" · ")')&&cancellationPolicySummary('2026-11-v29')?.includes('scheduled pickup'),'Checkout renders each shared-summary option with separate start and pickup clocks');
 const landing=fs.readFileSync(path.join(__dirname,'../src/app/page.tsx'),'utf8');
@@ -452,7 +477,7 @@ assert.match(renderedV22,/48 hours or less before pickup/);
 assert.match(renderedV22,/The seven-day window uses London calendar days/);
 const renderedV23=renderToStaticMarkup(React.createElement(Guide,{version:'2026-11-v23'}));
 const renderedV23Editorial=renderToStaticMarkup(React.createElement(Guide,{version:'2026-11-v23',presentation:'editorial'}));
-assert.match(renderedV23,/7\+ days before first item starts/);
+assert.match(renderedV23,/7\+ days before the first item starts/);
 assert.match(renderedV23,/More than 48 hours before pickup/);
 assert.match(renderedV23,/But fewer than 7 days before the first item starts/);
 assert.match(renderedV23,/48 hours or less before pickup/);
@@ -474,30 +499,41 @@ const renderedV33=renderToStaticMarkup(React.createElement(Guide,{version:'2026-
 const renderedV33Editorial=renderToStaticMarkup(React.createElement(Guide,{version:'2026-11-v33',presentation:'editorial'}));
 const renderedV34=renderToStaticMarkup(React.createElement(Guide,{version:'2026-11-v34'}));
 const renderedV34Editorial=renderToStaticMarkup(React.createElement(Guide,{version:'2026-11-v34',presentation:'editorial'}));
+const visibleWindowHeadings = html => [...html.matchAll(/<h3\b[^>]*data-testid="cancellation-stage-range"[^>]*>([^<]+)<\/h3>/g)].map(([, heading]) => heading);
+for (const version of ['2026-11-v21','2026-11-v23','2026-11-v28','2026-11-v29','2026-11-v33','2026-11-v34','2026-12-v36']) {
+  const panel = renderToStaticMarkup(React.createElement(Guide,{version,presentation:'panel'}));
+  const editorial = renderToStaticMarkup(React.createElement(Guide,{version,presentation:'editorial'}));
+  assert.equal(visibleWindowHeadings(editorial).length,3);
+  assert.deepEqual(visibleWindowHeadings(editorial),visibleWindowHeadings(panel),`Visible cancellation cutoffs agree for ${version}`);
+}
 assert.notEqual(renderedV33,renderedV32,'v33 updates only the policy for newly accepted rentals');
 assert.equal((renderedV34.match(/role="progressbar"/g)||[]).length,3,'The current guide shows one non-additive return-value bar per cancellation window');
 assert.match(renderedV34,/Choose one/,'The full-value alternatives are presented as a mutually exclusive choice');
 assert.equal((renderedV34.match(/Choose one option; refund and credit do not stack/g)||[]).length,1,'The compact panel uses the single explicit choice note shown in its reference');
-assert.doesNotMatch(renderedV34Editorial,/Choose one option; refund and credit do not stack/,'The editorial legal page omits the panel-only choice note');
-assert.match(renderedV34Editorial,/Full refund/,'The editorial legal page retains the signed refund outcomes');
-assert.match(renderedV34Editorial,/>No refund</,'The editorial legal page retains the no-refund outcome');
-assert.match(renderedV34Editorial,/>No account credit</,'The editorial legal page retains the no-credit outcome');
+assert.equal((renderedV34Editorial.match(/role="progressbar"/g)||[]).length,4,'The editorial cancellation page shows a value bar for each renter window and the company guarantee');
+assert.deepEqual([...renderedV34Editorial.matchAll(/aria-valuenow="(\d+)"/g)].map(([,value])=>Number(value)),[100,100,0,100],'The editorial cancellation bars show 100%, 100%, 0%, and the 100% company refund guarantee');
+assert.equal((renderedV34Editorial.match(/Choose one; refund and credit do not stack/g)||[]).length,0,'The editorial card stays concise while full policy wording explains the non-stacking choice');
+assert.match(renderedV34Editorial,/Full refund or 100% account credit/,'The first editorial window shows the accepted refund and credit choices');
+assert.match(renderedV34Editorial,/Full refund or 130% account credit/,'The company guarantee includes its return and credit outcomes');
+assert.match(renderedV34Editorial,/No rental refund or account credit/,'The final editorial window states the accepted no-refund/no-credit outcome');
+assert.equal((renderedV34Editorial.match(/No refund or credit/g)||[]).length,0,'The editorial page avoids a duplicate final-window label');
+assert.doesNotMatch(renderedV34Editorial,/No account credit/,'The final outcome does not repeat the no-credit meaning in a separate line');
 assert.doesNotMatch(renderedV34,/Cash refund<\/span>/,'The guide does not imply that separate cash and credit amounts are both returned');
-assert.match(renderedV33,/7\+ days before first item starts/);
+assert.match(renderedV33,/7\+ days before the first item starts/);
 assert.match(renderedV33,/48 hours or more before pickup/);
 assert.match(renderedV33,/But fewer than 7 days before the first item starts/);
 assert.match(renderedV33,/Less than 48 hours before pickup/);
-assert.match(renderedV33Editorial,/Confirmed rental cancelled before pickup: full refund or 130% account credit\. Restrictions below\./);
-assert.match(renderedV33Editorial,/Restricted or rejected accounts cannot receive 130% credit/);
+assert.doesNotMatch(renderedV33Editorial,/Confirmed rental cancelled before pickup: full refund or 130% account credit\. Restrictions below\./,'The editorial policy avoids repeating the company-cancellation outcome already shown as two clear choices');
+assert.match(renderedV33Editorial,/Restricted or rejected accounts are not eligible for 130% credit/);
 assert.notEqual(renderedV34,renderedV33,'v34 changes only the exact 48-hour cancellation cutoff');
 assert.match(renderedV34,/More than 48 hours before pickup/);
 assert.match(renderedV34,/48 hours or less before pickup/);
 assert.match(renderedV34,/No refund or credit/);
-assert.match(renderedV34Editorial,/Restricted or rejected accounts cannot receive 130% credit/);
+assert.match(renderedV34Editorial,/Restricted or rejected accounts are not eligible for 130% credit/);
 assert.match(renderedV34,/48 hours or less before pickup/,'the v34 renter-facing guide matches the accepted no-refund boundary');
 assert.match(renderedV24,/If DB Cinema cancels/);
-assert.match(renderedV24Editorial,/Confirmed rental cancelled before pickup: full refund or 130% account credit\. Restrictions below\./);
-assert.match(renderedV24Editorial,/Restricted or rejected accounts cannot receive 130% credit/);
+assert.doesNotMatch(renderedV24Editorial,/Confirmed rental cancelled before pickup: full refund or 130% account credit\. Restrictions below\./,'The editorial policy avoids repeating the company-cancellation outcome already shown as two clear choices');
+assert.match(renderedV24Editorial,/Restricted or rejected accounts are not eligible for 130% credit/);
 assert.match(renderedV25,/If DB Cinema cancels/);
 assert.match(renderedV25,/Restricted or rejected accounts cannot receive 130% credit/);
 assert.match(renderedV26,/If DB Cinema cancels/);
@@ -538,4 +574,4 @@ const gafferV34Facts=load('convex/lib/gafferCancellationFacts.ts').gafferCancell
 assert.equal(gafferV34Facts.termsVersion,'2026-11-v34');
 assert.equal(gafferV34Facts.policy,'no_refund','Gaffer rental-specific facts use the current exact-48-hour no-refund/no-credit cutoff');
 assert.equal(gafferV34Facts.timingBasis,'48 hours or less before scheduled pickup');
-console.log('PASS: London cancellation windows, DST, settlement limits, and v16-v34 versioned wording/guide rendering stay aligned.');
+console.log('PASS: London cancellation windows, DST, settlement limits, and v16-v36 versioned wording/guide rendering stay aligned.');

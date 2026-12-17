@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const {load, db, put, setMock, tables} = require('./lib/rentalTestHarness.cjs');
+for (const key of ['REFUNDABLE_DEPOSIT_POLICY_ENABLED','ASSESSMENT_SECURITY_POLICY_ENABLED','CANCELLATION_PROTECTION_POLICY_ENABLED','CARD_HOLD_SECURITY_POLICY_ENABLED','SETUP_INTENT_SECURITY_POLICY_ENABLED']) delete process.env[key];
 const policy = load('shared/rentalSecurity.ts');
 const consent = load('shared/savedCardSecurity.ts');
 const agreement = load('shared/rentalAgreement.ts');
@@ -69,19 +70,79 @@ const actionCtx={runQuery:async(ref,args)=>{
  assert.equal((tables.get('rental_security_charges')??[]).filter(row=>row.requestId===forgedCombined.requestId).length,0,'Rejected combined claims produce no charge');
  assert.deepEqual(policy.securityForPolicy(policy.SETUP_INTENT_SECURITY_POLICY_VERSION,'verify',4000),{deposit:0,hold:0});
  assert.deepEqual([999.99,1000,3999.99,4000].map(policy.setupIntentSecurityLimit),[50,100,100,200]);
+ const scaledPolicy=policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
+ assert.equal(policy.currentRentalSecurityPolicy({SETUP_INTENT_SECURITY_POLICY_ENABLED:'true'}),scaledPolicy,
+   'New SetupIntent rentals use the scaled saved-card allowance policy');
+ assert.deepEqual([999.99,1000,3999.99,4000,4500,8000].map(value=>policy.cardLimitForPolicy(scaledPolicy,value)),
+   [50,100,100,200,250,600],
+   'The allowance follows £50 below £1k, £100 below £4k, then £200 plus £100 per additional £1k continuously');
+ const allowanceCopy=consent.immediateClaimConsentText(250);
+ assert(allowanceCopy.includes('below £1,000 it is £50; from £1,000 to below £4,000 it is £100; at £4,000 it is £200'));
+ assert(allowanceCopy.includes('£4,500 gives £250 and £8,000 gives £600'),'new v36 consent discloses the scaled replacement-value formula and examples');
+ const scaledUnit={...line,qty:2},scaledLimit=policy.cardLimitForPolicy(scaledPolicy,8000);
+ const scaledBase=rental({securityPolicyVersion:scaledPolicy,lineItems:[scaledUnit],savedCardLimit:scaledLimit,
+   replacementValues:[{listingId:line.listingId,unitPence:400000}],
+   savedCardConsentText:consent.immediateClaimConsentText(scaledLimit)});
+ const scaledAgreement={...scaledBase,agreementDocs:load('src/lib/legal.ts').agreementsForSecurityPolicy(scaledPolicy),
+   agreementReplacementValues:[{listingId:line.listingId,unitPence:400000}]};
+ scaledBase.agreementSnapshot=agreement.snapshotAgreement(scaledAgreement,scaledBase.agreementSignedAt,100,0);
+ assert.equal(consent.savedCardRentalValue(scaledBase),8000,'Two £4,000 replacement-value items contribute their full value');
+ assert.equal(consent.assertSavedCardConsent(scaledBase),600,'The signed booking retains the £600 allowance for an £8,000 basket');
+ const staleFlatLimit={...scaledBase,savedCardLimit:200,savedCardConsentText:consent.immediateClaimConsentText(200)};
+ staleFlatLimit.agreementSnapshot=agreement.snapshotAgreement({...scaledAgreement,savedCardLimit:200,
+   savedCardConsentText:staleFlatLimit.savedCardConsentText},scaledBase.agreementSignedAt,100,0);
+ assert.throws(()=>consent.assertSavedCardConsent(staleFlatLimit),/saved-card consent is missing or inconsistent/,
+   'A high-value rental cannot proceed with a stale £200 flat allowance');
  const listing=put('listings',{title:'Canonical camera',active:true,depositAmount:2500,pricing:{daily:100}});
  const bookings=load('convex/bookings.ts');
  const futureStart=Math.floor(Date.now()/86400000)*86400000+7*86400000;
  const createArgs={customerEmail:account.email,customerName:'Card Owner',phone:'  +44 7700 900123  ',billingAddress:'London fixture',fulfilment:'pickup',pickupTime:'10:00',returnTime:'18:00',lineItems:[{...line,listingId:listing._id,start:futureStart,end:futureStart+86400000}],subtotal:100,deliveryFee:0,depositAmount:0,depositHoldAmount:0,total:100,expectedTotalDue:100,currency:'GBP',securityPolicyVersion:policy.SECURITY_POLICY_VERSION,savedCardLimit:250,agreementName:'Card Owner',agreementDocs:AGREEMENTS,securityHoldConsent:true,laterChargeConsent:true,agreementRequestId:'canonical-saved-card-attempt-001'};
  createArgs.checkoutPhotoCapabilityHash=require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},account.email).capabilityHash;
+ delete process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED;
+ await assert.rejects(bookings.createPending.handler(ctx,createArgs),/security terms changed/,
+   'a stale baseline policy cannot start a new rental when the default policy is v3');
+ process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED='false';
  await assert.rejects(bookings.createPending.handler(ctx,{...createArgs,savedCardLimit:251}),/limit/);
  const created=await bookings.createPending.handler(ctx,createArgs),canonical=await db.get(created.bookingId);
  assert.equal(canonical.guestPhone,'+44 7700 900123');assert.equal(JSON.parse(canonical.agreementSnapshot).particulars.phone,'+44 7700 900123');
  assert.equal(canonical.depositAmount,0);assert.equal(canonical.depositHoldAmount,0);assert.equal(canonical.savedCardLimit,250);assert.equal(JSON.parse(canonical.agreementSnapshot).particulars.savedCardConsent,consent.savedCardConsentText(250));
+ // The saved-card allowance scales from all booked equipment even when the
+ // items are scheduled on separate dates. The peak overlap remains the value
+ // used by the distinct card-hold policy.
+ process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED='true';
+ const staggeredItems=[
+   put('listings',{title:'Staggered FX3',active:true,depositAmount:6400,pricing:{daily:100},components:[]}),
+   put('listings',{title:'Staggered sound kit',active:true,depositAmount:700,pricing:{daily:100},components:[]}),
+   put('listings',{title:'Staggered media',active:true,depositAmount:200,pricing:{daily:100},components:[]}),
+ ];
+ const staggeredPolicy=policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION;
+ const staggeredStart=futureStart+30*86400000;
+ const staggeredArgs={...createArgs,customerEmail:'staggered-card-owner@example.invalid',customerName:'Staggered Owner',agreementName:'Staggered Owner',
+   agreementRequestId:'staggered-card-allowance-001',securityPolicyVersion:staggeredPolicy,savedCardLimit:530,
+   agreementDocs:load('src/lib/legal.ts').agreementsForSecurityPolicy(staggeredPolicy),
+   lineItems:staggeredItems.map((item,index)=>({...line,listingId:item._id,title:item.title,start:staggeredStart+index*86400000,end:staggeredStart+(index+1)*86400000})),
+   subtotal:300,total:300,expectedTotalDue:300};
+ staggeredArgs.checkoutPhotoCapabilityHash=require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},staggeredArgs.customerEmail).capabilityHash;
+ const staggeredCreated=await bookings.createPending.handler(ctx,staggeredArgs),staggeredBooking=await db.get(staggeredCreated.bookingId);
+ assert.equal(staggeredBooking.savedCardLimit,530,'createPending uses £7,300 total replacement value rather than £6,400 peak overlap');
+ assert.equal(consent.savedCardRentalValue(staggeredBooking),7300,'the retained basket value includes all three dates');
+ assert.equal(consent.assertSavedCardConsent(staggeredBooking),530,'the persisted consent validates for the full staggered basket');
+ delete process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED;
  const setup=rental(),setupLegal=load('src/lib/legal.ts'),setupPolicy=policy.SETUP_INTENT_SECURITY_POLICY_VERSION,setupLimit=50,setupConsent=consent.setupIntentConsentText(setupLimit),setupDocs=setupLegal.agreementsForSecurityPolicy(setupPolicy),setupSigned=Date.now()-10*86400000;
  const setupAcceptance={...setup,securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,securityHoldConsent:true,laterChargeConsent:true};
  await db.patch(setup._id,{securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,agreementSignedAt:setupSigned,laterChargeConsentAt:setupSigned,agreementSnapshot:agreement.snapshotAgreement(setupAcceptance,setupSigned,100,0),depositAmount:0,depositHoldAmount:0});
  assert.equal(consent.assertSavedCardConsent(setup),setupLimit);consent.assertSavedCardCollection(setup);
+ const recoveryJobs=[];
+ const cardState=load('convex/savedCardState.ts');
+ const cardContext={...ctx,scheduler:{runAfter:async (...args)=>recoveryJobs.push(args)}};
+ const recovered=rental();
+ await db.patch(recovered._id,{securityPolicyVersion:setupPolicy,savedCardLimit:setupLimit,savedCardConsentText:setupConsent,agreementDocs:setupDocs,agreementSignedAt:setupSigned,laterChargeConsentAt:setupSigned,agreementSnapshot:agreement.snapshotAgreement(setupAcceptance,setupSigned,100,0),depositAmount:0,depositHoldAmount:0,status:'pending_verification',returnDecision:undefined,cancellationDecision:undefined,checkoutPaidAt:Date.now(),stripeCheckoutSessionId:'cs_recovered',savedCardStatus:'needs_setup',verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
+ const cardArgs={bookingId:recovered._id,sessionId:'cs_recovered',customerId:'cus_recovered',paymentMethodId:'pm_recovered'};
+ assert.equal(await cardState.save.handler(cardContext,{...cardArgs,sessionId:'cs_foreign'}),false);
+ assert.equal(await cardState.save.handler(cardContext,cardArgs),true);
+ assert.equal(await cardState.save.handler(cardContext,cardArgs),true);
+ assert.deepEqual(recoveryJobs,[[0,'checkout.confirmAfterVerification',{bookingId:recovered._id,attempt:1}]],'The first exact card recovery wakes guarded confirmation once');
+ assert.equal(recovered.status,'pending_verification','Card recovery itself never confirms a rental');
  await assert.rejects(state.prepare.handler(ctx,{token:owner,bookingId:setup._id,requestId:'setup-claim-no-basis-0001',kind:'damage',amount:20,reason:'Permanent damage with repair evidence.'}),/Choose the recorded loss or severe cosmetic-damage basis/);
  const setupDamage=await prepare(setup,'damage',20,'setup-damage-0001','severe_cosmetic_damage'),setupLate=await prepare(setup,'late',30,'setup-late-0001');
  assert.equal((await db.get(setupDamage)).claimBasis,'severe_cosmetic_damage');assert.equal(setup.savedCardChargeReservedPence,5000);
@@ -196,7 +257,15 @@ const actionCtx={runQuery:async(ref,args)=>{
  const legal=load('shared/legalDocuments.ts');assert.equal(legal.RENTAL_DRAFT_RELEASE_READY,true);const terms=JSON.stringify(legal.LEGAL_DOCS.terms);
  assert.match(terms,/£100 per rental/);assert.match(terms,/actually incurred and evidenced/);assert.match(terms,/age, condition and depreciation/);assert.match(terms,/separate payment approval/);
  const checkout=fs.readFileSync('src/app/checkout/page.tsx','utf8');
- assert(checkout.includes("DB may choose whether and how much to claim for an evidenced amount actually due. Before one card attempt, we send a final itemised invoice with the damage or repair/replacement description, calculation and evidence."),'Checkout permits only a supported claim and sends its itemised invoice and evidence before the one card attempt');
+ assert(checkout.includes("I agree to all terms and conditions above. I have read them.") && checkout.includes("agree to use my uploaded photo on my profile and in chat after email verification"),'Checkout keeps the consolidated agreement checkbox and discloses profile photo consent');
+ assert.doesNotMatch(checkout,/I authorise DB Cinema to save my card for one off-session payment attempt/,'The detailed saved-card authorization is not duplicated as long checkout copy');
+ const currentCheckoutAgreements=load('shared/legal-history/2026-12-v35.ts').default;
+ const futureClaimTerms=currentCheckoutAgreements['deposit-agreement'].sections.find(section=>section.h==='2. Future-claim ceiling and permitted reasons')?.p ?? '';
+ const collectionTerms=currentCheckoutAgreements['deposit-agreement'].sections.find(section=>section.h==='3. Notice and one collection attempt')?.p ?? '';
+ assert.match(futureClaimTerms,/£50 below £1,000[\s\S]*£100 from £1,000 to below £4,000[\s\S]*£200 at £4,000/,'The linked current agreement states the equipment-value ceiling');
+ assert.match(futureClaimTerms,/increases continuously by £100 for each additional £1,000[\s\S]*calculated proportionally to the penny/,'The linked current agreement explains the scaled cap');
+ assert.match(futureClaimTerms,/late-return charges and material, permanent cosmetic damage or loss/,'The linked current agreement defines permitted claim categories');
+ assert.match(collectionTerms,/one off-session collection attempt[\s\S]*30 days after the recorded return/,'The linked current agreement describes the single collection attempt and timing');
  const historicSecurityTerms=JSON.stringify(legal.LEGAL_ARCHIVE['2026-11-v20']);
  assert.match(historicSecurityTerms,/allow at least seven days to query or dispute/,'Historic signed agreements retain their original query period');
  assert.doesNotMatch(JSON.stringify(legal.LEGAL_DOCS),/allow at least seven days to query or dispute/,'Current agreements use the latest approved collection wording');
@@ -207,5 +276,5 @@ const actionCtx={runQuery:async(ref,args)=>{
  bankMode='paid';await notified(setupDamage);await db.patch(setupDamage,{collectAfter:Date.now()-1});const beforeSetupCharge=createCalls;assert.equal((await actions.collect.handler(actionCtx,{token:owner,id:setupDamage})).status,'paid');assert.equal(createCalls,beforeSetupCharge+1);assert.equal(setup.savedCardChargePaidPence,2000,'The SetupIntent-policy consent can support the later off-session claim after the notice window.');
  assert(!consent.savedCardConsentText(250).includes('administration'));assert(!fs.readFileSync('src/app/checkout/page.tsx','utf8').includes('£100 damage'));
  assert.deepEqual(legal.LEGAL_ARCHIVE['2026-10-v12'],load('shared/legal-history/2026-10-v12.ts').default);
- console.log('PASS saved-card security: no upfront security, canonical 10%, historic holds, exact consent, ownership, seven-day delivery grace, combined cap/replay, dispute acceptance, bank receipts, refund/reversal without allowance reuse, unknown outcome safety, no background refund and terms-only fair £100 administration.');
+ console.log('PASS saved-card security: no upfront security, total-value allowance across staggered dates, peak-value holds, historic terms, exact consent, ownership, seven-day invoice due date, combined cap/replay, dispute acceptance, bank receipts, refund/reversal without allowance reuse, unknown outcome safety and no background refund.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

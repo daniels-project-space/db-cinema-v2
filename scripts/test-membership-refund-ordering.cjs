@@ -61,7 +61,7 @@ function addPaidInvoice(key) {
   const invoiceId = `in_${key}`;
   const paymentId = `pi_${key}`;
   const invoice = {
-    id: invoiceId, status: 'paid', amount_paid: 1900, billing_reason: 'subscription_cycle',
+    id: invoiceId, status: 'paid', paid_out_of_band: false, amount_paid: 1900, billing_reason: 'subscription_cycle',
     currency: 'gbp', customer: subscription.customer,
     parent: { subscription_details: { subscription: subscription.id } },
   };
@@ -100,6 +100,16 @@ function assertFullyReversed(invoiceId, message) {
   await checkout.reconcileFullyRefundedMembership(ctx, paidFirst.refund);
   await checkout.grantStripeMembershipInvoice(ctx, paidFirst.invoice, subscription);
   assertFullyReversed(paidFirst.invoice.id, 'refund and paid-invoice replays do not duplicate or restore credit');
+
+  const linkedSubscriptionId = account.stripeSubscriptionId;
+  account.stripeSubscriptionId = undefined;
+  const manualInvoice = addPaidInvoice('manual_out_of_band');
+  manualInvoice.invoice.paid_out_of_band = true;
+  await checkout.reconcileFullyRefundedMembership(ctx, manualInvoice.refund);
+  assert.equal(account.stripeSubscriptionId, undefined, 'an out-of-band paid invoice cannot link an unbound Stripe subscription');
+  assert.equal(tables.get('membership_credit_grants').some(row => row.invoiceId === manualInvoice.invoice.id), false,
+    'an out-of-band invoice cannot mint membership credit even when later fully refunded');
+  account.stripeSubscriptionId = linkedSubscriptionId;
 
   const wrongCustomerRefund = addPaidInvoice('wrong_customer_refund');
   account.stripeCustomerId = 'cus_wrong';

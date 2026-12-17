@@ -12,6 +12,11 @@ export function londonDateIso(at: Date = new Date()): string {
   return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
+export function londonCalendarMonth(at: Date = new Date()): Date {
+  const [year, month] = londonDateIso(at).split("-").map(Number);
+  return new Date(year, month - 1, 1);
+}
+
 export function isCalendarDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = Date.parse(`${value}T00:00:00Z`);

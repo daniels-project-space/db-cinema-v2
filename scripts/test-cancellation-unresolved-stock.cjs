@@ -8,14 +8,19 @@ const amendment=put('booking_change_requests',{bookingId:booking._id,type:'exten
 const hold=put('reservations',{bookingId:booking._id,extensionRequestId:amendment._id,source:'site',status:'hold'});
 const args={bookingId:booking._id,accountId:account._id,mode:'none',refundAmount:0,creditAmount:0,currency:'GBP'};
 (async()=>{
+ const alert=put('admin_notifications',{eventKey:`checkout-local-stock-review:${booking._id}`,kind:'checkout_failure',bookingId:booking._id,title:'Paid rental needs stock review',read:false});
+ const separateAlert=put('admin_notifications',{eventKey:`cancellation-payment-review:${booking._id}`,kind:'checkout_failure',bookingId:booking._id,title:'Payment needs review',read:false});
  await assert.rejects(bookings._finalizeCancellation.handler(ctx,args),/unresolved.*inventory/i);
  await assert.rejects(bookings.prepareCancellation.handler(ctx,{bookingId:booking._id,expectedAccountId:account._id}),/unresolved.*inventory/i);
  assert.equal(booking.status,'confirmed');assert.equal(booking.cancellationDecision,undefined);assert.equal(hold.status,'hold');
+ assert.equal(alert.read,false,'The stock warning remains until cancellation actually completes');
  await db.patch(amendment._id,{status:'expired'});
  const baseHold=put('reservations',{bookingId:booking._id,source:'site',status:'hold'});
  const returned=put('reservations',{bookingId:booking._id,source:'site',status:'returned'});
  await bookings._finalizeCancellation.handler(ctx,args);
  assert.equal(booking.status,'cancelled');assert.equal(await db.get(baseHold._id),null);
+ assert.equal(alert.read,true,'Cancellation resolves the checkout stock incident');
+ assert.equal(separateAlert.read,false,'Payment reconciliation warnings remain independent');
  assert.equal((await db.get(hold._id)).status,'hold','A separate terminal amendment record is left to its own cleanup');
  assert.equal(returned.status,'returned','Cancellation does not rewrite previously returned stock history');
  console.log('PASS cancellation fences unresolved amendment stock before freezing or finalizing; no provider calls.');

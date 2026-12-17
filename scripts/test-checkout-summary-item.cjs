@@ -26,10 +26,11 @@ const render = (overrides = {}) => renderToStaticMarkup(React.createElement(Chec
 const html = render();
 assert.match(html, /real-fx3\.jpg/);
 assert.match(html, /Sony FX3/);
-assert.match(html, /6 Nov 2026 – 7 Nov 2026/);
+assert.match(html, /6\s*[–-]\s*7 Nov 2026/);
 assert.match(html, /£123\.00/);
 assert.doesNotMatch(html, /fallback\.jpg[^]*<img/, "fallbacks do not appear as independent listing images");
 assert.match(render({ start: "2026-11-06", end: "2026-11-06" }), /6 Nov 2026/);
+assert.match(render({ start: "2026-11-30", end: "2026-12-01" }), /30 Nov\s*[–-]\s*1 Dec 2026/);
 assert.doesNotMatch(render({ start: "2026-02-30" }), /30 Feb|Invalid Date/);
 assert.match(render({ heroImage: null, imageSources: [] }), /Listing photo unavailable/);
 console.log("PASS checkout summary renders real basket data and leaves invalid dates unset");

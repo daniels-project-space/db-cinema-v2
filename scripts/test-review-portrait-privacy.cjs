@@ -8,15 +8,15 @@ put("verification_documents", { accountId: privateAccount._id, bookingId: "booki
 put("reviews", { source: "native", published: true, author: "Portrait fixture", authorAccountId: privateAccount._id, authorImage: "https://storage.test/private-selfie-fixture", authorImagePublic: true, rating: 5, text: "Synthetic review with private portrait metadata.", date: Date.now() });
 
 const optedInAccount = put("accounts", { email: "avatar-review@test.invalid", name: "Avatar fixture", avatarStorageId: "uploaded-avatar-fixture", avatarOwnedStorageId: "uploaded-avatar-fixture" });
-put("reviews", { source: "native", published: true, author: "Avatar fixture", authorAccountId: optedInAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review with an opted-in uploaded avatar.", date: Date.now() + 1 });
+put("reviews", { source: "native", published: true, author: "Avatar fixture", authorAccountId: optedInAccount._id, authorImagePublic: true, authorImageStorageId: "uploaded-avatar-fixture", rating: 5, text: "Synthetic review with an opted-in uploaded avatar.", date: Date.now() + 1 });
 
 const removedGoogleAccount = put("accounts", { email: "removed-google-review@test.invalid", name: "Removed Google fixture", googleAvatarUrl: "https://profiles.test/revoked.jpg", googleAvatarRemoved: true });
 put("reviews", { source: "native", published: true, author: "Removed Google fixture", authorAccountId: removedGoogleAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review after the renter removed their Google photo.", date: Date.now() + 2 });
 
 const brokenAccount = put("accounts", { email: "broken-avatar@test.invalid", name: "Broken avatar fixture", avatarStorageId: "broken-avatar-fixture", avatarOwnedStorageId: "broken-avatar-fixture" });
-put("reviews", { source: "native", published: true, author: "Broken avatar fixture", authorAccountId: brokenAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review with an inaccessible avatar.", date: Date.now() + 3 });
+put("reviews", { source: "native", published: true, author: "Broken avatar fixture", authorAccountId: brokenAccount._id, authorImagePublic: true, authorImageStorageId: "broken-avatar-fixture", rating: 5, text: "Synthetic review with an inaccessible avatar.", date: Date.now() + 3 });
 const fallbackAccount = put("accounts", { email: "fallback-avatar@test.invalid", name: "Fallback avatar fixture", avatarStorageId: "broken-avatar-fixture", avatarOwnedStorageId: "broken-avatar-fixture", googleAvatarUrl: "https://profiles.test/allowed.jpg" });
-put("reviews", { source: "native", published: true, author: "Fallback avatar fixture", authorAccountId: fallbackAccount._id, authorImagePublic: true, rating: 5, text: "Synthetic review with an allowed alternative photo.", date: Date.now() + 4 });
+put("reviews", { source: "native", published: true, author: "Fallback avatar fixture", authorAccountId: fallbackAccount._id, authorImagePublic: true, authorImageStorageId: "broken-avatar-fixture", rating: 5, text: "Synthetic review with an allowed alternative photo.", date: Date.now() + 4 });
 put("reviews", { source: "native", published: true, author: "Private fallback fixture", authorAccountId: fallbackAccount._id, authorImagePublic: false, rating: 5, text: "Synthetic review without public photo consent.", date: Date.now() + 5 });
 
 const guardedDb = {
@@ -45,7 +45,7 @@ const ctx = { db: guardedDb, storage: { getUrl: async (id) => { if (id === "brok
     const brokenReview = result.find((review) => review.author === "Broken avatar fixture");
     assert(brokenReview, `${name} remains available when an avatar cannot be loaded`);
     assert.equal(brokenReview.authorImage, null, `${name} omits the inaccessible avatar`);
-    assert.equal(result.find((review) => review.author === "Fallback avatar fixture")?.authorImage, "https://profiles.test/allowed.jpg", `${name} can fall back to the permitted Google photo`);
+    assert.equal(result.find((review) => review.author === "Fallback avatar fixture")?.authorImage, null, `${name} does not substitute a Google photo when no renter-uploaded profile image is available`);
     assert.equal(result.find((review) => review.author === "Private fallback fixture")?.authorImage, null, `${name} never uses a fallback without review photo consent`);
   }
   console.log("PASS review portrait privacy: verification archive images stay private; explicitly opted-in owned avatars remain supported");

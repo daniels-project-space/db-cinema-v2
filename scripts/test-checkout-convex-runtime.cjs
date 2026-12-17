@@ -5,7 +5,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
-const { randomUUID } = require("node:crypto");
+const { randomBytes, randomUUID } = require("node:crypto");
 const { ConvexHttpClient } = require("convex/browser");
 const { makeFunctionReference } = require("convex/server");
 const { copySourceSnapshot, digestEntries, sourceEntries } = require("./lib/stockHarnessProvenance.cjs");
@@ -16,13 +16,17 @@ const root = path.resolve(__dirname, "..");
 const run = promisify(execFile);
 const expectConfigurationRejection = process.argv.includes("--stripe-sandbox-guard");
 const hosted = process.argv.includes("--stripe-hosted") || expectConfigurationRejection;
+const offline = process.env.DBC_CHECKOUT_OFFLINE === "1";
+const browserOnlyFiles = ["next.config.ts", "next-env.d.ts", "postcss.config.mjs", "public", "scripts/lib/localCheckoutDateBrowser.cjs", "scripts/test-membership-browser.cjs"];
 const fixture = `
-import { mutation, query } from "./_generated/server";
+import { action, mutation, query } from "./_generated/server";
+import { internal } from "./_generated/api";
 import { v } from "convex/values";
 export const seed = mutation({
   args: {},
   handler: async (ctx) => {
     await ctx.db.insert("settings", { acceptingOrders: true, deliveryMarginPct: 0 });
+    await ctx.db.insert("normalized_account_email_migrations", { key: "accounts-v1", cursor: null, complete: true, updatedAt: Date.now() });
     const inventoryUnitId = await ctx.db.insert("inventory_units", {
       sku: "synthetic-camera", name: "Synthetic camera", active: true, quantityOwned: 3, replacementCost: 800
       ${hosted ? ', rmv2ItemId: "synthetic-camera"' : ''}
@@ -58,6 +62,7 @@ export const hostedPayment = query({
     const holds = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", booking._id)).take(20);
     const paidEmails = await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q => q.eq("bookingId", booking._id).eq("kind", "paid_verification")).take(3);
     return {
+      bookingId: booking._id,
       status: booking.status,
       checkoutPaid: !!booking.checkoutPaidAt,
       hasHeldStock: holds.some(hold => hold.status === "hold" && hold.holdExpiresAt === undefined),
@@ -68,11 +73,64 @@ export const hostedPayment = query({
     };
   },
 });
+export const guestPhotoState = query({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => {
+    const booking = await ctx.db.get(bookingId);
+    const account = booking?.accountId ? await ctx.db.get(booking.accountId) : null;
+    const photo = await ctx.db.query("checkout_profile_photos").withIndex("by_booking", q => q.eq("bookingId", bookingId)).unique();
+    return { staged: !!photo, hasAvatar: !!account?.avatarStorageId };
+  },
+});
+export const guestMailState = query({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => {
+    const row = await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q => q.eq("bookingId", bookingId).eq("kind", "paid_verification")).first();
+    return row && { state: row.state, attempts: row.attempts, transport: row.transport, prepared: !!row.payloadStorageId };
+  },
+});
+export const advanceBasketFixture = mutation({
+  args: { id: v.id("checkout_recoveries"), expectedStage: v.union(v.literal("day_one"), v.literal("week_one")) },
+  handler: async (ctx, { id, expectedStage }) => {
+    const row = await ctx.db.get(id);
+    if (!row || row.state !== "waiting" || row.leaseUntil || row.followupStage !== expectedStage)
+      throw Error("No eligible synthetic basket reminder");
+    const expectedDelay = (expectedStage === "day_one" ? 1 : 7) * 86400000;
+    if (row.dueAt - row.updatedAt !== expectedDelay) throw Error("Unexpected interval on the real worker's reminder record");
+    const shift = Math.max(0, row.dueAt - Date.now() + 1000);
+    await ctx.db.patch(id, {
+      updatedAt: row.updatedAt - shift,
+      dueAt: row.dueAt - shift,
+      ...(row.deliveredAt === undefined ? {} : { deliveredAt: row.deliveredAt - shift }),
+    });
+  },
+});
+export const processBasketFixture = action({
+  args: {},
+  handler: async (ctx): Promise<{ sent: number }> => ctx.runAction(internal.checkoutRecoveryMail.processDue, {}),
+});
+export const signedCheckout = query({
+  args: { sessionId: v.string() },
+  handler: async (ctx, { sessionId }) => {
+    const booking = (await ctx.db.query("bookings").take(4)).find(row => row.stripeCheckoutSessionId === sessionId);
+    return booking ? {
+      acceptedAt: booking.agreementSignedAt,
+      savedCardConsentAt: booking.laterChargeConsentAt,
+      securityConsentAt: booking.securityHoldConsentAt,
+      documents: booking.agreementDocs,
+      snapshot: booking.agreementSnapshot,
+    } : null;
+  },
+});
 export const seedStockSnapshot = mutation({
   args: {},
   handler: async (ctx) => {
     const checkedAt = Date.now();
-    return ctx.db.insert("rmv2_sync_state", { key: "shared-stock-v1", status: "ok", lastSyncedAt: checkedAt, cursor: JSON.stringify({ checkedAt }) });
+    const key = "shared-stock-v1";
+    const existing = await ctx.db.query("rmv2_sync_state").withIndex("by_key", q => q.eq("key", key)).unique();
+    const state = { key, status: "ok" as const, lastSyncedAt: checkedAt, cursor: JSON.stringify({ checkedAt }) };
+    if (existing) return ctx.db.patch(existing._id, state);
+    return ctx.db.insert("rmv2_sync_state", state);
   },
 });
 export const seedCheckoutAccount = mutation({
@@ -86,7 +144,7 @@ export const seedCheckoutAccount = mutation({
       address: "3 Fixture Street, London SW1A 2AA",
     };
     const accountId = await ctx.db.insert("accounts", {
-      ...profile, createdAt: now, emailVerifiedAt: now, referralCode: "DBC-LOCALCHECKOUT",
+      ...profile, normalizedEmail: profile.email, createdAt: now, emailVerifiedAt: now, referralCode: "DBC-LOCALCHECKOUT",
     });
     const token = "local-checkout-fixture-session";
     await ctx.db.insert("sessions", { token, accountId, createdAt: now, expiresAt: now + 86_400_000 });
@@ -104,9 +162,15 @@ export const seedCheckoutCredit = mutation({
 `;
 
 async function main() {
+  if (offline) {
+    assert(!hosted, "Hosted Stripe must run separately with an explicitly configured disposable sandbox");
+    assert(process.platform === "linux" && fs.readlinkSync("/proc/self/ns/net") !== fs.readlinkSync("/proc/1/ns/net"),
+      "Offline checkout requires a separate Linux network namespace");
+  }
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-checkout-convex-"));
   let localBackend;
   let hostedStripe;
+  let backendOutput = "";
   const stop = async () => {
     if (localBackend?.pid && localBackend.exitCode === null && localBackend.signalCode === null) {
       try { process.kill(-localBackend.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
@@ -122,6 +186,18 @@ async function main() {
   }
   try {
     console.log("CHECKOUT SOURCE", copySourceSnapshot(root, workspace));
+    if (process.argv.includes("--browser") && !hosted) {
+      const before = digestEntries(root, browserOnlyFiles);
+      for (const entry of browserOnlyFiles) {
+        const target = path.join(workspace, entry);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.cpSync(path.join(root, entry), target, { recursive: true });
+      }
+      assert.equal(digestEntries(workspace, browserOnlyFiles), before, "Checkout browser inputs changed while copying");
+      assert.equal(digestEntries(root, browserOnlyFiles), before, "Checkout browser inputs changed during snapshot creation");
+      assert.equal(digestEntries(root, sourceEntries), digestEntries(workspace, sourceEntries), "Checkout source changed while copying browser inputs");
+      console.log("CHECKOUT BROWSER INPUTS", before);
+    }
     fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
     fs.rmSync(path.join(workspace, "convex", "crons.ts"));
     fs.writeFileSync(path.join(workspace, "convex", "checkout_runtime_fixture.ts"), fixture);
@@ -135,10 +211,35 @@ async function main() {
       CONVEX_AGENT_MODE: "anonymous",
     };
     const cli = path.join(root, "node_modules", ".bin", "convex");
-    const args = ["dev", "--typecheck", "disable", "--codegen", "disable", "--tail-logs", "disable"];
+    const args = ["dev", "--typecheck", "disable", "--codegen", "disable", "--tail-logs", hosted ? "always" : "disable"];
+    const backendCache = path.join(os.homedir(), ".cache", "convex", "binaries");
+    const cachedBackend = fs.existsSync(backendCache) && fs.readdirSync(backendCache).sort().reverse().find(name =>
+      /^precompiled-[\w.-]+$/.test(name) && fs.existsSync(path.join(backendCache, name, "convex-local-backend")));
+    if (offline) {
+      assert(cachedBackend, "Offline checkout requires a cached local Convex backend");
+      const versionStub = path.join(workspace, "convex-version-stub.cjs");
+      fs.writeFileSync(versionStub, `
+const fetchOriginal = globalThis.fetch;
+globalThis.fetch = (input, ...args) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (url.href === "https://version.convex.dev/v1/local_backend_version") {
+    return Promise.resolve(Response.json({version:${JSON.stringify(cachedBackend)}}));
+  }
+  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1") {
+    return Promise.reject(Error("External fetch blocked by checkout fixture"));
+  }
+  return fetchOriginal(input, ...args);
+};
+`);
+      env.NODE_OPTIONS = `--require=${versionStub}`;
+      args.push("--local-backend-version", cachedBackend);
+    }
     localBackend = spawn(cli, args, { cwd: workspace, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
-    for (const stream of [localBackend.stdout, localBackend.stderr]) stream.on("data", data => { output += data; });
+    for (const stream of [localBackend.stdout, localBackend.stderr]) stream.on("data", data => {
+      output += data;
+      if (hosted) backendOutput = (backendOutput + data.toString()).slice(-40_000);
+    });
     for (let attempt = 0; attempt < 180 && !output.includes("Convex functions ready!") && !output.includes("✘ [ERROR]") && localBackend.exitCode === null; attempt++) await delay(1000);
     const endpoint = output.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
     assert(endpoint && output.includes("Convex functions ready!") && fs.existsSync(path.join(workspace, ".convex", "local", "default", "config.json")), output.slice(-3000));
@@ -176,7 +277,12 @@ async function main() {
     await set("RMV2_WEBHOOK_URL", "https://checkout-fixture.convex.site/dbcinema/booking-sync");
     await set("SHARED_STOCK_WEBSITE_SECRET", "synthetic-stock-secret-12345678901234567890");
     await set("INVOICE_SECRET", "synthetic-invoice-secret-12345678901234567890");
+    assert.equal((await settings()).checkoutEnabled, true, "Standalone checkout need not be paused by the rental reply route");
+    assert.equal((await settings()).rentalCheckoutEnabled, false, "Missing reply route pauses rental checkout even when Manager is ready");
+    await assert.rejects(quote(pickup), error => error?.data?.code === "CHECKOUT_PAUSED");
+    await set("INBOUND_REPLY_ADDRESS", "gaffer@example.invalid");
     assert.equal((await settings()).rentalCheckoutEnabled, true);
+    assert.equal((await settings()).rentalPaymentReady, false, "Missing provider configuration blocks payment without turning off live pricing");
     const baseline = await quote(pickup);
     assert.equal(baseline.subtotal, 50, "Quote reprices the zero-price browser line from stored inventory");
     assert.equal(typeof baseline.quoteProof, "string", "Pickup receives a signed proof");
@@ -287,6 +393,22 @@ async function main() {
     await assert.rejects(pay(payment), error => error?.data?.code === "VERIFICATION_UNAVAILABLE" &&
       /automatic identity and address verification is being configured/i.test(error.data.message));
     assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0, stagedPhotos: 0 });
+    if (offline && !process.argv.includes("--browser")) {
+      for (const [name, value] of Object.entries({
+        DIDIT_API_KEY: "synthetic", DIDIT_WORKFLOW_ID: "synthetic", DIDIT_WEBHOOK_SECRET: "synthetic",
+        DIDIT_APPLICATION_ID: "synthetic", DIDIT_ENVIRONMENT: "sandbox",
+        STRIPE_SECRET_KEY: "sk_test_synthetic", STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_synthetic",
+        STRIPE_WEBHOOK_SECRET: "whsec_synthetic", BUSINESS_LEGAL_NAME: "Synthetic Supplier",
+        BUSINESS_INVOICE_ADDRESS: "Synthetic Address", RESEND_API_KEY: "synthetic",
+        RESEND_FROM: "DB Cinema Rentals <info@dbcinemarentals.com>", APP_URL: "https://checkout.fixture.invalid/wrong/base",
+      })) await set(name, value);
+      assert.equal((await settings()).rentalCheckoutEnabled, true, "Invalid receipt origin leaves pricing available");
+      assert.equal((await settings()).rentalPaymentReady, false, "Invalid receipt origin disables payment readiness");
+      await assert.rejects(pay(payment), error => error?.data?.code === "RENTAL_CONFIRMATION_UNAVAILABLE");
+      assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0, stagedPhotos: 0 });
+      await set("APP_URL", "http://127.0.0.1:41209");
+      assert.equal((await settings()).rentalPaymentReady, true, "A sandbox can use an explicit local checkout relay");
+    }
     if (process.argv.includes("--browser") || hosted) {
       await set("SETUP_INTENT_SECURITY_POLICY_ENABLED", "true");
       assert.equal((await settings()).setupIntentSecurityEnabled, true);
@@ -303,9 +425,36 @@ async function main() {
       if (hosted) {
         hostedStripe = await startHostedStripe(site, setSecret, set, { expectConfigurationRejection });
         await set("APP_URL", hostedStripe.origin);
+        if (!expectConfigurationRejection) {
+          await set("CHECKOUT_RECOVERY_ENABLED", "true");
+          const saveBasket = makeFunctionReference("checkoutRecovery:sync");
+          const lines = [{ listingId, start, end: start, qty: 1 }];
+          const id = await client.mutation(saveBasket, { token: signedIn.token, lines, emailFollowupConsent: true });
+          assert(id, "Authenticated basket opt-in must create a reminder record");
+          const runReminders = () => client.action(fixtureRef("processBasketFixture"), {});
+          assert.equal((await runReminders()).sent, 0, "No email should be sent immediately after opt-in");
+          await client.mutation(fixtureRef("advanceBasketFixture"), { id, expectedStage: "day_one" });
+          assert.equal((await runReminders()).sent, 1);
+          assert.equal((await runReminders()).sent, 0, "The day-one send cannot replay");
+          const [first] = hostedStripe.mailFor(signedIn.email);
+          assert.match(first.subject, /kit is still saved/i);
+          assert.match(first.html, /equipment is not reserved/i);
+          assert(first.html.includes(`${hostedStripe.origin}/plan?recovery=${id}`));
+          assert.doesNotMatch(first.html, /DBC10OFF/i);
+          const savedBasket = await client.query(makeFunctionReference("checkoutRecovery:resume"), { token: signedIn.token, id });
+          assert.equal(savedBasket.cartLines[0].listingId, listingId);
+          await client.mutation(fixtureRef("advanceBasketFixture"), { id, expectedStage: "week_one" });
+          assert.equal((await runReminders()).sent, 1);
+          assert.equal((await runReminders()).sent, 0, "The week-one send cannot replay");
+          const reminders = hostedStripe.mailFor(signedIn.email);
+          assert.equal(reminders.length, 2);
+          assert.match(reminders[1].html, /DBC10OFF/);
+          assert(reminders[1].html.includes(`${hostedStripe.origin}/plan?recovery=${id}`));
+          console.log("PASS real Convex basket worker dispatched two opt-in reminders to the local mail relay, with the coupon only in week one and an owned saved-kit link.");
+        }
         const { load } = require("./lib/rentalTestHarness.cjs");
         const { agreementsForSecurityPolicy } = load("src/lib/legal.ts");
-        const { DELIVERY_TERMS_VERSION } = load("shared/rentalAgreement.ts");
+        const { DELIVERY_TERMS_VERSION, readAgreementSnapshot } = load("shared/rentalAgreement.ts");
         const photo = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64");
         const address = "10 Test Street, London SW1A 2AA";
         const checkouts = [
@@ -339,6 +488,7 @@ async function main() {
             address: quoteInput.address, deliveryLegs: quoteInput.deliveryLegs, deliveryPostcode: quoteInput.deliveryPostcode,
             protection: "verify", useAccountCredit, deliveryFee: current.quotedDeliveryFee, expectedTotalDue: current.combinedTotalDue,
             expectedSavedCardLimit: current.savedCardLimit, expectedQuoteProof: current.quoteProof, checkoutPhotoCapability: capability,
+            checkoutPhotoProfileConsent: !token,
             agreement: { name: customer.name, requestId: randomUUID(), securityHoldConsent: true,
               laterChargeConsent: true, deliveryAccepted: delivery, documents },
           };
@@ -351,20 +501,95 @@ async function main() {
             console.log("PASS exact checkout action rejected the disposable sandbox configuration before any booking, stock reservation or Stripe session was created.");
             break;
           }
+          if (!token) {
+            const before = await client.query(fixtureRef("effects"), {});
+            await assert.rejects(() => pay({ ...checkout, agreement: undefined }), /sign the rental agreement/i);
+            await assert.rejects(() => pay({ ...checkout, agreement: { ...checkout.agreement, laterChargeConsent: false } }), /sign the rental agreement/i);
+            await assert.rejects(() => pay({ ...checkout, agreement: { ...checkout.agreement,
+              documents: documents.filter(document => document.kind !== "privacy") } }),
+            error => error?.data?.code === "CHECKOUT_TERMS_CHANGED");
+            assert.deepEqual(await client.query(fixtureRef("effects"), {}), before);
+          }
           const result = await pay(checkout);
+          const signed = await client.query(fixtureRef("signedCheckout"), { sessionId: result.sessionId });
+          const agreementSnapshot = readAgreementSnapshot(signed?.snapshot);
+          assert(agreementSnapshot, "The valid checkout must persist readable signed terms before opening Stripe");
+          assert.equal(agreementSnapshot.signer, customer.name);
+          assert.equal(agreementSnapshot.acceptedAt, signed.acceptedAt);
+          assert(Number.isSafeInteger(signed.securityConsentAt) && Number.isSafeInteger(signed.savedCardConsentAt));
+          assert.deepEqual(signed.documents, documents);
+          assert.deepEqual(agreementSnapshot.documents.map(({ kind, version }) => ({ kind, version })), documents);
+          assert.equal(agreementSnapshot.particulars.fulfilment, quoteInput.fulfilment);
+          assert.equal(agreementSnapshot.particulars.deliveryTermsAccepted, delivery);
+          assert.equal(agreementSnapshot.particulars.deliveryLegs, quoteInput.deliveryLegs);
+          assert.equal(agreementSnapshot.particulars.savedCardLimit, current.savedCardLimit);
+          assert.equal(agreementSnapshot.particulars.total, current.combinedTotalDue);
           console.log(`PASS ${label}: local Convex created a real Stripe test-mode Checkout session for the accepted quote.`);
           await hostedStripe.pay(result.url, result.sessionId);
           await hostedStripe.assertPaid(result.sessionId, Math.round(current.combinedTotalDue * 100),
             () => client.query(fixtureRef("hostedPayment"), { sessionId: result.sessionId }));
+          assert.deepEqual(await client.query(fixtureRef("signedCheckout"), { sessionId: result.sessionId }), signed,
+            "Stripe payment and replay must preserve the customer's original consent");
+          if (!token) {
+            const { bookingId } = await client.query(fixtureRef("hostedPayment"), { sessionId: result.sessionId });
+            assert.deepEqual(await client.query(fixtureRef("guestPhotoState"), { bookingId }), { staged: true, hasAvatar: false });
+            const notice = await hostedStripe.guestAccessMail(customer.email).catch(async error => {
+              const state = await client.query(fixtureRef("guestMailState"), { bookingId });
+              throw Error(`${error.message}: ${JSON.stringify(state)}`);
+            });
+            assert.match(notice.text, /not confirmed yet/i);
+            assert(!notice.attachments?.length, "The pending verification notice cannot include an invoice");
+            const href = [...notice.html.matchAll(/href="([^"]+)"/g)]
+              .map(([, url]) => url.replace(/&amp;/g, "&"))
+              .find(url => url.startsWith(hostedStripe.origin + "/account/access?next=verification#"));
+            assert(href, "The actual outgoing message must contain the local one-use verification link");
+            const secret = new URL(href).hash.slice(1);
+            assert.match(secret, /^[A-Za-z0-9_-]{43}$/);
+            const exchange = makeFunctionReference("accountAccess:exchange");
+            const access = await client.action(exchange, { secret });
+            assert.equal(access.bookingId, bookingId);
+            await assert.rejects(() => client.action(exchange, { secret }));
+            const me = makeFunctionReference("accounts:me");
+            const deadline = Date.now() + 15_000;
+            let profile;
+            do {
+              profile = await client.query(me, { token: access.token });
+              if (!profile?.hasUploadedAvatar) await delay(150);
+            } while (!profile?.hasUploadedAvatar && Date.now() < deadline);
+            assert.equal(profile?.hasUploadedAvatar, true, "Paid guest photo must be adopted after email ownership is proved");
+            assert.equal(profile.emailVerified, true);
+            assert.equal(profile.idVerified, false, "Email ownership does not grant identity verification");
+            assert.equal(profile.phone, customer.phone);
+            assert.equal(profile.address, customer.billingAddress);
+            assert.deepEqual(await client.query(fixtureRef("guestPhotoState"), { bookingId }), { staged: false, hasAvatar: true });
+            const avatar = await fetch(profile.avatarUrl);
+            assert.equal(avatar.status, 200);
+            assert.deepEqual(Buffer.from(await avatar.arrayBuffer()), photo);
+            const adminToken = randomBytes(32).toString("hex");
+            await setSecret("ADMIN_TOKEN", adminToken);
+            const directory = makeFunctionReference("accountAdmin:directory");
+            const directoryArgs = { search: customer.email, filter: "all", tier: "all", paginationOpts: { cursor: null, numItems: 10 } };
+            assert.deepEqual((await client.query(directory, { ...directoryArgs, token: access.token })).page, []);
+            const { page } = await client.query(directory, { ...directoryArgs, token: adminToken });
+            assert.equal(page.find(row => row.id === profile._id)?.avatarUrl, profile.avatarUrl);
+            console.log("PASS paid guest email claim moved the staged photo into the renter profile and authenticated admin directory, with verified contact details and no identity badge.");
+          }
         }
         if (!expectConfigurationRejection)
           assert.equal((await client.query(fixtureRef("effects"), {})).bookings, checkouts.length);
       } else {
         const addressFallbackOnly = !!process.env.DBC_TEST_ADDRESS_FALLBACK;
-        await require("./lib/localCheckoutDateBrowser.cjs")({
-          root, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue,
+        await require(path.join(workspace, "scripts/lib/localCheckoutDateBrowser.cjs"))({
+          root: workspace, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue,
           signedIn: addressFallbackOnly ? undefined : signedIn,
-          allowBrowserOrigin: origin => set("APP_URL", origin),
+          prepareBrowser: async origin => {
+            await set("APP_URL", origin);
+            await client.mutation(fixtureRef("seedStockSnapshot"), {});
+            const fit = await client.query(makeFunctionReference("availability:forCartLines"), {
+              items: [{ listingId, start, end: start + 2 * dayMs }],
+            });
+            assert.equal(fit.lines[0]?.ok, true, "Browser must start with a fresh authorised stock snapshot");
+          },
         });
         assert.deepEqual(await client.query(fixtureRef("effects"), {}), {
           bookings: 0, reservations: 0, accounts: 1, stagedPhotos: addressFallbackOnly ? 1 : 2,
@@ -372,6 +597,20 @@ async function main() {
       }
     }
     console.log("PASS local Convex checkout transport: pickup, two delivery legs, postcode/proof gating, same-day time order and fail-closed provider preflight.");
+  } catch (error) {
+    if (hosted) {
+      const failures = backendOutput.split("\n")
+        .filter(line => /\b(error|uncaught|failure|failed)\b/i.test(line))
+        .map(line => ({
+          functions: [...new Set(line.match(/\b[a-zA-Z]+:[a-zA-Z][a-zA-Z0-9]+\b/g) ?? [])]
+            .filter(name => ["checkout", "bookings", "rentalEmailMail", "rentalEmailDelivery", "rmv2_webhook", "sync", "accountClaims"].includes(name.split(":")[0])),
+          codes: [...new Set(line.match(/\b[A-Z][A-Z_]{8,}\b/g) ?? [])],
+          timeout: /timed out|timeout|deadline/i.test(line),
+          refused: /connection refused|not allowed to connect|blocked address/i.test(line),
+        })).slice(-15);
+      console.error("Isolated checkout background failures", failures);
+    }
+    throw error;
   } finally {
     try { await hostedStripe?.close(); }
     finally { await stop(); }

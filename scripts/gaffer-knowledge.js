@@ -43,7 +43,7 @@ const el = (p, init = {}) =>
   fetch(`${API}${p}`, { ...init, headers: { "xi-api-key": KEY, ...(init.headers || {}) } });
 
 // ── pricing, mirrored from src/lib/pricing.ts ───────────────────────────
-const SYNTH = { 3: 0.1, 7: 0.18, 14: 0.27, 30: 0.38 };
+const SYNTH = { 3: 0.1, 7: 0.3, 14: 0.35, 30: 0.4 };
 const ladder = (p = {}) => {
   const d = p.daily || 0;
   if (!d) return "";
@@ -54,8 +54,6 @@ const ladder = (p = {}) => {
   };
   return [`1d £${Math.round(d)}/day`, rung(3, "day3"), rung(7, "day7"), rung(14, "day14"), rung(30, "day30")].join(", ");
 };
-const damageHold = (replacement) => Math.max(50, Math.min(200, Math.round((replacement || 0) * 0.05)));
-
 /** Bookable only. Anything suppressed or display-only is invisible to Gaffer. */
 const bookable = (rows) => rows.filter((r) => r.active && !r.suppressed && !r.displayOnly);
 
@@ -75,10 +73,7 @@ function listingBlock(r) {
   const lines = [`### ${r.title}`];
   if (text(k.summary)) lines.push(text(k.summary));
   lines.push(`Rates: ${ladder(r.pricing)}.`);
-  lines.push(
-    `Refundable damage hold £${damageHold(r.depositAmount)} (5% of replacement value, min £50, max £200).` +
-      (r.minimumRentalDays > 1 ? ` Minimum hire ${r.minimumRentalDays} days.` : ""),
-  );
+  if (r.minimumRentalDays > 1) lines.push(`Minimum hire ${r.minimumRentalDays} days.`);
   if (isSet(r)) lines.push("This is a set — it bundles several items together.");
   lines.push(contentsText(r));
   const feats = arr(k.features);
@@ -100,10 +95,12 @@ arrives by email. Collect from central London or have it delivered.
 
 ## Rates and multi-day discounts
 Rates are per day and get cheaper the longer the hire, applied automatically — there is
-no code to enter. Where a specific rate isn't set for a length, the discount off the
-daily rate is: 3 days 10% off, 7 days 18% off, 14 days 27% off, 30 days 38% off per day.
-A longer hire is never more expensive per day than a shorter one.
-Members save a further 10-30% on every rental.
+no code to enter. If a listing has no exact rate, use these current daily-rate discounts:
+3 days 10%, 7 days 30%, 14 days 35%, and 30 days 40%. The checkout quote is authoritative.
+Membership and Encore benefits are eligibility-gated and quote-specific; checkout applies
+only the single best eligible gear benefit. Never promise or stack a blanket member
+percentage. Monthly plan credit is separate from available account credit; only the
+verified balance selected at checkout can be treated as spendable.
 
 ## Security and cancellation
 Security and insurance depend on the exact terms accepted for a rental. This static

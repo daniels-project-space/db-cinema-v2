@@ -82,6 +82,47 @@ const group = { key: "lens", types: ["lens"], listingId: listing._id, start, end
   const state = putFreshSharedStock();
   const otherUnit = put('inventory_units', { name: 'Unrelated unit', active: true, quantityOwned: 1 });
   const otherListing = put('listings', { active: true, title: 'Unrelated item', components: [{ inventoryUnitId: otherUnit._id, qty: 1 }] });
+  const capacityMissing = put('inventory_units', { name: 'Missing capacity', active: true });
+  const uncheckedKit = put('listings', { active: true, title: 'Unchecked kit', components: [{ inventoryUnitId: capacityMissing._id, qty: 1 }] });
+  const uncheckedLine = { ...line, listingId: uncheckedKit._id };
+  const unaffectedLine = { ...line, listingId: otherListing._id };
+  const missingCapacity = await availability.forCartLines.handler(ctx, { items: [uncheckedLine, unaffectedLine] });
+  assert.deepEqual(missingCapacity.lines.map(stock => stock.ok), [null,true], 'Missing owned stock is unknown and does not erase unrelated stock results');
+  assert.equal(missingCapacity.grouped[uncheckedKit._id].stockStatus, 'refresh_required');
+  assert.equal((await availability.forListing.handler(ctx, uncheckedLine)).stockStatus, 'refresh_required', 'A missing ownership record cannot report the listing as sold out');
+  assert.equal((await availability.listingAvailability(ctx, uncheckedLine, availability.createAvailabilityReadCache())).stockStatus, 'refresh_required', 'Cached availability uses the same ownership boundary');
+  const listingCalendar = () => availability.forCalendar.handler(ctx, {listingId:uncheckedKit._id,monthStart:start,items:[]});
+  assert(Object.values(await listingCalendar()).every(day=>day.stockStatus==='refresh_required' && !day.ok),'The public calendar distinguishes unchecked stock from blocked dates');
+  const individualTimes = () => availability.forTimeSlots.handler(ctx, { ...uncheckedLine, items: [unaffectedLine] });
+  const commonTimes = () => availability.forCheckoutTimeSlots.handler(ctx, { items: [uncheckedLine, unaffectedLine] });
+  const nextTime = async () => (await availability.nextAvailableForCart.handler(ctx, { items: [uncheckedLine], lineIndices: [0] }))[0];
+  for (const read of [individualTimes, commonTimes, nextTime]) {
+    assert.equal((await read()).stockStatus, 'refresh_required', 'Missing ownership requires refreshing stock instead of claiming no pickup is possible');
+  }
+  assert((await availability.forTimeSlots.handler(ctx, { ...unaffectedLine, items: [uncheckedLine] })).validPairs.length, 'Independent pools keep their individual time choices');
+  await db.patch(capacityMissing._id, { quantityOwned: -1 });
+  assert.equal((await availability.forCart.handler(ctx, { items: [uncheckedLine] }))[uncheckedKit._id].ok, null, 'Malformed ownership cannot report a definite shortage');
+  await db.patch(capacityMissing._id, { quantityOwned: 0 });
+  assert.equal((await availability.forCart.handler(ctx, { items: [uncheckedLine] }))[uncheckedKit._id].ok, false, 'A verified zero remains a definite shortage');
+  await db.patch(capacityMissing._id, { active: false, quantityOwned: 0 });
+  const retired = await availability.forCartLines.handler(ctx, { items: [uncheckedLine, unaffectedLine] });
+  assert.deepEqual(retired.lines.map(stock => stock.ok), [false,true], 'A properly recorded retired pool is unavailable');
+  assert.deepEqual(await availability.forListing.handler(ctx, uncheckedLine), {available:0,owned:0});
+  assert(Object.values(await listingCalendar()).every(day=>!day.ok && day.stockStatus===undefined),'Verified retirement remains ordinary unavailability in the calendar');
+  for (const read of [individualTimes, commonTimes]) {
+    const times = await read();
+    assert.equal(times.stockStatus, 'fresh');
+    assert.deepEqual(times.validPairs, [], 'A verified retired pool has no bookable times');
+  }
+  const ambiguousReservation = put('reservations', { inventoryUnitId: unit._id, start, end, status: 'confirmed', qty: 0 });
+  const malformedOccupancy = await availability.forCartLines.handler(ctx, { items: [line, unaffectedLine] });
+  assert.deepEqual(malformedOccupancy.lines.map(stock => stock.ok), [null,true], 'An invalid reservation fails closed for its own pool and keeps other results visible');
+  assert.equal((await availability.forTimeSlots.handler(ctx, { ...line, items: [] })).stockStatus, 'refresh_required');
+  assert.equal((await availability.forCheckoutTimeSlots.handler(ctx, { items: [line, unaffectedLine] })).stockStatus, 'refresh_required');
+  const nextResults = await availability.nextAvailableForCart.handler(ctx, { items: [line, unaffectedLine], lineIndices: [0,1] });
+  assert.equal(nextResults[0].stockStatus, 'refresh_required');
+  assert.equal(nextResults[1].currentlyAvailable, true, 'A reservation on a separate physical pool does not hide a valid next-date result');
+  await db.patch(ambiguousReservation._id, { status: 'cancelled' });
   await assert.rejects(availability.forTimeSlots.handler(ctx, { ...line, items: [{ ...invalidDate, listingId: otherListing._id }] }), /UTC-midnight/, 'Every basket line is validated even without a shared physical unit');
   const invalidOther = { ...invalidDate, listingId: otherListing._id };
   await assert.rejects(replacements.sets.handler(ctx, { items: [{ ...line, key: 'valid' }, { ...invalidOther, key: 'other' }], sourceKey: 'valid' }), /UTC-midnight/, 'Replacement sets validate unrelated basket dates');

@@ -2,7 +2,10 @@
 // Pure/display only; no money is moved here.
 
 import { londonStartOfDay, cancelKind } from "./cancellationPolicy";
-import { rentalWindow } from "../../shared/rentalWindow";
+import { dateLabel, londonRentalInstant, rentalWindow, STOCK_DAY } from "../../shared/rentalWindow";
+import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "../../shared/renterRentalActionGate";
+import type { VerificationBooking } from "../../shared/rentalReadiness";
+import { verificationPickupIssue } from "../../shared/verificationProgress";
 export { londonStartOfDay, cancelKind };
 
 export type EnrichedLine = {
@@ -24,6 +27,9 @@ export type EnrichedLine = {
 export type EnrichedBooking = {
   _id: string;
   status: string;
+  canCancelUnpaidCheckout?: boolean;
+  checkoutPaidAt?: number | null;
+  stockReviewPending?: boolean;
   lineItems: EnrichedLine[];
   total: number;
   subtotal?: number;
@@ -42,6 +48,7 @@ export type EnrichedBooking = {
   depositHoldRenewalStatus?: string | null;
   depositHoldReleasePending?: boolean;
   depositRefunded?: boolean;
+  receiptAvailable?: boolean;
   hasReturnStatement?: boolean;
   lateFeeAmount?: number;
   lateFeeStatus?: string | null;
@@ -53,6 +60,8 @@ export type EnrichedBooking = {
   idVerifyStatus: string;
   overlapDisplayEligible?: boolean;
   diditProviderPendingRevision?: number | null;
+  verificationRetryPending?: boolean;
+  noHandoverClosurePending?: boolean;
   laterPickupStatus?: "ready" | "needs_verification" | "unknown" | null;
   verificationNote?: string | null;
   requiresDroneLicence?: boolean;
@@ -64,8 +73,13 @@ export type EnrichedBooking = {
   at: number;
 };
 
+export function rentalReceiptAvailable(booking: Pick<EnrichedBooking, "status" | "receiptAvailable">) {
+  return booking.receiptAvailable ?? ["confirmed", "active", "returned"].includes(booking.status);
+}
+
 /** Group related rows in the signed-in renter's list using saved item windows.
- * The server qualifies account, identity and payment. Each original row stays intact. */
+ * The server qualifies ownership and payment, plus identity evidence after approval.
+ * Each original row and payment stays intact. */
 export function groupOverlappingRentals(bookings: EnrichedBooking[]): EnrichedBooking[][] {
   const parents = bookings.map((_, index) => index);
   const root = (index: number) => {
@@ -76,18 +90,24 @@ export function groupOverlappingRentals(bookings: EnrichedBooking[]): EnrichedBo
     return index;
   };
   const windows = bookings.flatMap((booking, index) => {
-    if (!booking.overlapDisplayEligible || !["confirmed", "active"].includes(booking.status)) return [];
-    try {
-      return booking.lineItems.map(line => {
+    if (!booking.overlapDisplayEligible || !["pending_verification", "confirmed", "active"].includes(booking.status)) return [];
+    return booking.lineItems.flatMap(line => {
+      try {
         const pickupTime = line.pickupTime === undefined ? booking.pickupTime : line.pickupTime;
         const returnTime = line.returnTime === undefined ? booking.returnTime : line.returnTime;
-        if (!pickupTime || !returnTime) throw Error("Rental times unavailable");
-        return { ...rentalWindow({ ...line, pickupTime, returnTime }), index };
-      });
-    } catch {
-      // Old or incomplete schedules still have their original individual row.
-      return [];
-    }
+        const precise = rentalWindow({ ...line, pickupTime, returnTime });
+        // An unknown clock could fall anywhere on its day. Only the time
+        // between the latest possible pickup and earliest possible return
+        // can establish overlap for a date-only item.
+        const start = pickupTime ? precise.start : londonRentalInstant(dateLabel(line.start) + STOCK_DAY, "00:00");
+        const end = returnTime ? precise.end : londonRentalInstant(line.end, "00:00");
+        return start < end ? [{ start, end, index }] : [];
+      } catch {
+        // An invalid item cannot establish overlap for its order. Its other
+        // saved items can still provide their own evidence.
+        return [];
+      }
+    });
   }).sort((a, b) => a.start - b.start);
 
   let latest: typeof windows[number] | undefined;
@@ -108,17 +128,17 @@ export function groupOverlappingRentals(bookings: EnrichedBooking[]): EnrichedBo
 
 export type BookingGroup = "pending" | "upcoming" | "active" | "past";
 
-export function groupOf(b: { status: string }): BookingGroup {
+export function groupOf(b: Pick<EnrichedBooking, "status" | "checkoutPaidAt" | "stockReviewPending">): BookingGroup {
   switch (b.status) {
     case "pending_payment":
-      return "pending";
+      return b.stockReviewPending && hasValidPaidCheckoutTimestamp(b) ? "upcoming" : "pending";
     case "pending_verification":
     case "confirmed":
       return "upcoming";
     case "active":
       return "active";
     default:
-      return "past"; // returned | cancelled
+      return "past";
   }
 }
 
@@ -128,7 +148,7 @@ export const GROUP_META: Record<BookingGroup, { label: string; blurb: string }> 
   pending: { label: "Needs payment", blurb: "Finish checkout to lock these in" },
   active: { label: "Out now", blurb: "Currently in your hands" },
   upcoming: { label: "Upcoming", blurb: "Reserved rentals and verification progress" },
-  past: { label: "History", blurb: "Completed & cancelled rentals" },
+  past: { label: "History", blurb: "Past rentals and closed bookings" },
 };
 
 export const STATUS_META: Record<string, { label: string; pill: string; dot: string }> = {
@@ -138,6 +158,7 @@ export const STATUS_META: Record<string, { label: string; pill: string; dot: str
   awaiting_verification: { label: "Awaiting verification", pill: "bg-amber-500/15 text-amber-300 ring-1 ring-amber-400/30", dot: "bg-amber-400" },
   active: { label: "Out now", pill: "bg-sky-500/15 text-sky-300 ring-1 ring-sky-400/30", dot: "bg-sky-400" },
   returned: { label: "Completed", pill: "bg-white/10 text-white/55 ring-1 ring-white/15", dot: "bg-white/40" },
+  no_handover_closed: { label: "Closed without pickup", pill: "bg-white/10 text-white/75 ring-1 ring-white/15", dot: "bg-white/50" },
   cancelled: { label: "Cancelled", pill: "bg-rose-500/15 text-rose-300 ring-1 ring-rose-400/30", dot: "bg-rose-400" },
 };
 
@@ -182,9 +203,14 @@ export function countdown(start: number, now: number): string {
 export type Step = { label: string; state: "done" | "current" | "todo" };
 
 /** Saved lifecycle stages, including a separate card hold and manual drone review. */
-export function bookingSteps(b: { status: string; idVerifyStatus: string; diditProviderPendingRevision?: number | null; depositHoldAmount?: number; depositHoldStatus?: string | null; requiresDroneLicence?: boolean; droneLicenceStatus?: string }): { cancelled: boolean; steps: Step[] } {
-  const verificationPending = b.diditProviderPendingRevision != null;
-  const verificationLabel = verificationPending ? "Verification being checked" : b.idVerifyStatus === "verified" ? "ID + address verified"
+export function bookingSteps(b: VerificationBooking): { cancelled: boolean; steps: Step[] } {
+  const verificationPending = b.diditProviderPendingRevision != null || b.verificationRetryPending === true;
+  const providerApproval = hasBookingDiditApproval(b);
+  const pickupIssue = providerApproval ? b.pickupVerificationIssue ?? (b.lineItems ? verificationPickupIssue(b) : null) : null;
+  const verificationLabel = verificationPending ? "Verification being checked"
+    : pickupIssue === "expires" ? "Verify again before pickup" : pickupIssue === "unknown" ? "Pickup time needs review"
+    : providerApproval ? "ID + address verified"
+    : b.idVerifyStatus === "verified" ? "Verification needs checking"
     : b.idVerifyStatus === "processing" ? "Verification in progress"
     : b.idVerifyStatus === "manual_review" ? "Human review needed"
     : b.idVerifyStatus === "requires_input" ? "Resubmission needed"
@@ -198,17 +224,33 @@ export function bookingSteps(b: { status: string; idVerifyStatus: string; diditP
   if (b.status === "cancelled") {
     return { cancelled: true, steps: labels.map((label) => ({ label, state: "todo" as const })) };
   }
+  if (b.status === "no_handover_closed" || b.noHandoverClosurePending) {
+    return { cancelled: false, steps: [
+      ...(hasValidPaidCheckoutTimestamp(b) ? [{ label: "Payment", state: "done" as const }] : []),
+      b.status === "no_handover_closed"
+        ? { label: "Closed without pickup", state: "done" }
+        : { label: "Closing without pickup", state: "current" },
+    ] };
+  }
+  if ((b.status === "pending_verification" || b.status === "pending_payment") && b.stockReviewPending && hasValidPaidCheckoutTimestamp(b)) {
+    return { cancelled: false, steps: [
+      { label: "Payment", state: "done" },
+      { label: "Stock review", state: "current" },
+      ...labels.slice(1).map(label => ({ label, state: "todo" as const })),
+    ] };
+  }
   const booked = ["confirmed", "active", "returned"].includes(b.status);
-  const verified = !verificationPending && (b.idVerifyStatus === "verified" || b.idVerifyStatus === "not_required");
+  const paidPendingVerification = b.status === "pending_verification" && hasValidPaidCheckoutTimestamp(b);
+  const bookingReady = !verificationPending && !pickupIssue && (providerApproval || b.idVerifyStatus === "not_required");
+  const holdPending = withHold && b.depositHoldStatus !== "held";
   const out = ["active", "returned"].includes(b.status);
   const back = b.status === "returned";
   let reached = 0; // index of the CURRENT step (earlier steps are done)
   if (back) reached = labels.length;
   else if (out) reached = labels.length - 1;
-  else if (booked && withHold && b.depositHoldStatus !== "held") reached = 1;
-  else if (booked && verified) reached = b.requiresDroneLicence && b.droneLicenceStatus !== "approved" ? labels.length - 3 : labels.length - 2;
-  else if (booked) reached = withHold ? 2 : 1;
-  else reached = 0; // pending_payment → "Confirmed" is in progress
+  else if ((booked || paidPendingVerification) && holdPending) reached = 1;
+  else if (booked && bookingReady) reached = b.requiresDroneLicence && b.droneLicenceStatus !== "approved" ? labels.length - 3 : labels.length - 2;
+  else if (booked || paidPendingVerification) reached = withHold ? 2 : 1;
   const steps: Step[] = labels.map((label, i) => ({
     label,
     state: verificationPending && label === verificationLabel && i < reached ? "todo" : i < reached ? "done" : i === reached ? "current" : "todo",

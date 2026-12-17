@@ -2,22 +2,31 @@
 const assert=require('node:assert/strict'),h=require('./lib/rentalTestHarness.cjs'),sdk=require('convex/server');
 const server=Object.fromEntries(['query','mutation','internalQuery','internalMutation','action','internalAction'].map(k=>[k,sdk[k+'Generic']]));h.setMock('./_generated/server',server);
 function refs(prefix){return new Proxy({},{get:(_,m)=>new Proxy({},{get:(_,f)=>prefix+'.'+m+'.'+f})})}h.setMock('./_generated/api',{api:refs('api'),internal:refs('internal')});
-const mails=[];h.setMock('./lib/mailer',{sendMail:async (_ctx,m)=>{mails.push(m);return true},sendBusinessMailTracked:async m=>{mails.push(m);return {sent:true,ambiguous:false}},OWNER_EMAIL:()=> 'owner@example.invalid'});delete process.env.TELEGRAM_BOT_TOKEN;delete process.env.TELEGRAM_CHAT_ID;
+const mails=[];h.setMock('./lib/mailer',{sendMail:async (_ctx,m)=>{mails.push(m);return true},sendMailWithOutcome:async (_ctx,m)=>{mails.push(m);return {sent:true,provider:'resend'}},sendBusinessMailTracked:async m=>{mails.push(m);return {sent:true,ambiguous:false}},sendBusinessMailOnTransport:async (_ctx,transport,m)=>{mails.push(m);return {sent:true,provider:transport}},OWNER_EMAIL:()=> 'owner@example.invalid'});delete process.env.TELEGRAM_BOT_TOKEN;delete process.env.TELEGRAM_CHAT_ID;
 const bookings=h.load('convex/bookings.ts'),notify=h.load('convex/notify.ts');
 const pickupMap=h.load('shared/pickupLocation.ts');
 const privatePickupMap=h.load('convex/lib/pickupMap.ts');
+const privatePickupLocation=h.load('convex/lib/pickupLocation.ts');
+// Account bootstrap now fails closed until normalized-email migration is
+// complete. Seed the completed synthetic migration so this test exercises
+// rental access email delivery rather than the migration safety gate.
+h.put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
 const b=h.put('bookings',{guestEmail:'renter@example.invalid',status:'confirmed',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},idVerifiedAt:Date.now(),fulfilment:'pickup',total:70,depositAmount:50,depositHoldAmount:100,lineItems:[{title:'Cinema camera',start:Date.now()+86400000,end:Date.now()+172800000,lineTotal:20}],idVerifyStatus:'required'});
 const {agreementsForSecurityPolicy}=h.load('src/lib/legal.ts'),{IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION}=h.load('shared/rentalSecurity.ts');
 const acceptedDocuments=agreementsForSecurityPolicy(IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION),acceptedAt=Date.now();
 Object.assign(b,{agreementName:'Booked name',agreementSignedAt:acceptedAt,agreementDocs:acceptedDocuments.map(({kind,version})=>({kind,version})),agreementSnapshot:JSON.stringify({format:1,version:acceptedDocuments.find(doc=>doc.kind==='rental-agreement').version,acceptedAt,signer:'Booked name',documents:acceptedDocuments.map(doc=>({...doc,text:{title:doc.title,updated:'November 2026',sections:[]}})),particulars:{timeZone:'Europe/London',lineItems:[]}})});
 const scheduled=[];const ctx={db:h.db,scheduler:{runAfter:async(...args)=>scheduled.push(args)},runQuery:async(ref,a)=>{if(ref==='internal.settings.pickupAddress')return {businessAddress:'The Grand Building, Trafalgar Square, London, WC2N 5EJ. Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square.'};assert.equal(ref,'internal.bookings.get','Notification reads must stay private');return bookings.get._handler(ctx,a)},runAction:async(ref,args)=>{assert.equal(ref,'internal.invoice.invoiceEmail');assert.equal(args.prepareOnly,true);return {attachments:[{filename:'receipt.pdf',content:Buffer.from('%PDF-fixture').toString('base64')}]}}};
+// Actions have runQuery/runAction but no ctx.db. This mirrors the real Convex
+// context used by rentalEmailMail when it renders a queued cancellation email.
+const actionOnlyCtx={runQuery:async(ref,args)=>{assert.equal(ref,'internal.bookings.get');return bookings.get._handler(ctx,args)}};
 (async()=>{
- await notify.waitlistEmail._handler(ctx,{email:'renter@example.invalid',title:'Cinema camera | tags: red, camera',slug:'camera',start:Date.now(),end:Date.now()+86400000,deliveryKey:'waitlist-availability:test'});
+ const waitlistAlert={_id:'test',email:'renter@example.invalid',listingTitle:'Cinema camera | tags: red, camera',slug:'camera',start:Date.now(),end:Date.now()+86400000};
+ await notify.waitlistEmail._handler({...ctx,runQuery:async(ref)=>{assert.equal(ref,'internal.waitlist._dispatchCurrent');return waitlistAlert}},{id:'test',leaseUntil:Date.now()+60000});
  assert.match(mails[0].subject,/Cinema camera is available/);
  assert.doesNotMatch(mails[0].subject,/tags:/i);
  assert.doesNotMatch(mails[0].html,/tags:/i,'Waitlist emails hide internal search tags');
  mails.length=0;
- assert.equal(pickupMap.pickupMapAvailable(null),false);assert.equal(pickupMap.pickupMapAvailable('Different address, London WC2N 5EJ'),false);assert.equal(pickupMap.pickupMapAvailable('The Grand Building, Trafalgar Square, London WC2N 5EJ'),true);
+ assert.equal(privatePickupLocation.pickupMapAvailable(null),false);assert.equal(privatePickupLocation.pickupMapAvailable('Different address, London WC2N 5EJ'),false);assert.equal(privatePickupLocation.pickupMapAvailable('The Grand Building, Trafalgar Square, London WC2N 5EJ'),true);
  const mapUrl=new URL(privatePickupMap.WATERSTONES_MAP_URL);assert.equal(mapUrl.protocol,'https:');assert.equal(mapUrl.hostname,'www.google.com');assert.equal(mapUrl.pathname,'/maps/search/');assert.equal(mapUrl.searchParams.get('api'),'1');assert.equal(mapUrl.searchParams.get('query'),'Waterstones Trafalgar Square, The Grand Building, London WC2N 5EJ');assert.equal(mapUrl.searchParams.size,2);assert.equal(pickupMap.WATERSTONES_MAP_URL,undefined,'the precise map destination is not exported from shared client code');
  assert.equal(bookings.get.isInternal,true,'Booking ID alone does not authorise this query');assert.equal(bookings.get.isQuery,true);
  assert(!(await bookings.remindersFeed._handler(ctx,{})).some(row=>row._id===b._id),'A paid unverified rental cannot enter the pickup reminder feed');
@@ -25,13 +34,47 @@ const scheduled=[];const ctx={db:h.db,scheduler:{runAfter:async(...args)=>schedu
  const initialMailCount=mails.length;await notify.sendReminders._handler(reminderContext,{});assert.equal(mails.length,initialMailCount,'A stale reminder feed cannot send to an unverified rental');
  await notify.bookingAlert._handler(ctx,{bookingId:b._id});assert.equal(mails.length,0,'A stale payment notice cannot be sent while verification is incomplete');
  await h.db.patch(b._id,{idVerifyStatus:'verified',pickupTime:'14:00'});await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified'});assert.match(mails[0].subject,/Your rental is confirmed/);assert.match(mails[0].html,/Payment and verification passed/);assert.match(mails[0].html,/The Grand Building/);assert.match(mails[0].html,/Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square\./);assert.match(mails[0].html,/14:00/);assert.match(mails[0].html,/London local time/);assert.equal(mails[0].attachments.length,1);assert.match(mails[0].html,/rental conversation/);assert.match(mails[0].html,/href="mailto:info@dbcinemarentals\.com"/);assert.doesNotMatch(mails[0].html,/dbcinemarentals@gmail\.com/);assert(mails[0].html.includes(`/account?rental=${b._id}#chat`),'The confirmation links to this rental conversation');
+ const priorApprovalAt=Date.UTC(2031,0,9,13,45);
+ const reusedBooking={...b,idVerifiedAt:priorApprovalAt,idVerificationSource:'reused_didit',verificationExpiresAt:Date.UTC(2031,4,2),paidConfirmedAt:Date.UTC(2031,1,1,10,0),lineItems:[{title:'Camera',start:Date.UTC(2031,1,2),end:Date.UTC(2031,1,3),pickupTime:'14:00'}]};
+ const reuseCtx={...ctx,runQuery:async(ref)=>ref==='internal.bookings.get'?{...reusedBooking,handoverEmailAllowed:true}:true};
+ const originalClock=Date.now;
+ try {
+   Date.now=()=>Date.UTC(2031,1,1,11,0);
+   const reusedNotice=await notify.verificationEmail._handler(reuseCtx,{bookingId:b._id,status:'verified',prepareOnly:true});
+   assert.match(reusedNotice.text,/Your previous verification was reused for this rental/i);
+   assert.match(reusedNotice.text,/9 April 2031 at 14:45 London time/i,'Reuse preserves the exact original deadline across the clock change');
+   assert.doesNotMatch(reusedNotice.text,/2 May 2031/);
+ } finally {
+   Date.now=originalClock;
+ }
+ assert.match(mails[0].text,/· Pickup[\s\S]*14:00[\s\S]*· Return/,'Plain-text pickup confirmations include both dated handovers');
+ const blockedOwner=h.put('accounts',{email:'blocked-confirmation@example.invalid',normalizedEmail:'blocked-confirmation@example.invalid',blockedAt:Date.now()});
+ const blockedBooking=h.put('bookings',{...b,_id:'booking-blocked-confirmation-email',accountId:blockedOwner._id,guestEmail:blockedOwner.email,idVerifyStatus:'verified',checkoutPaidAt:Date.now()-60000,verificationEvidenceRevision:2});
+ const blockedSummary=await bookings.get._handler(ctx,{bookingId:blockedBooking._id});assert.equal(blockedSummary.handoverEmailAllowed,false,'The canonical rental-account policy rejects a blocked linked account');
+ const blockedMailCount=mails.length;
+ assert.equal(await notify.verificationEmail._handler(ctx,{bookingId:blockedBooking._id,status:'verified',prepareOnly:true}),null,'Blocked Didit-approved accounts receive no invoice or pickup details');
+ blockedBooking.manualVerificationDecision={kind:'approve',principalId:`admin:${'a'.repeat(64)}`,reason:'Reviewed current archived documents for this rental.',decidedAt:Date.now(),sessionId:'blocked-confirmation-session',evidenceRevision:3};blockedBooking.diditSessionId='blocked-confirmation-session';blockedBooking.verificationEvidenceRevision=3;
+ assert.equal(await notify.verificationEmail._handler(ctx,{bookingId:blockedBooking._id,status:'manual_approved',prepareOnly:true}),null,'The same account policy suppresses staff-approved confirmation details');
+ const blockedLegacyOwner=h.put('accounts',{email:'blocked-guest-confirmation@example.invalid',normalizedEmail:'blocked-guest-confirmation@example.invalid',emailVerifiedAt:Date.now()-1000,blockedAt:Date.now()});
+ const blockedLegacyBooking=h.put('bookings',{...b,_id:'booking-blocked-guest-confirmation-email',guestEmail:blockedLegacyOwner.email});
+ const blockedLegacySummary=await bookings.get._handler(ctx,{bookingId:blockedLegacyBooking._id});assert.equal(blockedLegacySummary.handoverEmailAllowed,false,'A restricted verified account is also blocked when its paid rental predates account linking');
+ assert.equal(await notify.verificationEmail._handler(ctx,{bookingId:blockedLegacyBooking._id,status:'verified',prepareOnly:true}),null,'A legacy accountless rental cannot disclose handover details to its restricted email owner');
+ assert.equal(mails.length,blockedMailCount,'Preparing blocked confirmation mail performs no send');
  const afterApprovalMail=mails.length;await h.db.patch(b._id,{verificationChecks:{identity:'approved',selfie:'approved',address:'waiting'}});await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified'});assert.equal(mails.length,afterApprovalMail,'A partial Didit result cannot send the approval email, invoice, or pickup address');await h.db.patch(b._id,{verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
  assert((await bookings.remindersFeed._handler(ctx,{})).some(row=>row._id===b._id),'Verified rentals can enter the reminder feed');
+ await h.db.patch(b._id,{checkoutLocalStockStatus:'unknown'});
+ assert(!(await bookings.remindersFeed._handler(ctx,{})).some(row=>row._id===b._id),'A legacy confirmed row with current unresolved stock must not enter the reminder feed');
+ await h.db.patch(b._id,{checkoutLocalStockStatus:'allocated_local'});
+ assert((await bookings.remindersFeed._handler(ctx,{})).some(row=>row._id===b._id),'A recovered allocation returns to the reminder feed');
  const savedTitle=b.lineItems[0].title;b.lineItems[0].title='Cinema camera | tags: red, camera';const reminderSummary=(await bookings.remindersFeed._handler(ctx,{})).find(row=>row._id===b._id).summary;assert.match(reminderSummary,/Cinema camera · return/);assert.doesNotMatch(reminderSummary,/tags:/i,'Admin reminder summaries hide internal search tags');assert.equal(b.lineItems[0].title,'Cinema camera | tags: red, camera','Stored listing title remains unchanged');b.lineItems[0].title=savedTitle;
  assert.match(mails[0].html,/https:\/\/www\.google\.com\/maps\/search\/\?api=1&amp;query=Waterstones/);assert.match(mails[0].html,/Open pickup point in Google Maps/);
  await h.db.patch(b._id,{fulfilment:'delivery'});const deliveryNotice=await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true});assert(!deliveryNotice.html.includes('The Grand Building'),'delivery rentals never receive pickup instructions');assert(!deliveryNotice.html.includes('google.com/maps'),'delivery rentals never receive the pickup map');await h.db.patch(b._id,{fulfilment:'pickup'});
+ assert.doesNotMatch(deliveryNotice.text,/· Collection|Courier delivery and collection/,'A legacy delivery with unknown return mode does not promise courier collection');
+ assert.match(deliveryNotice.text,/confirm the return arrangements in your rental conversation/);
  await h.db.patch(b._id,{fulfilment:'delivery',deliveryLegs:'one_way',returnTime:'18:00',address:'Private delivery address',billingAddress:'Private billing address'});
  const returnNotice=await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true});
+ assert.match(returnNotice.html,/<h2>Courier delivery<\/h2>/);assert.match(returnNotice.html,/· Delivery[\s\S]*14:00/);
+ assert.doesNotMatch(returnNotice.html,/· Collection/,'One-way delivery keeps a separate in-person return');
  assert.match(returnNotice.html,/<h2>Return details<\/h2>/);assert.match(returnNotice.html,/The Grand Building/);assert.match(returnNotice.html,/18:00/);assert.match(returnNotice.html,/Open return point in Google Maps/);
  assert.match(returnNotice.text,/Ask Gaffer about your rental: https:\/\/dbcinemarentals\.com\/account\?rental=.*#chat/,'Plain-text confirmation carries the booking-specific conversation link');
  assert.doesNotMatch(returnNotice.html,/Private delivery address|Private billing address/,'The return directions do not disclose private delivery or billing data');
@@ -42,11 +85,78 @@ const scheduled=[];const ctx={db:h.db,scheduler:{runAfter:async(...args)=>schedu
  await h.db.patch(b._id,{verificationLateBlockedProviderStatus:undefined,verificationLateBlockedAt:undefined,checkoutLocalStockStatus:'capacity_conflict'});assert.equal(await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true}),null,'An unresolved inventory conflict cannot receive confirmed return details');
  await h.db.patch(b._id,{checkoutLocalStockStatus:undefined});
  await h.db.patch(b._id,{verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},deliveryLegs:'round_trip'});const roundTripNotice=await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified',prepareOnly:true});assert.doesNotMatch(roundTripNotice.html,/The Grand Building|Private delivery address|Private billing address/,'Courier collection does not include in-person or private addresses');
+ assert.match(roundTripNotice.html,/<h2>Courier delivery and collection<\/h2>/);
+ assert.match(roundTripNotice.text,/· Delivery[\s\S]*14:00[\s\S]*· Collection[\s\S]*18:00/,'Plain-text round-trip confirmations show both dated courier legs');
  await h.db.patch(b._id,{fulfilment:'pickup',deliveryLegs:undefined,address:undefined,billingAddress:undefined});
- await notify.cancellationEmail._handler(ctx,{bookingId:b._id,mode:'credit',refundAmount:0,creditAmount:20});assert.match(mails[1].html,/Account credit added/);assert(!mails[1].html.includes('Refund to original payment method'));assert.match(mails[1].html,/No rental cash refund is issued for the amount converted to credit/);assert.match(mails[1].html,/Any separately refundable security shown above is returned to the original payment method/);
- await notify.cancellationEmail._handler(ctx,{bookingId:b._id,mode:'no_refund',refundAmount:20,creditAmount:0});assert.match(mails.at(-1).html,/Separately refundable security to original payment method/);assert.match(mails.at(-1).html,/No rental refund or account credit is due/);assert(!mails.at(-1).html.includes('No payment was taken'));
-	 await notify.cancellationEmail._handler(ctx,{bookingId:b._id,mode:'refund',refundAmount:30,creditAmount:10});assert.match(mails.at(-1).html,/Refund to original payment method/);assert.match(mails.at(-1).html,/Account credit restored/);assert(!mails.at(-1).html.includes('Account credit added'));
+ const cancelAccount=h.put('accounts',{email:'cancellation@example.invalid',normalizedEmail:'cancellation@example.invalid',emailVerifiedAt:Date.now()-1000});
+ const cancelBooking=h.put('bookings',{accountId:cancelAccount._id,accountAccessRequired:true,accountAccessEmailVerifiedAt:cancelAccount.emailVerifiedAt,guestEmail:cancelAccount.email,status:'cancelled',total:70,depositAmount:50,lineItems:[]});
+ const cancelKey=`${cancelBooking._id}:cancellation:1`;
+ const preparedCancel=await notify.cancellationEmail._handler(actionOnlyCtx,{bookingId:cancelBooking._id,mode:'credit',refundAmount:0,creditAmount:20,prepareOnly:true,deliveryKey:cancelKey});
+ const preparedCancelRetry=await notify.cancellationEmail._handler(actionOnlyCtx,{bookingId:cancelBooking._id,mode:'credit',refundAmount:0,creditAmount:20,prepareOnly:true,deliveryKey:cancelKey});
+ assert.equal(preparedCancel.to,cancelAccount.email,'The action uses the verified account recipient resolved by the internal booking query without accessing ctx.db');
+ assert.equal(preparedCancel.deliveryKey,cancelKey);assert.equal(preparedCancelRetry.deliveryKey,cancelKey,'a worker retry retains the same idempotency key');
+ assert.equal(preparedCancelRetry.to,preparedCancel.to,'a retry stays bound to the same resolved renter');
+ const unverifiedAccount=h.put('accounts',{email:'unverified@example.invalid',normalizedEmail:'unverified@example.invalid'});
+ const unverifiedBooking=h.put('bookings',{accountId:unverifiedAccount._id,accountAccessRequired:true,guestEmail:unverifiedAccount.email,status:'cancelled',lineItems:[]});
+ assert.equal(await notify.cancellationEmail._handler(actionOnlyCtx,{bookingId:unverifiedBooking._id,mode:'refund',refundAmount:20,creditAmount:0,prepareOnly:true}),null,'an unverified linked account cannot receive a cancellation email');
+ await notify.cancellationEmail._handler(actionOnlyCtx,{bookingId:cancelBooking._id,mode:'credit',refundAmount:0,creditAmount:20});assert.match(mails[1].html,/Account credit added/);assert(!mails[1].html.includes('Refund to original payment method'));assert.match(mails[1].html,/No rental cash refund is issued for the amount settled as credit/);assert.match(mails[1].html,/Any separately refundable security shown above is returned to the original payment method/);
+ await notify.cancellationEmail._handler(actionOnlyCtx,{bookingId:cancelBooking._id,mode:'no_refund',refundAmount:20,creditAmount:0});assert.match(mails.at(-1).html,/Separately refundable security to original payment method/);assert.match(mails.at(-1).html,/No rental refund or account credit is due/);assert(!mails.at(-1).html.includes('No payment was taken'));
+	 await notify.cancellationEmail._handler(actionOnlyCtx,{bookingId:cancelBooking._id,mode:'refund',refundAmount:30,creditAmount:10});assert.match(mails.at(-1).html,/Refund to original payment method/);assert.match(mails.at(-1).html,/Account credit restored/);assert(!mails.at(-1).html.includes('Account credit added'));
 
+ const splitBooking=h.put('bookings',{accountId:cancelAccount._id,guestEmail:cancelAccount.email,status:'cancelled',refundAmount:80,lineItems:[],cancellationCreditSettlement:{issuedPence:5000,offsetPence:0}});
+ const splitSettlement=h.put('admin_cancellation_settlements',{bookingId:splitBooking._id,accountId:cancelAccount._id,choice:'split',state:'refund_pending',providerStatus:'pending',holdStatus:'pending',rentalRefundPence:3000,securityRefundPence:5000,creditPence:5000});
+ splitBooking.cancellationDecision={adminSettlementId:splitSettlement._id,quote:{mode:'refund',refundAmount:80,creditAmount:50}};
+ const splitArgs={bookingId:splitBooking._id,mode:'refund',refundAmount:80,creditAmount:50,prepareOnly:true};
+ const pendingSplit=await notify.cancellationEmail._handler(actionOnlyCtx,splitArgs);
+ assert.match(pendingSplit.html,/Rental refund to your card[\s\S]*£30\.00/);
+ assert.match(pendingSplit.html,/Refundable security to your card[\s\S]*£50\.00/);
+ assert.match(pendingSplit.html,/Account credit added[\s\S]*£50\.00/);
+ assert.match(pendingSplit.html,/card refund is processing/i);
+ assert.doesNotMatch(pendingSplit.html,/returned to the original payment method|authorisation has been released/);
+ assert.equal(await notify.cancellationEmail._handler(actionOnlyCtx,{...splitArgs,refundAmount:81}),null,'a different queued refund amount cannot replace the frozen split');
+ await h.db.patch(splitSettlement._id,{providerStatus:'awaiting_approval'});
+ assert.match((await notify.cancellationEmail._handler(actionOnlyCtx,splitArgs)).html,/card refund is awaiting approval/i);
+ await h.db.patch(splitSettlement._id,{providerStatus:'succeeded',holdStatus:'released',state:'settled'});
+ const settledSplit=await notify.cancellationEmail._handler(actionOnlyCtx,splitArgs);
+ assert.match(settledSplit.html,/card refund has been sent to the original payment method/i);
+ assert.doesNotMatch(settledSplit.html,/is processing/i);
+ await h.db.patch(splitSettlement._id,{providerStatus:'attention',state:'attention'});
+ assert.match((await notify.cancellationEmail._handler(actionOnlyCtx,splitArgs)).html,/card refund needs review/i);
+ await h.db.patch(splitSettlement._id,{bookingId:cancelBooking._id});
+ assert.equal(await notify.cancellationEmail._handler(actionOnlyCtx,splitArgs),null,'a foreign settlement cannot publish a misleading cancellation email');
+
+ const {diditAddressMismatchNotes,diditSessionRestartNote}=h.load('shared/diditFailureReason.ts');
+ const documentNoticeBooking=h.put('bookings',{...b,_id:'booking-proof-of-address-review-email',status:'pending_verification',checkoutPaidAt:Date.now()-10000,idVerifyStatus:'manual_review',diditProviderStatus:'In Review',verificationChecks:{identity:'approved',selfie:'approved',address:'review'},verificationNote:diditAddressMismatchNotes.manual_review});
+ const documentNotice=await notify.verificationEmail._handler(ctx,{bookingId:documentNoticeBooking._id,status:'manual_review',prepareOnly:true});
+ assert.match(documentNotice.text,/Didit flagged a mismatch on your proof of address/i,'A known address mismatch is explained while a review is pending');
+ assert.match(documentNotice.text,/No action is needed now/i);
+ assert.match(documentNotice.text, new RegExp('/account/verification/'+documentNoticeBooking._id));
+ assert.doesNotMatch(documentNotice.text,/upload again|update documents|restart verification/i);
+ await h.db.patch(documentNoticeBooking._id,{verificationNote:'Internal provider diagnostic with private identifiers'});
+ const unknownNotice=await notify.verificationEmail._handler(ctx,{bookingId:documentNoticeBooking._id,status:'manual_review',prepareOnly:true});
+ assert.doesNotMatch(unknownNotice.text,/private identifiers/);
+ assert.match(unknownNotice.text,/proof of address for review/);
+ for (const reason of ['Expired','Abandoned']) {
+   const note=diditSessionRestartNote(reason);
+   await h.db.patch(documentNoticeBooking._id,{idVerifyStatus:'requires_input',diditProviderStatus:reason,verificationNote:note});
+   const restart=await notify.verificationEmail._handler(ctx,{bookingId:documentNoticeBooking._id,status:'requires_input',prepareOnly:true});
+   assert.match(restart.subject,/Restart your verification/);
+   assert.ok(restart.text.includes(note));
+   assert.match(restart.text, new RegExp('/account/verification/'+documentNoticeBooking._id));
+ }
+ const {VERIFICATION_APPROVAL_EXPIRED_NOTE}=h.load('shared/verificationProgress.ts');
+ await h.db.patch(documentNoticeBooking._id,{verificationNote:VERIFICATION_APPROVAL_EXPIRED_NOTE,diditProviderStatus:undefined});
+ const renewal=await notify.verificationEmail._handler(ctx,{bookingId:documentNoticeBooking._id,status:'requires_input',prepareOnly:true});
+ assert.match(renewal.subject,/Renew your verification/);
+ assert.match(renewal.text,/Your verification expired/);
+ assert.match(renewal.text,new RegExp('/account/verification/'+documentNoticeBooking._id));
+ assert.doesNotMatch(renewal.text,/update your verification documents|recent document showing your full name/i);
+ await h.db.patch(documentNoticeBooking._id,{verificationNote:"A new check is required before handover: Internal safety case QAFIX"});
+ const fresh=await notify.verificationEmail._handler(ctx,{bookingId:documentNoticeBooking._id,status:'requires_input',prepareOnly:true});
+ assert.match(fresh.subject,/Complete a new verification check/);
+ assert.match(fresh.text,/The team has requested a new check for this rental/);
+ assert.match(fresh.text,new RegExp('/account/verification/'+documentNoticeBooking._id));
+ assert.doesNotMatch(fresh.text,/Internal safety case|QAFIX|Update your verification documents/i);
  const count=mails.length;await h.db.patch(b._id,{idVerifyStatus:'rejected'});await notify.verificationEmail._handler(ctx,{bookingId:b._id,status:'verified'});assert.equal(mails.length,count,'Delayed verification events cannot send an obsolete approval message');
  await h.db.patch(b._id,{status:'cancelled'});await notify.bookingAlert._handler(ctx,{bookingId:b._id});assert.equal(mails.length,count,'Delayed payment notice cannot ask a cancelled rental to complete checks');
  await h.db.patch(b._id,{status:'confirmed',guestName:'Booked name',guestPhone:'07700001234',billingAddress:'Booking address'});
@@ -70,8 +180,12 @@ const scheduled=[];const ctx={db:h.db,scheduler:{runAfter:async(...args)=>schedu
  assert.equal(await bookings.invoiceData._handler(ctx,{bookingId:b._id,key:process.env.INVOICE_SECRET}),null,'A stale confirmed label cannot expose the pickup address before Didit passes');
  assert.equal(await bookings.invoiceData._handler(ctx,{bookingId:b._id,token:session.token}),null,'A renter token cannot expose the pickup address while Didit is pending');
  await h.db.patch(b._id,{idVerifyStatus:'verified'});
+ await h.db.patch(account._id,{phone:'+44 7700 900123',address:'12 Verified Account Road, London SW1A 1AA'});
+ await h.db.patch(b._id,{guestPhone:undefined,billingAddress:undefined,address:undefined});
  const receipt=await bookings.invoiceData._handler(ctx,{bookingId:b._id,key:process.env.INVOICE_SECRET});
  assert.equal(receipt.supplierName,'DB Cinema Rentals');assert.equal(receipt.supplierAddress,undefined);assert.equal(receipt.returnStatement.supplierName,'DB Cinema Rentals');assert.equal(receipt.returnStatement.supplierAddress,undefined);
+ assert.equal(receipt.customerPhone,account.phone,'A verified, ownership-bound renter account fills a legacy invoice phone omitted from the booking');
+ assert.equal(receipt.billingAddress,account.address,'A verified, ownership-bound renter account fills a legacy invoice billing address omitted from the booking');
  assert.equal(receipt.pickupDetailsVisible,true,'A paid, current Didit-approved confirmed pickup can render its exact meeting point');assert.equal(receipt.returnStatement.pickupDetailsVisible,true);assert.doesNotMatch(JSON.stringify(receipt),/The Grand Building|Waterstones|WC2N\s*5EJ/,'The exact point is never copied into alternate invoice payload fields');
  assert.equal(savedStatement.supplierAddress,'PRIVATE OLD ADDRESS','Immutable settlement history stays intact; only its customer-facing projection is redacted');
  await h.db.patch(b._id,{idVerifyStatus:'required',idVerificationSource:'manual',verificationProvider:undefined});const inconsistentManualInvoice=await bookings.invoiceData._handler(ctx,{bookingId:b._id,key:process.env.INVOICE_SECRET});assert.ok(inconsistentManualInvoice,'Existing billing and receipt access remains available');assert.equal(inconsistentManualInvoice.pickupDetailsVisible,false,'A paid confirmed booking with an inconsistent manual verification record cannot expose the pickup address');assert.equal(inconsistentManualInvoice.returnStatement.pickupDetailsVisible,false);
@@ -104,7 +218,7 @@ const scheduled=[];const ctx={db:h.db,scheduler:{runAfter:async(...args)=>schedu
  assert(!accountAccessError(Error('Secret internal provider details')).includes('Secret'));
  h.put('accounts',{email:b.guestEmail,marketingEmails:false});
  await h.db.patch(b._id,{status:'confirmed',idVerifyStatus:'verified',verificationExpiresAt:Date.now()+60000});assert((await bookings.remindersFeed._handler(ctx,{})).some(row=>row._id===b._id),'Turning off promotional emails does not suppress booking reminders');const beforeReminder=mails.length,beforeQueuedReminder=reminderQueueCalls.length;await notify.sendReminders._handler(reminderContext,{});assert.equal(mails.length,beforeReminder,'Reminder cron only queues mail; the durable worker performs the send');assert.equal(reminderQueueCalls.length,beforeQueuedReminder+1);assert.equal(reminderQueueCalls.at(-1).kind,'pickup_reminder','A verified rental queues its transactional pickup reminder regardless of marketing consent');
- const accountPage=require('node:fs').readFileSync('src/app/account/page.tsx','utf8');assert(accountPage.includes('Email me offers and promotions'));assert(accountPage.includes('Booking reminders are separate from promotional emails'));assert(!accountPage.includes('Email me booking reminders &amp; offers'));
+ const accountPage=require('node:fs').readFileSync('src/app/account/page.tsx','utf8');assert(accountPage.includes('Email me offers and promotions'));assert(accountPage.includes('Rental reminders are automatic; promotional emails are separate.'));assert(!accountPage.includes('Email me booking reminders &amp; offers'));
  await h.db.patch(b._id,{verificationExpiresAt:Date.now()-1,idVerifiedAt:Date.now()-91*86400000});assert((await bookings.remindersFeed._handler(ctx,{})).some(row=>row._id===b._id),'The actual reminder feed retains an already confirmed rental after its reuse badge expires');await notify.sendReminders._handler(reminderContext,{});assert.equal(mails.length,beforeReminder,'An expired account reuse badge does not cause the cron to send directly');assert.equal(reminderQueueCalls.length,beforeQueuedReminder+2,'A confirmed rental keeps its pickup reminder after the account reuse badge expires');
  const savedGuestEmail=b.guestEmail;await h.db.patch(b._id,{guestEmail:undefined});const accountReminder=(await bookings.remindersFeed._handler(ctx,{})).find(row=>row._id===b._id);assert.equal(accountReminder?.guestEmail,account.email,'A linked rental uses its bound account email even without a guest email');await h.db.patch(b._id,{guestEmail:savedGuestEmail});
 

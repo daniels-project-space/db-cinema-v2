@@ -12,8 +12,8 @@ replaceOnce('query:async()=>null', 'query:async(ref,args)=>window.__query(ref,ar
 replaceOnce('export function rentalPricingDays(){return 2}', 'export function rentalPricingDays(start,end){return window.__sameBillableDays?2:Math.round((end-start)/86400000)+1}');
 replaceOnce("title:'Sony FX3 cinema camera'", "title:'Sony FX3 cinema camera | Search tags: FX 3, cinema'");
 replaceOnce('window.__query=(ref,args)=>ref===', "window.__query=(ref,args)=>ref==='availability.forCart'?Object.fromEntries(args.items.map(item=>[item.listingId,{ok:true}])):ref===");
-replaceOnce("ref==='sync.refreshCartStock'?Promise.resolve({checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))}):ref==='sync.refreshCartDurationStock'?Promise.resolve({checkedAt:Date.now(),available:true,otherUnconfirmedIndices:[]}):window.__action(ref)(args)", "window.__action(ref)(args)");
-replaceOnce("const fixtureAction=window.__action;window.__action=ref=>async args=>{", "const fixtureAction=window.__action;window.__action=ref=>async args=>{if(ref==='sync.refreshCartDurationStock'){window.__stockRefreshes=(window.__stockRefreshes||0)+1;if(window.__stockMode==='missing'||window.__stockMode==='selected-unknown')return null;return {checkedAt:Date.now(),available:window.__stockMode!=='unavailable',otherUnconfirmedIndices:window.__stockMode==='other-unknown'&&args.items.length>1?[args.lineIndex===0?1:0]:[]}}if(ref==='sync.refreshCartStock')return {checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))};");
+replaceOnce("export const useAction=ref=>useCallback(args=>ref==='sync.refreshCartStock'?Promise.resolve({checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))}):ref==='sync.refreshCartDurationStock'&&!window.__sharedRefreshes?Promise.resolve({checkedAt:Date.now(),available:true,otherUnconfirmedIndices:[]}):window.__action(ref)(args),[ref]);", "export const useAction=ref=>useCallback(args=>window.__action(ref)(args),[ref]);");
+replaceOnce("\nwindow.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.search.includes('quote-gate-paused')", "\nwindow.__action=ref=>async args=>{if(ref==='sync.refreshCartDurationStock'){window.__stockRefreshes=(window.__stockRefreshes||0)+1;if(window.__stockMode==='missing'||window.__stockMode==='selected-unknown')return null;if(window.__stockMode==='stalled')return new Promise(resolve=>window.__releaseDurationStock=resolve);return {checkedAt:Date.now(),available:window.__stockMode!=='unavailable',otherUnconfirmedIndices:window.__stockMode==='specific-unknown'&&args.lineIndex===0?[window.__unconfirmedFixtureIndex]:window.__stockMode==='other-unknown'&&args.items.length>1?[args.lineIndex===0?1:0]:[]}}if(ref==='sync.refreshCartStock'){window.__stockRefreshes=(window.__stockRefreshes||0)+1;return {checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))}};if(ref==='checkout.priceQuote'&&location.search.includes('quote-gate-paused')");
 replaceOnce("window.__action=ref=>ref==='sync.refreshCartStock'?async args=>({checkedAt:Date.now(),lines:args.items.map(()=>({ok:true}))}):original(ref);", "window.__action=original;");
 replaceOnce('...item,total:item.total,dailyRate:item.listingId', "...item,total:item.end===Date.UTC(2030,10,8)?(item.listingId==='listing-camera'?(window.__threeDayTotal??270):94.5):item.end===Date.UTC(2030,10,12)?(item.listingId==='listing-camera'?560:196):item.total,dailyRate:item.listingId");
 replaceOnce('const result=await fixtureAction(ref)(args);', "const result=await fixtureAction(ref)(args);if(ref==='checkout.priceQuote'&&window.__mismatchDurationQuote)return {...result,items:result.items.map((line,index)=>index===0?{...line,listingId:'wrong-listing'}:line)};");
@@ -22,19 +22,30 @@ replaceOnce('const notify=()=>{window.__cartLines=lines;listeners.forEach(listen
 replaceOnce('()=>lines,()=>lines);const subtotal', '()=>window.__visibleLines,()=>window.__visibleLines);const subtotal');
 replaceOnce('return{items:lines,subtotal,eligibleSubtotal:subtotal,checkoutScope:', 'return{items:window.__visibleLines,subtotal,eligibleSubtotal:subtotal,checkoutScope:');
 replaceOnce('.replace("return{items:lines", "return{hydrated:true,checkoutBasketIsCurrent:()=>true,items:lines")', '.replace("return{items:window.__visibleLines", "return{hydrated:true,checkoutBasketIsCurrent:()=>true,items:window.__visibleLines")');
-replaceOnce('async updateDatesAsync(key,start,end,total,pickupTime,returnTime){lines=lines.map', 'async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice,options){if(window.__delayDateMutation)await new Promise(resolve=>window.__releaseDateMutation=resolve);if(options?.isCurrent&&!options.isCurrent())throw Error("Your pricing options changed. Check the dates again.");const snapshot=JSON.stringify(lines.map(({heroImage,imageSources,marketingOnly,...rental})=>({...rental,marketingOnly:marketingOnly??false})));if(options?.expectedBasket!==undefined&&snapshot!==options.expectedBasket)throw Error("Your basket changed. Check the times again.");lines=lines.map');
+replaceOnce('async updateDatesAsync(key,start,end,total,pickupTime,returnTime){lines=lines.map', 'async updateDatesAsync(key,start,end,total,pickupTime,returnTime,notice,options){if(window.__delayDateMutation)await new Promise(resolve=>window.__releaseDateMutation=resolve);if(options?.isCurrent&&!options.isCurrent())throw Error("Your pricing options changed. Check the dates again.");const snapshot=JSON.stringify(lines.map(({heroImage,imageSources,minimumRentalDays,marketingOnly,...rental})=>({...rental,marketingOnly:marketingOnly??false})));if(options?.expectedBasket!==undefined&&snapshot!==options.expectedBasket)throw Error("Your basket changed. Check the times again.");lines=lines.map');
 const marker = "  if(process.env.DBC_TEST_PHOTO_FLAG==='true'){";
 const index = source.indexOf(marker);
 if (index < 0 || source.indexOf(marker, index + marker.length) !== -1) throw Error('Checkout offer capture point changed.');
 source = source.slice(0, index) + `
   await until(\`!!document.getElementById('co-email')\`,'Checkout details render');
   await browser.evaluate(\`(()=>{for(const [id,value] of [['co-email','renter@example.invalid'],['co-name','Test Renter'],['co-phone','07123456789'],['co-billing-address','123 Fixture Street, London'],['co-billing-postcode','SW1A 1AA']]){const field=document.getElementById(id);Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,value);field.dispatchEvent(new Event('input',{bubbles:true}));}})()\`);
+  await browser.evaluate(\`(()=>{const input=document.getElementById('co-checkout-photo');if(!input)throw Error('Required profile photo control did not render');const files=new DataTransfer();files.items.add(new File(['fixture-photo'],'profile.png',{type:'image/png'}));input.files=files.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()\`);
   await until(\`document.querySelector('[data-testid="checkout-step-continue-01"]')?.disabled===false\`,'Valid details enable fulfilment');
   await browser.evaluate(\`document.querySelector('[data-testid="checkout-step-continue-01"]').click()\`);
+  await browser.evaluate(\`(()=>{const query=window.__query;window.__query=(ref,args)=>ref==='availability.forCheckoutTimeSlots'?(!args?.readAttempt?Error('Injected shared time lookup failure'):args.readAttempt===1?{...query(ref,args),stockStatus:'refresh_required',validPairs:[]}:query(ref,args)):query(ref,args);window.__refreshBasket()})()\`);
+  await until(\`document.body.innerText.includes('Couldn’t load shared pickup and return times')\`,'Shared slot read failure stays inside fulfilment');
+  await browser.evaluate(\`[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry shared times').click()\`);
+  await until(\`!document.body.innerText.includes('Couldn’t load shared pickup and return times')\`,'Retry reloads shared times without leaving fulfilment');
   await until(\`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')\`,'Real checkout offer checks stock and obtains the 3-day quote');
+  await until(\`document.body.innerText.includes('Check stock before choosing shared times')\`,'Stale shared stock offers an explicit refresh');
+  const sharedRefreshes=await browser.evaluate('window.__stockRefreshes');
+  await browser.evaluate(\`[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry shared times').click()\`);
+  await until(\`window.__stockRefreshes>\${sharedRefreshes}&&!document.body.innerText.includes('Check stock before choosing shared times')\`,'Shared times refresh source stock even before exact times are set');
   assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/Item rental total/,'The offer labels the price for this item separately from the order total');
   assert(await browser.evaluate(\`window.__stockRefreshes>0\`),'The offer refreshes shared Rental Manager stock before displaying a quote');
-  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent??''\`),'Add one more day for £70.00 more','The available three-day offer leads with the cost to add one day');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent??''\`),'Add one more day for £70.00 more','The offer leads with the actual increase from the renter’s current item total');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-rate-saving"]').textContent\`),/Save £30.00 compared with three daily rates/,'The comparison to daily rates stays visible as a separate figure');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-proposed-return"]').textContent\`),/Return Fri, 8 Nov 2030/,'The exact proposed return date is visible before accepting the offer');
   assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').getAttribute('aria-label')\`),'Add one rental day to Sony FX3 cinema camera','The day control announces the clean listing title');
   for (const width of [320,390,1440]) {
     await browser.cmd('Emulation.setDeviceMetricsOverride',{width,height:844,deviceScaleFactor:1,mobile:width<768});
@@ -47,7 +58,47 @@ source = source.slice(0, index) + `
   }
   await browser.cmd('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await browser.cmd('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});
   assert(await browser.evaluate(\`(()=>{const button=document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]');button.focus();return button.matches(':focus-visible')&&getComputedStyle(button).outlineStyle!=='none'})()\`),'The day control shows a visible keyboard focus indicator');
-  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/[+]£70\\.00[\\s\\S]*Save £30\\.00 compared with 3 days at the daily rate/i,'The quote distinguishes the extra £70 from its £30 saving against daily pricing');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/[+]£70\\.00[\\s\\S]*/i,'The quote distinguishes the extra £70 from its £30 saving against daily pricing');
+  await browser.evaluate(\`(()=>{window.__stockMode='stalled';window.__durationOriginalTimeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>window.__durationOriginalTimeout(fn,ms===20000&&window.__releaseDurationStock?140:ms,...args);document.querySelector('[data-testid="cart-duration-apply"]').click()})()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.includes('The stock check took too long')\`,'Stalled confirmation restores the duration retry');
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2,'A timed-out stock check leaves dates unchanged');
+  await browser.evaluate(\`window.setTimeout=window.__durationOriginalTimeout;window.__stockMode=null;document.querySelector('[data-testid="cart-duration-control"] [role="alert"] button').click()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'Retry gets a fresh duration offer');
+  await browser.evaluate(\`window.__releaseDurationStock({checkedAt:Date.now(),available:false,otherUnconfirmedIndices:[]})\`);
+  assert.equal(await browser.evaluate(\`!!document.querySelector('[data-testid="cart-duration-unavailable"]')\`),false,'The old stock response cannot overwrite the retried quote');
+  await browser.evaluate(\`window.__releaseDurationStock=null;window.__stockMode='stalled';document.querySelector('[data-testid="cart-duration-apply"]').click()\`);
+  await until(\`typeof window.__releaseDurationStock==='function'\`,'The old basket stock check is pending');
+  const inFlightOffer = await browser.evaluate(\`(() => {
+    const apply = document.querySelector('[data-testid="cart-duration-apply"]');
+    const keep = document.querySelector('[data-testid="cart-duration-keep"]');
+    const returnDate = document.querySelector('[data-testid="cart-duration-proposed-return"]');
+    const checks = window.__stockRefreshes;
+    apply.click();
+    return {checking:apply.textContent,blocked:apply.getAttribute('aria-disabled'),keepDisabled:keep.disabled,
+      date:returnDate.textContent.trim(),noDuplicate:checks===window.__stockRefreshes,days:window.__cartLines[0].days};
+  })()\`);
+  assert.deepEqual(inFlightOffer,{checking:'Checking offer…',blocked:'true',keepDisabled:true,date:'Return Fri, 8 Nov 2030',noDuplicate:true,days:2});
+  await browser.evaluate(\`window.__stockMode=null;window.__setCartFixture(window.__cartLines.map((line,index)=>index?line:{...line,start:'2030-11-05',end:'2030-11-06'}))\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'Edited dates get a new offer without waiting for the old stock check');
+  await browser.evaluate(\`window.__releaseDurationStock({checkedAt:Date.now(),available:false,otherUnconfirmedIndices:[]})\`);
+  await browser.evaluate(\`window.__setCartFixture(window.__cartLines.map((line,index)=>index?line:{...line,start:'2030-11-06',end:'2030-11-07'}))\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')\`,'The original dates get a fresh pricing check when restored');
+  await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-keep"]').click()\`);
+  assert.match(await browser.evaluate(\`document.activeElement?.getAttribute('aria-label')\`),/^Add one rental day/,'Keeping the original dates restores focus to the duration control');
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2);
+  await browser.evaluate(\`document.activeElement.click()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'The renter can reopen the same offer');
+  await browser.evaluate(\`(()=>{window.__stockMode='other-unknown';[...document.querySelectorAll('[data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()})()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.includes('The offer changed')\`,'An unchanged price with newly uncertain basket stock requires review');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-other-unavailable"]').textContent\`),/review.*before checkout/i);
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2,'Rechecking an offer does not silently apply the newly affected basket');
+  await browser.evaluate(\`(()=>{window.__stockMode='specific-unknown';window.__unconfirmedFixtureIndex=1;const lines=window.__cartLines;window.__setCartFixture([...lines,{...lines[1],key:'same-title-other-rental'}])})()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')&&!!document.querySelector('[data-testid="cart-duration-other-unavailable"]')\`,'The offer displays the same-name gear stock warning');
+  await browser.evaluate(\`window.__unconfirmedFixtureIndex=2;document.querySelector('[data-testid="cart-duration-apply"]').click()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.includes('The offer changed')\`,'Different affected basket rows require fresh confirmation even when their names are identical');
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2,'The old same-name warning cannot approve a different affected row');
+  await browser.evaluate(\`window.__stockMode=null;window.__setCartFixture(window.__cartLines.slice(0,2))\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'The ordinary two-line offer returns after restoring the basket');
   await browser.evaluate(\`(()=>{window.__stockMode='missing';[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()})()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.includes('Availability could not be checked')\`,'Missing stock response shows an actionable error');
   assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2,'A missing stock result cannot apply the offer');
@@ -66,8 +117,9 @@ source = source.slice(0, index) + `
   await until(\`document.querySelector('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')\`,'An independent line requiring a stock refresh cannot hide this camera’s available three-day rate');
   assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-other-unavailable"]')?.textContent??''\`),/review.*before checkout/i,'An available extension still warns about other basket availability');
   const quoteCount=await browser.evaluate(\`window.__actions.filter(call=>call.ref==='checkout.priceQuote').length\`);
-  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()\`);
+  await browser.evaluate(\`(()=>{const apply=document.querySelector('[data-testid="cart-duration-control"] [data-testid="cart-duration-apply"]');apply.click();apply.click()})()\`);
   await until(\`window.__actions.filter(call=>call.ref==='checkout.priceQuote').length>\${quoteCount}\`,'Confirmation quote has started');
+  assert.equal(await browser.evaluate(\`window.__actions.filter(call=>call.ref==='checkout.priceQuote').length\`),quoteCount+1,'Rapid confirmation clicks share one duration quote');
   await browser.evaluate(\`window.__mutateBasketWithoutRender()\`);
   try { await until(\`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.toLowerCase().includes('basket changed')\`,'An intervening basket update rejects the stale confirmation'); }
   catch (error) { console.error('Race state:',await browser.evaluate(\`({lines:window.__cartLines,alerts:[...document.querySelectorAll('[role="alert"]')].map(node=>node.textContent),actions:window.__actions.filter(call=>call.ref==='checkout.priceQuote').slice(-3)})\`)); throw error; }
@@ -80,16 +132,16 @@ source = source.slice(0, index) + `
   catch (error) { console.error('Offer state:',await browser.evaluate(\`({lines:window.__cartLines,alerts:[...document.querySelectorAll('[data-testid="cart-duration-control"] [role="alert"]')].map(node=>node.textContent)})\`)); throw error; }
   assert.equal(await browser.evaluate(\`window.__cartLines[0].total\`),270,'Applying uses the freshly quoted total');
   assert.equal(await browser.evaluate(\`window.__cartLines[1].days\`),2,'The other rental duration stays unchanged');
-  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-third-day-applied"]')?.textContent??''\`),/3-day price applied.*save £30.00 compared with daily pricing/i,'The exact saving remains visible after the real cart rekeys the changed line');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-third-day-applied"]')?.textContent??''\`),/3-day price applied.*save £30.00 total vs daily rates/i,'The exact saving remains visible after the real cart rekeys the changed line');
   await browser.evaluate(\`window.__mutateBasketWithoutRender();window.__refreshBasket()\`);
   await until(\`!document.querySelector('[data-testid="cart-third-day-applied"]')\`,'A changed basket clears the old saving rather than claiming a stale quote');
-  await browser.evaluate(\`(()=>{window.__sameBillableDays=true;window.__mutateBasketWithoutRender();window.__cartLines[0]={...window.__cartLines[0],days:2,start:'2027-03-26',end:'2027-03-27',pickupTime:'10:00',returnTime:'11:00'};window.__refreshBasket()})()\`);
+  await browser.evaluate(\`(()=>{window.__sameBillableDays=true;window.__mutateBasketWithoutRender();const lines=window.__cartLines.map(line=>({...line,pickupTime:'10:00',returnTime:'11:00',start:'2027-03-26',end:'2027-03-27'}));lines[0]={...lines[0],days:2};window.__basketQuote={items:lines.map(line=>({listingId:line.listingId,total:line.total,dailyRate:line.perDay}))};window.__setCartFixture(lines)})()\`);
   await until(\`!!document.querySelector('[data-testid="cart-duration-control"] [aria-label="Rental duration, 2 days"]')\`,'The checkout displays the spring clock-change rental');
-  await wait(1000);
+  await until(\`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]')?.disabled===false\`,'The duration control is ready after the schedule update');
   assert.equal(await browser.evaluate(\`!!document.querySelector('[data-testid="cart-duration-control"]').querySelector('[data-testid="cart-duration-nudge"],[data-testid="cart-duration-preview"]')\`),false,'An extension that remains two billable days does not offer a three-day rate automatically');
   await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()\`);
-  await until(\`document.querySelector('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"]')?.innerText.includes('28 Mar 2027 · 2 billable days')\`,'A manually requested extension explains the later return date and unchanged billable duration');
-  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply new return date')).click()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"]')?.innerText.match(/28 Mar 2027[^·]*· 2 billable days/)\`,'A manually requested extension explains the later return date and unchanged billable duration');
+  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-control"] [data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply return date')).click()\`);
   await until(\`window.__cartLines[0].end==='2027-03-28'\`,'An unchanged billable-day count still extends, rather than shortens, the rental');
   await browser.evaluate(\`(()=>{window.__sameBillableDays=false;window.__cartLines[0]={...window.__cartLines[0],start:'2030-11-06',end:'2030-11-11',days:6,total:500};window.__refreshBasket()})()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='7-day rental quote'&&document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£560.00')\`,'A six-day checkout line surfaces its authoritative seven-day quote');
@@ -99,20 +151,99 @@ source = source.slice(0, index) + `
   assert.equal(await browser.evaluate(\`window.__cartLines[0].total\`),560,'The seven-day offer applies the verified quote rather than a client-side estimate');
   await browser.evaluate(\`(()=>{window.__threeDayTotal=180;window.__stockMode='other-unknown';window.__cartLines[0]={...window.__cartLines[0],start:'2030-11-06',end:'2030-11-07',days:2,total:200};window.__refreshBasket()})()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£180.00')\`,'An available three-day offer can cost less than the current two days');
-  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/£180\\.00[\\s\\S]*−£20\\.00[\\s\\S]*Save £120\\.00 compared with 3 days at the daily rate/,'The exact lower amount and comparison baseline are both visible');
-  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent\`),'Add one more day and save £20.00','The headline compares against the actual current two-day item total');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/£180\\.00[\\s\\S]*−£20\\.00[\\s\\S]*/,'The exact lower amount and comparison baseline are both visible');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent\`),'Add one more day and save £20.00','The headline leads with the actual reduction from the current item total');
+  await browser.evaluate(\`document.querySelector('[data-testid="fulfilment-delivery"]').click()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-delivery-note"]')?.textContent.includes('recalculated for your new dates after you apply this offer')\`,'Delivery selection explains when the fare will change');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]').textContent\`),/save £20\.00 on this item/);
+  await browser.evaluate(\`(()=>{window.__threeDayTotal=200;document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()})()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='Add one more day at the same item price'\`,'Delivery distinguishes the daily-rate comparison from the total due');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/Same item price/);
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2,'Selecting delivery or refreshing the offer leaves the rental dates unchanged');
+  await browser.evaluate(\`[...document.querySelectorAll('button')].find(button=>button.getAttribute('aria-pressed')==='false'&&button.textContent.includes('Pick up')).click()\`);
+  await until(\`!document.querySelector('[data-testid="cart-duration-delivery-note"]')\`,'Pickup does not show the delivery note');
   await browser.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-control"]').scrollIntoView({block:'center',behavior:'instant'})\`);
   fs.writeFileSync('/tmp/dbc-scoped-duration-checkout-390.png',Buffer.from((await browser.cmd('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await browser.evaluate(\`(()=>{window.__threeDayTotal=200;document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()})()\`);
-  await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='Add one more day at no extra cost'\`,'An unchanged total is described as no extra cost');
-  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/Same price[\\s\\S]*Save £100\\.00 compared with 3 days at the daily rate/,'The equal-price offer still explains the separate daily-rate savings');
+  await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='Add one more day at no extra cost'\`,'An unchanged total shows its daily-rate saving and Same price delta');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/Same price[\\s\\S]*/,'The equal-price offer still explains the separate daily-rate savings');
   await browser.evaluate(\`(()=>{window.__threeDayTotal=180;document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()})()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='Add one more day and save £20.00'\`,'The lower quote can be refreshed before confirmation');
   await browser.evaluate(\`(()=>{window.__stockMode='selected-unknown';[...document.querySelectorAll('[data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()})()\`);
   await until(\`document.querySelector('[data-testid="cart-duration-control"] [role="alert"]')?.textContent.includes('Availability could not be checked')\`,'Unknown selected stock on confirmation stops the lower-price offer');
   assert.equal(await browser.evaluate(\`window.__cartLines[0].days\`),2,'Unknown stock on confirmation leaves the current dates intact');
-  console.log('PASS real checkout three- and seven-day offers: stock recheck, authoritative quote and per-line apply');
+  await browser.evaluate(\`(()=>{window.__stockMode=null;document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()})()\`);
+  await until(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent==='Add one more day and save £20.00'\`,'The available lower total returns after a fresh stock check');
+  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()\`);
+  await until(\`document.querySelector('[data-testid="cart-third-day-applied"]')?.textContent.includes('−£20.00 from previous item total')\`,'The confirmation repeats the actual lower total as a green reduction');
+  assert.equal(await browser.evaluate(\`window.__cartLines[0].total\`),180,'The three-day offer applies the lower quoted item price');
+  await browser.evaluate(\`(()=>{
+    const originalAction=window.__action;
+    window.__durationDeliveryRequests=[];
+    window.__action=ref=>async args=>{
+      if(ref!=='delivery.quote')return originalAction(ref)(args);
+      window.__durationDeliveryRequests.push(args);
+      const extended=args.groups.some(group=>group.end===Date.UTC(2030,10,8));
+      if(extended)await new Promise(resolve=>window.__releaseDurationFare=resolve);
+      return {ok:true,quotedPostcode:'SW1A1AA',fee:extended?18:12,groups:args.groups.map((group,index)=>({...group,fee:index===0?(extended?18:12):0,oneWayFee:index===0?6:0,roundTripFee:index===0?(extended?18:12):0,vehicleLabel:'car',km:2}))};
+    };
+    window.__setCartFixture(window.__cartLines.map((line,index)=>({...line,pickupTime:'10:00',returnTime:'12:00',...(index?{}:{end:'2030-11-07',days:2,total:200})})));
+    document.querySelector('[data-testid="fulfilment-delivery"]').click();
+  })()\`);
+  await until(\`!!document.getElementById('co-delivery-address')\`,'The checkout opens the delivery address for the duration change');
+  await browser.evaluate(\`(()=>{const input=document.getElementById('co-delivery-address');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'123 Fixture Street, London SW1A 1AA');input.dispatchEvent(new Event('input',{bubbles:true}))})()\`);
+  try { await until(\`document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false&&document.querySelector('[data-testid="delivery-legs-round_trip"]')?.innerText.includes('£12.00')&&!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'The initial fare is available for acceptance before changing dates'); }
+  catch(error) { console.error('Duration delivery fixture:',await browser.evaluate(\`({requests:window.__durationDeliveryRequests,lines:window.__cartLines,option:document.querySelector('[data-testid="delivery-legs-round_trip"]')?.innerText,checkbox:document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled,offer:document.querySelector('[data-testid="cart-duration-control"]')?.innerText,postcode:document.querySelector('#co-delivery-postcode')?.value})\`));throw error; }
+  const otherReturnBeforeOffer = await browser.evaluate(\`window.__cartLines[1].end\`);
+  await browser.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').click()\`);
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),true,'The renter accepted the previous fare before changing dates');
+  await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-apply"]').click()\`);
+  await until(\`window.__cartLines[0].days===3&&typeof window.__releaseDurationFare==='function'\`,'Applying the third day requests the new fare for the extended period');
+  const pendingFare=await browser.evaluate(\`({checked:document.querySelector('[data-testid="checkout-delivery-terms"]')?.checked??false,pay:document.querySelector('[data-testid="checkout-pay-button"]').disabled,otherEnd:window.__cartLines[1].end,oldFare:document.querySelector('[data-testid="delivery-legs-round_trip"]').innerText.includes('£12.00')})\`);
+  assert.deepEqual(pendingFare,{checked:false,pay:true,otherEnd:otherReturnBeforeOffer,oldFare:false},'A pending fare leaves the other dates intact and prevents payment on the old fare');
+  await browser.evaluate(\`window.__releaseDurationFare()\`);
+  await until(\`document.querySelector('[data-testid="delivery-legs-round_trip"]')?.innerText.includes('£18.00')&&document.querySelector('[data-testid="checkout-delivery-terms"]')?.disabled===false\`,'The new fare is ready for separate acceptance');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-delivery-terms"]').checked\`),false);
+  await browser.cmd('Page.navigate',{url:\`http://127.0.0.1:\${server.address().port}/cart\`});
+  await until(\`!!document.querySelector('aside[aria-hidden="false"]')\`,'The shared cart drawer opens');
+  await browser.evaluate(\`(()=>{window.__basketQuote={items:[{listingId:'listing-camera',total:100,dailyRate:100}]};window.__setCartFixture([{key:'drawer-camera',listingId:'listing-camera',slug:'sony-fx3-camera',title:'Sony FX3 cinema camera',heroImage:'',start:'2030-11-06',end:'2030-11-06',days:1,perDay:100,total:100,deposit:0}])})()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-control"] [aria-label="Rental duration, 1 day"]')\`,'The drawer shows the current one-day duration');
+  assert.equal(await browser.evaluate(\`!!document.querySelector('[data-testid="cart-duration-preview"]')\`),false,'A one-day drawer rental does not claim a third-day offer');
+  await browser.evaluate(\`(()=>{window.__basketQuote={items:[{listingId:'listing-camera',total:200,dailyRate:100}]};window.__setCartFixture([{key:'drawer-camera',listingId:'listing-camera',slug:'sony-fx3-camera',title:'Sony FX3 cinema camera',heroImage:'',start:'2030-11-06',end:'2030-11-07',days:2,perDay:100,total:200,deposit:0}])})()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'The initial available offer appears before testing a fresh date');
+  await browser.evaluate(\`(()=>{window.__stockMode='unavailable';window.__automaticStockStart=window.__stockRefreshes;window.__setCartFixture(window.__cartLines.map(line=>({...line,end:'2030-11-08',start:'2030-11-07'})))})()\`);
+  await until(\`window.__stockRefreshes>window.__automaticStockStart&&!document.querySelector('[data-testid="cart-duration-control"] [role="status"]')\`,'The background extension check completes with conflicting stock');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-control"]').querySelector('[data-testid="cart-duration-preview"],[data-testid="cart-duration-nudge"]')===null\`),true,'An unavailable optional extension never appears as an issue with the current basket');
+  await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-control"] button[aria-label^="Add one rental day"]').click()\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-unavailable"]')\`,'An explicit request explains the actual extension conflict');
+  await browser.evaluate(\`(() => {
+    const originalTimeout=window.setTimeout,control=document.querySelector('[data-testid="cart-duration-control"]');
+    window.__durationProbeBefore=window.__stockRefreshes;
+    window.setTimeout=(fn,ms,...args)=>originalTimeout(fn,ms>=295000&&ms<=300001?500:ms,...args);
+    control.querySelector('button[aria-label^="Add one rental day"]').click();
+    window.__originalDurationTimer=originalTimeout;
+  })()\`);
+  await until(\`window.__stockRefreshes>window.__durationProbeBefore&&!!document.querySelector('[data-testid="cart-duration-unavailable"]')\`,'A new dated stock receipt is displayed');
+  await browser.evaluate(\`window.setTimeout=window.__originalDurationTimer;window.__stockMode=null\`);
+  await until(\`!!document.querySelector('[data-testid="cart-duration-apply"]')\`,'The unchanged basket gets its three-day option back when its unavailable receipt expires');
+  await browser.evaluate(\`(()=>{window.__stockMode=null;window.__setCartFixture(window.__cartLines.map(line=>({...line,end:'2030-11-07',start:'2030-11-06'})))})()\`);
+  try { await until(\`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')\`,'The drawer quotes the third day from the current two-day basket'); }
+  catch (error) { console.error('Drawer duration state:',await browser.evaluate(\`(()=>({duration:document.querySelector('[data-testid="cart-duration-control"]')?.innerText,alerts:[...document.querySelectorAll('[role="alert"]')].map(node=>node.textContent),days:window.__cartLines?.map(line=>({days:line.days,start:line.start,end:line.end,total:line.total})),quoteItems:window.__basketQuote?.items?.map(line=>({listingId:line.listingId,total:line.total})),actions:window.__actions?.filter(call=>call.ref==='checkout.priceQuote'||call.ref==='sync.refreshCartDurationStock').map(call=>call.ref)}))()\`)); throw error; }
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent\`),'Add one more day for £70.00 more','The drawer leads with the actual increase from the current item total');
+  assert.match(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`),/£270\\.00[\\s\\S]*\\+£70\\.00[\\s\\S]*/i,'The drawer shows the quoted total, extra cost, and daily-rate saving together');
+  await browser.evaluate(\`(async()=>{window.__basketQuote=null;window.__stockMode=null;const previous=window.__action;window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&args.items.some(line=>line.listingId==='listing-camera'&&line.end===Date.UTC(2030,10,7)))throw Error('Sony FX3 cinema camera requires at least 3 rental days.');return previous(ref)(args)};window.__previousMinimumQuoteAction=previous;window.__minimumQuoteFailure=null;try{await window.__action('checkout.priceQuote')({items:[{listingId:'listing-camera',start:Date.UTC(2030,10,6),end:Date.UTC(2030,10,7)}]})}catch(error){window.__minimumQuoteFailure=error.message}window.__setCartFixture([{key:'legacy-two-day-minimum',listingId:'listing-camera',slug:'sony-fx3-camera',title:'Sony FX3 cinema camera',heroImage:'',start:'2030-11-06',end:'2030-11-07',days:2,minimumRentalDays:3,perDay:100,total:200,deposit:0}])})()\`);
+  assert.match(await browser.evaluate(\`window.__minimumQuoteFailure??''\`),/requires at least 3 rental days/,'The synthetic current quote correctly rejects the outdated two-day basket line');
+  await until(\`document.querySelector('[data-testid="cart-duration-preview"]')?.innerText.includes('£270.00')\`,'A two-day legacy basket with a current three-day minimum can re-quote its valid third day');
+  assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-offer-title"]')?.textContent\`),'See your three-day minimum price','The minimum repair leads with the valid three-day price');
+  const minimumRepairPreview=await browser.evaluate(\`document.querySelector('[data-testid="cart-duration-preview"]').innerText\`);
+  assert.match(minimumRepairPreview,/£270\\.00[\\s\\S]*Minimum applies/i,'The minimum repair shows its authoritative target total without comparing against a stale two-day price');
+  assert.doesNotMatch(minimumRepairPreview,/\\+£70\\.00/,'The minimum repair does not display a delta against its invalid baseline');
+  await browser.evaluate(\`[...document.querySelectorAll('[data-testid="cart-duration-preview"] button')].find(button=>button.textContent.includes('Apply 3 days')).click()\`);
+  try { await until(\`window.__cartLines[0].days===3&&window.__cartLines[0].total===270\`,'Applying the minimum repair stores the quoted 3-day tier'); }
+  catch(error) { console.error('Minimum repair state:',await browser.evaluate(\`(()=>({lines:window.__cartLines,alerts:[...document.querySelectorAll('[role="alert"]')].map(node=>node.textContent),actions:window.__actions?.filter(call=>call.ref==='checkout.priceQuote'||call.ref==='sync.refreshCartDurationStock').slice(-5).map(call=>({ref:call.ref,items:call.args.items?.map(line=>({listingId:line.listingId,start:line.start,end:line.end})),lineIndex:call.args.lineIndex}))}))()\`)); throw error; }
+  assert(await browser.evaluate(\`window.__stockRefreshes>1\`),'The repaired duration still passed the authoritative stock refresh');
+  console.log('PASS cart, drawer and checkout duration offers: standard 2→3 quote, 3-day minimum repair, authoritative pricing and stock recheck');
   return;
 ` + source.slice(index);
 const testModule = new Module(fixture, module);

@@ -3,6 +3,7 @@ const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
 const invitations = load('convex/reviewInvitations.ts');
 const { reviewContext } = load('convex/lib/reviewContext.ts');
 const { reviewSettlementFingerprint } = load('convex/lib/reviewEligibility.ts');
+const { findReviewInvitationMessage } = load('convex/lib/reviewInvitationState.ts');
 const { dateLabel, londonRentalInstant } = load('shared/rentalWindow.ts');
 const original = process.env.ADMIN_TOKEN;
 process.env.ADMIN_TOKEN = 'review-admin-test';
@@ -67,7 +68,11 @@ const args = { token: 'review-admin-test', bookingId: booking._id };
   const emailArgs = { token: 'review-admin-test', bookingId: emailSent._id };
   assert.equal((await invitations.adminStatus.handler(ctx, emailArgs)).state, 'sent', 'A sent email closes the admin chat invitation too');
   assert.equal((await invitations.sendByAdmin.handler(ctx, emailArgs)).state, 'sent');
-  const emailSending = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'returned', depositAmount: 0, total: 40, lineItems: [], reviewFollowUpStatus: 'sending' });
+  const emailSending = put('bookings', { accountId: account._id, guestEmail: account.email, status: 'returned', idVerifyStatus: 'verified',
+    paidConfirmedAt: Date.now() - 4 * 86_400_000, stripePaymentIntentId: 'pi-review-email-sending', depositAmount: 0, total: 40,
+    pickedUpAt: actualReturnedAt - 86_400_000, returnedAt: actualReturnedAt, actualReturnedAt,
+    lineItems: [{ start: actualReturnedAt - 2 * 86_400_000, end: actualReturnedAt, returnTime: '20:00' }],
+    reviewFollowUpDueAt: Date.now() - 1, reviewFollowUpStatus: 'sending' });
   const sendingArgs = { token: 'review-admin-test', bookingId: emailSending._id };
   assert.equal((await invitations.adminStatus.handler(ctx, sendingArgs)).state, 'sending', 'An in-flight email closes the admin chat invitation');
   assert.equal((await invitations.sendByAdmin.handler(ctx, sendingArgs)).state, 'sending');
@@ -104,9 +109,49 @@ const args = { token: 'review-admin-test', bookingId: booking._id };
   }
   const skipped = put('bookings', { ...historicalBase, reviewFollowUpStatus: undefined, reviewFollowUpSentAt: undefined, reviewInvitationMessageId: undefined, remindedReview: undefined });
   await db.patch(skipped._id, { reviewEligibilityFingerprint: reviewSettlementFingerprint(await reviewContext(ctx, skipped)) });
-  put('rental_email_deliveries', { bookingId: skipped._id, kind:'review', state:'skipped', generation:1, attempts:0, dueAt:Date.now(), updatedAt:Date.now() });
+  put('rental_email_deliveries', { bookingId: skipped._id, kind:'review', state:'skipped', key:`${skipped._id}:review:1`, sequence:1, generation:1, attempts:0, dueAt:Date.now(), updatedAt:Date.now() });
   assert.equal((await invitations.adminStatus.handler(ctx, { ...args, bookingId: skipped._id })).state, 'ready', 'A definitively skipped email alone is not delivery evidence');
   assert.equal((await invitations.sendByAdmin.handler(ctx, { ...args, bookingId: skipped._id })).state, 'sent');
   assert.equal(tables.get('messages').filter(row=>row.bookingId===skipped._id).length, 1, 'A definitively skipped email permits one eligible chat invitation');
+  assert.equal((await invitations.sendByAdmin.handler(ctx, { ...args, bookingId: skipped._id })).state, 'sent');
+  const retryRows = tables.get('rental_email_deliveries').filter(row=>row.bookingId===skipped._id);
+  assert.deepEqual(retryRows.map(row=>[row.key,row.state,row.reviewChatCompanion]),[
+    [`${skipped._id}:review:1`,'skipped',undefined], [`${skipped._id}:review:2`,'pending',true],
+  ],'The chat invitation queues one new companion after a definitively skipped older email');
+  const historyBooking = put('bookings', { ...historicalBase, reviewFollowUpStatus: undefined, reviewFollowUpSentAt: undefined, reviewInvitationMessageId: undefined, remindedReview: undefined });
+  const otherBookingInvite = put('messages', {accountId: account._id, bookingId: booking._id, sender:'system', meta:{kind:'review_invitation'}, at: Date.now() - 10});
+  const supportInvite = put('messages', {accountId: account._id, sender:'system', meta:{kind:'review_invitation'}, at: Date.now() - 9});
+  const mislabeledOwnerMessage = put('messages', {accountId: account._id, bookingId: historyBooking._id, sender:'owner', meta:{kind:'review_invitation'}, at: Date.now() - 8});
+  assert.equal(await findReviewInvitationMessage(ctx, historyBooking), null, 'A non-system message cannot count as a sent rental invitation');
+  const oldAccount = put('accounts', {email:'previous-renter@example.invalid'});
+  const legacyInvite = put('messages', {accountId:oldAccount._id, bookingId:historyBooking._id, sender:'system', meta:{kind:'review_invitation'}, at: Date.now() - 7});
+  const duplicateInvite = put('messages', {accountId:account._id, bookingId:historyBooking._id, sender:'system', meta:{kind:'review_invitation'}, at: Date.now() - 6});
+  const narrowRead = {
+    ...ctx,
+    db: {
+      ...db,
+      query(table) {
+        assert.equal(table, 'messages');
+        return {
+          withIndex(index, constrain) {
+            assert.equal(index, 'by_booking_sender_kind_at');
+            const ordered = db.query(table).withIndex(index, constrain);
+            return { order: direction => ({ first: () => ordered.order(direction).first() }) };
+          },
+        };
+      },
+    },
+  };
+  assert.equal((await findReviewInvitationMessage(narrowRead, historyBooking))._id, legacyInvite._id,
+    'The first real invitation remains canonical after ownership changes and requires no conversation scan');
+  for (const invalidMarker of [otherBookingInvite, supportInvite, mislabeledOwnerMessage]) {
+    assert.equal((await findReviewInvitationMessage(ctx, {...historyBooking,reviewInvitationMessageId:invalidMarker._id}))._id, legacyInvite._id);
+  }
+  assert.equal((await findReviewInvitationMessage(ctx, {...historyBooking,reviewInvitationMessageId:duplicateInvite._id}))._id, duplicateInvite._id, 'A valid recorded system invitation takes priority over legacy duplicates');
+  const historyFingerprint = reviewSettlementFingerprint(await reviewContext(ctx, historyBooking));
+  assert.equal(await invitations.recordEligibility.handler(ctx, { bookingId:historyBooking._id, fingerprint:historyFingerprint, eligible:true }), true);
+  assert.equal((await db.get(historyBooking._id)).reviewInvitationMessageId, legacyInvite._id);
+  assert.equal((await invitations.sendByAdmin.handler(ctx, { ...args, bookingId:historyBooking._id })).state, 'sent');
+  assert.equal(tables.get('messages').filter(row=>row.bookingId===historyBooking._id).length, 3, 'Automation and manual send leave the historical chat unchanged');
   console.log('PASS admin review request: authorization, settlement gate, changed state, native chat and duplicate prevention including uncertain email delivery');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { if (original === undefined) delete process.env.ADMIN_TOKEN; else process.env.ADMIN_TOKEN = original; });

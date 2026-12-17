@@ -312,8 +312,8 @@ export function rentalEnquiryWindow(messages: { role?: string; content?: unknown
       const value = clock(parts, result.text);
       if (!value) return [];
       const prefix = text.slice(Math.max(0, result.index - 55), result.index);
-      const label = [...prefix.matchAll(/\b(?:return(?:ing)?|drop(?:ping)?\s*off|bring(?:ing)?\s*back|until|pick\s*up|pickup|collect(?:ion|ing)?)\b/gi)].at(-1)?.[0];
-      const role: "returnTime" | "pickupTime" | null = !label ? null : /return|drop|back|until/i.test(label) ? "returnTime" : "pickupTime";
+      const label = [...prefix.matchAll(new RegExp(`\\b(${RETURN_ENDPOINT}|until)\\b|\\b(${PICKUP_ENDPOINT})\\b`, "gi"))].at(-1);
+      const role: "returnTime" | "pickupTime" | null = label?.[1] ? "returnTime" : label?.[2] ? "pickupTime" : null;
       const rejected = /\b(?:not|instead\s+of|rather\s+than)\s*$/i.test(prefix);
       return [{ value, role, end: index === 1, rejected }];
     }));

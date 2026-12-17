@@ -6,9 +6,9 @@ const connect = new Function("require", helper.slice(0, helper.indexOf("const { 
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const stubs = {
   "next/link": `import React from 'react';export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
-  "convex/react": `export const useQuery=()=>({});export const useAction=ref=>async args=>{window.calls.push({ref,args});if(ref==='accountCodes.verify')return{setupToken:'verified-token'};if(ref==='accountCodes.complete')throw Error('fixture completion blocked');return{challenge:'challenge'}}`,
+  "convex/react": `export const useQuery=()=>({});export const useAction=ref=>async args=>{window.calls.push({ref,args});if(ref==='accountCodes.verify')return{setupToken:'verified-token'};if(ref==='accountCodes.complete')throw Error('fixture completion blocked');if(window.stallCodeEmail)return new Promise(resolve=>window.finishCodeEmail=resolve);return{challenge:'challenge'}}`,
   "@cvx/_generated/api": `export const api=new Proxy({},{get:(_,group)=>new Proxy({},{get:(_,method)=>group+'.'+method})})`,
-  "@/components/account/AccountProvider": `export const useAccount=()=>({acceptSession(){}})`,
+  "@/components/account/AccountProvider": `export const useAccount=()=>({acceptSession(){},finishSignIn:authenticate=>authenticate()})`,
   "@/components/SiteHeader": `import React from 'react';export const SiteHeader=()=> <header>DB CINEMA</header>`,
 };
 
@@ -17,7 +17,7 @@ const stubs = {
   const css = await require("postcss")([require("@tailwindcss/postcss")({ base: root })]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") });
   const server = http.createServer((request, response) => {
     if (request.url === "/bundle.js") { response.setHeader("Content-Type", "text/javascript"); return response.end(bundle.outputFiles[0].text); }
-    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css.css}body{background:#090909;color:white;margin:0}</style><div id="root"></div><script>window.calls=[];window.fetch=async(url,opts)=>{window.previewRequest={url,authorization:opts.headers.Authorization};const data=atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=');return new Response(new Blob([Uint8Array.from(data,c=>c.charCodeAt(0))],{type:'image/png'}),{status:200})}</script><script src="/bundle.js"></script>`);
+    response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css.css}body{background:#090909;color:white;margin:0}</style><div id="root"></div><script>window.calls=[];window.fetch=async(url,opts)=>{window.previewRequest={url,authorization:opts.headers.Authorization};if(window.stallPhoto)return {ok:true,status:200,blob:()=>new Promise(resolve=>{window.finishPhoto=resolve;opts.signal.addEventListener('abort',()=>{window.photoAborted=true})})};const data=atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=');return new Response(new Blob([Uint8Array.from(data,c=>c.charCodeAt(0))],{type:'image/png'}),{status:200})}</script><script src="/bundle.js"></script>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-signup-photo-"));
@@ -48,6 +48,43 @@ const stubs = {
     await browser.evaluate(`document.querySelector('form').requestSubmit()`);
     await until(`window.calls.filter(call=>call.ref==='accountCodes.complete').length===2`);
     assert.equal(await browser.evaluate(`window.calls.filter(call=>call.ref==='accountCodes.complete').at(-1).args.acceptPendingAvatar`), true, "only an explicit checkbox selection authorizes attachment");
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?challenge=fixture&purpose=setup` });
+    await until(`!!document.querySelector('input[aria-label="One-time code"]')`);
+    await browser.evaluate(`(() => {
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>timer(fn,delay===20000?170:delay,...args);
+      window.stallPhoto=true;
+      const input=document.querySelector('input[aria-label="One-time code"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'123456');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('form').requestSubmit();
+    })()`);
+    await until(`window.photoAborted && document.body.innerText.includes('You can add it in Account settings')`);
+    await browser.evaluate(`window.finishPhoto(new Blob(['late fixture'],{type:'image/png'}))`);
+    await browser.evaluate(`(()=>{for(const selector of ['input[aria-label="New password"]','input[aria-label="Confirm password"]']){const input=document.querySelector(selector);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'FixturePassword8');input.dispatchEvent(new Event('input',{bubbles:true}))}document.querySelector('input[aria-label="Agree to Terms and Conditions and Privacy Notice"]').click()})()`);
+    await until(`!document.querySelector('form button:not([type="button"])').disabled`);
+    await browser.evaluate(`document.querySelector('form').requestSubmit()`);
+    await until(`window.calls.some(call=>call.ref==='accountCodes.complete')`);
+    assert.equal(await browser.evaluate(`window.calls.find(call=>call.ref==='accountCodes.complete').args.acceptPendingAvatar`), false, "a stalled or late preview never attaches a photo or blocks completion");
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?purpose=reset` });
+    await until(`document.body?.innerText.includes('Forgot password')`);
+    await browser.evaluate(`(() => {
+      const timer=window.setTimeout;
+      window.setTimeout=(fn,delay,...args)=>timer(fn,delay===45000?170:delay,...args);
+      window.stallCodeEmail=true;
+      const input=document.querySelector('input[aria-label="Email"]');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'renter@example.invalid');
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('form').requestSubmit();
+      document.querySelector('form').requestSubmit();
+    })()`);
+    await until(`document.querySelector('[role=alert]')?.innerText.includes('couldn’t confirm the code request')`);
+    assert.equal(await browser.evaluate(`window.calls.length`),1,"a suspended code request is never double submitted");
+    await browser.evaluate(`window.finishCodeEmail({challenge:'late-challenge'})`);
+    assert.equal(await browser.evaluate(`!!document.querySelector('input[aria-label="One-time code"]')`),false,"a late response does not replace the retry form");
+    await browser.evaluate(`window.stallCodeEmail=false;document.querySelector('form').requestSubmit()`);
+    await until(`!!document.querySelector('input[aria-label="One-time code"]')`);
+    assert.deepEqual(await browser.evaluate(`window.calls[1].args`),{ email: "renter@example.invalid", purpose: "reset" });
     console.log("PASS signup photo browser: verified preview, explicit opt-in, privacy copy and mobile layout.");
   } finally {
     browser?.close(); if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await done; } await new Promise(resolve => server.close(resolve)); await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

@@ -1,10 +1,11 @@
-import { internalMutation, mutation, query } from "./_generated/server";
+import { internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { bump } from "./rateLimit";
 import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { BUSINESS_CONTACT_EMAIL } from "../shared/businessEmail";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { contactFormEmail, staffRepliedToContact } from "./lib/contactFormEmail";
 
 function makeEmailReplyKey() {
   const bytes = new Uint8Array(12);
@@ -67,7 +68,7 @@ export const submit = mutation({
       humanRequested: false,
     });
     await ctx.db.patch(threadId, { latestInboundMessageId: inboundId });
-    await ctx.scheduler.runAfter(0, internal.notify.contactAutoReply, { contactId: id, name, email, message });
+    await ctx.scheduler.runAfter(0, internal.notify.contactAutoReply, { contactId: id, name, email, message, threadId, inboundId });
     return { id, duplicate: false as const };
   },
 });
@@ -83,14 +84,24 @@ export const markAutoHandled = internalMutation({
   },
 });
 
+export const autoReplyCurrent = internalQuery({
+  args: { id: v.id("contact_messages"), threadId: v.optional(v.id("email_threads")), inboundId: v.optional(v.id("email_messages")) },
+  handler: async (ctx, { id, threadId, inboundId }) => {
+    const source = await contactFormEmail(ctx, id);
+    if (!source || (threadId && source.thread._id !== threadId) || (inboundId && source.inbound._id !== inboundId)) return false;
+    return !source.contact.handled && !await staffRepliedToContact(ctx, source.thread, source.sourceKey);
+  },
+});
+
 export const alertGafferReplyFailure = internalMutation({
   args: { id: v.id("contact_messages") },
   handler: async (ctx, { id }) => {
-    const row = await ctx.db.get(id);
-    if (!row || row.routedTo !== "contact-form" || row.handled) return null;
+    const source = await contactFormEmail(ctx, id);
+    if (!source || source.contact.handled || await staffRepliedToContact(ctx, source.thread, source.sourceKey)) return null;
     return queueOwnerNotification(ctx, {
       eventKey: `contact-auto-reply-failed:${id}`,
       kind: "email_failure",
+      emailThreadId: source.thread._id,
       title: "Website message needs a reply",
       body: "Gaffer could not complete a reply to a contact-form enquiry. Open the central Messages inbox to respond.",
     });

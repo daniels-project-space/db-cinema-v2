@@ -17,11 +17,11 @@ h.setMock('../shared/legalDocuments',{RENTAL_DRAFT_RELEASE_READY:true});
 h.setMock('../shared/rentalAgreementRelease',{RENTAL_DRAFT_RELEASE_READY:true});
 const checkout=h.load('convex/checkout.ts'),bookings=h.load('convex/bookings.ts'),catalog=h.load('convex/catalog.ts'),availability=h.load('convex/availability.ts'),sync=h.load('convex/sync.ts'),memberBenefits=h.load('convex/membershipBenefits.ts'),{agreementRequestFingerprint}=h.load('shared/rentalAgreement.ts'),{AGREEMENTS}=h.load('src/lib/legal.ts');
 const {toPence}=h.load('convex/lib/pricing.ts'),{initialInvoiceSnapshot}=h.load('convex/lib/initialInvoiceSnapshot.ts');
-Object.assign(process.env,{SHARED_STOCK_AUTHORITY_READY:'disabled',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-private-read',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'test',DIDIT_WORKFLOW_ID:'test',DIDIT_WEBHOOK_SECRET:'test',DIDIT_APPLICATION_ID:'test',DIDIT_ENVIRONMENT:'sandbox',STRIPE_WEBHOOK_SECRET:'test',STRIPE_SECRET_KEY:'test',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'test',INVOICE_SECRET:'test',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture supplier',BUSINESS_INVOICE_ADDRESS:'Fixture address',RESEND_API_KEY:'test',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>'});
+Object.assign(process.env,{SHARED_STOCK_AUTHORITY_READY:'disabled',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture-manager.convex.site/dbcinema/booking-sync',RMV2_WEBHOOK_SECRET:'fixture-private-read',RENTAL_CHECKOUT_ENABLED:'true',DIDIT_API_KEY:'test',DIDIT_WORKFLOW_ID:'test',DIDIT_WEBHOOK_SECRET:'test',DIDIT_APPLICATION_ID:'test',DIDIT_ENVIRONMENT:'sandbox',STRIPE_WEBHOOK_SECRET:'test',STRIPE_SECRET_KEY:'test',STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'test',INVOICE_SECRET:'test',APP_URL:'https://fixture.invalid',BUSINESS_LEGAL_NAME:'Fixture supplier',BUSINESS_INVOICE_ADDRESS:'Fixture address',RESEND_API_KEY:'test',RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS: "gaffer@example.invalid"});
 const unit=h.put('inventory_units',{name:'Source camera',sku:'mi-body',rmv2ItemId:'body',quantityOwned:1,active:true,replacementCost:1000}),listing=h.put('listings',{title:'Source camera',slug:'source-camera',category:'Cameras',itemType:'camera-body',active:true,stockMappingStatus:'complete',components:[{inventoryUnitId:unit._id,qty:1}],pricing:{daily:50},depositAmount:1000});
 const start=Date.UTC(2030,0,1),end=start+86400000,realFetch=global.fetch;
 global.fetch=async()=>{trace.push('source-http');if(!sourceOk)throw Error('Source unavailable');return {ok:true,status:200,json:async()=>({protocolVersion:1,status:'success',path:'items:sharedStockForStorefront',value:[{version:1,checkedAt:Date.now(),units:[{masterItemId:'body',active:true,quantityOwned:unit.quantityOwned,windows:upstreamWindows}]}]})}};
-const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,rentalCheckoutEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
+const ctx={db:h.db,scheduler:{runAfter:async()=>{}},runAction:async(ref,args)=>{trace.push(ref);assert.equal(ref,'sync.syncHyggloReservations');return sync.syncHyggloReservations.handler(ctx,args)},runQuery:async(ref,args)=>{trace.push(ref);if(ref==='membershipBenefits.byRequest')return memberBenefits.byRequest.handler(ctx,args);if(ref==='settings.get')return {acceptingOrders:true,rentalCheckoutEnabled:true};if(ref==='accounts._byEmail')return accounts._byEmail.handler(ctx,args);if(ref==='accounts._byToken')return accounts._byToken.handler(ctx,args);if(ref==='bookings.availableCheckoutCredit')return bookings.availableCheckoutCredit.handler(ctx,args);if(ref==='referrals.offers')return referrals.offers.handler(ctx,args);if(ref==='promo.validate')return args.code.toLowerCase()==='db10off'?promo.validate.handler(ctx,args):{valid:true,code:'QA',discount:20};if(ref==='bookings.assertCheckoutReservation')return bookings.assertCheckoutReservation.handler(ctx,args);if(ref==='bookings.checkoutAttempt')return bookings.checkoutAttempt.handler(ctx,args);if(ref==='catalog.repriceLines')return catalog.repriceLines.handler(ctx,args);if(ref==='availability.forListing')return availability.forListing.handler(ctx,args);if(ref==='availability.forCartLines')return availability.forCartLines.handler(ctx,args);if(ref==='availability.forCart')return availability.forCart.handler(ctx,args);throw Error('Unexpected query '+ref)},runMutation:async(ref,args)=>{trace.push(ref);if(ref.startsWith('accounts.'))return accounts[ref.split('.')[1]].handler(ctx,args);if(ref==='sync.applySharedStock')return sync.applySharedStock.handler(ctx,args);if(ref.startsWith('membershipBenefits.'))return memberBenefits[ref.split('.')[1]].handler(ctx,args);assert(ref.startsWith('bookings.'));return bookings[ref.split('.')[1]].handler(ctx,args)}};
 const args={items:[{listingId:listing._id,title:listing.title,start,end,qty:1,total:100,deposit:1000}],customer:{email:'fixture@example.invalid',name:'Fixture Renter',phone:'+447700900123',billingAddress:'123 Fixture Street, London SW1A 1AA',billingPostcode:'SW1A 1AA'},fulfilment:'pickup',deliveryFee:0,expectedTotalDue:0,expectedSavedCardLimit:100,pickupTime:'10:00',returnTime:'18:00',agreement:{name:'Fixture Renter',requestId:'fixture-bound-payment-acceptance',securityHoldConsent:true,laterChargeConsent:true,documents:AGREEMENTS}};
 
 const promo=h.load('convex/promo.ts');
@@ -137,6 +137,63 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
  assert.equal(centsBooking.invoiceSnapshot.lineItems[0].lineTotal,23,'Issued invoice snapshot preserves the rounded-up rental price');
  assert.equal(centsBooking.invoiceSnapshot.total,73,'Issued invoice snapshot total reconciles exactly with Stripe');
  process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED = 'true';
+ const highValueListing = h.put('listings', {
+   ...listing, _id: undefined, title: 'High-value production camera package', slug: 'high-value-production-camera-package',
+   depositAmount: 8000, pricing: { daily: 500 },
+ });
+ const highValueQuote = await checkout.priceQuote.handler(ctx, {
+   items: [{ ...args.items[0], listingId: highValueListing._id, title: highValueListing.title }],
+   customerEmail: 'stale-high-value-fixture@example.invalid', fulfilment: 'pickup', pickupTime: args.pickupTime, returnTime: args.returnTime,
+ });
+ assert.equal(highValueQuote.securityPolicyVersion, policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION);
+ assert.equal(highValueQuote.replacementValue, 8000);
+ assert.equal(highValueQuote.savedCardLimit, 600,
+   'The signed checkout quote scales a £200 base limit by £100 for each £1,000 above £4,000');
+ const staleHighValueOrder=structuredClone(args);
+ staleHighValueOrder.items=[{...args.items[0],listingId:highValueListing._id,title:highValueListing.title}];
+ staleHighValueOrder.customer.email='stale-high-value-fixture@example.invalid';
+ staleHighValueOrder.checkoutPhotoCapability=stagePhoto(h,staleHighValueOrder.customer.email).capability;
+ staleHighValueOrder.expectedTotalDue=highValueQuote.combinedTotalDue;
+ staleHighValueOrder.expectedSavedCardLimit=200;
+ staleHighValueOrder.expectedQuoteProof=highValueQuote.quoteProof;
+ staleHighValueOrder.agreement={...staleHighValueOrder.agreement,name:'Fixture Renter',requestId:'fixture-stale-high-value-cap',securityHoldConsent:true,laterChargeConsent:true,documents:legal.agreementsForSecurityPolicy(policy.IMMEDIATE_CLAIM_SECURITY_POLICY_VERSION)};
+ const sessionsBeforeStaleCap=captured.length,bookingsBeforeStaleCap=h.tables.get('bookings').length;
+ await assert.rejects(checkout.start.handler(ctx,staleHighValueOrder),error=>{
+   const detail=error?.data?.message??error?.message??String(error);
+   assert.match(detail,/saved-card limit changed/i,`Unexpected stale-cap rejection: ${detail}`);
+   return true;
+ },
+   'A renter must re-accept the £600 limit instead of starting checkout with the old £200 limit');
+ assert.equal(captured.length,sessionsBeforeStaleCap,'A stale lower high-value limit cannot create a Stripe payment session');
+ assert.equal(h.tables.get('bookings').length,bookingsBeforeStaleCap,'A stale lower high-value limit cannot create a booking');
+ console.log('PASS £8,000 equipment quote uses the £600 scaled allowance; stale £200 consent creates no booking or Stripe session.');
+ const revisedHighValueOrder = structuredClone(staleHighValueOrder);
+ revisedHighValueOrder.items = revisedHighValueOrder.items.map(item => ({...item,start:item.start + 40 * 86400000,end:item.end + 40 * 86400000}));
+ const revisedHighValueQuote = await checkout.priceQuote.handler(ctx, {
+   items:revisedHighValueOrder.items, customerEmail:revisedHighValueOrder.customer.email,
+   fulfilment:'pickup', pickupTime:args.pickupTime, returnTime:args.returnTime,
+ });
+ revisedHighValueOrder.expectedSavedCardLimit = revisedHighValueQuote.savedCardLimit;
+ revisedHighValueOrder.expectedTotalDue = revisedHighValueQuote.combinedTotalDue;
+ revisedHighValueOrder.expectedQuoteProof = revisedHighValueQuote.quoteProof;
+ revisedHighValueOrder.agreement.requestId = 'fixture-current-high-value-cap';
+ const highValueSession = await checkout.start.handler(ctx,revisedHighValueOrder);
+ const highValueParams = captured.at(-1);
+ const highValueBooking = await h.db.get(highValueParams.metadata.bookingId);
+ const highValueSnapshot = JSON.parse(highValueBooking.agreementSnapshot);
+ const savedCardSecurity = h.load('shared/savedCardSecurity.ts');
+ assert.equal(highValueBooking.stripeCheckoutSessionId,highValueSession.sessionId,'The verified allowance is bound to the exact checkout session');
+ assert.equal(highValueSnapshot.particulars.savedCardLimit,600);
+ assert.equal(highValueSnapshot.particulars.replacementValues[0].unitPence,800000);
+ assert.equal(savedCardSecurity.assertSavedCardConsent(highValueBooking),600,'The actual return claim validator recognises the signed checkout allowance');
+ assert.equal(highValueParams.metadata.savedCardLimitPence,'60000');
+ assert.equal(highValueParams.payment_intent_data.setup_future_usage,'off_session');
+ assert.match(highValueParams.custom_text.submit.message,/up to £600\.00 combined/);
+ assert.deepEqual(highValueParams.line_items.map(line=>line.price_data.product_data.name),[highValueListing.title]);
+ assert.equal(highValueParams.line_items.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(revisedHighValueQuote.combinedTotalDue*100),
+   'The hosted charge contains only the rental amount without the £600 allowance');
+ assert.equal(highValueSnapshot.particulars.securityPayment,0);
+ assert.equal(highValueSnapshot.particulars.securityHold,0);
  const delivery = h.load('convex/delivery.ts');
  const { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION } = h.load('shared/deliveryGroups.ts');
  const savedCardState = h.load('convex/savedCardState.ts');
@@ -279,6 +336,9 @@ StripeFixture.prototype.customers={create:async()=>({id:'cus_fixture'}),retrieve
    assert.equal(booking.fulfilment, 'delivery');
    assert.equal(booking.deliveryLegs, deliveryLegs);
    assert.equal(booking.accountId, index === 0 ? undefined : centsAccount._id);
+   assert.equal(booking.guestPhone, order.customer.phone, 'The required checkout phone is persisted on the paid booking');
+   assert.equal(booking.billingAddress, order.customer.billingAddress, 'The billing contact address is persisted on the paid booking');
+   assert.equal(booking.address, order.address, 'The separate delivery destination is persisted on the paid booking');
    assert.equal(booking.deliveryFee, quote.deliveryFee);
    const agreed = JSON.parse(booking.agreementSnapshot).particulars;
    assert.equal(agreed.deliveryTermsAccepted, true);

@@ -46,7 +46,7 @@ global.fetch = async (url, options) => {
     assert.equal(requests[0].url, "https://api.resend.com/emails");
     assert.equal(requests[0].options.headers["Idempotency-Key"], message.deliveryKey);
     const payload = JSON.parse(requests[0].options.body);
-    assert.equal(payload.from, "DB Cinema Rentals <bookings@dbcinemarentals.com>");
+    assert.equal(payload.from, "DB Cinema Rentals <info@dbcinemarentals.com>");
     assert.equal(payload.reply_to, process.env.INBOUND_REPLY_ADDRESS, "generic customer replies enter the central website inbox when its route is configured");
     assert.deepEqual(payload.cc, message.cc);
     assert.deepEqual(payload.headers, {
@@ -61,7 +61,7 @@ global.fetch = async (url, options) => {
 
     delete process.env.INBOUND_REPLY_ADDRESS;
     assert.equal(await sendBusinessMail({ ...message, deliveryKey: "bookings-qa:fallback:1" }), true);
-    assert.equal(JSON.parse(requests.at(-1).options.body).reply_to, "bookings@dbcinemarentals.com", "unconfigured central routing preserves the monitored Gmail fallback");
+    assert.equal(JSON.parse(requests.at(-1).options.body).reply_to, "info@dbcinemarentals.com", "unconfigured central routing falls back to the canonical monitored business inbox");
     process.env.INBOUND_REPLY_ADDRESS = "support@resend-inbox.example.invalid";
 
     global.fetch = async () => new Response(JSON.stringify({ error: "invalid_recipient" }), { status: 422 });

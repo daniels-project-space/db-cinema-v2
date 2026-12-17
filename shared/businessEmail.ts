@@ -9,3 +9,15 @@ export function isBusinessSender(value: string | null | undefined): boolean {
   const address = raw.match(/<([^>]+)>/)?.[1]?.trim() ?? raw;
   return /^[^@\s]+@dbcinemarentals\.com$/i.test(address);
 }
+
+/** Require a configured DB Cinema sender, but always use the one public inbox. */
+export function canonicalBusinessFrom(value: string | null | undefined): string | null {
+  return isBusinessSender(value) ? `DB Cinema Rentals <${BUSINESS_CONTACT_EMAIL}>` : null;
+}
+
+export function rentalReplyDomain(configuredAddress: string | undefined): string | null {
+  const address = configuredAddress?.trim().toLowerCase();
+  return address && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address)
+    ? address.slice(address.lastIndexOf("@") + 1)
+    : null;
+}

@@ -34,6 +34,16 @@ async function blocked() {
     assert.equal((await availability.forListing.handler(ctx,{listingId:camera._id,start:Math.floor(out.start/day)*day,end:Math.floor(out.end/day)*day})).available,0,'The same hire remains unavailable within its booked period');
     out.status = 'returned';
     assert.equal((await availability.forListing.handler(ctx, { listingId: camera._id, start, end })).available, 1);
+    for (const pair of [
+      {pickupTime:'9am',returnTime:'17:00'},
+      {pickupTime:'18:00',returnTime:'17:00',end:start},
+      {pickupTime:'26:10',returnTime:'17:00'},
+    ]) {
+      const request = {listingId:camera._id,start,end,...pair};
+      const listing = await availability.forListing.handler(ctx,request);
+      assert.equal(listing.available,0,'An invalid saved clock prevents availability without crashing the listing query');
+      assert.equal((await availability.forCartLines.handler(ctx,{items:[request]})).lines[0].ok,false);
+    }
     assert.equal((await replacements.forCart.handler(ctx, { items: requested })).results.replacement[0].listingId, camera._id);
     const pending = put('bookings', { status: 'pending_payment', lineItems: lines });
     const hold = put('reservations', { inventoryUnitId: owned._id, bookingId: pending._id, start, end, qty: 1, status: 'hold', holdExpiresAt: now - 1 });
@@ -47,7 +57,20 @@ async function blocked() {
     assert.equal((await availability.forListing.handler(ctx, { listingId: camera._id, start, end })).available, 1, 'An unpaid rental awaiting verification does not reserve stock');
     assert.equal((await availability.forCart.handler(ctx, { items: lines }))[camera._id].ok, true, 'An unpaid verification hold remains advisory');
     await assertRentalInventory(ctx, lines);
+    const calendarMonth = Date.UTC(new Date(start).getUTCFullYear(),new Date(start).getUTCMonth(),1);
+    const pickupDate = new Date(start).toISOString().slice(0,10);
+    const availabilitySurfaces = async () => {
+      const pair = {pickupTime:'09:00',returnTime:'17:00'};
+      const dated = lines.map(line=>({...line,...pair}));
+      const local = await availability.forCartLines.handler(ctx,{items:dated});
+      const picker = await availability.forTimeSlots.handler(ctx,{listingId:camera._id,start,end,items:[]});
+      const calendar = await availability.forCalendar.handler(ctx,{listingId:camera._id,monthStart:calendarMonth,items:[]});
+      const next = await availability.nextAvailableForCart.handler(ctx,{items:dated,lineIndices:[0]});
+      return [local.lines[0].ok,picker.validPairs.length>0,calendar[pickupDate].ok,next[0].currentlyAvailable];
+    };
+    assert.deepEqual(await availabilitySurfaces(),[true,true,true,true],'Unpaid holds remain advisory across the checkout stock surfaces');
     pending.checkoutPaidAt = now - 1;
+    assert.deepEqual(await availabilitySurfaces(),[false,false,false,false],'Payment pending verification reserves stock across the checkout stock surfaces');
     assert.equal((await availability.forListing.handler(ctx, { listingId: camera._id, start, end })).available, 0, 'A paid rental awaiting verification reserves stock');
     assert.equal((await availability.forCart.handler(ctx, { items: lines }))[camera._id].ok, false, 'The shared cart checker respects a paid verification hold');
     await assert.rejects(() => assertRentalInventory(ctx, lines), error => error instanceof RentalCapacityConflictError && error instanceof RentalInventoryUnavailableError && /already reserved/.test(error.message), 'Only proven capacity overage receives the typed conflict while preserving existing unavailable-error consumers');
@@ -81,6 +104,15 @@ async function blocked() {
       extension.status=status;await blocked();await bookings.releaseExpiredHolds.handler(ctx,{});assert(await db.get(amendment._id),'Unresolved extension survives cleanup: '+status);
     }
     extension.status='expired';assert.equal((await availability.forCart.handler(ctx,{items:lines}))[camera._id].ok,true);await bookings.releaseExpiredHolds.handler(ctx,{});assert.equal(await db.get(amendment._id),null,'Provider-attested terminal extension permits cleanup');
+    const earlyClosedExtension=put('booking_change_requests',{bookingId:parent._id,type:'extend',status:'awaiting_payment'});
+    const earlyClosedHold=put('reservations',{inventoryUnitId:owned._id,bookingId:parent._id,extensionRequestId:earlyClosedExtension._id,start,end,qty:1,status:'hold',source:'site',holdExpiresAt:now+60000});
+    await blocked();
+    earlyClosedExtension.status='refunded';
+    assert.deepEqual(await availabilitySurfaces(),[true,true,true,true],'A reconciled amendment releases availability even before the original hold expires');
+    await assertRentalInventory(ctx,lines);
+    assert.equal((await replacements.forCart.handler(ctx,{items:requested})).results.replacement[0].listingId,camera._id);
+    assert.equal((await db.get(earlyClosedHold._id)).status,'hold','Availability checks do not modify historical reservation rows');
+    earlyClosedHold.status='cancelled';
     const addition=put('rental_additions',{bookingId:parent._id,status:'prepared'});
     const added=put('reservations',{inventoryUnitId:owned._id,bookingId:parent._id,externalRef:`addition:${addition._id}`,start,end,qty:1,status:'hold',source:'site',holdExpiresAt:now-1});
     for(const status of ['prepared','awaiting_payment','paid','refund_pending','unknown']){
@@ -125,9 +157,43 @@ async function blocked() {
       assert(await db.get(orphanBase._id),'a site hold with missing booking evidence remains occupied until reconciled');
       await blocked();orphanBase.status='cancelled';
     }
-    const cancelledParent=put('bookings',{status:'cancelled'});
+    const cancelledParent=put('bookings',{status:'cancelled',cancelledAt:now-1});
     const cancelledBase=put('reservations',{inventoryUnitId:owned._id,bookingId:cancelledParent._id,start,end,qty:1,status:'hold',source:'site',holdExpiresAt:now-1});
     assert.equal(await reservationOccupancy(ctx,cancelledBase),null,'a cancelled base rental no longer occupies stock');
+    const oldConfirmed=put('reservations',{...cancelledBase,_id:'old-confirmed-stock',status:'confirmed',endExclusive:true});
+    assert.deepEqual(await availabilitySurfaces(),[true,true,true,true],'A cancelled direct rental with a stale confirmed base row no longer occupies stock');
+    await assertRentalInventory(ctx,lines);
+    assert.equal((await replacements.forCart.handler(ctx,{items:requested})).results.replacement[0].listingId,camera._id);
+    assert.equal((await db.get(oldConfirmed._id)).status,'confirmed','Availability does not rewrite stock history');
+    delete cancelledParent.cancelledAt;
+    await blocked();
+    oldConfirmed.start=now-day;
+    cancelledParent.cancelledAt=now-1;
+    await blocked();
+    oldConfirmed.start=start;
+    oldConfirmed.status='active';
+    await blocked();
+    oldConfirmed.status='confirmed';
+    oldConfirmed.externalRef='unknown:legacy';
+    await blocked();
+    delete oldConfirmed.externalRef;
+    oldConfirmed.source='hygglo';
+    await blocked();
+    oldConfirmed.status='cancelled';
+    const returnedBooking=put('bookings',{status:'returned',returnedAt:now-1});
+    const staleReturnRow=put('reservations',{inventoryUnitId:owned._id,bookingId:returnedBooking._id,start,end,qty:1,status:'active',source:'site',endExclusive:true});
+    assert.deepEqual(await availabilitySurfaces(),[true,true,true,true],'A completed website return releases a stale active base row');
+    await assertRentalInventory(ctx,lines);
+    assert.equal((await db.get(staleReturnRow._id)).status,'active','Stock reads preserve the stale row for reconciliation');
+    returnedBooking.status='active';
+    await blocked();
+    returnedBooking.status='returned';
+    delete returnedBooking.returnedAt;
+    await blocked();
+    returnedBooking.returnedAt=now-1;
+    staleReturnRow.externalRef='unknown:legacy';
+    await blocked();
+    staleReturnRow.status='returned';
     const pendingAddition=put('rental_additions',{bookingId:cancelledParent._id,status:'refund_pending'});
     const paidChange=put('reservations',{inventoryUnitId:owned._id,bookingId:cancelledParent._id,externalRef:`addition:${pendingAddition._id}`,start,end,qty:1,status:'hold',source:'site',holdExpiresAt:now-1});
     await blocked();await bookings.releaseExpiredHolds.handler(ctx,{});assert(await db.get(paidChange._id),'cancellation cannot release a payment still awaiting refund');
@@ -139,14 +205,40 @@ async function blocked() {
     const invalidReservation=put('reservations',{inventoryUnitId:owned._id,start,end,qty:1,status:'confirmed',source:'site'});
     for (const badQty of [0,-1,1.5,NaN,Infinity]) {
       invalidReservation.qty=badQty;
-      await assert.rejects(()=>availability.forListing.handler(ctx,{listingId:camera._id,start,end}),/reservation needs reconciliation/);
-      await assert.rejects(()=>availability.forCart.handler(ctx,{items:lines}),/reservation needs reconciliation/);
+      const listing = await availability.forListing.handler(ctx,{listingId:camera._id,start,end});
+      assert.equal(listing.stockStatus,'refresh_required','Single-listing availability must not interpret unreadable reservation evidence as confirmed capacity');
+      const cart = await availability.forCart.handler(ctx,{items:lines});
+      assert.equal(cart[camera._id].ok,null,'The basket reports uncertainty for unreadable reservation evidence');
+      assert.equal(cart[camera._id].stockStatus,'refresh_required');
       await assert.rejects(()=>assertRentalInventory(ctx,lines),error=>!(error instanceof RentalCapacityConflictError)&&/reservation needs reconciliation/.test(error.message),'Malformed evidence is uncertain, never a proven capacity conflict');
     }
     invalidReservation.qty=1;invalidReservation.end=start-1;
     await assert.rejects(()=>assertRentalInventory(ctx,lines),/reservation needs reconciliation/,'invalid historic dates cannot silently free inventory');
     invalidReservation.status='cancelled';
     assert.equal((await availability.forCart.handler(ctx,{items:lines}))[camera._id].ok,true,'a cancelled malformed row does not block a valid rental');
+    const farStart = start + 140 * day, farEnd = farStart + day;
+    const distantInvalidQuantity = put('reservations',{inventoryUnitId:owned._id,start:farStart,end:farEnd,qty:0,status:'confirmed',source:'site'});
+    assert.deepEqual(await availabilitySurfaces(),[true,true,true,true],'Unreadable quantities outside the requested and search windows do not invalidate those windows');
+    await assertRentalInventory(ctx,lines);
+    assert.equal((await replacements.forCart.handler(ctx,{items:requested})).results.replacement[0].listingId,camera._id);
+    assert.equal((await availability.forListing.handler(ctx,{listingId:camera._id,start:farStart,end:farEnd})).stockStatus,'refresh_required');
+    await assert.rejects(()=>assertRentalInventory(ctx,[{...lines[0],start:farStart,end:farEnd}]),/reservation needs reconciliation/);
+    distantInvalidQuantity.status='cancelled';
+    const nearbyStart = start + 7 * day;
+    const nearbyInvalidQuantity = put('reservations',{inventoryUnitId:owned._id,start:nearbyStart,end:nearbyStart+day,qty:0,status:'confirmed',source:'site'});
+    const sharedStock = tables.get('rmv2_sync_state').find(row => row.key === 'shared-stock-v1');
+    const preciseCursor = sharedStock.cursor;
+    for (const version of [1,2]) {
+      sharedStock.cursor = JSON.stringify({...JSON.parse(preciseCursor),version});
+      const calendarArgs = {listingId:camera._id,monthStart:calendarMonth,items:[]};
+      const calendar = await availability.forCalendar.handler(ctx,calendarArgs);
+      assert.equal(calendar[pickupDate].ok,true,'A locally malformed reservation only affects potentially overlapping calendar days');
+      assert.equal(calendar[new Date(nearbyStart).toISOString().slice(0,10)].stockStatus,'refresh_required');
+      const rangedCalendar = await availability.forCalendar.handler(ctx,{...calendarArgs,rangeStart:start});
+      assert.equal(rangedCalendar[new Date(nearbyStart+3*day).toISOString().slice(0,10)].stockStatus,'refresh_required','A requested hire spanning the uncertain stock remains blocked');
+    }
+    sharedStock.cursor = preciseCursor;
+    nearbyInvalidQuantity.status='cancelled';
     const upstream={version:1,checkedAt:now+1,units:[{masterItemId:'master-camera',active:true,quantityOwned:1,windows:[{start:Date.parse('2026-08-01'),end:Date.parse('9999-12-31'),qty:1}]}]};
     global.fetch = async (_url, options) => ({ ok: true, json: async () => ({ protocolVersion: 1, path: JSON.parse(options.body).path, status: 'success', value: [upstream] }) });
     const result = await sync.syncHyggloReservations.handler({ ...ctx, runMutation: async (_ref, args) => sync.applySharedStock.handler(ctx, args) }, {});

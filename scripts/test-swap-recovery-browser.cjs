@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('nod
 const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8'),connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+';return connect;')(require),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 (async()=>{
  const root=path.resolve(__dirname,'..'),entry=`import React from 'react';import{createRoot}from'react-dom/client';import{RentalSwapRecovery}from'./src/components/admin/RentalSwapRecovery';const root=createRoot(document.getElementById('root'));window.renderRows=(rows,bookingId='fixture-booking',token='fixture-admin')=>{window.fixtureRows=rows;root.render(<RentalSwapRecovery token={token} bookingId={bookingId}/>)};window.renderRows(window.fixtureRows);`;
- const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',plugins:[{name:'fixture',setup(build){build.onResolve({filter:/^(convex\/react|@cvx\/_generated\/api|@\/lib\/pricing)$/},args=>({path:args.path,namespace:'fixture'}));build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:args.path==='convex/react'?`export const useQuery=(ref,args)=>{window.queryArgs=args;return window.fixtureRows??[{id:'swap-fixture',status:'review',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:1000,paidStockReview:true,reconcileError:'Original request needs review'}]};export const useAction=ref=>async args=>{window.calls.push(args);if(window.failAction&&ref===window.failAction)throw Error('Network error');if(ref==='resume'&&window.hideRowsAfterResume)window.fixtureRows=[];if(ref==='approval')return window.approvalResult??{status:'awaiting_review'};if(ref==='sync')return window.syncResult??{status:'failed',refunds:[],newRefundCreated:false};if(ref==='retry')return window.retryResult??{status:'pending'};return ref==='refund'?{status:'awaiting_review'}:(window.resumeResult??{status:'awaiting_acceptance'})};`:args.path==='@/lib/pricing'?`export const formatGbp=value=>'£'+value.toFixed(2);`:`export const api={rentalSwapState:{list:'list'},rentalSwapPayments:{resumeReview:'resume',checkRefundApproval:'approval',refundPaidReview:'refund',syncFailedRefundReview:'sync',retryFailedRefund:'retry'}};`}));}}]});
+ const bundle=await esbuild.build({stdin:{contents:entry,resolveDir:root,loader:'tsx'},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',plugins:[{name:'fixture',setup(build){build.onResolve({filter:/^(convex\/react|@cvx\/_generated\/api|@\/lib\/pricing)$/},args=>({path:args.path,namespace:'fixture'}));build.onLoad({filter:/.*/,namespace:'fixture'},args=>({loader:'js',contents:args.path==='convex/react'?`export const useQueries=queries=>{const args=queries.current.args;window.queryArgs=args;if(window.reviewReadFailed)return {current:Error('private review detail')};if(window.reviewReadStalled&&(args.readAttempt??0)<2)return {current:undefined};return {current:window.fixtureRows??[{id:'swap-fixture',status:'review',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:1000,paidStockReview:true,reconcileError:'Original request needs review'}]}};export const useAction=ref=>async args=>{window.calls.push(args);if(window.failAction&&ref===window.failAction)throw Error('Network error');if(ref==='approval'&&window.stallApproval)return new Promise(resolve=>window.finishApproval=resolve);if(ref==='refund'&&window.stallRefund)return new Promise(resolve=>window.finishRefund=resolve);if(ref==='resume'&&window.stallResume)return new Promise(resolve=>window.finishResume=resolve);if(ref==='resume'&&window.hideRowsAfterResume)window.fixtureRows=[];if(ref==='approval')return window.approvalResult??{status:'awaiting_review'};if(ref==='sync')return window.syncResult??{status:'failed',refunds:[],newRefundCreated:false};if(ref==='retry')return window.retryResult??{status:'pending'};return ref==='refund'?{status:'awaiting_review'}:(window.resumeResult??{status:'awaiting_acceptance'})};`:args.path==='@/lib/pricing'?`export const formatGbp=value=>'£'+value.toFixed(2);`:`export const api={rentalSwapState:{list:'list'},rentalSwapPayments:{resumeReview:'resume',checkRefundApproval:'approval',refundPaidReview:'refund',syncFailedRefundReview:'sync',retryFailedRefund:'retry'}};`}));}}]});
  const css=await require('postcss')([require('@tailwindcss/postcss')()]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
  const server=http.createServer((request,response)=>{if(request.url==='/bundle.js'){response.setHeader('content-type','text/javascript');return response.end(bundle.outputFiles[0].text)}if(request.url==='/style.css'){response.setHeader('content-type','text/css');return response.end(css.css)}response.setHeader('content-type','text/html');response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="background:#151515;color:#eee"><div id="root"></div><script>window.calls=[]</script><script src="/bundle.js"></script>')});await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-swap-ui-')),chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let client;
@@ -25,8 +25,15 @@ const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),
  const changeText=await client.evaluate('document.body.textContent');assert.match(changeText,/2 × Camera\s*Proposed removal/);assert.doesNotMatch(changeText,/Removed from rental/,'A pending removal must not appear completed');assert.match(changeText,/1 × Lens\s*Prime lens/);assert.doesNotMatch(changeText,/Replacement item/,'A removal must not be presented as an unspecified replacement');assert.equal(await client.evaluate('document.documentElement.scrollWidth>innerWidth'),false);
  const removalScreenshot=await client.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync('/tmp/dbc-swap-removal-320.png',Buffer.from(removalScreenshot.data,'base64'));
  await client.evaluate(`window.renderRows([{id:'failed-refund-fixture',status:'review',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:-5000,failedRefund:true,reconcileError:'Stripe returned a failed equipment-change refund.'}],'failed-refund-booking')`);await wait(50);
- assert.equal(await client.evaluate(`[...document.querySelectorAll('button')].some(button=>button.textContent==='Review retrying the failed refund')`),true);
- await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review retrying the failed refund').click()`);await wait(50);
+ assert.equal(await client.evaluate(`[...document.querySelectorAll('button')].some(button=>button.textContent==='Review failed refund')`),true);
+ for(const width of [320,390,768,1280,1440]){
+  try{await client.cmd('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:width<768});await wait(60);
+   const layout=await client.evaluate(`(()=>{const button=[...document.querySelectorAll('button')].find(node=>node.textContent==='Review failed refund');if(!button)return null;const bounds=button.getBoundingClientRect();return{scrollWidth:document.documentElement.scrollWidth,innerWidth,buttonWidth:button.clientWidth,buttonScrollWidth:button.scrollWidth,right:bounds.right}})()`);
+   assert(layout,`Review failed refund is visible at ${width}px`);assert.equal(layout.scrollWidth<=layout.innerWidth,true,`no page overflow at ${width}px`);assert.equal(layout.buttonScrollWidth<=layout.buttonWidth+1,true,`button text fits at ${width}px`);assert.equal(layout.right<=width+1,true,`button stays inside viewport at ${width}px`);
+  }catch(error){throw new Error(`Viewport ${width}px check failed: ${error.message}`)}
+ }
+ await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:true});await wait(50);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review failed refund').click()`);await wait(50);
  assert.match(await client.evaluate('document.body.textContent'),/only after Stripe confirms the previous attempt failed/);
  const retryFormScreenshot=await client.cmd('Page.captureScreenshot',{format:'png'});fs.writeFileSync('/tmp/dbc-swap-retry-refund-form-320.png',Buffer.from(retryFormScreenshot.data,'base64'));
  assert.equal(await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Check and retry refund').disabled`),true);
@@ -49,9 +56,78 @@ const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),
  await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Cancel equipment change · no payment').click()`);await wait(100);
  assert.deepEqual(await client.evaluate('window.calls.at(-1)'),{token:'fixture-admin',id:'unpaid-change',confirmed:true});assert.match(await client.evaluate('[...document.querySelectorAll("[role=status]")].at(-1).textContent'),/existing kit and rental dates are unchanged/);
  await client.evaluate(`window.failAction='retry';window.renderRows([{id:'lost-refund',status:'review',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:-5000,failedRefund:true}],'lost-booking')`);await wait(50);
- await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review retrying the failed refund').click()`);await wait(50);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review failed refund').click()`);await wait(50);
  await client.evaluate(`(()=>{const field=document.querySelector('textarea');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Retry after verified failure');field.dispatchEvent(new Event('input',{bubbles:true}))})()`);await wait(50);
  await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Check and retry refund').click()`);await wait(100);assert.match(await client.evaluate('document.querySelector("[role=status]").textContent'),/Could not confirm the refund retry outcome.*Check the rental and Stripe before retrying/);
- console.log('PASS equipment recovery UI: automatic stock retry, no-payment review, Stripe sync, uncertain retry outcome and reason at 320px; synthetic data only.');
+ await client.evaluate(`{
+   const schedule=window.setTimeout;
+   window.setTimeout=(fn,ms,...args)=>schedule(fn,ms===15000?200:ms,...args);
+   window.reviewReadFailed=true;
+   window.calls=[];
+   window.renderRows(undefined,'review-read-fixture');
+ }`);
+ const readRetry=`[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry loading reviews')`;
+ for(let i=0;i<60&&!await client.evaluate(`!!(${readRetry})`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Couldn’t load equipment change reviews/);
+ assert.doesNotMatch(await client.evaluate('document.body.textContent'),/private review detail/);
+ await client.evaluate(`window.reviewReadFailed=false;window.reviewReadStalled=true;(${readRetry}).click()`);
+ assert.match(await client.evaluate('document.body.textContent'),/Checking equipment change reviews/);
+ for(let i=0;i<60&&!await client.evaluate(`!!(${readRetry})`);i++)await wait(35);
+ await client.evaluate(`(${readRetry}).click()`);
+ for(let i=0;i<60&&!await client.evaluate('document.body.textContent.includes("Original request needs review")');i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Original request needs review/);
+ assert.equal(await client.evaluate('window.queryArgs.bookingId'),'review-read-fixture');
+ assert.equal(await client.evaluate('window.calls.length'),0,'Review retries do not resume changes or issue refunds');
+ await client.evaluate(`{
+   const schedule=window.setTimeout;
+   window.setTimeout=(fn,ms,...args)=>schedule(fn,ms===45000?150:ms,...args);
+   window.calls=[];
+   window.stallResume=true;
+   window.reviewReadStalled=false;
+   window.renderRows([{id:'delayed-resume',status:'review',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:1000,paidStockReview:true}],'delayed-booking');
+ }`);
+ await wait(50);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Review payment and equipment change')).click()`);
+ await wait(50);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Check payment and continue change')).click()`);
+ const refresh=`[...document.querySelectorAll('button')].find(button=>button.textContent==='Refresh review status')`;
+ for(let i=0;i<60&&!await client.evaluate(`!!(${refresh})`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Still waiting for the equipment change result/);
+ await client.evaluate(`(${refresh}).click()`);
+ assert.equal(await client.evaluate('window.queryArgs.bookingId'),'delayed-booking');
+ assert.deepEqual(await client.evaluate('window.calls'),[{token:'fixture-admin',id:'delayed-resume',confirmed:true}]);
+ await client.evaluate('window.finishResume({applied:true})');
+ for(let i=0;i<60&&!await client.evaluate(`document.body.textContent.includes('Rental Manager sync queued')`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Rental Manager sync queued/);
+ assert.equal(await client.evaluate(`!!(${refresh})`),false);
+ await client.evaluate(`window.calls=[];window.stallRefund=true;window.renderRows([{id:'delayed-refund',status:'review',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:1000,paidStockReview:true}],'delayed-refund-booking')`);
+ await wait(50);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Review extra payment refund').click()`);
+ await client.evaluate(`{
+   const field=document.querySelector('textarea');
+   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'Equipment no longer available');
+   field.dispatchEvent(new Event('input',{bubbles:true}));
+ }`);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent==='Request extra payment refund').click()`);
+ for(let i=0;i<60&&!await client.evaluate(`!!(${refresh})`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Still waiting for the refund result/);
+ await client.evaluate(`(${refresh}).click()`);
+ assert.equal(await client.evaluate('window.queryArgs.bookingId'),'delayed-refund-booking');
+ assert.deepEqual(await client.evaluate('window.calls'),[{token:'fixture-admin',id:'delayed-refund',confirmed:true,reason:'Equipment no longer available'}]);
+ await client.evaluate('window.finishRefund({refunded:true})');
+ for(let i=0;i<60&&!await client.evaluate(`document.body.textContent.includes('Refund confirmed')`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Refund confirmed/);
+ await client.evaluate(`window.calls=[];window.stallApproval=true;window.renderRows([{id:'delayed-approval',status:'refund_pending',oldLine:{title:'Camera'},newLine:{title:'Lens'},deltaPence:-1000,approvalUrl:'https://dashboard.stripe.com/settings/approvals/requests/apreq_fixture'}],'delayed-approval-booking')`);
+ await wait(50);
+ await client.evaluate(`[...document.querySelectorAll('button')].find(button=>/check approval/i.test(button.textContent)).click()`);
+ for(let i=0;i<60&&!await client.evaluate(`!!(${refresh})`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Still waiting for the Stripe approval status/);
+ await client.evaluate(`(${refresh}).click()`);
+ assert.equal(await client.evaluate('window.queryArgs.bookingId'),'delayed-approval-booking');
+ assert.deepEqual(await client.evaluate('window.calls'),[{token:'fixture-admin',id:'delayed-approval'}]);
+ await client.evaluate('window.finishApproval({status:"pending"})');
+ for(let i=0;i<60&&!await client.evaluate(`document.body.textContent.includes('check again shortly')`);i++)await wait(35);
+ assert.match(await client.evaluate('document.body.textContent'),/Refund processing · check again shortly/);
+ console.log('PASS equipment recovery UI: refund action wording fits at 320/390/768/1280/1440px; recovery safeguards at 320px; synthetic data only.');
  }finally{if(client)client.close();if(chrome.exitCode===null){const done=new Promise(resolve=>chrome.once('exit',resolve));chrome.kill();await done}server.close();await wait(100);await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
 })().catch(error=>{console.error(error);process.exitCode=1});

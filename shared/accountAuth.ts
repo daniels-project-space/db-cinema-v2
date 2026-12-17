@@ -8,6 +8,7 @@ export const ACCOUNT_AUTH_MESSAGES = {
   SIGNUP_INVALID_INPUT: "Enter a valid email and a password of 8 to 256 characters.",
   SIGNUP_TERMS_REQUIRED: "Please agree to the current Terms and Conditions and read the Privacy Notice to create an account.",
   SIGNUP_TERMS_UPDATED: "The Terms and Conditions or Privacy Notice changed. Review the current versions and try again.",
+  ACCOUNT_EMAIL_CHECK_PENDING: "We’re finishing an email account check. Please try again shortly.",
   ACCOUNT_EXISTS: "An account with that email already exists. Sign in or use Forgot password.",
 } as const;
 

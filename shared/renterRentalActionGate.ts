@@ -71,6 +71,7 @@ export function bookingVerificationProvenance(booking: any): "didit" | "manual" 
 export function renterRentalActionReady(booking: any): boolean {
   return !!booking &&
     booking.noHandoverClosureFence == null &&
+    booking.checkoutSubstitutionStockPending !== true &&
     booking.verificationLateApprovalBlocked !== true &&
     !(booking.verificationLateBlockedProviderStatus === "Approved" && booking.verificationLateBlockedAt != null) &&
     booking.checkoutLocalStockStatus !== "capacity_conflict" && booking.checkoutLocalStockStatus !== "unknown" &&

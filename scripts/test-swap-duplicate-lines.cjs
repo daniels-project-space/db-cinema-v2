@@ -90,5 +90,31 @@ put("reservations", { bookingId: booking._id, listingId: original._id, inventory
   assert.equal(booking.lineItems[1].lineInstanceId, committedIdentity);
   assert.deepEqual(booking.retiredLineInstanceIds, [initialLines[1].lineInstanceId], "retry does not duplicate retired identities");
   assert.equal(tables.get("swap_stock_applied_receipts").filter(row => row.swapId === id).length, 1);
+  const { rentalItemDateFingerprint } = load("convex/lib/rentalEmailQueue.ts");
+  const confirmationSentAt = Date.now();
+  const notice = put("messages", {
+    bookingId: booking._id, accountId: account._id, sender: "system", at: confirmationSentAt, text: "Equipment change confirmed.",
+    meta: { kind: "rental_item_swap_confirmed", swapId: id, confirmationSentAt, kitFingerprint: rentalItemDateFingerprint(booking) },
+  });
+  const chatArgs = { token: "duplicate-renter", bookingId: booking._id };
+  const chat = load("convex/chat.ts"), rentalChat = load("convex/rentalChat.ts");
+  for (const read of [
+    () => chat.myThread.handler(ctx, chatArgs),
+    async () => (await rentalChat.messages.handler(ctx, { ...chatArgs, paginationOpts: { numItems: 10, cursor: null } })).page,
+  ]) {
+    const projection = async () => (await read()).find(message => message._id === notice._id).rentalSwapConfirmation;
+    receipt.confirmationSentAt = confirmationSentAt;
+    receipt.deliveryState = "pending";
+    assert.deepEqual(await projection(), { current: false });
+    receipt.deliveryState = "acknowledged";
+    booking.activeItemSwapId = undefined;
+    const current = await projection();
+    assert.equal(current?.current, true);
+    assert.equal(current.items[0].oldTitle, "Camera");
+    assert.equal(current.items[0].title, "Lens");
+    receipt.stockRisk = true;
+    assert.deepEqual(await projection(), { current: false });
+    receipt.stockRisk = false;
+  }
   console.log("PASS duplicate checkout lines: one-unit replacement, exact member credit and stock preserved with retry");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -20,6 +20,12 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
 (async()=>{
  const sharedStock=h.put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',lastSyncedAt:Date.now()-360000,cursor:JSON.stringify({checkedAt:Date.now()-360000})});
  const stale=fixture(),staleArgs={token:process.env.ADMIN_TOKEN,bookingId:stale.b._id,start:start+10*day,reason:'Move collection',expectedSnapshot:controlsSnapshot(stale)},staleBefore=snapshot(stale);
+ const stockReview=h.put('shared_stock_quarantine',{bookingId:stale.b._id,state:'open',revision:1,generation:1,updatedAt:Date.now()});
+ assert.equal((await operations.details.handler(ctx,staleArgs)).pickupStockNeedsReview,true,'Authorized admin sees a stock review against the exact rental');
+ assert.equal(await operations.details.handler(ctx,{...staleArgs,token:'renter'}),null);
+ await h.db.patch(stockReview._id,{state:'resolved'});
+ assert.equal((await operations.details.handler(ctx,staleArgs)).pickupStockNeedsReview,false);
+ await h.db.delete(stockReview._id);
  const stalePreview=await operations.previewReschedule.handler(ctx,staleArgs);assert.equal(stalePreview.ok,false);assert.match(stalePreview.reason,/fresh check/);
  const gafferArgs={token:process.env.ADMIN_TOKEN,accountId:owner._id,bookingId:stale.b._id,start:staleArgs.start};
  assert.equal((await operations.previewAdminGafferDate.handler(ctx,gafferArgs)).outcome,'stock_stale');
@@ -118,6 +124,9 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  process.env.SHARED_STOCK_RELEASE_WRITE_FENCE_EXPERIMENTAL='true';const fence=h.put('shared_stock_release_write_fence',{key:'shared-stock',state:'locked',generation:1,updatedAt:1});
  const lockedSnapshot=snapshot(valid);await assert.rejects(reschedule(valid),/recovery is in progress/);assert.equal(snapshot(valid),lockedSnapshot);fence.state='open';await reschedule(valid);
  assert.deepEqual(valid.b.lineItems.map(l=>[l.start,l.end,l.qty]),original.map(l=>[l.start+10*day,l.end+10*day,l.qty]));assert.equal(valid.b.total,50);await guard.assertRentalAllocation(ctx,valid.b,await h.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",valid.b._id)).collect());
+ const dateMessage=h.tables.get('messages').find(message=>message.bookingId===valid.b._id&&message.meta?.kind==='rental_dates_updated');
+ assert.equal(dateMessage.meta.dateFingerprint,h.load('convex/lib/rentalEmailQueue.ts').rentalItemDateFingerprint(valid.b));
+ assert.equal(h.tables.get('renter_notifications').find(row=>row.messageId===dateMessage._id).notice,'rental_dates_updated');
  const timed=fixture(),window=h.load('shared/rentalWindow.ts').rentalWindow;
  for(const line of timed.b.lineItems){line.pickupTime='10:00';line.returnTime='18:00';}
  for(const row of timed.reservations){const line=timed.b.lineItems.find(l=>l.listingId===row.listingId);Object.assign(row,window(line));}
@@ -125,6 +134,9 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  const moved=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',timed.b._id)).collect();await guard.assertRentalAllocation(ctx,timed.b,moved);
  assert.equal(moved.find(r=>r.status==='confirmed').start,Date.parse('2030-10-28T10:00:00Z'),'Admin reschedule reinterprets civil clocks across DST rather than adding fixed 24-hour offsets');
  const timeChange=fixture(),snapshotOf=h.load('convex/lib/rentalControlsSnapshot.ts').rentalControlsSnapshot;
+ const {handoverScheduleFingerprint}=h.load('convex/lib/rentalEmailQueue.ts');
+ timeChange.kit.reviewedImageUrls=['/camera-approved.jpg'];
+ timeChange.kit.sourceImages=['/camera-imported.jpg'];
  timeChange.b.lineItems[0].title+=' | tags: internal camera';
  timeChange.b.pickupTime='10:00';timeChange.b.returnTime='18:00';timeChange.b.lineItems[1].pickupTime='12:00';
  for(const row of timeChange.reservations){const line=h.load('shared/rentalWindow.ts').bookingStockLines(timeChange.b).find(l=>l.listingId===row.listingId);Object.assign(row,window(line));}
@@ -136,7 +148,7 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  const result=await operations.changePickupTime.handler(ctx,timeArgs);assert.match(result.detail,/10:00 to 11:00/);assert.equal(timeChange.b.pickupTime,'11:00');assert.equal(timeChange.b.lineItems[1].pickupTime,'12:00','other item time is preserved');
  const changedReservations=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',timeChange.b._id)).collect();await guard.assertRentalAllocation(ctx,timeChange.b,changedReservations);
  const changeMessages=(h.tables.get('messages')??[]).filter(m=>m.bookingId===timeChange.b._id);assert.equal(changeMessages.length,1);assert.match(changeMessages[0].text,/10:00 to 11:00/);
- assert.deepEqual(changeMessages[0].meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'}],changeCount:1});
+ assert.deepEqual(changeMessages[0].meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00',imageSources:['/camera-approved.jpg']}],schedule:handoverScheduleFingerprint(timeChange.b,'pickup'),changeCount:1,unchangedListingCount:1});
  h.put('sessions',{token:'allocation-renter-session',accountId:owner._id,expiresAt:Date.now()+60_000});
  h.put('sessions',{token:'allocation-other-session',accountId:other._id,expiresAt:Date.now()+60_000});
  const messages=h.load('convex/rentalChat.ts').messages;
@@ -149,26 +161,32 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  await operations.changePickupTime.handler(ctx,timeArgs);assert.equal((h.tables.get('rental_email_deliveries')??[]).filter(m=>m.bookingId===timeChange.b._id).length,1,'retry does not send twice');
  await assert.rejects(operations.changePickupTime.handler(ctx,{...timeArgs,requestId:'time-change-request-0002',pickupTime:'12:00'}),/rental changed/,'stale view cannot change pickup time');
  const multi=fixture();multi.b.lineItems[0].title+=' | tags: internal camera';for(const line of multi.b.lineItems){line.pickupTime='10:00';line.returnTime='18:00';line.dailyRate=25;}for(const row of multi.reservations)Object.assign(row,window(multi.b.lineItems.find(line=>line.listingId===row.listingId)));
+ multi.lens.reviewedImageUrls=['/lens-approved.jpg'];
  multi.b.agreementSnapshot=JSON.stringify({signedFixture:'original terms',lines:structuredClone(multi.b.lineItems)});const signedAgreement=multi.b.agreementSnapshot;const originalDates=multi.b.lineItems.map(line=>[line.start,line.end,line.qty,line.lineTotal]);
- const multiArgs={token:process.env.ADMIN_TOKEN,bookingId:multi.b._id,requestId:'multi-handover-time-0001',lineIndexes:[0,1],kind:'pickup',time:'11:00',expectedSnapshot:snapshotOf(multi.b,[]),reason:'Both items later pickup'};
+ const multiArgs={token:process.env.ADMIN_TOKEN,expectedAccountId:owner._id,bookingId:multi.b._id,requestId:'multi-handover-time-0001',lineIndexes:[0,1],kind:'pickup',time:'11:00',expectedSnapshot:snapshotOf(multi.b,[]),reason:'Both items later pickup'};
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...multiArgs,token:'wrong'}),/unauthorized/);
+ await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...multiArgs,expectedAccountId:other._id}),/Conversation unavailable/,'A Gaffer confirmation cannot cross the selected customer scope');
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...multiArgs,lineIndexes:[0,0]}),/valid items/);
  const multiResult=await operations.changeHandoverTimes.handler(ctx,multiArgs);assert.match(multiResult.detail,/Camera kit/);assert.match(multiResult.detail,/Lens/);assert(multi.b.lineItems.every(line=>line.pickupTime==='11:00'));
+ assert.equal(multiResult.emailQueued,true,'The first applied change confirms that the email job was queued');
  const multiMessage=(h.tables.get('messages')??[]).find(m=>m.bookingId===multi.b._id);
- assert.deepEqual(multiMessage.meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'},{title:'Lens',qty:1,date:'2030-10-03',fromTime:'10:00',toTime:'11:00'}],changeCount:2});
+ assert.deepEqual(multiMessage.meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'},{title:'Lens',qty:1,date:'2030-10-03',fromTime:'10:00',toTime:'11:00',imageSources:['/lens-approved.jpg']}],schedule:handoverScheduleFingerprint(multi.b,'pickup'),changeCount:2,unchangedListingCount:0});
  assert.doesNotMatch(multiResult.detail,/tags: internal camera/i,'Multi-item handover details hide internal search tags');assert.match(multi.b.lineItems[0].title,/tags: internal camera/,'Handover preserves the original title');
- await operations.changeHandoverTimes.handler(ctx,multiArgs);assert.equal((h.tables.get('rental_time_changes')??[]).filter(row=>row.bookingId===multi.b._id).length,1,'Retry is idempotent');
+ const replayedHandover=await operations.changeHandoverTimes.handler(ctx,multiArgs);
+ assert.equal(replayedHandover.replayed,true,'Retry identifies the existing handover receipt');
+ assert.equal(replayedHandover.emailQueued,false,'Retry does not claim another email was queued');
+ assert.equal((h.tables.get('rental_time_changes')??[]).filter(row=>row.bookingId===multi.b._id).length,1,'Retry is idempotent');
  const afterMulti=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',multi.b._id)).collect();await guard.assertRentalAllocation(ctx,multi.b,afterMulti);
  const returnArgs={...multiArgs,requestId:'multi-return-time-0001',lineIndexes:[1],kind:'return',time:'19:00',expectedSnapshot:snapshotOf(multi.b,[]),reason:'One item later return'};
  fence.state='locked';const lockedHandover=snapshot(multi);await assert.rejects(operations.changeHandoverTimes.handler(ctx,returnArgs),/recovery is in progress/);assert.equal(snapshot(multi),lockedHandover);fence.state='open';
  await operations.changeHandoverTimes.handler(ctx,returnArgs);assert.equal(multi.b.lineItems[0].returnTime,'18:00');assert.equal(multi.b.lineItems[1].returnTime,'19:00');
- assert.deepEqual((h.tables.get('messages')??[]).filter(m=>m.bookingId===multi.b._id).at(-1).meta,{kind:'rental_handover_applied',leg:'return',changes:[{title:'Lens',qty:1,date:'2030-10-04',fromTime:'18:00',toTime:'19:00'}],changeCount:1});
+ assert.deepEqual((h.tables.get('messages')??[]).filter(m=>m.bookingId===multi.b._id).at(-1).meta,{kind:'rental_handover_applied',leg:'return',changes:[{title:'Lens',qty:1,date:'2030-10-04',fromTime:'18:00',toTime:'19:00',imageSources:['/lens-approved.jpg']}],schedule:handoverScheduleFingerprint(multi.b,'return'),changeCount:1,unchangedListingCount:1});
  const oneAlreadySet=fixture();
  Object.assign(oneAlreadySet.b.lineItems[0],{pickupTime:'10:00',returnTime:'18:00'});
  Object.assign(oneAlreadySet.b.lineItems[1],{pickupTime:'11:00',returnTime:'18:00'});
  for(const row of oneAlreadySet.reservations)Object.assign(row,window(oneAlreadySet.b.lineItems.find(line=>line.listingId===row.listingId)));
  await operations.changeHandoverTimes.handler(ctx,{...multiArgs,bookingId:oneAlreadySet.b._id,requestId:'multi-one-change-0001',expectedSnapshot:snapshotOf(oneAlreadySet.b,[])});
- assert.deepEqual((h.tables.get('messages')??[]).find(m=>m.bookingId===oneAlreadySet.b._id).meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'}],changeCount:1},'An already matching item is not listed as a changed clock');
+ assert.deepEqual((h.tables.get('messages')??[]).find(m=>m.bookingId===oneAlreadySet.b._id).meta,{kind:'rental_handover_applied',leg:'pickup',changes:[{title:'Camera kit',qty:2,date:'2030-10-01',fromTime:'10:00',toTime:'11:00'}],schedule:handoverScheduleFingerprint(oneAlreadySet.b,'pickup'),changeCount:1,unchangedListingCount:1},'An already matching item is not listed as a changed clock');
  const approvedTimeChange=fixture();for(const line of approvedTimeChange.b.lineItems){line.pickupTime='10:00';line.returnTime='18:00';}for(const row of approvedTimeChange.reservations)Object.assign(row,window(approvedTimeChange.b.lineItems.find(line=>line.listingId===row.listingId)));
  const approvedTimeSnapshot=snapshotOf(approvedTimeChange.b,[]),approvedTimeRequest=h.put('rental_change_requests',{requestId:'approved-handover-request',accountId:owner._id,bookingId:approvedTimeChange.b._id,kind:'handover',detail:'A work call ends after the current slot.',requestedHandover:{lineIndexes:[1],kind:'return',time:'19:00'},requestedSnapshot:approvedTimeSnapshot,messageId:'approved-handover-message',createdAt:Date.now(),status:'approved'});
  const approvedTimeArgs={token:process.env.ADMIN_TOKEN,bookingId:approvedTimeChange.b._id,requestId:approvedTimeRequest.requestId,changeRequestId:approvedTimeRequest._id,lineIndexes:[1],kind:'return',time:'19:00',expectedSnapshot:approvedTimeSnapshot,reason:'Approved for 19:00 return'};
@@ -176,22 +194,109 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...approvedTimeArgs,time:'20:00'}),/exact pickup or return time/,'An approved request cannot be changed to a time the renter did not accept');assert.equal(snapshot(approvedTimeChange),approvedTimeBefore);
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...approvedTimeArgs,expectedSnapshot:'stale-snapshot'}),/exact pickup or return time/,'An approved request cannot bypass its saved inventory snapshot');assert.equal(snapshot(approvedTimeChange),approvedTimeBefore);
  const approvedTimeResult=await operations.changeHandoverTimes.handler(ctx,approvedTimeArgs);assert.equal(approvedTimeChange.b.lineItems[1].returnTime,'19:00');assert.equal(approvedTimeChange.b.lineItems[0].returnTime,'18:00','Only the renter-selected item changes');assert.equal(approvedTimeRequest.execution.operation,'handover');assert.equal(approvedTimeRequest.execution.status,'applied');
- const appliedTimeSnapshot=snapshot(approvedTimeChange);assert.deepEqual(await operations.changeHandoverTimes.handler(ctx,approvedTimeArgs),approvedTimeResult);assert.equal(snapshot(approvedTimeChange),appliedTimeSnapshot,'Completed renter-approved application replays without duplicate booking, stock, chat or email writes');assert.equal((h.tables.get('messages')??[]).length,approvedMessageCount+1);assert.equal((h.tables.get('rental_email_deliveries')??[]).length,approvedEmailCount+1);
+ const appliedTimeSnapshot=snapshot(approvedTimeChange);assert.deepEqual(await operations.changeHandoverTimes.handler(ctx,approvedTimeArgs),{...approvedTimeResult,replayed:true,emailQueued:false});assert.equal(snapshot(approvedTimeChange),appliedTimeSnapshot,'Completed renter-approved application replays without duplicate booking, stock, chat or email writes');assert.equal((h.tables.get('messages')??[]).length,approvedMessageCount+1);assert.equal((h.tables.get('rental_email_deliveries')??[]).length,approvedEmailCount+1);
  const declinedTimeChange=fixture();const declinedTimeRequest=h.put('rental_change_requests',{requestId:'declined-handover-request',accountId:owner._id,bookingId:declinedTimeChange.b._id,kind:'handover',detail:'Return later requested.',requestedHandover:{lineIndexes:[0],kind:'return',time:'19:00'},requestedSnapshot:snapshotOf(declinedTimeChange.b,[]),messageId:'declined-handover-message',createdAt:Date.now(),status:'declined'});const declinedBefore=snapshot(declinedTimeChange);
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...approvedTimeArgs,bookingId:declinedTimeChange.b._id,requestId:declinedTimeRequest.requestId,changeRequestId:declinedTimeRequest._id,lineIndexes:[0]}),/approved request/,'A declined request cannot be applied');assert.equal(snapshot(declinedTimeChange),declinedBefore);
  assert.equal(multi.b.agreementSnapshot,signedAgreement,'Scheduling changes never rewrite the signed agreement snapshot');assert.deepEqual(multi.b.lineItems.map(line=>[line.start,line.end,line.qty,line.lineTotal]),originalDates,'Scheduling changes preserve dates, quantities and charges');assert.equal(multi.b.rmv2Revision,2);assert.equal(multi.b.rmv2SyncStatus,'pending');
  const fee=h.load('convex/lib/lateFee.ts').lateFeeQuote,returnedAt=h.load('shared/rentalWindow.ts').londonRentalInstant(end+2*day,'18:30');assert.equal(fee([{...multi.b.lineItems[1],returnTime:'18:00'}],null,returnedAt).amount,25);assert.equal(fee([multi.b.lineItems[1]],null,returnedAt).amount,0,'The new return slot determines later late-fee quotes');
  const manager=h.load('convex/rmv2_sync.ts').mapBookingForSync(multi.b,new Map(),new Map(),new Map());assert.equal(manager.revision,2);assert.deepEqual(manager.lineItems.map(line=>[line.pickupTime,line.returnTime]),[['11:00','18:00'],['11:00','19:00']],'Manager payload preserves separate item schedules');
- const mailFingerprint=h.load('convex/lib/rentalEmailQueue.ts').handoverScheduleFingerprint;const timeMail=(h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===multi.b._id&&row.kind==='time_change').at(-1);assert.equal(timeMail.changeSchedule,mailFingerprint(multi.b));
+ const {timeChangeScheduleCurrent}=h.load('convex/lib/rentalEmailQueue.ts');const timeMail=(h.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===multi.b._id&&row.kind==='time_change').at(-1);assert(timeChangeScheduleCurrent(multi.b,timeMail.changeSchedule,'return'));
  await h.load('convex/rentalEmailDelivery.ts').dispatchOne.handler(ctx,{deliveryId:timeMail._id});assert.equal(timeMail.state,'sending','Return change notice passes the actual freshness guard');
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...returnArgs,requestId:'multi-return-time-0002',time:'20:00'}),/rental changed/);
  await operations.changeHandoverTimes.handler(ctx,{...returnArgs,requestId:'multi-return-time-0003',time:'20:00',expectedSnapshot:snapshotOf(multi.b,[])});assert.equal(timeMail.state,'skipped','A newer return change supersedes an in-flight older notice');
  const afterReturn=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',multi.b._id)).collect();await guard.assertRentalAllocation(ctx,multi.b,afterReturn);
  const active=fixture();active.b.status='active';for(const line of active.b.lineItems){line.pickupTime='10:00';line.returnTime='18:00';}for(const row of active.reservations){row.status='active';Object.assign(row,window(active.b.lineItems.find(line=>line.listingId===row.listingId)));}
  const activeIds=active.reservations.map(row=>row._id);const activeArgs={...returnArgs,bookingId:active.b._id,requestId:'active-return-time-0001',expectedSnapshot:snapshotOf(active.b,[])};
+ const originalReturnTransfer = process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED;
+ process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED = 'true';
+ try {
+   const custodyPreview = await operations.previewHandoverTimes.handler(ctx, activeArgs);
+   assert.equal(custodyPreview.ok, false, 'A transferred return-time preview must reject missing handover before asking staff to approve');
+   assert.match(custodyPreview.reason, /record the item handover/i);
+   const partialCustody = fixture();
+   partialCustody.b.status = 'active';
+   partialCustody.b.pickedUpAt = Date.now();
+   partialCustody.b.lineItems.forEach((line, index) => {
+     Object.assign(line, { lineInstanceId: `00000000-0000-4000-8000-00000000000${index + 1}`, pickupTime: '10:00', returnTime: '18:00' });
+   });
+   for (const row of partialCustody.reservations) {
+     const line = partialCustody.b.lineItems.find(item => item.listingId === row.listingId);
+     Object.assign(row, window(line), { status: 'active', lineInstanceId: line.lineInstanceId });
+   }
+   const handoverReceipt = h.put('rental_handover_receipts', {
+     bookingId: partialCustody.b._id, items: [{ lineInstanceId: partialCustody.b.lineItems[0].lineInstanceId, quantity: 1 }],
+   });
+   const checkCustody = () => operations.previewHandoverTimes.handler(ctx, { ...activeArgs, bookingId: partialCustody.b._id, lineIndexes: [0] });
+   const partialPreview = await checkCustody();
+   assert.equal(partialPreview.ok, false);
+   assert.match(partialPreview.reason, /all units.*custody/i);
+   handoverReceipt.items[0].quantity = 2;
+   assert.equal((await checkCustody()).ok, true, 'An exact complete handover allows the return-time preview');
+ } finally {
+   if (originalReturnTransfer === undefined) delete process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED;
+   else process.env.DBCINEMA_ACTIVE_RETURN_STOCK_TRANSFER_ENABLED = originalReturnTransfer;
+ }
  await operations.changeHandoverTimes.handler(ctx,activeArgs);const activeAfter=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',active.b._id)).collect();assert.deepEqual(activeAfter.map(row=>row._id),activeIds,'Active physical reservations are updated in place');assert(activeAfter.every(row=>row.status==='active'),'Active custody stays active');await guard.assertRentalAllocation(ctx,active.b,activeAfter);
+ const repeatedClock=await operations.previewHandoverTimes.handler(ctx,{...activeArgs});
+ assert.equal(repeatedClock.ok,false,'An unchanged return time is unavailable at preview as well as apply');
+ assert.match(repeatedClock.reason,/different time/);
  const projection=h.load('convex/rmv2_sync.ts').mapBookingForSync(active.b,new Map(),new Map([[String(active.u._id),active.u],[String(active.v._id),active.v]]),new Map(),activeAfter);assert.equal(projection.physicalReservations.find(row=>row.listingId===active.lens._id).returnTime,'19:00','Manager receives the changed item return time');
  await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...activeArgs,requestId:'active-pickup-time-0001',kind:'pickup',expectedSnapshot:snapshotOf(active.b,[])}),/upcoming rental/);
+ const identifiedActive=fixture();
+ identifiedActive.b.status='active';
+ const identifiedKit={...identifiedActive.b.lineItems[0],lineInstanceId:'00000000-0000-4000-8000-000000000001',pickupTime:'10:00',returnTime:'18:00'};
+ const secondKit={...identifiedKit,lineInstanceId:'00000000-0000-4000-8000-000000000002'};
+ identifiedActive.b.lineItems=[identifiedKit,identifiedActive.b.lineItems[1],secondKit];
+ identifiedActive.v.quantityOwned=20;
+ const primaryRows=identifiedActive.reservations.filter(row=>row.listingId===identifiedKit.listingId);
+ for(const row of identifiedActive.reservations){
+   row.status='active';
+   Object.assign(row,window(identifiedActive.b.lineItems.find(line=>line.listingId===row.listingId)));
+ }
+ for(const row of primaryRows){
+   Object.assign(row,window(identifiedKit),{lineInstanceId:identifiedKit.lineInstanceId});
+   h.put('reservations',{...row,_id:`reservations-second-${row.inventoryUnitId}`,lineInstanceId:secondKit.lineInstanceId});
+ }
+ await operations.changeHandoverTimes.handler(ctx,{...activeArgs,bookingId:identifiedActive.b._id,requestId:'identified-active-time-0001',lineIndexes:[0],expectedSnapshot:snapshotOf(identifiedActive.b,[])});
+ assert.equal(identifiedActive.b.lineItems[0].returnTime,'19:00');
+ assert.equal(identifiedActive.b.lineItems[1].pickupTime,null,'An unknown pickup remains unknown after the booking summary changes');
+ assert.equal(identifiedActive.b.lineItems[1].returnTime,null,'An unknown return remains unknown after the booking summary changes');
+ assert.equal(identifiedActive.b.lineItems[2].returnTime,'18:00');
+ const identifiedRows=await h.db.query('reservations').withIndex('by_booking',q=>q.eq('bookingId',identifiedActive.b._id)).collect();
+ for(const row of identifiedRows.filter(row=>row.listingId===identifiedKit.listingId)){
+   const line=row.lineInstanceId===identifiedKit.lineInstanceId?identifiedActive.b.lineItems[0]:secondKit;
+   assert.equal(row.status,'active');
+   assert.equal(row.end,window(line).end+3600000);
+ }
+ await guard.assertRentalAllocation(ctx,identifiedActive.b,identifiedRows);
+ const mismatchedActive=fixture();
+ mismatchedActive.b.status='active';
+ const firstMismatchedKit={...mismatchedActive.b.lineItems[0],lineInstanceId:'00000000-0000-4000-8000-000000000003',pickupTime:'10:00',returnTime:'18:00'};
+ const secondMismatchedKit={...firstMismatchedKit,lineInstanceId:'00000000-0000-4000-8000-000000000004'};
+ mismatchedActive.b.lineItems=[firstMismatchedKit,mismatchedActive.b.lineItems[1],secondMismatchedKit];
+ mismatchedActive.v.quantityOwned=20;
+ for(const row of mismatchedActive.reservations){
+   row.status='active';
+   if(row.listingId===firstMismatchedKit.listingId){
+     // The original aggregate is correct but all of this kit's physical units
+     // are tagged to the first line. Moving it would leave the second line empty.
+     Object.assign(row,window(firstMismatchedKit),{lineInstanceId:firstMismatchedKit.lineInstanceId,qty:row.qty*2});
+   }
+ }
+ const mismatchedArgs={...activeArgs,bookingId:mismatchedActive.b._id,requestId:'mismatched-active-time-0001',lineIndexes:[0],expectedSnapshot:snapshotOf(mismatchedActive.b,[])};
+ const mismatchedBefore=snapshot(mismatchedActive);
+ const mismatchedPreview=await operations.previewHandoverTimes.handler(ctx,mismatchedArgs);
+ assert.equal(mismatchedPreview.ok,false,'An active change cannot preview as available if the resulting physical ledger disagrees');
+ assert.match(mismatchedPreview.reason,/inventory mapping changed/);
+ await assert.rejects(operations.changeHandoverTimes.handler(ctx,mismatchedArgs),/inventory mapping changed/);
+ assert.equal(snapshot(mismatchedActive),mismatchedBefore,'A mismatched active change does not write rental, stock, messages or jobs');
+ Object.assign(mismatchedActive.b,{paidConfirmedAt:Date.now()-1,verificationProvider:'didit',idVerificationSource:'didit',idVerifyStatus:'verified',idVerifiedAt:Date.now()-1,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'}});
+ h.put('sessions',{token:'allocation-owner-renter-session',accountId:owner._id,expiresAt:Date.now()+60000});
+ const renterPreview=await operations.renterHandoverPreview.handler(ctx,{
+   token:'allocation-owner-renter-session',bookingId:mismatchedActive.b._id,lineIndexes:[0],kind:'return',time:'19:00',reason:'Change the return time',
+ });
+ assert.equal(renterPreview.ok,false);
+ assert.match(renterPreview.reason,/inventory mapping changed/,'The renter preview shares the same physical ledger gate');
  const partial=fixture();partial.b.status='active';partial.reservations[0].status='returned';const partialBefore=snapshot(partial);await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...activeArgs,bookingId:partial.b._id,requestId:'partial-return-time-0001',expectedSnapshot:snapshotOf(partial.b,[])}),/returned or extended/);assert.equal(snapshot(partial),partialBefore,'Partial returns are never guessed');
  const ambiguousActive=fixture();ambiguousActive.b.status='active';ambiguousActive.v.quantityOwned=20;for(const line of ambiguousActive.b.lineItems){line.pickupTime='10:00';line.returnTime='18:00';}ambiguousActive.b.lineItems.push({...ambiguousActive.b.lineItems[0]});for(const row of ambiguousActive.reservations){row.status='active';Object.assign(row,window(ambiguousActive.b.lineItems.find(line=>line.listingId===row.listingId)));}for(const row of ambiguousActive.reservations.filter(row=>row.listingId===ambiguousActive.kit._id))h.put('reservations',{...row,_id:undefined});const ambiguousBefore=snapshot(ambiguousActive);await assert.rejects(operations.changeHandoverTimes.handler(ctx,{...activeArgs,bookingId:ambiguousActive.b._id,requestId:'ambiguous-return-time-0001',lineIndexes:[0],expectedSnapshot:snapshotOf(ambiguousActive.b,[])}),/cannot be distinguished/);assert.equal(snapshot(ambiguousActive),ambiguousBefore,'Partially changing indistinguishable physical allocations fails closed');
  const duplicatePreview=await operations.previewHandoverTimes.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:ambiguousActive.b._id,lineIndexes:[0],kind:'return',time:'19:00',reason:'Change the return time'});assert.equal(duplicatePreview.ok,false);assert.match(duplicatePreview.reason,/cannot be distinguished/,'The preview and mutation share the same ambiguity guard');
@@ -219,6 +324,13 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  const reviewedBefore=snapshot(reviewed);const proposal=await operations.previewReschedule.handler(ctx,reviewArgs);assert.equal(proposal.ok,true);assert.equal(snapshot(reviewed),reviewedBefore,'Date review never mutates rentals, messages or jobs');
  await assert.rejects(operations.previewReschedule.handler(ctx,{...reviewArgs,token:'renter'}),/Unauthorized/);
  reviewed.b.total+=1;const afterChange=snapshot(reviewed);await assert.rejects(operations.reschedule.handler(ctx,{...reviewArgs,expectedSnapshot:proposal.controlsSnapshot}),/rental changed/);assert.equal(snapshot(reviewed),afterChange,'Stale operator review cannot update dates');
+ const gafferAction=fixture(),gafferPreviewArgs={token:process.env.ADMIN_TOKEN,accountId:owner._id,bookingId:gafferAction.b._id,start:start+10*day},gafferBefore=snapshot(gafferAction);
+ const gafferPreview=await operations.previewAdminGafferDate.handler(ctx,gafferPreviewArgs);assert.equal(gafferPreview.outcome,'available');assert.equal(typeof gafferPreview.controlsSnapshot,'string');assert.equal(snapshot(gafferAction),gafferBefore,'Gaffer date preview is read-only');
+ await assert.rejects(operations.reschedule.handler(ctx,{token:process.env.ADMIN_TOKEN,expectedAccountId:other._id,bookingId:gafferAction.b._id,start:gafferPreview.start,reason:'Owner approved date change',expectedSnapshot:gafferPreview.controlsSnapshot}),/Conversation unavailable/,'A Gaffer confirmation cannot cross the selected customer scope');
+ const gafferApplied=await operations.reschedule.handler(ctx,{token:process.env.ADMIN_TOKEN,expectedAccountId:owner._id,bookingId:gafferAction.b._id,start:gafferPreview.start,reason:'Owner approved date change',expectedSnapshot:gafferPreview.controlsSnapshot});
+ assert.equal(gafferApplied.status,'applied');assert.equal(gafferAction.b.lineItems[0].start,gafferPreview.start,'The confirmed Gaffer proposal shifts every item to the previewed date');
+ assert.equal((h.tables.get('messages')??[]).some(message=>message.bookingId===gafferAction.b._id&&message.text.includes('Owner approved date change')),true,'The existing date mutation records the admin reason in rental chat');
+ await assert.rejects(operations.reschedule.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:gafferAction.b._id,start:gafferPreview.start+day,reason:'Owner approved another change',expectedSnapshot:gafferPreview.controlsSnapshot}),/rental changed/,'A stale Gaffer confirmation cannot apply against an earlier preview');
  const concurrent=fixture(),concurrentArgs={token:process.env.ADMIN_TOKEN,bookingId:concurrent.b._id,start:start+10*day,reason:'First agreed date change'};
  const concurrentPreview=await operations.previewReschedule.handler(ctx,concurrentArgs);assert.equal(concurrentPreview.ok,true);
  await operations.reschedule.handler(ctx,{...concurrentArgs,expectedSnapshot:concurrentPreview.controlsSnapshot});
@@ -277,11 +389,77 @@ const snapshot=x=>JSON.stringify({b:x.b,reservations:x.reservations,jobs:jobs.le
  assert.equal(snapshot(staged), stagedBeforeReplay, "Only the exact previously saved operation can be checked; neither check modifies stock, dates or messages");
  const unavailablePreview=fixture();h.put('reservations',{bookingId:'preview-other',inventoryUnitId:unavailablePreview.u._id,start:start+10*day,end:end+10*day,qty:8,status:'confirmed',source:'site'});const blockedBefore=snapshot(unavailablePreview);const blocked=await operations.previewReschedule.handler(ctx,{...reviewArgs,bookingId:unavailablePreview.b._id});assert.equal(blocked.ok,false);assert.match(blocked.reason,/reserved/);assert.equal(snapshot(unavailablePreview),blockedBefore);
 
- process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';const mail=[];h.setMock('./mailer',{sendBusinessMailTracked:async message=>{mail.push(message);return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`}}});h.setMock('./lib/mailer',{sendMail:async(...args)=>mail.push(args.at(-1)),OWNER_EMAIL:()=> 'owner@qa.invalid'});const notify=h.load('convex/notify.ts'),emailInbox=h.load('convex/emailInbox.ts');const emailCtx={...ctx,runQuery:async(ref,a)=>{assert.equal(ref,'rentalOperations.changeRecipient');return operations.changeRecipient.handler(ctx,a)},runMutation:async(ref,a)=>{if(ref==='emailInbox.prepareRentalContextEmail')return emailInbox.prepareRentalContextEmail.handler(emailCtx,a);if(ref==='emailInbox.finishRentalContextEmail')return emailInbox.finishRentalContextEmail.handler(emailCtx,a);throw Error(`Unexpected email mutation ${ref}`)}};
- await notify.changeEmail.handler(emailCtx,{bookingId:valid.b._id,kind:'rescheduled',detail:'<script>unsafe</script>'});assert.equal(mail[0].to,owner.email);assert(mail[0].html.includes('&lt;script&gt;unsafe&lt;/script&gt;'));assert(!mail[0].html.includes('<script>'));assert(mail[0].html.includes(`/account?rental=${valid.b._id}#chat`));assert.match(mail[0].replyTo,/^gaffer\+[a-f0-9]{24}@resend-inbox\.example\.invalid$/);assert.match(mail[0].deliveryKey,/^rental-context:rental-change:/);
- await notify.changeEmail.handler(emailCtx,{bookingId:valid.b._id,kind:'rescheduled',detail:'<script>unsafe</script>'});assert.equal(mail.length,1,'A retried booking change reuses its durable outbox record');
+ process.env.INBOUND_REPLY_ADDRESS='support@resend-inbox.example.invalid';const mail=[];h.setMock('./mailer',{sendBusinessMailTracked:async message=>{mail.push(message);return {sent:true,ambiguous:false,resendEmailId:`resend-${message.deliveryKey}`}}});h.setMock('./lib/mailer',{sendMail:async(...args)=>mail.push(args.at(-1)),OWNER_EMAIL:()=> 'owner@qa.invalid'});const notify=h.load('convex/notify.ts'),emailInbox=h.load('convex/emailInbox.ts');const emailCtx={...ctx,runQuery:async(ref,a)=>{if(ref==='emailInbox.beforeRentalRescheduleEmail')return emailInbox.beforeRentalRescheduleEmail.handler(emailCtx,a);assert.equal(ref,'rentalOperations.changeRecipient');return operations.changeRecipient.handler(ctx,a)},runMutation:async(ref,a)=>{if(ref==='emailInbox.prepareRentalContextEmail')return emailInbox.prepareRentalContextEmail.handler(emailCtx,a);if(ref==='emailInbox.finishRentalContextEmail')return emailInbox.finishRentalContextEmail.handler(emailCtx,a);throw Error(`Unexpected email mutation ${ref}`)}};
+ await notify.changeEmail.handler(emailCtx,{bookingId:valid.b._id,kind:'equipment updated',detail:'<script>unsafe</script>'});assert.equal(mail[0].to,owner.email);assert(mail[0].html.includes('&lt;script&gt;unsafe&lt;/script&gt;'));assert(!mail[0].html.includes('<script>'));assert(mail[0].html.includes(`/account?rental=${valid.b._id}#chat`));assert.match(mail[0].replyTo,/^gaffer\+[a-f0-9]{24}@resend-inbox\.example\.invalid$/);assert.match(mail[0].deliveryKey,/^rental-context:rental-change:/);
+ await notify.changeEmail.handler(emailCtx,{bookingId:valid.b._id,kind:'equipment updated',detail:'<script>unsafe</script>'});assert.equal(mail.length,1,'A retried booking change reuses its durable outbox record');
  valid.b.accountId=other._id;await notify.changeEmail.handler(emailCtx,{bookingId:valid.b._id,expectedAccountId:owner._id,kind:'equipment updated'});assert.equal(mail.length,1,'A queued equipment email cannot be redirected to a replacement owner');valid.b.accountId=owner._id;
- const absent=fixture(),jobsBeforeAbsent=jobs.length;await reschedule(absent);assert(jobs.slice(jobsBeforeAbsent).some(job=>job[1]==='notify.changeEmail'&&job[2].bookingId===absent.b._id),'A reschedule schedules a task before recipient resolution');absent.b.accountId='deleted-account';await notify.changeEmail.handler(emailCtx,{bookingId:absent.b._id,kind:'rescheduled'});assert.equal(mail.length,1,'A scheduled task with a missing permanent owner cannot send or fall back to another account mailbox');
+ const absent=fixture(),jobsBeforeAbsent=jobs.length;await reschedule(absent);const absentTask=jobs.slice(jobsBeforeAbsent).find(job=>job[1]==='notify.changeEmail'&&job[2].bookingId===absent.b._id);assert(absentTask,'A reschedule queues a task bound to its current owner');absent.b.accountId='deleted-account';await notify.changeEmail.handler(emailCtx,absentTask[2]);assert.equal(mail.length,1,'A scheduled task with a missing permanent owner cannot send or fall back to another account mailbox');
  const legacy=fixture();legacy.b.accountId=undefined;await notify.changeEmail.handler(emailCtx,{bookingId:legacy.b._id,kind:'kit updated'});assert.equal(mail[1].to,other.email,'Legacy booking keeps compatible verified email ownership');assert.match(mail[1].replyTo,/^gaffer\+[a-f0-9]{24}@resend-inbox\.example\.invalid$/);
+ const moving=fixture(),moveJobOffset=jobs.length;
+ await reschedule(moving);
+ const queuedMove=jobs.slice(moveJobOffset).find(([,ref,args])=>ref==='notify.changeEmail'&&args.bookingId===moving.b._id)[2];
+ const committedLines=moving.b.lineItems;
+ const mailBeforeMoves=mail.length;
+ const {expectedAccountId:unboundOwner,rescheduleDates:unboundDates,...oldQueuedMove}=queuedMove;
+ assert.equal(unboundOwner,owner._id);
+ assert(unboundDates);
+ await notify.changeEmail.handler(emailCtx,oldQueuedMove);
+ assert.equal(mail.length,mailBeforeMoves,'legacy queued date notices without owner/date evidence cannot send');
+ try {
+   moving.b.lineItems=committedLines.map(line=>({...line,start:line.start+day,end:line.end+day}));
+   await notify.changeEmail.handler(emailCtx,queuedMove);
+   assert.equal(mail.length,mailBeforeMoves,'an older reschedule email cannot confirm dates already superseded');
+ } finally {moving.b.lineItems=committedLines;}
+ const originalAccount=moving.b.accountId;
+ moving.b.accountId=other._id;
+ await notify.changeEmail.handler(emailCtx,queuedMove);
+ assert.equal(mail.length,mailBeforeMoves,'a delayed reschedule email cannot move to another owner');
+ moving.b.accountId=originalAccount;
+ const originalMoveStatus=moving.b.status;
+ moving.b.status='cancelled';
+ await notify.changeEmail.handler(emailCtx,queuedMove);
+ assert.equal(mail.length,mailBeforeMoves,'a cancelled rental cannot send an older new-dates confirmation');
+ moving.b.status=originalMoveStatus;
+ moving.b.cancellationDecision={key:'fixture-pending-cancel'};
+ await notify.changeEmail.handler(emailCtx,queuedMove);
+ assert.equal(mail.length,mailBeforeMoves,'an in-progress cancellation suppresses the delayed notice');
+ delete moving.b.cancellationDecision;
+ const racedEmailCtx={...emailCtx,runMutation:async (ref,args)=>{
+   if(ref!=='emailInbox.prepareRentalContextEmail')return emailCtx.runMutation(ref,args);
+   moving.b.activeDateStockTransferId='more-recent-transfer';
+   try {return await emailInbox.prepareRentalContextEmail.handler(racedEmailCtx,args);}
+   finally {delete moving.b.activeDateStockTransferId;}
+ }};
+ await notify.changeEmail.handler(racedEmailCtx,queuedMove);
+ assert.equal(mail.length,mailBeforeMoves,'the outbox claim checks for a newer stock transfer after the recipient lookup');
+ await notify.changeEmail.handler(emailCtx,queuedMove);
+ await notify.changeEmail.handler(emailCtx,queuedMove);
+ assert.equal(mail.length,mailBeforeMoves+1,'the current reschedule sends exactly once');
+ const restoredMove=async()=>{
+   const previousMessage=await h.db.get(queuedMove.rescheduleMessageId);
+   h.put('messages',{bookingId:moving.b._id,accountId:owner._id,sender:'system',at:previousMessage.at+1,meta:{kind:'rental_dates_updated',dateFingerprint:'temporary-other-dates'},text:'Moved to other dates'});
+   return h.put('messages',{bookingId:moving.b._id,accountId:owner._id,sender:'system',at:previousMessage.at+2,meta:previousMessage.meta,text:'Restored previous dates'});
+ };
+ const racingBooking=fixture(),racingJobs=jobs.length;
+ await reschedule(racingBooking);
+ const racingMove=jobs.slice(racingJobs).find(([,ref,args])=>ref==='notify.changeEmail'&&args.bookingId===racingBooking.b._id)[2];
+ let restoredNotice;
+ const dispatchRace={...emailCtx,runQuery:async(ref,args)=>{
+   if(ref==='emailInbox.beforeRentalRescheduleEmail'){
+     const original=await h.db.get(racingMove.rescheduleMessageId);
+     h.put('messages',{bookingId:racingBooking.b._id,accountId:owner._id,sender:'system',at:original.at+1,meta:{kind:'rental_dates_updated',dateFingerprint:'temporary-other-dates'},text:'Moved to other dates'});
+     restoredNotice=h.put('messages',{bookingId:racingBooking.b._id,accountId:owner._id,sender:'system',at:original.at+2,meta:original.meta,text:'Restored previous dates'});
+   }
+   return emailCtx.runQuery(ref,args);
+ }};
+ await notify.changeEmail.handler(dispatchRace,racingMove);
+ assert.equal(mail.length,mailBeforeMoves+1,'A newer reschedule after claiming prevents the old email from sending even if its dates match');
+ await notify.changeEmail.handler(emailCtx,racingMove);
+ assert.equal(mail.length,mailBeforeMoves+1,'An older scheduled task cannot reclaim the send');
+ await notify.changeEmail.handler(emailCtx,{...racingMove,rescheduleMessageId:restoredNotice._id});
+ assert.equal(mail.length,mailBeforeMoves+2,'The newest occurrence can send after the obsolete claim is suppressed');
+ const restoredExisting=await restoredMove();
+ await notify.changeEmail.handler(emailCtx,{...queuedMove,rescheduleMessageId:restoredExisting._id});
+ assert.equal(mail.length,mailBeforeMoves+3,'A new confirmation of identical dates uses a new provider key');
  console.log('PASS actual reschedule/allocation handlers: changed kit mappings, quantities, periods, listing identity, missing/invalid and unresolved holds preserve original state; split equivalent reservations accepted; exact mixed-period kit moves, unchanged charges, standalone price-changing removal blocked, permanent account chat linking and occupied-date rejection. Synthetic database; no provider writes.');
 })().catch(e=>{console.error(e);process.exitCode=1});

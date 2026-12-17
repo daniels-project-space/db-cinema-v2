@@ -13,13 +13,14 @@ async function runCase() {
   const expirationRacesPaid = scenario === "params-no-stock-paid-race" || scenario.includes("terms-race-paid") || scenario.includes("pickup-race-paid");
   const providerPaid = scenario.includes("paid") && !expirationRacesPaid && !expiryThrowsPaid;
   const nonCardCheckout = scenario.endsWith("non-card");
+  const replacementReview = scenario === "prior-attempt-replacement-paid-review";
   const paymentSession = {
     id: "cs-membership-retry",
     status: providerPaid ? "complete" : scenario.includes("expired") ? "expired" : scenario.includes("pending") ? "complete" : "open",
     payment_status: providerPaid ? "paid" : "unpaid",
     payment_method_types: nonCardCheckout ? ["card", "revolut_pay"] : ["card"],
     url: "https://checkout.stripe.test/membership-retry",
-    metadata: { bookingId: scenario.includes("wrong-metadata") ? "bookings-someone-else" : bookingId },
+    metadata: { bookingId: scenario.includes("wrong-metadata") ? "bookings-someone-else" : bookingId, ...(replacementReview ? {pendingAdditionId:"draft-equipment-change"} : {}) },
     amount_total: 10000,
     currency: "gbp",
     payment_intent: providerPaid ? "pi-membership-retry" : undefined,
@@ -109,7 +110,7 @@ async function runCase() {
     BUSINESS_LEGAL_NAME: "DB Cinema Rentals Ltd",
     BUSINESS_INVOICE_ADDRESS: "Trafalgar Square, London",
     RESEND_API_KEY: "fixture",
-    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>",
+    RESEND_FROM: "DB Cinema Rentals <bookings@dbcinemarentals.com>", INBOUND_REPLY_ADDRESS: "gaffer@example.invalid",
     SHARED_STOCK_CHECKOUT_AUTHORITY_READY: "enabled",
     SHARED_STOCK_BRIDGE_EXPERIMENTAL: "true",
     SHARED_STOCK_WEBSITE_SECRET: "fixture-stock-authority-secret-at-least-32-characters",
@@ -117,8 +118,11 @@ async function runCase() {
   });
 
   const checkout = harness.load("convex/checkout.ts");
-  const { AGREEMENTS } = harness.load("src/lib/legal.ts");
+  const { agreementsForSecurityPolicy } = harness.load("src/lib/legal.ts");
+  const { currentRentalSecurityPolicy } = harness.load("shared/rentalSecurity.ts");
   const { MEMBERSHIP_TERMS_VERSION } = harness.load("shared/membership.ts");
+  const securityPolicyVersion = currentRentalSecurityPolicy(process.env);
+  const cancellationProtectionEnabled = process.env.CANCELLATION_PROTECTION_POLICY_ENABLED === "true";
   const args = {
     items: [{ listingId: "listings-fixture", title: "Fixture camera", start: Date.UTC(2035,0,1), end: Date.UTC(2035,0,2), qty: 1, total: 100, deposit: 50 }],
     customer: { email: "renter@example.invalid", name: "Fixture Renter", phone: "+447700900123", billingAddress: "123 Fixture Street, London SW1A 1AA", billingPostcode: "SW1A 1AA" },
@@ -128,7 +132,7 @@ async function runCase() {
     expectedSavedCardLimit: 100,
     pickupTime: "10:00",
     returnTime: "18:00",
-    agreement: { name: "Fixture Renter", requestId: "combined-rental-membership-retry-0001", securityHoldConsent: true, laterChargeConsent: true, documents: AGREEMENTS.map(({kind,version})=>({kind,version})) },
+    agreement: { name: "Fixture Renter", requestId: "combined-rental-membership-retry-0001", securityHoldConsent: true, laterChargeConsent: true, documents: agreementsForSecurityPolicy(securityPolicyVersion, cancellationProtectionEnabled).map(({kind,version})=>({kind,version})) },
     selectedMembership: { requestId, intro: "none", tier: "pro", termsVersion: MEMBERSHIP_TERMS_VERSION },
   };
   if(scenario.includes("pickup-")){args.items[0].start=Date.UTC(2020,0,1);args.items[0].end=Date.UTC(2020,0,2);}
@@ -197,8 +201,12 @@ async function runCase() {
       if (ref === "bookings.confirm") return { confirmed: true };
       throw Error(`Unexpected mutation ${ref} ${JSON.stringify(value)}`);
     },
-    runAction: async ref => {
+    runAction: async (ref, value) => {
       trace.push(`action:${ref}`);
+      if (ref === "rentalAdditions.finalizePaid" && replacementReview) {
+        assert.deepEqual(value,{id:"draft-equipment-change",sessionId:paymentSession.id});
+        return {closed:false,status:"needs_review"};
+      }
       if (ref === "rmv2_webhook.push") return { ok: true };
       if (ref === "sync.syncHyggloReservations") return { checkedAt: Date.now() };
       if (ref === "bookingStockClaims.advance") return { status: "executed" };
@@ -206,6 +214,13 @@ async function runCase() {
     },
   };
 
+  if (replacementReview) {
+    assert.deepEqual(await checkout.start.handler(ctx,args),{bookingId,alreadyPaid:true,sessionId:paymentSession.id});
+    assert(trace.includes("action:rentalAdditions.finalizePaid"));
+    assert(!trace.includes("mutation:bookings.recordPaidCheckoutReceipt"));
+    assert.equal(createCount,0);
+    return;
+  }
   if (scenario === "params-stale-idempotency" || scenario === "params-missing-created-at" || scenario === "params-future-created-at") {
     if (scenario === "params-missing-created-at") delete existing._creationTime;
     if (scenario === "params-future-created-at") existing._creationTime = Date.now() + 60000;
@@ -411,6 +426,7 @@ async function runSuite() {
     "session-pickup-race-paid",
     "session-pickup-already-paid",
     "prior-attempt-pickup-old-already-paid",
+    "prior-attempt-replacement-paid-review",
     "partial-bind",
     "session-paid",
     "session-expired",

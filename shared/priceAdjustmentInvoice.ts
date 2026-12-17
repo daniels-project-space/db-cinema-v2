@@ -15,10 +15,3 @@ export type PriceAdjustmentInvoice = Omit<PriceAdjustmentInvoiceSummary, "adjust
 export function priceAdjustmentInvoiceNumber(adjustmentId: string) {
   return `DBC-PA-${adjustmentId}`;
 }
-
-export function priceAdjustmentInvoiceSummaries(booking: {
-  priceAdjustmentCharges?: { id: string; invoice?: PriceAdjustmentInvoice }[];
-}): PriceAdjustmentInvoiceSummary[] {
-  return (booking.priceAdjustmentCharges ?? []).flatMap(({ id, invoice }) =>
-    invoice ? [{ adjustmentId: id, number: invoice.number, issuedAt: invoice.issuedAt, amountPence: invoice.amountPence }] : []);
-}

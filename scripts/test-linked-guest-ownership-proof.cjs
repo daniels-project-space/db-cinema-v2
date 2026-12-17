@@ -29,7 +29,10 @@ const ctx = { db, scheduler:{runAfter:async(...args)=>{scheduled.push(args)}} };
   assert.equal((await ownership.rentalsForAccount(ctx, account, 50)).some(row => row._id === guest._id), false);
   assert.equal(await ownership.rentalOwnedByAccount(ctx, signedIn, account), true);
   assert.equal((await ownership.accountForRental(ctx, signedIn))._id, account._id);
-  assert.equal((await claims.pendingGuestRecoveries.handler(ctx,{token:"owner"})).length,1);
+  const firstDay = Date.UTC(2030, 0, 10);
+  await db.patch(guest._id, { lineItems: [{ start: firstDay + 86400000 }, { start: firstDay }] });
+  assert.deepEqual(await claims.pendingGuestRecoveries.handler(ctx,{token:"owner"}),[{ _id: guest._id, start: firstDay }],
+    "The owner can identify a multi-item rental by its earliest date without receiving other rental particulars");
   assert.equal((await claims.pendingGuestRecoveries.handler(ctx,{token:"other"})).length,0);
   const secretHash="a".repeat(64);
   assert.equal(await claims.prepareGuestRecovery.handler(ctx,{token:"other",bookingId:guest._id,secretHash}),null);

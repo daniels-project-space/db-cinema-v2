@@ -3,6 +3,7 @@ import { assertVerificationArchive } from "../verificationArchive";
 import { hasSuccessfulPaidCheckoutReceipt } from "./paidCheckoutReceipt";
 import { diditApprovalWithinVerificationWindow } from "../../shared/verificationProgress";
 import { nextVerificationEvidenceRevision } from "../../shared/verificationEvidenceRevision";
+import { hasBookingManualApproval } from "../../shared/renterRentalActionGate";
 import { internal } from "../_generated/api";
 
 type DecisionInput = {
@@ -51,9 +52,15 @@ export async function applyManualBookingVerification(ctx: any, input: DecisionIn
     throw Error("Verification evidence changed. Refresh before deciding.");
   const now = Date.now();
   if (input.decision === "approve") {
+    if (booking.idVerifyStatus !== "manual_review" || booking.diditProviderStatus !== "In Review")
+      throw Error("Didit must currently show In Review before this rental can be approved manually.");
+    if (["capacity_conflict", "unknown"].includes(booking.checkoutLocalStockStatus))
+      throw Error("Resolve the booking's stock review before approving verification.");
     if (!diditApprovalWithinVerificationWindow(booking, now))
       throw Error("The verification window is closed or the pickup time is unknown.");
     await assertVerificationArchive(ctx, booking);
+  } else if (!hasBookingManualApproval(booking, now)) {
+    throw Error("There is no current manual approval for this rental to revoke.");
   }
   const revision = nextVerificationEvidenceRevision(booking);
   await ctx.db.insert("manual_verification_decisions", {

@@ -16,14 +16,15 @@ Source file SHA-256: 6c96b30a80ccd9e907070ce2c192edc57b34f8d8696f3c1d0dba9e2009e
 Each filename is the lowercase outward postcode. Its compact JSON object
 maps full uppercase postcodes without spaces to lists of formatted premises.
 Each list contains up to 100 distinct results in deterministic order.
-This snapshot has 407,003 suggestions across
-56,155 postcodes and 295 shards.
+This snapshot has 407,002 suggestions across
+56,154 postcodes and 295 shards.
 
 The source contains only OpenStreetMap records. We use explicitly tagged
 house numbers or names with street and postcode. Unit IDs are included when
 separately tagged. Interpolation, business names without premise tags and
 postcodes alone are excluded. OpenStreetMap coverage varies by street and
 building, especially for flats. Use manual entry when a premise is missing.
+The private in-person collection postcode is intentionally omitted.
 
 To regenerate from the repository root, download the source PBF and verify
 it against Geofabrik's published .md5 sidecar. Then run:

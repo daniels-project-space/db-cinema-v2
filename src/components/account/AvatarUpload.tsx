@@ -1,7 +1,7 @@
 "use client";
 
 import { convertProfilePhoto, profilePhotoConversionError, profilePhotoFileHint, profilePhotoPreparation } from "@/lib/profilePhoto";
-import { useLayoutEffect, useRef, useState, type ChangeEvent } from "react";
+import { useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
@@ -29,13 +29,13 @@ function ProfilePhoto({ url, name, email }: { url?: string | null; name?: string
 
 type ProfileAccount = NonNullable<ReturnType<typeof useAccount>["me"]>;
 
-export function AvatarUpload() {
+export function AvatarUpload({ description }: { description?: ReactNode } = {}) {
   const { me, token } = useAccount();
   if (!me || !token) return null;
-  return <AvatarControls key={JSON.stringify([token, me._id])} me={me} token={token} />;
+  return <AvatarControls key={JSON.stringify([token, me._id])} me={me} token={token} description={description} />;
 }
 
-function AvatarControls({ me, token }: { me: ProfileAccount; token: string }) {
+function AvatarControls({ me, token, description }: { me: ProfileAccount; token: string; description?: ReactNode }) {
   const setAvatar = useMutation(api.accounts.setAvatar);
   const inputRef = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -117,7 +117,7 @@ function AvatarControls({ me, token }: { me: ProfileAccount; token: string }) {
         type="button"
         onClick={() => inputRef.current?.click()}
         disabled={busy}
-        className="group relative h-16 w-16 shrink-0 overflow-hidden rounded-full ring-2 ring-white/10"
+        className={`group relative shrink-0 overflow-hidden rounded-full ring-2 ring-white/10 ${description ? "h-11 w-11" : "h-16 w-16"}`}
         aria-label="Change profile photo"
       >
         <ProfilePhoto key={url ?? ""} url={url} name={me.name} email={me.email} />
@@ -126,17 +126,21 @@ function AvatarControls({ me, token }: { me: ProfileAccount; token: string }) {
         </span>
       </button>
       <div className="min-w-0 flex-1">
-        <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className="btn-ghost px-3 py-1.5 text-xs">
-          {busy ? "Uploading…" : url ? "Change photo" : "Upload photo"}
-        </button>
-        {url && (
-          <button type="button" onClick={remove} disabled={busy} className="ml-2 text-xs text-white/40 hover:text-white">
-            Remove
+        {description ?? <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => inputRef.current?.click()} disabled={busy} className="btn-ghost min-h-11 px-3 py-1.5 text-xs focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
+            {busy ? "Uploading…" : url ? "Change photo" : "Upload photo"}
           </button>
-        )}
+          {url && <button type="button" onClick={remove} disabled={busy} aria-label="Remove profile photo" className="min-h-11 min-w-11 rounded-lg px-2 text-xs text-white/65 hover:bg-white/5 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
+            Remove
+          </button>}
+        </div>}
+        {description && busy && <p role="status" className="mt-1 text-xs text-white/65">Updating photo…</p>}
         {err && <div role="alert" className="mt-1 text-xs text-red-300">{err}</div>}
         {notice && <p data-testid="profile-photo-saved" role="status" className="mt-1 text-xs text-emerald-200">{notice}</p>}
       </div>
+      {url && description && <button type="button" onClick={remove} disabled={busy} className="grid size-11 shrink-0 place-items-center rounded-lg text-white/65 hover:bg-white/5 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100" aria-label="Remove profile photo" title="Remove profile photo">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-[1.125rem]" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></svg>
+      </button>}
       <input ref={inputRef} type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif,.avif" aria-label="Choose a profile photo" className="hidden" onChange={onPick} />
     </div>
   );

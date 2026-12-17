@@ -1,13 +1,13 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), vm = require('node:vm');
 const { load, db, put } = require('./lib/rentalTestHarness.cjs');
-const {ownerConversationUrl, parseOwnerConversationUrl, parseOwnerRentalWorkspaceUrl} = load('shared/ownerConversationRoute.ts');
+const {ownerAlertUrl, ownerConversationUrl, ownerRentalWorkspaceUrl, parseOwnerConversationUrl, parseOwnerRentalWorkspaceUrl} = load('shared/ownerConversationRoute.ts');
 const chat = load('convex/rentalChat.ts');
 const origin='https://dbcinemarentals.com';
 const events={},opened=[],shown=[];
 let windows=[], openFails=false;
 const botAvatar=fs.readFileSync('src/components/chat/BotAvatar.tsx','utf8'),chatIdentity=fs.readFileSync('src/components/rentals/ChatIdentity.tsx','utf8'),botBubble=fs.readFileSync('src/components/BotBubble.tsx','utf8'),aperture=fs.readFileSync('public/db-cinema-aperture-blue.png');
 assert(botAvatar.includes('viewBox="0 0 48 48"') && botAvatar.includes('className="ba-wave"'),'Gaffer keeps the animated illustrated avatar');
-assert(chatIdentity.includes('if (sender === "bot")') && chatIdentity.includes('<GafferIcon />'),'Rental-chat Gaffer messages keep the Gaffer icon');
+assert(chatIdentity.includes('if (sender === "bot")') && /<GafferIcon\b[^>]*\/>/.test(chatIdentity),'Rental-chat Gaffer messages keep the Gaffer icon, including its styled size variant');
 assert(chatIdentity.includes('<Image src="/db-cinema-aperture-blue.png" alt="DB Cinema team"'),'DB Cinema team messages use the blue Aperture avatar');
 assert(botBubble.includes('BotAvatarBadge'),'The shared chat bubble uses the avatar component');
 assert.equal(aperture.subarray(0,8).toString('hex'),'89504e470d0a1a0a','The blue Aperture asset is a valid PNG');
@@ -28,11 +28,60 @@ function client(url,{focused=false,navigable=true,failed=false}={}){const record
  assert.equal(parseOwnerRentalWorkspaceUrl(rental,origin),null,'Keeps the separate website chat link');
  assert.equal(parseOwnerRentalWorkspaceUrl('https://elsewhere.test'+handover,origin),null);
  assert.deepEqual(parseOwnerRentalWorkspaceUrl('/admin?rental=rental-123',origin),{bookingId:'rental-123',action:undefined});
+ const managerSync=ownerRentalWorkspaceUrl('rental-123','manager-sync');
+ assert.deepEqual(parseOwnerRentalWorkspaceUrl(managerSync,origin),{bookingId:'rental-123',action:'manager-sync'});
+ const depositStatus=ownerRentalWorkspaceUrl('rental-123','deposit-refund-status');
+ assert.deepEqual(parseOwnerRentalWorkspaceUrl(depositStatus,origin),{bookingId:'rental-123',action:'deposit-refund-status'});
+ assert.deepEqual(parseOwnerRentalWorkspaceUrl(ownerRentalWorkspaceUrl('rental-123','captured-refund-status'),origin),{bookingId:'rental-123',action:'captured-refund-status'});
+ for (const invalid of ['/admin?rental=rental-123&action=deposit-refund-status&account=someone',
+  '/admin?rental=rental-123&action=deposit-refund-status&action=captured-refund-status','/admin?rental=rental-123&action=other']) {
+   assert.equal(parseOwnerRentalWorkspaceUrl(invalid,origin),null);
+   assert.equal(await click(invalid),true,'The worker drops an invalid action URL');
+   assert.equal(opened.length,0);
+ }
+ windows=[];await click(managerSync);assert.equal(opened.at(-1),origin+managerSync);
+ const stockReview=ownerRentalWorkspaceUrl('rental-123','stock-review');
+ assert.deepEqual(parseOwnerRentalWorkspaceUrl(stockReview,origin),{bookingId:'rental-123',action:'stock-review'});
+ windows=[];await click(stockReview);assert.equal(opened.at(-1),origin+stockReview);
+ const accessAlert={kind:'email_failure',bookingId:'rental-123',eventKey:'rental-access-email-uncertain:rental-123:claim-456'};
+ const signInHelp=ownerAlertUrl(accessAlert);
+ assert.equal(signInHelp,'/admin?rental=rental-123&action=rental-access-email');
+ assert.deepEqual(parseOwnerRentalWorkspaceUrl(signInHelp,origin),{bookingId:'rental-123',action:'rental-access-email'});
+ assert.equal(ownerAlertUrl({...accessAlert,eventKey:'rental-access-email-uncertain:rental-other:claim-456'}),rental);
+ windows=[];await click(signInHelp);assert.equal(opened.at(-1),origin+signInHelp);
+ windows=[];await click(depositStatus);assert.equal(opened.at(-1),origin+depositStatus);
+ const openRefund=client(origin+depositStatus);windows=[openRefund];await click(depositStatus);
+ assert.equal(openRefund.focuses,1);assert.equal(openRefund.navigations.length,0);
+ assert.equal(openRefund.messages[0].url,origin+depositStatus,'A warm refund view receives the same target without replacing its tab');
  assert.equal(general,'/admin?account=account-123#messages');
  assert.equal(parseOwnerConversationUrl(general,origin).accountId,'account-123');
  for(const url of ['https://evil.example/admin?rental=x#messages','/account?rental=x','/admin?rental=x&account=y','/admin?rental=x&rental=y','/admin?rental=','javascript:alert(1)'])assert.equal(parseOwnerConversationUrl(url,origin),null);
  windows=[];await click(email);assert.equal(opened.at(-1),origin+email);
+ const emailMessage=ownerAlertUrl({kind:'email_failure',emailThreadId:'thread-123',eventKey:'owner-email-delivery-failed:email-456'});
+ assert.equal(emailMessage,'/admin?emailThread=thread-123&message=email-456#messages');
+ assert.equal(parseOwnerConversationUrl(emailMessage,origin).emailMessageId,'email-456');
+ assert.equal(parseOwnerConversationUrl(emailMessage,origin).requestMessageId,null);
+ windows=[];await click(emailMessage);assert.equal(opened.at(-1),origin+emailMessage,'A cold email notification opens the exact message');
+ const openEmail=client(origin+emailMessage);windows=[openEmail];await click(emailMessage);
+ assert.equal(openEmail.messages[0].url,origin+emailMessage,'A warm email notification preserves the exact message and draft');
  windows=[];await click(rental);assert.equal(opened.at(-1),origin+rental);
+ const request=ownerAlertUrl({kind:'renter_message',bookingId:'rental-123',title:'Rental request · Time change',eventKey:'renter-message:request-456'});
+ assert.equal(request,'/admin?rental=rental-123&message=request-456#messages');
+ assert.equal(parseOwnerConversationUrl(request,origin).requestMessageId,'request-456');
+ assert.equal(parseOwnerRentalWorkspaceUrl(request,origin),null);
+ assert.equal(ownerAlertUrl({kind:'renter_message',bookingId:'rental-123',title:'New rental message',eventKey:'renter-message:request-456'}),rental);
+ windows=[];await click(request);assert.equal(opened.at(-1),origin+request);
+ const openRequest=client(origin+request);windows=[openRequest];await click(request);
+ assert.equal(openRequest.messages[0].url,origin+request);
+ for (const invalid of ['/admin?account=x&message=request-456#messages','/admin?rental=rental-123&message=#messages',
+   '/admin?rental=rental-123&message=request-456&message=other#messages','/admin?rental=rental-123&message=request-456',
+   '/admin?rental=rental-123&message=request-456&action=manager-sync#messages', '/admin?emailThread=thread-123&message=email-456&action=manager-sync#messages',
+   '/admin?emailThread=thread-123&message=email-456&message=other#messages', '/admin?emailThread=thread-123&message=email-456', '/admin?emailThread=thread-123&message=../../secret#messages']) {
+   const before=opened.length;
+   assert.equal(parseOwnerConversationUrl(invalid,origin),null);
+   assert.equal(await click(invalid),true);
+   assert.equal(opened.length,before);
+ }
  const shopper=client(origin+'/gear',{focused:true}),owner=client(origin+'/admin');windows=[shopper,owner];await click(general);
  assert.equal(shopper.navigations.length,0,'push must not replace the customer shopping tab');
  assert.equal(owner.navigations.length,0,'push must not replace a different admin page with an unsent draft');

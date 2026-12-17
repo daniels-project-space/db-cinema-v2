@@ -176,13 +176,56 @@ const ctx = {
     text: "Please reply if you need help with your rental verification.",
   });
   assert.equal(guestPrepared.tracked, true);
-  const guestThread = h.docs.get(h.tables.get("email_messages").find(message => message.providerId === `rental-email:${guestDelivery._id}`).threadId);
+  const guestOutbound = h.tables.get("email_messages").find(message => message.providerId === `rental-email:${guestDelivery._id}`);
+  const guestThread = h.docs.get(guestOutbound.threadId);
+  const earlyBounce = await inbox.recordResendDeliveryEvent.handler({ db: h.db, scheduler: { runAfter: async () => {} } }, {
+    secret: process.env.INBOUND_EMAIL_SECRET,
+    webhookEventId: "evt-guest-rental-bounce",
+    resendEmailId: "guest-rental-notice-sent",
+    eventType: "bounced",
+    recipients: [guestEmail],
+    from: "DB Cinema Rentals <bookings@dbcinemarentals.com>",
+    occurredAt: Date.now(),
+    messageId: "<guest-rental-bounce@example.invalid>",
+  });
+  assert.equal(earlyBounce.pending, true);
   await inbox.finishRentalEmailThread.handler({ db: h.db }, {
     deliveryId: guestDelivery._id,
     generation: 1,
     result: "sent",
     resendEmailId: "guest-rental-notice-sent",
   });
+  assert.equal(guestOutbound.recipientDeliveryStatuses?.[0]?.status, "bounced", "A rental email consumes the provider webhook even when it arrives before the send receipt");
+  assert.equal(guestOutbound.messageId, "<guest-rental-bounce@example.invalid>");
+  assert(!(h.tables.get("email_delivery_events") ?? []).some(event => event.webhookEventId === "evt-guest-rental-bounce"));
+  const unconfirmedDelivery = h.put("rental_email_deliveries", {
+    bookingId: guestBooking._id, kind: "verification_reminder", state: "sent",
+    providerMessageId: "resend-unconfirmed-rental", providerDeliveryStatus: "unconfirmed",
+  });
+  const unconfirmedMessage = h.put("email_messages", {
+    bookingId: guestBooking._id, threadId: guestThread._id, direction: "out", state: "sent",
+    at: Date.now(), subject: "Verification reminder", text: "Check verification",
+    providerId: `rental-email:${unconfirmedDelivery._id}`, resendEmailId: "resend-unconfirmed-rental",
+  });
+  const adminEmail = await inbox.adminThread.handler({ db: h.db }, { token: "fixture-admin", threadId: guestThread._id });
+  assert.equal(adminEmail.messages.find(message => message._id === unconfirmedMessage._id)?.deliveryCheckStatus, "unconfirmed",
+    "The admin inbox can distinguish expired rental delivery checks from active monitoring");
+  const archivedThread = h.put("email_threads", { email: guestEmail, subject: "Archive fixture", status: "open" });
+  const otherHistory = h.put("email_threads", { email: "other@example.invalid", subject: "Unrelated fixture", status: "open" });
+  for (let index = 0; index < 43; index++) h.put("email_messages", {
+    threadId: archivedThread._id, direction: "in", sender: guestEmail, recipient: "info@dbcinemarentals.com",
+    state: "received", subject: "Archive fixture", at: index + 10, text: `Saved history ${index}`,
+  });
+  h.put("email_messages", { threadId: otherHistory._id, direction: "in", state: "received", at: 11, text: "Unrelated" });
+  const recent = await inbox.adminThread.handler({ db: h.db }, { token: "fixture-admin", threadId: archivedThread._id });
+  assert.equal(recent.messages.length, 40);
+  assert.equal(recent.messages[0].text, "Saved history 3");
+  assert(recent.historyCursor);
+  const earlier = await inbox.adminThread.handler({ db: h.db }, { token: "fixture-admin", threadId: archivedThread._id, historyCursor: recent.historyCursor });
+  assert.deepEqual(earlier.messages.map(message => message.text), ["Saved history 0", "Saved history 1", "Saved history 2"]);
+  assert.equal(earlier.historyCursor, null);
+  const denied = await inbox.adminThread.handler({ db: h.db }, { token: "unauthorized-fixture", threadId: archivedThread._id, historyCursor: recent.historyCursor });
+  assert.deepEqual(denied.messages, []);
   const guestReply = await inbox.ingest.handler({ db: h.db }, {
     secret: process.env.INBOUND_EMAIL_SECRET,
     providerId: "provider-reply-to-guest-rental-notice",

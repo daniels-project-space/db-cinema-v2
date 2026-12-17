@@ -25,6 +25,44 @@ assert.throws(
   () => plan.rentalRefundPlan(payments, 15001),
   /available rental payment/,
 );
+const adminSplit = plan.adminCancellationPaymentPlan("split", payments, 3000, 7500, 7500);
+assert.equal(adminSplit.rentalAvailablePence, 15000, "Admin cancellation amounts exclude refundable security");
+assert.equal(adminSplit.securityRefundPence, 4500, "Admin cancellation returns captured refundable security separately");
+assert.equal(adminSplit.refundPence, 12000, "Split cancellation includes security plus the requested rental card refund");
+assert.equal(adminSplit.creditPence, 10500, "Split cancellation includes the requested rental credit and restored spent credit");
+const adminNoRentalRefund = plan.adminCancellationPaymentPlan("no_refund", payments, 3000);
+assert.equal(adminNoRentalRefund.rentalRefundPence, 0, "No-refund cancellation issues no rental-payment refund");
+assert.equal(adminNoRentalRefund.securityRefundPence, 4500, "No-refund cancellation still returns separately refundable security");
+assert.equal(adminNoRentalRefund.refundPence, 4500, "Only captured security is returned to the card");
+assert.equal(adminNoRentalRefund.creditPence, 3000, "Previously spent account credit is restored without granting new credit");
+assert.deepEqual(adminNoRentalRefund.allocations, [
+  { paymentIntentId: "pi_original", amountPence: 2000 },
+  { paymentIntentId: "pi_addition", amountPence: 2500 },
+]);
+assert.throws(
+  () => plan.adminCancellationPaymentPlan("no_refund", payments, 0, 1),
+  /amounts do not match/,
+  "No-refund choice cannot carry a hidden card refund amount",
+);
+assert.deepEqual(plan.adminCancellationPaymentPlan("no_refund", [], 0), {
+  allocations: [], securityRefundPence: 0, rentalAvailablePence: 0,
+  rentalRefundPence: 0, refundPence: 0, cashCreditPence: 0, creditPence: 0,
+});
+assert.throws(
+  () => plan.adminCancellationPaymentPlan("split", payments, 0, 10001, 5000),
+  /exceed the captured rental balance/,
+  "Admin cannot refund and credit more than the verified remaining rental balance",
+);
+assert.throws(
+  () => plan.adminCancellationPaymentPlan("refund", payments, 0, 15001),
+  /exceed the captured rental balance after refundable security/,
+  "Admin card refunds cannot exceed captured rental value after security",
+);
+assert.throws(
+  () => plan.adminCancellationPaymentPlan("split", payments, 0, 7500),
+  /amounts do not match/,
+  "A split settlement must provide both card refund and credit amounts",
+);
 assert.deepEqual(plan.cancellationPaymentPlan("store_credit", payments, 3000), {
   allocations: [
     { paymentIntentId: "pi_original", amountPence: 2000 },

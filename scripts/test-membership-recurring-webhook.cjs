@@ -51,11 +51,16 @@ setMock('stripe', { default: FixtureStripe });
 
 const membership = load('convex/membershipBenefits.ts');
 const checkout = load('convex/checkout.ts');
+let reconciledClaimInvoice;
 const ctx = {
   db: require('./lib/rentalTestHarness.cjs').db,
   runQuery: async (ref, args) => {
     if (ref === 'accounts._byEmail') return args.email === account.email ? account : null;
     throw Error(`Unexpected query ${ref}`);
+  },
+  runAction: async (ref, args) => {
+    assert.equal(ref, 'securityCharges.reconcileExcessInvoicePayment');
+    reconciledClaimInvoice = args.invoiceId;
   },
   runMutation: async (ref, args) => {
     if (ref === 'membershipBenefits.syncSubscription') return membership.syncSubscription.handler(ctx, args);
@@ -66,15 +71,24 @@ const ctx = {
 
 function setInvoice(id, overrides = {}) {
   invoice = {
-    id, status: 'paid', amount_paid: 4900, billing_reason: 'subscription_cycle',
+    id, status: 'paid', paid_out_of_band: false, amount_paid: 4900, billing_reason: 'subscription_cycle',
     currency: 'gbp', customer: account.stripeCustomerId,
     parent: { subscription_details: { subscription: subscription.id } },
     ...overrides,
   };
+  subscription.latest_invoice = id;
   event = { id: `evt_${id}`, type: 'invoice.paid', data: { object: { id } } };
 }
 
 (async () => {
+  setInvoice('in_excess_claim', { parent: null, metadata: { purpose: 'rental_saved_card_excess_invoice' } });
+  assert.equal(await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' }), true);
+  assert.equal(reconciledClaimInvoice, 'in_excess_claim', 'The signed webhook routes a claim invoice to claim payment reconciliation');
+  assert.equal((tables.get('membership_credit_grants') ?? []).length, 0, 'Claim settlement never grants membership credit');
+  reconciledClaimInvoice = undefined;
+  event.type = 'invoice.payment_failed';
+  await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
+  assert.equal(reconciledClaimInvoice, undefined);
   setInvoice('in_recurring_1');
   assert.equal(await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' }), true);
   assert.equal(tables.get('membership_credit_grants').length, 1, 'invoice.paid grants a recurring credit through the real webhook handler');
@@ -99,6 +113,20 @@ function setInvoice(id, overrides = {}) {
   setInvoice('in_one_off', { billing_reason: 'manual', parent: undefined });
   await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
   assert.equal(tables.get('membership_credit_grants').length, 1, 'one-off invoice without a subscription parent cannot create a grant');
+
+  account = put('accounts', { email: 'out-of-band@example.invalid', stripeCustomerId: 'cus_out_of_band', stripeSubscriptionId: 'sub_out_of_band' });
+  Object.assign(subscription, {
+    id: 'sub_out_of_band', customer: account.stripeCustomerId, status: 'active',
+    metadata: { accountEmail: account.email, membershipTier: 'pro' },
+    items: { data: [{ id: 'si_out_of_band' }] },
+  });
+  line.parent.subscription_item_details.subscription = subscription.id;
+  line.parent.subscription_item_details.subscription_item = 'si_out_of_band';
+  setInvoice('in_out_of_band', { paid_out_of_band: true });
+  const beforeOutOfBandGrantCount = tables.get('membership_credit_grants').length;
+  await checkout.stripeWebhook.handler(ctx, { body: 'fixture', sig: 'fixture' });
+  assert.equal(tables.get('membership_credit_grants').length, beforeOutOfBandGrantCount, 'invoice.paid marked out-of-band cannot mint subscription credit');
+  assert.equal(account.membershipPaidThrough, undefined, 'invoice.paid marked out-of-band cannot extend paid membership entitlement');
 
   account = put('accounts', { email: 'trial@example.invalid', stripeCustomerId: 'cus_trial' });
   const attempt = put('membership_checkouts', {

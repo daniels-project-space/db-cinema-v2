@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
 const reminders = load('convex/rentalChatReminders.ts');
+const notifications = load('convex/adminNotifications.ts');
 const { londonRentalInstant } = load('shared/rentalWindow.ts');
 const jobs = [];
 const ctx = { db, scheduler: { runAfter: async (delay, ref, args) => jobs.push({ delay, ref, args }) } };
@@ -42,6 +43,7 @@ Date.now = () => now;
     assert.equal(reports.length, 1, 'one terminal delivery alert is recorded');
     assert(!JSON.stringify(reports).includes('injected delivery read failure'));
     db.get = originalGet;
+    assert(await notifications.currentAdminNotification(ctx, reports[0]), "A failed reminder for the current schedule stays actionable");
     await reminders.deliver.handler(ctx, { reminderId: healthy._id });
     await reminders.deliver.handler(ctx, { reminderId: failed._id });
     await reminders.recover.handler(ctx, {});
@@ -49,6 +51,9 @@ Date.now = () => now;
     assert.equal(messages.length, 1, 'replayed successful and failed deliveries do not duplicate or send');
     assert.equal(messages[0].bookingId, good._id);
     assert.equal((tables.get('admin_notifications') ?? []).filter(row => row.bookingId === poison._id && row.kind === 'reminder_failure').length, 1);
+    await db.patch(poison._id, { lineItems: [{ ...base.lineItems[0], pickupTime: "11:00" }] });
+    assert.equal(await notifications.currentAdminNotification(ctx, reports[0]), null, "A failed reminder for the former pickup time is no longer actionable");
+    assert.equal((tables.get('admin_notifications') ?? []).filter(row => row.bookingId === poison._id && row.kind === 'reminder_failure').length, 1, "The original alert remains in history");
     console.log('PASS independent delivery failure: healthy peer, bounded retries, alert and replay.');
   } finally { Date.now = originalNow; db.get = originalGet; }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -21,7 +21,11 @@ async function checkScannerHealth({ endpoint, token, fetcher = fetch, now = Date
       chunks.push(part.value);
     }
     const result = JSON.parse(Buffer.concat(chunks.map(chunk => Buffer.from(chunk)), size).toString('utf8'));
-    if (result.nonce !== nonce || result.ready !== true || !/^ClamAV [0-9][0-9.]+$/.test(result.engine) || !/^\d+$/.test(result.signatureVersion) || !Number.isSafeInteger(result.signatureUpdatedAt) || result.signatureUpdatedAt > now || result.signatureUpdatedAt < now - 48 * 60 * 60 * 1000) throw Error('Scanner readiness could not be verified');
+    if (result.nonce !== nonce || result.ready !== true ||
+        typeof result.engine !== 'string' || !/^ClamAV [0-9][0-9.]+$/.test(result.engine) ||
+        typeof result.signatureVersion !== 'string' || !/^\d+$/.test(result.signatureVersion) ||
+        !Number.isSafeInteger(result.signatureUpdatedAt) || result.signatureUpdatedAt > now ||
+        result.signatureUpdatedAt < now - 48 * 60 * 60 * 1000) throw Error('Scanner readiness could not be verified');
     return { engine: result.engine, signatureVersion: result.signatureVersion, signatureUpdatedAt: result.signatureUpdatedAt };
   } finally {
     clearTimeout(timer);

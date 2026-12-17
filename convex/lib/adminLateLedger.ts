@@ -25,7 +25,7 @@ export function adminLateBillingLines(booking: any, request: any) {
     if (seen.has(entry.lineIndex) || !line || !item || !slot || String(line.listingId) !== String(entry.listingId) || String(item.listingId) !== String(entry.listingId) ||
         line.title !== entry.title || item.title !== entry.title || line.qty !== entry.qty || item.qty !== entry.qty ||
         entry.coveredEnd !== dateLabel(line.end) + terms.lateDays * DAY || entry.coveredTime !== slot || entry.targetEnd !== terms.targetEnd ||
-        item.start !== line.end + DAY || item.end !== terms.targetEnd || londonRentalInstant(entry.coveredEnd, slot) >= londonRentalInstant(terms.targetEnd, terms.requestedReturnTime) ||
+        (item.start !== entry.coveredEnd && item.start !== line.end + DAY) || item.end !== terms.targetEnd || londonRentalInstant(entry.coveredEnd, slot) >= londonRentalInstant(terms.targetEnd, terms.requestedReturnTime) ||
         !Number.isSafeInteger(entry.lateDailyPence) || entry.lateDailyPence < 0 || entry.latePence !== entry.lateDailyPence * terms.lateDays ||
         entry.extensionDays !== rentalPricingDays(entry.coveredEnd, terms.targetEnd, slot, terms.requestedReturnTime) ||
         !Number.isSafeInteger(entry.extensionPence) || entry.extensionPence < 0 || !Number.isSafeInteger(Math.round(item.lineTotal * 100)) || item.lineTotal < 0 ||

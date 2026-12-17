@@ -10,6 +10,8 @@ const booking=put("bookings",{
   fulfilment:"pickup",currency:"GBP",agreementDocs:[],
 });
 const bookings=load("convex/bookings.ts"),invoice=load("convex/invoice.ts");
+const {initialInvoiceSnapshot}=load("convex/lib/initialInvoiceSnapshot.ts");
+const {invoiceDeliveryLineItemLabel}=load("shared/rentalDeliveryQuote.ts");
 const ctx={db};
 ctx.runQuery=async(reference,args)=>bookings[reference.split(".").at(-1)].handler(ctx,args);
 ctx.runMutation=async(reference,args)=>bookings[reference.split(".").at(-1)].handler(ctx,args);
@@ -73,6 +75,41 @@ ctx.runMutation=async(reference,args)=>bookings[reference.split(".").at(-1)].han
   const replay=await bookings.saveInitialInvoiceSnapshot.handler(ctx,{bookingId:booking._id,snapshot:altered});
   assert.equal(replay.total,80,"A later snapshot request cannot overwrite the first issued invoice");
   assert.equal(booking.invoiceSnapshot.lineItems[0].title,"Sony FX3");
+
+  const signedOneWay = {
+    format: 1, version: "fixture", acceptedAt: Date.now(), signer: account.name,
+    documents: [{ kind: "terms", version: "fixture", text: { sections: [] } }],
+    particulars: { timeZone: "Europe/London", lineItems: [line], deliveryLegs: "one_way" },
+  };
+  const delivered = put("bookings", {
+    ...booking, _id: "one-way-invoice", invoiceSnapshot: undefined, lineItems: [line],
+    subtotal: 80, deliveryFee: 18, total: 98, fulfilment: "delivery", deliveryLegs: "one_way",
+    agreementSnapshot: JSON.stringify(signedOneWay),
+  });
+  const deliveryInvoiceArgs = { bookingId: delivered._id, key: process.env.INVOICE_SECRET };
+  const oneWay = await bookings.invoiceData.handler(ctx, deliveryInvoiceArgs);
+  assert.equal(oneWay.deliveryLegs, "one_way", "The first-issue PDF payload keeps the original one-way option");
+  assert.equal(initialInvoiceSnapshot(delivered).deliveryLegs, "one_way", "Pre-adjustment invoice freezing also records the original option");
+  await bookings.saveInitialInvoiceSnapshot.handler(ctx, {bookingId: delivered._id, snapshot: oneWay});
+  await db.patch(delivered._id, {deliveryLegs: "round_trip", deliveryFee: 36, total: 116});
+  const afterDeliveryChange = await bookings.invoiceData.handler(ctx, deliveryInvoiceArgs);
+  assert.equal(afterDeliveryChange.deliveryLegs, "one_way", "A later courier change must not re-label the original invoice");
+  assert.equal(afterDeliveryChange.deliveryFee, 18);
+  assert.equal(afterDeliveryChange.total, 98);
+
+  const oldSnapshot = {...oneWay};
+  delete oldSnapshot.deliveryLegs;
+  await db.patch(delivered._id, {invoiceSnapshot: oldSnapshot});
+  assert.equal((await bookings.invoiceData.handler(ctx, deliveryInvoiceArgs)).deliveryLegs, "one_way", "Older invoices recover the original option from their signed agreement");
+  global.fetch = async () => ({ok: false});
+  try {
+    const oneWayEmail = await invoice.invoiceEmail.handler(ctx, {bookingId: delivered._id, prepareOnly: true});
+    assert.match(oneWayEmail.html, /One-way delivery/);
+    assert.doesNotMatch(oneWayEmail.html, /Delivery (?:and|&amp;) collection/);
+  } finally { global.fetch = originalFetch; }
+  assert.equal(invoiceDeliveryLineItemLabel({deliveryLegs: "round_trip"}), "Delivery & collection");
+  assert.equal(invoiceDeliveryLineItemLabel({}), "Delivery", "Legacy invoices with no proof use a neutral courier label");
+
   delete process.env.INVOICE_SECRET;
   console.log("PASS invoice first-issue snapshot: immutable original lines and total, live refund settlement overlay, immutable replay; synthetic data only.");
 })().catch(error=>{delete process.env.INVOICE_SECRET;console.error(error);process.exitCode=1;});

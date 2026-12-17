@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
-import { useQuery, useMutation } from "convex/react";
+import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useAccount } from "@/components/account/AccountProvider";
 import { useCart } from "@/components/cart/CartProvider";
@@ -11,6 +11,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { dayMs } from "@/lib/dates";
 import { SAVED_SHOOT_LISTS_PATH } from "@/lib/siteNavigation";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { createClientRequestId } from "@/lib/clientRequestId";
+import { withActionDeadline } from "@/lib/withActionDeadline";
+import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 const iso = (n: number) => new Date(n).toISOString().slice(0, 10);
 function today() {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -36,25 +41,33 @@ export function KitPlanner({
   const account = useAccount(),
     cart = useCart(),
     router = useRouter();
-  const source = useQuery(
+  const [kitReadAttempt, setKitReadAttempt] = useState(0);
+  const kitRetryArgs = kitReadAttempt ? { readAttempt: kitReadAttempt } : {};
+  const ownedKit = !!account.me && !!account.token;
+  const canReadKit = recoveryId ? ownedKit : !!shareKey || ownedKit;
+  const { data: source, failed: sourceFailed } = useOptionalConvexQuery(
     api.kitPlans.source,
-    !recoveryId && (shareKey || account.token)
+    !recoveryId && canReadKit
       ? {
-          token: account.token ?? undefined,
+          token: shareKey ? undefined : account.token ?? undefined,
           planId: planId as any,
           bookingId: bookingId as any,
           shareKey,
+          ...kitRetryArgs,
         }
       : "skip",
   );
-  const recovery = useQuery(
+  const { data: recovery, failed: recoveryFailed } = useOptionalConvexQuery(
     api.checkoutRecovery.resume,
-    recoveryId && account.token
-      ? { token: account.token, id: recoveryId as any }
+    recoveryId && ownedKit
+      ? { token: account.token!, id: recoveryId, ...kitRetryArgs }
       : "skip",
   );
   const data = recoveryId ? recovery : source;
-  const catalog = useQuery(api.catalog.allBasic, {});
+  const kitReadFailed = recoveryId ? recoveryFailed : sourceFailed;
+  const kitReadTimedOut = useChatReadTimeout(canReadKit && data === undefined && !kitReadFailed
+    ? JSON.stringify([planId, bookingId, shareKey, recoveryId, shareKey ? null : account.me?._id, kitReadAttempt]) : null);
+  const { data: catalog, failed: catalogFailed } = useOptionalConvexQuery(api.catalog.allBasic, {});
   const save = useMutation(api.kitPlans.save),
     share = useMutation(api.kitPlans.share);
   const [lines, setLines] = useState<{ listingId: string; qty: number }[]>([]),
@@ -64,15 +77,48 @@ export function KitPlanner({
   const [err, setErr] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
-    [replaceReady, setReplaceReady] = useState(false),
+    [replaceReady, setReplaceReady] = useState<string|null>(null),
     [addId, setAddId] = useState("");
   const initialized = useRef("");
+  const [editVersion, setEditVersion] = useState<number|null>(null);
+  const submittedEdit = useRef<{fingerprint:string;version:number}|null>(null);
+  const [reloadingEdit, setReloadingEdit] = useState(false);
+  const saving = useRef<symbol|null>(null);
+  const bookingPending = useRef<symbol|null>(null);
+  const [bookProgress,setBookProgress]=useState<"adding"|"checking"|null>(null);
   const identity = `${planId ?? ""}|${bookingId ?? ""}|${shareKey ?? ""}|${recoveryId ?? ""}`;
+  const scope = JSON.stringify([account.token, identity]);
+  const currentScope = useRef(scope);
+  currentScope.current = scope;
+  const createAttempts = useRef(new Map<string,string>());
+  useEffect(()=>{
+    saving.current=null;
+    bookingPending.current=null;
+    setBookProgress(null);
+    createAttempts.current.clear();
+    submittedEdit.current=null;
+    initialized.current="";
+    setBusy(false);
+    setReloadingEdit(false);
+    setErr("");
+    setNotice("");
+    return()=>{saving.current=null;bookingPending.current=null;};
+  },[scope]);
   useEffect(() => {
-    if (!data || initialized.current === identity) return;
-    initialized.current = identity;
+    if (!data || (!reloadingEdit && initialized.current === scope)) return;
+    if (reloadingEdit && (kitReadFailed || source?.editVersion === undefined)) return;
+    initialized.current = scope;
+    setEditVersion(planId && !shareKey ? source?.editVersion ?? null : null);
     setLines(mergeKitLines(data.lines));
     setTitle(data.title);
+    setStart("");
+    setEnd("");
+    if (reloadingEdit) {
+      submittedEdit.current=null;
+      setReloadingEdit(false);
+      setErr("");
+      setNotice("Latest saved shoot list loaded.");
+    }
     if (
       "start" in data &&
       data.start &&
@@ -92,7 +138,15 @@ export function KitPlanner({
         setEnd(iso(first.end));
       }
     }
-  }, [data, identity]);
+  }, [data, scope, planId, shareKey, recoveryId, source?.editVersion, reloadingEdit, kitReadFailed]);
+  useEffect(()=>{
+    if (!planId || !source || source.editVersion===undefined || !submittedEdit.current) return;
+    const saved=JSON.stringify([source.title,source.lines.map((line:{listingId:string;qty:number})=>[line.listingId,line.qty]),source.start??null,source.end??null]);
+    if (submittedEdit.current.fingerprint===saved && source.editVersion>submittedEdit.current.version) {
+      submittedEdit.current=null;
+      setEditVersion(source.editVersion);
+    }
+  },[planId,source]);
   const datesOK =
     start >= today() &&
     end >= start &&
@@ -103,12 +157,17 @@ export function KitPlanner({
     lines.length > 0 &&
     lines.every((l) => l.qty >= 1 && Number.isInteger(l.qty) && l.qty <= 20) &&
     lines.reduce((n, l) => n + l.qty, 0) <= 100;
-  const preview = useQuery(
-    api.kitPlans.preview,
-    datesOK && validLines
-      ? { lines: lines as any, start: dayMs(start), end: dayMs(end) }
-      : "skip",
-  );
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const previewArgs = datesOK && validLines
+    ? { lines: lines as any, start: dayMs(start), end: dayMs(end), ...(previewAttempt ? { readAttempt: previewAttempt } : {}) }
+    : "skip";
+  const { data: preview, failed: previewFailed } = useOptionalConvexQuery(api.kitPlans.preview, previewArgs);
+  const previewTimedOut = useChatReadTimeout(previewArgs !== "skip" && !preview && !previewFailed
+    ? JSON.stringify(previewArgs) : null);
+  const previewUnavailable = previewFailed || previewTimedOut;
+  const replacementSource=JSON.stringify([previewArgs,preview?.lines]);
+  const currentReplacementSource=useRef(replacementSource);
+  currentReplacementSource.current=replacementSource;
   const details = lines.map((l) => ({
     ...data?.items.find((i) => i.listingId === l.listingId),
     ...preview?.lines.find((i) => i.listingId === l.listingId),
@@ -119,45 +178,100 @@ export function KitPlanner({
       "Item",
   }));
   async function persist(sharing = false) {
-    if (!account.token) return;
+    const token = account.token;
+    if (!token || saving.current) return;
+    const operation = Symbol();
+    saving.current = operation;
+    const isCurrent = () => currentScope.current===scope && saving.current===operation;
     setBusy(true);
     setErr("");
     setNotice("");
     try {
-      const id = await save({
-        token: account.token,
-        planId: !shareKey ? (planId as any) : undefined,
+      const target = !shareKey ? (planId as any) : undefined;
+      if (target && editVersion === null) {
+        setErr("Couldn’t check the saved version. Reopen this shoot list before saving.");
+        return;
+      }
+      const payload = {
+        token,
+        planId: target,
         title,
         lines: lines as any,
         ...(datesOK ? { start: dayMs(start), end: dayMs(end) } : {}),
-      });
+      };
+      let requestId: string|undefined;
+      if (!target) {
+        const fingerprint = JSON.stringify([payload.title, payload.lines, payload.start, payload.end]);
+        requestId = createAttempts.current.get(fingerprint) ?? createClientRequestId();
+        createAttempts.current.set(fingerprint,requestId);
+      } else submittedEdit.current={
+        fingerprint:JSON.stringify([payload.title.trim(),lines.map(line=>[line.listingId,line.qty]),payload.start??null,payload.end??null]),
+        version:editVersion!,
+      };
+      const id = await withActionDeadline(
+        save({...payload,...(requestId?{createRequestId:requestId}:target?{expectedEditVersion:editVersion!}:{})}),
+        "Couldn’t confirm the save. Your draft is still here. Try again.",
+      );
+      if (!isCurrent()) return;
       if (sharing) {
-        const key = await share({
-          token: account.token,
-          planId: id,
-          enabled: true,
-        });
+        const key = await withActionDeadline(
+          share({token,planId:id,enabled:true}),
+          "The shoot list was saved. Couldn’t confirm sharing. Try again.",
+        );
+        if (!isCurrent()) return;
         setNotice(`${location.origin}/kit/${key}`);
       } else {
         setNotice("Shoot list saved.");
         if (!planId) router.replace(`/plan?plan=${id}`);
       }
     } catch (e) {
-      setErr((e as Error).message);
+      if(isCurrent())setErr((e as Error).message);
     } finally {
-      setBusy(false);
+      if(isCurrent()){saving.current=null;setBusy(false);}
     }
+  }
+  const editConflict = !!planId && !shareKey && (
+    err.includes("changed in another window") ||
+    (source?.editVersion !== undefined && editVersion !== null && source.editVersion !== editVersion)
+  );
+  function loadLatestEdit() {
+    if (busy || reloadingEdit) return;
+    if (!window.confirm("Replace your unsaved changes with the latest saved shoot list?")) return;
+    setReloadingEdit(true);
+    setKitReadAttempt(attempt=>attempt+1);
   }
   async function book() {
-    if (!preview?.available) return;
-    if (cart.items.length && !replaceReady) {
-      setReplaceReady(true);
+    if (previewUnavailable || !preview?.available || bookingPending.current) return;
+    const expectedBasket = cartReplacementSnapshot(cart.items);
+    if (cart.items.length && replaceReady!==expectedBasket) {
+      setReplaceReady(expectedBasket);
       return;
     }
-    try { await cart.replaceAsync(expandKitCart(preview.lines)); router.push("/cart"); }
-    catch { setErr("Couldn’t confirm this kit. Review your basket before trying again."); }
+    const operation=Symbol();
+    bookingPending.current=operation;
+    const current=()=>bookingPending.current===operation&&currentScope.current===scope;
+    let timedOut=false;
+    setErr("");
+    setBookProgress("adding");
+    const request=Promise.resolve().then(()=>cart.replaceAsync(expandKitCart(preview.lines),{
+      expectedBasket,isCurrent:()=>current()&&!timedOut&&currentReplacementSource.current===replacementSource,
+    })).then(()=>{
+      if(current())router.push("/cart");
+    },()=>{
+      if(current()){
+        setReplaceReady(null);
+        setErr("Couldn’t confirm this kit. Review your basket before trying again.");
+      }
+    }).finally(()=>{
+      if(current()){bookingPending.current=null;setBookProgress(null);}
+    });
+    try {await withActionDeadline(request,"Basket update timed out");}
+    catch {
+      timedOut=true;
+      if(current())setBookProgress("checking");
+    }
   }
-  const privateLogin = !shareKey && !account.me;
+  const privateLogin = !shareKey && !ownedKit;
   return (
     <>
       <SiteHeader />
@@ -177,7 +291,9 @@ export function KitPlanner({
                 ? "Resume your checkout"
                 : "Shoot planner"}
         </p>
-        {privateLogin ? (
+        {!shareKey && account.loading ? (
+          <p role="status" className="mt-8 text-white/55">Loading your kit…</p>
+        ) : privateLogin ? (
           <section className="mt-6 rounded-2xl border border-white/10 p-8">
             <h1 className="font-display text-2xl text-white">
               Sign in to open your kit
@@ -188,6 +304,12 @@ export function KitPlanner({
             <Link href="/account" className="btn-primary mt-5 px-5 py-3">
               Sign in
             </Link>
+          </section>
+        ) : kitReadFailed || kitReadTimedOut ? (
+          <section className="mt-6 max-w-lg rounded-2xl border border-amber-200/20 bg-white/[.035] p-4">
+            <p role="status" className="text-sm text-white/75">Couldn’t load this kit.</p>
+            <button type="button" data-testid="retry-kit-details" onClick={()=>setKitReadAttempt(attempt=>attempt+1)}
+              className="mt-3 min-h-11 rounded-lg border border-amber-200/30 px-3 text-sm text-amber-100 hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Retry kit</button>
           </section>
         ) : data === null ? (
           <p className="mt-8 text-white/55">
@@ -225,7 +347,7 @@ export function KitPlanner({
                         max={20}
                         value={l.qty}
                         onChange={(e) => {
-                          setReplaceReady(false);
+                          setReplaceReady(null);
                           setLines((prev) =>
                             prev.map((x, j) =>
                               j === i
@@ -239,7 +361,7 @@ export function KitPlanner({
                       <button
                         aria-label={`Remove ${l.title}`}
                         onClick={() => {
-                          setReplaceReady(false);
+                          setReplaceReady(null);
                           setLines((prev) => prev.filter((_, j) => i !== j));
                         }}
                         className="text-xs text-white/35"
@@ -249,9 +371,11 @@ export function KitPlanner({
                     </div>
                   ))}
                 </div>
+                {catalogFailed && <p role="status" className="mt-2 text-xs text-white/60">Can’t load more gear right now. You can still check this kit.</p>}
                 <div className="mt-4 flex gap-2">
                   <select
                     aria-label="Add gear to shoot list"
+                    disabled={catalogFailed}
                     value={addId}
                     onChange={(e) => setAddId(e.target.value)}
                     className="input min-w-0 flex-1 text-sm"
@@ -273,7 +397,7 @@ export function KitPlanner({
                         { listingId: addId, qty: 1 },
                       ]);
                       setAddId("");
-                      setReplaceReady(false);
+                      setReplaceReady(null);
                     }}
                     className="rounded-full border border-white/15 px-4 text-sm text-white/65 disabled:opacity-30"
                   >
@@ -291,7 +415,7 @@ export function KitPlanner({
                     value={start}
                     onChange={(e) => {
                       setStart(e.target.value);
-                      setReplaceReady(false);
+                      setReplaceReady(null);
                     }}
                     className="input mt-2 w-full text-sm"
                   />
@@ -305,7 +429,7 @@ export function KitPlanner({
                     value={end}
                     onChange={(e) => {
                       setEnd(e.target.value);
-                      setReplaceReady(false);
+                      setReplaceReady(null);
                     }}
                     className="input mt-2 w-full text-sm"
                   />
@@ -327,11 +451,13 @@ export function KitPlanner({
                       : !validLines
                         ? "Choose valid item quantities."
                         : !preview
-                          ? "Checking stock and prices…"
+                          ? (previewUnavailable ? "Couldn’t check stock and prices." : "Checking stock and prices…")
                           : preview.available
                             ? "Whole kit available for these dates"
                             : preview.issue}
                   </p>
+                  {previewUnavailable && <button type="button" data-testid="kit-preview-retry" onClick={() => setPreviewAttempt(attempt => attempt + 1)}
+                    className="min-h-11 rounded-lg border border-amber-200/30 px-3 text-xs font-medium text-amber-100 hover:bg-amber-100/[.08] focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">Retry stock and price</button>}
                 </div>
                 {replaceReady && (
                   <p
@@ -343,15 +469,16 @@ export function KitPlanner({
                   </p>
                 )}
                 <button
-                  disabled={!preview?.available}
+                  disabled={previewUnavailable || !preview?.available || !!bookProgress}
                   onClick={book}
                   className="btn-primary mt-5 w-full justify-center px-4 py-3 disabled:opacity-35"
                 >
-                  {replaceReady ? "Replace basket & continue" : "Use this kit"}
+                  {bookProgress==="checking" ? "Checking basket…" : bookProgress==="adding" ? "Updating basket…" : replaceReady ? "Replace basket & continue" : "Use this kit"}
                 </button>
                 {replaceReady && (
                   <button
-                    onClick={() => setReplaceReady(false)}
+                    disabled={!!bookProgress}
+                    onClick={() => setReplaceReady(null)}
                     className="mt-3 w-full text-xs text-white/50"
                   >
                     Keep current basket
@@ -377,14 +504,14 @@ export function KitPlanner({
                     className="input min-w-0 flex-1 text-sm"
                   />
                   <button
-                    disabled={busy || !validLines}
+                    disabled={busy || reloadingEdit || editConflict || !validLines}
                     onClick={() => persist()}
                     className="rounded-full border border-white/15 px-4 py-2 text-sm text-white disabled:opacity-40"
                   >
                     Save list
                   </button>
                   <button
-                    disabled={busy || !validLines}
+                    disabled={busy || reloadingEdit || editConflict || !validLines}
                     onClick={() => persist(true)}
                     className="rounded-full border border-white/15 px-4 py-2 text-sm text-white disabled:opacity-40"
                   >
@@ -403,6 +530,14 @@ export function KitPlanner({
                 <p role="alert" className="mt-3 text-xs text-rose-300">
                   {err}
                 </p>
+              )}
+              {editConflict && !reloadingEdit && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+                  {!err && <p role="status" className="text-amber-100">This shoot list changed in another window. Your draft is still here.</p>}
+                  <button type="button" onClick={loadLatestEdit} className="min-h-11 rounded-lg border border-amber-100/25 px-3 text-amber-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-100">
+                    Load latest saved list
+                  </button>
+                </div>
               )}
               {notice && (
                 <div

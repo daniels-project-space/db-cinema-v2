@@ -17,6 +17,14 @@ const args = job => ({ id: job._id, eventId: job.eventId, generation: job.genera
 (async () => {
  await jobs.queueRestrictedIdentityCheck(ctx, booking._id, "session", "event-1");
  const job = tables.get("restricted_identity_alert_jobs")[0];
+ booking.diditProviderPendingRevision = 1;
+ await jobs.processOne.handler(ctx, args(job));
+ assert.equal(job.state, "pending");
+ assert.equal(job.attempts, 0, "A fresh provider read defers matching without consuming a retry");
+ assert.equal(job.dueAt, now + 60_000);
+ assert(!tables.get("admin_notifications")?.length, "The last approved identity is not reported while the next evidence is being reconciled");
+ delete booking.diditProviderPendingRevision;
+ clock = job.dueAt;
  await jobs.queueRestrictedIdentityCheck(ctx, booking._id, "session", "event-1");
  assert.equal(tables.get("restricted_identity_alert_jobs").length, 1);
  assert(!JSON.stringify(job).includes(key), "Queue must not retain the provider-derived identity key");

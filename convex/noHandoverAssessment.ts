@@ -4,8 +4,18 @@ import { query } from "./_generated/server";
 import { assertAdminScopeSession } from "./adminAccountSessionV2";
 import { hasRentalFinanceReadAccess, rentalFinanceSessionMigrationEnabled } from "./lib/adminRentalFinanceAccess";
 import { bookingStockLines, rentalWindow } from "../shared/rentalWindow";
-import { hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
+import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp } from "../shared/renterRentalActionGate";
 import { hasValidVerificationLateOverride, verificationDeadlineAt } from "../shared/verificationProgress";
+import { readNoHandoverCandidate } from "./noHandoverClosure";
+
+function recordedDiditStatus(booking: Parameters<typeof hasBookingDiditApproval>[0], now: number) {
+  if (booking.verificationProvider !== "didit") return "unknown";
+  if (booking.diditProviderPendingRevision != null) return "needs_review";
+  if (booking.idVerifyStatus === "verified") {
+    return hasBookingDiditApproval(booking, now) ? "verified_recorded" : "needs_review";
+  }
+  return booking.idVerifyStatus === "rejected" ? "rejection_recorded" : "pending_or_unknown";
+}
 
 export const inspect = query({
   args: { token: v.string(), bookingId: v.id("bookings") },
@@ -28,6 +38,15 @@ export const inspect = query({
     const observation = process.env.RENTAL_NO_HANDOVER_INGEST_ENABLED === "enabled" && Number.isSafeInteger(booking.rmv2Revision)
       ? await ctx.db.query("rental_no_handover_evidence").withIndex("by_booking_revision", q => q.eq("bookingId", bookingId).eq("bookingRevision", booking.rmv2Revision!)).unique()
       : null;
+    let closure: { ready: boolean; staged: { decisionId: string; reason: string } | null } | undefined;
+    if (process.env.RENTAL_NO_HANDOVER_CLOSURE_ENABLED === "enabled") {
+      try {
+        if (rentalFinanceSessionMigrationEnabled()) await assertAdminScopeSession(ctx, token, "rentals:write");
+        const fence = booking.noHandoverClosureFence;
+        closure = { ready: !fence && !!await readNoHandoverCandidate(ctx, { token, bookingId }),
+          staged: fence?.evidence ? { decisionId: fence.decisionId, reason: fence.evidence.reason } : null };
+      } catch { /* Read access alone does not grant closure controls. */ }
+    }
     return {
       paymentRecorded: hasValidPaidCheckoutTimestamp(booking, now),
       deadline: deadline === null ? "unknown" : deadline <= now ? "passed" : "upcoming",
@@ -36,7 +55,8 @@ export const inspect = query({
       handoverHistory: handovers.length || booking.pickedUpAt != null ? "recorded" : "none_recorded",
       changeOrSettlementOpen: hasBlockingRentalOperation(booking),
       caseHistory: cases.length > 100 ? "needs_review" : cases.some(item => item.status === "open") ? "open" : cases.length ? "closed" : "none_recorded",
-      diditStatus: booking.verificationProvider !== "didit" ? "unknown" : booking.diditProviderPendingRevision != null ? "needs_review" : booking.idVerifyStatus === "verified" ? "verified_recorded" : booking.idVerifyStatus === "rejected" ? "rejection_recorded" : "pending_or_unknown",
+      diditStatus: recordedDiditStatus(booking, now),
+      ...(closure ? { closure } : {}),
       ...(process.env.RENTAL_NO_HANDOVER_INGEST_ENABLED === "enabled" ? { managerObservation: observation ? { observedAt: observation.observedAt, reason: observation.reason } : null, observationImportEnabled: true } : {}),
     };
   },

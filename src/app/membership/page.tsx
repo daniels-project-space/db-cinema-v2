@@ -54,7 +54,7 @@ export default function MembershipPage() {
       <SiteHeader />
       <main className="section-window membership-page mx-auto max-w-5xl px-6 py-14">
         <MembershipHero />
-      {!checkout.enabled && <div className="membership-checkout-notice mx-auto max-w-5xl px-6"><CheckoutPauseNotice loading={checkout.loading}/></div>}
+      {!checkout.enabled && <div className="membership-checkout-notice mx-auto max-w-5xl px-6"><CheckoutPauseNotice loading={checkout.loading} retry={checkout.retry}/></div>}
         <section className="membership-steps mx-auto mt-6 max-w-2xl rounded-2xl border border-white/10 p-5" aria-label="How membership works">
           <h2 className="font-display text-lg text-white">Membership, in three steps</h2>
           <ol className="mt-4 grid gap-2.5 text-sm leading-5 text-white/65">
@@ -64,7 +64,7 @@ export default function MembershipPage() {
             </li>
             <li className="flex gap-3 rounded-xl border border-white/[.07] bg-white/[.02] p-3">
               <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-accent-300/25 bg-accent-300/[.08] font-mono text-xs text-accent-200">2</span>
-              <span><strong className="text-white/90">Choose your saving.</strong> Use credit or one eligible rental offer; joining credit is separate.</span>
+              <span><strong className="text-white/90">One rental saving.</strong> Pro/Studio weekend deals and Encore don’t stack; checkout applies the larger eligible saving. Paid-month credit is separate.</span>
             </li>
             <li className="flex gap-3 rounded-xl border border-white/[.07] bg-white/[.02] p-3">
               <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-accent-300/25 bg-accent-300/[.08] font-mono text-xs text-accent-200">3</span>
@@ -97,7 +97,7 @@ export default function MembershipPage() {
             return (
               <Reveal key={t.key} delay={i * 80} className={i === 2 ? "membership-plan-last" : ""}>
                 <Tilt max={featured ? 5 : 4} className="h-full">
-                  <MembershipPlanCard tier={t} onSelect={() => subscribe(t.key)} disabled={!checkout.enabled || !!current || busy !== null || !accepted} label={!checkout.enabled ? "Checkout temporarily paused" : isCurrent ? "Your subscription" : busy === t.key ? "…" : `Subscribe to ${t.name}`} />
+                  <MembershipPlanCard tier={t} onSelect={() => subscribe(t.key)} disabled={!checkout.enabled || !!current || busy !== null || !accepted} label={isCurrent ? "Your subscription" : checkout.loading ? "Checking checkout…" : checkout.retry ? "Checkout status unavailable" : !checkout.enabled ? "Checkout temporarily paused" : busy === t.key ? "…" : `Subscribe to ${t.name}`} />
                 </Tilt>
               </Reveal>
             );

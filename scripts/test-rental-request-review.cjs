@@ -3,9 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { load, db, put, tables } = require('./lib/rentalTestHarness.cjs');
 const requests = load('convex/rentalRequests.ts');
+const renterChatActions = load('shared/renterChatAction.ts');
 const itemKey = line => JSON.stringify([line.listingId, line.title, line.qty, line.start, line.end, line.lineTotal, line.dailyRate ?? null, line.pickupTime ?? null, line.returnTime ?? null]);
 const operations = load('convex/rentalOperations.ts');
 const bookings = load('convex/bookings.ts');
+const notifications = load('convex/adminNotifications.ts');
+const manager = load('convex/managerNotifications.ts');
+const ownerTelegram = load('convex/ownerTelegram.ts');
 const requestHistoryUi = fs.readFileSync(path.join(__dirname, '../src/components/rentals/RentalRequestHistory.tsx'), 'utf8');
 assert.match(requestHistoryUi, /delivery: "Delivery request"/, 'A renter request is not presented as an existing delivery quote');
 assert.match(requestHistoryUi, /request\.kind === "delivery" \? "delivery"/, 'The delivery review button avoids a duplicated request label');
@@ -50,6 +54,23 @@ const view = { token: 'owner-session', bookingId: booking._id, paginationOpts: {
 const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginationOpts: {numItems:30,cursor:null} };
 (async () => {
   put('normalized_account_email_migrations', { key: 'accounts-v1', complete: true });
+  const unpaid = put('bookings',{accountId:owner._id,guestEmail:owner.email,status:'pending_payment',lineItems:booking.lineItems,total:45});
+  const unpaidArgs={token:'owner-session',bookingId:unpaid._id};
+  const canCancel=async()=>renterChatActions.availableRenterRequestActions(await requests.context.handler(ctx,unpaidArgs)).some(action=>action.kind==='cancel');
+  assert.equal(await canCancel(),true,'an unpaid direct draft without committed stock can show cancellation');
+  const hold=put('reservations',{bookingId:unpaid._id,source:'site',status:'hold'});
+  assert.equal(await canCancel(),true,'temporary website inventory remains releasable');
+  await db.patch(hold._id,{status:'confirmed'});
+  assert.equal(await canCancel(),false,'committed website stock removes the direct cancellation action');
+  await db.patch(hold._id,{status:'hold',source:'hygglo'});
+  assert.equal(await canCancel(),false,'externally sourced inventory cannot be abandoned through website checkout');
+  await db.delete(hold._id);
+  for (const payment of [{checkoutPaymentStatus:'no_payment_required'},{rentalPaidPence:4500},{checkoutPaidAt:Date.now()-1},{stripePaymentIntentId:'pi_existing'}]) {
+    await db.patch(unpaid._id,payment);
+    assert.equal(await canCancel(),false,'recorded payment evidence removes direct cancellation even while status is pending');
+    await assert.rejects(bookings.prepareCancellation.handler(ctx,{bookingId:unpaid._id,expectedAccountId:owner._id,customerUnpaidOnly:true}),/Payment or booking status changed/);
+    await db.patch(unpaid._id,Object.fromEntries(Object.keys(payment).map(key=>[key,undefined])));
+  }
   const raceOwner = put('accounts', { email: 'boundary-renter@example.invalid' });
   put('sessions', { token: 'boundary-renter-session', accountId: raceOwner._id, expiresAt: Date.now() + 8 * 86400000 });
   const pickupDay = Math.floor(Date.now() / 86400000) * 86400000 + 4 * 86400000;
@@ -319,10 +340,13 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
     assert.equal(quoteBooking.total, 80);
   }
   const declinedArgs = { ...refundView, requestId: 'refund-review-request-0002', kind: 'refund', detail: 'The renter reports an incorrect accessory charge.' };
-  await requests.submit.handler(ctx, declinedArgs);
+  const declineSubmission = await requests.submit.handler(ctx, declinedArgs);
+  const declineAlert = tables.get('admin_notifications').find(row => row.eventKey === `renter-message:${declineSubmission.messageId}`);
+  assert.ok(await notifications.currentAdminNotification(ctx, declineAlert));
   const declinedRefund = tables.get('rental_change_requests').find(row => row.requestId === declinedArgs.requestId);
   await requests.review.handler(ctx, { ...refundAdmin, id: declinedRefund._id, decision: 'declined', note: 'The charge matches the accepted rental invoice.' });
   assert.equal(declinedRefund.status, 'declined', 'A staff decline is visible in the renter request history');
+  assert.equal(await notifications.currentAdminNotification(ctx, declineAlert), null, 'Decline also retires the review alert');
   assert.match(tables.get('messages').at(-1).text, /No refund was issued/);
   const noStripeBooking = put('bookings', { accountId: refundOwner._id, guestEmail: refundOwner.email, status: 'confirmed', ...diditApproval,
     lineItems: [{ listingId: 'credit-only-listing', title: 'Camera kit', start: Date.UTC(2030, 1, 1), end: Date.UTC(2030, 1, 2), qty: 1 }], total: 80 });
@@ -455,7 +479,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const pendingOwner = put('accounts', { email: 'pending-cancel@example.invalid' });
   put('sessions', { token: 'pending-cancel-session', accountId: pendingOwner._id, expiresAt: Date.now() + 600000 });
   const pendingDiditBooking = put('bookings', {
-    accountId: pendingOwner._id, guestEmail: pendingOwner.email, siteOnly: true,
+    accountId: pendingOwner._id, guestEmail: pendingOwner.email, stripeCheckoutSessionId: 'cs_test_pending_cancel',
     status: 'pending_verification', verificationProvider: 'didit', idVerifyStatus: 'requires_input',
     checkoutPaidAt: Date.now(), checkoutPaymentStatus: 'paid', stripePaymentIntentId: 'pi_pending_cancel', pickupTime: '10:00',
     agreementDocs: [{ kind: 'cancellation', version: '2026-11-v25' }],
@@ -463,11 +487,13 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
     total: 45,
   });
   const pendingCancelView = { token: 'pending-cancel-session', bookingId: pendingDiditBooking._id };
+  const pendingSiteReservation = put('reservations', { bookingId: pendingDiditBooking._id, source: 'site', status: 'hold' });
   const unpaidBooking = put('bookings', { accountId: pendingOwner._id, status: 'pending_payment', lineItems: [{ listingId: 'unpaid-cancel-listing', title: 'Camera', start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 2), qty: 1 }] });
   const unpaidView = { token: 'pending-cancel-session', bookingId: unpaidBooking._id };
   assert.equal((await requests.context.handler(ctx, unpaidView)).direct, false, 'A booking without direct-checkout authority must not expose the unpaid cancellation control, even with no reservations');
   unpaidBooking.siteOnly = true;
   assert.equal((await requests.context.handler(ctx, unpaidView)).direct, true, 'A direct checkout exposes the cancellation control even before reservation records exist');
+  assert(renterChatActions.availableRenterRequestActions(await requests.context.handler(ctx, unpaidView)).some(action => action.kind === 'cancel'), 'An unpaid direct checkout can always be cancelled without signed cancellation timing');
   unpaidBooking.siteOnly = false;
   put('reservations', { bookingId: unpaidBooking._id, source: 'site' });
   assert.equal((await requests.context.handler(ctx, unpaidView)).direct, false, 'Site reservation records do not override the checkout cancellation authority');
@@ -480,8 +506,38 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   await assert.rejects(requests.review.handler(ctx, { ...pendingCancelAdmin, id: futureCancelRequest._id, decision: 'approved', note: 'We approve the cancellation request.' }), /no longer accept/);
   futureCancelRequest.status = 'declined';
   pendingDiditBooking.checkoutPaidAt = originalCheckoutPaidAt;
+  pendingSiteReservation.source = 'hygglo';
+  assert.equal((await requests.context.handler(ctx, pendingCancelView)).canRequestPaidPendingCancellation, false);
+  await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'external-paid-pending-cancel', kind: 'cancel',
+    detail: 'Please cancel my rental.', cancellationChoice: 'refund' }), /payment and Didit verification/);
+  pendingSiteReservation.source = 'site';
   assert.equal((await requests.context.handler(ctx, pendingCancelView)).canRequestPaidPendingCancellation, true,
     'A paid direct Didit booking exposes only a cancellation request while verification is pending');
+  const unsupportedTermsBooking = put('bookings', {
+    accountId: pendingOwner._id, guestEmail: pendingOwner.email, siteOnly: true, status: 'confirmed', ...diditApproval,
+    agreementDocs: [{ kind: 'cancellation', version: 'future-unsupported-v999' }], pickupTime: '10:00',
+    lineItems: [{ listingId: 'unsupported-terms-listing', title: 'Camera', start: Date.UTC(2030, 0, 1), end: Date.UTC(2030, 0, 2), qty: 1 }], total: 45,
+  });
+  const unsupportedTermsView = { token: 'pending-cancel-session', bookingId: unsupportedTermsBooking._id };
+  const unsupportedTermsContext = await requests.context.handler(ctx, unsupportedTermsView);
+  assert.equal(unsupportedTermsContext.cancellationKind, null, 'Unknown signed cancellation terms do not get a guessed outcome');
+  assert.equal(unsupportedTermsContext.canRequestCancellation, false, 'The renter context marks cancellation unavailable when its signed terms cannot be resolved');
+  assert.equal(renterChatActions.availableRenterRequestActions(unsupportedTermsContext).some(action => action.kind === 'cancel'), false,
+    'The renter and Gaffer action list hides cancellation when the server cannot calculate the accepted outcome');
+  const unsupportedTermsPending = put('bookings', {
+    ...unsupportedTermsBooking, _id: undefined, status: 'pending_verification', stripeCheckoutSessionId: 'cs_test_unknown_terms', checkoutPaidAt: Date.now(), checkoutPaymentStatus: 'paid',
+    verificationProvider: 'didit', idVerifyStatus: 'requires_input', stripePaymentIntentId: 'pi_unknown_terms',
+  });
+  const unsupportedTermsPendingContext = await requests.context.handler(ctx, { token: 'pending-cancel-session', bookingId: unsupportedTermsPending._id });
+  assert.equal(unsupportedTermsPendingContext.canRequestPaidPendingCancellation, true, 'The paid pending-verification state remains identified for cancellation review');
+  assert.equal(unsupportedTermsPendingContext.canRequestCancellation, false, 'Missing signed terms still suppress the unsafe pending-verification cancellation option');
+  assert.equal(renterChatActions.availableRenterRequestActions(unsupportedTermsPendingContext).some(action => action.kind === 'cancel'), false,
+    'A paid pending-verification rental also cannot show a cancellation CTA with unknown terms');
+  const unsupportedTermsRows = (tables.get('rental_change_requests') ?? []).length;
+  const unsupportedTermsMessages = (tables.get('messages') ?? []).length;
+  await assert.rejects(requests.submit.handler(ctx, { ...unsupportedTermsView, requestId: 'unknown-terms-cancel-0001', kind: 'cancel', detail: 'Please cancel my rental.' }), /Cancellation terms are unavailable/);
+  assert.equal((tables.get('rental_change_requests') ?? []).length, unsupportedTermsRows, 'Unknown signed terms cannot create a paid cancellation request');
+  assert.equal((tables.get('messages') ?? []).length, unsupportedTermsMessages, 'Unknown signed terms cannot send an inaccurate cancellation message');
   await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-change-blocked-0001', kind: 'dates', detail: 'Please move the rental to Friday.' }), /payment and Didit verification/,
     'A pending verification renter cannot request operational changes');
   await assert.rejects(requests.submit.handler(ctx, { ...pendingCancelView, requestId: 'pending-cancel-unpaid-0001', kind: 'cancel', detail: 'Please cancel under the accepted terms.', displayedCancellationKind: 'full_refund', displayedCancellationVersion: '2026-11-v25' }),
@@ -508,6 +564,42 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal(requestAlert.kind, 'renter_message', 'A change request uses the existing chat notification channel and unread lifecycle');
   assert.equal(requestAlert.title, 'Rental request · Date change', 'The admin notification identifies the action that needs manual review');
   assert.equal(requestAlert.body, 'Review the renter’s request in the rental chat.', 'The notification points staff to the request without exposing extra renter details');
+  const alertUnit = put('inventory_units', { name: 'Date review camera', quantityOwned: 1 });
+  const alertListing = put('listings', { title: 'Date review camera', active: true, depositAmount: 10, components: [{ inventoryUnitId: alertUnit._id, qty: 1 }] });
+  const alertDay = Math.floor(Date.now()/86400000)*86400000 + 10*86400000;
+  const alertAccount = put('accounts', {email:'stock-date-review@example.invalid'});
+  const alertToken = 'stock-date-review-session';
+  put('sessions',{token:alertToken,accountId:alertAccount._id,expiresAt:Date.now()+3600000});
+  const alertBooking = put('bookings',{accountId:alertAccount._id,guestEmail:alertAccount.email,status:'confirmed',...diditApproval,
+    returnTime:'18:00',replacementValues:[{listingId:alertListing._id,unitPence:10000}],
+    lineItems:[{listingId:alertListing._id,title:alertListing.title,start:alertDay,end:alertDay+86400000,qty:1}]});
+  put('reservations', { bookingId: alertBooking._id, inventoryUnitId: alertUnit._id, listingId: alertListing._id, start: alertDay, end: alertDay+86400000, qty: 1, source: 'site', status: 'confirmed' });
+  const alertStock = put('rmv2_sync_state', { key: 'shared-stock-v1', status: 'ok', lastSyncedAt: Date.now(), cursor: JSON.stringify({checkedAt:Date.now()}) });
+  const alertPreview = await operations.renterReschedulePreview.handler(ctx, { token: alertToken, bookingId: alertBooking._id, start: alertDay+3*86400000, reason: first.detail });
+  assert.equal(alertPreview.ok, true, alertPreview.reason);
+  const alertCtx = {...ctx,runQuery:(ref,args)=>operations[ref.split('.')[1]].handler(ctx,args)};
+  const alertSubmission = await requests.submit.handler(alertCtx,{token:alertToken,bookingId:alertBooking._id,requestId:'stock-date-review-request-01',kind:'dates',
+    detail:first.detail,proposedStart:alertPreview.start,displayedDatePreview:{end:alertPreview.end,snapshot:alertPreview.controlsSnapshot}});
+  const exactAlert = tables.get('admin_notifications').find(row=>row.eventKey===`renter-message:${alertSubmission.messageId}`);
+  assert.ok(await notifications.currentAdminNotification(ctx, exactAlert), 'The current request needs review');
+  await db.patch(exactAlert._id, { managerStatus: 'queued', managerAttempts: 0, managerDueAt: 0 });
+  const alertClaim = await manager.claim.handler(ctx, { notificationId: exactAlert._id });
+  assert.ok(alertClaim?.generation);
+  const updatedAt = Date.now();
+  const device = put('admin_push_subscriptions', { enabled: true, updatedAt });
+  const push = put('admin_push_deliveries', { subscriptionId: device._id, notificationId: exactAlert._id,
+    status: 'delivering', claimId: 'request-review-fixture', subscriptionUpdatedAt: updatedAt });
+  await db.patch(exactAlert._id, { telegramStatus: 'sending', telegramGeneration: 1 });
+  const telegramAttempt = { notificationId: exactAlert._id, generation: 1 };
+  const phoneAttempt = { deliveryId: push._id, claimId: push.claimId };
+  assert.ok(await ownerTelegram.beforeDelivery.handler(ctx, telegramAttempt));
+  assert.ok(await notifications.beforeDelivery.handler(ctx, phoneAttempt));
+  const exactRequest=tables.get('rental_change_requests').find(row=>row.messageId===alertSubmission.messageId);
+  await requests.review.handler(alertCtx,{token:process.env.ADMIN_TOKEN,bookingId:alertBooking._id,id:exactRequest._id,decision:'approved',note:'We can arrange the requested dates.'});
+  assert.equal(await manager.beforeDelivery.handler(ctx,{notificationId:exactAlert._id,generation:alertClaim.generation}),null,'Approval after claim cancels the outdated Manager delivery');
+  assert.equal(await ownerTelegram.beforeDelivery.handler(ctx,telegramAttempt),null,'Approval cancels the outdated Telegram delivery');
+  assert.equal(await notifications.beforeDelivery.handler(ctx,phoneAttempt),null,'Approval cancels the outdated phone push');
+  await db.delete(alertStock._id);
   assert.equal((await requests.list.handler(ctx, { ...admin, admin: true })).page.find(row=>row._id===first._id).requestedSnapshot, 'fixture-snapshot', 'Only admin history receives the execution snapshot');
   assert.equal((await requests.list.handler(ctx, view)).page.find(row=>row._id===first._id).requestedSnapshot, undefined, 'The renter view does not expose the internal snapshot');
   await requests.submit.handler(ctx, { ...view, requestId: 'request-review-00001', kind: 'dates', detail: 'Reschedule all items together to 2030-01-04. Reason: Could we move the rental to Friday?', proposedStart: requestedStart });
@@ -538,10 +630,13 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal(JSON.stringify(booking.lineItems), JSON.parse(before).lineItems && JSON.stringify(JSON.parse(before).lineItems));
   assert.equal(booking.status, 'confirmed'); assert.equal(booking.total, 45);
   assert.equal(result.status, 'approved'); assert.equal(first.status, 'approved');
+  assert.equal(await notifications.currentAdminNotification(ctx, requestAlert), null, 'Approval retires the request alert immediately');
+  assert.ok(await db.get(requestAlert._id), 'The original request alert stays in the audit');
   assert.equal(first.decisionNote, decision.note); assert(first.decidedAt); assert.equal(first.decisionMessageId, result.messageId);
   const reply = tables.get('messages').at(-1);
   assert.equal(reply.accountId, owner._id); assert.equal(reply.bookingId, booking._id);
   assert.equal(reply.meta.changeRequestId, first._id); assert.equal(reply.meta.decision, 'approved'); assert.equal(reply.meta.requestKind, 'dates'); assert.equal(reply.meta.outcome, 'approved');
+  assert.equal(reply.meta.requestMessageId, first.messageId, 'The decision binds to the exact original chat request');
   assert.match(reply.text, /unchanged until/); assert.match(reply.text, /settlement separately/);
   assert.equal(tables.get('renter_notifications').at(-1).bookingId, booking._id, 'Decision goes to the real booking notification queue');
   assert.equal(tables.get('messages').length, messageCount + 1);
@@ -612,6 +707,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal(v22Request.cancellationChoice,'refund');
   await requests.review.handler(ctx,{...admin,bookingId:v22Booking._id,id:v22Request._id,decision:'approved',note:'Approved under the renter’s saved cancellation choice.'});
   assert.equal(v22Request.status,'approved','Staff review keeps the renter settlement choice linked to the request');
+  put('listings', { _id: 'listing-camera', reviewedImageUrls: ['/images/fixture-camera.webp'] });
   const cameraLine = { ...booking.lineItems[0], listingId: 'listing-camera', title: 'Camera kit', qty: 1, lineTotal: 4500, dailyRate: 4500, returnTime: '18:00' };
   await db.patch(booking._id, { lineItems: [cameraLine] });
   const itemChangeArgs = { ...view, requestId: 'item-change-request-0001', kind: 'items', detail: 'Please swap this camera for a smaller kit.', itemLineIndexes: [0], expectedItemKeys: [itemKey(cameraLine)] };
@@ -679,8 +775,13 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
     start: cameraLine.start, end: cameraLine.end, lineTotal: 4500, dailyRate: 4500, returnTime: '18:00',
   }, 'The request stores the selected item snapshot, not only its fragile array index');
   assert.match(tables.get('messages').at(-1).text, /Camera kit \(booked return.*18:00\)/, 'The chat records the selected item and its original return time once');
+  assert.deepEqual(tables.get('messages').at(-1).meta.kitRequest, {
+    detail: itemChangeArgs.detail,
+    count: 1,
+    items: [{ title: 'Camera kit', qty: 1, end: cameraLine.end, returnTime: '18:00', imageSources: ['/images/fixture-camera.webp'] }],
+  }, 'The submitted message carries a public listing photo and original deadline, without a quote or payment state');
   let listedItemChange = (await requests.list.handler(ctx, { ...admin, admin: true })).page.find(row => row._id === itemChange._id);
-  assert.deepEqual(listedItemChange.itemChangeItems, [{ lineIndex: 0, title: 'Camera kit', qty: 1 }], 'Admin history shows the renter’s original selected item');
+  assert.deepEqual(listedItemChange.itemChangeItems, [{ lineIndex: 0, title: 'Camera kit', qty: 1, imageSources: ['/images/fixture-camera.webp'] }], 'Admin history shows the renter’s original selected item and its public listing photo');
   itemChange.requestedItems.selections[0].title = 'Camera kit | tags: internal camera';
   for (const viewer of [{ ...admin, admin: true }, view]) {
     const history = await requests.list.handler(ctx, { ...viewer, paginationOpts: { numItems: 30, cursor: null } });
@@ -700,6 +801,35 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   assert.equal(itemChange.status, 'approved');
   assert.equal((await requests.context.handler(ctx, view)).locked, false, 'Manual approval releases the request lock; a live item quote then owns the operation lock');
   assert.match(tables.get('messages').at(-1).text, /approved your kit-change request for a live quote/);
+  const replacement = { ...cameraLine, listingId: 'listing-replacement', title: 'Replacement camera', lineInstanceId: 'replacement-identity' };
+  const appliedSwap = put('rental_item_swaps', { bookingId: booking._id, accountId: owner._id, linkedChangeRequestId: itemChange.requestId,
+    status: 'applied', acceptedAt: Date.now() - 3000, acceptanceText: 'Accepted', lineIndex: 1, oldLine: { ...cameraLine, pickupTime: booking.pickupTime }, newLine: replacement });
+  await db.patch(booking._id, { lineItems: [booking.lineItems[0], replacement], activeItemSwapId: appliedSwap._id });
+  const swapReceipt = put('swap_stock_applied_receipts', { swapId: appliedSwap._id, bookingId: booking._id, deliveryState: 'pending', appliedAt: Date.now() - 2000 });
+  const kitHistory = async viewer => (await requests.list.handler(ctx, { ...viewer, paginationOpts: { numItems: 30, cursor: null } })).page.find(row => row._id === itemChange._id);
+  assert.notEqual((await kitHistory(view)).equipmentChangeCompleted, true, 'A local equipment update alone does not finish the request');
+  await db.patch(swapReceipt._id, { deliveryState: 'acknowledged', acknowledgedAt: Date.now() - 1200, confirmationSentAt: Date.now() - 1000, stockRisk: true });
+  assert.notEqual((await kitHistory(view)).equipmentChangeCompleted, true, 'A Manager acknowledgement under stock review is not completion');
+  await db.patch(swapReceipt._id, { stockRisk: false });
+  assert.notEqual((await kitHistory(view)).equipmentChangeCompleted, true, 'A still-fenced equipment operation cannot finish the request');
+  await db.patch(booking._id, { activeItemSwapId: undefined });
+  for (const viewer of [{ ...admin, admin: true }, view]) {
+    const row = await kitHistory(viewer);
+    assert.equal(row.itemSelectionStale, false, 'A completed request no longer asks for the original item again');
+    assert.equal(row.equipmentChangeCompleted, true, 'An exact settled quote with confirmed stock finishes the request after the old item is replaced');
+    assert.equal(row.currentLineIndexes, undefined, 'A completed request cannot be prepared again');
+  }
+  await db.patch(appliedSwap._id, { linkedChangeRequestId: 'unrelated-item-change-request' });
+  assert.equal((await kitHistory(view)).equipmentChangeCompleted, false, 'An unrelated settled kit change cannot close this request');
+  await db.patch(appliedSwap._id, { linkedChangeRequestId: itemChange.requestId });
+  await db.patch(appliedSwap._id, { accountId: stranger._id });
+  assert.equal((await kitHistory(view)).equipmentChangeCompleted, false, 'A settled quote under a different account cannot finish this request');
+  await db.patch(appliedSwap._id, { accountId: owner._id });
+  const selectedItems = itemChange.requestedItems;
+  await db.patch(itemChange._id, { requestedItems: { lineIndexes: [0, 1], selections: [{ ...selectedItems.selections[0], originalIndex: 0 }, { ...replacement, originalIndex: 1 }] } });
+  assert.equal((await kitHistory(view)).equipmentChangeCompleted, false, 'Settling a subset of the selected lines cannot finish the whole request');
+  await db.patch(itemChange._id, { requestedItems: selectedItems });
+  await db.patch(booking._id, { lineItems: [booking.lineItems[0], cameraLine] });
   const activeItemOwner = put('accounts', { email: 'active-item-request@example.invalid' });
   put('sessions', { token: 'active-item-session', accountId: activeItemOwner._id, expiresAt: Date.now() + 600000 });
   const activeItemLine = { listingId: 'active-camera', title: 'Camera already out', start: Date.UTC(2030, 1, 1), end: Date.UTC(2030, 1, 2), qty: 1, lineTotal: 250 };
@@ -731,10 +861,22 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const staleRequest = tables.get('rental_change_requests').find(row => row.requestId === staleArgs.requestId);
   await db.patch(staleBooking._id, { lineItems: [{ ...staleLine, title: 'A different camera' }] });
   assert.equal((await requests.submit.handler(ctx, staleArgs)).messageId, staleRequest.messageId, 'An exact retry returns the original receipt even after the kit changes');
+  const receiptArgs = { token: staleArgs.token, bookingId: staleArgs.bookingId, requestId: staleArgs.requestId };
+  await db.patch(staleBooking._id, { status: 'returned' });
+  assert.deepEqual(await requests.customerReceipt.handler(ctx, receiptArgs), { messageId: staleRequest.messageId }, 'A closed rental can still confirm the original request');
+  assert.equal(await requests.customerReceipt.handler(ctx, { ...receiptArgs, requestId: 'original-request-missing' }), null, 'A request that never arrived has no receipt');
+  assert.equal(await requests.customerReceipt.handler(ctx, { ...receiptArgs, token: 'expired-session' }), null);
+  assert.equal(await requests.customerReceipt.handler(ctx, { ...receiptArgs, token: 'owner-session', bookingId: booking._id }), null, 'A renter cannot use their own booking to read another renter’s request');
+  await assert.rejects(requests.customerReceipt.handler(ctx, { ...receiptArgs, token: 'owner-session' }), /not found|not available|access/i);
+  await db.patch(staleBooking._id, { status: 'confirmed' });
   const staleAdmin = { token: process.env.ADMIN_TOKEN, bookingId: staleBooking._id, admin: true, paginationOpts: { numItems: 30, cursor: null } };
   const staleListRow = (await requests.list.handler(ctx, staleAdmin)).page.find(row => row._id === staleRequest._id);
   assert.equal(staleListRow.itemSelectionStale, true, 'Admin history detects that the requested kit item changed');
   assert.equal(staleListRow.currentLineIndexes, undefined, 'A changed selection never points the admin at another current line');
+  const staleRenterHistory = await requests.list.handler(ctx, { token: staleArgs.token, bookingId: staleArgs.bookingId, paginationOpts: { numItems: 10, cursor: null } });
+  const staleRenterRow = staleRenterHistory.page.find(row => row._id === staleRequest._id);
+  assert.equal(staleRenterRow.itemSelectionStale, true, 'The renter receives the scoped stale selection state');
+  assert.equal(staleRenterRow.currentLineIndexes, undefined, 'The renter does not receive internal matching line indexes');
   await assert.rejects(requests.review.handler(ctx, { ...staleAdmin, id: staleRequest._id, decision: 'approved', note: 'We can prepare the requested equipment quote.' }), /selected items have changed/);
   assert.equal(staleRequest.status, 'pending', 'A stale item selection cannot be approved for quoting');
   const legacy = put('rental_change_requests', { bookingId: booking._id, accountId: owner._id, kind: 'items', detail: 'Please add another camera.', createdAt: Date.now(), messageId: 'old-message' });
@@ -809,7 +951,9 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const handoverPreviewArgs={bookingId:timeBooking._id,lineIndexes:[1],kind:'return',time:'19:00',reason:'The shoot is running late.'};
   await assert.rejects(operations.previewHandoverTimes.handler(ctx,{...handoverPreviewArgs,token:'wrong-admin-token'}),/Unauthorized/,'Admin approval preview requires the owner credential');
   await assert.rejects(operations.renterHandoverPreview.handler(ctx,{...handoverPreviewArgs,token:process.env.ADMIN_TOKEN}),/sign in/,'The admin credential is not accepted as a renter session');
-  const timeRequestArgs={...timeView,requestId:'handover-return-request-001',kind:'handover',detail:'I need to return the lens after the later shoot wraps.',handoverKind:'return',handoverTime:'19:00',handoverLineIndexes:[1],expectedItemKeys:[itemKey(timeBooking.lineItems[1])]};
+  const timeRequestArgs={...timeView,requestId:'handover-return-request-001',kind:'handover',detail:'I need to return the lens after the later shoot wraps.',handoverKind:'return',handoverTime:'19:00',handoverLineIndexes:[1],expectedItemKeys:[itemKey(timeBooking.lineItems[1])],displayedHandoverSnapshot:'fixture-snapshot'};
+  await assert.rejects(requests.submit.handler(ctx,{...timeRequestArgs,displayedHandoverSnapshot:'previous-rental-snapshot'}),error=>error.data?.code==='HANDOVER_PREVIEW_CHANGED','A newer availability snapshot requires another review before sending');
+  assert.equal((tables.get('messages')??[]).filter(message=>message.bookingId===timeBooking._id).length,0);
   await requests.submit.handler(ctx,timeRequestArgs);
   const timeRequest=tables.get('rental_change_requests').find(row=>row.requestId===timeRequestArgs.requestId);
   assert.equal(timeRequest.status,'pending');assert.deepEqual(timeRequest.requestedHandover,{lineIndexes:[1],kind:'return',time:'19:00'});assert.equal(timeRequest.requestedSnapshot,'fixture-snapshot');
@@ -823,6 +967,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   await requests.submit.handler(ctx,timeRequestArgs);
   assert.equal(tables.get('messages').filter(message=>message.bookingId===timeBooking._id).length,1,'An exact renter retry does not create another request message');
   await assert.rejects(requests.submit.handler(ctx,{...timeRequestArgs,handoverTime:'20:00'}),/different change/);
+  await assert.rejects(requests.submit.handler(ctx,{...timeRequestArgs,displayedHandoverSnapshot:'unreviewed-rental-snapshot'}),/different change/);
   const listedTimeRequest=(await requests.list.handler(ctx,{...timeView,paginationOpts:{numItems:30,cursor:null}})).page.find(row=>row._id===timeRequest._id);
   assert.equal(listedTimeRequest.requestedHandover.time,'19:00');assert.deepEqual(listedTimeRequest.handoverItems.map(item=>[item.title,item.qty]),[['Lens set',2]]);
   timeRequest.requestedHandoverItems[0].title = 'Lens set | tags: internal lens';
@@ -863,7 +1008,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const declineOwner=put('accounts',{email:'handover-decline@example.invalid'});put('sessions',{token:'handover-decline-session',accountId:declineOwner._id,expiresAt:Date.now()+600000});
   const declineBooking=put('bookings',{accountId:declineOwner._id,guestEmail:declineOwner.email,status:'active',...diditApproval,lineItems:[{listingId:'active-kit',title:'Active camera kit',start:timeStart,end:timeStart+86400000,qty:1,pickupTime:'10:00',returnTime:'18:00'}],total:50});
   const declineView={token:'handover-decline-session',bookingId:declineBooking._id};
-  await requests.submit.handler(ctx,{...declineView,requestId:'handover-decline-request-01',kind:'handover',detail:'The shoot is running late this evening.',handoverKind:'return',handoverTime:'19:00',handoverLineIndexes:[0],expectedItemKeys:[itemKey(declineBooking.lineItems[0])]});
+  await requests.submit.handler(ctx,{...declineView,requestId:'handover-decline-request-01',kind:'handover',detail:'The shoot is running late this evening.',handoverKind:'return',handoverTime:'19:00',handoverLineIndexes:[0],expectedItemKeys:[itemKey(declineBooking.lineItems[0])],displayedHandoverSnapshot:'fixture-snapshot'});
   const declineRequest=tables.get('rental_change_requests').find(row=>row.requestId==='handover-decline-request-01');const declineBefore=JSON.stringify({status:declineBooking.status,total:declineBooking.total,lineItems:declineBooking.lineItems});const declineReservations=JSON.stringify((tables.get('reservations')??[]).filter(row=>row.bookingId===declineBooking._id));
   await requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:declineBooking._id,id:declineRequest._id,decision:'declined',note:'The return slot is not available; please keep the scheduled time.'});
   assert.equal(JSON.stringify({status:declineBooking.status,total:declineBooking.total,lineItems:declineBooking.lineItems}),declineBefore,'Declining a time request leaves booking terms unchanged');assert.equal(JSON.stringify((tables.get('reservations')??[]).filter(row=>row.bookingId===declineBooking._id)),declineReservations,'Declining a time request leaves inventory unchanged');assert.equal(declineBooking.lineItems[0].returnTime,'18:00');
@@ -935,13 +1080,23 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const staleOriginalStart=failedApplyBooking.lineItems[0].start;
   await assert.rejects(requests.approveAndApply.handler(staleCtx,failedApplyArgs),/fixture stale inventory conflict/,'A stale availability failure remains recoverable without applying the proposed dates');
   assert.equal(failedApplyRequest.status,'approved');assert.equal(failedApplyRequest.execution,undefined);assert.equal(failedApplyBooking.lineItems[0].start,staleOriginalStart);
-  await requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:failedApplyBooking._id,id:failedApplyRequest._id,decision:'declined',note:'Availability changed; please send a fresh date request.'});
+  const declineFailedApply = {token:process.env.ADMIN_TOKEN,bookingId:failedApplyBooking._id,id:failedApplyRequest._id,decision:'declined',note:'Availability changed; please send a fresh date request.'};
+  const beforeDecline = tables.get('messages').length;
+  await assert.rejects(requests.review.handler(ctx,declineFailedApply),/already been reviewed/,'A stale pending decline cannot close a newly approved request');
+  assert.equal(failedApplyRequest.status,'approved');
+  assert.equal(tables.get('messages').length,beforeDecline);
+  const explicitClose = {...declineFailedApply,closeApproved:true};
+  await requests.review.handler(ctx,explicitClose);
   assert.equal(failedApplyRequest.status,'declined','An admin can close an approved request that never acquired an execution receipt');
   assert.equal(tables.get('messages').at(-1).meta.requestKind,'dates');assert.equal(tables.get('messages').at(-1).meta.outcome,'closed','The system message distinguishes a closed stale approval from an ordinary decline');
+  await requests.review.handler(ctx,explicitClose);
+  assert.equal(tables.get('messages').length,beforeDecline+1,'Retrying the exact close only confirms the original chat update');
   assert.match(tables.get('messages').at(-1).text,/previously approved date-change request.*No change will be applied from this request/,'Renter receives a clear update without claiming any payment was refunded');
   assert.equal((await requests.context.handler(ctx,{token:'failed-apply-request-session',bookingId:failedApplyBooking._id})).locked,false,'Closing a failed request releases the renter change blocker');
   await requests.submit.handler(ctx,{token:'failed-apply-request-session',bookingId:failedApplyBooking._id,requestId:'stale-date-request-0002',kind:'dates',detail:'Please move the rental to another available date.',proposedStart:combinedStart+4*86400000,displayedDatePreview:{end:combinedStart+5*86400000,snapshot:'fixture-snapshot'}});
-  assert.equal(tables.get('rental_change_requests').find(row=>row.requestId==='stale-date-request-0002').status,'pending','A fresh request can follow closure of the stale approval');
+  const freshRequest = tables.get('rental_change_requests').find(row=>row.requestId==='stale-date-request-0002');
+  assert.equal(freshRequest.status,'pending','A fresh request can follow closure of the stale approval');
+  await assert.rejects(requests.review.handler(ctx,{...explicitClose,id:freshRequest._id}),/no longer an open approval/,'A close action cannot decline an ordinary pending request');
   await assert.rejects(requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:failedApplyBooking._id,id:failedApplyRequest._id,decision:'approved',note:'Retry the previously closed date request.'}),/already been reviewed/,'A closed request cannot be reopened by replaying approval');
 
   const inFlightCancel=put('rental_change_requests',{bookingId:failedApplyBooking._id,accountId:failedApplyOwner._id,kind:'cancel',detail:'Cancel this rental under the accepted terms.',requestId:'in-flight-cancel-0001',createdAt:Date.now(),messageId:'in-flight-cancel-message',status:'approved',execution:{operation:'cancellation',operationKey:'cancellation:fixture',status:'processing',startedAt:Date.now()}});
@@ -950,7 +1105,7 @@ const admin = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, paginati
   const linkedCancelBooking=put('bookings',{accountId:linkedCancelOwner._id,guestEmail:linkedCancelOwner.email,status:'confirmed',...diditApproval,lineItems:[{listingId:'linked-cancel-camera',title:'Camera kit',start:combinedStart,end:combinedStart+86400000,qty:1}],total:65});
   const linkedCancel=put('rental_change_requests',{bookingId:linkedCancelBooking._id,accountId:linkedCancelOwner._id,kind:'cancel',detail:'Cancel under accepted terms.',requestId:'linked-cancel-request-0001',createdAt:Date.now(),messageId:'linked-cancel-message',status:'approved'});
   await db.patch(linkedCancelBooking._id,{cancellationDecision:{kind:'full_refund',createdAt:Date.now(),changeRequestId:linkedCancel._id}});
-  await assert.rejects(requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:linkedCancelBooking._id,id:linkedCancel._id,decision:'declined',note:'Close this request before settlement.'}),/Cancellation processing has already started/,'A cancellation linked to settlement cannot be closed even if its execution receipt is missing');
+  await assert.rejects(requests.review.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:linkedCancelBooking._id,id:linkedCancel._id,decision:'declined',note:'Close this request before settlement.',closeApproved:true}),/Cancellation processing has already started/,'A cancellation linked to settlement cannot be closed even if its execution receipt is missing');
 
   const pendingCancelOwner=put('accounts',{email:'approve-cancel-processing@example.invalid'});
   const pendingCancelBooking=put('bookings',{accountId:pendingCancelOwner._id,guestEmail:pendingCancelOwner.email,status:'confirmed',...diditApproval,lineItems:[{listingId:'cancel-camera',title:'Camera kit',start:combinedStart,end:combinedStart+86400000,qty:1}],pickupTime:'10:00',total:65,agreementDocs:[{kind:'cancellation',version:'2026-11-v22'}]});

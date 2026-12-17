@@ -419,41 +419,40 @@ function RetentionReviewControls({token,accountId,archive,onRental}:{token:strin
   },[candidates,cursor]);
   const status=review?.state??"not_started";
   const canStart=status!=="running"&&status!=="needs_link"&&status!=="complete";
-  const progress=review?`${review.linkedRentals} rentals · ${review.casesScanned} cases`:"Checks every linked rental and case in pages of 25.";
+  const progress=review?`${review.linkedRentals} rental${review.linkedRentals===1?"":"s"} · ${review.casesScanned} case${review.casesScanned===1?"":"s"}`:"All linked rentals and cases · pages of 25";
+  const reviewSummary=status==="running"?`Checking ${progress}. Files stay protected.`:status==="complete"?`${progress} checked. Exact closure times set the 90-day deletion date.`:status==="needs_link"?"Link the exact rental from this account to continue.":status==="attention"?review?.error??"Could not verify history. Files remain protected.":status==="stale"?"Rental or case history changed. Scan again.":archive.retention.reviewReason??"History exceeds the quick review limit. Start a full scan.";
   const caseDetails = archive.retention.reviewDetails;
   const canRecordCaseClosure = review?.state === "complete" && archive.retention.invalidCaseClosure;
-  return <section className={`${styles.repair} ${styles.retentionReview}`} aria-label="Full verification retention history review">
-    <details className={styles.retentionReviewDisclosure}><summary className={styles.retentionReviewHeader}><span className={styles.retentionReviewIcon}><DocumentIcon type="shieldCheck" /></span><span><strong>Retention review</strong></span><span className={styles.retentionReviewStatus} data-state={status === "running" ? "scanning" : status === "complete" && !archive.retention.missingRentalClosure && !archive.retention.invalidCaseClosure ? "complete" : "attention"}>{status === "running" ? "Scanning" : status === "needs_link" ? "Link needed" : status === "complete" && (archive.retention.missingRentalClosure || archive.retention.invalidCaseClosure) ? "Dates needed" : status === "complete" ? "Scan complete" : "Review needed"}</span></summary>
+  return <section className={`${styles.repair} ${styles.retentionReview}`} aria-label="Full verification retention history review" data-testid="verification-retention-history">
+    <details className={styles.retentionReviewDisclosure}><summary className={styles.retentionReviewHeader}><span className={styles.retentionReviewIcon}><DocumentIcon type="shieldCheck" /></span><span><strong>Retention history</strong></span><span className={styles.retentionReviewStatus} data-state={status === "running" ? "scanning" : status === "complete" && !archive.retention.missingRentalClosure && !archive.retention.invalidCaseClosure ? "complete" : "attention"}>{status === "running" ? "Scanning" : status === "needs_link" ? "Link needed" : status === "complete" && (archive.retention.missingRentalClosure || archive.retention.invalidCaseClosure) ? "Dates needed" : status === "complete" ? "Complete" : "Review needed"}</span></summary>
     <div className={styles.retentionReviewBody}>
-    <p>{status==="running"?`Scanning safely · ${progress}`:status==="complete"?`History checked · ${progress}`:status==="needs_link"?"A linked rental record is missing. Link the exact same-account rental to continue.":status==="attention"?review?.error??"History could not be reconciled safely. Documents remain protected.":status==="stale"?"Rental or case history changed. Restart the scan to refresh it.":archive.retention.reviewReason??"History exceeds the quick review limit. Start a full paginated scan."}</p>
-    {review?.state==="running"&&<p role="status">The scan resumes automatically. Documents stay protected until all pages finish.</p>}
-    {review?.state==="complete"&&<p role="status">Verified dates and open cases determine retention. Use exact times, not estimates.</p>}
-    {review?.state==="complete"&&archive.retention.missingRentalClosure&&<details className={`${styles.retentionTask} ${styles.rentalClosureTask}`}>
-      <summary><strong>Rental closure evidence</strong><span>Missing date</span></summary><p>Add the verified closure time for this rental.</p>
-      <label>Rental missing a closure time<select value={closureBooking} onChange={event=>{setClosureBooking(event.target.value);setClosureTime("");setClosureEvidence("");setClosureError("");}}><option value="">Choose a rental</option>{closureRows.map(row=><option key={row.bookingId} value={row.bookingId}>{row.title} · {String(row.bookingId).slice(-8)} · {row.status}</option>)}</select></label>
-      {missingClosures?.more&&<button type="button" onClick={()=>setClosureCursor(missingClosures.cursor)}>More rentals</button>}
-      <label>Verified closure time (your device’s time zone)<input type="datetime-local" value={closureTime} onChange={event=>setClosureTime(event.target.value)} /></label>
-      <label>Evidence for this time<input value={closureEvidence} minLength={10} maxLength={400} onChange={event=>setClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
-      <button type="button" disabled={savingClosure||!closureBooking||!closureTime||closureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setClosureError("");setSavingClosure(true);void recordClosure({token,archiveId:archive._id,generation:review.generation,bookingId:closureBooking as any,closedAt:new Date(closureTime).getTime(),reason:closureEvidence}).catch(error=>{if(scope===closureScope.current)setClosureError(error instanceof Error?error.message:"Could not save closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save rental closure</button>
+    <p role={status==="running"?"status":undefined}>{reviewSummary}</p>
+    {review?.state==="complete"&&archive.retention.missingRentalClosure&&<details className={`${styles.retentionTask} ${styles.rentalClosureTask}`} data-testid="rental-closure-evidence">
+      <summary><span className={styles.retentionTaskIcon} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M7.5 3v4M16.5 3v4M3.5 9.5h17M12 12v3l2 1"/></svg></span><strong>Rental close date</strong><span>Missing</span></summary>
+      <label>Rental<select aria-label="Rental needing a close date" value={closureBooking} onChange={event=>{setClosureBooking(event.target.value);setClosureTime("");setClosureEvidence("");setClosureError("");}}><option value="">Choose a rental</option>{closureRows.map(row=><option key={row.bookingId} value={row.bookingId}>{row.title} · {String(row.bookingId).slice(-8)} · {row.status}</option>)}</select></label>
+      {missingClosures?.more&&<button type="button" onClick={()=>setClosureCursor(missingClosures.cursor)}>Load more rentals</button>}
+      <label>Returned at · local time<input aria-label="Rental returned at local time" type="datetime-local" value={closureTime} onChange={event=>setClosureTime(event.target.value)} /></label>
+      <label>Evidence checked<input aria-label="Rental closure evidence checked" value={closureEvidence} minLength={10} maxLength={400} onChange={event=>setClosureEvidence(event.target.value)} placeholder="Record or source" /></label>
+      <button type="button" disabled={savingClosure||!closureBooking||!closureTime||closureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setClosureError("");setSavingClosure(true);void recordClosure({token,archiveId:archive._id,generation:review.generation,bookingId:closureBooking as any,closedAt:new Date(closureTime).getTime(),reason:closureEvidence}).catch(error=>{if(scope===closureScope.current)setClosureError(error instanceof Error?error.message:"Could not save closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save rental date</button>
       {closureError&&<p role="alert">{closureError}</p>}
     </details>}
-    {caseDetails && <details className={`${styles.retentionTask} ${styles.reviewDetails}`}>
+    {caseDetails && <details className={`${styles.retentionTask} ${styles.reviewDetails}`} data-testid="case-closure-evidence">
       <summary>
-        <strong>{canRecordCaseClosure ? "Case closure evidence" : "Case dates need investigation"}</strong>
-        <span>{canRecordCaseClosure ? "Check dates" : "Details"}</span>
+        <span className={styles.retentionTaskIcon} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 4.5 6v6c0 4.5 7.5 9 7.5 9s7.5-4.5 7.5-9V6Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg></span>
+        <strong>{canRecordCaseClosure ? "Case close date" : "Case history"}</strong>
+        <span>{canRecordCaseClosure ? "Check dates" : "Review"}</span>
       </summary>
-      <p>Copies stay protected while dates are unresolved.</p>
-      <dl>
+      <dl className={styles.reviewFacts}>
         <div><dt>Rental ID</dt><dd>{caseDetails.bookingId}</dd></div>
         <div><dt>Case ID</dt><dd>{caseDetails.caseId}</dd></div>
         <div><dt>Opened</dt><dd>{reviewTimestamp(caseDetails.openedAt)}</dd></div>
         <div><dt>Closed</dt><dd>{reviewTimestamp(caseDetails.closedAt)}</dd></div>
       </dl>
-      {onRental && <button type="button" onClick={() => onRental(caseDetails.bookingId)}>Open linked rental →</button>}
+      {onRental && <button type="button" onClick={() => onRental(caseDetails.bookingId)}>View linked rental</button>}
       {canRecordCaseClosure && <>
-        <label>Verified case closure time (your device’s time zone)<input type="datetime-local" value={caseClosureTime} onChange={event=>setCaseClosureTime(event.target.value)} /></label>
-        <label>Evidence for this time<input value={caseClosureEvidence} minLength={10} maxLength={400} onChange={event=>setCaseClosureEvidence(event.target.value)} placeholder="Describe the record you checked" /></label>
-        <button type="button" disabled={savingClosure||!caseClosureTime||caseClosureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setCaseClosureError("");setSavingClosure(true);void recordCaseClosure({token,archiveId:archive._id,generation:review.generation,caseId:caseDetails.caseId,closedAt:new Date(caseClosureTime).getTime(),reason:caseClosureEvidence}).catch(error=>{if(scope===closureScope.current)setCaseClosureError(error instanceof Error?error.message:"Could not save case closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save case closure</button>
+        <label>Closed at · local time<input aria-label="Case closed at local time" type="datetime-local" value={caseClosureTime} onChange={event=>setCaseClosureTime(event.target.value)} /></label>
+        <label>Evidence checked<input aria-label="Case closure evidence checked" value={caseClosureEvidence} minLength={10} maxLength={400} onChange={event=>setCaseClosureEvidence(event.target.value)} placeholder="Record or source" /></label>
+        <button type="button" disabled={savingClosure||!caseClosureTime||caseClosureEvidence.trim().length<10} onClick={()=>{const scope=closureScope.current;setCaseClosureError("");setSavingClosure(true);void recordCaseClosure({token,archiveId:archive._id,generation:review.generation,caseId:caseDetails.caseId,closedAt:new Date(caseClosureTime).getTime(),reason:caseClosureEvidence}).catch(error=>{if(scope===closureScope.current)setCaseClosureError(error instanceof Error?error.message:"Could not save closure time.");}).finally(()=>{if(scope===closureScope.current)setSavingClosure(false);});}}>Save case date</button>
         {caseClosureError&&<p role="alert">{caseClosureError}</p>}
       </>}
     </details>}

@@ -4,6 +4,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { normalizeDeliveryPostcode } from "../shared/deliveryPostcode";
 import { groupDeliveryItems, TIMED_DELIVERY_PRICING_VERSION, type DeliveryDateGroup } from "../shared/deliveryGroups";
+import { normalizeRentalLineTimes } from "../shared/rentalLineTimes";
 import { priceScheduledDeliveryGroups } from "../shared/deliveryTripPricing";
 import { issueDeliveryPreviewProof } from "../shared/deliveryPreviewProof";
 import { accountForToken } from "./lib/rentalChat";
@@ -200,9 +201,10 @@ export const allowBenefitPreview = internalMutation({
 
 export const quoteReplacement = action({
   args: { postcode: v.string(), deliveryLegs: v.optional(v.union(v.literal("one_way"), v.literal("round_trip"))), deliveryPricingVersion: v.optional(v.literal(TIMED_DELIVERY_PRICING_VERSION)), items: v.array(v.object({ listingId: v.id("listings"), start: v.number(), end: v.number(), pickupTime: v.optional(v.string()), returnTime: v.optional(v.string()), componentReplacementOptionId: v.optional(v.string()) })) },
-  handler: async (ctx, { postcode, deliveryLegs, deliveryPricingVersion, items }) => {
+  handler: async (ctx, { postcode, deliveryLegs, deliveryPricingVersion, items: basket }) => {
     if (process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED !== "true") throw Error("Replacement delivery quotes are unavailable.");
-    if (!items.length || items.length > 100) throw Error("The basket needs a fresh check.");
+    if (!basket.length || basket.length > 100) throw Error("The basket needs a fresh check.");
+    const items = normalizeRentalLineTimes(basket, {});
     const indexes = items.flatMap((item, index) => item.componentReplacementOptionId ? [index] : []);
     if (indexes.length !== 1) throw Error("Choose one replacement for this quote.");
     const index = indexes[0], line = items[index];

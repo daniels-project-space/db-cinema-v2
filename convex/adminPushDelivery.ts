@@ -5,7 +5,7 @@ import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { validatePushSubscription } from "./lib/adminPush";
-import { ownerConversationUrl } from "../shared/ownerConversationRoute";
+import { ownerAlertUrl } from "../shared/ownerConversationRoute";
 import { adminPushPresentation, renterMessageAlertGroupKey } from "../shared/adminNotificationPresentation";
 import { permanentPushProviderFailure } from "../shared/pushDeliveryFailure";
 import { rmv2SyncIncidentGeneration, rmv2SyncIncidentStage } from "./lib/rmv2SyncQueue";
@@ -37,7 +37,7 @@ export const deliver = internalAction({
       const publicKey = process.env.ADMIN_PUSH_PUBLIC_KEY, privateKey = process.env.ADMIN_PUSH_PRIVATE_KEY;
       if (!publicKey || !privateKey) throw Error("Push configuration missing.");
       const notification = current.notification;
-      const url = ownerConversationUrl(notification.kind === "gaffer_resume_failure" ? {} : notification);
+      const url = ownerAlertUrl(notification);
       const group = renterMessageAlertGroupKey(notification);
       const syncTag = rmv2SyncPushTag(notification);
       const tag = group ? `conversation-${createHash("sha256").update(group).digest("hex").slice(0,32)}` : syncTag ?? `alert-${createHash("sha256").update(notification.eventKey).digest("hex").slice(0,32)}`;

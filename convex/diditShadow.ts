@@ -157,11 +157,12 @@ export const flagUnknownCreation = internalMutation({
 });
 
 export const flagDecisionRecovery = internalMutation({
-  args:{shadowId:v.id("didit_shadow_verifications"),sessionId:v.string()},
-  handler:async(ctx,{shadowId,sessionId})=>{
+  args:{shadowId:v.id("didit_shadow_verifications"),sessionId:v.string(),eventRevision:v.number()},
+  handler:async(ctx,{shadowId,sessionId,eventRevision})=>{
     const shadow=await ctx.db.get(shadowId);
-    if(!shadow||shadow.state!=="open"||shadow.sessionId!==sessionId||!shadow.needsReconciliation)return;
-    await queueOwnerNotification(ctx,{eventKey:`didit-shadow-decision-recovery:${shadowId}:${sessionId}`,kind:"verification_failure",accountId:shadow.accountId,bookingId:shadow.bookingId,title:"Verification needs attention",body:"The proposed-date verification result could not be reconciled. Check the provider case before continuing."});
+    if(!shadow||shadow.state!=="open"||shadow.sessionId!==sessionId||!shadow.needsReconciliation||
+        (shadow.providerEventRevision??0)!==eventRevision)return;
+    await queueOwnerNotification(ctx,{eventKey:`didit-shadow-decision-recovery:${shadowId}:${sessionId}:${eventRevision}`,kind:"verification_failure",accountId:shadow.accountId,bookingId:shadow.bookingId,title:"Proposed pickup verification check failed",body:"Open the Didit case to check the latest decision before changing the pickup date."});
   },
 });
 
@@ -265,7 +266,16 @@ export const recordProviderSnapshot = internalMutation({
     }
     if(args.decisionAt!==undefined&&(!Number.isSafeInteger(args.decisionAt)||args.decisionAt<=0||args.decisionAt>now))return false;
     if(args.mappedStatus==="verified"&&(args.providerStatus!=="Approved"||!args.decisionAt||!["identity","selfie","address"].every(key=>args.checks?.[key as "identity"|"selfie"|"address"]==="approved")))return false;
-    await ctx.db.patch(args.shadowId,{providerStatus:args.providerStatus,mappedStatus:args.mappedStatus,decisionAt:args.decisionAt,checks:args.checks,reconciledAt:now,needsReconciliation:false,qualification:undefined});
+    const needsReview = args.mappedStatus === "manual_review" || args.mappedStatus === "rejected";
+    const reviewKey = `didit-shadow-review:${args.shadowId}:${args.mappedStatus}`;
+    let reviewAlertRevision: number | undefined;
+    if (needsReview) {
+      const previousRevision = shadow.mappedStatus === args.mappedStatus ? shadow.reviewAlertRevision : undefined;
+      const existingLegacyAlert = shadow.mappedStatus === args.mappedStatus && previousRevision === undefined &&
+        await ctx.db.query("admin_notifications").withIndex("by_event", q => q.eq("eventKey", reviewKey)).first();
+      if (!existingLegacyAlert) reviewAlertRevision = previousRevision ?? args.expectedEventRevision;
+    }
+    await ctx.db.patch(args.shadowId,{providerStatus:args.providerStatus,mappedStatus:args.mappedStatus,decisionAt:args.decisionAt,checks:args.checks,reconciledAt:now,needsReconciliation:false,qualification:undefined,reviewAlertRevision});
     if(args.mappedStatus==="verified"&&shadow.contactEmail&&shadow.attemptId){
       const archives=await ctx.db.query("verification_archives").withIndex("by_booking",q=>q.eq("bookingId",shadow.bookingId)).take(101);
       if(archives.length>100)throw Error("Verification archive history needs review.");
@@ -274,7 +284,11 @@ export const recordProviderSnapshot = internalMutation({
       if(!existing){const archiveId=await ctx.db.insert("verification_archives",{bookingId:shadow.bookingId,accountId:shadow.accountId,sessionId:args.sessionId,email:shadow.contactEmail,shadowId:shadow._id,shadowAttemptId:shadow.attemptId,source:"didit",status:"pending",attempts:0,dueAt:now,createdAt:now});await ctx.scheduler.runAfter(0,internal.verificationArchiveWorker.capture,{archiveId});}
       else if(existing.status==="complete")await ctx.scheduler.runAfter(0,(internal as any).didit.qualifyShadowApproval,{shadowId:shadow._id});
     }
-    if(args.mappedStatus==="manual_review"||args.mappedStatus==="rejected")await queueOwnerNotification(ctx,{eventKey:`didit-shadow-review:${args.shadowId}:${args.mappedStatus}`,kind:"verification_failure",accountId:shadow.accountId,bookingId:shadow.bookingId,title:args.mappedStatus==="rejected"?"Verification not approved":"Verification needs review",body:"Didit reported an issue with a proposed-date verification. Open the provider case before changing the rental."});
+    if (needsReview && reviewAlertRevision !== undefined) await queueOwnerNotification(ctx, {
+      eventKey: `${reviewKey}:${reviewAlertRevision}`, kind: "verification_failure", accountId: shadow.accountId,
+      bookingId: shadow.bookingId, title: args.mappedStatus === "rejected" ? "Proposed pickup verification declined" : "Proposed pickup verification needs review",
+      body: "Check the Didit decision before changing the pickup date.",
+    });
     return true;
   },
 });

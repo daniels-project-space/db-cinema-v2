@@ -1,5 +1,6 @@
 "use node";
 import { createHash } from "node:crypto";
+import { fetchInvoicePdf } from "./lib/fetchInvoicePdf";
 import {rentalEmail,emailRows} from "../shared/rentalEmail";
 import { sendPinnedBusinessMail, sendRentalContextEmail } from "./lib/rentalContextEmail";
 import { sendBusinessMailTracked, sendMail, type MailInput } from "./lib/mailer";
@@ -14,18 +15,11 @@ import { swapAdjustmentDocumentIdentity } from "../shared/swapAdjustmentDocument
 import { rentalRefundReference } from "../shared/rentalRefundReference";
 import { RETURN_EVIDENCE_LINK_TTL_MS, signReturnEvidenceLink } from "../shared/returnEvidenceLink";
 import type { PriceAdjustmentInvoice } from "../shared/priceAdjustmentInvoice";
+import { hasBookingManualApproval } from "../shared/renterRentalActionGate";
+import { invoiceDeliveryLineItemLabel } from "../shared/rentalDeliveryQuote";
 
 const amount = (value: number) => `£${value.toFixed(2)}`;
 const esc = (value: string) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-
-/** The customer attachment must contain an actual bounded PDF, never a route error or JSON. */
-async function fetchInvoicePdf(url:string,secret:string):Promise<Buffer>{
- const response=await fetch(url,{headers:{"x-invoice-key":secret},signal:AbortSignal.timeout(20_000)});
- if(!response.ok||response.headers.get("content-type")?.split(";")[0].trim().toLowerCase()!=="application/pdf")throw Error("Invoice route did not return a PDF");
- const bytes=Buffer.from(await response.arrayBuffer());
- if(bytes.length<5||bytes.length>10_000_000||bytes.subarray(0,5).toString("ascii")!=="%PDF-")throw Error("Invoice PDF is invalid");
- return bytes;
-}
 
 export const priceAdjustmentEmail = internalAction({
   args: { bookingId: v.id("bookings"), adjustmentId: v.id("rental_price_adjustments"), expectedRecipientEmail: v.string(), deliveryKey: v.string() },
@@ -72,7 +66,8 @@ export const invoiceEmail = internalAction({
 
     const eligibleStatus = ["confirmed", "active", "returned"].includes(b.status) ||
       b.status === "cancelled" && !!refundId;
-    if (b.idVerifyStatus !== "verified" || !eligibleStatus || (refundId && !b.invoiceSnapshot)) return null;
+    const approvedForThisRental=b.idVerifyStatus==="verified" || b.verificationProvider==="didit"&&hasBookingManualApproval(b);
+    if (!approvedForThisRental || !eligibleStatus || (refundId && !b.invoiceSnapshot)) return null;
 
     let refund:any=null,refundRecipient:any=null,refundLine:any=null;
     if(refundId){
@@ -100,7 +95,7 @@ export const invoiceEmail = internalAction({
       if(!refreshed)throw Error("The confirmed rental invoice is unavailable for the refund update.");
       const reference=rentalRefundReference(String(refundId));
       refundLine=refreshed.rentalRefunds?.find((row:any)=>row.reference===reference&&row.status==="succeeded");
-      if(!refundLine||Math.round(refundLine.amount*100)!==refund.amountPence||refundLine.reason!==refund.reason)throw Error("The confirmed refund is missing from the current invoice data.");
+      if(!refundLine||Math.round(refundLine.amount*100)!==refund.amountPence||refundLine.reason!==refund.reason||refundLine.itemTitle!==refund.itemTitle)throw Error("The confirmed refund is missing from the current invoice data.");
       // Preserve the first-issued lines and totals. Only settlement annotations
       // are refreshed for this replacement copy.
       invoice={...refreshed,...invoice,email:refundRecipient.email,rentalRefunds:refreshed.rentalRefunds,rentalRefunded:refreshed.rentalRefunded,cancellationRefund:refreshed.cancellationRefund,accountCreditIssued:refreshed.accountCreditIssued,accountCreditBonus:refreshed.accountCreditBonus};
@@ -121,19 +116,20 @@ export const invoiceEmail = internalAction({
     rows.push(["Rental subtotal",amount(invoice.subtotal)]);
     if(invoice.discount>0)rows.push(["Discount",`−${amount(invoice.discount)}`]);
     if(invoice.creditApplied>0)rows.push(["Account credit applied",`−${amount(invoice.creditApplied)}`]);
-    if(invoice.deliveryFee>0)rows.push([invoice.deliveryLegs === "one_way" ? "One-way delivery" : "Delivery and collection",amount(invoice.deliveryFee)]);
+    if(invoice.deliveryFee>0)rows.push([invoiceDeliveryLineItemLabel(invoice),amount(invoice.deliveryFee)]);
     if((invoice.sameDayFee ?? 0)>0)rows.push(["Same-day booking fee",amount(invoice.sameDayFee)]);
     rows.push(...rentalSecurityEmailRows(invoice),["Total paid",amount(invoice.total)]);
     if(refundLine){
       rows.push([`Confirmed rental refund · ${refundLine.reference}`,`−${amount(refundLine.amount)}`]);
+      if (refundLine.itemTitle) rows.push(["Refunded item", refundLine.itemTitle]);
       rows.push(["Refund reason",refundLine.reason]);
     }
-    const url=`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`;
+    const url=`${app}/account#invoices`;
     const payload={
       deliveryKey,
       to:refundRecipient?.email??b.guestEmail,
       subject:refundLine?`Updated DB Cinema rental invoice · ${refundLine.reference}`:"Your DB Cinema rental invoice",
-      html:rentalEmail({title:refundLine?"Updated rental invoice":"Your paid rental invoice",preview:refundLine?`Confirmed refund: ${amount(refundLine.amount)} · ${refundLine.reference}.`:`Payment received: ${amount(invoice.total)}. Your rental invoice is ready.`,url,button:"View rental and invoice",body:`<p>${refundLine?`Stripe confirmed this refund. The original invoice lines and total remain unchanged; this updated copy records the settlement and its reason.`:`Your invoice${attachment?" is attached as a PDF":" is below. You can also download it from your account"}`}${attachment&&refundLine?" The updated PDF is attached.":"."}</p>${emailRows(rows)}${invoice.membershipCreditApplied?`<p>Account credit above includes ${amount(invoice.membershipCreditApplied)} from your first subscription month. Subscription charges are itemised separately by Stripe.</p>`:""}${rentalSecurityEmailNote(invoice)?`<p>${rentalSecurityEmailNote(invoice)}</p>`:""}<p style="font-size:12px">DB Cinema Rentals Ltd is not VAT registered. No VAT is charged.</p>`}),
+      html:rentalEmail({title:refundLine?"Updated rental invoice":"Your paid rental invoice",preview:refundLine?`Confirmed refund: ${amount(refundLine.amount)} · ${refundLine.reference}.`:`Payment received: ${amount(invoice.total)}. Your rental invoice is ready.`,url,button:"View invoice",body:`<p>${refundLine?`Stripe confirmed this refund. The original invoice lines and total remain unchanged; this updated copy records the settlement and its reason.`:`Your invoice${attachment?" is attached as a PDF":" is below. You can also download it from your account"}`}${attachment&&refundLine?" The updated PDF is attached.":"."}</p>${emailRows(rows)}${invoice.membershipCreditApplied?`<p>Account credit above includes ${amount(invoice.membershipCreditApplied)} from your first subscription month. Subscription charges are itemised separately by Stripe.</p>`:""}${rentalSecurityEmailNote(invoice)?`<p>${rentalSecurityEmailNote(invoice)}</p>`:""}<p style="font-size:12px">DB Cinema Rentals Ltd is not VAT registered. No VAT is charged.</p>`}),
       attachments:attachment?[attachment]:[],
     };
     if (prepareOnly) return payload;
@@ -189,7 +185,7 @@ export const invoiceBundleEmail = internalAction({
       rows.push(["Rental subtotal", amount(invoice.subtotal)]);
       if (invoice.discount > 0) rows.push(["Discount", `−${amount(invoice.discount)}`]);
       if (invoice.creditApplied > 0) rows.push(["Account credit applied", `−${amount(invoice.creditApplied)}`]);
-      if (invoice.deliveryFee > 0) rows.push([invoice.deliveryLegs === "one_way" ? "One-way delivery" : "Delivery and collection", amount(invoice.deliveryFee)]);
+      if (invoice.deliveryFee > 0) rows.push([invoiceDeliveryLineItemLabel(invoice), amount(invoice.deliveryFee)]);
       rows.push(...rentalSecurityEmailRows(invoice), ["Total paid", amount(invoice.total)]);
       return `<h3 style="margin:22px 0 8px">Invoice ${esc(invoice.number)}</h3><p>Booking ${esc(invoice.number.slice(-8))}</p>${emailRows(rows)}${rentalSecurityEmailNote(invoice) ? `<p>${rentalSecurityEmailNote(invoice)}</p>` : ""}`;
     }).join("");
@@ -209,8 +205,8 @@ export const invoiceBundleEmail = internalAction({
       html: rentalEmail({
         title: "Your DB Cinema rental invoices",
         preview: `${prepared.length} paid rental invoices · ${combinedTotal} combined total`,
-        url: `${app}/account`,
-        button: "View your rentals",
+        url: `${app}/account#invoices`,
+        button: "View invoices",
         body: `<p>Attached are the invoices for your paid rentals. Together, the total paid is <strong>${combinedTotal}</strong>.</p>${sections}<p>These invoices record the payments and items shown above. They do not confirm a new pickup date.</p><p style="font-size:12px">DB Cinema Rentals Ltd is not VAT registered. No VAT is charged.</p>`,
       }),
       attachments,
@@ -221,6 +217,28 @@ export const invoiceBundleEmail = internalAction({
 
 /** Immutable return settlement: send the PDF only after the refund/capture and
  * late-fee assessment have been recorded. A failed PDF/email is retried hourly. */
+export const depositRefundSettledEmail=internalAction({
+ args:{bookingId:v.id("bookings"),source:v.union(v.literal("deposit"),v.literal("captured_hold")),attempt:v.number()},
+ handler:async(ctx,{bookingId,source,attempt}):Promise<void>=>{
+  if(!Number.isInteger(attempt)||attempt<0||attempt>4)return;
+  const context=await ctx.runQuery(internal.bookings.depositRefundSettledContext,{bookingId,source});
+  if(!context)return;
+  const value=amount(context.amount),app=process.env.APP_URL??"https://dbcinemarentals.com";
+  const rentalUrl=`${app}/account?rental=${encodeURIComponent(String(bookingId))}#chat`;
+  const result=await sendRentalContextEmail(ctx,bookingId,`rental-return:deposit-refund-${source}-${String(bookingId)}`,{
+   to:context.email,subject:`DB Cinema Rentals: ${value} security refund confirmed`,
+   html:rentalEmail({title:"Your security refund is confirmed",preview:`${value} is on its way back to your original payment method.`,
+    url:rentalUrl,button:"View rental",body:`<p>Stripe confirmed your ${value} security refund to the original payment method. Your bank may take 5–10 business days to show it.</p><p>Your updated return statement is available in your rental account.</p>`}),
+  },context.accountId,undefined,async()=>{
+   const current=await ctx.runQuery(internal.bookings.depositRefundSettledContext,{bookingId,source});
+   return !!current&&current.accountId===context.accountId&&current.email===context.email&&
+    current.amount===context.amount&&current.receiptSnapshot===context.receiptSnapshot;
+  });
+  if(attempt<4&&!result.sent&&["failed","busy"].includes(result.state))
+   await ctx.scheduler.runAfter(5*60_000*2**attempt,internal.invoice.depositRefundSettledEmail,{bookingId,source,attempt:attempt+1});
+ },
+});
+
 export const returnSettlementEmail = internalAction({
   args: { bookingId: v.id("bookings") },
   handler: async (ctx, { bookingId }) => {
@@ -257,16 +275,17 @@ export const returnSettlementEmail = internalAction({
         }, linkSecret));
         evidenceUrl = site.toString();
       }
-      const content = returnStatementEmail(s,false,`${app}/account?rental=${encodeURIComponent(bookingId)}#chat`,evidenceUrl);
+      const content = returnStatementEmail(s,false,`${app}/account#invoices`,evidenceUrl);
       const tracked = await ctx.runMutation(internal.emailInbox.prepareReturnStatementEmail, {
         bookingId,
         generation,
+        statementSnapshot: context.snapshot,
         recipientEmail: content.to,
         subject: content.subject,
         text: content.subject,
       });
       if (!tracked?.ok) {
-        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: false });
+        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: false, preflightStopped: true });
         return;
       }
       if (tracked.state === "busy") return;
@@ -276,6 +295,13 @@ export const returnSettlementEmail = internalAction({
       }
       if (tracked.state === "sent") {
         await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: true });
+        return;
+      }
+      if (!await ctx.runQuery(internal.emailInbox.returnStatementDispatchCurrent, {
+        bookingId, generation, statementSnapshot: context.snapshot, recipientEmail: content.to, replyTo: tracked.replyTo,
+      })) {
+        await ctx.runMutation(internal.emailInbox.finishReturnStatementEmail, { bookingId, generation, result: "failed", preflightStopped: true });
+        await ctx.runMutation(internal.bookings.markReturnStatementEmail, { bookingId, generation, sent: false, preflightStopped: true });
         return;
       }
       deliveryStarted = true;
@@ -323,7 +349,7 @@ export const deliveryAdjustmentEmail = internalAction({ args: { receiptId: v.id(
     to: receipt.recipientEmail, subject: `Delivery supplementary invoice · ${number}`,
     html: rentalEmail({ title: "Delivery added to your rental", preview: "Your delivery invoice is ready.", url: `${app}/account?rental=${encodeURIComponent(String(receipt.bookingId))}#chat`, button: "View rental details", body: `<p>Your delivery supplementary invoice is attached.${receipt.originalInvoiceNumber ? ` It references invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>; the original invoice remains unchanged.` : ""}</p>${emailRows(rows)}<p>DB Cinema Rentals Ltd is not VAT registered.</p>` }),
     attachments: [{ filename: `${number}.pdf`, content: pdf.toString("base64") }],
-  }, receipt.accountId);
+  }, receipt.accountId, { deliveryAdjustment: { receiptId, claimAt: receipt.claimAt, documentSnapshot: receipt.documentSnapshot } });
   if (result.sent) await ctx.runMutation((internal as any).deliveryInvoice.markDeliveryInvoiceEmailSent, { receiptId, claimAt: receipt.claimAt });
   return { sent: result.sent };
 }});
@@ -359,7 +385,7 @@ export const swapAdjustmentEmail=internalAction({args:{receiptId:v.id("rental_sw
       body:`<p>Your equipment change ${documentTitle} is attached as a PDF.${receipt.originalInvoiceNumber?` It references rental invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>; the original invoice remains unchanged.`:""}</p><table role="presentation" style="width:100%;border-collapse:collapse"><thead><tr><th align="left" style="padding:8px 12px;border-bottom:1px solid #ddd">Equipment</th><th align="right" style="padding:8px 12px;border-bottom:1px solid #ddd">Rental line</th></tr></thead><tbody>${equipmentRows}</tbody></table><div style="margin-top:14px">${settlements.join("")}</div><p style="font-size:12px;color:#777">Document ${esc(documentNumber)} · issued ${new Date(receipt.issuedAt).toLocaleDateString("en-GB",{timeZone:"Europe/London",day:"numeric",month:"short",year:"numeric"})}. DB Cinema Rentals Ltd is not VAT registered; no VAT is charged.</p>`,
     }),
     attachments:[{filename:`${documentNumber}.pdf`,content:pdf.toString("base64")}],
-  },receipt.accountId)).sent;
+  },receipt.accountId,{swapAdjustment:{receiptId,claimAt:receipt.claimAt}})).sent;
   if(result)await ctx.runMutation(internal.invoiceAdjustments.markSwapAdjustmentEmailSent,{receiptId,claimAt:receipt.claimAt});
   return {sent:result};
 }});
@@ -371,7 +397,7 @@ export const activeExchangeAdjustmentEmail=internalAction({args:{receiptId:v.id(
   if(!receipt)return {sent:false};
   const app=process.env.APP_URL??"https://dbcinemarentals.com";
   const pdf=await fetchInvoicePdf(`${app}/api/invoice/${encodeURIComponent(String(receipt.bookingId))}?phase=active-exchange-adjustment&receiptId=${encodeURIComponent(String(receiptId))}`,secret);
-  const result=await sendRentalContextEmail(ctx,receipt.bookingId,`rental-invoice:active-exchange-${receiptId}`,{to:receipt.recipientEmail,subject:`Equipment change invoice · ${receipt.documentNumber}`,html:rentalEmail({title:"Your equipment change invoice",preview:"Your supplementary invoice is ready.",url:`${app}/account?rental=${encodeURIComponent(String(receipt.bookingId))}#chat`,button:"View rental",body:`<p>Your supplementary invoice is attached. It references your original invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>.</p><p>${esc(receipt.oldTitle)} → ${esc(receipt.newTitle)}</p><p><strong>Additional payment:</strong> ${poundsFromPence(receipt.cardChargePence)}</p><p>DB Cinema Rentals Ltd is not VAT registered.</p>`}),attachments:[{filename:`${receipt.documentNumber}.pdf`,content:pdf.toString("base64")} ]},receipt.accountId);
+  const result=await sendRentalContextEmail(ctx,receipt.bookingId,`rental-invoice:active-exchange-${receiptId}`,{to:receipt.recipientEmail,subject:`Equipment change invoice · ${receipt.documentNumber}`,html:rentalEmail({title:"Your equipment change invoice",preview:"Your supplementary invoice is ready.",url:`${app}/account?rental=${encodeURIComponent(String(receipt.bookingId))}#chat`,button:"View rental",body:`<p>Your supplementary invoice is attached. It references your original invoice <strong>${esc(receipt.originalInvoiceNumber)}</strong>.</p><p>${esc(receipt.oldTitle)} → ${esc(receipt.newTitle)}</p><p><strong>Additional payment:</strong> ${poundsFromPence(receipt.cardChargePence)}</p><p>DB Cinema Rentals Ltd is not VAT registered.</p>`}),attachments:[{filename:`${receipt.documentNumber}.pdf`,content:pdf.toString("base64")} ]},receipt.accountId,{activeExchangeAdjustment:{receiptId,claimAt:receipt.claimAt}});
   if(result.sent)await ctx.runMutation((internal as any).activeExchangeInvoice.markAdjustmentEmailSent,{receiptId,claimAt:receipt.claimAt});
   return {sent:result.sent};
 }});

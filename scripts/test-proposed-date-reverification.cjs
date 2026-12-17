@@ -47,7 +47,7 @@ const ctx={db:h.db,scheduler:{runAfter:async()=>{}}};
   const claimant=h.put('accounts',{email:'claimed-guest@example.invalid'});
   const pending={accountId:claimant._id,guestEmail:claimant.email,status:'pending_verification',checkoutPaidAt:now-1000,verificationProvider:'didit',idVerifyStatus:'required',lineItems:[{start:today+7*day,end:today+8*day,pickupTime:'10:00'}]};
   const guest=h.put('bookings',{...pending,accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000}), sibling=h.put('bookings',{...pending,accountAccessRequired:true,accountAccessEmailVerifiedAt:now-1000}), member=h.put('bookings',{...pending,accountAccessRequired:false});
-  delete process.env.GUEST_VERIFICATION_REUSE_ENABLED;
+  process.env.GUEST_VERIFICATION_REUSE_ENABLED='false';
   assert.equal((await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:guest._id,claimId:'first-claim',protocolVersion:1})).kind,'owner');
   assert.equal((await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:sibling._id,claimId:'second-claim',protocolVersion:1})).kind,'busy','claimed guest bookings cannot create parallel checks even when reuse is disabled');
   assert.equal((await bookings.claimDiditSessionSlot.handler(ctx,{bookingId:member._id,claimId:'member-claim',protocolVersion:1})).kind,'busy','account checkout cannot bypass an active claimed-guest check');

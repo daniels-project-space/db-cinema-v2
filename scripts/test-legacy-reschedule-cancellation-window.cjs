@@ -18,7 +18,7 @@ setMock("./lib/rentalInventory", { RentalInventoryUnavailableError: FixtureUnava
 setMock("./lib/rentalAllocation", { ...load("convex/lib/rentalAllocation.ts"), assertRentalAllocation: async () => "legacy" });
 setMock("./pickupSecurity", { schedulePickupHold: async () => {} });
 setMock("./lib/rentalExposure", { assertRenterExposure: async () => {} });
-setMock("./lib/rentalChat", { postRentalMessage: async () => {} });
+setMock("./lib/rentalChat", { postRentalMessage: async (_ctx, message) => put("messages", { ...message, at: Date.now() })._id });
 setMock("./lib/rmv2SyncQueue", { queueRmv2Sync: async () => {} });
 
 const changes = load("convex/changes.ts");
@@ -48,7 +48,8 @@ const request = put("booking_change_requests", {
   requestedStart,
   requestedEnd,
 });
-const ctx = { db, scheduler: { runAfter: async () => {} } };
+const jobs = [];
+const ctx = { db, scheduler: { runAfter: async (...args) => jobs.push(args) } };
 
 (async () => {
   process.env.SHARED_STOCK_RELEASE_WRITE_FENCE_EXPERIMENTAL = "true";
@@ -89,6 +90,12 @@ const ctx = { db, scheduler: { runAfter: async () => {} } };
   assert.equal(request.status, "pending");assert.equal(booking.lineItems[1].start, originalStart + day);
   booking.lineItems.pop();
   const result = await changes._applyReschedule.handler(ctx, { requestId: request._id });
+  const { rentalItemDateFingerprint } = load("convex/lib/rentalEmailQueue.ts");
+  assert.deepEqual(jobs.find(([,ref]) => ref === "notify.changeEmail")[2], {
+    bookingId: booking._id, kind: "rescheduled", detail: "2030-01-20 → 2030-01-21",
+    expectedAccountId: account._id, rescheduleDates: rentalItemDateFingerprint(booking),
+    rescheduleMessageId: (await db.query("messages").withIndex("by_booking_at", q=>q.eq("bookingId", booking._id)).order("desc").take(1))[0]._id,
+  });
 
   assert.deepEqual(result, { ok: true });
   assert.equal(booking.lineItems[0].start, requestedStart, "The manually approved legacy request moves the rental dates");
@@ -193,6 +200,20 @@ const ctx = { db, scheduler: { runAfter: async () => {} } };
     if (priorTelegram === undefined) delete process.env.TELEGRAM_BOT_TOKEN;
     else process.env.TELEGRAM_BOT_TOKEN = priorTelegram;
   }
+  const actualNow = Date.now;
+  try {
+    Date.now = () => Date.UTC(2029, 0, 1, 10, 15);
+    stockState.lastSyncedAt = Date.now();
+    stockState.cursor = JSON.stringify({ checkedAt: Date.now() });
+    const exactBooking = put("bookings", {
+      accountId: account._id, guestEmail: account.email, status: "confirmed", pickupTime: "10:30", returnTime: "17:30",
+      lineItems: [{ listingId: listing._id, title: listing.title, start: originalStart, end: originalEnd, qty: 1, lineTotal: 100 }],
+    });
+    const moveToday = put("booking_change_requests", { bookingId: exactBooking._id, accountId: account._id, type: "reschedule", status: "pending", requestedStart: londonStartOfDay(Date.now()), requestedEnd: londonStartOfDay(Date.now()) + day });
+    await changes._applyReschedule.handler(ctx, { requestId: moveToday._id });
+    assert.equal(moveToday.status, "applied", "A future same-day pickup on the half-hour can be rescheduled");
+    assert.equal(exactBooking.lineItems[0].pickupTime, "10:30");
+  } finally { Date.now = actualNow; }
   console.log("PASS legacy Telegram reschedule: approved date changes also move the cancellation window anchor.");
 })().catch(error => {
   console.error(error);

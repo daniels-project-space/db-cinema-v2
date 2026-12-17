@@ -1,8 +1,9 @@
 import { internalAction, internalMutation, internalQuery, mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
-import { approvedRestrictedIdentitySource, notifyRestrictedIdentityMatch } from "./lib/restrictedIdentityMatch";
+import { approvedRestrictedIdentitySource, notifyRestrictedIdentityMatch, restrictedIdentitySourcePending } from "./lib/restrictedIdentityMatch";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 
@@ -114,6 +115,11 @@ export const processOne = internalMutation({ args: { id: v.id("restricted_identi
   const job = await ctx.db.get(args.id);
   if (!job || job.state !== "pending" || job.eventId !== args.eventId || job.generation !== args.generation || job.attempts !== args.attempt || job.dueAt > Date.now()) return;
   const booking = await ctx.db.get(job.bookingId);
+  if (await restrictedIdentitySourcePending(ctx, booking)) {
+    const now = Date.now();
+    await ctx.db.patch(job._id, { dueAt: now + 60_000, updatedAt: now });
+    return;
+  }
   if (booking?.idVerifyStatus === "verified" && booking.idVerificationSource === "didit" && booking.diditSessionId === job.sessionId &&
       !["identity", "selfie", "address"].every(key => booking.verificationChecks?.[key as "identity" | "selfie" | "address"] === "approved"))
     throw Error("Verified identity checks are inconsistent; review the provider decision");
@@ -170,26 +176,61 @@ export const dispatchDue = internalAction({ args: {}, handler: async ctx => {
   await ctx.runMutation(internal.restrictedIdentityAlerts.purge, {});
 } });
 
-export const attention = query({ args: { token: v.string() }, handler: async (ctx, args) => {
+function liveScanRental(booking: Doc<"bookings"> | null, sessionId: string): booking is Doc<"bookings"> {
+  return !!booking && ["pending_payment", "pending_verification", "confirmed", "active"].includes(booking.status) &&
+    (booking.idVerificationSource !== "didit" || booking.diditSessionId === sessionId);
+}
+
+function liveRestrictedAccount(account: Doc<"accounts"> | null, blockedAt: number): account is Doc<"accounts"> {
+  return !!account && account.blockedAt === blockedAt &&
+    (account.restrictionClass == null || account.restrictionClass === "identity_safety_blacklist");
+}
+
+export const attention = query({ args: { token: v.string(), readAttempt: v.optional(v.number()) }, handler: async (ctx, args) => {
   if (!await identityAdminRead(ctx, args.token)) return [];
-  const jobs = await ctx.db.query("restricted_identity_alert_jobs").withIndex("by_state_due", q => q.eq("state", "attention")).take(20);
-  return jobs.map(job => ({ id: job._id, generation: job.generation, bookingId: job.bookingId, attempts: job.attempts, updatedAt: job.updatedAt }));
+  const jobs = await ctx.db.query("restricted_identity_alert_jobs").withIndex("by_state_due", q => q.eq("state", "attention")).take(100);
+  const current = await Promise.all(jobs.map(async job => {
+    const booking = await ctx.db.get(job.bookingId);
+    // A current scan with missing identity evidence still needs review.
+    if (!liveScanRental(booking, job.sessionId)) return null;
+    const account = booking.accountId ? await ctx.db.get(booking.accountId) : null;
+    return {
+      id: job._id,
+      generation: job.generation,
+      bookingId: job.bookingId,
+      renterName: account?.name?.trim() || booking.guestName?.trim() || booking.guestEmail || "Renter",
+      attempts: job.attempts,
+      updatedAt: job.updatedAt,
+    };
+  }));
+  return current.filter(job => job !== null).slice(0,20);
 } });
-export const recheckAttention=query({args:{token:v.string()},handler:async(ctx,args)=>{
+export const recheckAttention=query({args:{token:v.string(),readAttempt:v.optional(v.number())},handler:async(ctx,args)=>{
   if(!await identityAdminRead(ctx,args.token))return [];
-  const jobs=await ctx.db.query("restricted_identity_recheck_jobs").withIndex("by_state_due",q=>q.eq("state","attention")).take(20);
-  return jobs.map(job=>({id:job._id,generation:job.generation,accountId:job.accountId,attempts:job.attempts,updatedAt:job.updatedAt}));
+  const jobs=await ctx.db.query("restricted_identity_recheck_jobs").withIndex("by_state_due",q=>q.eq("state","attention")).take(100);
+  const current=await Promise.all(jobs.map(async job=>{
+    const account=await ctx.db.get(job.accountId);
+    if (!liveRestrictedAccount(account, job.blockedAt)) return null;
+    return {id:job._id,generation:job.generation,accountId:job.accountId,accountName:account.name?.trim()||account.email||"Restricted account",attempts:job.attempts,updatedAt:job.updatedAt};
+  }));
+  return current.filter(job => job !== null).slice(0,20);
 }});
-export const retryRecheck=mutation({args:{token:v.string(),id:v.id("restricted_identity_recheck_jobs")},handler:async(ctx,args)=>{
+export const retryRecheck=mutation({args:{token:v.string(),id:v.id("restricted_identity_recheck_jobs"),generation:v.optional(v.number())},handler:async(ctx,args)=>{
   await identityAdminWrite(ctx,args.token,"restrictedIdentityAlerts.retryRecheck");const job=await ctx.db.get(args.id);if(!job||job.state!=="attention")throw Error("This account recheck does not need retrying.");
+  if(args.generation!==undefined&&job.generation!==args.generation)throw Error("This account recheck changed. Review the current alert.");
+  if (!liveRestrictedAccount(await ctx.db.get(job.accountId), job.blockedAt)) throw Error("This account recheck is no longer current.");
   await resolveAccountRecheckFailureNotification(ctx, job);
   await ctx.db.patch(job._id,{state:"pending",generation:job.generation+1,attempts:0,dueAt:Date.now(),updatedAt:Date.now()});
+  await ctx.scheduler.runAfter(0, internal.restrictedIdentityAlerts.dispatchDue, {});
 }});
 
-export const retry = mutation({ args: { token: v.string(), id: v.id("restricted_identity_alert_jobs") }, handler: async (ctx, args) => {
+export const retry = mutation({ args: { token: v.string(), id: v.id("restricted_identity_alert_jobs"), generation: v.optional(v.number()) }, handler: async (ctx, args) => {
   await identityAdminWrite(ctx, args.token, "restrictedIdentityAlerts.retry");
   const job = await ctx.db.get(args.id);
   if (!job || job.state !== "attention") throw Error("This identity check does not need retrying.");
+  if (args.generation !== undefined && job.generation !== args.generation) throw Error("This identity check changed. Review the current alert.");
+  if (!liveScanRental(await ctx.db.get(job.bookingId), job.sessionId)) throw Error("This identity check is no longer current.");
   await resolveCheckFailureNotification(ctx, job);
   await ctx.db.patch(job._id, { state: "pending", generation: job.generation + 1, attempts: 0, dueAt: Date.now(), updatedAt: Date.now() });
+  await ctx.scheduler.runAfter(0, internal.restrictedIdentityAlerts.dispatchDue, {});
 } });

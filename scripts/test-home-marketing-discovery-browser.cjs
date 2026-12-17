@@ -17,16 +17,19 @@ async function main() {
   assert.doesNotMatch(homeSearchComponent, /Pick your dates and times/, "Quick booking must not ask for times before checkout");
   const proofTiles = homePage.indexOf("London, on the label");
   const gearSearchSection = homePage.indexOf('aria-label="Find and book rental gear"');
+  const proofTilesEnd = homePage.indexOf("</section>", proofTiles);
   const cameraDeconstruct = homePage.indexOf("<CameraDeconstruct />");
-  assert(proofTiles >= 0 && proofTiles < gearSearchSection && gearSearchSection < cameraDeconstruct, "The landing search sits beneath the four proof tiles and before the camera story");
+  const featuredGear = homePage.indexOf("<HomeGearSearch categories={categories} featured=");
+  const categoryTiles = homePage.indexOf("<HomeCategoryGrid categories={categories} />");
+  assert(proofTiles >= 0 && proofTilesEnd > proofTiles && proofTilesEnd < gearSearchSection && gearSearchSection < cameraDeconstruct && cameraDeconstruct < featuredGear && featuredGear < categoryTiles, "The general landing search follows the four proof tiles and precedes the camera animation and catalogue sections");
   assert(homeSearchComponent.includes('aria-label={featured ? "Search featured rental gear" : "Search rental gear"}'), "Homepage search labels distinguish featured gear from the general catalogue");
   assert(fs.readFileSync(path.join(root, "src/app/gear/GearCatalogueClient.tsx"), "utf8").includes('id="ai-item-assembly"'), "The AI kit-builder action has a real destination anchor");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-marketing-search-"));
-  const categories = ["Cameras", "Lenses", "Lighting", "Audio", "Sound & DJ", "Drones"].map(name => ({ name, count: 3 }));
+  const categories = ["Cameras", "Lenses", "Lighting", "Audio", "Sound & DJ", "Drones", "Grip", "Packages"].map(name => ({ name, count: 3 }));
   const sourceListing = {
     _id: "fixture-red-komodo",
     slug: "red-komodo",
-    title: "RED Komodo Cinema Camera",
+    title: "RED Komodo Cinema Camera | classicstudiofixture Aputure Nanlite camera lens",
     copyReview: { sourceTitle: "RED Komodo Kit | Search tags: classicstudiofixture" },
     category: "Cameras",
     itemType: "camera-body",
@@ -38,6 +41,9 @@ async function main() {
     r2Images: ["/images/home/maintained-cinema-gear-20261028.webp"],
     pricing: { daily: 100 },
   };
+  const publicMarketingListingTitle = load("src/lib/publicMarketingListingTitle.ts").publicMarketingListingTitle;
+  assert.equal(publicMarketingListingTitle(sourceListing.title), "RED Komodo Cinema Camera", "the public card title drops noisy search tags");
+  assert.equal(sourceListing.title, "RED Komodo Cinema Camera | classicstudiofixture Aputure Nanlite camera lens", "clean card copy does not mutate the searchable source title");
   const hiddenRedListing = {
     ...sourceListing,
     _id: "fixture-hidden-red-komodo",
@@ -86,6 +92,7 @@ async function main() {
     query(table) {
       assert.equal(table, "listings");
       const query = {
+        collect: async () => fixtureListings,
         withSearchIndex(name, build) {
           const fields = { search_title: "title", search_source_title: "copyReview.sourceTitle" };
           assert(Object.hasOwn(fields, name));
@@ -99,7 +106,7 @@ async function main() {
             async *[Symbol.asyncIterator]() {
               const terms = String(filters.search ?? "").toLowerCase().split(/\s+/).filter(Boolean);
               for (const listing of fixtureListings) {
-                if (listing.active === filters.active && listing.category === filters.category && terms.some(term => (name === "search_title" ? listing.title : listing.copyReview?.sourceTitle ?? "").toLowerCase().includes(term))) yield listing;
+                if (listing.active === filters.active && (filters.category === undefined || listing.category === filters.category) && terms.some(term => (name === "search_title" ? listing.title : listing.copyReview?.sourceTitle ?? "").toLowerCase().includes(term))) yield listing;
               }
             },
           };
@@ -127,6 +134,7 @@ async function main() {
   assert.equal(backendResult.listings.length, 1, "The authoritative catalog search returns the active RED marketing listing");
   assert.equal(backendResult.listings[0].marketingOnly, true);
   assert.equal(backendResult.listings[0].bookable, false, "A completed stock mapping does not make a marketing-only item bookable");
+  assert.match(backendResult.listings[0].title, /classicstudiofixture/, "the original catalogue title and its searchable alias remain intact in backend data");
   assert.deepEqual(backendResult.listings.map(listing => listing.slug), ["red-komodo"], "suppressed marketing-like rows stay hidden from homepage search");
   const aliasIntent = gearSearchIntent("classicstudiofixture cameras", categories);
   const aliasResult = await searchHomeGear.handler({ db: searchDb }, { search: aliasIntent.search, category: aliasIntent.categories[0] });
@@ -135,10 +143,44 @@ async function main() {
     { db: searchDb }, { category: "Cameras", search: "RED", limit: 20 },
   );
   assert.deepEqual(catalogueListings.map(listing => listing.slug), ["red-komodo"], "catalogue search includes active marketing listings but excludes suppressed listings");
+  const modelListings = [
+    { ...fx3Kit, _id: "fixture-fx3-spaced", slug: "fx3-spaced", title: "Sony FX 3 compact cinema camera" },
+    { ...fx3Kit, _id: "fixture-fx30", slug: "fx30", title: "Sony FX30 cinema camera" },
+    { ...a7vListing, _id: "fixture-a7v-joined", slug: "a7v-joined", title: "Sony A7V cinema camera" },
+    { ...a7vListing, _id: "fixture-a7iv-joined", slug: "a7iv-joined", title: "Sony A7IV cinema camera" },
+  ];
+  fixtureListings.push(...modelListings);
+  const browseByModel = async search => (await load("convex/catalog.ts").listListings.handler(
+    { db: searchDb }, { category: "Cameras", search: gearSearchIntent(search, categories).search, limit: 20 },
+  )).map(listing => listing.slug).sort();
+  assert.deepEqual(await browseByModel("Sony FX3"), ["2x-sony-fx3-24-70-tripods", "fx3-spaced"], "The ordinary Gear search finds both FX3 spellings and excludes the FX30");
+  assert.deepEqual(await browseByModel("Sony A7 V"), ["a7v-joined", "sony-a7-v"], "The ordinary Gear search finds both A7 V spellings and excludes A7 IV");
+  assert.deepEqual((await load("convex/catalog.ts").listListings.handler(
+    { db: searchDb }, { category: "Lenses", search: "Canon 16-35mm", limit: 20 },
+  )).map(listing => listing.slug), ["canon-lens-set"], "Hyphens in renter searches match typographic range dashes in listing titles");
+  fixtureListings = fixtureListings.filter(listing => !modelListings.includes(listing));
   const fx3Search = await searchHomeGear.handler({ db: searchDb }, { search: "2x Sony FX3 Cameras 24–70mm GM Lenses Tripods", category: "Cameras" });
   assert.equal(fx3Search.listings.length, 1, "the specifically reported multi-item Sony FX3 kit is discoverable when its canonical mapping is complete");
   assert.equal(fx3Search.listings[0].bookable, true, "the complete two-body/two-lens/two-tripod stock mapping is not classified as permanently unavailable");
   assert.deepEqual(fx3Search.listings[0].components.map(component => component.qty), [2, 2, 2], "the kit’s real component quantities remain explicit in the catalogue contract");
+  const fullKitTerm = "2 × Sony FX3 Cameras, 24–70mm GM Lenses and Tripods";
+  const fullKitIntent = gearSearchIntent(fullKitTerm, categories);
+  assert.equal(fullKitIntent.search, "2x sony fx3 24-70mm gm tripod", "A spaced multiplication sign preserves the package quantity constraint");
+  const packageKit = {...fx3Kit,_id:"fixture-packaged-fx3",slug:"sony-fx3-dual-package",category:"Packages",isPackage:true};
+  const dozenKit = {...packageKit,_id:"fixture-dozen-fx3",slug:"sony-fx3-dozen-package",title:"12x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods"};
+  fixtureListings.push(packageKit, dozenKit);
+  const mixedKit = await searchHomeGear.handler({ db: searchDb }, { search: fullKitIntent.search });
+  assert.deepEqual(mixedKit.listings.map(listing => listing.slug).sort(), ["2x-sony-fx3-24-70-tripods","sony-fx3-dual-package"],"A search across camera, lens and grip terms also finds the complete package, regardless of its catalogue department");
+  const detailedKit = await load("convex/catalog.ts").listListings.handler({ db: searchDb }, { search: fullKitIntent.search });
+  assert.deepEqual(detailedKit.map(listing => listing.slug).sort(), ["2x-sony-fx3-24-70-tripods","sony-fx3-dual-package"],"Gear results preserve the exact quantity and exclude the 12-camera bundle");
+  fixtureListings = fixtureListings.filter(listing => listing !== packageKit && listing !== dozenKit);
+  const exactZoom = { ...canonLensListing, _id: "exact-sony-zoom", slug: "exact-sony-zoom", title: "Sony FE 24–70 mm GM Zoom Lens" };
+  const splitZoom = { ...canonLensListing, _id: "false-sony-zoom", slug: "false-sony-zoom", title: "Sony FE 24–105mm GM Zoom and 70mm Prime" };
+  fixtureListings.push(exactZoom, splitZoom);
+  const zoomIntent = gearSearchIntent("Sony 24-70mm GM lens", categories);
+  assert.deepEqual((await load("convex/catalog.ts").listListings.handler({ db: searchDb }, { search: zoomIntent.search, category: "Lenses" })).map(listing => listing.slug), ["exact-sony-zoom"], "Exact focal range excludes a different zoom plus a separate 70mm prime");
+  assert.deepEqual((await searchHomeGear.handler({ db: searchDb }, { search: zoomIntent.search, category: "Lenses" })).listings.map(listing => listing.slug), ["exact-sony-zoom"], "Homepage exact focal range also excludes coincidental number matches and accepts a space before mm");
+  fixtureListings = fixtureListings.filter(listing => listing !== exactZoom && listing !== splitZoom);
   const absentVenice = await searchHomeGear.handler({ db: searchDb }, { search: "Sony Venice", category: "Cameras" });
   assert.deepEqual(absentVenice.listings, [], "a product-specific Sony Venice query never falls back to unrelated Sony FX3 or A7 V items");
   const exactA7V = await searchHomeGear.handler({ db: searchDb }, { search: "Sony A7 V", category: "Cameras" });
@@ -164,11 +206,11 @@ async function main() {
   }
   const featured = await load("convex/catalog.ts").bestSellers.handler({ db }, { homeShowcase: true, limit: 3 });
   const entry = path.join(dir, "fixture.tsx");
-  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeGearSearch}from${JSON.stringify(path.join(root, "src/components/HomeGearSearch.tsx"))};import{HomeCategoryGrid}from${JSON.stringify(path.join(root, "src/components/HomeCategoryGrid.tsx"))};const categories=${JSON.stringify(categories)};createRoot(document.getElementById("root")!).render(new URLSearchParams(location.search).has("featured")?<HomeGearSearch categories={categories} featured={${JSON.stringify(featured)}}/>:<><HomeGearSearch categories={categories}/><HomeCategoryGrid categories={categories}/></>);`);
+  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeGearSearch}from${JSON.stringify(path.join(root, "src/components/HomeGearSearch.tsx"))};import{HomeCategoryGrid}from${JSON.stringify(path.join(root, "src/components/HomeCategoryGrid.tsx"))};const categories=${JSON.stringify(categories)};createRoot(document.getElementById("root")!).render(new URLSearchParams(location.search).has("featured")?<HomeGearSearch categories={categories} featured={${JSON.stringify(featured)}}/>:<><HomeCategoryGrid categories={categories}/><HomeGearSearch categories={categories}/></>);`);
   const modules = {
     "next/link": `import React from "react";export default function Link({href,children,...props}){return <a href={href} {...props}>{children}</a>}`,
     "next/navigation": `export function useRouter(){return{push(){}}}`,
-    "convex/react": `export function useMutation(){return async()=>{throw new Error("Unexpected fixture mutation")}}export function useQuery(ref,args){return ref==="catalog.getListingBySlug"&&args.slug==="red-komodo"?${JSON.stringify(redListing)}:null}export function useQueries(requests){window.__searchRequests.push(requests);const entry=Object.entries(requests)[0];if(!entry)return{};const[key,request]=entry;if(request.args.search==="Cameras"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(cameraCategory)}};if(request.args.search==="classicstudiofixture"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(aliasResult)}};if(request.args.search!=="red"||request.args.category!=="Cameras")return{[key]:{mode:"empty",category:"Cameras",listings:[]}};return{[key]:${JSON.stringify(backendResult)}}}`,
+    "convex/react": `export function useMutation(){return async()=>{throw new Error("Unexpected fixture mutation")}}export function useQuery(ref,args){return ref==="catalog.getListingBySlug"&&args.slug==="red-komodo"?${JSON.stringify(redListing)}:null}export function useQueries(requests){window.__searchRequests.push(requests);const entry=Object.entries(requests)[0];if(!entry)return{};const[key,request]=entry;if(request.query==="catalog.getListingBySlug")return{[key]:window.__quickBookFailure&&!request.args.readAttempt?(window.__quickBookFailure==="stalled"?undefined:new Error("Private listing fixture error")):request.args.slug==="red-komodo"?${JSON.stringify(redListing)}:null};if(window.__failHomeSearch&&request.args.search==="red"&&!request.args.readAttempt)return{[key]:window.__failHomeSearch==="stalled"?undefined:new Error("Private catalogue fixture error")};if(request.args.search==="2x sony fx3 24-70mm gm tripod"&&!request.args.category)return{[key]:${JSON.stringify(mixedKit)}};if(request.args.search==="Cameras"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(cameraCategory)}};if(request.args.search==="classicstudiofixture"&&request.args.category==="Cameras")return{[key]:${JSON.stringify(aliasResult)}};if(request.args.search!=="red"||request.args.category!=="Cameras")return{[key]:{mode:"empty",category:"Cameras",listings:[]}};return{[key]:${JSON.stringify(backendResult)}}}`,
     "@cvx/_generated/api": `export const api={catalog:{searchHomeGear:"catalog.searchHomeGear",getListingBySlug:"catalog.getListingBySlug"},analytics:{track:"analytics.track"}}`,
     "@/components/SmartImage": `import React from "react";export function SmartImage({src,fallbackSources,alt,className}){return <img src={src??fallbackSources?.[0]??""} alt={alt} className={className} data-testid="listing-photo"/>}`,
     "@/components/icons": `import React from "react";const Icon=props=><span aria-hidden="true" {...props}/>;export const IconArrowRight=Icon,IconSearch=Icon,IconX=Icon,IconHeart=Icon,IconCheck=Icon`,
@@ -176,9 +218,8 @@ async function main() {
     "@/components/gaffer/GafferFocus": `export function useGafferFocus(){return{focusedId:null,suggestedIds:[]}}`,
     "@/lib/firstPartyAnalytics": `export function trackFirstPartyEvent(){throw new Error("Unexpected fixture tracking")}`,
     "@/lib/analytics": `export function trackGenerateLead(){throw new Error("Unexpected fixture tracking")}`,
-    "@/components/CategoryIcon": `export function CategoryIcon(){return null}`,
     "@/components/Reveal": `import React from "react";export function Reveal({children,className}){return <div className={className}>{children}</div>}`,
-    "@/components/booking/BookingPanel": `import React from "react";export function BookingPanel({listing}){return <div data-testid="fixture-rental-options">{listing.title}</div>}`,
+    "@/components/booking/BookingPanel": `import React from "react";export function BookingPanel({listing,onAdded}){return <div data-testid="fixture-rental-options">{listing.title}<button type="button" data-testid="fixture-add-to-kit" onClick={onAdded}>Add to kit</button></div>}`,
     "@/lib/dateSelection": `export function pickRentalDates(){return{start:null,end:null}}`,
     "@/lib/pricing": `export function formatRate(value){return String(value)}export function quote(){return{perDay:0}}`,
     "./useCatalogRevisionRefresh": `export function useCatalogRevisionRefresh(){return{stale:false,refresh(){}}}`,
@@ -205,7 +246,7 @@ async function main() {
     if (/^\/fonts\/[\w.-]+\.woff2$/.test(request.url)) { response.setHeader("Content-Type", "font/woff2"); return response.end(fs.readFileSync(path.join(root, "public", request.url))); }
     if (request.url === redListing.heroImage) { response.setHeader("Content-Type", "image/webp"); return fs.createReadStream(path.join(root, "public", redListing.heroImage.slice(1))).pipe(response); }
     response.setHeader("Content-Type", "text/html");
-    response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema rental gear search</title><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"></head><body><div id="root"></div><script>window.__searchRequests=[]</script><script src="/fixture.js"></script></body></html>`);
+    response.end(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DB Cinema rental gear search</title><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/site-fonts.css"></head><body><div id="root"></div><script>window.__searchRequests=[]</script><script src="/fixture.js"></script></body></html>`);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-marketing-chrome-"));
@@ -223,15 +264,24 @@ async function main() {
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
     const screenshots = [];
-    for (const [width, height] of [[320, 844], [390, 844], [1440, 900]]) {
+    for (const [width, height] of [[320, 844], [390, 844], [768, 900], [1280, 900], [1440, 900]]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('input[type="search"]')`); attempt++) await wait(40);
       await wait(650);
       assert.equal(await browser.evaluate(`document.querySelector('input[type="search"]')?.getAttribute('aria-label')`), "Search rental gear", `The interactive search describes its visible section at ${width}px`);
+      const gearFinderText = await browser.evaluate(`document.querySelector('section[aria-label="Find and book rental gear"]')?.innerText ?? ""`);
+      assert.doesNotMatch(gearFinderText, /\b(?:cancellation|cancel|refund)\b/i, `The gear finder has no redundant cancellation notice at ${width}px`);
       const idlePlaceholder = await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const example=document.querySelector('[class*="examplePlaceholder"]');return{text:example?.textContent?.trim(),opacity:example&&getComputedStyle(example).opacity,placeholder:input?.placeholder}})()`);
       assert(idlePlaceholder.text && idlePlaceholder.opacity !== "0", `The empty search overlays a visible animated catalog example at ${width}px: ${JSON.stringify(idlePlaceholder)}`);
       assert.equal(idlePlaceholder.placeholder, "", `The animated example replaces—not duplicates—the input placeholder at ${width}px`);
+      await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'classicstudiofixture cameras');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('[aria-label="Gear search results carousel"] button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]')`); attempt++) await wait(50);
+      const aliasCard = await browser.evaluate(`(()=>{const card=document.querySelector('[aria-label="Gear search results carousel"] button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]');return{count:document.querySelectorAll('[aria-label="Gear search results carousel"] button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]').length,title:card?.querySelector('span.mt-4')?.textContent.trim(),text:card?.textContent.trim(),ariaLabel:card?.getAttribute('aria-label')}})()`);
+      assert.equal(aliasCard.count, 1, `Noisy legacy search aliases still find their listing at ${width}px: ${JSON.stringify(aliasCard)}`);
+      assert.equal(aliasCard.title, "RED Komodo Cinema Camera", `The alias search result shows the clean public title at ${width}px`);
+      assert.equal(aliasCard.ariaLabel, "Choose rental dates for RED Komodo Cinema Camera", `The clean card keeps the ordinary date-selection action at ${width}px`);
+      assert(!aliasCard.text.includes("classicstudiofixture"), `Search-only alias text stays out of the visible marketing card at ${width}px`);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,' ');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       assert.equal(await browser.evaluate(`!!document.querySelector('[class*="examplePlaceholder"]')`),false,`Even a space removes the animated overlay immediately at ${width}px`);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);await wait(550);
@@ -264,17 +314,23 @@ async function main() {
       assert.equal(await browser.evaluate(`!!document.querySelector('[class*="examplePlaceholder"]')`), false, `Selecting a category immediately drops the prompt's visible state at ${width}px`);
       assert.equal(await browser.evaluate(`document.querySelector('nav[aria-label="Matching gear departments"] button')?.getAttribute('aria-pressed')`), "true", `The active category is exposed to assistive technology at ${width}px`);
       assert(categoryBrowse.items.some(text=>text.includes("2x Sony FX3 Cameras")), `The category expands into a matching inline rail at ${width}px: ${JSON.stringify(categoryBrowse)}`);
-      assert(categoryBrowse.items.some(text=>text.includes("RED Komodo Cinema Camera") && text.includes("/day")), `The category rail presents the RED result with the same rate layout at ${width}px: ${JSON.stringify(categoryBrowse)}`);
-      assert(!categoryBrowse.items.some(text=>text.includes("Available by request")), `The category rail does not imply a non-bookable marketing listing can be requested at ${width}px`);
+      assert(categoryBrowse.items.some(text=>text.includes("RED Komodo Cinema Camera") && text.includes("£100/day")), `The category rail presents the RED listing with normal price copy at ${width}px: ${JSON.stringify(categoryBrowse)}`);
+      assert.equal(await browser.evaluate(`!!document.querySelector('[aria-label="Gear search results carousel"] button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]')`), true, `The visible RED result opens the standard date picker at ${width}px`);
+      for (let attempt = 0; attempt < 50 && !await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"] img[alt="RED Komodo Cinema Camera"]')?.naturalWidth > 0`); attempt++) await wait(40);
+      assert(await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"] img[alt="RED Komodo Cinema Camera"]')?.naturalWidth > 0`), `The marketing listing keeps its real catalogue photo at ${width}px`);
+      assert(!categoryBrowse.items.some(text=>text.includes("Not available to rent")), `The catalogue card does not mark the interest item unavailable before the booking flow at ${width}px`);
       const categoryShot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       fs.writeFileSync(`/tmp/dbc-home-category-search-${width}.png`, Buffer.from(categoryShot.data, "base64"));
       if (width <= 390) {
         await browser.evaluate(`(()=>{const rail=document.querySelector('[aria-label="Gear search results carousel"]');rail.focus();rail.scrollLeft=0;rail.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))})()`);
-        await wait(250);
+        for (let attempt = 0; attempt < 20 && !await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"]')?.scrollLeft > 0`); attempt++) await wait(50);
         assert(await browser.evaluate(`document.querySelector('[aria-label="Gear search results carousel"]')?.scrollLeft > 0`), `The result carousel responds to arrow keys on mobile at ${width}px`);
       }
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('[data-testid="home-category-select"]')`); attempt++) await wait(40);
+      const categoryGlyphs=await browser.evaluate(`(()=>[...document.querySelectorAll('[data-testid="home-category-select"]')].map(button=>({category:button.dataset.category,svg:!!button.querySelector('svg'),drawnParts:button.querySelectorAll('svg path,svg circle,svg rect').length})))()`);
+      assert.equal(categoryGlyphs.length,categories.length,`Every department card retains its category glyph at ${width}px`);
+      assert(categoryGlyphs.every(glyph=>glyph.svg&&glyph.drawnParts>=2),`Department cards render the actual custom category illustrations rather than empty image placeholders at ${width}px: ${JSON.stringify(categoryGlyphs)}`);
       const lowerCard = '[data-testid="home-category-select"][data-category="Cameras"]';
       await browser.evaluate(`document.querySelector(${JSON.stringify(lowerCard)}).focus()`);
       await browser.cmd("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r"});
@@ -308,31 +364,62 @@ async function main() {
       assert.deepEqual(await browser.evaluate(`({clickDetail:window.__categoryClickDetail,inputFocused:document.activeElement?.matches('#home-gear-search input'),path:location.pathname})`),{clickDetail:1,inputFocused:false,path:'/'});
       await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('input[type="search"]')`); attempt++) await wait(40);
+      if(width===390) await browser.evaluate(`(()=>{const schedule=window.setTimeout.bind(window);window.setTimeout=(run,delay,...args)=>schedule(run,delay===15000?150:delay,...args);window.__failHomeSearch='stalled'})()`);
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'RED cameras');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       assert.equal(await browser.evaluate(`!!document.querySelector('[class*="examplePlaceholder"]')`), false, `The animated prompt is removed immediately when the renter types at ${width}px`);
+      if(width===390) {
+        const retry=`[...document.querySelectorAll('button')].find(button=>button.textContent==='Retry search')`;
+        for(let attempt=0;attempt<80&&!await browser.evaluate(`!!(${retry})`);attempt++)await wait(40);
+        assert(await browser.evaluate(`!!(${retry})`),"A transient catalogue failure offers a retry");
+        assert.doesNotMatch(await browser.evaluate(`document.body.innerText`),/Private catalogue fixture error/);
+        await browser.evaluate(`(${retry}).click()`);
+        assert.equal(await browser.evaluate(`document.querySelector('input[type="search"]').value`),"RED cameras");
+        assert.equal(await browser.evaluate(`document.activeElement===document.querySelector('input[type="search"]')`),true,"Keyboard focus returns to the preserved search query");
+      }
       for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]')`); attempt++) await wait(40);
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`(()=>{const image=document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"] img');return image?.complete&&image.naturalWidth>0})()`); attempt++) await wait(40);
       const result = await browser.evaluate(`(()=>{const card=document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]');const image=card?.querySelector('img');return{text:card?.textContent?.replace(/\\s+/g,' ').trim(),imageSrc:image?.getAttribute('src'),imageAlt:image?.getAttribute('alt'),imageLoaded:!!image?.complete&&image.naturalWidth>0,requests:window.__searchRequests.flatMap(group=>Object.values(group)).map(request=>request.args),bookingDialog:!!document.querySelector('dialog'),bookingButtons:[...document.querySelectorAll('button')].map(button=>button.getAttribute('aria-label')).filter(label=>label?.includes('RED Komodo'))}})()`);
       assert(result.requests.length > 0 && result.requests.every(request => request.search === "red" && request.category === "Cameras"), `The typed query routes only to RED camera results at ${width}px: ${JSON.stringify(result)}`);
-      assert(result.text.includes("/day"), `The RED result shows its usual catalogue rate at ${width}px: ${result.text}`);
+      assert.match(result.text, /£100\/day/, `The RED result shows its ordinary catalogue price at ${width}px`);
+      assert.doesNotMatch(result.text, /Not available to rent|marketing only/i);
       assert.doesNotMatch(result.text, /marketing|display only|register interest/i);
       assert.match(await browser.evaluate(`document.querySelector('[aria-label="Gear search results"] [role="status"]')?.textContent`), /^1 matching item(?:\s|·|$)/, `A single result uses a singular label at ${width}px`);
       assert.equal(result.imageSrc, redListing.heroImage, `The exact listing photo is used, not an icon or category illustration, at ${width}px`);
-      assert.equal(result.imageAlt, redListing.title, `The photo has product-specific alternative text at ${width}px`);
+      assert.equal(result.imageAlt, "RED Komodo Cinema Camera", `The photo uses a clean public title for alternative text at ${width}px`);
       assert.equal(result.imageLoaded, true, `The listing photograph loads in the rendered result at ${width}px`);
       assert.equal(result.bookingDialog, false, `The rental picker stays closed until activated at ${width}px`);
-      assert.deepEqual(result.bookingButtons, ["Choose rental dates for RED Komodo Cinema Camera"]);
+      assert.deepEqual(result.bookingButtons, ["Choose rental dates for RED Komodo Cinema Camera"], `The ordinary listing action opens date selection at ${width}px`);
       await wait(700);
       const bounds = await browser.evaluate(`(()=>{const card=document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]'),region=document.querySelector('[aria-label="Gear search results"]');if(!card||!region)return null;const item=card.getBoundingClientRect(),area=region.getBoundingClientRect();return {itemBottom:item.bottom,areaBottom:area.bottom}})()`);
       assert(bounds && bounds.itemBottom <= bounds.areaBottom + 1, `The complete result remains visible once the reveal settles at ${width}px: ${JSON.stringify(bounds)}`);
+      await browser.evaluate(`document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]').scrollIntoView({block:'center',inline:'nearest',behavior:'instant'})`);
+      const visibleBounds = await browser.evaluate(`(()=>{const card=document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]'),rect=card?.getBoundingClientRect();return rect?{top:rect.top,bottom:rect.bottom,viewport:innerHeight}:null})()`);
+      assert(visibleBounds && visibleBounds.top >= 0 && visibleBounds.bottom <= visibleBounds.viewport, `The marketing listing and booking action are actually visible in the viewport at ${width}px: ${JSON.stringify(visibleBounds)}`);
       const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
       const screenshotPath = `/tmp/dbc-home-marketing-search-${width}.png`;
       fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, "base64"));
       screenshots.push(screenshotPath);
+      if (width === 320) await browser.evaluate(`(() => {
+        window.__quickBookFailure='stalled';
+        const nativeTimeout=window.setTimeout.bind(window);
+        window.setTimeout=(callback,delay,...args)=>nativeTimeout(callback,delay===15000?50:delay,...args);
+      })()`);
+      if (width === 390) await browser.evaluate(`window.__quickBookFailure='error'`);
       await browser.evaluate(`document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]').click()`);
+      if (width === 320 || width === 390) {
+        const retry = `[...document.querySelectorAll('dialog[open] button')].find(button=>button.textContent==='Retry rental options')`;
+        for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!(${retry})`); attempt++) await wait(40);
+        assert(await browser.evaluate(`!!(${retry})`), "An interrupted listing read offers an in-dialog retry");
+        assert.equal(await browser.evaluate(`document.body.innerText.includes('Private listing fixture error')`), false);
+        await browser.evaluate(`(${retry}).click()`);
+      }
       for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('dialog[open] [data-testid="fixture-rental-options"]')`); attempt++) await wait(40);
-      assert.equal(await browser.evaluate(`document.querySelector('dialog[open] [data-testid="fixture-rental-options"]')?.textContent`), redListing.title, `The RED result opens the standard date picker at ${width}px`);
-      await browser.evaluate(`document.querySelector('[aria-label="Close rental selection"]').click()`);
+      assert.equal(await browser.evaluate(`document.querySelector('dialog[open] [data-testid="fixture-rental-options"]')?.textContent.includes('RED Komodo Cinema Camera')`), true, `The RED listing opens the standard date picker at ${width}px`);
+      assert.equal(await browser.evaluate(`!!document.querySelector('dialog[open] [data-testid="fixture-add-to-kit"]')`), true, `The standard booking path offers Add to kit at ${width}px`);
+      await browser.evaluate(`document.querySelector('dialog[open] [data-testid="fixture-add-to-kit"]').click()`);
+      assert.equal(await browser.evaluate(`!!document.querySelector('dialog[open]')`), false, `Adding the listing returns from the picker at ${width}px`);
+      await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+      for (let attempt = 0; attempt < 50 && !await browser.evaluate(`!!document.querySelector('input[type="search"]')`); attempt++) await wait(40);
       if (width === 390) {
         await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'classicstudiofixture cameras');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
         const aliasRendered = `window.__searchRequests.some(group=>Object.values(group).some(request=>request.args.search==='classicstudiofixture'&&request.args.category==='Cameras')) && !!document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]')`;
@@ -341,6 +428,10 @@ async function main() {
         const aliasCard = await browser.evaluate(`document.querySelector('button[aria-label="Choose rental dates for RED Komodo Cinema Camera"]')?.textContent`);
         assert.match(aliasCard, /RED Komodo Cinema Camera/);
         assert.doesNotMatch(aliasCard, /classicstudiofixture/);
+        await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(fullKitTerm)});input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
+        const mixedRendered = `window.__searchRequests.some(group=>Object.values(group).some(request=>request.args.search==='2x sony fx3 24-70mm gm tripod'&&!request.args.category)) && document.querySelectorAll('button[aria-label="Choose rental dates for 2x Sony FX3 Cameras, 24–70mm GM Lenses and Tripods"]').length===2`;
+        for (let attempt = 0; attempt < 80 && !await browser.evaluate(mixedRendered); attempt++) await wait(40);
+        assert(await browser.evaluate(mixedRendered), `Typing the full kit opens both matching package cards even when they are filed in different departments: ${JSON.stringify(await browser.evaluate(`({requests:window.__searchRequests.slice(-3),text:document.querySelector('[aria-label="Gear search results carousel"]')?.innerText,labels:[...document.querySelectorAll('[aria-label="Gear search results carousel"] [aria-label]')].map(node=>node.getAttribute("aria-label"))})`))}`);
       }
       await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]');const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;setter.call(input,'R');input.dispatchEvent(new Event('input',{bubbles:true}))})()`);
       await wait(400);
@@ -361,11 +452,13 @@ async function main() {
         alt: card.querySelector("img")?.alt,
         text: card.textContent,
         photo: card.querySelector("img")?.naturalWidth > 0,
+        width: card.getBoundingClientRect().width,
       }))`);
       assert.deepEqual(cards.map(card => card.href), featuredProducts.map(product => `/gear/${product.slug}`), `Featured homepage carousel resolves the exact three catalogue links at ${width}px`);
       assert.deepEqual(cards.map(card => card.alt), ["Sony VENICE 6K", "Atlas Orion Anamorphic Set", "RED KOMODO-X 6K"], `Featured image labels identify the actual catalogue cards at ${width}px`);
       assert.match(cards[1].text, /Lenses/i, "The reviewed Orion card shows its real equipment type");
       assert(cards.every(card => card.photo && card.text.includes("£100") && !/marketing|register interest/i.test(card.text)), `Featured catalogue cards show loaded photos and unaltered pricing at ${width}px: ${JSON.stringify(cards)}`);
+      assert(cards.every(card => card.width <= (width >= 1024 ? 280 : 220) + 1), `Featured gear cards stay compact at ${width}px: ${JSON.stringify(cards.map(card => card.width))}`);
       const shot = await browser.cmd("Page.captureScreenshot", { format: "png" });
       fs.writeFileSync(`/tmp/dbc-home-verified-featured-${width}.png`, Buffer.from(shot.data, "base64"));
     }
@@ -383,7 +476,7 @@ async function main() {
     const reducedTypedPrompt = await browser.evaluate(`(()=>{const input=document.querySelector('input[type="search"]'),example=document.querySelector('[class*="examplePlaceholder"]');return{value:input?.value,rendered:!!example}})()`);
     assert.equal(reducedTypedPrompt.value, "Sony Venice", `The typed query survives prompt cleanup under reduced motion: ${JSON.stringify(reducedTypedPrompt)}`);
     assert.equal(reducedTypedPrompt.rendered, false, `Typing clears the static prompt under reduced motion: ${JSON.stringify(reducedTypedPrompt)}`);
-    console.log(`PASS homepage search and catalog discovery at 320px, 390px and 1440px: inline category carousel, accessible category state, loaded listing image, normal rate and date picker. Idle screenshots: ${screenshots.join(", ")}; category screenshots: /tmp/dbc-home-category-search-320.png, /tmp/dbc-home-category-search-390.png, /tmp/dbc-home-category-search-1440.png`);
+    console.log(`PASS homepage search and catalog discovery at 320px, 390px, 768px, 1280px and 1440px: inline category carousel, accessible category state, real listing image and non-bookable marketing result. Idle screenshots: ${screenshots.join(", ")}; category screenshots: /tmp/dbc-home-category-search-320.png, /tmp/dbc-home-category-search-390.png, /tmp/dbc-home-category-search-768.png, /tmp/dbc-home-category-search-1280.png, /tmp/dbc-home-category-search-1440.png`);
   } finally {
     browser?.close();
     if (chrome.exitCode === null) {

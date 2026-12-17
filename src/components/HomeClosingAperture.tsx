@@ -13,11 +13,22 @@ const copy = [
 ];
 
 function LetteredCopy({ text, className, delay, stagger }: { text: string; className: string; delay: number; stagger: number }) {
-  return <span className={className} aria-hidden="true">{Array.from(text).map((letter, letterIndex) => {
-    const style = { "--letter-index": letterIndex, "--letter-delay": `${delay + letterIndex * stagger}ms`, "--strain-delay": `${letterIndex % 9 * 24}ms`, "--letter-twist": `${(letterIndex % 2 ? 1 : -1) * (8 + letterIndex % 9 * 2)}deg` } as CSSProperties;
-    return letter === " "
-      ? <span key={letterIndex} data-portal-letter className={`${styles.letter} ${styles.space}`} style={style}>{"\u00a0"}</span>
-      : <span key={letterIndex} data-portal-letter className={styles.letter} style={style}>{letter}</span>;
+  let letterIndex = 0;
+  return <span className={className} aria-hidden="true">{text.split(" ").map((word, wordIndex) => {
+    if (wordIndex > 0) letterIndex += 1;
+    return <span key={wordIndex}>{wordIndex > 0 ? " " : null}<span className={styles.word}>
+      {Array.from(word).map(letter => {
+        const index = letterIndex++;
+        const style = {
+          "--letter-index": index,
+          "--letter-delay": `${delay + index * stagger}ms`,
+          "--strain-delay": `${index % 9 * 24}ms`,
+          "--letter-twist": `${(index % 2 ? 1 : -1) * (8 + index % 9 * 2)}deg`,
+        } as CSSProperties;
+        const classNames = index % 3 === 2 ? `${styles.letter} ${styles.strainLetter}` : styles.letter;
+        return <span key={index} data-portal-letter className={classNames} style={style}>{letter}</span>;
+      })}
+    </span></span>;
   })}</span>;
 }
 

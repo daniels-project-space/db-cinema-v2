@@ -86,7 +86,7 @@ function SearchTrend({ series }: { series: DailyRow[] }) {
             <th scope="row"><time dateTime={day.date}>{searchDate.format(new Date(day.date))}</time></th>
             {day.metrics
               ? <><td>{count(day.metrics.clicks)}</td><td>{count(day.metrics.impressions)}</td></>
-              : <td colSpan={2}>No data from Google</td>}
+              : <><td>0</td><td>0</td></>}
           </tr>)}
         </tbody>
       </table>
@@ -130,7 +130,7 @@ export function SearchConsoleInsights({ token, days }: { token: string; days: nu
     {state.kind === "error" && <p className={styles.message} role="alert">{reasonText[state.reason] ?? "Could not load Search Console data."}</p>}
     {state.kind === "ready" && <>
       <p className={styles.dateRange}>{state.report.property} · {state.report.range.startDate} to {state.report.range.endDate} (Pacific Time) · Google’s finalized data is normally delayed 2–3 days.</p>
-      {state.report.coverage.reportedDays < state.report.coverage.requestedDays && <p className={styles.message} role="status">{state.report.coverage.reportedDays ? `Totals cover ${state.report.coverage.reportedDays} of ${state.report.coverage.requestedDays} days. Google has gaps in this period.` : "Google returned no daily data for this period. Headline totals are unavailable."}</p>}
+      {state.report.coverage.reportedDays < state.report.coverage.requestedDays && <p className={styles.message} role="status">Google returned daily rows for {state.report.coverage.reportedDays} of {state.report.coverage.requestedDays} dates; dates with no row are counted as zero clicks and impressions.</p>}
       <div className={styles.metrics}>
         <Metric label="Google search clicks" value={state.report.summary ? count(state.report.summary.clicks) : "—"} />
         <Metric label="Impressions" value={state.report.summary ? count(state.report.summary.impressions) : "—"} />

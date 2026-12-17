@@ -198,7 +198,7 @@ async function validateStructure(bytes) {
   return `image/${metadata.format}`;
 }
 
-function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,validate=validateStructure,pdfEnabled=false,pdfBinary='/usr/local/bin/qpdf'}) {
+function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,validate=validateStructure,pdfEnabled=false,pdfBinary='/usr/local/bin/qpdf',logger=()=>{}}) {
   if(typeof token!=='string'||token.length<32||!socketPath||!socketPath.startsWith('/'))throw Error('Scanner configuration unavailable');
   if(!Number.isInteger(bodyTimeoutMs)||bodyTimeoutMs<100||bodyTimeoutMs>15000)throw Error('Scanner configuration unavailable');
   tmpDir=checkedTmpDir(tmpDir);
@@ -222,6 +222,8 @@ function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,valida
     return pdfReadiness;
   }
   return http.createServer(async(req,res)=>{
+    const requestId=crypto.randomUUID(),started=Date.now();
+    const log=(event,fields={})=>{try{logger({time:new Date().toISOString(),service:'dbc-chat-scanner',event,requestId,...fields});}catch{}};
     res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
     const reject=(status)=>{if(!res.headersSent){res.writeHead(status,{'content-type':'application/json',connection:'close'});res.end('{"error":"scan unavailable"}');}req.resume();};
     const auth=req.headers.authorization??'',presented=auth.startsWith('Bearer ')?auth.slice(7):'';
@@ -236,15 +238,17 @@ function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,valida
         if(cleanupFailed)throw Error('Private temporary storage needs cleanup');
         res.writeHead(200,{'content-type':'application/json'});
         res.end(JSON.stringify({nonce,ready:true,...version,pdfPolicy}));
-      }catch{return reject(503);}finally{active--;}
+        log('health.ready',{durationMs:Date.now()-started,engine:version.engine,signatureVersion:version.signatureVersion,signatureUpdatedAt:version.signatureUpdatedAt,pdf:!!pdfPolicy});
+      }catch{log('health.unavailable',{durationMs:Date.now()-started});return reject(503);}finally{active--;}
       return;
     }
     if(req.method!=='POST'||req.url!=='/scan')return reject(403);
     if(typeof nonce!=='string'||!/^[a-f0-9]{32}$/.test(nonce)||typeof digest!=='string'||!/^[a-f0-9]{64}$/.test(digest)||req.headers['content-type']!=='application/octet-stream')return reject(400);
     const declared=req.headers['content-length'];if(declared!==undefined&&(!/^\d+$/.test(declared)||Number(declared)>MAX_BYTES))return reject(413);
     if(cleanupFailed||active>=2)return reject(503);active++;
+    let size=0;
     try{
-      const chunks=[];let size=0;
+      const chunks=[];
       const bodyTimer=setTimeout(()=>req.destroy(Error('Upload timed out')),bodyTimeoutMs);
       try{for await(const chunk of req){size+=chunk.length;if(size>MAX_BYTES)throw Error('Too large');chunks.push(chunk);}}finally{clearTimeout(bodyTimer);}
       const bytes=Buffer.concat(chunks,size);if(!size||crypto.createHash('sha256').update(bytes).digest('hex')!==digest)throw Error('Digest mismatch');
@@ -266,9 +270,23 @@ function createScannerServer({token,socketPath,tmpDir,bodyTimeoutMs=15000,valida
       const version=await scanWithClamd(socketPath,bytes);
       if(cleanupFailed)throw Error('Private temporary storage needs cleanup');
       res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({nonce,sha256:digest,size,contentType,verdict:'clean',complete:true,encrypted:false,truncated:false,limitExceeded:false,...version,pdfPolicy}));
-    }catch(error){if(error?.code==='PRIVATE_CLEANUP_FAILED')cleanupFailed=true;reject(error instanceof RejectedFileError?422:503);}finally{active--;}
+      log('scan.clean',{durationMs:Date.now()-started,size,contentType,engine:version.engine,signatureVersion:version.signatureVersion});
+    }catch(error){
+      if(error?.code==='PRIVATE_CLEANUP_FAILED')cleanupFailed=true;
+      const rejected=error instanceof RejectedFileError;
+      log(rejected?'scan.rejected':'scan.unavailable',{durationMs:Date.now()-started,size:typeof size==='number'?size:undefined,reason:rejected?'file_policy_or_threat':error?.code==='PRIVATE_CLEANUP_FAILED'?'private_cleanup':'engine_or_runtime'});
+      reject(rejected?422:503);
+    }finally{active--;}
   });
 }
 
-if(require.main===module){const server=createScannerServer({token:process.env.CHAT_SCANNER_TOKEN,socketPath:process.env.CLAMD_SOCKET,tmpDir:process.env.CHAT_SCANNER_TMPDIR,pdfEnabled:process.env.CHAT_SCANNER_PASSIVE_PDF==='enabled'});server.requestTimeout=15000;server.headersTimeout=10000;server.listen(Number(process.env.PORT??8787),scannerBindHost());}
+if(require.main===module){
+  const {readScannerToken}=require('./config.cjs');
+  const server=createScannerServer({token:readScannerToken(),socketPath:process.env.CLAMD_SOCKET,tmpDir:process.env.CHAT_SCANNER_TMPDIR,pdfEnabled:process.env.CHAT_SCANNER_PASSIVE_PDF==='enabled',logger:record=>process.stdout.write(JSON.stringify(record)+'\n')});
+  server.requestTimeout=15000;server.headersTimeout=10000;server.keepAliveTimeout=5000;
+  server.listen(Number(process.env.PORT??8787),scannerBindHost());
+  let stopping=false;
+  const stop=()=>{if(stopping)return;stopping=true;const deadline=setTimeout(()=>server.closeAllConnections(),20000);deadline.unref();server.close(()=>clearTimeout(deadline));};
+  process.on('SIGTERM',stop);process.on('SIGINT',stop);
+}
 module.exports={clamdCommand,versionInfo,scanWithClamd,createScannerServer,validateStructure,scannerBindHost};

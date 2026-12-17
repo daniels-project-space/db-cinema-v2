@@ -11,11 +11,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let revision = 'v1:0';
   let rows = [{ slug: 'fixture-owned-a', title: 'Fixture Camera A Sony FX3', category: 'Cameras', image: null, lastModified: 1 }];
   let reads = 0;
+  let discoveryUnavailable = false;
   const mock = http.createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body || '{}');
     const name = String(input.path || '').replace(':', '.');
+    if (name === 'catalog.discovery' && discoveryUnavailable) {
+      response.writeHead(503, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ status: 'error', errorMessage: 'Fixture catalogue directory unavailable' }));
+      return;
+    }
     let value;
     if (name === 'catalog.publicRevision') value = revision;
     else if (name === 'catalog.discovery') { reads++; value = { page: rows, isDone: true, continueCursor: '' }; }
@@ -99,6 +105,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     revision = 'v2:1';
     const policy = await page();
     assert(!policy.includes('Fixture Camera B') && policy.includes('Fixture Camera C'), 'Policy generation also invalidates old cache entries');
+    revision = 'v2:2';
+    discoveryUnavailable = true;
+    const unavailable = await page();
+    assert.match(unavailable, /id="gear-toolbar"/, 'The Gear toolbar is independent of the directory query');
+    assert.doesNotMatch(unavailable, /Fixture catalogue directory unavailable|data-dgst=/, 'An optional discovery failure does not stream a route error');
+    discoveryUnavailable = false;
+    const restored = await page();
+    assert(restored.includes('Fixture Camera C'), 'A subsequent healthy request restores the directory');
     console.log('PASS real Next SSR: shared cache hit, live directory/home/hire revision, removed detail and policy-generation invalidation');
   } finally {
     child.kill('SIGTERM');

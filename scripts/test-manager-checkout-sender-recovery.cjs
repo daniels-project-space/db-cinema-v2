@@ -57,8 +57,18 @@ global.fetch = async (_url, options) => {
   shouldReject = false; now = row.dueAt; await sender.push.handler(context, {});
   now += 61000; shouldReject = true; status = 422;
   for (let attempt = 0; attempt < 12; attempt++) { await sender.push.handler(context, {}); now = row.dueAt; }
-  const permanentSends = sends; now += 7200000; await sender.push.handler(context, {});
-  assert.equal(sends, permanentSends, 'permanent errors stop after 12 attempts and notify the team');
+  const rejectedRevision = row.revision;
+  const rejectedSends = sends;
+  now -= 1;
+  await sender.push.handler(context, {});
+  assert.equal(sends, rejectedSends, 'contract errors back off before another send');
+  now += 1;
+  await sender.push.handler(context, {});
+  assert.equal(sends, rejectedSends + 1, 'contract errors also retry after alerting');
+  assert.equal(row.dueAt - now, 3600000, 'repeated contract errors use hourly backoff');
+  assert.equal((harness.tables.get('admin_notifications') ?? []).length, 2, 'each stalled revision alerts the team once');
+  shouldReject = false; now = row.dueAt; await sender.push.handler(context, {});
+  assert.equal(row.deliveredRevision, rejectedRevision, 'the same revision recovers after the receiver accepts it');
   row.attempts = 0; row.error = undefined; row.dueAt = 0; row.deliveredRevision = undefined;
   const claimed = await state.snapshot.handler(context, { leaseToken: 'first-attempt' });
   assert(claimed); assert.equal(await state.snapshot.handler(context, { leaseToken: 'parallel-attempt' }), null, 'concurrent senders cannot consume the same retry');

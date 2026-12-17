@@ -2,10 +2,15 @@ const assert = require('node:assert/strict');
 const {load, db, put, setMock} = require('./lib/rentalTestHarness.cjs');
 const alerts = [], messages = [], emails = [];
 process.env.ADMIN_TOKEN = 'synthetic-stock-admin';
-setMock('./lib/adminPush', {queueOwnerNotification: async (_ctx, args) => alerts.push(args)});
+setMock('./lib/adminPush', {...load('convex/lib/adminPush.ts'), queueOwnerNotification: async (_ctx, args) => {
+  const existing = alerts.find(row => row.eventKey === args.eventKey);
+  if (!existing) alerts.push(put('admin_notifications', {...args, createdAt: Date.now(), read: false}));
+}});
 setMock('./lib/rentalChat', {postRentalMessage: async (_ctx, args) => messages.push(args)});
 setMock('./lib/rentalAllocation', {assertRentalAllocation: async () => {}});
 const audit = load('convex/swapStockAudit.ts');
+const notifications = load('convex/adminNotifications.ts');
+const manager = load('convex/managerNotifications.ts');
 const fence = load('convex/lib/swapStockFence.ts');
 const account = put('accounts', {email: 'fixture@example.invalid'});
 const booking = put('bookings', {accountId: account._id, status: 'confirmed', paidConfirmedAt:Date.now()-1000, lineItems:[{start:Math.floor(Date.now()/86400000)*86400000+2*86400000,pickupTime:'10:00'}], idVerifyStatus: 'verified', idVerifiedAt: Date.now(), rmv2Revision: 1, rmv2DeliveredRevision: 1, rmv2SyncStatus: 'delivered'});
@@ -27,6 +32,11 @@ const ctx = {db, scheduler: {runAfter: async (_delay, ref, args) => emails.push(
   assert.equal(receipt.stockRisk, true);
   assert.equal(booking.activeItemSwapId, swap._id);
   assert.ok(alerts.some(alert => alert.eventKey.endsWith(':unavailable')));
+  const unavailable = alerts.find(alert => alert.eventKey.endsWith(':unavailable'));
+  assert.ok(await notifications.currentAdminNotification(ctx, unavailable));
+  await db.patch(unavailable._id, {managerStatus: 'queued', managerAttempts: 0, managerDueAt: 0});
+  const claim = await manager.claim.handler(ctx, {notificationId: unavailable._id});
+  assert.ok(claim?.generation);
   await assert.rejects(() => fence.assertSwapStockReconciled(ctx, booking._id), /stock reconciliation/);
   assert.equal(messages.length, 0);
   receipt.auditDueAt = Date.now() - 1;
@@ -39,6 +49,11 @@ const ctx = {db, scheduler: {runAfter: async (_delay, ref, args) => emails.push(
   await audit.record.handler(ctx, {id: receipt._id, token: 'unproven', result: {status: 'confirmed', result: {stockRisk: false}}});
   assert.equal(booking.activeItemSwapId, swap._id, 'A stock check cannot clear the fence without Didit approval provenance');
   assert.equal(receipt.stockRisk, true, 'A booking eligibility block remains visible in the stock-review queue');
+  const eligibility = alerts.find(alert => alert.eventKey.endsWith(':eligibility'));
+  assert.ok(await notifications.currentAdminNotification(ctx, eligibility), 'A valid stock response alone does not clear an eligibility block');
+  const acknowledgement = put('admin_notifications', {eventKey: `swap-acknowledgement-review:${swap._id}`,
+    kind: 'checkout_failure', accountId: account._id, bookingId: booking._id, createdAt: Date.now(), read: false});
+  assert.ok(await notifications.currentAdminNotification(ctx, acknowledgement), 'Manager acknowledgement alone does not clear the alert');
   assert.equal((await audit.manualCheckResult.handler(ctx,{id:receipt._id,bookingId:booking._id})).status,'review','A blocked booking is not reported as cleared');
   assert.equal((await audit.conflicts.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:booking._id})).some(row=>row.id===receipt._id),true,'The admin can still see the blocked receipt');
   assert.equal(messages.length, 0);
@@ -58,6 +73,14 @@ const ctx = {db, scheduler: {runAfter: async (_delay, ref, args) => emails.push(
   assert.equal(receipt.stockRisk, false);
   assert.equal(receipt.auditAttempts, 0);
   assert.equal(booking.activeItemSwapId, undefined);
+  assert.equal(await notifications.currentAdminNotification(ctx, unavailable), null, 'The completed audit clears the earlier availability alert');
+  assert.equal(await notifications.currentAdminNotification(ctx, eligibility), null, 'Recovery clears the eligibility alert');
+  assert.equal(await notifications.currentAdminNotification(ctx, acknowledgement), null, 'The exact recovered confirmation retires the acknowledgement alert');
+  assert.equal(await manager.beforeDelivery.handler(ctx, {notificationId: unavailable._id, generation: claim.generation}), null,
+    'Recovery after claim skips the obsolete Manager send');
+  await db.patch(receipt._id, {stockRisk: true});
+  assert.ok(await notifications.currentAdminNotification(ctx, unavailable), 'A newly recorded risk remains reviewable');
+  await db.patch(receipt._id, {stockRisk: false});
   await fence.assertSwapStockReconciled(ctx, booking._id);
   assert.equal(messages.length, 1);
   assert.equal(emails.length, 1);

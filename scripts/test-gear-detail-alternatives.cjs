@@ -118,7 +118,7 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     tsconfig: path.join(root, "tsconfig.json"),
     plugins: [{ name: "gear-detail-alternatives-fixture", setup(build) {
       const aliases = new Map([
-        ["convex/react", `const client=window.__fixtureConvex||(window.__fixtureConvex={query:async(ref,args)=>{window.__queryArgs=args;const index=window.__replacementQueryIndex++;if(['?replace-later','?replace-partial-later','?replace-partial-overlap'].includes(location.search)){const wire=await fetch('/fixture-replacements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});if(!wire.ok)throw Error('Local fixture request failed');return wire.json()}let value=window.__replacementResponses[Math.min(index,window.__replacementResponses.length-1)];if(value.status==='ready'){const source=args.items.find(item=>item.key===args.sourceKey);value={...value,keys:args.items.filter(item=>item.listingId===source.listingId&&item.start===source.start&&item.end===source.end&&item.pickupTime===source.pickupTime&&item.returnTime===source.returnTime).map(item=>item.key)}}if(window.__delayNextResponse){window.__delayNextResponse=false;return new Promise(resolve=>window.__releaseQuery=()=>resolve(value))}return value}});export const useConvex=()=>client`],
+        ["convex/react", `const client=window.__fixtureConvex||(window.__fixtureConvex={query:async(ref,args)=>{window.__queryArgs=args;const index=window.__replacementQueryIndex++;if(['?replace-later','?replace-partial-later','?replace-partial-overlap'].includes(location.search)){const wire=await fetch('/fixture-replacements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});if(!wire.ok)throw Error('Local fixture request failed');return wire.json()}let value=window.__replacementResponses[Math.min(index,window.__replacementResponses.length-1)];if(value.status==='ready'){const source=args.items.find(item=>item.key===args.sourceKey);value={...value,keys:args.items.filter(item=>item.listingId===source.listingId&&item.start===source.start&&item.end===source.end&&item.pickupTime===source.pickupTime&&item.returnTime===source.returnTime).map(item=>item.key)}}if(window.__delayNextResponse){window.__delayNextResponse=false;return new Promise(resolve=>window.__releaseQuery=()=>resolve(value))}return value}});export const useConvex=()=>client;export const useAction=ref=>async args=>{window.__refreshRequest={ref,args};return{checkedAt:Date.now(),available:false,otherUnconfirmedIndices:[]}}`],
         ["@cvx/_generated/api", `const path=a=>new Proxy({}, {get:(_,b)=>a+'.'+String(b)});export const api=new Proxy({}, {get:(_,a)=>path(String(a))})`],
         ["@/components/SmartImage", `import React from'react';export function SmartImage({src,alt,...props}){return <img src={src} alt={alt} {...props}/>} `],
         ["@/components/cart/CartProvider", `import React,{useState}from'react';export function useCart(){const[items,setItems]=useState(window.__initialCart);window.__cartItems=items;window.__externalCartUpdate=next=>setItems(()=>{window.__cartItems=next;return next});return{items,addManyAsync:async incoming=>{setItems(current=>{const next=[...current,...incoming.map((item,index)=>({...item,key:'alternative-'+(current.length+index)}))];window.__cartItems=next;return next});return true},switchSetAsync:async (expected,keys,replacements)=>setItems(current=>{if(JSON.stringify(current)!==expected)throw Error('Kit changed');const next=[...current.filter(item=>!keys.includes(item.key)),...replacements.map((item,index)=>({...item,key:'switched-'+index}))];window.__cartItems=next;return next})}}`],
@@ -197,6 +197,10 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
       assert.equal(await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives] a[href=\"/contact\"]')"), false);
       await browser.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Check again'))?.click()");
       for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=add-available-alternative]')"); attempt++) await wait(40);
+      const refreshRequest = await browser.evaluate("window.__refreshRequest");
+      assert.equal(refreshRequest?.ref, "sync.refreshCartDurationStock", "Check again requests a foreground stock refresh");
+      assert.equal(refreshRequest.args.items[refreshRequest.args.lineIndex].listingId, String(source._id), "Refresh checks the selected listing and dates");
+
       await browser.evaluate("document.querySelector('[data-testid=add-available-alternative]').click()");
       for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.__cartItems?.length"); attempt++) await wait(40);
       const after = await browser.evaluate(`(()=>({items:window.__cartItems,added:document.querySelector('[data-testid=alternative-added]')?.innerText,requested:window.__queryArgs?.items?.at(-1)}))()`);
@@ -234,11 +238,11 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=kit-coverage]')"); attempt++) await wait(40);
     const partial = await browser.evaluate(`(() => {
       const panel = document.querySelector('[data-testid=gear-detail-alternatives]');
-      return {text: panel.innerText, href: [...panel.querySelectorAll('a')].find(link => link.innerText === 'View gear')?.getAttribute('href'), items: window.__cartItems, buttons: [...panel.querySelectorAll('button')].map(button => button.innerText), fits: document.documentElement.scrollWidth <= innerWidth};
+      return {text: panel.innerText, href: [...panel.querySelectorAll('a')].find(link => link.innerText === 'Check dates')?.getAttribute('href'), items: window.__cartItems, buttons: [...panel.querySelectorAll('button')].map(button => button.innerText), fits: document.documentElement.scrollWidth <= innerWidth};
     })()`);
     assert.match(partial.text, /Available separately/);
     assert.match(partial.text, /A complete replacement kit still needs a check/);
-    assert.equal(partial.href, `/gear/${candidate.slug}`);
+    assert.equal(partial.href, `/gear/${candidate.slug}?start=2030-02-01&end=2030-02-03#rental-booking-panel`, "An independent alternative preserves the selected dates from the listing too");
     assert(!partial.buttons.some(text => /^(Add|Replace)/.test(text)), "an incomplete recommendation cannot replace a kit");
     assert.equal(partial.items[0].key, "source-in-cart", "the original cart line remains intact");
     assert(partial.fits, "partial cards fit narrow viewports");
@@ -345,6 +349,30 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     const dateRace = await browser.evaluate("({items:window.__cartItems,copy:document.body.innerText})");
     assert.equal(dateRace.items.length, 0, "a changed date selection prevents adding an option quoted for the old dates");
     assert.match(dateRace.copy, /Your selected dates changed/);
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?race` });
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
+    await browser.evaluate(`(() => {
+      const setTimeoutOriginal = window.setTimeout.bind(window);
+      window.setTimeout = (callback, delay, ...args) => setTimeoutOriginal(callback, delay === 20000 ? 150 : delay, ...args);
+    })()`);
+    await browser.evaluate("window.__delayNextResponse=true");
+    await selectDates(1, 1);
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('Retry check')"); attempt++) await wait(20);
+    assert.match(await browser.evaluate("document.body.innerText"), /Couldn’t check these dates/);
+    await browser.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Retry check')?.click()");
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=add-available-alternative]')"); attempt++) await wait(20);
+    assert(await browser.evaluate("!!document.querySelector('[data-testid=add-available-alternative]')"), "a stalled listing lookup can be retried");
+    await browser.evaluate("window.__delayNextResponse=true;document.querySelector('[data-testid=add-available-alternative]').click()");
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("document.body.innerText.includes('Retry check')"); attempt++) await wait(20);
+    assert.match(await browser.evaluate("document.body.innerText"), /Couldn’t add this alternative|couldn’t check that alternative/i);
+    await browser.evaluate("window.__releaseQuery()");
+    await wait(100);
+    assert.equal(await browser.evaluate("window.__cartItems.length"), 0, "a late response after the deadline never adds gear");
+    await browser.evaluate("[...document.querySelectorAll('button')].find(button=>button.textContent.trim()==='Retry check')?.click()");
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=add-available-alternative]')"); attempt++) await wait(20);
+    await browser.evaluate("document.querySelector('[data-testid=add-available-alternative]').click()");
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.__cartItems.length === 1"); attempt++) await wait(20);
+    assert.equal(await browser.evaluate("window.__cartItems.length"), 1, "retry checks current stock and adds the option once");
     await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?replace` });
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!document.querySelector('[data-testid=gear-detail-alternatives]')"); attempt++) await wait(40);
     await selectDates();

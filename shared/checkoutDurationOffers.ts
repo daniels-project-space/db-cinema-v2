@@ -7,10 +7,11 @@ export function checkoutDurationUpsellDays(days: number, extendedDays: number | 
 export function checkoutDurationNudgeDays(
   eligibleDays: 3 | 7 | null,
   canQuote: boolean,
+  baselineQuoteReady: boolean,
   hasPreview: boolean,
   busy: boolean,
   hasError: boolean,
 ): 3 | 7 | null {
-  if (!canQuote || hasPreview || busy || hasError) return null;
+  if (!canQuote || !baselineQuoteReady || hasPreview || busy || hasError) return null;
   return eligibleDays;
 }

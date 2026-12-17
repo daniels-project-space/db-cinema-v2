@@ -4,15 +4,17 @@ const Module = require('node:module');
 const fixture = path.join(__dirname, 'test-checkout-visual-browser.cjs');
 let source = fs.readFileSync(fixture, 'utf8');
 function replace(before, after) { if (!source.includes(before)) throw Error(`Checkout fixture changed: ${before}`); source = source.replace(before, after); }
-replace('@/components/cart/ReplacementSets":`export function ReplacementSets({item}){return <div data-testid="replacement-group">{item.title}</div>}`', '@/components/cart/ReplacementSets":`export {ReplacementSets} from "@actual/replacement"`');
+const replacementStub = source.match(/^ "@\/components\/cart\/ReplacementSets":.*,$/m)?.[0];
+if (!replacementStub) throw Error('Checkout replacement fixture stub is missing');
+replace(replacementStub, ' "@/components/cart/ReplacementSets":`export {ReplacementSets} from "@actual/replacement"`,');
 replace('@/components/SmartImage":`export function SmartImage({src,alt,...props}){return <img src={src} alt={alt} {...props}/ >}`'.replace('/ >','/>'), '@/components/SmartImage":`export {SmartImage} from "@actual/smart-image"`');
 replace("build.onResolve({filter:/^@actual\\/checkout-status$/}", "build.onResolve({filter:/^@actual\\/replacement$/},()=>({path:path.join(root,'src/components/cart/ReplacementSets.tsx')}));\n  build.onResolve({filter:/^@actual\\/smart-image$/},()=>({path:path.join(root,'src/components/SmartImage.tsx')}));\n  build.onResolve({filter:/^@actual\\/checkout-status$/}");
 replace('query:async()=>null', 'query:async(ref,args)=>window.__query(ref,args)');
 replace(':[{...item},{...lens}];window.__cartLines', ':[{...item},{...item,key:"duplicate-camera"}];window.__cartLines');
 replace('lineAvailability:items.map(()=>({ok:!unavailable}))', 'lineAvailability:items.map((_,index)=>({ok:index===0}))');
-replace("window.__query=(ref,args)=>ref==='settings.get'?", "window.__query=(ref,args)=>ref==='cartReplacements.sets'?{status:'ready',keys:window.__cartLines.map(line=>line.key),requested:2,originalTotal:400,options:[{id:'alternative',total:410,items:[{listingId:'alternative',slug:'alternative',title:'Replacement camera',heroImage:null,days:2,perDay:205,total:410,deposit:0}]}],singles:[]}:ref==='settings.get'?");
+replace("if(ref!=='rentalRequests.checkoutOverlap')return fixtureQuery(ref,args);", "if(ref==='cartReplacements.sets')return {status:'ready',keys:window.__cartLines.map(line=>line.key),requested:2,originalTotal:400,options:[{id:'alternative',total:410,items:[{listingId:'alternative',slug:'alternative',title:'Replacement camera',heroImage:'/fixture/sony-24-70mm-lens.jpg',days:2,perDay:205,total:410,deposit:0}]}],singles:[]};if(ref!=='rentalRequests.checkoutOverlap')return fixtureQuery(ref,args);");
 const ready = "  await until(`!!document.querySelector('[data-testid=\"checkout-pay-button\"]')`,'Checkout page renders');";
-replace(ready, `  await browser.cmd('Page.navigate',{url:\`http://127.0.0.1:\${server.address().port}/checkout\`});\n` + ready + `
+replace(ready, `  await browser.cmd('Page.navigate',{url:\`http://127.0.0.1:\${server.address().port}/checkout?account=existing&owned-photo\`});\n` + ready + `
   await browser.evaluate(\`(() => {
     for (const [id, value] of Object.entries({
       'co-email':'renter@example.invalid', 'co-name':'Test Renter', 'co-phone':'07123456789',
@@ -25,7 +27,7 @@ replace(ready, `  await browser.cmd('Page.navigate',{url:\`http://127.0.0.1:\${s
   })()\`);
   await until(\`!document.querySelector('[data-testid="checkout-step-continue-01"]').disabled\`,'Valid details enable Fulfilment');
   await browser.evaluate(\`document.querySelector('[data-testid="checkout-step-continue-01"]').click()\`);
-  await until(\`!!document.querySelector('[data-testid="checkout-item-replacements"] button.btn-primary')\`,'A later unavailable duplicate still renders the group leader replacement');
+  await until(\`!!document.querySelector('[data-testid="checkout-item-replacements"] [data-testid=replacement-apply]')\`,'A later unavailable duplicate still renders the group leader replacement');
   assert.equal(await browser.evaluate(\`document.querySelectorAll('[data-testid="checkout-item-replacements"] section[aria-busy]').length\`),1,'One quantity-aware panel covers the duplicate group');
   assert.equal(await browser.evaluate(\`document.querySelector('[data-testid="checkout-pay-button"]').disabled\`),true,'The unconfirmed replacement does not bypass checkout stock validation');
   for (const device of [{name:'mobile',width:390,height:844,mobile:true},{name:'desktop',width:1440,height:1000,mobile:false}]) {

@@ -24,6 +24,9 @@ process.env.ADMIN_TOKEN = 'ownership-test';
 (async () => {
   const scheduled = [];
   const ctx = { db, storage:{delete:async()=>{}},scheduler: { runAfter: async (_delay, ref, args) => scheduled.push({ ref, args }) } };
+  // Account creation fails closed until the normalized email index migration
+  // is complete. Seed that ready state before the test's first paid booking.
+  put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
   const booking = put('bookings', { status: 'pending_payment', guestEmail: 'late-account@example.invalid', guestName: 'Rental customer', agreementName:'Rental Customer', diditSessionId: 'pre-account-session' });
   const signedAt=attachAcceptedAccountTerms(booking);
   await archive.queueVerificationArchive(ctx, booking);
@@ -101,7 +104,6 @@ process.env.ADMIN_TOKEN = 'ownership-test';
   await linkVerificationCopies(ctx, closed._id, account._id);
   assert.equal(removed.accountId, account._id, 'Deleted audit metadata can acquire its permanent owner');
   assert.equal(removed.status, 'deleted'); assert.equal(removed.deletedAt, removedAt, 'Ownership repair cannot restart retention or resurrect deleted bytes');
-  put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
   const existing = put('accounts',{email:'existing-owner@example.invalid',normalizedEmail:'existing-owner@example.invalid',emailVerifiedAt:Date.now()-1000,emailVerificationRequired:false,name:'Existing Owner'});
   const guest = put('bookings',{status:'pending_verification',verificationProvider:'didit',checkoutPaidAt:Date.now(),accountAccessRequired:true,guestEmail:existing.email,checkoutRecipientEmail:existing.email,paidCheckoutRecipientEmail:existing.email,stripeCheckoutSessionId:'cs_fixture',stripePaymentIntentId:'pi_fixture',checkoutExpectedAmountPence:100,checkoutPaymentAmountPence:100,checkoutPaymentCurrency:'GBP',checkoutPaymentStatus:'paid',agreementName:'Existing Owner'});
   const guestArchive = put('verification_archives',{bookingId:guest._id,sessionId:'guest-session',status:'pending',attempts:0});

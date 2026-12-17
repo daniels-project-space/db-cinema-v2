@@ -3,10 +3,12 @@ import Stripe from "stripe";
 import { createHash } from "node:crypto";
 import { extensionCardDuePence, extensionFundingSnapshot } from "../shared/extensionFunding";
 import { extensionDecisionSnapshot } from "../shared/extensionDecisionSnapshot";
+import { extensionPaymentNeedsReview } from "../shared/extensionPaymentReview";
 import { action, internalAction } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { v } from "convex/values";
 import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
+import { sendSharedStockRequest, type StockRequest } from "./lib/sharedStockTransport";
 
 function stripe() {
   if (!process.env.STRIPE_SECRET_KEY) throw Error("Stripe is not configured.");
@@ -17,9 +19,86 @@ function paymentGate() {
 }
 
 function stripeCheckoutUrl(value: unknown, sessionId: string) {
-  const url = approvedStripeCheckoutUrl(value);
-  if (!url || new URL(url).pathname !== `/c/pay/${sessionId}`) throw Error("This payment link is unavailable. Ask the team for help.");
+  const url = approvedStripeCheckoutUrl(value, sessionId);
+  if (!url) throw Error("This payment link is unavailable. Ask the team for help.");
   return url;
+}
+
+async function sendExtensionStock(request: StockRequest) {
+  const result = await sendSharedStockRequest(request, {
+    enabled: process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL === "true",
+    managerUrl: process.env.RMV2_WEBHOOK_URL, secret: process.env.SHARED_STOCK_WEBSITE_SECRET,
+  });
+  if (result.status !== "confirmed") {
+    if (result.status === "capacity_conflict") throw Error("The extension stock is no longer available. The original return stays in place.");
+    throw Error("Rental Manager is still checking the extension stock. The original return stays in place.");
+  }
+  return result.result;
+}
+
+async function bindExtensionStock(ctx: any, request: any, sessionId: string) {
+  if (!request.managerExtensionStock) return;
+  const { fingerprint, requestJson } = request.managerExtensionStock;
+  if (!fingerprint) throw Error("Rental Manager has not confirmed the extension stock.");
+  const result = await sendExtensionStock({
+    operation: "bindExtensionPayment", args: { requestId: JSON.parse(requestJson).args.requestId, fingerprint, sessionId },
+  });
+  await ctx.runMutation(internal.rentalExtensions.recordManagerExtensionReservation, { requestId: request._id, result, sessionId });
+}
+
+async function applyExtension(ctx: any, args: { requestId: any; amountPence: number; sessionId?: string; paymentIntentId?: string; approvedZero?: boolean }) {
+  const result = await ctx.runMutation(internal.rentalExtensions.applyPaid, args);
+  if (!result?.needsManager) return result;
+  const url = new URL(process.env.RMV2_WEBHOOK_URL ?? "");
+  const secret = process.env.RMV2_WEBHOOK_SECRET;
+  if (url.protocol !== "https:" || !/^[a-z0-9-]+\.convex\.site$/.test(url.hostname) || url.port || url.username || url.password ||
+      url.pathname !== "/dbcinema/booking-sync" || url.search || url.hash || !secret)
+    throw Error("Rental Manager extension settlement is unavailable.");
+  const response = await fetch(url, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+    headers: { "content-type": "application/json", "x-dbcinema-sync-token": secret }, body: result.managerBody,
+  });
+  if (!response.ok) throw Error("Rental Manager extension settlement is pending.");
+  const raw = await response.text();
+  if (raw.length > 16384) throw Error("Invalid Rental Manager extension acknowledgement.");
+  return ctx.runMutation(internal.rentalExtensions.applyPaid, { ...args, managerReceipt: JSON.parse(raw) });
+}
+
+async function releaseExtensionStock(request: any, evidence: Extract<StockRequest, { operation: "releaseExtension" }>["args"]["evidence"]) {
+  if (!request?.managerExtensionStock) return {};
+  const { fingerprint, requestJson } = request.managerExtensionStock;
+  if (!fingerprint) throw Error("The Rental Manager stock reservation needs reconciliation before closing.");
+  const managerRelease = await sendExtensionStock({ operation: "releaseExtension",
+    args: { requestId: JSON.parse(requestJson).args.requestId, fingerprint, evidence } });
+  return { managerRelease };
+}
+
+async function assertExpiredUnpaidIntent(session: Stripe.Checkout.Session, requestId: string, due: number) {
+  const intentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+  if (!intentId) return;
+  const intent = await stripe().paymentIntents.retrieve(intentId);
+  if (intent.id !== intentId || intent.status !== "canceled" || intent.amount_received !== 0 ||
+      intent.currency !== "gbp" || intent.amount !== due || intent.metadata?.changeRequestId !== requestId)
+    throw Error("The extension payment outcome is still unresolved.");
+}
+
+async function expiredExtensionStock(request: any, session: Stripe.Checkout.Session) {
+  const due = request ? extensionCardDuePence(request) : null;
+  if (!request || due === null || session.id !== request.stripePaymentLinkId || session.status !== "expired" || session.payment_status !== "unpaid" ||
+      !matchesExtensionCheckout(session, request, String(request._id), due))
+    throw Error("Stripe has not confirmed the extension link is expired and unpaid.");
+  await assertExpiredUnpaidIntent(session, String(request._id), due);
+  return {
+    expiredSession: { id: session.id, amountPence: due },
+    ...await releaseExtensionStock(request, { kind: "expired_unpaid", sessionId: session.id, sessionStatus: "expired", paymentStatus: "unpaid" }),
+  };
+}
+
+function refundedExtensionStock(request: any, refund: Stripe.Refund, paymentIntentId: string) {
+  if (request.managerExtensionStock && (refund.status !== "succeeded" || !request.stripePaymentLinkId ||
+      !matchesRefund(refund, { ...request, paymentIntentId }))) throw Error("Stripe has not confirmed the exact extension refund.");
+  return releaseExtensionStock(request, { kind: "refunded", sessionId: request.stripePaymentLinkId,
+    paymentIntentId, refundId: refund.id, refundStatus: "succeeded", amountPence: refund.amount, currency: "GBP" });
 }
 
 function matchesExtensionCheckout(session: Stripe.Checkout.Session, request: any, requestId: string, cardDuePence: number) {
@@ -28,6 +107,12 @@ function matchesExtensionCheckout(session: Stripe.Checkout.Session, request: any
   const fundingMatches = metadata?.cardDuePence === String(cardDuePence) && metadata?.creditAppliedPence === String(request.creditAppliedPence ?? 0) ||
     legacyCardOnly && metadata?.cardDuePence === undefined && metadata?.creditAppliedPence === undefined;
   return session.mode === "payment" && session.currency === "gbp" && session.amount_total === cardDuePence && metadata?.changeRequestId === String(requestId) && fundingMatches;
+}
+
+function extensionIntentMatchesCheckoutFunding(intent: Stripe.PaymentIntent, session: Stripe.Checkout.Session) {
+  const metadata = session.metadata;
+  return intent.metadata.cardDuePence === metadata?.cardDuePence &&
+    intent.metadata.creditAppliedPence === metadata?.creditAppliedPence;
 }
 
 function matchesRefund(refund: Stripe.Refund, request: any) {
@@ -52,7 +137,7 @@ async function refundUnapplied(ctx: any, request: any, session: Stripe.Checkout.
     refund = await stripe().refunds.create({ payment_intent: intent.id, ...(attempt.exactAmount ? { amount:intent.amount_received } : {}), metadata: { extensionRequestId: id } }, { idempotencyKey: `dbc-closed-extension-${id}` });
     if (!matchesRefund(refund, { paymentIntentId:intent.id, refundExpectedPence:intent.amount_received })) throw Error("Stripe returned an unexpected extension refund.");
     await ctx.runMutation(internal.rentalExtensions.close, { requestId:id, refundId:refund.id, paymentIntentId:intent.id, refundPending:true });
-    if (refund.status === "succeeded") await ctx.runMutation(internal.rentalExtensions.close, { requestId:id, refundId:refund.id, paymentIntentId:intent.id, expectedRefundId:refund.id, refundEvidence:refundEvidence(refund,intent.id) });
+    if (refund.status === "succeeded") await ctx.runMutation(internal.rentalExtensions.close, { requestId:id, refundId:refund.id, paymentIntentId:intent.id, expectedRefundId:refund.id, refundEvidence:refundEvidence(refund,intent.id), ...await refundedExtensionStock(request, refund, intent.id) });
     else if (["failed", "canceled", "requires_action"].includes(refund.status ?? "")) await ctx.runMutation(internal.rentalExtensions.refundAttention, { requestId:id, refundId:refund.id, paymentIntentId:intent.id });
   } catch (error) {
     try { await ctx.runMutation(internal.rentalExtensions.refundCreationAttention, { requestId:id, sessionId:session.id }); }
@@ -72,7 +157,8 @@ async function retireInvalidatedSession(ctx: any, requestId: any, session: Strip
   if (session.id !== originalSessionId) throw Error("The extension payment needs review.");
   if (session.payment_status === "paid") { await fulfill(ctx, session); return; }
   if (session.status !== "expired" || session.payment_status !== "unpaid") throw Error("The extension payment is still processing or needs review.");
-  await ctx.runMutation(internal.rentalExtensions.close, { requestId });
+  const latest = (await ctx.runQuery(internal.rentalExtensions.context, { requestId }))?.request;
+  await ctx.runMutation(internal.rentalExtensions.close, { requestId, ...await expiredExtensionStock(latest, session) });
 }
 
 async function ensureSession(ctx: any, requestId: any, reason: string, approvedReturnTime?: string, expectedDecisionSnapshot?: string) {
@@ -87,17 +173,23 @@ async function ensureSession(ctx: any, requestId: any, reason: string, approvedR
   if (initialCardDuePence === null) throw Error("The extension payment allocation is invalid.");
   if (initialCardDuePence > 0) paymentGate();
 
-  const r: any = await ctx.runMutation(internal.rentalExtensions.prepare, { requestId, reason, expectedDecisionSnapshot: decisionSnapshot, ...(approvedReturnTime ? { approvedReturnTime } : {}) });
+  let r: any = await ctx.runMutation(internal.rentalExtensions.prepare, { requestId, reason, expectedDecisionSnapshot: decisionSnapshot, ...(approvedReturnTime ? { approvedReturnTime } : {}) });
   if (r.status === "expired") throw Error("This account-credit extension request expired. Ask the team for a fresh quote.");
   if (r.status === "applied") return { applied: true };
   if (!["approved", "awaiting_payment"].includes(r.status)) throw Error("This extension request is no longer awaiting approval.");
   const cardDuePence=extensionCardDuePence(r);
   if(cardDuePence===null)throw Error("The extension payment allocation is invalid.");
+  if (r.managerExtensionStock && !r.managerExtensionStock.fingerprint) {
+    const result = await sendExtensionStock(JSON.parse(r.managerExtensionStock.requestJson));
+    await ctx.runMutation(internal.rentalExtensions.recordManagerExtensionReservation, { requestId, result });
+    r = (await ctx.runQuery(internal.rentalExtensions.context, { requestId }))?.request;
+    if (!r?.managerExtensionStock?.fingerprint) throw Error("The extension reservation could not be recorded.");
+  }
   if (cardDuePence === 0) {
     if (r.stripePaymentLinkId || r.paymentLinkUrl) throw Error("This zero-balance extension has an older payment session and needs reconciliation.");
-    const settled = await ctx.runMutation(internal.rentalExtensions.applyPaid, { requestId, amountPence: 0, approvedZero: true });
+    const settled = await applyExtension(ctx, { requestId, amountPence: 0, approvedZero: true });
     if (!settled?.ok) {
-      if (settled?.closed) await ctx.runMutation(internal.rentalExtensions.close, { requestId });
+      if (settled?.closed) await ctx.runMutation(internal.rentalExtensions.close, { requestId, ...await releaseExtensionStock(r, { kind: "zero_card_aborted" }) });
       throw Error("The approved zero-balance extension could not be applied. Refresh availability and review the request again.");
     }
     return { applied: true, zeroAmount: true,accountCredit:r.creditAppliedPence??0 };
@@ -108,6 +200,18 @@ async function ensureSession(ctx: any, requestId: any, reason: string, approvedR
     const existing = await stripe().checkout.sessions.retrieve(r.stripePaymentLinkId);
     if (existing.id !== r.stripePaymentLinkId || !matchesExtensionCheckout(existing, r, String(requestId), cardDuePence)) throw Error("The extension payment session does not match its approval.");
     if (r.ownershipInvalidatedAt) { await retireInvalidatedSession(ctx, requestId, existing); throw Error("The rental ownership changed. Ask the current renter for a new request."); }
+    const current = await ctx.runQuery(internal.rentalExtensions.context, { requestId });
+    if (!current || current.request.stripePaymentLinkId !== existing.id ||
+        extensionDecisionSnapshot(current.request) !== extensionDecisionSnapshot(r))
+      throw Error("The extension request changed. Refresh the rental before continuing.");
+    if (current.paymentQuoteStale) {
+      await retireInvalidatedSession(ctx, requestId, existing);
+      throw Error("The rental changed. Ask the team for a new quote.");
+    }
+    if (typeof current.request.expiresAt === "number" && current.request.expiresAt <= Date.now()) {
+      await retireInvalidatedSession(ctx, requestId, existing);
+      return { expired: true };
+    }
     if (existing.status === "open") stripeCheckoutUrl(existing.url, existing.id);
     return existing;
   }
@@ -175,6 +279,7 @@ async function ensureSession(ctx: any, requestId: any, reason: string, approvedR
         return result.closed ? { expired: true } : { applied: true };
       }
       if (found.status !== "open") throw Error("The extension payment needs reconciliation before continuing.");
+      await bindExtensionStock(ctx, r, found.id);
       const binding = await ctx.runMutation(internal.rentalExtensions.bindPayment, { requestId, sessionId: found.id, url: stripeCheckoutUrl(found.url, found.id) });
       if (binding?.ownershipInvalidated) { await retireInvalidatedSession(ctx, requestId, found); throw Error("The rental ownership changed. Ask the current renter for a new request."); }
       return found;
@@ -200,6 +305,7 @@ async function ensureSession(ctx: any, requestId: any, reason: string, approvedR
   if (session.status !== "open" || session.payment_status !== "unpaid" || !matchesExtensionCheckout(session, r, String(requestId), cardDuePence))
     throw Error("The extension payment session does not match its approval. The payment link was not sent; the team must check it.");
   const checkoutUrl = stripeCheckoutUrl(session.url, session.id);
+  await bindExtensionStock(ctx, r, session.id);
   const binding = await ctx.runMutation(internal.rentalExtensions.bindPayment, { requestId, sessionId: session.id, url: checkoutUrl });
   if (binding?.ownershipInvalidated) { await retireInvalidatedSession(ctx, requestId, session); throw Error("The rental or extension changed before the payment link was ready. Ask for a new quote."); }
   return session;
@@ -244,12 +350,14 @@ export const sendLateOffer = action({
 
 export const acceptLateAndPay = action({
   args: { token:v.string(), requestId:v.id("booking_change_requests"), expectedFingerprint:v.string() },
-  handler: async (ctx, args): Promise<{ url:string }> => {
+  handler: async (ctx, args): Promise<{ url:string } | { paymentReviewRequired:true }> => {
     if (process.env.RENTAL_LATE_EXTENSION_ENABLED !== "true") throw Error("Late-extension payments are not enabled yet.");
     paymentGate();
-    await ctx.runMutation(api.rentalExtensions.acceptAdminLateOffer, { ...args, accepted:true });
+    const acceptance = await ctx.runMutation(api.rentalExtensions.acceptAdminLateOffer, { ...args, accepted:true });
+    if (acceptance.paymentReviewRequired) return { paymentReviewRequired:true };
     const state:any = await ctx.runQuery(internal.rentalExtensions.context, { requestId:args.requestId });
     if (!state?.request?.adminLateTerms) throw Error("This offer is unavailable.");
+    if (extensionPaymentNeedsReview(state.request)) return { paymentReviewRequired:true };
     const session:any = await ensureSession(ctx, args.requestId, state.request.approvalReason);
     if (session.status !== "open" || !session.url) throw Error("This payment link is no longer available. Ask the team for help.");
     return { url:stripeCheckoutUrl(session.url, session.id) };
@@ -267,7 +375,7 @@ export const withdraw = action({
     const due=extensionCardDuePence(r);
     if(due===null)throw Error("The extension payment allocation needs review before withdrawal.");
     if (due === 0) {
-      await ctx.runMutation(internal.rentalExtensions.close, { requestId, withdrawn: true, zeroBalanceWithdrawal: true });
+      await ctx.runMutation(internal.rentalExtensions.close, { requestId, withdrawn: true, zeroBalanceWithdrawal: true, ...await releaseExtensionStock(r, { kind: "zero_card_aborted" }) });
       return { ok: true };
     }
     // Recover a lost create response before closing, so a payable link cannot survive withdrawal.
@@ -276,7 +384,7 @@ export const withdraw = action({
     if (session.status === "open") session = await stripe().checkout.sessions.expire(session.id);
     if (session.payment_status === "paid") { await fulfill(ctx, session); throw Error("This extension was paid. Refresh the rental and use its refund control."); }
     if (session.status !== "expired" || session.payment_status !== "unpaid" || session.id !== r.stripePaymentLinkId || !matchesExtensionCheckout(session, r, String(requestId), due)) throw Error("The extension payment is processing or needs review. Wait for Stripe's result before withdrawing.");
-    await ctx.runMutation(internal.rentalExtensions.close, { requestId, withdrawn: true });
+    await ctx.runMutation(internal.rentalExtensions.close, { requestId, withdrawn: true, ...await expiredExtensionStock(r, session) });
     return { ok: true };
   },
 });
@@ -311,7 +419,7 @@ async function fulfill(ctx: any, session: Stripe.Checkout.Session) {
   const intent = await stripe().paymentIntents.retrieve(intentId);
   if (intent.id !== intentId || intent.status !== "succeeded" || intent.currency !== "gbp" || !Number.isSafeInteger(session.amount_total) || (session.amount_total ?? 0) <= 0 || intent.amount_received !== session.amount_total || intent.metadata.changeRequestId !== id) throw Error("Extension payment has not been confirmed by Stripe.");
   if (!recoverUnbound && session.id !== r.stripePaymentLinkId) {
-    if (matchesExtensionCheckout(session, r, String(id), cardDuePence) && metadataMatches(intent.metadata) && intent.metadata.cardDuePence === session.metadata?.cardDuePence && intent.metadata.creditAppliedPence === session.metadata?.creditAppliedPence) {
+    if (matchesExtensionCheckout(session, r, String(id), cardDuePence) && metadataMatches(intent.metadata) && extensionIntentMatchesCheckoutFunding(intent, session)) {
       await ctx.runMutation(internal.rentalExtensions.duplicatePaymentAttention, { requestId:id, sessionId:session.id });
     }
     throw Error("Extension session does not match its approved quote.");
@@ -326,14 +434,17 @@ async function fulfill(ctx: any, session: Stripe.Checkout.Session) {
     await ctx.runMutation(internal.rentalExtensions.settlementAttention, { requestId:id, sessionId:session.id });
     throw Error("Extension session does not match its approved quote.");
   }
-  if (!metadataMatches(intent.metadata) || intent.metadata.cardDuePence !== session.metadata?.cardDuePence || intent.metadata.creditAppliedPence !== session.metadata?.creditAppliedPence) {
+  if (!metadataMatches(intent.metadata) || !extensionIntentMatchesCheckoutFunding(intent, session)) {
     await ctx.runMutation(internal.rentalExtensions.settlementAttention, { requestId:id, sessionId:session.id });
     throw Error("Extension payment has not been confirmed by Stripe.");
   }
-  if (recoverUnbound) await ctx.runMutation(internal.rentalExtensions.bindRecoveredPaidSession, { requestId:id, sessionId:session.id });
+  if (recoverUnbound) {
+    await bindExtensionStock(ctx, r, session.id);
+    await ctx.runMutation(internal.rentalExtensions.bindRecoveredPaidSession, { requestId:id, sessionId:session.id });
+  }
   let result: any;
   try {
-    result = await ctx.runMutation(internal.rentalExtensions.applyPaid, { requestId: id, sessionId: session.id, paymentIntentId: intent.id, amountPence: intent.amount_received });
+    result = await applyExtension(ctx, { requestId: id, sessionId: session.id, paymentIntentId: intent.id, amountPence: intent.amount_received });
   } catch (error) {
     await ctx.runMutation(internal.rentalExtensions.settlementAttention, { requestId:id, sessionId:session.id });
     throw error;
@@ -358,9 +469,22 @@ async function fulfill(ctx: any, session: Stripe.Checkout.Session) {
 
 export const finalize = internalAction({
   args: { sessionId: v.string() },
-  handler: async (ctx, { sessionId }): Promise<{ bookingId: string; paid: boolean; closed: boolean }> => {
-    const session = await stripe().checkout.sessions.retrieve(sessionId);
+  handler: async (ctx, { sessionId }): Promise<{ bookingId: string; paid: boolean; closed: boolean; expired?: boolean }> => {
+    const client = stripe();
+    const session = await client.checkout.sessions.retrieve(sessionId);
     if (session.id !== sessionId) throw Error("Extension session does not match the requested payment.");
+    if (session.status === "expired" && session.payment_status === "unpaid") {
+      const requestId = session.metadata?.changeRequestId;
+      if (!requestId) throw Error("Extension payment metadata missing.");
+      const state = await ctx.runQuery(internal.rentalExtensions.context, { requestId: requestId as any });
+      const request = state?.request;
+      const due = request ? extensionCardDuePence(request) : null;
+      if (!request || due === null || request.stripePaymentLinkId !== sessionId ||
+          !matchesExtensionCheckout(session, request, requestId, due))
+        throw Error("Extension session does not match its approved quote.");
+      await ctx.runMutation(internal.rentalExtensions.close, { requestId: request._id, ...await expiredExtensionStock(request, session) });
+      return { bookingId: String(request.bookingId), paid: false, closed: true, expired: true };
+    }
     return fulfill(ctx, session);
   },
 });
@@ -377,7 +501,12 @@ export const confirmReplacementRefund = action({
       const session = await stripe().checkout.sessions.retrieve(request.stripePaymentLinkId);
       const intentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
       const intent = intentId ? await stripe().paymentIntents.retrieve(intentId) : null;
-      if (session.id !== request.stripePaymentLinkId || session.status !== "complete" || session.payment_status !== "paid" || session.currency !== "gbp" || session.amount_total !== (request.refundExpectedPence ?? request.cardDuePence ?? Math.round((request.priceDelta ?? -1) * 100)) || session.metadata?.changeRequestId !== args.requestId || !intent || intentId !== request.refundCreatePaymentIntentId || intent.id !== intentId || intent.status !== "succeeded" || intent.currency !== "gbp" || intent.amount_received !== session.amount_total || intent.metadata.changeRequestId !== args.requestId) throw Error("Stripe has not confirmed the original extension payment.");
+      if (session.id !== request.stripePaymentLinkId || session.mode !== "payment" || session.status !== "complete" || session.payment_status !== "paid" ||
+          session.currency !== "gbp" || session.amount_total !== (request.refundExpectedPence ?? request.cardDuePence ?? Math.round((request.priceDelta ?? -1) * 100)) ||
+          session.metadata?.changeRequestId !== args.requestId || !intent || intentId !== request.refundCreatePaymentIntentId ||
+          intent.id !== intentId || intent.status !== "succeeded" || intent.currency !== "gbp" ||
+          intent.amount_received !== session.amount_total || intent.metadata.changeRequestId !== args.requestId ||
+          !extensionIntentMatchesCheckoutFunding(intent, session)) throw Error("Stripe has not confirmed the original extension payment.");
     } else {
       if (request.status !== "refund_pending" || !request.refundId || !request.paymentIntentId || request.refundId === args.refundId) throw Error("This refund is not ready for replacement review.");
       const original = await stripe().refunds.retrieve(request.refundId);
@@ -386,7 +515,7 @@ export const confirmReplacementRefund = action({
     const replacement = await stripe().refunds.retrieve(args.refundId);
     const paymentIntentId = unknown ? request.refundCreatePaymentIntentId : request.paymentIntentId;
     if (replacement.id !== args.refundId || replacement.status !== "succeeded" || !matchesRefund(replacement, { ...request, paymentIntentId })) throw Error("Stripe has not confirmed a matching full replacement refund.");
-    await ctx.runMutation(internal.rentalExtensions.close, { requestId:args.requestId, refundId:replacement.id, paymentIntentId, refundEvidence:refundEvidence(replacement,paymentIntentId), adminToken:args.token, ...(unknown ? { expectedUnknownAttemptAt:request.refundCreateAttemptAt } : { expectedRefundId:request.refundId }) });
+    await ctx.runMutation(internal.rentalExtensions.close, { requestId:args.requestId, refundId:replacement.id, paymentIntentId, refundEvidence:refundEvidence(replacement,paymentIntentId), ...await refundedExtensionStock(request, replacement, paymentIntentId), adminToken:args.token, ...(unknown ? { expectedUnknownAttemptAt:request.refundCreateAttemptAt } : { expectedRefundId:request.refundId }) });
     return { ok:true };
   },
 });
@@ -403,7 +532,9 @@ export const reconcileHistoricalRefund = action({
     const intentId=typeof session.payment_intent==="string"?session.payment_intent:session.payment_intent?.id;
     if(due===null||due<=0||!intentId||session.id!==request.stripePaymentLinkId||session.status!=="complete"||session.payment_status!=="paid"||!matchesExtensionCheckout(session,request,String(args.requestId),due)||intentId!==request.paymentIntentId)throw Error("The original extension payment needs manual review.");
     const intent=await stripe().paymentIntents.retrieve(intentId);
-    if(intent.id!==intentId||intent.status!=="succeeded"||intent.currency!=="gbp"||intent.amount_received!==due||intent.metadata?.changeRequestId!==String(args.requestId))throw Error("The original extension payment needs manual review.");
+    if(intent.id!==intentId||intent.status!=="succeeded"||intent.currency!=="gbp"||intent.amount_received!==due||
+       intent.metadata?.changeRequestId!==String(args.requestId)||!extensionIntentMatchesCheckoutFunding(intent,session))
+      throw Error("The original extension payment needs manual review.");
     const refund=await stripe().refunds.retrieve(request.refundId);
     if(!refund||refund.id!==request.refundId||refund.status!=="succeeded"||!matchesRefund(refund,request))throw Error("Stripe has not confirmed the matching full refund.");
     await ctx.runMutation(internal.rentalExtensions.recordHistoricalRefundEvidence,{token:args.token,requestId:args.requestId,sessionId:session.id,fundingSnapshot:extensionFundingSnapshot(request),refundEvidence:refundEvidence(refund,intentId)});
@@ -429,7 +560,7 @@ export const reconcile = internalAction({
           const refund = await stripe().refunds.retrieve(r.refundId);
           if (refund.id !== r.refundId || !matchesRefund(refund, r)) { await ctx.runMutation(internal.rentalExtensions.refundAttention, { requestId:r._id, refundId:r.refundId, paymentIntentId:r.paymentIntentId }); continue; }
           if (refund.status === "succeeded") {
-            try { await ctx.runMutation(internal.rentalExtensions.close, { requestId: r._id, refundId: refund.id, paymentIntentId: r.paymentIntentId, expectedRefundId:r.refundId, refundEvidence:refundEvidence(refund,r.paymentIntentId) }); }
+            try { await ctx.runMutation(internal.rentalExtensions.close, { requestId: r._id, refundId: refund.id, paymentIntentId: r.paymentIntentId, expectedRefundId:r.refundId, refundEvidence:refundEvidence(refund,r.paymentIntentId), ...await refundedExtensionStock(r, refund, r.paymentIntentId) }); }
             catch (error) { await ctx.runMutation(internal.rentalExtensions.refundAttention, { requestId:r._id, refundId:refund.id, paymentIntentId:r.paymentIntentId }); throw error; }
           }
           else if (["failed", "canceled", "requires_action"].includes(refund.status ?? "")) await ctx.runMutation(internal.rentalExtensions.refundAttention, { requestId:r._id, refundId:refund.id, paymentIntentId:r.paymentIntentId });
@@ -445,11 +576,22 @@ export const reconcile = internalAction({
           continue;
         }
         if (session.payment_status === "paid") { await fulfill(ctx, session); continue; }
+        if (r.status === "awaiting_payment" && (r.expiresAt ?? 0) > Date.now()) {
+          const current = await ctx.runQuery(internal.rentalExtensions.context, { requestId: r._id });
+          if (current?.paymentQuoteStale && current.request.stripePaymentLinkId === session.id) {
+            const due = extensionCardDuePence(current.request);
+            if (due === null || !matchesExtensionCheckout(session, current.request, String(r._id), due))
+              throw Error("The stale extension payment session needs review.");
+            await retireInvalidatedSession(ctx, r._id, session);
+            continue;
+          }
+        }
         if ((r.expiresAt ?? 0) <= Date.now()) {
           if (session.status === "open") session = await stripe().checkout.sessions.expire(session.id);
+          if (session.id === r.stripePaymentLinkId && session.payment_status === "paid") { await fulfill(ctx, session); continue; }
           // Async processing must be attested before its operation lock is released.
           const due = extensionCardDuePence(r);
-          if (session.status === "expired" && session.payment_status === "unpaid" && session.id === r.stripePaymentLinkId && due !== null && matchesExtensionCheckout(session, r, String(r._id), due)) await ctx.runMutation(internal.rentalExtensions.close, { requestId: r._id });
+          if (session.status === "expired" && session.payment_status === "unpaid" && session.id === r.stripePaymentLinkId && due !== null && matchesExtensionCheckout(session, r, String(r._id), due)) await ctx.runMutation(internal.rentalExtensions.close, { requestId: r._id, ...await expiredExtensionStock(r, session) });
         }
       } catch (e: any) { console.error("Extension reconciliation failed", r._id, e.message); }
     }

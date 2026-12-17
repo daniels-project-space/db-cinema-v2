@@ -12,10 +12,10 @@ setMock("./lib/rentalPrice", {
 const { start, startMembership, priceQuote } = load("convex/checkout.ts");
 const settings = load("convex/settings.ts");
 const { quoteWhileRentalCheckoutEnabled, RENTAL_CHECKOUT_PAUSED_MESSAGE } = load("shared/checkoutQuoteGate.ts");
-const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
+const { checkoutQuoteCanRetry, checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
 
 (async () => {
-  const readinessEnvironment = ["RENTAL_CHECKOUT_ENABLED", "SHARED_STOCK_CHECKOUT_AUTHORITY_READY", "SHARED_STOCK_BRIDGE_EXPERIMENTAL", "RMV2_WEBHOOK_URL", "SHARED_STOCK_WEBSITE_SECRET"];
+  const readinessEnvironment = ["RENTAL_CHECKOUT_ENABLED", "SHARED_STOCK_CHECKOUT_AUTHORITY_READY", "SHARED_STOCK_BRIDGE_EXPERIMENTAL", "RMV2_WEBHOOK_URL", "SHARED_STOCK_WEBSITE_SECRET", "INBOUND_REPLY_ADDRESS"];
   const previousEnvironment = Object.fromEntries(readinessEnvironment.map((key) => [key, process.env[key]]));
   try {
     process.env.RENTAL_CHECKOUT_ENABLED = "false";
@@ -56,6 +56,15 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     assert.equal(checkoutQuoteError({ data: { code: "CHECKOUT_PAUSED" } }, "fallback"), RENTAL_CHECKOUT_PAUSED_MESSAGE);
     assert.equal(checkoutQuoteError({ data: { message: "[CONVEX A(checkout:priceQuote)] [Request ID: bdc65e65914bbebb] Server Error Called by client" } }, "Try again."), "Try again.");
     assert.equal(checkoutQuoteError({ data: { message: "The delivery quote has changed." } }, "fallback"), "The delivery quote has changed.");
+    const timeout = "[CONVEX A(checkout:priceQuote)] [Request ID: 61adb1ea72603d62] Server Error\nUncaught Error: Function execution timed out (maximum duration: 1s)\n\n  Called by client";
+    assert.equal(checkoutQuoteError(new Error(timeout), "Could not calculate this rental total."), "Could not calculate this rental total.");
+    const disconnected = new Error("[CONVEX A(checkout:start)] Connection lost while action was in flight\n  Called by client");
+    assert.equal(checkoutQuoteError(disconnected, "Check the same payment attempt."), "Check the same payment attempt.");
+    assert.equal(checkoutQuoteError({ data: { message: timeout } }, "Try again."), "Try again.");
+    assert.equal(checkoutQuoteCanRetry({ data: { message: timeout } }), true);
+    assert.equal(checkoutQuoteCanRetry({ data: { code: "STOCK_CHECK_UNAVAILABLE" } }), true);
+    assert.equal(checkoutQuoteCanRetry({ data: { code: "CHECKOUT_PAUSED", message: timeout } }), false);
+    assert.equal(checkoutQuoteCanRetry({ data: { message: "The delivery quote has changed." } }), false);
     assert.equal(
       checkoutQuoteError(new Error("[CONVEX A(checkout:priceQuote)] [Request ID: bdc65e65914bbebb] Server Error Called by client"), "Could not calculate this rental total."),
       "Could not calculate this rental total.",
@@ -75,7 +84,7 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
       const source = fs.readFileSync(`${__dirname}/../${file}`, "utf8");
       assert.match(source, /checkoutQuoteError\(/, `${file} must sanitize quote action failures`);
     }
-    assert.match(checkoutPage, /checkout\.enabled && !componentSelection && !promoUnavailable && \(quoteError \|\| quoteProofUnavailable \|\| hasUnavailableListings\)/);
+    assert.match(checkoutPage, /checkout\.enabled && !quotePaused && !componentSelection && !promoUnavailable && \(quoteError \|\| quoteProofUnavailable \|\| hasUnavailableListings\)/);
     assert.match(checkoutPage, /setErr\(checkoutQuoteError\(e,/);
     assert.match(cartProvider, /checkoutQuoteError\(error, fallback\)/, "basket quote calls must sanitize internal Convex errors before exposing them to UI callers");
     assert.match(cartPage, /checkoutAvailable && quoteError &&/);
@@ -104,7 +113,10 @@ const { checkoutQuoteError } = load("shared/checkoutQuoteError.ts");
     process.env.SHARED_STOCK_BRIDGE_EXPERIMENTAL = "true";
     process.env.RMV2_WEBHOOK_URL = "https://manager.convex.site/dbcinema/booking-sync";
     process.env.SHARED_STOCK_WEBSITE_SECRET = "s".repeat(32);
+    delete process.env.INBOUND_REPLY_ADDRESS;
     assert.equal((await settings.get.handler(publicCtx, {})).checkoutEnabled, true);
+    assert.equal((await settings.get.handler(publicCtx, {})).rentalCheckoutEnabled, false, "A missing reply route pauses rental checkout while standalone checkout stays available");
+    process.env.INBOUND_REPLY_ADDRESS = "gaffer@example.invalid";
     assert.equal((await settings.get.handler(publicCtx, {})).rentalCheckoutEnabled, true, "rental readiness opens only with the dedicated checkout authority and release gate");
     const closedOrders = await settings.get.handler({ db: { query: () => ({ first: async () => ({ acceptingOrders: false }) }) } }, {});
     assert.equal(closedOrders.checkoutEnabled, false);

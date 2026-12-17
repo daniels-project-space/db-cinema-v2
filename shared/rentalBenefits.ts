@@ -1,4 +1,4 @@
-import { hasFirstEligibleRentalConfirmation, membershipRentalBenefitsActiveNow, membershipTierFor, tierByKey } from "./membership";
+import { hasFirstEligibleRentalConfirmation, membershipRentalBenefitsActiveNow, membershipTierFor, paidSubscriptionRentalBenefitsActiveNow, tierByKey } from "./membership";
 import { deliveryDiscountPence } from "./rentalDeliveryQuote";
 
 export const SINGLE_BENEFIT_VERSION = "single-benefit-v1";
@@ -9,6 +9,7 @@ export function memberRentalBenefitCandidates(input:{account:any;subtotalPence:n
   const {account,subtotalPence,weekendSavingPence}=input;
   const active=membershipRentalBenefitsActiveNow(account);
   const tier=active?tierByKey(membershipTierFor(account)):undefined;
+  const paidSubscription=paidSubscriptionRentalBenefitsActiveNow(account);
   const assignedLevel=account?.adminEncoreLevel ?? (account?.loyaltyAdminAssigned===true ? account?.loyaltyLevel : undefined);
   const validAssignedLevel=[1,2,3].includes(assignedLevel) ? assignedLevel : undefined;
   const assignedPercent=validAssignedLevel!==undefined&&account?.loyaltyEligible===true ? loyaltyPercent(validAssignedLevel) : 0;
@@ -19,7 +20,7 @@ export function memberRentalBenefitCandidates(input:{account:any;subtotalPence:n
     ? validAssignedLevel!==undefined ? assignedPercent : earnedPercent
     : 0;
   return [
-    {kind:"weekend" as const,savingPence:tier?.weekend?Math.min(10000,Math.max(0,weekendSavingPence)):0,label:"Member weekend deal · £100 cap"},
+    {kind:"weekend" as const,savingPence:tier?.weekend&&paidSubscription?Math.min(10000,Math.max(0,weekendSavingPence)):0,label:"Member weekend deal · £100 cap"},
     {kind:"loyalty" as const,savingPence:encorePercent>0?Math.min(Math.max(0,subtotalPence),Math.round(subtotalPence*Math.min(encorePercent,100)/100)):0,label:`Encore · ${encorePercent}% rental saving`},
   ];
 }

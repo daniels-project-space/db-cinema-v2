@@ -1,5 +1,7 @@
 import { assertRentalCreditReservationIntegrity } from "./rentalCreditReservationIntegrity";
 import { activeExchangePaymentEvidence } from "./rentalPaymentSources";
+import { hasCompletePriceAdjustmentLedger } from "./priceAdjustmentSettlement";
+import { confirmedDeliverySettlementReceipt } from "./deliverySettlementReceipt";
 
 type RefundPart = { paymentIntentId: string; stripeRefundId?: string; attemptKey?: string; status: string; amountPence: number };
 type RefundAllocation = { paymentIntentId: string; amountPence: number };
@@ -65,7 +67,7 @@ export type RentalCashEvent = {
 };
 type CashAllocation = Omit<RentalCashEvent, "occurredAt"> & {
   providerAmountPence?: number;
-  operation?: { kind: "addition" | "delivery"; id: string; sessionId: string };
+  operation?: { kind: "addition" | "delivery" | "extension"; id: string; sessionId: string };
 };
 type RentalCashLedger =
   | { complete: false }
@@ -195,6 +197,7 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
     if (!row.paymentIntentId && row.settlementKind === "stripe") return { complete: false };
     if (!row.paymentIntentId && row.settlementKind === undefined && (safePence(row.priceDelta) ?? 0) > 0 && !(row.creditAppliedPence > 0)) return { complete: false };
   }
+  if (!hasCompletePriceAdjustmentLedger(booking, priceChanges)) return { complete: false };
   for (const row of priceChanges) {
     if (row.status === "applied") {
       const amountPence = safePence(row.delta);
@@ -216,6 +219,8 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
   }
   for (const row of deliveryQuotes) {
     if (row.status !== "paid") continue;
+    const receipt = await confirmedDeliverySettlementReceipt(ctx, row);
+    if (!receipt || (booking.accountId && booking.accountId !== receipt.accountId)) return { complete: false };
     const quoted = safeMinor(row.amountPence);
     const credit = safeMinor(row.creditAppliedPence ?? 0);
     const paid = safeMinor(row.cardPaidPence ?? 0);
@@ -390,15 +395,23 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
     const cancellationRefund = safePence(quote.refundAmount);
     if (issued === null || cancellationRefund === null || quote.mode === "no_refund" && issued !== 0 || quote.mode === "refund" && issued < creditPence ||
         issued > 0 && (!booking.accountId || issued < creditPence)) return { complete: false };
-    const [jobs, issues] = await Promise.all([
+    const [jobs, issues, adminSettlement] = await Promise.all([
       ctx.db.query("rental_cancellations").withIndex("by_booking", (q: any) => q.eq("bookingId", booking._id)).take(2),
       ctx.db.query("credit_issues").withIndex("by_request", (q: any) => q.eq("requestId", `rental-cancellation-${booking._id}`)).take(2),
+      booking.cancellationDecision.adminSettlementId ? ctx.db.get(booking.cancellationDecision.adminSettlementId) : null,
     ]);
     if (jobs.length !== 1 || jobs[0].status !== "succeeded" || jobs[0].accountId !== booking.accountId || !Array.isArray(jobs[0].receipts)) return { complete: false };
+    if (booking.cancellationDecision.adminSettlementId && (!adminSettlement || adminSettlement.bookingId !== booking._id ||
+        adminSettlement.accountId !== booking.accountId || adminSettlement.currency !== "GBP" || adminSettlement.state !== "settled" ||
+        adminSettlement.holdStatus !== "released" || !["succeeded", "not_started"].includes(adminSettlement.providerStatus) ||
+        cancellationRefund > 0 && adminSettlement.providerStatus !== "succeeded" ||
+        adminSettlement.creditStatus !== (issued > 0 ? "issued" : "not_required") ||
+        adminSettlement.creditPence !== issued)) return { complete: false };
     const allocations = quote.allocations ?? [];
     if (cancellationRefund > 0 && quote.sourceVersion !== 2 || !Array.isArray(allocations) || allocations.length !== jobs[0].receipts.length) return { complete: false };
     const cancellationSources = new Set<string>();
     let receiptTotal = 0;
+    let rentalRefundTotal = 0;
     for (const receipt of jobs[0].receipts) {
       const amount = safeMinor(receipt.amountPence), security = securitySources.get(receipt.paymentIntentId) ?? 0;
       const allocation = allocations.find((item: any) => item.paymentIntentId === receipt.paymentIntentId);
@@ -411,18 +424,36 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
       knownRefundStatuses.set(receipt.stripeRefundId, "succeeded");
       receiptTotal += amount;
       const rentalPence = Math.max(0, amount - security);
+      rentalRefundTotal += rentalPence;
       cashPence -= rentalPence;
       recordRefundAllocation(receipt.paymentIntentId, receipt.stripeRefundId, rentalPence, amount);
     }
     if (!Number.isSafeInteger(receiptTotal) || receiptTotal !== cancellationRefund) return { complete: false };
-    if (quote.mode === "refund") {
+    if (adminSettlement) {
+      const rentalAvailable = capturedCashPence - refundAccounting.refundedPence;
+      const convertedCash = issued - creditPence;
+      if (adminSettlement.rentalRefundPence !== rentalRefundTotal || adminSettlement.securityRefundPence !== receiptTotal - rentalRefundTotal ||
+        convertedCash < 0 || rentalRefundTotal + convertedCash > rentalAvailable ||
+        adminSettlement.requestedRefundPence !== undefined && adminSettlement.requestedRefundPence !== rentalRefundTotal ||
+        adminSettlement.requestedCreditPence !== undefined && adminSettlement.requestedCreditPence !== convertedCash ||
+        (adminSettlement.choice === "split" && (rentalRefundTotal <= 0 || convertedCash <= 0 ||
+          adminSettlement.requestedRefundPence === undefined || adminSettlement.requestedCreditPence === undefined)) ||
+        (adminSettlement.choice === "refund" && (convertedCash !== 0 || rentalRefundTotal !== (adminSettlement.requestedRefundPence ?? rentalAvailable))) ||
+        (adminSettlement.choice === "credit" && (rentalRefundTotal !== 0 || convertedCash !== (adminSettlement.requestedCreditPence ?? rentalAvailable))) ||
+        (adminSettlement.choice === "no_refund" && (rentalRefundTotal !== 0 || convertedCash !== 0))) return { complete: false };
+      for (const paymentIntentId of cancellationPaymentSources) {
+        const security = securitySources.get(paymentIntentId) ?? 0;
+        const receipt = jobs[0].receipts.find((item: any) => item.paymentIntentId === paymentIntentId);
+        if (security > (receipt?.amountPence ?? 0)) return { complete: false };
+      }
+    } else if (quote.mode === "refund") {
       for (const paymentIntentId of cancellationPaymentSources) {
         const available = (cashSources.get(paymentIntentId) ?? 0) - (refundedBySource.get(paymentIntentId) ?? 0) + (securitySources.get(paymentIntentId) ?? 0);
         const receipt = jobs[0].receipts.find((item: any) => item.paymentIntentId === paymentIntentId);
         if (available !== (receipt?.amountPence ?? 0)) return { complete: false };
       }
     }
-    if (quote.mode === "credit") {
+    if (quote.mode === "credit" && !adminSettlement) {
       const bonus = safePence(quote.bonusCreditAmount ?? 0);
       if (bonus === null || issued - bonus < capturedCashPence - refundAccounting.refundedPence + creditPence) return { complete: false };
       for (const paymentIntentId of cancellationPaymentSources) {
@@ -432,7 +463,8 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
       }
     }
     if (issued === 0 ? issues.length !== 0 :
-      issues.length !== 1 || issues[0].bookingId !== booking._id || issues[0].accountId !== booking.accountId || issues[0].amountPence !== issued) return { complete: false };
+      issues.length !== 1 || issues[0].bookingId !== booking._id || issues[0].accountId !== booking.accountId || issues[0].amountPence !== issued ||
+      adminSettlement && (!booking.creditIssuedId || issues[0].creditId !== booking.creditIssuedId || issues[0].requestId !== adminSettlement.creditIssueRequestId)) return { complete: false };
     if (issued > 0) creditPence = 0;
   }
   // Refunds initiated directly in Stripe may not have a rental refund job.
@@ -494,6 +526,13 @@ async function readRentalRevenue(ctx: any, booking: any, cashAllocations?: CashA
         grossForDatedPayments.set(delivery.paymentIntentId, {
           providerAmountPence: delivery.cardPaidPence,
           operation: { kind: "delivery", id: delivery._id, sessionId: delivery.checkoutSessionId },
+        });
+    }
+    for (const extension of extensions) {
+      if (extension.type === "extend" && extension.status === "applied" && extension.paymentIntentId && extension.stripePaymentLinkId)
+        grossForDatedPayments.set(extension.paymentIntentId, {
+          providerAmountPence: extension.cardPaidPence,
+          operation: { kind: "extension", id: extension._id, sessionId: extension.stripePaymentLinkId },
         });
     }
     for (const [paymentIntentId, amountPence] of cashSources) {

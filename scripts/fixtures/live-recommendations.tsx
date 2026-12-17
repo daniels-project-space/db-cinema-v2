@@ -28,6 +28,9 @@ const plCamera=listing('pl-camera','camera-body','Blackmagic URSA PL Camera',{ma
 const remus=listing('remus-45','lens','Blazar Remus 45mm PL Lens',{marketingOnly:false,marketingOnlySource:'rental_manager',specs:{mount:'PL',coverage:'ff',lensFocal:'45'},inventoryFacts:{owned:true,reviewRequired:false,contents:['1 × Blazar Remus 45mm lens']}});
 const efLens=listing('ef-prime','lens','Canon EF 50mm prime',{specs:{mount:'EF',coverage:'ff',lensFocal:'50',lensClass:'af'}});
 const eLens=listing('e-prime','lens','Sony FE 90mm f/2.8 Macro G OSS',{specs:{mount:'E',coverage:'ff',lensFocal:'90',lensClass:'af'}});
+const includedBattery=listing('sony-fx3-battery-kit','camera-body','Sony FX3 body with NP-FZ100 battery',{active:false,specs:{mount:'E',coverage:'ff',batteryType:'NP-FZ100'},inventoryFacts:{owned:true,reviewRequired:false,contents:['Sony NP-FZ100 battery']}});
+const spareBattery=listing('np-fz100-spare','battery','Sony NP-FZ100 spare battery',{specs:{batteryType:'NP-FZ100'},inventoryFacts:{owned:true,reviewRequired:false}});
+includedBattery.components.push(...spareBattery.components);
 const light=listing('key-light','light','Nanlite key light',{demandScore:100});
 const spare=listing('spare-light','light','Nanlite fill light',{demandScore:10});
 const monitor=listing('monitor','monitor','External monitor');
@@ -44,10 +47,13 @@ class Rows{
 }
 const ctx={db:{get:async(id:any)=>records.get(String(id))??null,query:(table:string)=>new Rows(table)}};
 put('rmv2_sync_state',{key:'shared-stock-v1',status:'ok',cursor:JSON.stringify({checkedAt:Date.now()}),lastSyncedAt:Date.now()});
-let queryDelay=0,extensionUnavailable=false,availabilityVersion=0,changeStockDuringQuote=false,disableListingDuringQuote=false,corruptNextQuote=false,pauseStock=0,stockPaused=false,resumeStock:(()=>void)|null=null;
+let queryDelay=0,extensionUnavailable=false,availabilityVersion=0,changeStockDuringQuote=false,disableListingDuringQuote=false,corruptNextQuote=false,pauseStock=0,stockPaused=false,resumeStock:(()=>void)|null=null,recommendationsFail=false;
 let nextQuoteRates: Record<string, number> | null = null;
+let pauseCartAdd = false, resumeCartAdd: (()=>void) | null = null;
+let pauseKitReceipt = false;
 async function runFixtureQuery(path:any,args:any){
  if (String(path) === 'settings.get') return {rentalCheckoutEnabled:true,checkoutEnabled:true};
+ if (String(path) === 'catalog.getListingBySlug') return records.get(String(args.slug)) ?? null;
  const isLineStock = String(path) === 'availability.forCartLines';
  if ((String(path) === 'availability.forCart' || isLineStock) && extensionUnavailable &&
    args.items.some((item:any) => item.end > Date.parse(end + 'T00:00:00Z'))) {
@@ -60,18 +66,28 @@ async function runFixtureQuery(path:any,args:any){
    : String(path) === 'availability.forCart' ? (availabilityForCart as any).handler
    : isLineStock ? (availabilityForCartLines as any).handler : null;
  if(!handler)throw Error('Unexpected fixture query '+String(path));
+ if (recommendationsFail && String(path) === 'liveRecommendations.options') throw Error('Fixture recommendation connection failure');
  return handler(ctx,args);
 }
-export function useFixtureQuery(path:any,args:any){
+export function useFixtureQuery(path:any,args:any,collectErrors=false){
  useSyncExternalStore(subscribe,()=>version,()=>version);
+ return readFixtureQuery(path,args,collectErrors);
+}
+function readFixtureQuery(path:any,args:any,collectErrors=false){
  if(args==='skip')return undefined;
  const versionKey=String(path).startsWith('availability.forCart')?availabilityVersion:dbVersion;
  const key=String(path)+JSON.stringify(args)+':'+versionKey;
  if(!cache.has(key)){
   cache.set(key,{value:undefined});
-  Promise.resolve(runFixtureQuery(path,args)).then(value=>new Promise(resolve=>setTimeout(()=>resolve(value),queryDelay))).then(value=>{cache.set(key,{value});notify();}).catch(error=>{console.error(error);(window as any).fixture.error=String(error);});
+  Promise.resolve(runFixtureQuery(path,args)).then(value=>new Promise(resolve=>setTimeout(()=>resolve(value),queryDelay))).then(value=>{cache.set(key,{value});notify();}).catch(error=>{cache.set(key,{value:error});notify();});
  }
- return cache.get(key).value;
+ const value = cache.get(key).value;
+ if (value instanceof Error && !collectErrors) throw value;
+ return value;
+}
+export function useFixtureQueries(requests:Record<string,{query:any;args:any}>){
+ useSyncExternalStore(subscribe,()=>version,()=>version);
+ return Object.fromEntries(Object.entries(requests).map(([name,{query,args}])=>[name,readFixtureQuery(query,args,true)]));
 }
 export function useFixtureConvex(){return {query:async(path:any,args:any)=>{if(String(path).startsWith('availability.forCart')&&pauseStock>0&&--pauseStock===0){stockPaused=true;await new Promise<void>(resolve=>{resumeStock=resolve;});stockPaused=false;}return runFixtureQuery(path,args);}};}
 export function useFixtureAction(path:any){
@@ -97,22 +113,37 @@ export function useFixtureAction(path:any){
 export function useFixtureCart(){
  useSyncExternalStore(subscribe,()=>version,()=>version);
  const addMany=(items:any[])=>{const plan=planCartAdditions(basket,items);if(!plan.ok)return false;basket=[...basket,...plan.lines];notify();return true;};
- return {items:basket,add:(item:any)=>addMany([item]),addAsync:async(item:any)=>addMany([item]),addMany,addManyAsync:async(items:any[])=>addMany(items),remove:(key:string)=>{basket=basket.filter(i=>i.key!==key);notify();},switchItem:(key:string,item:any)=>{basket=basket.map(i=>i.key===key?{...item,key}:i);notify();}};
+ return {items:basket,add:(item:any)=>addMany([item]),addAsync:async(item:any,isCurrent?:()=>boolean)=>{
+  if(pauseCartAdd){pauseCartAdd=false;await new Promise<void>(resolve=>{resumeCartAdd=resolve;});}
+  if(isCurrent&&!isCurrent())throw Error('The basket changed before the add.');
+  return addMany([item]);
+ },addMany,addManyAsync:async(items:any[],isCurrent?:()=>boolean)=>{
+  if(pauseCartAdd){pauseCartAdd=false;await new Promise<void>(resolve=>{resumeCartAdd=resolve;});}
+  if(isCurrent&&!isCurrent())throw Error('The basket changed before the kit add.');
+  const added=addMany(items);
+  if(pauseKitReceipt){pauseKitReceipt=false;await new Promise<void>(resolve=>{resumeCartAdd=resolve;});}
+  return added;
+ },remove:(key:string)=>{basket=basket.filter(i=>i.key!==key);notify();},switchItem:(key:string,item:any)=>{basket=basket.map(i=>i.key===key?{...item,key}:i);notify();}};
 }
 const card=(l:any)=>({kind:'add',reason:'Original planned choice',item:{...cartItem(l),image:null,itemType:l.itemType,available:true}});
-const requestCounts={model:0};const originalFetch=window.fetch;window.fetch=(input:any,args:any)=>String(input)==='/api/assemble'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Build your kit',stages:mode==='assembly-constraint'||mode==='assembly-constraint-empty'?[{key:'camera',label:'camera',recommendedId:mode==='assembly-constraint-empty'?'':fxBody._id,cameraPreferredId:fxBody._id,cameraConstraint:{model:'fx3',brief:'FX3 camera body only, no lens or gimbal',strict:true,count:1},options:[],note:'Choose your equipment'}]:mode==='assembly-lens-constraint'?[{key:'camera',label:'camera',recommendedId:plCamera._id,cameraConstraint:{model:'',brief:'Blazar Remus 45mm PL lens',strict:false,count:1,requiresLens:true,requestedLens:remus},options:[],note:'Choose your equipment'},{key:'lens',label:'lens',recommendedId:remus._id,briefPreferredId:remus._id,briefConstraint:{tokens:['blazar','remus','45mm','pl']},options:[],note:'Choose your equipment'}]:['camera','lens','light','monitor'].map(key=>({key,label:key,recommendedId:key==='camera'?ef._id:undefined,options:[],note:'Choose your equipment'})),compatibilityKits:[]})))):String(input)==='/api/bot'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Here are choices for your kit.',cards:[card(light),card(efLens)]})))):originalFetch(input,args);
+const requestCounts={model:0};const originalFetch=window.fetch;window.fetch=(input:any,args:any)=>String(input)==='/api/assemble'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Build your kit',stages:mode==='assembly-constraint'||mode==='assembly-constraint-empty'?[{key:'camera',label:'camera',recommendedId:mode==='assembly-constraint-empty'?'':fxBody._id,cameraPreferredId:fxBody._id,cameraConstraint:{model:'fx3',brief:'FX3 camera body only, no lens or gimbal',strict:true,count:1},options:[],note:'Choose your equipment'}]:mode==='assembly-lens-constraint'?[{key:'camera',label:'camera',recommendedId:plCamera._id,cameraConstraint:{model:'',brief:'Blazar Remus 45mm PL lens',strict:false,count:1,requiresLens:true,requestedLens:remus},options:[],note:'Choose your equipment'},{key:'lens',label:'lens',recommendedId:remus._id,briefPreferredId:remus._id,briefConstraint:{tokens:['blazar','remus','45mm','pl']},options:[],note:'Choose your equipment'}]:mode==='assembly-battery-copy'?[{key:'camera',label:'Camera',recommendedId:includedBattery._id,options:[],note:'Choose your equipment'},{key:'battery',label:'Battery',recommendedId:spareBattery._id,options:[],note:'Choose your equipment'}]:['camera','lens','light','monitor'].map(key=>({key,label:key,recommendedId:key==='camera'?ef._id:undefined,options:[],note:'Choose your equipment'})),compatibilityKits:[]})))):String(input)==='/api/bot'?(requestCounts.model++,Promise.resolve(new Response(JSON.stringify({reply:'Here are choices for your kit.',cards:[card(light),card(efLens)]})))):originalFetch(input,args);
 (window as any).fixture={
  counts:requestCounts,
  setQueryDelay:(value:number)=>{queryDelay=value;},
+ setRecommendationFailure:(value:boolean)=>{recommendationsFail=value;dbVersion++;notify();},
  clearBasket:()=>{basket=[];notify();},
  spawnLight:()=>{const row=listing('new-light-'+(++counter),'light','New rental light',{demandScore:1000});dbVersion++;notify();return row._id;},
- setMode:(value:string)=>{mode=value;notify();},
+ setMode:(value:string)=>{mode=value;includedBattery.active=value==='assembly-battery-copy';dbVersion++;notify();},
  basket:(id:string)=>{basket=[cartItem(records.get(id)),cartItem(bag)];notify();},
  getBasket:()=>basket,
+ pauseCartAdd:()=>{pauseCartAdd=true;},
+ pauseKitReceipt:()=>{pauseKitReceipt=true;},
+ cartAddPaused:()=>!!resumeCartAdd,
+ resumeCartAdd:()=>{resumeCartAdd?.();resumeCartAdd=null;},
  patch:(id:string,patch:any)=>{Object.assign(records.get(id),patch);dbVersion++;notify();},
  hold:(id:string,ms:number)=>{const l=records.get(id);put('reservations',{inventoryUnitId:l.components[0].inventoryUnitId,start:Date.parse(start+'T00:00:00Z'),end:Date.parse(end+'T00:00:00Z'),qty:1,status:'hold',holdExpiresAt:Date.now()+ms});dbVersion++;notify();},
  release:()=>{tables.set('reservations',[]);dbVersion++;notify();},
- reset:()=>{tables.set('reservations',[]);basket=[cartItem(ef),cartItem(bag)];localStorage.clear();dbVersion++;mode='recommendations';notify();},
+ reset:()=>{tables.set('reservations',[]);basket=[cartItem(ef),cartItem(bag)];localStorage.clear();includedBattery.active=false;dbVersion++;mode='recommendations';notify();},
  setExtensionUnavailable:(value:boolean)=>{extensionUnavailable=value;availabilityVersion++;notify();},
  changeStockDuringNextQuote:()=>{changeStockDuringQuote=true;},
  disableListingDuringNextQuote:()=>{disableListingDuringQuote=true;},

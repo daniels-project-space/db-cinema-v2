@@ -2,19 +2,19 @@
 import { displayListingTitle } from "../shared/verifiedRentalCopy";
 import { hasCashDepositPolicy, ASSESSMENT_SECURITY_POLICY_VERSION, isSetupIntentSecurityPolicy, cardLimitForPolicy, depositForBookingPolicy } from "../shared/rentalSecurity";
 import {isSavedCardRental} from "../shared/savedCardSecurity";
-import { assertDraftReplacementCreditReady } from "./lib/rentalDraftCredit";
 import { assertSameAdditionRequest } from "./lib/additionRequestIdentity";
 import { approvedStripeCheckoutUrl } from "../src/lib/chatLinks";
 import {REFUNDABLE_DEPOSIT_POLICY_VERSION} from "../shared/rentalSecurity";
 import {canDeferAdditionSecurity,isPickupHoldPolicyVersion,pickupHoldAt} from "../shared/pickupSecurity";
 import Stripe from "stripe";
-import { additionCreditChoiceAvailable } from "../shared/additionCreditDeadline";
+import { additionCheckoutExpiresAt, additionCreditChoiceAvailable } from "../shared/additionCreditDeadline";
 import { SOURCE_LEVEL_FENCE_READY } from "../shared/verificationSourceRollout";
 import { verifiedCheckoutReceipt, syncStripeMembership } from "./checkout";
 import { createHash } from "node:crypto";
 import { action, internalAction } from "./_generated/server";
 import { internal, api } from "./_generated/api";
 import { v, ConvexError } from "convex/values";
+import { sendSharedStockRequest, type StockRequest } from "./lib/sharedStockTransport";
 const sb = () => {
   if (!process.env.STRIPE_SECRET_KEY) throw Error("Stripe is not configured");
   return new Stripe(process.env.STRIPE_SECRET_KEY);
@@ -35,8 +35,8 @@ function validateAdditionSession(session: Stripe.Checkout.Session, r: any, exist
   const statusMatches = session.status === "open" && session.payment_status === "unpaid" || session.status === "expired" && session.payment_status === "unpaid" || session.status === "complete" && ["paid", "unpaid", "no_payment_required"].includes(session.payment_status ?? "");
   if (!Number.isSafeInteger(due) || due < 0 || !identityMatches || !fundingMatches || !amountMatches || session.mode !== (r.membershipCheckoutId ? "subscription" : "payment") || session.currency !== "gbp" || !statusMatches || existing && session.id !== r.sessionId) throw Error("The rental payment needs a provider review: payment amount or currency, identity, or status does not match.");
   if (session.status === "open") {
-    const url = approvedStripeCheckoutUrl(session.url);
-    if (!url || new URL(url).pathname !== `/c/pay/${session.id}`) throw Error("The rental payment link needs a provider review.");
+    const url = approvedStripeCheckoutUrl(session.url, session.id);
+    if (!url) throw Error("The rental payment link needs a provider review.");
   }
 }
 function assertSettledAdditionIdentity(session: Stripe.Checkout.Session, r: any) {
@@ -46,8 +46,19 @@ function assertSettledAdditionIdentity(session: Stripe.Checkout.Session, r: any)
   if (session.id !== r.sessionId || session.mode !== (r.membershipCheckoutId ? "subscription" : "payment") || !identityMatches)
     throw Error("The rental payment identity or mode does not match the saved order.");
 }
-async function assertSourceForPaymentLink(ctx:any,bookingId:any){
-  if(SOURCE_LEVEL_FENCE_READY&&!await ctx.runQuery((internal as any).diditShadow.bookingSourceAllowed,{bookingId}))throw Error("Verification is being checked; the original payment remains locked.");
+async function assertPickupForPaymentLink(ctx: any, id: any, expectedSessionId?: string) {
+  const state = await ctx.runQuery(internal.rentalAdditionState.context, { id });
+  if (!state?.booking || !state.pickupReady || !state.enquiryReady)
+    throw Error("Didit verification must cover the requested pickup before payment.");
+  if (SOURCE_LEVEL_FENCE_READY && !await ctx.runQuery((internal as any).diditShadow.bookingSourceAllowed, { bookingId: state.booking._id }))
+    throw Error("Verification is being checked; the original payment remains locked.");
+  if (expectedSessionId && (state.addition?.sessionId !== expectedSessionId ||
+      state.addition.status !== "awaiting_payment" || state.addition.withdrawalRequestedAt ||
+      state.addition.managerCreditSwitchSessionId || state.addition.recoveryNeedsReview ||
+      !additionSecurityConsentCurrent(state.addition, state.booking)))
+    throw Error("The equipment payment session changed. Refresh the quote before paying.");
+  if (expectedSessionId && !(Date.now() < additionCheckoutExpiresAt(state.addition.createdAt)))
+    throw Error("The equipment payment link has expired. Ask the team for an updated quote.");
 }
 function expires(intent: Stripe.PaymentIntent) {
   const c: any = intent.latest_charge;
@@ -55,27 +66,133 @@ function expires(intent: Stripe.PaymentIntent) {
     ? c?.payment_method_details?.card?.capture_before * 1000 || undefined
     : undefined;
 }
-import { assertAdditionQuoteAccepted } from "./rentalAdditionState";
+import { additionSecurityConsentCurrent, assertAdditionQuoteAccepted } from "./rentalAdditionState";
 import { equipmentEnquiryRequestId } from "./lib/equipmentEnquiry";
+
+async function retrieveBoundAdditionSession(r:any) {
+  if(r.draftReplacement&&(!r.draftFundingPreflight||r.draftFundingPreflight.version!==1||r.draftFundingPreflight.sessionId!==r.sessionId||r.draftFundingPreflight.amountTotalPence!==(r.cardDuePence??Math.round(((r.baseTotal??0)+r.lineTotal+r.securityCharge+(r.membershipFee??0))*100))||r.draftFundingPreflight.creditAppliedPence!==(r.creditAppliedPence??0)))throw Error("The replacement checkout funding needs reconciliation before its payment link can be used.");
+  const existing = await sb().checkout.sessions.retrieve(r.sessionId);
+  if (existing.id !== r.sessionId) throw Error("The rental payment needs a provider review: the session does not match the saved order.");
+  if (existing.status === "open") validateAdditionSession(existing, r, true);
+  return existing;
+}
+
+async function sendAdditionStock(request: StockRequest) {
+  const result = await sendSharedStockRequest(request, {
+    enabled: true, managerUrl: process.env.RMV2_WEBHOOK_URL, secret: process.env.SHARED_STOCK_WEBSITE_SECRET,
+  });
+  if (result.status === "capacity_conflict") throw Error("The extra equipment is no longer available for these dates.");
+  if (result.status !== "confirmed") throw Error("Rental Manager has not confirmed the equipment reservation. Try again shortly.");
+  return result.result;
+}
+
+async function bindAdditionStockPayment(ctx: any, addition: any, sessionId: string) {
+  const stock = addition.managerAdditionStock;
+  if (!stock || stock.sessionId === sessionId) return;
+  if (!stock.fingerprint || stock.sessionId) throw Error("The equipment payment reservation needs reconciliation.");
+  const result = await sendAdditionStock({ operation: "bindAdditionPayment", args: {
+    requestId: JSON.parse(stock.requestJson).args.requestId, fingerprint: stock.fingerprint, sessionId,
+  } });
+  await ctx.runMutation(internal.rentalAdditionState.recordManagerAdditionReservation, { id: addition._id, result, expectedSessionId: sessionId });
+}
+
+async function reserveAdditionStock(ctx: any, addition: any) {
+  const stock = addition?.managerAdditionStock;
+  if (!stock || stock.fingerprint) return;
+  const result = await sendAdditionStock(JSON.parse(stock.requestJson));
+  await ctx.runMutation(internal.rentalAdditionState.recordManagerAdditionReservation, { id: addition._id, result });
+}
+
+async function reserveNoCardAdditionStock(ctx: any, addition: any) {
+  if (!addition.managerAdditionStock && process.env.DBCINEMA_ADDITION_STOCK_CUTOVER_EXPERIMENTAL !== "true") return;
+  await ctx.runMutation(internal.rentalAdditionState.markSessionCreation, {
+    id: addition._id, creditOptIn: !!addition.creditOptIn, creditAppliedPence: addition.creditAppliedPence ?? 0, noCard: true,
+  });
+  const frozen = await ctx.runQuery(internal.rentalAdditionState.context, { id: addition._id });
+  await reserveAdditionStock(ctx, frozen?.addition);
+}
+
+async function releaseNoCardAdditionStock(addition: any) {
+  const stock = addition?.managerAdditionStock;
+  if (!stock) return {};
+  const { requestId, cardDuePence, replaces } = JSON.parse(stock.requestJson).args;
+  if (!stock.fingerprint || stock.settlementJson || stock.sessionId || (cardDuePence !== 0 && !replaces) ||
+      addition.sessionId || addition.paymentIntentId)
+    throw Error("Rental Manager must reconcile the held equipment before releasing account credit.");
+  const managerRelease = await sendAdditionStock({
+    operation: "releaseAddition", args: { requestId, fingerprint: stock.fingerprint,
+      evidence: cardDuePence === 0 ? { kind: "zero_card_aborted" } : { kind: "replacement_aborted", previousSessionId: replaces.sessionId } },
+  });
+  return { managerRelease };
+}
+
+function releaseBeforeProviderSession(addition: any): boolean {
+  const stock = addition.managerAdditionStock;
+  if (!stock || stock.sessionId || stock.settlementJson || addition.sessionCreationPending) return false;
+  const request = JSON.parse(stock.requestJson).args;
+  return request.cardDuePence === 0 || !!request.replaces;
+}
+
+async function releaseAdditionStock(addition: any, session: Stripe.Checkout.Session, refunded: boolean) {
+  const stock = addition.managerAdditionStock;
+  if (!stock) return {};
+  if (!stock.fingerprint || stock.settlementJson || stock.sessionId !== session.id)
+    throw Error("The equipment settlement needs reconciliation before releasing stock.");
+  validateAdditionSession(session, addition, true);
+  const requestId = JSON.parse(stock.requestJson).args.requestId;
+  if (refunded) {
+    if (addition.withdrawalRefundStatus !== "succeeded" || !addition.paymentIntentId || !addition.withdrawalRefundId)
+      throw Error("Stripe has not confirmed the equipment refund.");
+    const managerRelease = await sendAdditionStock({ operation: "releaseAddition", args: { requestId, fingerprint: stock.fingerprint,
+      evidence: { kind: "refunded", sessionId: session.id, paymentIntentId: addition.paymentIntentId, refundId: addition.withdrawalRefundId,
+        refundStatus: "succeeded", amountPence: session.amount_total!, currency: "GBP" },
+    } });
+    return { managerRelease };
+  }
+  if (!await expiredAdditionPaymentProven(sb(), session)) throw Error("Stripe has not confirmed the equipment payment is closed.");
+  const managerRelease = await sendAdditionStock({ operation: "releaseAddition", args: { requestId, fingerprint: stock.fingerprint,
+    evidence: { kind: "expired_unpaid", sessionId: session.id, sessionStatus: "expired", paymentStatus: "unpaid" },
+  } });
+  return { managerRelease };
+}
+
+async function applyStockedAddition(ctx: any, id: any) {
+  const result = await ctx.runMutation(internal.rentalAdditionState.apply, { id });
+  if (!result?.managerBody) return result;
+  const url = new URL(process.env.RMV2_WEBHOOK_URL ?? "");
+  const secret = process.env.RMV2_WEBHOOK_SECRET;
+  if (url.protocol !== "https:" || !/^[a-z0-9-]+\.convex\.site$/.test(url.hostname) || url.port || url.username || url.password ||
+      url.pathname !== "/dbcinema/booking-sync" || url.search || url.hash || !secret)
+    throw Error("Rental Manager equipment settlement is unavailable.");
+  const response = await fetch(url, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+    headers: { "content-type": "application/json", "x-dbcinema-sync-token": secret }, body: result.managerBody,
+  });
+  if (!response.ok) throw Error("Rental Manager equipment settlement is pending.");
+  const raw = await response.text();
+  if (raw.length > 16384) throw Error("Invalid Rental Manager equipment acknowledgement.");
+  return ctx.runMutation(internal.rentalAdditionState.apply, { id, managerReceipt: JSON.parse(raw) });
+}
 
 async function ensureSession(ctx: any, id: any) {
   const state: any = await ctx.runQuery(internal.rentalAdditionState.context, {
     id,
   });
   if (!state?.booking) throw Error("Rental addition missing");
-  const { addition: r, booking: b } = state;
-  if (r.enquiryMessageId && !state.enquiryReady) throw Error("Verification needs checking before creating an equipment payment link.");
-  if(hasCashDepositPolicy(r.securityPolicyVersion)&&!r.customerAcceptedAt)throw Error("The renter must accept the revised security before payment.");
+  let r: any = state.addition, b: any = state.booking;
+  if (r.managerCreditSwitchSessionId) throw Error("The original equipment payment is being checked.");
+  if(!["applied","applied_draft"].includes(r.status)&&!additionSecurityConsentCurrent(r,b))throw Error("The renter must accept the revised security before payment.");
   if (r.sessionId) {
-    const existing = await sb().checkout.sessions.retrieve(r.sessionId);
-    if (existing.status === "open") validateAdditionSession(existing, r, true);
-    return existing;
+    return retrieveBoundAdditionSession(r);
   }
+  if (!r.sessionCreationPending) await assertPickupForPaymentLink(ctx, id);
   assertAdditionQuoteAccepted(r, b);
-  assertDraftReplacementCreditReady(b,r);
-  // The recovery worker follows the same original-payment preflight as the owner action.
+  // Read the original session first, then validate/freeze the replacement
+  // funding before any provider-side expiry. A completed original checkout is
+  // finalized without depending on the replacement proposal's funding state.
+  let original: Stripe.Checkout.Session | undefined;
   if (r.draftReplacement && r.baseSessionId) {
-    const original = await sb().checkout.sessions.retrieve(r.baseSessionId);
+    original = await sb().checkout.sessions.retrieve(r.baseSessionId);
     if (original.status === "complete" && ["paid","no_payment_required"].includes(original.payment_status)) {
       await ctx.runMutation(internal.rentalAdditionState.close, {
         id,
@@ -87,11 +204,27 @@ async function ensureSession(ctx: any, id: any) {
         "The original checkout completed; this replacement proposal was withdrawn.",
       );
     }
-    if (original.status === "open")
-      await sb().checkout.sessions.expire(original.id);
-    else if (original.status !== "expired")
+    if (original.status !== "open" && original.status !== "expired")
       throw Error("The original checkout payment is still processing.");
   }
+  // Persist the canonical funding snapshot before expiring the original
+  // checkout. Reuse its returned protocol value below rather than re-deriving
+  // funding after the expiry has happened.
+  const membershipLineProtocol = await ctx.runMutation(internal.rentalAdditionState.markSessionCreation,{id,creditOptIn:!!r.creditOptIn,creditAppliedPence:r.creditAppliedPence??0});
+  const frozenState: any = await ctx.runQuery(internal.rentalAdditionState.context, { id });
+  if (!frozenState?.addition || !frozenState.booking) throw Error("Rental addition missing");
+  r = frozenState.addition; b = frozenState.booking;
+  if (r.managerAdditionStock && !r.managerAdditionStock.fingerprint) {
+    await reserveAdditionStock(ctx, r);
+    r = (await ctx.runQuery(internal.rentalAdditionState.context, { id }))?.addition;
+    if (!r?.managerAdditionStock?.fingerprint) throw Error("Rental Manager could not record the equipment reservation.");
+  }
+  if (!additionSecurityConsentCurrent(r,b)) throw Error("The renter must accept the revised security before payment.");
+  if (r.draftReplacement && (!r.draftFundingPreflight || r.draftFundingPreflight.version !== 1 ||
+      r.draftFundingPreflight.amountTotalPence !== r.cardDuePence ||
+      r.draftFundingPreflight.creditAppliedPence !== (r.creditAppliedPence ?? 0)))
+    throw Error("The replacement checkout funding needs reconciliation before its original payment can be changed.");
+  if (original?.status === "open") await sb().checkout.sessions.expire(original.id);
   // Recover an uncertain create response before the fixed session expiry becomes invalid.
   if (Date.now() > r.createdAt + 23.5 * 3600000) {
     throw Error(
@@ -117,7 +250,7 @@ async function ensureSession(ctx: any, id: any) {
       },
       mode: "payment",
       adaptive_pricing: {enabled:false},
-      expires_at: Math.floor(r.createdAt / 1000) + 24 * 60 * 60,
+      expires_at: additionCheckoutExpiresAt(r.createdAt) / 1000,
       customer_email: b.guestEmail,
       customer_creation: "always",
       payment_intent_data: { setup_future_usage: "off_session", metadata: { rentalAdditionId: String(r._id), bookingId: String(r.bookingId), cardDuePence: String(amountPence), creditAppliedPence: String(r.creditAppliedPence ?? 0) } },
@@ -146,7 +279,6 @@ async function ensureSession(ctx: any, id: any) {
         ? { bookingId: r.bookingId, pendingAdditionId: r._id }
         : { rentalAdditionId: r._id, additionBookingId: r.bookingId, cardDuePence: String(amountPence), creditAppliedPence: String(r.creditAppliedPence ?? 0), fundingAttempt: r.creditOptIn ? `credit-${r.creditAppliedPence ?? 0}` : "card" },
     };
-  const membershipLineProtocol = await ctx.runMutation(internal.rentalAdditionState.markSessionCreation,{id,creditOptIn:!!r.creditOptIn,creditAppliedPence:r.creditAppliedPence??0});
   if(r.membershipCheckoutId){
     const original:Stripe.Checkout.SessionCreateParams=JSON.parse(r.membershipSessionParams);
     const recurring=(original.line_items??[]).filter(line=>typeof line.price==="string");
@@ -164,11 +296,20 @@ async function ensureSession(ctx: any, id: any) {
   validateAdditionSession(session, r, false);
   if (session.status !== "open" || session.payment_status !== "unpaid") throw Error("The rental payment needs a provider review before a link can be sent.");
   if (!session.url) throw Error("Stripe did not provide a payment link");
-  await ctx.runMutation(internal.rentalAdditionState.bindSession, {
-    id,
-    sessionId: session.id,
-    url: session.url,
-  });
+  await bindAdditionStockPayment(ctx, r, session.id);
+  try {
+    await ctx.runMutation(internal.rentalAdditionState.bindSession, {id,sessionId:session.id,url:session.url});
+  } catch (error) {
+    if (error instanceof ConvexError && typeof error.data === "object" && error.data !== null &&
+        (error.data as {code?:unknown}).code === "ADDITION_SECURITY_CHANGED") {
+      try {
+        await sb().checkout.sessions.expire(session.id);
+      } finally {
+        await ctx.runMutation(internal.rentalAdditionState.markSessionRecoveryReview,{id});
+      }
+    }
+    throw error;
+  }
   return session;
 }
 async function recoverPreparedSecurity(ctx: any, r: any): Promise<Stripe.PaymentIntent> {
@@ -201,7 +342,14 @@ async function withdraw(ctx: any, id: any): Promise<{ pending: boolean; needsAtt
   });
   if (!state?.addition || !state.booking) throw Error("The item proposal or rental could not be found. Check the rental and payment history.");
   const closeUnpaid = async (preserveBooking = false) => {
-    await ctx.runMutation(internal.rentalAdditionState.close, {id,refunded:false,...(preserveBooking ? {preserveBooking:true} : {})});
+    const current = await ctx.runQuery(internal.rentalAdditionState.context, { id });
+    if (current?.addition?.managerAdditionStock && releaseBeforeProviderSession(current.addition))
+      await reserveAdditionStock(ctx, current.addition);
+    const frozen = await ctx.runQuery(internal.rentalAdditionState.context, { id });
+    await ctx.runMutation(internal.rentalAdditionState.close, {
+      id, refunded: false, ...(preserveBooking ? { preserveBooking: true } : {}),
+      ...await releaseNoCardAdditionStock(frozen?.addition),
+    });
     const closed: any = await ctx.runQuery(internal.rentalAdditionState.context, {id});
     if (!closed?.booking || closed.addition?.status !== "expired") throw Error("The proposal closure could not be confirmed. Check the rental and payment history.");
     return {pending:false,outcome:"closed" as const};
@@ -212,28 +360,49 @@ async function withdraw(ctx: any, id: any): Promise<{ pending: boolean; needsAtt
       "This item is already part of the rental. Use rental refund or cancellation controls.",
     );
   if (["refunded", "expired"].includes(r.status)) return {pending:false,outcome:r.status === "refunded" && r.withdrawalRefundStatus === "succeeded" && !!r.withdrawalRefundId && !!r.paymentIntentId ? "refunded" : "closed"};
+  if (!r.draftReplacement && r.checkoutProtocolVersion === 2 && !r.sessionId && !r.sessionCreationPending &&
+      !r.paymentIntentId && !r.securityCreationPending && !r.holdIntentId && (!r.previousPaymentSessionId || releaseBeforeProviderSession(r)) &&
+      (r.managerAdditionStock || process.env.DBCINEMA_ADDITION_STOCK_CUTOVER_EXPERIMENTAL === "true"))
+    return await closeUnpaid();
   if(hasCashDepositPolicy(r.securityPolicyVersion)&&!r.customerAcceptedAt&&!r.sessionId&&!r.paymentIntentId)return await closeUnpaid(true);
-  if (r.creditOptIn && r.checkoutProtocolVersion === 2 && !r.sessionId && !r.sessionCreationPending && !r.paymentIntentId && !r.securityCreationPending && !r.holdIntentId) {
+  if (r.creditOptIn && r.checkoutProtocolVersion === 2 && !r.sessionId && !r.sessionCreationPending && !r.paymentIntentId && !r.securityCreationPending && !r.holdIntentId &&
+      (!r.managerAdditionStock || releaseBeforeProviderSession(r))) {
     return await closeUnpaid(true);
   }
+  let preserveOriginalCheckout = false;
   if (!r.sessionId && r.sessionCreationPending && Date.now() > r.createdAt + 23.5 * 3600000) {
     const client = sb();
     const results = await client.checkout.sessions.list({ created: { gte: Math.floor(r.createdAt / 1000) - 5, lte: Math.floor((r.createdAt + 24 * 3600000) / 1000) }, limit: 100 });
     if (results.has_more) throw Error("The withdrawal payment needs provider reconciliation.");
-    const matches = results.data.filter(session => session.metadata?.rentalAdditionId === String(id));
+    const matches = results.data.filter(session => r.draftReplacement
+      ? session.metadata?.pendingAdditionId === String(id)
+      : session.metadata?.rentalAdditionId === String(id));
     let candidates = matches;
     if (r.previousPaymentSessionId) {
       if (matches.filter(session => session.id === r.previousPaymentSessionId).length !== 1) throw Error("The original payment needs provider reconciliation.");
       const prior = await client.checkout.sessions.retrieve(r.previousPaymentSessionId);
-      if (prior.id !== r.previousPaymentSessionId || prior.status !== "expired" || prior.payment_status !== "unpaid" || prior.mode !== "payment" || prior.currency !== "gbp" || prior.amount_total !== money(r.lineTotal + r.securityCharge) || prior.metadata?.rentalAdditionId !== String(id) || prior.metadata?.additionBookingId !== String(r.bookingId) || prior.metadata?.creditAppliedPence !== "0") throw Error("The original payment needs provider reconciliation.");
+      if (prior.id !== r.previousPaymentSessionId || prior.mode !== "payment" || prior.currency !== "gbp" || prior.amount_total !== money(r.lineTotal + r.securityCharge) || prior.metadata?.rentalAdditionId !== String(id) || prior.metadata?.additionBookingId !== String(r.bookingId) || prior.metadata?.creditAppliedPence !== "0" || !await expiredAdditionPaymentProven(client, prior)) throw Error("The original payment needs provider reconciliation.");
       candidates = matches.filter(session => session.id !== r.previousPaymentSessionId);
     }
     if (candidates.length !== 1) throw Error("The withdrawal payment needs provider reconciliation.");
     const recovered = await client.checkout.sessions.retrieve(candidates[0].id);
-    const due = r.cardDuePence ?? money(r.lineTotal + r.securityCharge);
-    if (recovered.id !== candidates[0].id || recovered.mode !== "payment" || recovered.currency !== "gbp" || recovered.amount_total !== due || recovered.metadata?.rentalAdditionId !== String(id) || recovered.metadata?.additionBookingId !== String(r.bookingId) || recovered.metadata?.cardDuePence !== String(due) || recovered.metadata?.creditAppliedPence !== String(r.creditAppliedPence ?? 0) || r.previousPaymentSessionId && recovered.metadata?.fundingAttempt !== `credit-${r.creditAppliedPence ?? 0}`) throw Error("The withdrawal payment needs provider reconciliation.");
+    if (r.draftReplacement) {
+      // Validate the current provider session against the frozen replacement
+      // funding, without passing through customer payment/consent activation.
+      validateAdditionSession(recovered, r, false);
+      if (recovered.id !== candidates[0].id) throw Error("The withdrawal payment needs provider reconciliation.");
+      if (!r.baseSessionId || r.baseSessionId === recovered.id) throw Error("The withdrawal payment needs provider reconciliation.");
+      const original = await client.checkout.sessions.retrieve(r.baseSessionId);
+      if (original.id !== r.baseSessionId || original.metadata?.bookingId !== String(r.bookingId)) throw Error("The original payment needs provider reconciliation.");
+      preserveOriginalCheckout = original.status !== "expired" || original.payment_status !== "unpaid";
+    } else {
+      const due = r.cardDuePence ?? money(r.lineTotal + r.securityCharge);
+      if (recovered.id !== candidates[0].id || recovered.mode !== "payment" || recovered.currency !== "gbp" || recovered.amount_total !== due || recovered.metadata?.rentalAdditionId !== String(id) || recovered.metadata?.additionBookingId !== String(r.bookingId) || recovered.metadata?.cardDuePence !== String(due) || recovered.metadata?.creditAppliedPence !== String(r.creditAppliedPence ?? 0) || r.previousPaymentSessionId && recovered.metadata?.fundingAttempt !== `credit-${r.creditAppliedPence ?? 0}`) throw Error("The withdrawal payment needs provider reconciliation.");
+    }
+    await bindAdditionStockPayment(ctx, r, recovered.id);
     await ctx.runMutation(internal.rentalAdditionState.bindWithdrawalRecoveredSession, { id, sessionId: recovered.id });
     r.sessionId = recovered.id;
+    if (r.managerAdditionStock) r.managerAdditionStock = { ...r.managerAdditionStock, sessionId: recovered.id };
   }
   if (
     (!r.draftReplacement||hasCashDepositPolicy(r.securityPolicyVersion)&&!r.customerAcceptedAt) &&
@@ -243,7 +412,9 @@ async function withdraw(ctx: any, id: any): Promise<{ pending: boolean; needsAtt
   ) {
     return await closeUnpaid();
   }
-  const session = await ensureSession(ctx, id);
+  // An existing payment must remain inspectable for withdrawal even when
+  // changed rental terms forbid opening a customer checkout link.
+  const session = r.sessionId ? await retrieveBoundAdditionSession(r) : await ensureSession(ctx, id);
   const bound: any = await ctx.runQuery(internal.rentalAdditionState.context, { id });
   if (bound?.addition) Object.assign(r, bound.addition);
   if (session.status === "open")
@@ -257,6 +428,10 @@ async function withdraw(ctx: any, id: any): Promise<{ pending: boolean; needsAtt
   const complete = paid || noPayment;
   const expected = r.cardDuePence ?? money((r.draftReplacement ? r.baseTotal ?? 0 : 0) + r.lineTotal + r.securityCharge + (r.membershipFee ?? 0));
   if (session.id !== r.sessionId || complete && (session.status !== "complete" || session.currency !== "gbp" || session.amount_total !== expected || noPayment && expected !== 0)) throw Error("Withdrawal session does not match the saved order");
+  if (!complete) {
+    validateAdditionSession(session, r, true);
+    if (!await expiredAdditionPaymentProven(sb(), session)) throw Error("The equipment payment outcome is not final.");
+  }
   if (complete) assertSettledAdditionIdentity(session, r);
   const receipt = complete ? await verifiedCheckoutReceipt(sb(), session) : undefined;
   if(noPayment&&r.draftReplacement&&!['applied','applied_draft','refunded','expired'].includes(r.status)&&!await ctx.runMutation(internal.rentalAdditionState.markZeroDraftReceipt,{id,sessionId:session.id}))throw Error("The zero-payment rental receipt needs reconciliation.");
@@ -342,6 +517,8 @@ async function withdraw(ctx: any, id: any): Promise<{ pending: boolean; needsAtt
   await ctx.runMutation(internal.rentalAdditionState.close, {
     id,
     refunded: paid,
+    ...await releaseAdditionStock(r, session, paid),
+    ...(preserveOriginalCheckout ? {preserveBooking:true} : {}),
   });
   const closed: any = await ctx.runQuery(internal.rentalAdditionState.context, { id });
   if (!closed?.booking || closed.addition?.status !== (paid ? "refunded" : "expired")) throw Error("The proposal closure could not be confirmed. Check the rental and payment history.");
@@ -402,16 +579,17 @@ async function finish(
     const result = await withdraw(ctx, id);
     return { bookingId: r.bookingId, status: result?.pending ? "refund_pending" : "refunded", closed: !result?.pending };
   }
-  if (["applied", "applied_draft"].includes(r.status)) {
-    if (r.status === "applied") await releaseReplacedHold(ctx, r);
-    return { bookingId: r.bookingId, status: b?.depositHoldStatus??"held" };
+  if (r.status === "applied_draft") return { bookingId: r.bookingId, status: "draft_applied" };
+  if (r.status === "applied") {
+    await releaseReplacedHold(ctx, r);
+    return { bookingId: r.bookingId, status: b?.depositHoldStatus ?? "held" };
   }
   const payment = receipt.paymentIntentId;
   if (!payment&&!noPayment) throw Error("Paid addition has no card payment");
-  if (r.creditOptIn && payment) {
+  if ((r.creditOptIn || r.managerAdditionStock) && payment) {
     const intent = await sb().paymentIntents.retrieve(payment);
     if (intent.id !== payment || intent.status !== "succeeded" || intent.amount_received !== expectedCardPence || intent.currency !== "gbp" || intent.metadata.rentalAdditionId !== String(r._id) || intent.metadata.bookingId !== String(r.bookingId) || intent.metadata.cardDuePence !== String(expectedCardPence) || intent.metadata.creditAppliedPence !== String(r.creditAppliedPence ?? 0))
-      throw Error("The Stripe payment does not match the selected account-credit amount.");
+      throw Error("The Stripe payment does not match the selected equipment funding.");
   }
   if(payment)await ctx.runMutation(internal.rentalAdditionState.markPaid, {
     id,
@@ -419,7 +597,7 @@ async function finish(
     amountPence:session.amount_total??0,
     receiptSessionId:session.id,
   });
-  if (!r.draftReplacement && Date.now() > r.createdAt + 24 * 3600000) {
+  if (!r.draftReplacement && Date.now() > r.createdAt + 24 * 3600000 && !r.managerAdditionStock?.settlementJson) {
     if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id }))
       throw Error("The paid addition changed while it was being recovered. Check its current state.");
     return { bookingId: r.bookingId, status: "needs_review", closed: false };
@@ -432,6 +610,11 @@ async function finish(
   ) {
     const result = await withdraw(ctx, id);
     return { bookingId: r.bookingId, status: result?.pending ? "refund_pending" : "refunded", closed: !result?.pending };
+  }
+  if (!r.draftReplacement && !state.pickupReady) {
+    if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id, pickupVerification: true }))
+      throw Error("The paid addition changed while it was being recovered. Check its current state.");
+    return { bookingId: r.bookingId, status: "needs_review", closed: false };
   }
   if (r.draftReplacement) {
     let applied:any;
@@ -453,9 +636,9 @@ async function finish(
   if(!payment && !(r.creditOptIn && (r.cardDuePence ?? 1) === 0))throw Error("An item addition requires a saved rental payment.");
   if(!isSavedCardRental(b)&&isPickupHoldPolicyVersion(b.securityHoldPolicyVersion)&&pickupHoldAt(b)>Date.now()){
     if(!canDeferAdditionSecurity(b)||r.holdIntentId||r.securityCreationPending)throw Error("Resolve the existing security authorisation before updating the pickup hold.");
-    const result=await ctx.runMutation(internal.rentalAdditionState.apply,{id});
-    if(result.reason === "inventory_or_exposure_unavailable") {
-      if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id })) throw Error("The paid addition changed while it was being recovered. Check its current state.");
+    const result=await applyStockedAddition(ctx,id);
+    if(result.reason === "inventory_or_exposure_unavailable" || result.reason === "pickup_verification_required") {
+      if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id, pickupVerification: result.reason === "pickup_verification_required" })) throw Error("The paid addition changed while it was being recovered. Check its current state.");
       return { bookingId: r.bookingId, status: "needs_review", closed: false };
     }
     if(result.closed){const result=await withdraw(ctx,id);return {bookingId:r.bookingId,status:result?.pending?"refund_pending":"refunded",closed:!result?.pending};}
@@ -497,6 +680,11 @@ async function finish(
         metadata: { bookingId: r.bookingId, rentalAdditionId: id, purpose: "replacement_rental_security_hold" },
       };
       const prepared: any = await ctx.runMutation(internal.rentalAdditionState.beginSecurityAuthorization, { id, params: JSON.stringify(params) });
+      if (prepared.pickupVerificationRequired) {
+        if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id, pickupVerification: true }))
+          throw Error("The paid addition changed while it was being recovered. Check its current state.");
+        return { bookingId: r.bookingId, status: "needs_review", closed: false };
+      }
       if (prepared.closed) {
         const result = await withdraw(ctx, id);
         return { bookingId: r.bookingId, status: result?.pending ? "refund_pending" : "refunded", closed: !result?.pending };
@@ -529,11 +717,9 @@ async function finish(
     if (!expiry || expiry <= Date.now())
       throw Error("The replacement card hold has expired");
   }
-  const result = await ctx.runMutation(internal.rentalAdditionState.apply, {
-    id,
-  });
-  if (result.reason === "inventory_or_exposure_unavailable") {
-    if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id })) throw Error("The paid addition changed while it was being recovered. Check its current state.");
+  const result = await applyStockedAddition(ctx, id);
+  if (result.reason === "inventory_or_exposure_unavailable" || result.reason === "pickup_verification_required") {
+    if (!await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id, pickupVerification: result.reason === "pickup_verification_required" })) throw Error("The paid addition changed while it was being recovered. Check its current state.");
     return { bookingId: r.bookingId, status: "needs_review", closed: false };
   }
   if (result.closed) {
@@ -554,6 +740,8 @@ async function applyFullyCreditFundedAddition(ctx: any, r: any) {
   const booking = state?.booking;
   if (!r || !booking || !r.creditOptIn || r.cardDuePence !== 0 || r.securityCharge > 0)
     throw Error("This addition still needs a card payment.");
+  if (r.status === "applied") return { bookingId: r.bookingId, status: "held", applied: true };
+  if (!state.pickupReady) throw Error("Didit verification must cover the requested pickup. Your account credit remains reserved, not spent.");
   if (!isSavedCardRental(booking) && !canDeferAdditionSecurity(booking)) {
     const hold = booking.stripeDepositIntentId
       ? await sb().paymentIntents.retrieve(booking.stripeDepositIntentId, { expand: ["latest_charge"] })
@@ -562,9 +750,12 @@ async function applyFullyCreditFundedAddition(ctx: any, r: any) {
       throw Error("Resolve the existing security authorisation before adding this item. Your credit remains reserved, not spent.");
     await ctx.runMutation(internal.rentalAdditionState.bindHold, { id: r._id, intentId: hold.id, status: "held", expiresAt: expires(hold) });
   }
-  const result = await ctx.runMutation(internal.rentalAdditionState.apply, { id });
+  await reserveNoCardAdditionStock(ctx, r);
+  const result = await applyStockedAddition(ctx, id);
+  if (result.reason === "pickup_verification_required") throw Error("Didit verification must cover the requested pickup. Your account credit remains reserved, not spent.");
   if (result.closed) {
-    await ctx.runMutation(internal.rentalAdditionState.close, { id, refunded: false });
+    if (r.managerAdditionStock || process.env.DBCINEMA_ADDITION_STOCK_CUTOVER_EXPERIMENTAL === "true") await withdraw(ctx, id);
+    else await ctx.runMutation(internal.rentalAdditionState.close, { id, refunded: false });
     throw Error("This rental can no longer accept the item. Your account credit was released.");
   }
   return { bookingId: r.bookingId, status: "held", applied: true };
@@ -606,7 +797,6 @@ export const start = action({
         { bookingId: args.bookingId },
       );
       if (!b) throw Error("Rental missing");
-      assertDraftReplacementCreditReady(b,{draftReplacement:b.status==="pending_payment"});
       if (b.status === "pending_payment" && !b.stripeCheckoutSessionId)
         throw Error("The initial checkout is still being prepared");
       r = await ctx.runMutation(internal.rentalAdditionState.prepare, args);
@@ -614,43 +804,24 @@ export const start = action({
     if (r.enquiryMessageId) return { url: "", id: r._id, awaitingAcceptance: true };
     if(process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true" && !r.quoteAcceptance)return {url:"",id:r._id,awaitingAcceptance:true};
     if(process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED === "true"){const state:any=await ctx.runQuery(internal.rentalAdditionState.context,{id:r._id});if(!state?.booking)throw Error("Rental missing");assertAdditionQuoteAccepted(state.addition,state.booking);}
-    if(r.draftReplacement){const state:any=await ctx.runQuery(internal.rentalAdditionState.context,{id:r._id});if(!state?.booking)throw Error("Rental missing");assertDraftReplacementCreditReady(state.booking,r);}
     if(args.expectedQuote && r.reviewQuote!==args.expectedQuote) throw Error("Addition request has changed.");
     if(hasCashDepositPolicy(r.securityPolicyVersion)&&!r.customerAcceptedAt)return {url:"",id:r._id,awaitingAcceptance:true};
-    // Reserve and validate the proposed order before expiring its original checkout.
-    // Every retry attests the original provider state until the replacement is bound.
-    if (r.draftReplacement && !r.sessionId && r.baseSessionId) {
-      const original = await sb().checkout.sessions.retrieve(r.baseSessionId);
-      if (original.status === "complete" && ["paid","no_payment_required"].includes(original.payment_status)) {
-        await ctx.runMutation(internal.rentalAdditionState.close, {
-          id: r._id,
-          refunded: false,
-          preserveBooking: true,
-        });
-        await ctx.runAction(api.checkout.finalize, { sessionId: original.id });
-        throw Error(
-          "The original checkout completed. Refresh the rental before adding items.",
-        );
-      }
-      if (original.status === "open")
-        await sb().checkout.sessions.expire(original.id);
-      else if (original.status !== "expired")
-        throw Error(
-          "The original payment is processing. Retry this saved proposal after its provider result.",
-        );
-    }
+    // Both admin starts and renter security acceptance share ensureSession's
+    // funding preflight before the original checkout can be expired.
     if (!r.draftReplacement && r.creditOptIn && r.cardDuePence === 0) {
       await applyFullyCreditFundedAddition(ctx, r);
       return { url: "", id: r._id, applied: true };
     }
     if (!r.draftReplacement && r.lineTotal + r.securityCharge === 0) {
+      if (r.status === "applied") return {url:"",id:r._id,applied:true};
       const state: any = await ctx.runQuery(
         internal.rentalAdditionState.context,
         { id: r._id },
       );
       if(isSavedCardRental(state.booking)||canDeferAdditionSecurity(state.booking)){
-        const result=await ctx.runMutation(internal.rentalAdditionState.apply,{id:r._id});
-        if(result.closed)throw Error("This rental can no longer accept the item");
+        await reserveNoCardAdditionStock(ctx, r);
+        const result=await applyStockedAddition(ctx,r._id);
+        if(result.closed || result.reason === "pickup_verification_required")throw Error("This rental can no longer accept the item. Check that Didit covers pickup.");
         return {url:"",id:r._id,applied:true};
       }
       const hold = state.booking?.stripeDepositIntentId
@@ -674,16 +845,15 @@ export const start = action({
         status: "held",
         expiresAt: expires(hold),
       });
-      const result = await ctx.runMutation(internal.rentalAdditionState.apply, {
-        id: r._id,
-      });
-      if (result.closed)
+      await reserveNoCardAdditionStock(ctx, r);
+      const result = await applyStockedAddition(ctx, r._id);
+      if (result.closed || result.reason === "pickup_verification_required")
         throw Error("This rental can no longer accept the item");
       return { url: "", id: r._id, applied: true };
     }
     const session = await ensureSession(ctx, r._id);
-    if (!session.url) throw Error("The addition checkout is no longer open");
-    await assertSourceForPaymentLink(ctx,r.bookingId);
+    if (session.status !== "open" || session.payment_status !== "unpaid" || !session.url) throw Error("The addition checkout is no longer open");
+    await assertPickupForPaymentLink(ctx,r._id,session.id);
     return { url: session.url, id: r._id };
   },
 });
@@ -702,6 +872,65 @@ export const finalizePaid = internalAction({
   args: { id: v.id("rental_additions"), sessionId: v.string() },
   handler: async (ctx, { id, sessionId }) =>
     finish(ctx, id, await sb().checkout.sessions.retrieve(sessionId)),
+});
+
+async function expiredAdditionPaymentProven(client: Stripe, session: Stripe.Checkout.Session) {
+  if (session.status !== "expired" || session.payment_status !== "unpaid") return false;
+  const intentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
+  if (!intentId) return session.payment_intent == null;
+  const intent = await client.paymentIntents.retrieve(intentId);
+  if (intent.id !== intentId || intent.status !== "canceled" || intent.amount_received !== 0 ||
+      intent.currency !== "gbp" || intent.amount !== session.amount_total) return false;
+
+  const sessionMetadata = session.metadata;
+  const metadata = intent.metadata;
+  const draft = !!sessionMetadata?.pendingAdditionId;
+  const additionId = draft ? sessionMetadata?.pendingAdditionId : sessionMetadata?.rentalAdditionId;
+  const bookingId = draft ? sessionMetadata?.bookingId : sessionMetadata?.additionBookingId;
+  if (!additionId || !bookingId) return false;
+
+  // Older Checkout attempts did not copy addition metadata onto the PaymentIntent.
+  const legacySession = sessionMetadata?.cardDuePence === undefined && sessionMetadata?.creditAppliedPence === undefined;
+  const legacyIntent = metadata?.rentalAdditionId === undefined && metadata?.bookingId === undefined &&
+    metadata?.cardDuePence === undefined && metadata?.creditAppliedPence === undefined;
+  if (legacySession && legacyIntent) return true;
+
+  return metadata?.rentalAdditionId === additionId && metadata.bookingId === bookingId &&
+    metadata.cardDuePence === String(session.amount_total) &&
+    (draft || metadata.creditAppliedPence === (sessionMetadata?.creditAppliedPence ?? "0"));
+}
+
+export const reconcileExpiredCheckout = internalAction({
+  args: { id: v.id("rental_additions"), sessionId: v.string() },
+  handler: async (ctx, { id, sessionId }): Promise<{bookingId: string; result?: never} | {bookingId?: never; result: Awaited<ReturnType<typeof finish>>}> => {
+    const state = await ctx.runQuery(internal.rentalAdditionState.context, { id });
+    const addition = state?.addition;
+    if (!addition || !state.booking || addition.draftReplacement)
+      throw Error("The equipment payment outcome needs review.");
+    const client = sb();
+    const session = await client.checkout.sessions.retrieve(sessionId);
+    if (addition.previousPaymentSessionId === sessionId && addition.managerAdditionStock?.requestJson) {
+      const previous = JSON.parse(addition.managerAdditionStock.requestJson).args.replaces;
+      if (previous?.sessionId === sessionId) {
+        validateAdditionSession(session, {
+          ...addition, sessionId, creditOptIn: false, creditAppliedPence: 0,
+          cardDuePence: money(addition.lineTotal + addition.securityCharge),
+        }, true);
+        if (!await expiredAdditionPaymentProven(client, session)) throw Error("The original equipment payment needs review.");
+        return { bookingId: String(addition.bookingId) };
+      }
+    }
+    if (!addition.sessionId) throw Error("The equipment payment outcome needs review.");
+    validateAdditionSession(session, addition, true);
+    if (session.status === "complete" && session.payment_status === "paid")
+      return { result: await finish(ctx, id, session) };
+    if (addition.managerCreditSwitchSessionId === sessionId)
+      return { bookingId: String(addition.bookingId) };
+    if (!await expiredAdditionPaymentProven(client, session))
+      throw Error("The equipment payment outcome is not final.");
+    await ctx.runMutation(internal.rentalAdditionState.close, { id, refunded: false, expiredSessionId: sessionId, ...await releaseAdditionStock(addition, session, false) });
+    return { bookingId: String(addition.bookingId) };
+  },
 });
 
 export const captureStripeSuccessReceipt = internalAction({
@@ -748,23 +977,31 @@ async function recoverAdditionWithEvidence(ctx: any, id: any): Promise<{ status:
     else if (matches.length === 2 && addition.creditOptIn && addition.previousPaymentSessionId && matches.some(session => session.id === addition.previousPaymentSessionId)) {
       const previous = await client.checkout.sessions.retrieve(addition.previousPaymentSessionId);
       const replacement = matches.find(session => session.id !== addition.previousPaymentSessionId);
-      if (!replacement || previous.id !== addition.previousPaymentSessionId || previous.status !== "expired" || previous.payment_status !== "unpaid" || previous.mode !== "payment" || previous.currency !== "gbp" || previous.amount_total !== money(addition.lineTotal + addition.securityCharge) || previous.metadata?.rentalAdditionId !== String(id) || previous.metadata?.additionBookingId !== String(addition.bookingId) || previous.metadata?.creditAppliedPence !== "0") return { status: "needs_review" };
+      if (!replacement || previous.id !== addition.previousPaymentSessionId || previous.mode !== "payment" || previous.currency !== "gbp" || previous.amount_total !== money(addition.lineTotal + addition.securityCharge) || previous.metadata?.rentalAdditionId !== String(id) || previous.metadata?.additionBookingId !== String(addition.bookingId) || previous.metadata?.creditAppliedPence !== "0" || !await expiredAdditionPaymentProven(client, previous)) return { status: "needs_review" };
       const candidate = await client.checkout.sessions.retrieve(replacement.id);
       if (candidate.id !== replacement.id || candidate.metadata?.fundingAttempt !== `credit-${addition.creditAppliedPence ?? 0}`) return { status: "needs_review" };
       sessionId = candidate.id;
     } else return { status: "needs_review" };
   }
   let session = await client.checkout.sessions.retrieve(sessionId);
-  const due = addition.cardDuePence ?? money(addition.lineTotal + addition.securityCharge);
-  if (session.id !== sessionId || session.mode !== "payment" || session.currency !== "gbp" || session.amount_total !== due || session.metadata?.rentalAdditionId !== String(id) || session.metadata?.additionBookingId !== String(addition.bookingId) || addition.creditOptIn && (session.metadata?.cardDuePence !== String(due) || session.metadata?.creditAppliedPence !== String(addition.creditAppliedPence ?? 0))) return { status: "needs_review" };
+  const boundAddition = { ...addition, sessionId };
+  try { validateAdditionSession(session, boundAddition, true); } catch { return { status: "needs_review" }; }
+  await bindAdditionStockPayment(ctx, addition, sessionId);
   await ctx.runMutation(internal.rentalAdditionState.bindRecoveredSession, { id, sessionId });
+  if (addition.managerAdditionStock) addition.managerAdditionStock = { ...addition.managerAdditionStock, sessionId };
+  if (session.status === "open" && Date.now() > addition.createdAt + 24 * 3600000) {
+    try { await client.checkout.sessions.expire(sessionId); }
+    catch { /* An already-completed or ambiguous response needs authoritative readback. */ }
+    session = await client.checkout.sessions.retrieve(sessionId);
+    try { validateAdditionSession(session, boundAddition, true); } catch { return { status: "needs_review" }; }
+  }
   if (session.status === "complete" && session.payment_status === "paid") {
     const result = await finish(ctx, id, session);
     return { status: result.status === "needs_review" ? "needs_review" : ["held", "scheduled"].includes(result.status) ? "paid" : "processing" };
   }
-  if (session.status === "open" && Date.now() > addition.createdAt + 24 * 3600000) session = await client.checkout.sessions.expire(sessionId);
   if (session.status === "expired" && session.payment_status === "unpaid") {
-    await ctx.runMutation(internal.rentalAdditionState.close, { id, refunded: false });
+    if (!await expiredAdditionPaymentProven(client, session)) return { status: "needs_review" };
+    await ctx.runMutation(internal.rentalAdditionState.close, { id, refunded: false, expiredSessionId: sessionId, ...await releaseAdditionStock(addition, session, false) });
     return { status: "closed" };
   }
   return { status: "processing" };
@@ -804,11 +1041,46 @@ export const reconcile = internalAction({
     for (const r of rows) {
       try {
         if (!r.withdrawalRequestedAt && !r.draftReplacement && r.creditOptIn && r.cardDuePence === 0) {
+          if (Date.now() >= r.createdAt + 24 * 3600000 && r.checkoutProtocolVersion === 2 &&
+              !r.sessionId && !r.sessionCreationPending && !r.paymentIntentId && !r.securityCreationPending && !r.holdIntentId) {
+            const state = await ctx.runQuery(internal.rentalAdditionState.context, { id: r._id });
+            const cutover = process.env.DBCINEMA_ADDITION_STOCK_CUTOVER_EXPERIMENTAL === "true";
+            if (state && !state.addition.managerAdditionStock?.settlementJson && (!state.pickupReady || cutover)) {
+              await withdraw(ctx, r._id);
+              continue;
+            }
+          }
           await applyFullyCreditFundedAddition(ctx, r);
           continue;
         }
         if (r.withdrawalRequestedAt) { await withdraw(ctx, r._id); continue; }
-        if (!r.draftReplacement && r.status === "paid" && r.paymentIntentId && Date.now() > r.createdAt + 24 * 3600000) {
+        if (r.managerCreditSwitchSessionId) {
+          const client = sb();
+          const currentSession = await client.checkout.sessions.retrieve(r.managerCreditSwitchSessionId);
+          validateAdditionSession(currentSession, r, true);
+          if (currentSession.status === "complete" && currentSession.payment_status === "paid")
+            await finish(ctx, r._id, currentSession);
+          else if (Date.now() >= r.createdAt + 24 * 3600000 && await expiredAdditionPaymentProven(client, currentSession) &&
+              await ctx.runMutation(internal.rentalAdditionState.clearVerifiedExpiredFundingSwitch, { id: r._id, sessionId: currentSession.id }))
+            await withdraw(ctx, r._id);
+          continue;
+        }
+        if (r.previousPaymentSessionId && releaseBeforeProviderSession(r) &&
+            Date.now() >= r.createdAt + 23.5 * 3600000) {
+          await withdraw(ctx, r._id);
+          continue;
+        }
+        if (!r.draftReplacement && r.lineTotal + r.securityCharge === 0 && r.managerAdditionStock) {
+          if (r.managerAdditionStock.settlementJson) await applyStockedAddition(ctx, r._id);
+          else if (Date.now() >= r.createdAt + 24 * 3600000) await withdraw(ctx, r._id);
+          continue;
+        }
+        if (process.env.DBCINEMA_ADDITION_STOCK_CUTOVER_EXPERIMENTAL === "true" && r.quoteAcceptance &&
+            r.status === "prepared" && !r.sessionId && !r.sessionCreationPending && !r.creditOptIn) {
+          if (Date.now() >= r.createdAt + 24 * 3600000) await withdraw(ctx, r._id);
+          continue;
+        }
+        if (!r.draftReplacement && r.status === "paid" && r.paymentIntentId && Date.now() > r.createdAt + 24 * 3600000 && !r.managerAdditionStock?.settlementJson) {
           await ctx.runMutation(internal.rentalAdditionState.markPaidRecoveryReview, { id: r._id });
           continue;
         }
@@ -837,11 +1109,18 @@ export const reconcile = internalAction({
               sessionId: session.id,
             });
           else await finish(ctx, r._id, session);
-        } else if (session.status === "expired" && session.payment_status === "unpaid" && !r.paymentIntentId)
-          await ctx.runMutation(internal.rentalAdditionState.close, {
-            id: r._id,
-            refunded: false,
-          });
+        } else if (session.status === "expired" && session.payment_status === "unpaid" && !r.paymentIntentId) {
+          if (!r.draftReplacement) {
+            await ctx.runAction(internal.rentalAdditions.reconcileExpiredCheckout, { id: r._id, sessionId: session.id });
+          } else {
+            if (!await expiredAdditionPaymentProven(sb(), session)) throw Error("The replacement checkout payment outcome is not final.");
+            await ctx.runMutation(internal.rentalAdditionState.close, {
+              id: r._id,
+              refunded: false,
+              ...await releaseAdditionStock(r, session, false),
+            });
+          }
+        }
       } catch (e) {
         console.error(
           "Rental addition reconciliation pending",
@@ -865,11 +1144,23 @@ export const continueAcceptedQuote = action({
   handler: async (ctx, args): Promise<{ status: string; url?: string }> => {
     const customer: any = await ctx.runQuery(api.rentalAdditionState.customerState, { token: args.token, bookingId: args.bookingId });
     if (!customer || (!customer.quoteAcceptanceEnabled && process.env.ADDITION_QUOTE_ACCEPTANCE_ENABLED !== "true") || customer.id !== args.additionId || customer.quoteAcceptanceRequired || customer.quoteAcceptanceSnapshot !== args.expectedSnapshot) throw Error("Review the current equipment quote first.");
+    if (customer.paymentReviewRequired) return { status: "payment_review" };
     const state: any = await ctx.runQuery(internal.rentalAdditionState.context, { id: args.additionId });
     if (!state?.booking || state.booking._id !== args.bookingId || state.booking.activeAdditionId !== args.additionId) throw Error("The equipment quote is no longer available.");
+    if (state.addition?.recoveryNeedsReview) return { status: "payment_review" };
     assertAdditionQuoteAccepted(state.addition, state.booking);
     if (customer.requiresAcceptance) return { status: "security_acceptance_required" };
+    if (state.addition.creditOptIn && state.addition.cardDuePence === 0)
+      return applyFullyCreditFundedAddition(ctx, state.addition);
     if (!state.addition.draftReplacement && state.addition.lineTotal + state.addition.securityCharge === 0) {
+      if (process.env.DBCINEMA_ADDITION_STOCK_CUTOVER_EXPERIMENTAL === "true" &&
+          (isSavedCardRental(state.booking) || canDeferAdditionSecurity(state.booking))) {
+        await reserveNoCardAdditionStock(ctx, state.addition);
+        const result = await applyStockedAddition(ctx, args.additionId);
+        if (result?.applied) return { status: "held" };
+        if (result?.reason === "pickup_verification_required")
+          throw Error("Didit verification must cover the requested pickup before completing the equipment addition.");
+      }
       return { status: "team_completion_required" };
     }
     const session = await ensureSession(ctx, args.additionId);
@@ -882,7 +1173,7 @@ export const continueAcceptedQuote = action({
       return { status: result.status };
     }
     if (session.status !== "open" || !session.url) throw Error("The payment status needs checking before continuing.");
-    await assertSourceForPaymentLink(ctx, args.bookingId);
+    await assertPickupForPaymentLink(ctx, args.additionId, session.id);
     return { status: "awaiting_payment", url: session.url };
   },
 });
@@ -897,6 +1188,7 @@ export const resumeByCustomer = action({
       token,
       bookingId,
     });
+    if (r?.id === additionId && r.paymentReviewRequired) return { status: "payment_review" };
     if (r?.id !== additionId || r.sessionId !== expectedSessionId) {
       const outcome: any = await ctx.runQuery(internal.rentalAdditionState.customerAppliedOutcome, { token, bookingId, additionId });
       if (outcome?.id === additionId) return { status: outcome.holdStatus ?? "held" };
@@ -904,9 +1196,16 @@ export const resumeByCustomer = action({
     }
     if (!r.sessionId)
       throw Error("No item addition is waiting for bank approval");
-    const session = await sb().checkout.sessions.retrieve(r.sessionId);
+    const client = sb();
+    const session = await client.checkout.sessions.retrieve(r.sessionId);
+    if (session.id !== r.sessionId) throw Error("The equipment payment session changed. Refresh before continuing.");
+    if (session.status === "expired" && session.payment_status === "unpaid" && !r.draftReplacement) {
+      if (!await expiredAdditionPaymentProven(client, session)) return { status: "payment_review" };
+      const state = await ctx.runAction(internal.rentalAdditions.reconcileExpiredCheckout, { id: additionId, sessionId: r.sessionId });
+      return state.result ?? { status: "expired" };
+    }
     if (session.payment_status !== "paid")
-      return { status: "awaiting_payment" };
+      return { status: session.status === "open" && session.payment_status === "unpaid" ? "awaiting_payment" : "payment_review" };
     if (session.metadata?.pendingAdditionId) {
       const result = await ctx.runAction(api.checkout.finalize, {
         sessionId: session.id,
@@ -929,11 +1228,13 @@ export const useAccountCredit = action({
       if (outcome?.id === additionId && outcome.creditApplied) return { status: outcome.status, applied: true };
       throw Error("This item addition is not eligible for account credit.");
     }
+    if (current.paymentReviewRequired) return { status: "payment_review" };
     const expectedSourceSessionId = current.creditOptIn ? current.creditChoiceSourceSessionId ?? undefined : current.sessionId ?? undefined;
     if (!sameMoneySnapshot(expectedAmount, current.amount) || !sameMoneySnapshot(expectedRentalCharge, current.rentalCharge) ||
       !sameMoneySnapshot(expectedSecurityCharge, current.securityCharge) || expectedSessionId !== expectedSourceSessionId)
       throw Error("The item addition quote or payment changed. Refresh it before choosing account credit.");
-    if (current.status !== "awaiting_payment" || current.draftReplacement || current.requiresAcceptance)
+    if ((current.status !== "awaiting_payment" && !current.creditChoiceBeforePayment) ||
+        current.draftReplacement || current.requiresAcceptance || current.quoteAcceptanceRequired)
       throw Error("This item addition is not eligible for account credit.");
     if (current.creditOptIn) {
       if (current.cardDuePence === 0) return applyFullyCreditFundedAddition(ctx, current);
@@ -942,41 +1243,57 @@ export const useAccountCredit = action({
         const result = await finish(ctx, current.id, session);
         return { status: result.status, applied: result.status === "held" };
       }
-      if (!session.url) throw Error("The secure payment link is unavailable.");
-      await assertSourceForPaymentLink(ctx,bookingId);
+      if (session.status !== "open" || session.payment_status !== "unpaid" || !session.url) throw Error("The secure payment link is unavailable.");
+      await assertPickupForPaymentLink(ctx,current.id,session.id);
       return { status: "awaiting_payment", url: session.url };
     }
     if (!current.availableAccountCreditPence) throw Error("No account credit is available for this item addition.");
+    await assertPickupForPaymentLink(ctx, current.id);
+    const selection = { token, bookingId, additionId: current.id, expectedSessionId: current.sessionId ?? undefined,
+      expectedRentalCharge, expectedSecurityCharge };
     let expiredOriginalSession = false;
+    let pairedSwitch = false;
     if (current.sessionId) {
-      let session = await sb().checkout.sessions.retrieve(current.sessionId);
+      const client = sb();
+      let session = await client.checkout.sessions.retrieve(current.sessionId);
       if (session.status === "complete" && session.payment_status === "paid") {
         const result = await finish(ctx, current.id, session);
         return { status: result.status, applied: result.status === "held" };
       }
       if(session.id!==current.sessionId || !["open","expired"].includes(session.status ?? "") || session.payment_status!=="unpaid")throw Error("The current payment is still processing. Wait for its result before switching to account credit.");
+      const currentState = await ctx.runQuery(internal.rentalAdditionState.context, { id: current.id });
+      const currentAddition = currentState?.addition;
+      if (!currentAddition || currentAddition.sessionId !== current.sessionId) throw Error("The item addition quote or payment changed. Refresh it before choosing account credit.");
+      validateAdditionSession(session, currentAddition, true);
+      pairedSwitch = !!currentAddition.managerAdditionStock;
+      if (pairedSwitch) {
+        await ctx.runMutation(internal.rentalAdditionState.selectAccountCredit, { ...selection, pairedSwitch: "prepare" });
+      }
       if(!additionCreditChoiceAvailable(current.expiresAt-24*3600000,Date.now(),money(current.rentalCharge),money(current.securityCharge),current.availableAccountCreditPence))throw Error("This item quote is too close to expiry to switch payment methods. Ask the team for a fresh quote.");
-      if (session.status === "open") session = await sb().checkout.sessions.expire(session.id);
+      if (session.status === "open") {
+        try { session = await client.checkout.sessions.expire(session.id); }
+        catch (error) {
+          if (!pairedSwitch) throw error;
+          session = await client.checkout.sessions.retrieve(current.sessionId);
+        }
+      }
       if (session.status === "complete" && session.payment_status === "paid") {
         const result = await finish(ctx, current.id, session);
         return { status: result.status, applied: result.status === "held" };
       }
       if (session.id !== current.sessionId || session.status !== "expired" || session.payment_status !== "unpaid") throw Error("The current payment is still processing. Wait for its result before switching to account credit.");
+      validateAdditionSession(session, currentAddition, true);
+      if (!await expiredAdditionPaymentProven(client, session)) throw Error("Stripe is still checking the original equipment payment.");
       expiredOriginalSession = true;
     }
     let selected: any;
     try {
       if(!additionCreditChoiceAvailable(current.expiresAt-24*3600000,Date.now(),money(current.rentalCharge),money(current.securityCharge),current.availableAccountCreditPence))throw Error("This item quote is too close to expiry to switch payment methods. Ask the team for a fresh quote.");
       selected = await ctx.runMutation(internal.rentalAdditionState.selectAccountCredit, {
-        token,
-        bookingId,
-        additionId: current.id,
-        expectedSessionId: current.sessionId ?? undefined,
-        expectedRentalCharge,
-        expectedSecurityCharge,
+        ...selection, ...(pairedSwitch ? { pairedSwitch: "expired_unpaid" as const } : {}),
       });
     } catch (error) {
-      if (expiredOriginalSession) await ctx.runMutation(internal.rentalAdditionState.withdrawExpiredCreditSwitch, { id: current.id, sessionId: current.sessionId });
+      if (expiredOriginalSession && !pairedSwitch) await ctx.runMutation(internal.rentalAdditionState.withdrawExpiredCreditSwitch, { id: current.id, sessionId: current.sessionId });
       throw error;
     }
     if (selected.cardDuePence === 0) {
@@ -987,7 +1304,7 @@ export const useAccountCredit = action({
     try {
       session = await ensureSession(ctx, selected._id);
     } catch (error) {
-      if (Date.now() > current.expiresAt - 30 * 60000 && selected.creditReservationId)
+        if (Date.now() > current.expiresAt - 30 * 60000 && selected.creditReservationId && !selected.managerAdditionStock)
         await ctx.runMutation(internal.rentalAdditionState.withdrawUnstartedCreditSwitch, { id: selected._id, creditReservationId: selected.creditReservationId });
       throw error;
     }
@@ -995,10 +1312,32 @@ export const useAccountCredit = action({
       const result = await finish(ctx, selected._id, session);
       return { status: result.status, applied: result.status === "held" };
     }
-    if (!session.url) throw Error("The secure payment link is unavailable.");
-    await assertSourceForPaymentLink(ctx,bookingId);
+    if (session.status !== "open" || session.payment_status !== "unpaid" || !session.url) throw Error("The secure payment link is unavailable.");
+    await assertPickupForPaymentLink(ctx,selected._id,session.id);
     return { status: "awaiting_payment", url: session.url };
   },
 });
 
-export const acceptEquipmentSecurity=action({args:{token:v.string(),bookingId:v.id("bookings"),additionId:v.id("rental_additions"),expectedDeposit:v.number(),expectedLimit:v.number(),confirmed:v.boolean()},handler:async(ctx,a):Promise<any>=>{const customer:any=await ctx.runQuery(api.rentalAdditionState.customerState,{token:a.token,bookingId:a.bookingId});if(!customer||customer.id!==a.additionId)throw Error("Rental addition missing");const state:any=await ctx.runQuery(internal.rentalAdditionState.context,{id:a.additionId});if(!state?.booking)throw Error("Rental addition missing");assertDraftReplacementCreditReady(state.booking,state.addition);const r:any=await ctx.runMutation(internal.rentalAdditionState.acceptSecurity,a);if(!r.draftReplacement&&r.lineTotal+r.securityCharge===0)return ctx.runMutation(internal.rentalAdditionState.apply,{id:r._id});const session=await ensureSession(ctx,r._id);if(session.payment_status==="paid"){if(r.draftReplacement)return ctx.runAction(api.checkout.finalize,{sessionId:session.id});return finish(ctx,r._id,session);}await assertSourceForPaymentLink(ctx,a.bookingId);return {url:session.url};}});
+export const acceptEquipmentSecurity = action({
+  args: { token: v.string(), bookingId: v.id("bookings"), additionId: v.id("rental_additions"), expectedDeposit: v.number(), expectedLimit: v.number(), expectedTerms: v.string(), confirmed: v.boolean() },
+  handler: async (ctx, args): Promise<any> => {
+    const customer = await ctx.runQuery(api.rentalAdditionState.customerState, { token: args.token, bookingId: args.bookingId });
+    if (!customer || customer.id !== args.additionId) throw Error("Rental addition missing");
+    if (customer.paymentReviewRequired) return { status: "payment_review" };
+    const proposal = await ctx.runMutation(internal.rentalAdditionState.acceptSecurity, args);
+    if (!proposal.draftReplacement && proposal.lineTotal + proposal.securityCharge === 0) {
+      if (proposal.status === "applied") return { applied: true, already: true };
+      await reserveNoCardAdditionStock(ctx, proposal);
+      const result = await applyStockedAddition(ctx, proposal._id);
+      if (result.reason === "pickup_verification_required")
+        throw Error("Didit verification must cover the requested pickup before completing the equipment addition.");
+      return result;
+    }
+    const session = await ensureSession(ctx, proposal._id);
+    if (session.payment_status === "paid")
+      return proposal.draftReplacement ? ctx.runAction(api.checkout.finalize, { sessionId: session.id }) : finish(ctx, proposal._id, session);
+    if (session.status !== "open" || session.payment_status !== "unpaid" || !session.url) throw Error("The secure payment link is unavailable.");
+    await assertPickupForPaymentLink(ctx, proposal._id, session.id);
+    return { url: session.url };
+  },
+});

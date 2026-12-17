@@ -1,6 +1,9 @@
 import { internal } from "../_generated/api";
 import { accountForRental } from "./rentalAccount";
 import { isRmv2SyncProgressNotice } from "./rmv2SyncQueue";
+import type { Doc } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
+import { isReviewQueueAlert } from "../../shared/adminNotificationPresentation";
 
 /** Browser-owned push services only: never send credentials to an arbitrary URL. */
 export function validatePushSubscription(endpoint: string, p256dh: string, auth: string) {
@@ -30,6 +33,40 @@ export function managerPrimaryAlert(kind: string) {
   return MANAGER_PRIMARY_ALERT_KINDS.has(kind);
 }
 
+export async function gafferHandoffOwnerValid(ctx: QueryCtx, thread: Pick<Doc<"chat_threads">, "accountId" | "bookingId">) {
+  const account = await ctx.db.get(thread.accountId);
+  if (!account || account.blockedAt != null) return false;
+  if (!thread.bookingId) return true;
+  const booking = await ctx.db.get(thread.bookingId);
+  return !!booking && (await accountForRental(ctx, booking))?._id === account._id;
+}
+
+export async function gafferAlertContextValid(ctx: QueryCtx, job: Doc<"gaffer_alert_jobs">) {
+  const [thread, renter, bot] = await Promise.all([
+    ctx.db.query("chat_threads").withIndex("by_account_booking", q => q.eq("accountId", job.accountId).eq("bookingId", job.bookingId)).first(),
+    ctx.db.get(job.renterMessageId),
+    ctx.db.get(job.botMessageId),
+  ]);
+  if (!thread || thread.closedAt != null || thread.escalated || (thread.gafferGeneration ?? 0) !== job.generation ||
+      renter?.sender !== "renter" || bot?.sender !== "bot" ||
+      renter.accountId !== job.accountId || bot.accountId !== job.accountId ||
+      renter.bookingId !== job.bookingId || bot.bookingId !== job.bookingId ||
+      !await gafferHandoffOwnerValid(ctx, thread)) return false;
+  return !await hasHumanRepliedAfter(ctx, bot);
+}
+
+async function hasHumanRepliedAfter(ctx: QueryCtx, bot: Doc<"messages">) {
+  for (const sender of ["renter", "owner"] as const) {
+    const later = await ctx.db.query("messages").withIndex("by_booking_account_sender_at", q =>
+      q.eq("bookingId", bot.bookingId).eq("accountId", bot.accountId).eq("sender", sender).gt("at", bot.at)).first();
+    if (later) return true;
+    const simultaneous = await ctx.db.query("messages").withIndex("by_booking_account_sender_at", q =>
+      q.eq("bookingId", bot.bookingId).eq("accountId", bot.accountId).eq("sender", sender).eq("at", bot.at).gte("_creationTime", bot._creationTime)).first();
+    if (simultaneous) return true;
+  }
+  return false;
+}
+
 export async function currentGafferResumeFailure(ctx: any, eventKey: string) {
   const match = /^gaffer-resume-failure:([^:]+):(\d+)$/.exec(eventKey);
   const threadId = match ? ctx.db.normalizeId("chat_threads", match[1]) : null;
@@ -48,27 +85,40 @@ export async function currentGafferResumeFailure(ctx: any, eventKey: string) {
 export async function gafferHandledStillCurrent(ctx: any, notification: any) {
   if (notification.kind === "gaffer_resume_failure")
     return !!await currentGafferResumeFailure(ctx, notification.eventKey);
+  if (notification.kind === "gaffer_resumed" && notification.eventKey.startsWith("gaffer-resumed:")) {
+    const messageId = ctx.db.normalizeId("messages", notification.eventKey.slice("gaffer-resumed:".length));
+    const message = messageId && await ctx.db.get(messageId);
+    if (!message || message.sender !== "system" || message.accountId !== notification.accountId ||
+        message.bookingId !== notification.bookingId) return false;
+    const thread = await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) =>
+      q.eq("accountId", message.accountId).eq("bookingId", message.bookingId)).first();
+    return !!thread && !thread.escalated && thread.closedAt == null &&
+      (message.meta?.kind !== "gaffer_resumed" || message.meta.generation === thread.gafferGeneration);
+  }
+  const failurePrefix = "gaffer-alert-failure:";
+  if ((notification.kind === "gaffer_alert_failure" || notification.kind === "email_failure") && notification.eventKey.startsWith(failurePrefix)) {
+    const id = ctx.db.normalizeId("gaffer_alert_jobs", notification.eventKey.slice(failurePrefix.length));
+    const job = id ? await ctx.db.get(id) : null;
+    return !!job && job.state === "review" && job.accountId === notification.accountId &&
+      job.bookingId === notification.bookingId && await gafferAlertContextValid(ctx, job);
+  }
   if (notification.kind === "gaffer_provider_failure") {
     if (!notification.accountId || !notification.eventKey.startsWith("gaffer-provider-failure:")) return false;
     const firstId = ctx.db.normalizeId("messages", notification.eventKey.slice("gaffer-provider-failure:".length));
     if (!firstId) return false;
+    const source = await ctx.db.get(firstId);
+    if (!source || source.sender !== "bot" || source.accountId !== notification.accountId ||
+        source.bookingId !== notification.bookingId) return false;
     const thread = await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", notification.accountId).eq("bookingId", notification.bookingId)).first();
-    return !!thread && !thread.escalated && thread.gafferProviderFailureFirstMessageId === firstId && thread.gafferProviderFailureAlerted === true;
+    return !!thread && thread.closedAt == null && !thread.escalated &&
+      thread.gafferProviderFailureFirstMessageId === firstId && thread.gafferProviderFailureAlerted === true;
   }
   if (notification.kind !== "gaffer_handled" || !notification.eventKey.startsWith("gaffer-handled:")) return true;
   const botId = ctx.db.normalizeId("messages", notification.eventKey.slice("gaffer-handled:".length));
-  const bot = botId ? await ctx.db.get(botId) : null;
-  if (!bot || bot.sender !== "bot" || bot.accountId !== notification.accountId || bot.bookingId !== notification.bookingId) return false;
+  if (!botId) return false;
   const job = await ctx.db.query("gaffer_alert_jobs").withIndex("by_bot_message", (q: any) => q.eq("botMessageId", botId)).first();
-  const thread = await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", bot.accountId).eq("bookingId", bot.bookingId)).first();
-  if (!job || job.state !== "notified" || job.accountId !== bot.accountId || job.bookingId !== bot.bookingId || !thread || thread.escalated || (thread.gafferGeneration ?? 0) !== job.generation) return false;
-  for (const sender of ["renter", "owner"]) {
-    const later = await ctx.db.query("messages").withIndex("by_booking_account_sender_at", (q: any) => q.eq("bookingId", bot.bookingId).eq("accountId", bot.accountId).eq("sender", sender).gt("at", bot.at)).first();
-    if (later) return false;
-    const sameTime = await ctx.db.query("messages").withIndex("by_booking_account_sender_at", (q: any) => q.eq("bookingId", bot.bookingId).eq("accountId", bot.accountId).eq("sender", sender).eq("at", bot.at).gte("_creationTime", bot._creationTime)).first();
-    if (sameTime) return false;
-  }
-  return true;
+  return !!job && job.state === "notified" && job.accountId === notification.accountId &&
+    job.bookingId === notification.bookingId && await gafferAlertContextValid(ctx, job);
 }
 
 export async function queueOwnerNotification(ctx: any, args: {
@@ -78,7 +128,7 @@ export async function queueOwnerNotification(ctx: any, args: {
   const existing = await ctx.db.query("admin_notifications").withIndex("by_event", (q: any) => q.eq("eventKey", args.eventKey)).first();
   if (existing) return existing._id;
   const inboxOnly = isRmv2SyncProgressNotice(args);
-  const managerEnabled = !inboxOnly && !!process.env.RMV2_WEBHOOK_URL && !!process.env.RMV2_WEBHOOK_SECRET;
+  const managerEnabled = !inboxOnly && process.env.RMV2_OUTBOUND_ENABLED !== "false" && !!process.env.RMV2_WEBHOOK_URL && !!process.env.RMV2_WEBHOOK_SECRET;
   const telegramEnabled = !inboxOnly && !!process.env.TELEGRAM_BOT_TOKEN && !!process.env.TELEGRAM_ADMIN_CHAT_ID;
   const handoff = args.kind === "human_request" && args.accountId ? await ctx.db.query("chat_threads").withIndex("by_account_booking", (q: any) => q.eq("accountId", args.accountId).eq("bookingId", args.bookingId)).first() : null;
   const directTelegram = telegramEnabled && !args.emailThreadId && ["renter_message", "human_request", ...MANAGER_PRIMARY_ALERT_KINDS].includes(args.kind) && !(managerEnabled && managerPrimaryAlert(args.kind));
@@ -88,7 +138,12 @@ export async function queueOwnerNotification(ctx: any, args: {
   if (inboxOnly) return id;
   if (managerEnabled) await ctx.scheduler.runAfter(0, internal.managerNotifications.deliver, { notificationId: id });
   if (directTelegram) await ctx.scheduler.runAfter(0, internal.ownerTelegram.deliver, { notificationId: id });
-  await queueOwnerDeviceDeliveries(ctx, id, args.kind);
+  // Manager/Aria is the primary route for operational failures. Keep the
+  // incident in the website inbox, but wait for its receipt before using a
+  // device push as a fallback; otherwise every incident reaches the owner
+  // twice even when the primary route succeeds.
+  if (!(managerPrimaryAlert(args.kind) && (managerEnabled || directTelegram)))
+    await queueOwnerDeviceDeliveries(ctx, id, args.kind);
   return id;
 }
 
@@ -117,6 +172,9 @@ export async function acknowledgeOwnerNotificationPage(ctx: any, args: Conversat
     q.eq("accountId", accountId).eq("bookingId", bookingId).eq("kind", kind).eq("read", false).lte("createdAt", through))
     .paginate({ numItems: 100, cursor: args.cursor ?? null });
   for (const notification of result.page) {
+    // Reading a conversation clears its unread messages, but a pending
+    // request still needs an explicit queue acknowledgement or a decision.
+    if (kind === "renter_message" && isReviewQueueAlert(notification)) continue;
     if (marker) {
       const match = /^(?:renter-message|human-request|human-handoff|gaffer-resumed|gaffer-handled):([^:]+)$/.exec(notification.eventKey);
       const messageId = match ? ctx.db.normalizeId("messages", match[1]) : null;

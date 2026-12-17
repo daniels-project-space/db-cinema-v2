@@ -83,22 +83,22 @@ for (const invalid of ["not-a-date", "2030-02-30", ""]) {
 }
 const checkout = fs.readFileSync("src/app/checkout/page.tsx", "utf8");
 assert.match(checkout, /const \[defaultSharedMode,\s*setDefaultSharedMode\] = useState\(true\)/, "checkout defaults to one shared time pair for the whole kit");
-assert.match(checkout, /One schedule for the whole kit[\s\S]*checked=\{sharedRentalTimes\}/, "the basket-wide time option is visibly enabled by default");
+assert.match(checkout, /Same times for all items[\s\S]*checked=\{sharedRentalTimes\}/, "the basket-wide time option is visibly enabled by default");
 assert.match(checkout, /useSharedTimes=\{sharedRentalTimes\}/, "the default shared choice reaches each item's availability-checked selector");
 const timeControl = fs.readFileSync("src/components/cart/CartItemTimes.tsx", "utf8");
 const cartProvider = fs.readFileSync("src/components/cart/CartProvider.tsx", "utf8");
-assert.match(timeControl, /cartReplacementSnapshot\(cart\.items\)[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => priceQuote/, "Snapshot is captured before the checkout-gated asynchronous quote");
+assert.match(timeControl, /cartReplacementSnapshot\(cart\.items\)[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => (?:withCheckoutReadDeadline\()?priceQuote/, "Snapshot is captured before the checkout-gated asynchronous quote");
 assert.match(timeControl, /await cart\.updateAllTimesAsync\([^;]*expectedBasket\)/, "The quoted snapshot accompanies the shared time update");
 assert.match(timeControl, /await cart\.updateAllTimesAsync\([^;]*expectedBasket\);\s*onSharedTimeSelected\?\.\(prefer,/, "Only a successfully applied shared quote reports the explicitly selected clock");
 assert.match(checkout, /const sharedTimeSelected = \(_field:[\s\S]*?if \(currentSchedulePreference \|\| !automaticSharedTimes\.current\) return;\s*automaticSharedTimes\.current = false;\s*setDefaultSharedMode\(false\)/, "A successfully applied automatic shared pair immediately unlocks independent per-item overrides");
 assert.match(checkout, /const shouldShareTimes = shouldStartSharedCheckoutTimes\(items\);\s*automaticSharedTimes\.current = shouldShareTimes;\s*setDefaultSharedMode\(shouldShareTimes\)/, "Partially saved schedules retain shared defaults while complete schedules fall back to independent editing");
 assert.match(timeControl, /await cart\.updateDatesAsync\([^;]*\{ expectedBasket \}/, "The quoted snapshot also accompanies individual time updates");
-assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*cart\.updateDates/, "Default times reject a quote if the schedule mode changed");
-assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*if \(useSharedTimes\)/, "The current schedule mode is checked after the quote and before either update");
+assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => (?:withCheckoutReadDeadline\()?priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*cart\.updateDates/, "Default times reject a quote if the schedule mode changed");
+assert.match(timeControl, /const modeVersion = timeMode\.current\.version;[\s\S]*await quoteWhileRentalCheckoutEnabled\(quoteEnabledRef\.current,\s*\(\) => (?:withCheckoutReadDeadline\()?priceQuote\([\s\S]*assertCheckoutTimeMode\(modeVersion, timeMode\.current\.version\);[\s\S]*if \(useSharedTimes\)/, "The current schedule mode is checked after the quote and before either update");
 assert.match(cartProvider, /assertReplacementSnapshot\(current, expectedBasket,/, "The provider rejects a changed basket before applying all totals");
 const durationControl = fs.readFileSync("src/components/cart/CartThirdDayOffer.tsx", "utf8");
 assert.match(durationControl, /const extendedDays = adjustedRentalDays\(item, addDaysIso\(item\.end, 1\)\);[\s\S]*checkoutDurationUpsellDays\(item\.days, extendedDays\)/, "Checkout offers use the billable duration of the extended return date");
-assert.match(durationControl, /const expectedBasket = cartReplacementSnapshot\(cart\.items\)[\s\S]*await refreshStock/, "Duration quotes capture the basket before refreshing availability");
+assert.match(durationControl, /const expectedBasket = cartReplacementSnapshot\(cart\.items\)[\s\S]*await withCheckoutReadDeadline\(refreshStock/, "Duration quotes capture the basket before refreshing availability");
 assert.match(durationControl, /preserveMembership: true, expectedBasket/, "Applying a duration quote rejects a basket changed before React rerenders");
 assert.match(cartProvider, /uniqueCheckoutTimeKey\(baseKey, current\.filter\(i => i\.key !== key\)/, "Individual updates retain separate keys for duplicate quantities");
 console.log("PASS checkout shared times: preferred available pairs, all-line synchronization, exact-duration pricing, duplicate-key safety, and stale/invalid quote guards.");

@@ -5,6 +5,7 @@ const React = require('react');
 const {renderToStaticMarkup} = require('react-dom/server');
 const ts = require('typescript');
 const {load,db,put} = require('./lib/rentalTestHarness.cjs');
+put('normalized_account_email_migrations',{key:'accounts-v1',complete:true});
 
 const realNow = Date.now;
 const acceptedAt = 1_800_000_000_000;
@@ -86,7 +87,7 @@ function renderMembership({member=null,selected,variant='checkout'}={}) {
   const checkoutSource=fs.readFileSync(path.resolve(__dirname,'../convex/checkout.ts'),'utf8');
   const checkoutPage=fs.readFileSync(path.resolve(__dirname,'../src/app/checkout/page.tsx'),'utf8');
   assert.match(checkoutPage,/const accepted=e\.target\.checked;setAgreed\(accepted\);agreementRequest\.current=null;if\(membership&&!account\.me\)setMembership\(\{\.\.\.membership,accountTermsAcceptedVersion:accepted\?currentAccountTermsVersion:undefined,privacyNoticeAcceptedVersion:accepted\?CURRENT_PRIVACY_NOTICE_VERSION:undefined\}\);/,'the rental consent records guest account Terms and Privacy versions with one checkbox');
-  assert.match(checkoutPage,/including the current account Terms and Privacy Notice for membership setup/,'shared consent explains its account-creation purpose');
+  assert.match(checkoutPage,/Your agreement also records acceptance of the current account Terms and Privacy Notice for membership setup/,'shared consent explains its account-creation purpose');
   assert.match(checkoutPage,/transition-transform duration-300 ease-out group-open:rotate-180/,'expanded agreement details animate their custom disclosure glyph');
   const agreementComponent=fs.readFileSync(path.resolve(__dirname,'../src/components/cart/CartItemTimes.tsx'),'utf8');
   assert.match(agreementComponent,/data-testid="checkout-times-chevron"[^>]*transition-transform duration-300 ease-out/,'expanded fulfilment time tiles animate their chevron');
@@ -95,7 +96,7 @@ function renderMembership({member=null,selected,variant='checkout'}={}) {
   assert.match(checkoutSource,/termsAndPrivacyAcknowledged:true,accountTermsVersion,privacyNoticeVersion:CURRENT_PRIVACY_NOTICE_VERSION/,'validated versions and explicit acknowledgement reach the internal account creator');
   const selectedMembershipBlock=checkoutSource.slice(checkoutSource.indexOf('if (a.selectedMembership) {'),checkoutSource.indexOf('a.customer.email = price.customerEmail;'));
   assert(selectedMembershipBlock.indexOf('if (!acct) {') < selectedMembershipBlock.indexOf('guestMembershipAccountConsentMatchesRentalAgreement'),'only guest account creation is gated by the combined consent');
-  assert.match(selectedMembershipBlock,/membershipCheckout = await ctx\.runMutation\(internal\.membershipBenefits\.reserveCheckout/,'existing authenticated accounts still proceed through the normal membership reservation');
+  assert.match(selectedMembershipBlock,/const reserve = \(\) => ctx\.runMutation\(internal\.membershipBenefits\.reserveCheckout/,'existing authenticated accounts still proceed through the normal membership reservation');
 
   console.log('PASS guest membership checkout account consent: one linked rental/account Terms and Privacy acceptance, exact server-validated versions, server timestamps and idempotent account reuse.');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{Date.now=realNow});

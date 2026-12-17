@@ -5,10 +5,14 @@ import {
   groupOf,
   londonStartOfDay,
   fmtDate,
+  statusMeta,
 } from "@/lib/bookingDisplay";
 
-import { calendarLineTime, calendarMonth, type CalendarRental } from "@/lib/rentalCalendar";
+import { calendarLineTime, calendarMonth, groupCalendarLinesByListing, type CalendarRental } from "@/lib/rentalCalendar";
 import { rentalTitle } from "@/lib/rentalPresentation";
+import { SmartImage } from "@/components/SmartImage";
+import { hasValidPaidCheckoutTimestamp } from "../../../shared/renterRentalActionGate";
+import { TRAFALGAR_PICKUP_AREA } from "../../../shared/pickupLocation";
 
 const WD = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -21,6 +25,15 @@ const groupTint: Record<string, string> = {
 };
 const groupRank: Record<string, number> = { active: 3, upcoming: 2, pending: 1, past: 0 };
 
+function calendarStockReview(rental: CalendarRental, now: number): boolean {
+  return (rental.status === "pending_verification" || rental.status === "pending_payment") && rental.stockReviewPending === true && hasValidPaidCheckoutTimestamp(rental, now);
+}
+
+function calendarGroup(rental: CalendarRental, now: number) {
+  if (rental.status === "pending_verification" || calendarStockReview(rental, now)) return "pending";
+  return groupOf(rental);
+}
+
 function Lg({ c, t }: { c: string; t: string }) {
   return (
     <span className="inline-flex items-center gap-1">
@@ -30,18 +43,14 @@ function Lg({ c, t }: { c: string; t: string }) {
   );
 }
 
-export function RentalCalendar({ bookings, loading = false, onOpenRental }: { bookings: CalendarRental[] | null | undefined; loading?: boolean; onOpenRental?: (bookingId: string) => void }) {
+export function RentalCalendar({ bookings, loading = false, onOpenRental, openRentalLabel = "Open rental conversation", initialMonth }: { bookings: CalendarRental[] | null | undefined; loading?: boolean; onOpenRental?: (bookingId: string) => void; openRentalLabel?: string; initialMonth?: number }) {
   const list = bookings ?? [];
   const now = Date.now();
 
-  const initial = useMemo(() => {
-    const base = now;
-    const p = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit" }).formatToParts(new Date(base));
-    return { y: +p.find((x) => x.type === "year")!.value, m: +p.find((x) => x.type === "month")!.value - 1 };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const [ym, setYm] = useState(initial);
+  const [ym, setYm] = useState(() => {
+    const date = new Date(initialMonth ?? londonStartOfDay(now));
+    return { y: date.getUTCFullYear(), m: date.getUTCMonth() };
+  });
   const [sel, setSel] = useState<number | null>(null);
 
   const cover = useMemo(() => calendarMonth(list, ym.y, ym.m), [bookings, ym.y, ym.m]);
@@ -78,14 +87,16 @@ export function RentalCalendar({ bookings, loading = false, onOpenRental }: { bo
           if (day == null) return <div key={i} />;
           const cd = cellDate(day);
           const bs = cover.get(cd) ?? [];
-          const top = [...bs].sort((a, b) => groupRank[groupOf(b.rental)] - groupRank[groupOf(a.rental)])[0];
-          const tint = top ? groupTint[groupOf(top.rental)] : "";
+          const top = [...bs].sort((a, b) => groupRank[calendarGroup(b.rental, now)] - groupRank[calendarGroup(a.rental, now)])[0];
+          const tint = top ? groupTint[calendarGroup(top.rental, now)] : "";
           const isToday = cd === todayCivil;
           const selected = sel === day;
           return (
             <button
               key={i}
-              aria-label={`${day} ${MONTHS[ym.m]} ${ym.y} · ${bs.length} rentals${loading ? " · history loading" : ""}`}
+              aria-pressed={selected}
+              aria-current={isToday ? "date" : undefined}
+              aria-label={`${day} ${MONTHS[ym.m]} ${ym.y} · ${bs.length} rentals${bs.some(entry => calendarStockReview(entry.rental, now)) ? " · stock review" : ""}${bs.some(entry => entry.returnRecorded) ? " · return recorded" : ""}${loading ? " · history loading" : ""}`}
               onClick={() => setSel(selected ? null : day)}
               className={`relative flex aspect-square items-center justify-center rounded-lg text-xs transition ${tint || "text-white/45 hover:bg-white/5"} ${selected ? "outline outline-2 outline-accent-400" : ""}`}
             >
@@ -105,15 +116,35 @@ export function RentalCalendar({ bookings, loading = false, onOpenRental }: { bo
       {sel != null && selBookings.length > 0 && (
         <div className="mt-3 rounded-xl border border-white/5 bg-white/[0.02] p-3 text-xs">
           <div className="mb-1 font-medium text-white/70">{fmtDate(cellDate(sel))}</div>
-          {selBookings.map(({rental:b,lines,pickups,returns}) => (
-            <div key={b._id} className="mt-2 border-t border-white/5 pt-2 text-white/55">
-              <div className="text-white/70">DBC-{b._id.slice(-8).toUpperCase()} · {b.status.replaceAll("_", " ")}</div>
-              {lines.map((line,i)=><div key={i}>{line.qty} × {rentalTitle(line.title)}</div>)}
-              {pickups.map((line,i)=><div key={i}>{b.fulfilment === "delivery" ? "Delivery" : b.fulfilment === "pickup" ? "Collection" : "Start"} · {rentalTitle(line.title)} · {calendarLineTime(line.pickupTime,b.pickupTime)}</div>)}
-              {returns.map((line,i)=><div key={i}>Return · {rentalTitle(line.title)} · {calendarLineTime(line.returnTime,b.returnTime)}</div>)}
-              {onOpenRental && <button type="button" onClick={()=>onOpenRental(b._id)} className="mt-2 text-xs text-accent-300 underline underline-offset-4">Open rental conversation →</button>}
-            </div>
-          ))}
+          {selBookings.map(({rental:b,lines,pickups,returns,returnRecorded,recordedReturnLines}) => {
+            const displayedLines = recordedReturnLines ?? lines;
+            const photos = groupCalendarLinesByListing(displayedLines).filter(line => !!line.heroImage || !!line.imageSources?.length);
+            const stockReview = calendarStockReview(b, now);
+            const requested = calendarGroup(b, now) === "pending";
+            const closedWithoutHandover = b.status === "cancelled" || b.status === "no_handover_closed";
+            const handoverLabel = b.fulfilment === "delivery" ? "Delivery" : b.fulfilment === "pickup" ? "Collection" : "Start";
+            const returnLabel = b.fulfilment === "delivery"
+              ? b.deliveryLegs === "round_trip" ? "Courier collection"
+                : b.deliveryLegs === "one_way" ? `Return in ${TRAFALGAR_PICKUP_AREA}` : "Return method to confirm"
+              : "Return";
+            return <div key={b._id} className="mt-2 min-w-0 border-t border-white/5 pt-2 text-white/55 [overflow-wrap:anywhere]">
+              <div className="text-white/70">DBC-{b._id.slice(-8).toUpperCase()} · {stockReview ? "Equipment reservation under review" : b.status === "confirmed" ? "Confirmed" : statusMeta(b.status).label}</div>
+              {photos.length > 0 && <div aria-label="Booked listing photos" className="mt-2 flex flex-wrap gap-2">
+                {photos.map(line => <div key={line.listingId ?? line.title} title={`${line.qty} × ${rentalTitle(line.title)}`} className="relative w-[92px] overflow-hidden rounded-lg border border-white/10 bg-white/[0.03]">
+                  <SmartImage fit="contain" src={line.heroImage} fallbackSources={line.imageSources ?? []} alt={line.title} className="h-14 w-full" />
+                  {line.qty > 1 && <span className="absolute right-1 top-1 rounded-full border border-white/20 bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white" aria-label={`Quantity ${line.qty}`}>×{line.qty}</span>}
+                  <span className="block truncate px-1.5 py-1 text-[9px] text-white/75">{rentalTitle(line.title)}</span>
+                </div>)}
+              </div>}
+              {displayedLines.map((line,i)=><div key={i}>{line.qty} × {rentalTitle(line.title)}</div>)}
+              {!closedWithoutHandover && pickups.map((line,i)=><div key={i}>{requested ? `Requested ${handoverLabel.toLowerCase()}` : handoverLabel} · {(b.status === "active" || b.status === "returned") && line.handedOver !== undefined ? `${line.qty} × ` : ""}{rentalTitle(line.title)} · {calendarLineTime(line.pickupTime,b.pickupTime,cellDate(sel))}</div>)}
+              {!closedWithoutHandover && returns.map((line,i)=><div key={i}>{requested ? `Requested ${returnLabel[0].toLowerCase()}${returnLabel.slice(1)}` : b.status === "returned" ? "Scheduled return" : returnLabel} · {(b.status === "active" || b.status === "returned") && line.handedOver !== undefined ? `${line.qty} × ` : ""}{rentalTitle(line.title)} · {calendarLineTime(line.returnTime,b.returnTime,cellDate(sel))}</div>)}
+              {returnRecorded && b.returnRecord && <div className="mt-1 text-white/80">
+                {b.returnRecord.estimated ? "Return recorded at estimated time" : "Actual return recorded"} · {new Intl.DateTimeFormat("en-GB", { timeZone:"Europe/London", hour:"2-digit", minute:"2-digit" }).format(b.returnRecord.at)} London time
+              </div>}
+              {onOpenRental && <button type="button" onClick={()=>onOpenRental(b._id)} className="mt-2 min-h-11 text-left text-xs text-accent-300 underline underline-offset-4">{openRentalLabel} →</button>}
+            </div>;
+          })}
         </div>
       )}
       {sel != null && selBookings.length === 0 && (

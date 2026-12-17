@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useAction, useConvex, useQueries, type RequestForQueries } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "@cvx/_generated/api";
@@ -8,11 +8,13 @@ import type { Id } from "@cvx/_generated/dataModel";
 import { addDaysIso, rentalDayMs as dayMs, isCalendarDate } from "@/lib/dates";
 import { rentalTitle } from "@/lib/rentalPresentation";
 import { isRentalDayCount, rentalPricingDays } from "../../../shared/rentalDuration";
+import { MAX_RENTAL_DATE_SPAN_DAYS, validNewRentalDateRange } from "../../../shared/newRentalDates";
 import { validBasketClocks } from "../../../shared/checkoutTimeSelection";
 import { londonDateKey } from "../../../shared/sameDayRentalFee";
 import { cartReplacementSnapshot } from "../../../shared/cartReplacementSet";
 import { type CartItem, useCart } from "./CartProvider";
 import { stockDisplayState } from "@/lib/stockDisplayState";
+import { CHECKOUT_READ_TIMEOUT_MS, withCheckoutReadDeadline } from "@/lib/withCheckoutReadDeadline";
 import { RENTAL_DRAFT_RELEASE_READY } from "../../../shared/rentalAgreementRelease";
 import { useAccount } from "@/components/account/AccountProvider";
 import { checkoutPaymentFingerprint } from "@/lib/checkoutResume";
@@ -60,14 +62,19 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
   const [accessoryRecovery, setAccessoryRecovery] = useState<AccessoryOfferRecovery | null>(null);
   const [refreshing, setRefreshing] = useState(false), [refreshError, setRefreshError] = useState<string | null>(null);
   const [restartSubscription, setRestartSubscription] = useState(false);
+  const [timedOutRequest, setTimedOutRequest] = useState<RequestForQueries | null>(null);
+  const quoteEnabledRef = useRef(quoteEnabled);
+  quoteEnabledRef.current = quoteEnabled;
   const pickupClockHour = useRentalPickupClockHour();
   const today = londonDateKey(pickupClockHour);
   const ukDate = (value: string) => isCalendarDate(value)
     ? new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }).format(new Date(`${value}T00:00:00Z`))
     : "Choose date";
-  const valid = isCalendarDate(start) && isCalendarDate(end) && start >= today && end >= start;
+  const validDates = isCalendarDate(start) && isCalendarDate(end) && start >= today && end >= start;
+  const valid = validDates && validNewRentalDateRange(dayMs(start), dayMs(end));
+  const latestReturn = isCalendarDate(start) ? addDaysIso(start, MAX_RENTAL_DATE_SPAN_DAYS) : undefined;
   const minimumDays = item.minimumRentalDays ?? 1;
-  const validMinimum = isRentalDayCount(minimumDays) && minimumDays <= 366;
+  const validMinimum = isRentalDayCount(minimumDays) && minimumDays <= MAX_RENTAL_DATE_SPAN_DAYS + 1;
   const earliestReturn = (validMinimum && isCalendarDate(start)) ? addDaysIso(start, minimumDays - 1) : today;
   const rentalDays = valid ? rentalPricingDays(dayMs(start), dayMs(end)) : 0;
   const meetsMinimum = validMinimum && rentalDays >= minimumDays;
@@ -78,18 +85,24 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
   const remainingExpiredDates = quoteLines.length < cart.items.length;
   const remainingInvalidTimes = quoteLines.some(line => line.siblingClocksNeedReview);
   const canCheck = RENTAL_DRAFT_RELEASE_READY && quoteEnabled && open && valid && meetsMinimum && itemIndex >= 0;
+  const stockRequestItems = canCheck && !restartSubscription ? prospective : null;
   const requests = useMemo((): RequestForQueries => {
-    if (!canCheck || restartSubscription) return {};
-    return { fit: { query: api.availability.forCartLines, args: { items: prospective } } };
-  }, [canCheck, prospective, restartSubscription]);
+    if (!stockRequestItems) return {};
+    return { fit: { query: api.availability.forCartLines, args: { items: stockRequestItems } } };
+  }, [stockRequestItems]);
   const result: FunctionReturnType<typeof api.availability.forCartLines> | Error | undefined = useQueries(requests).fit;
-  const lookupFailed = result instanceof Error;
-  const fit = lookupFailed ? undefined : result;
+  const lookupFailed = result instanceof Error || result === undefined && timedOutRequest === requests;
+  const fit = result instanceof Error ? undefined : result;
   const stockState = stockDisplayState(itemIndex < 0 ? undefined : fit?.lines[itemIndex]);
 
   useEffect(() => {
     if (restartSubscription) setRestartSubscription(false);
   }, [restartSubscription]);
+  useEffect(() => {
+    if (!stockRequestItems || result !== undefined) return;
+    const timer = setTimeout(() => setTimedOutRequest(requests), CHECKOUT_READ_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [requests, result, stockRequestItems]);
 
   async function retryAvailability() {
     if (!canCheck || refreshing || restartSubscription) return;
@@ -100,7 +113,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
     }
     setRefreshing(true);
     try {
-      await refreshStock({ items: prospective });
+      await withCheckoutReadDeadline(refreshStock({ items: prospective }));
     } catch {
       setRefreshError("Couldn’t check stock. Try again.");
     } finally {
@@ -126,7 +139,7 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       const needsMoreDates = currentLines.length !== cart.items.length;
       const needsMoreTimes = currentLines.some(line => line.siblingClocksNeedReview);
       const partialRepair = needsMoreDates || needsMoreTimes;
-      const checked = await convex.query(api.availability.forCartLines, { items: dateEditStockLines(currentLines) }).catch(() => null);
+      const checked = await withCheckoutReadDeadline(convex.query(api.availability.forCartLines, { items: dateEditStockLines(currentLines) })).catch(() => null);
       const checkedItem = checked?.lines[currentIndex];
       const checkedState = stockDisplayState(checkedItem);
       if (checkedState === "unknown" || checkedState === "checking") throw Error("Couldn’t confirm stock. Retry the availability check.");
@@ -136,17 +149,17 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
       // Keep every stored row and offer so the complete basket can be repriced once eligible.
       const quotedLines = currentLines.map(({ key: _key, siblingClocksNeedReview: _review, ...line }) =>
         partialRepair ? { ...line, offerType: undefined } : line);
-      const quote = await quoteWhileRentalCheckoutEnabled(quoteEnabled, () => priceQuote({
+      const quote = await withCheckoutReadDeadline(quoteWhileRentalCheckoutEnabled(quoteEnabledRef.current, () => priceQuote({
         items: quotedLines, customerEmail: account.me?.email ?? "", token: account.token && account.me ? account.token : undefined,
         selectedMembership: !partialRepair && cart.membership ? { tier: cart.membership.tier, intro: cart.membership.intro } : undefined,
         promoCode: partialRepair ? undefined : cart.promo ?? undefined, fulfilment: "pickup", protection: "verify",
-      }));
+      })), "Couldn’t check the updated rental price. Please try again.");
       const quotedItem = quote.items[currentIndex];
       if (quote.items.length !== quotedLines.length || quote.items.some((line, index) => line.listingId !== String(quotedLines[index].listingId) || line.start !== quotedLines[index].start || line.end !== quotedLines[index].end || (line.pickupTime ?? "") !== (quotedLines[index].pickupTime ?? "") || (line.returnTime ?? "") !== (quotedLines[index].returnTime ?? "") || (line.offerType ?? "") !== (quotedLines[index].offerType ?? "")) || !quotedItem || !Number.isFinite(quotedItem.total) || quotedItem.total < 0) throw Error("The updated rental price could not be checked. Please try again.");
       const notice = needsMoreDates ? "Dates saved. Update the remaining expired rentals to get a new basket total."
         : needsMoreTimes ? "Dates saved. Review the other saved rental times at checkout." : undefined;
       await cart.updateDatesAsync(item.key, start, end, quotedItem.total, pickupTime, returnTime, notice,
-        { expectedBasket, expectedPricing, preserveMembership: true });
+        { expectedBasket, expectedPricing, preserveMembership: true, isCurrent: () => quoteEnabledRef.current });
       setOpen(false);
     } catch (e) {
       setAccessoryRecovery(accessoryOfferRecovery(e, cart.items, cart.checkoutScope));
@@ -163,9 +176,9 @@ export function CartItemDates({ item, quoteEnabled = false }: { item: CartItem; 
     {open && <div id={id} className="mt-2 rounded-xl border border-white/10 bg-black/20 p-3">
       <div className="grid grid-cols-1 min-[360px]:grid-cols-2 gap-2">
         <label className="min-w-0 text-[10px] text-white/50"><span className="mb-1 flex items-center justify-between gap-1"><span>Pickup</span><span className="font-medium text-white/75">{ukDate(start)}</span></span><input aria-label={`Pickup date for ${rentalTitle(item.title)}`} type="date" min={today} value={start} disabled={busy} onChange={e => { const date = e.target.value; setStart(date); if (validMinimum && isCalendarDate(date)) { const firstReturn = addDaysIso(date, minimumDays - 1); if (end < firstReturn) setEnd(firstReturn); } setError(null); }} className="input w-full min-w-0 !px-2 !py-2 text-xs [color-scheme:dark]"/></label>
-        <label className="min-w-0 text-[10px] text-white/50"><span className="mb-1 flex items-center justify-between gap-1"><span>Return</span><span className="font-medium text-white/75">{ukDate(end)}</span></span><input aria-label={`Return date for ${rentalTitle(item.title)}`} type="date" min={earliestReturn} value={end} disabled={busy} onChange={e => { setEnd(e.target.value); setError(null); }} className="input w-full min-w-0 !px-2 !py-2 text-xs [color-scheme:dark]"/></label>
+        <label className="min-w-0 text-[10px] text-white/50"><span className="mb-1 flex items-center justify-between gap-1"><span>Return</span><span className="font-medium text-white/75">{ukDate(end)}</span></span><input aria-label={`Return date for ${rentalTitle(item.title)}`} type="date" min={earliestReturn} max={latestReturn} value={end} disabled={busy} onChange={e => { setEnd(e.target.value); setError(null); }} className="input w-full min-w-0 !px-2 !py-2 text-xs [color-scheme:dark]"/></label>
       </div>
-      <p className="mt-2 text-[10px] leading-4 text-white/45" aria-live="polite">{!quoteEnabled ? "Checkout is paused. Your basket is saved." : !valid ? "Choose a valid date range from today onwards." : !validMinimum ? "The minimum rental period needs a fresh listing check." : !meetsMinimum ? `This item requires at least ${minimumDays} rental days. Choose a return on or after ${ukDate(earliestReturn)}.` : !canCheck ? "Availability checks are unavailable." : lookupFailed || stockState === "unknown" ? <>Couldn’t confirm stock yet. <button type="button" onClick={() => void retryAvailability()} disabled={refreshing || restartSubscription} className="underline text-accent-300 disabled:opacity-50">{refreshing || restartSubscription ? "Checking…" : "Retry"}</button></> : stockState === "checking" ? "Checking availability for your kit…" : stockState !== "available" ? "Unavailable with your kit. Try different dates." : `${rentalDays} rental day${rentalDays === 1 ? "" : "s"} · date availability checked. Choose exact times at checkout.`}</p>
+      <p className="mt-2 text-[10px] leading-4 text-white/45" aria-live="polite">{!quoteEnabled ? "Checkout is paused. Your basket is saved." : !validDates ? "Choose a valid date range from today onwards." : !valid && latestReturn ? `Choose a return on or before ${ukDate(latestReturn)}.` : !validMinimum ? "The minimum rental period needs a fresh listing check." : !meetsMinimum ? `This item requires at least ${minimumDays} rental days. Choose a return on or after ${ukDate(earliestReturn)}.` : !canCheck ? "Availability checks are unavailable." : lookupFailed || stockState === "unknown" ? <>Couldn’t confirm stock yet. <button type="button" onClick={() => void retryAvailability()} disabled={refreshing || restartSubscription} className="underline text-accent-300 disabled:opacity-50">{refreshing || restartSubscription ? "Checking…" : "Retry"}</button></> : stockState === "checking" ? "Checking availability for your kit…" : stockState !== "available" ? "Unavailable with your kit. Try different dates." : `${rentalDays} rental day${rentalDays === 1 ? "" : "s"} · date availability checked. Choose exact times at checkout.`}</p>
       {canCheck && (remainingExpiredDates || remainingInvalidTimes) && <p role="status" className="mt-1 text-xs text-amber-200">
         {remainingExpiredDates ? "You can save these dates now. Update the other expired rentals to get a new basket total."
           : "You can save these dates now and review the other saved rental times at checkout."}

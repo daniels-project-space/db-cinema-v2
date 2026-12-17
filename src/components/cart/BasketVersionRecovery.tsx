@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { rentalTitle } from "@/lib/rentalPresentation";
 import { useCart, type CartItem } from "./CartProvider";
 
 export function BasketVersionRecovery() {
@@ -23,7 +24,7 @@ export function BasketVersionRecovery() {
       <label className="mt-3 flex items-start gap-2 text-white/75"><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />I have reviewed these basket versions.</label>
       {(["legacy", "server"] as const).map(source => <div key={source} className="mt-3 rounded-xl border border-white/10 p-3">
         <strong>{source === "legacy" ? "Saved on this device" : "Saved to your basket"}</strong>
-        <ul className="mt-1 text-white/70">{versions[source].length ? versions[source].map(item => <li key={item.key}>{item.title} · {item.start}{item.pickupTime ? ` ${item.pickupTime}` : ""} – {item.end}{item.returnTime ? ` ${item.returnTime}` : ""}</li>) : <li>Empty basket</li>}</ul>
+        <ul className="mt-1 text-white/70">{versions[source].length ? versions[source].map(item => <li key={item.key}>{rentalTitle(item.title)} · {item.start}{item.pickupTime ? ` ${item.pickupTime}` : ""} – {item.end}{item.returnTime ? ` ${item.returnTime}` : ""}</li>) : <li>Empty basket</li>}</ul>
         <p className="mt-1 text-white/60">Promo: {(source === "legacy" ? versions.legacyPromo : versions.serverPromo) || "None"}</p>
         <button type="button" disabled={busy || !confirmed} className="mt-2 underline disabled:opacity-50" onClick={() => void run(async () => { await chooseBasketRecovery(source); setVersions(null); setConfirmed(false); })}>Use this basket</button>
       </div>)}

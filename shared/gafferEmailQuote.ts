@@ -827,8 +827,11 @@ export function gafferEmailQuoteIntro(quote: GafferEmailQuote): string {
     ? ` This includes one ${quote.memberBenefit.label} saving of £${quote.memberBenefit.saving.toFixed(2)}; no member benefits are stacked.`
     : "";
   const priceBreakdown = gafferQuotePriceBreakdown(quote);
+  const maximumCostLabel = quote.complete && !quote.requests.some(request => request.lines.some(line => line.alternative))
+    ? "The maximum gear hire cost across those time windows"
+    : "The maximum hire cost for the listed gear across those time windows";
   const price = quotedTotal === null ? "" : quote.timeWindowPricingConservative
-    ? " The maximum gear hire cost across those time windows is " + priceBreakdown + " for " + duration + "; the final amount may be lower once the exact times are set." + (quote.sameDayFee ? "" : memberSaving)
+    ? " " + maximumCostLabel + " is " + priceBreakdown + " for " + duration + "; the final amount may be lower once the exact times are set." + (quote.sameDayFee ? "" : memberSaving)
     : " Gear hire is " + priceBreakdown + " for " + duration + "." + (quote.sameDayFee ? "" : memberSaving);
   const timeWindow = quote.timeWindowPricingConservative
     ? " I checked " +

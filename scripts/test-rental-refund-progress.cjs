@@ -10,4 +10,9 @@ assert.match(rentalRefundProgress({ status: "prepared" }), /not confirmed it was
 assert.match(rentalRefundProgress({ status: "pending" }), /completion is not confirmed/);
 assert.match(rentalRefundProgress({ status: "pending", refundReceipts: [{ status: "awaiting_approval" }] }), /requires approval in Stripe/);
 assert.match(rentalRefundProgress({ status: "prepared", refundReceipts: [{ status: "succeeded" }, { status: "awaiting_approval" }] }), /requires approval in Stripe/);
+assert.match(rentalRefundProgress({ status: "succeeded" }), /confirmed by Stripe/);
+assert.match(rentalRefundProgress({ status: "failed" }), /Check the existing attempt/);
+assert.match(rentalRefundProgress({ status: "failed", refundReceipts: [{ status: "awaiting_approval" }] }), /requires approval in Stripe/);
+assert.match(rentalRefundProgress({ status: "succeeded", refundReceipts: [{ status: "awaiting_approval" }] }), /confirmed by Stripe/);
+assert.match(rentalRefundProgress({ status: "succeeded", refundStatusConflict: true }), /conflicting results/);
 console.log("PASS refund progress clearly distinguishes saved, unconfirmed and approval-required attempts");

@@ -24,9 +24,20 @@ function loadComponent(relativePath, stubs = {}) {
   return module.exports;
 }
 
+const photoHook = loadComponent("src/components/account/useRecoverablePhoto.ts");
 const { SmartImage } = loadComponent("src/components/SmartImage.tsx");
 const { ChatAvatar } = loadComponent("src/components/rentals/ChatIdentity.tsx", {
   "next/image": props => React.createElement("img", props),
+  "@/components/account/useRecoverablePhoto": photoHook,
+});
+const { AccountAvatarPhoto } = loadComponent("src/components/admin/AccountAvatarPhoto.tsx", {
+  "@/components/account/useRecoverablePhoto": photoHook,
+});
+const { HyggloReviewRows } = loadComponent("src/components/HyggloReviewShowcase.tsx", {
+  "next/image": ({ fill: _fill, ...props }) => React.createElement("img", props),
+  "next/link": props => React.createElement("a", props),
+  "./ReviewEye": { ReviewEye: () => React.createElement("span", { "aria-hidden": true }) },
+  "@/components/account/useRecoverablePhoto": photoHook,
 });
 
 const listingImage = renderToStaticMarkup(React.createElement(SmartImage, {
@@ -39,9 +50,31 @@ const reviewAvatar = renderToStaticMarkup(React.createElement(ChatAvatar, {
   name: "Review fixture",
   photo: "https://hygglo.imgix.net/profile.jpg",
 }));
+const reviewCards = renderToStaticMarkup(React.createElement(HyggloReviewRows, {
+  reviews: [{
+    _id: "review-fixture",
+    author: "Review fixture",
+    authorImage: "https://hygglo.imgix.net/review-profile.jpg",
+    rating: 5,
+    text: "A synthetic review image for the public carousel privacy test.",
+    product: "Sony FX3",
+  }],
+}));
+const adminAvatar = renderToStaticMarkup(React.createElement(AccountAvatarPhoto, {
+  src: "https://storage.example.invalid/uploaded-profile.jpg",
+  name: "Jordan Blake",
+  imageClassName: "profile-avatar-image",
+  fallbackClassName: "profile-avatar-initial",
+}));
 
 assert.match(listingImage, /referrerPolicy="no-referrer"/, "Listing images never send the renter's site URL to third-party image hosts");
 assert.match(reviewAvatar, /referrerPolicy="no-referrer"/, "Public reviewer photos never send the renter's site URL to third-party image hosts");
 assert.match(reviewAvatar, /loading="lazy"/, "Review avatars load lazily");
+assert.match(reviewCards, /src="https:\/\/hygglo\.imgix\.net\/review-profile\.jpg"/, "The real public review carousel renders its supplied reviewer photo");
+assert.match(reviewCards, /referrerPolicy="no-referrer"/, "Public review cards never send the renter's site URL to the photo host");
+assert.match(reviewCards, /loading="lazy"/, "Public review card avatars load lazily");
+assert.match(adminAvatar, />J<\/span>/, "The admin profile avatar shows initials while its uploaded photo is loading");
+assert.match(adminAvatar, /src="https:\/\/storage\.example\.invalid\/uploaded-profile\.jpg"/, "The admin profile photo remains available to load");
+assert.match(adminAvatar, /opacity-0/, "The uploaded image fades in only after it has loaded");
 
-console.log("PASS public image request privacy: rental photos and opted-in reviewer avatars suppress referrers; review avatars load lazily.");
+console.log("PASS profile/review images: admin photo has an initials loading fallback; public review images suppress referrers and load lazily.");

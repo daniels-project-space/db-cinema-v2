@@ -1,15 +1,19 @@
+export type AccountAccessSection = "chat" | "review" | "verification" | "invoices";
+
 /** Public recovery copy and fixed, own-rental destinations; never display provider stack traces. */
 export function accountAccessDestination(bookingId?:string,next?:string|null){
+ if(next==="invoices")return "/account#invoices";
  if(next==="chat")return bookingId?`/account?rental=${encodeURIComponent(bookingId)}#chat`:"/account?conversation=general#chat";
  if(next==="review"&&bookingId){const id=encodeURIComponent(bookingId);return `/account?rental=${id}&review=1#rental-review-${id}`;}
  if(!bookingId)return "/account";
  return next==="verification"?`/account/verification/${encodeURIComponent(bookingId)}`:`/account?rental=${encodeURIComponent(bookingId)}#chat`;
 }
-export function accountAccessTarget(search:string,hash:string): {next?:"chat"|"review"|"verification";bookingId?:string} {
+export function accountAccessTarget(search:string,hash:string): {next?:AccountAccessSection;bookingId?:string} {
  const params=new URLSearchParams(search),bookingId=params.get("rental")||undefined;
  if(params.get("review")==="1"&&bookingId)return {next:"review",bookingId};
  if(params.get("next")==="verification"&&bookingId)return {next:"verification",bookingId};
  if(params.get("next")==="review"&&bookingId)return {next:"review",bookingId};
+ if(params.get("next")==="invoices"||hash.toLowerCase()==="#invoices")return {next:"invoices"};
  if(params.get("next")==="chat"||hash.toLowerCase()==="#chat")return {next:"chat",...(bookingId?{bookingId}:{})};
  return {};
 }

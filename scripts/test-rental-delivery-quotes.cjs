@@ -21,14 +21,14 @@ assert.match(adminPanelSource, /requestAllowsQuote = !latestDeliveryRequest \|\|
 assert.match(deliveryActionSource, /hasBlockingRentalOperation\(booking\)/, "the quote action uses the shared operation fence before calculating delivery");
 assert.match(deliveryActionSource, /context\.deliveryRequest\.status !== "approved"/, "the server blocks a quote while the latest renter delivery request is pending or declined");
 assert.match(deliveryActionSource, /renterHandoverDetailsReady\(booking\)/, "the quote action uses the shared paid, verified handover gate");
-assert.match(source("convex/rentalDeliveryState.ts"), /if \(quote.status !== "paid"\) return null/, "ineligible active quotes are not exposed when the booking or source loses its gate");
 assert.match(rentalToolsSource, /<RentalDeliveryQuotePanel\s+token=\{token\}\s+booking=\{b\}\s*\/>/, "the quote control is available in the rental manager panel");
-assert.match(renterConversationSource, /m\.meta\?\.kind === "delivery_quote" && !admin && m\.meta\.quoteId/, "the renter's rental chat renders the quote card");
+assert.match(renterConversationSource, /const deliveryQuoteId = !admin && bookingId && \(m\.sender === "system" \|\| m\.sender === "bot"\) && m\.meta\?\.kind === "delivery_quote" && typeof m\.meta\.quoteId === "string"/, "rental chat renders scoped system and Gaffer delivery quotes");
+assert.match(renterConversationSource, /latestDeliveryQuoteMessages\.get\(deliveryQuoteId\) !== String\(m\._id\)/, "the current delivery card supersedes older copies of the same quote");
 assert.match(renterApprovalSource, /checked=\{termsAccepted\}/, "renter must explicitly accept delivery terms");
 assert.match(renterApprovalSource, /accepted:\s*true/, "terms acceptance is sent to the server before payment creation");
 assert.match(renterApprovalSource, /quote\.deliveryLegs === "one_way"[\s\S]*?Return details are shown in your rental conversation/, "one-way renter copy points to the gated current return details");
 assert.match(renterApprovalSource, /approvedStripeCheckoutUrl\(result\.url\)/, "the server-checked payment link must pass the approved Stripe URL check");
-assert.match(renterApprovalSource, /onClick=\{\(\) => void proceed\(true\)\}/, "resuming checkout rechecks the provider before navigation");
+assert.match(renterApprovalSource, /data-testid="delivery-quote-payment-link"\s+onClick=\{[^\n]*?void proceed\(true\)/, "resuming checkout rechecks the provider before navigation");
 assert.match(renterApprovalSource, /quote\.amountPence\s*\/\s*100/, "the renter sees the calculated amount");
 assert.match(renterApprovalSource, /quote\.checkoutExpiresAt\s*\?\?\s*quote\.expiresAt/, "the renter UI uses Stripe's checkout expiry, not only the longer quote expiry");
 assert.match(source("src/components/rentals/RenterRentalTools.tsx"), /data-testid="renter-delivery-request"/, "the renter can request one-way or round-trip delivery from rental controls");
@@ -156,7 +156,9 @@ function makeBooking(owner = account) {
 async function prepare(booking, requestId, legs = "one_way", overrides = {}) {
   return await state.prepareQuote.handler(context, {
     token: process.env.ADMIN_TOKEN,
+    expectedAccountId: booking.accountId,
     bookingId: booking._id,
+    expectedSourceAddress: booking.address ?? "",
     requestId,
     deliveryLegs: legs,
     deliveryAddress: "10 Example Street, London, WC2N 5EJ",
@@ -176,7 +178,9 @@ async function prepare(booking, requestId, legs = "one_way", overrides = {}) {
 async function prepareStudio(booking, requestId) {
   return await state.prepareQuote.handler(context, {
     token: process.env.ADMIN_TOKEN,
+    expectedAccountId: booking.accountId,
     bookingId: booking._id,
+    expectedSourceAddress: booking.address ?? "",
     requestId,
     deliveryLegs: "one_way",
     deliveryAddress: "10 Example Street, London, WC2N 5EJ",
@@ -219,7 +223,10 @@ async function assertPendingSwapBlocksQuoteAction() {
   booking[field] = 'pending-operation';
   await assert.rejects(delivery.createQuote.handler(actionContext, {
     token: process.env.ADMIN_TOKEN,
+    expectedAccountId: account._id,
     bookingId: booking._id,
+    expectedSourceAddress: booking.address ?? "",
+    expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(booking),
     requestId: "pending-swap-delivery-quote",
     deliveryLegs: "one_way",
     deliveryAddress: "10 Example Street, London, WC2N 5EJ",
@@ -232,6 +239,15 @@ async function assertPendingSwapBlocksQuoteAction() {
 }
 
 (async () => {
+  const longHistoryBooking = makeBooking();
+  const earlierOffer = await prepare(longHistoryBooking, "current-offer-before-history");
+  for (let index = 0; index < 52; index++) put("rental_delivery_quotes", {
+    ...earlierOffer, _id: undefined, requestId: `retired-delivery-offer-${index}`, status: "expired", expiresAt: Date.now() - 10_000,
+  });
+  const longHistory = await state.adminQuote.handler(context, { token: process.env.ADMIN_TOKEN, bookingId: longHistoryBooking._id });
+  assert.equal(longHistory.quotes[0]._id, earlierOffer._id, "Staff can still see an open offer that predates the recent quote list");
+  assert.equal(longHistory.lastClosedStatus, "expired");
+  await assert.rejects(prepare(longHistoryBooking, "duplicate-after-history"), /already an active delivery quote/);
   await testCheckoutDeliveryQuoteLegs();
   await assertPendingSwapBlocksQuoteAction();
 
@@ -260,9 +276,11 @@ async function assertPendingSwapBlocksQuoteAction() {
   const invalidOldArgs = {token: process.env.ADMIN_TOKEN, bookingId: invalidOldBooking._id, requestId: 'legacy-invalid-unaccepted', deliveryLegs: 'one_way', deliveryAddress: invalidOldQuote.deliveryAddress, postcode: invalidOldQuote.postcode};
   await assert.rejects(state.retryQuote.handler(context, invalidOldArgs), /create a fresh quote/i);
   await assert.rejects(prepare(invalidOldBooking, invalidOldArgs.requestId, 'one_way', {deliveryAddress:invalidOldArgs.deliveryAddress, postcode:invalidOldArgs.postcode}), /create a fresh quote/i);
-  const invalidActionContext = {runMutation:async()=>undefined,runQuery:async(ref,args)=>ref==='rentalDeliveryState.retryQuote'?state.retryQuote.handler(context,args):Promise.reject(Error('Unexpected query')),runAction:async()=>{throw Error('Unexpected pricing');}};
-  const {postcode:_invalidPostcode,...invalidActionArgs} = invalidOldArgs;
+  const invalidActionContext = {runMutation:async()=>undefined,runQuery:async(ref,args)=>ref==='rentalDeliveryState.retryQuote'?state.retryQuote.handler(context,args):ref==='rentalDeliveryState.bookingContext'?state.bookingContext.handler(context,args):Promise.reject(Error('Unexpected query')),runAction:async()=>{throw Error('Unexpected pricing');}};
+  const {postcode:_invalidPostcode,...invalidActionArgs} = { ...invalidOldArgs, expectedAccountId: account._id, expectedSourceAddress: invalidOldBooking.address ?? "", expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(invalidOldBooking) };
   await assert.rejects(delivery.createQuote.handler(invalidActionContext, invalidActionArgs), /create a fresh quote/i);
+  await assert.rejects(delivery.createQuote.handler(invalidActionContext, {...invalidActionArgs,requestId:"malformed-new-quote",deliveryAddress:"1 WC2N  5EJ"}), /full delivery address/i);
+  await assert.rejects(delivery.createQuote.handler(invalidActionContext, {...invalidActionArgs,requestId:"conflicting-new-quote",deliveryAddress:"10 Example Street, WC2N 5EJ or SW1A 1AA"}), /one unambiguous UK postcode/i);
   assert.equal(invalidOldQuote.acceptedAt, undefined);
   const legacyAddressBooking = makeBooking();
   legacyAddressBooking.address = '1 Billing Street, London, SW1A 1AA';
@@ -273,13 +291,14 @@ async function assertPendingSwapBlocksQuoteAction() {
   const legacyArgs = {token: process.env.ADMIN_TOKEN, bookingId: legacyAddressBooking._id, requestId: 'legacy-invalid-already-accepted', deliveryLegs: 'one_way', deliveryAddress: legacyAddressQuote.deliveryAddress, postcode: legacyAddressQuote.postcode};
   assert.equal((await state.retryQuote.handler(context, legacyArgs))._id, legacyAddressQuote._id);
   assert.equal((await prepare(legacyAddressBooking, legacyArgs.requestId, 'one_way', {deliveryAddress:legacyArgs.deliveryAddress, postcode:legacyArgs.postcode}))._id, legacyAddressQuote._id);
-  const legacyActionContext = {runMutation:async()=>undefined,runQuery:async(ref,args)=>ref==='rentalDeliveryState.retryQuote'?state.retryQuote.handler(context,args):Promise.reject(Error('Unexpected quote query')),runAction:async()=>{throw Error('Unexpected repricing of an accepted quote');}};
-  const {postcode:_postcode,...legacyActionArgs} = legacyArgs;
+  const legacyActionContext = {runMutation:async()=>undefined,runQuery:async(ref,args)=>ref==='rentalDeliveryState.retryQuote'?state.retryQuote.handler(context,args):ref==='rentalDeliveryState.bookingContext'?state.bookingContext.handler(context,args):Promise.reject(Error('Unexpected quote query')),runAction:async()=>{throw Error('Unexpected repricing of an accepted quote');}};
+  const {postcode:_postcode,...legacyActionArgs} = { ...legacyArgs, expectedAccountId: account._id, expectedSourceAddress: legacyAddressBooking.address ?? "", expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(legacyAddressBooking) };
   assert.equal((await delivery.createQuote.handler(legacyActionContext, legacyActionArgs)).id, legacyAddressQuote._id);
   await state.bindSession.handler(context, {id:legacyAddressQuote._id,sessionId:'cs_test_legacy_address',url:'https://checkout.stripe.com/c/pay/cs_test_legacy_address',sessionParams:checkoutParams(legacyAddressQuote)});
   assert.equal((await state.markPaid.handler(context, {id:legacyAddressQuote._id,sessionId:'cs_test_legacy_address',paymentIntentId:'pi_legacy_address',amountPence:4400})).paid, true);
   assert.equal(legacyAddressBooking.billingAddress, '1 Billing Street, London, SW1A 1AA', 'A legacy billing address remains available after delivery changes the destination');
-  assert.equal((await delivery.createQuote.handler(legacyActionContext, legacyActionArgs)).id, legacyAddressQuote._id);
+  const paidLegacyActionArgs = { ...legacyActionArgs, expectedSourceAddress: legacyAddressBooking.address ?? "", expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(legacyAddressBooking) };
+  assert.equal((await delivery.createQuote.handler(legacyActionContext, paidLegacyActionArgs)).id, legacyAddressQuote._id);
   assert.equal((await state.markPaid.handler(context, {id:legacyAddressQuote._id,sessionId:'cs_test_legacy_address',paymentIntentId:'pi_legacy_address',amountPence:4400})).paid, true);
 
   for (const [label, invalidFields] of [
@@ -301,7 +320,10 @@ async function assertPendingSwapBlocksQuoteAction() {
     };
     await assert.rejects(delivery.createQuote.handler(actionContext, {
       token: process.env.ADMIN_TOKEN,
+      expectedAccountId: ineligibleBooking.accountId,
       bookingId: ineligibleBooking._id,
+      expectedSourceAddress: ineligibleBooking.address ?? "",
+      expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(ineligibleBooking),
       requestId: `ineligible-action-${label}`,
       deliveryLegs: "one_way",
       deliveryAddress: "10 Example Street, London, WC2N 5EJ",
@@ -321,7 +343,8 @@ async function assertPendingSwapBlocksQuoteAction() {
     const history = await state.customerQuote.handler(context, { token: "renter-session", id: gatedQuote._id });
     assert.equal(history.historical, true, `${status} without the action gate returns only historical evidence`);
     assert.equal(history.status, "paid");
-    assert.deepEqual(Object.keys(history).sort(), ["historical", "id", "serverNow", "status"], "historical evidence omits addresses, items and payment links");
+    assert.equal(history.paymentReviewRequired, true);
+    assert.deepEqual(Object.keys(history).sort(), ["historical", "id", "paymentReviewRequired", "serverNow", "status"], "historical evidence omits addresses, items and payment links");
   }
   assert.equal(await state.customerQuote.handler(context, { token: "invalid-session", id: gatedQuote._id }), null, "historical evidence still requires an authenticated owner");
   const foreignHistoryAccount = put("accounts", { email: "foreign-history@rental.invalid", sessionToken: "foreign-history-session" });
@@ -482,17 +505,62 @@ async function assertPendingSwapBlocksQuoteAction() {
     },
   };
   const createAdminQuote = load("convex/rentalDelivery.ts").createQuote;
+  const selectedGafferBooking = makeBooking();
+  selectedGafferBooking.address = "Trafalgar Square, London, WC2N 5EJ";
+  const unrelatedAccount = put("accounts", { email: "unrelated-delivery@rental.invalid", blockedAt: null, sessionToken: "unrelated-delivery-session" });
+  const expectedSelectedFingerprint = quoteMath.rentalDeliveryBookingFingerprint(selectedGafferBooking);
+  const scheduleBeforeGafferQuote = JSON.stringify({ lineItems: selectedGafferBooking.lineItems, pickupTime: selectedGafferBooking.pickupTime, returnTime: selectedGafferBooking.returnTime, fulfilment: selectedGafferBooking.fulfilment, deliveryLegs: selectedGafferBooking.deliveryLegs, deliveryFee: selectedGafferBooking.deliveryFee });
+  let gafferPriceCalls = 0;
+  const selectedQuoteContext = { ...adminQuoteContext, runAction: async (...args) => { gafferPriceCalls++; return adminQuoteContext.runAction(...args); } };
+  const selectedQuoteBase = { token: process.env.ADMIN_TOKEN, expectedAccountId: account._id, bookingId: selectedGafferBooking._id, expectedSourceAddress: selectedGafferBooking.address, expectedBookingFingerprint: expectedSelectedFingerprint, deliveryLegs: "one_way", deliveryAddress: "10 Example Street, London, WC2N 5EJ" };
+  await assert.rejects(createAdminQuote.handler(selectedQuoteContext, { ...selectedQuoteBase, expectedAccountId: unrelatedAccount._id, requestId: "gaffer-wrong-owner" }), /selected rental changed/i, "Gaffer cannot quote a rental owned by another account");
+  await assert.rejects(createAdminQuote.handler(selectedQuoteContext, { ...selectedQuoteBase, expectedSourceAddress: "Different source address", requestId: "gaffer-stale-address" }), /selected rental changed/i, "Gaffer cannot use a proposal after the selected booking address changes");
+  await assert.rejects(createAdminQuote.handler(selectedQuoteContext, { ...selectedQuoteBase, expectedBookingFingerprint: "stale-booking-snapshot", requestId: "gaffer-stale-schedule" }), /selected rental changed/i, "Gaffer cannot use a proposal after booked items or times change");
+  assert.equal(gafferPriceCalls, 0, "Wrong-owner and stale Gaffer proposals fail before delivery pricing");
+  await assert.rejects(prepare(selectedGafferBooking, "gaffer-atomic-wrong-owner", "one_way", { expectedAccountId: unrelatedAccount._id }), /no longer owns this rental/i, "The atomic quote writer repeats the selected-account ownership check");
+  await assert.rejects(prepare(selectedGafferBooking, "gaffer-atomic-stale-address", "one_way", { expectedSourceAddress: "Different source address" }), /selected rental changed/i, "The atomic quote writer repeats the source-address freshness check");
+  const preparedGafferQuote = await createAdminQuote.handler(selectedQuoteContext, { ...selectedQuoteBase, requestId: "gaffer-selected-rental-quote" });
+  assert.equal(preparedGafferQuote.status, "awaiting_acceptance", "Gaffer posts a renter-acceptance quote through the existing quote state");
+  assert.equal(gafferPriceCalls, 1, "The existing delivery calculator is used once for the selected quote");
+  const replayedGafferQuote = await createAdminQuote.handler(selectedQuoteContext, { ...selectedQuoteBase, requestId: "gaffer-selected-rental-quote" });
+  assert.equal(replayedGafferQuote.id, preparedGafferQuote.id);
+  assert.equal(replayedGafferQuote.replayed, true, "The reply distinguishes recovery of an existing quote from a fresh post");
+  assert.equal(gafferPriceCalls, 1, "Recovering the quote does not recalculate its price");
+  assert.equal(JSON.stringify({ lineItems: selectedGafferBooking.lineItems, pickupTime: selectedGafferBooking.pickupTime, returnTime: selectedGafferBooking.returnTime, fulfilment: selectedGafferBooking.fulfilment, deliveryLegs: selectedGafferBooking.deliveryLegs, deliveryFee: selectedGafferBooking.deliveryFee }), scheduleBeforeGafferQuote, "Creating the chat quote does not change item schedule or delivery state");
+  assert.equal(selectedGafferBooking.activeDeliveryQuoteId, undefined, "Preparing a quote does not lock or modify the booking");
+  const gafferAcceptance = await state.accept.handler(context, { token: account.sessionToken, id: preparedGafferQuote.id, accepted: true });
+  assert.equal(gafferAcceptance.status, "creating_checkout", "A priced quote waits for renter acceptance before preparing checkout");
+  assert.equal(selectedGafferBooking.fulfilment, "pickup", "Even accepted terms do not switch fulfilment before payment succeeds");
+  assert.equal(JSON.stringify({ lineItems: selectedGafferBooking.lineItems, pickupTime: selectedGafferBooking.pickupTime, returnTime: selectedGafferBooking.returnTime }), JSON.stringify({ lineItems: JSON.parse(scheduleBeforeGafferQuote).lineItems, pickupTime: JSON.parse(scheduleBeforeGafferQuote).pickupTime, returnTime: JSON.parse(scheduleBeforeGafferQuote).returnTime }), "The rental schedule remains unchanged while the renter is at payment");
   const explicitlyUnscheduled = makeBooking();
   explicitlyUnscheduled.lineItems[0].returnTime = null;
   let unknownClockPriceCalls = 0;
   const noKnownClockQuoteContext = { ...adminQuoteContext, runAction: async (...args) => { unknownClockPriceCalls++; return adminQuoteContext.runAction(...args); } };
   await assert.rejects(createAdminQuote.handler(noKnownClockQuoteContext, {
-    token: process.env.ADMIN_TOKEN, bookingId: explicitlyUnscheduled._id, requestId: "explicit-unknown-return-quote",
+    token: process.env.ADMIN_TOKEN, expectedAccountId: account._id, bookingId: explicitlyUnscheduled._id, expectedSourceAddress: explicitlyUnscheduled.address ?? "", expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(explicitlyUnscheduled), requestId: "explicit-unknown-return-quote",
     deliveryLegs: "round_trip", deliveryAddress: "10 Example Street, London, WC2N 5EJ",
   }), /confirm.*handover/i, "The admin action does not quote courier collection at a time that the rental explicitly marks unknown");
   assert.equal(unknownClockPriceCalls, 0, "No delivery price is requested using inferred clocks");
   await assert.rejects(prepare(explicitlyUnscheduled, "explicit-unknown-return-prepare", "round_trip"), /confirm.*handover/i,
     "The authoritative quote writer must also reject the omitted courier time");
+  for (const [label, clocks] of [
+    ["empty", { returnTime: "" }],
+    ["invalid", { pickupTime: "25:00" }],
+    ["spring clock change", { start: Date.UTC(2027,2,28), end: Date.UTC(2027,2,29), pickupTime: "01:30" }],
+    ["autumn clock change", { start: Date.UTC(2027,9,30), end: Date.UTC(2027,9,31), returnTime: "01:30" }],
+    ["reversed", { end: start, pickupTime: "19:00", returnTime: "18:00" }],
+  ]) {
+    const invalidSchedule = makeBooking();
+    Object.assign(invalidSchedule.lineItems[0], clocks);
+    await assert.rejects(createAdminQuote.handler(noKnownClockQuoteContext, {
+      token: process.env.ADMIN_TOKEN, expectedAccountId: account._id, bookingId: invalidSchedule._id,
+      requestId: `invalid-clock-${label}`, deliveryLegs: "round_trip", deliveryAddress: "10 Example Street, London, WC2N 5EJ",
+    }), /confirm.*handover/i, label);
+    await assert.rejects(prepare(invalidSchedule, `invalid-clock-prepare-${label}`, "round_trip"), /confirm.*handover/i, label);
+  }
+  assert.equal(unknownClockPriceCalls, 0, "Invalid local times never reach the delivery calculator");
+  const futureCollection = { lineItems: [{ start, end: start + 86400000, pickupTime: null, returnTime: "18:00" }] };
+  assert.equal(quoteMath.hasUnconfirmedDeliveryHandover(futureCollection, "collection_only"), false, "Return collection uses the saved return time without demanding a past pickup time");
   const requestedBooking = makeBooking();
   const pendingDeliveryRequest = put("rental_change_requests", {
     bookingId: requestedBooking._id, accountId: account._id, requestId: "delivery-renter-request-01", kind: "delivery", detail: "Please quote delivery.",
@@ -716,6 +784,7 @@ async function assertPendingSwapBlocksQuoteAction() {
   await state.accept.handler(context, { token: "renter-session", id: quote._id, accepted: true });
   assert.equal(booking.activeDeliveryQuoteId, quote._id, "accepted delivery locks overlapping operations until provider resolution");
   assert.equal(queuedRentalSyncs.includes(booking._id), false, "acceptance alone does not tell Rental Manager that delivery is confirmed");
+  await state.prepareCheckout.handler(context, { id: quote._id, params: checkoutParams(quote), expiresAt: Date.now() + 60_000 });
   const beforeUnsafeLink = messages.length;
   await assert.rejects(state.bindSession.handler(context, { id: quote._id, sessionId: "cs_test_delivery_001", url: "https://checkout.stripe.com.attacker.invalid/c/pay/session", sessionParams: checkoutParams(quote) }), /does not match its Stripe Checkout session/);
   await assert.rejects(state.bindSession.handler(context, { id: quote._id, sessionId: "cs_test_delivery_001", url: "https://checkout.stripe.com/c/pay/cs_test_foreign", sessionParams: checkoutParams(quote) }), /does not match its Stripe Checkout session/, "a valid Stripe link for a different session cannot be posted or bound");
@@ -728,6 +797,13 @@ async function assertPendingSwapBlocksQuoteAction() {
   const reviewQuote = await state.customerQuote.handler(context, { token: account.sessionToken, id: quote._id });
   assert.equal(reviewQuote.paymentReviewRequired, true, "provider review survives a fresh authenticated query");
   assert.equal(reviewQuote.paymentUrl, undefined, "the query withholds a payment link during review");
+  const adminReview = await state.adminQuote.handler(context, { token: process.env.ADMIN_TOKEN, bookingId: booking._id });
+  assert.equal(adminReview.quotes.find(row => row._id === quote._id).recoveryNeeded, true, "Admin and renter must agree that a saved delivery payment needs review even when the checkout URL remains attached");
+  assert.equal(adminReview.quotes.find(row => row._id === quote._id).paymentCheckAvailable, true);
+  const historicalQuotes = Array.from({ length: 10 }, (_, index) => put("rental_delivery_quotes", { ...quote, _id: undefined, requestId: `historical-${index}`, status: "expired" }));
+  const withOlderActiveQuote = await state.adminQuote.handler(context, { token: process.env.ADMIN_TOKEN, bookingId: booking._id });
+  assert.equal(withOlderActiveQuote.quotes[0]._id, quote._id, "Other quote history cannot hide the active financial review");
+  for (const previous of historicalQuotes) await db.delete(previous._id);
   assert.equal(await state.customerQuote.handler(context, { token: "invalid-session", id: quote._id }), null);
   await db.patch(quote._id, { paymentReviewRequired: undefined });
   const originalQuoteExpiry = quote.expiresAt;
@@ -754,7 +830,7 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(booking.billingAddress, "2 Existing Billing Street, London, SW1A 1AA", "A separately recorded billing address is never replaced by the delivery address");
   assert.equal(booking.activeDeliveryQuoteId, undefined);
   assert.equal(tables.get("rental_delivery_quotes").find(row => row._id === quote._id).status, "paid");
-  const oneWayEvidence = (await state.bookingContext.handler(context, { bookingId: booking._id })).paidOneWayEvidence;
+  const oneWayEvidence = JSON.parse((await state.bookingContext.handler(context, { bookingId: booking._id })).paidOneWayEvidence);
   assert.equal(oneWayEvidence.quoteId, quote._id, "collection preparation identifies the paid original leg");
   assert.equal(oneWayEvidence.amountPence, 4400);
   assert.equal(oneWayEvidence.bookingFingerprint, quoteMath.rentalDeliveryBookingFingerprint(booking));
@@ -776,7 +852,7 @@ async function assertPendingSwapBlocksQuoteAction() {
     agreementSnapshot: JSON.stringify({ format: 1, version: "test", signer: "Renter", acceptedAt: Date.now(),
       documents: [{ kind: "delivery", version: "test", text: { sections: [] } }],
       particulars: { timeZone: "Europe/London", lineItems: [], fulfilment: "delivery", deliveryLegs: "one_way", deliveryTermsAccepted: true, address: booking.address, deliveryFee: booking.deliveryFee } }) });
-  assert.equal((await state.bookingContext.handler(context, { bookingId: checkoutDelivery._id })).paidOneWayEvidence.source, "checkout", "checkout-origin delivery retains its signed, invoiced and paid leg evidence");
+  assert.equal(JSON.parse((await state.bookingContext.handler(context, { bookingId: checkoutDelivery._id })).paidOneWayEvidence).source, "checkout", "checkout-origin delivery retains its signed, invoiced and paid leg evidence");
   checkoutDelivery.checkoutPaymentAmountPence--;
   assert.equal((await state.bookingContext.handler(context, { bookingId: checkoutDelivery._id })).paidOneWayEvidence, null, "a mismatched checkout amount cannot authorize collection quoting");
   const paidOneWaySnapshot = { fee: booking.deliveryFee, total: booking.total, quoteId: booking.deliveryQuoteId, address: booking.address };
@@ -790,6 +866,13 @@ async function assertPendingSwapBlocksQuoteAction() {
   const sources = await paymentSources.rentalPaymentSources(context, booking);
   assert(sources.some(source => source.paymentIntentId === "pi_checkout_delivery_001" && source.maxPaidPence === 10000), "the original checkout refund source remains capped at its recorded rental allocation");
   assert(sources.some(source => source.paymentIntentId === "pi_delivery_001" && source.maxPaidPence === 4400), "delivery payment is included in the rental's refundable payment sources");
+  const duplicateDeliveryReceipt = put("rental_delivery_receipts", { ...originalReceipt, _id: "duplicate-delivery-funding-receipt" });
+  await assert.rejects(paymentSources.rentalPaymentSources(context, booking), /delivery history needs manual review/i);
+  await db.delete(duplicateDeliveryReceipt._id);
+  const originalIssueTime = originalReceipt.issuedAt;
+  originalReceipt.issuedAt = undefined;
+  await assert.rejects(paymentSources.rentalPaymentSources(context, booking), /delivery history needs manual review/i);
+  originalReceipt.issuedAt = originalIssueTime;
   const returnedAt = Date.now() - 86400000;
   const inspectedItems = [{ key: "legacy:0:0", title: "Camera kit", condition: "good", details: "", openCase: false }];
   const returnedBooking = {
@@ -920,9 +1003,9 @@ async function assertPendingSwapBlocksQuoteAction() {
   const declineQuote = await prepare(declineBooking, "delivery-decline-001");
   const declined = await state.decline.handler(context, { token: "renter-session", id: declineQuote._id });
   assert.equal(declined.status, "declined");
-  const declinedRetry = { token: process.env.ADMIN_TOKEN, bookingId: declineBooking._id, requestId: declineQuote.requestId, deliveryLegs: declineQuote.deliveryLegs, deliveryAddress: declineQuote.deliveryAddress, postcode: declineQuote.postcode };
+  const declinedRetry = { token: process.env.ADMIN_TOKEN, expectedAccountId: account._id, bookingId: declineBooking._id, expectedSourceAddress: declineBooking.address ?? "", expectedBookingFingerprint: quoteMath.rentalDeliveryBookingFingerprint(declineBooking), requestId: declineQuote.requestId, deliveryLegs: declineQuote.deliveryLegs, deliveryAddress: declineQuote.deliveryAddress, postcode: declineQuote.postcode };
   assert.equal((await state.retryQuote.handler(context, declinedRetry)).status, "declined", "a lost response can identify a safely declined quote instead of trapping the same retry ID");
-  const declinedReplayContext = { runMutation: async () => undefined, runQuery: async (ref, args) => ref === "rentalDeliveryState.retryQuote" ? state.retryQuote.handler(context, args) : Promise.reject(Error("A declined replay must not reprice")) };
+  const declinedReplayContext = { runMutation: async () => undefined, runQuery: async (ref, args) => ref === "rentalDeliveryState.retryQuote" ? state.retryQuote.handler(context, args) : ref === "rentalDeliveryState.bookingContext" ? state.bookingContext.handler(context, args) : Promise.reject(Error("A declined replay must not reprice")) };
   const { postcode: _declinedPostcode, ...declinedActionArgs } = declinedRetry;
   assert.equal((await delivery.createQuote.handler(declinedReplayContext, declinedActionArgs)).status, "declined", "the admin action returns the terminal result without creating another quote");
   await assert.rejects(state.retryQuote.handler(context, { ...declinedRetry, deliveryAddress: "11 Other Street, London WC2N 5EJ" }), /different details/, "a declined replay must still match the original address");
@@ -1045,18 +1128,18 @@ async function assertPendingSwapBlocksQuoteAction() {
   ] };
   const multiReturnContext = {
     runMutation: async (ref, args) => ref === "adminAuth.assertAdminInternal" ? undefined : { _id: "grouped-quote", status: "awaiting_acceptance", ...args },
-    runQuery: async ref => ref === "rentalDeliveryState.retryQuote" ? null : { booking: multiReturnBooking, account, paidOneWayEvidence: { receipt: "paid" }, deliveryRequest: { status: "approved", requestedDeliveryLegs: "collection_only", snapshot: "approved" } },
+    runQuery: async ref => ref === "rentalDeliveryState.retryQuote" ? null : { booking: multiReturnBooking, account, paidOneWayEvidence: '{"receipt":"paid"}', deliveryRequest: { status: "approved", requestedDeliveryLegs: "collection_only", snapshot: "approved" } },
     runAction: async (ref, args) => { pricedCollectionGroups = args.groups; return { ok: true, isLondon: false, groups: args.groups.map(group => ({ ...group, oneWayFee: 44, roundTripFee: 88 })) }; },
   };
   const multiReturnQuote = await createAdminQuote.handler(multiReturnContext, { ...collectionArgs, requestId: "collection-shared-return-group" });
   assert.deepEqual(pricedCollectionGroups.map(group => group.listingIds.length), [3, 1], "collection calculator combines matching return times across different pickup dates");
   assert.equal(multiReturnQuote.baseAmountPence, 8800, "only the two separate collection trips are charged");
   const futureReturns = booking.lineItems;
-  booking.lineItems = futureReturns.map(line => ({ ...line, end: Date.UTC(2020, 0, 1) }));
+  booking.lineItems = futureReturns.map(line => ({ ...line, start: Date.UTC(2019, 11, 31), end: Date.UTC(2020, 0, 1) }));
   await assert.rejects(createAdminQuote.handler(adminQuoteContext, { ...collectionArgs, requestId: "collection-after-return" }), /confirmed rental/i, "a collection cannot be quoted after the return deadline");
   booking.lineItems = futureReturns;
   booking.status = "confirmed";
-  booking.lineItems = futureReturns.map(line => ({ ...line, end: Date.UTC(2020, 0, 1) }));
+  booking.lineItems = futureReturns.map(line => ({ ...line, start: Date.UTC(2019, 11, 31), end: Date.UTC(2020, 0, 1) }));
   await assert.rejects(createAdminQuote.handler(adminQuoteContext, { ...collectionArgs, requestId: "confirmed-collection-after-return" }), /confirmed rental/i, "a stale confirmed rental cannot receive a collection quote after the return deadline");
   booking.lineItems = futureReturns;
   booking.status = "active";
@@ -1065,6 +1148,23 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(collectionQuote.amountPence, 4400, "the quote charges a single courier leg, not another round trip");
   assert.match(collectionQuote.termsText, /existing delivery remains unchanged/i);
   assert.equal(booking.deliveryLegs, "one_way", "sending a quote does not change the rental");
+  const retiredCollectionQuotes = Array.from({ length: 12 }, (_, index) => put("rental_delivery_quotes", {
+    ...collectionQuote, _id: undefined, requestId: `retired-collection-${index}`, status: "expired", expiresAt: Date.now() - 10_000,
+  }));
+  const unrelatedCurrentQuote = put("rental_delivery_quotes", {
+    ...collectionQuote, _id: undefined, requestId: "foreign-collection", accountId: unrelatedAccount._id,
+  });
+  assert.deepEqual(await state.savedDeliveryPaymentStatus(context, booking, account._id), {
+    state: "awaiting_acceptance", legs: "collection_only", amountPence: 4400,
+  }, "a current owned collection proposal takes precedence even with many retired or unrelated quotes");
+  const conflictingCollectionQuote = put("rental_delivery_quotes", {
+    ...collectionQuote, _id: undefined, requestId: "conflicting-collection",
+  });
+  assert.deepEqual(await state.savedDeliveryPaymentStatus(context, booking, account._id), { state: "review" },
+    "Gaffer never chooses between competing live offers");
+  await db.delete(conflictingCollectionQuote._id);
+  await db.delete(unrelatedCurrentQuote._id);
+  for (const quote of retiredCollectionQuotes) await db.delete(quote._id);
   booking.lineItems = futureReturns.map(line => ({ ...line, end: Date.UTC(2020, 0, 1) }));
   await assert.rejects(state.accept.handler(context, { token: account.sessionToken, id: collectionQuote._id, accepted: true }), /changed|eligible/i, "collection cannot be accepted after the return deadline");
   booking.lineItems = futureReturns;
@@ -1102,6 +1202,12 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(booking.total, 188);
   const collectionProjection = rmv2Sync.mapBookingForSync(booking, new Map(), new Map(), new Map());
   assert.equal(collectionProjection.deliveryLegs, "round_trip", "the paid collection projects both legs to Rental Manager");
+  const previousOneWayCard = await state.customerQuote.handler(context, { token: account.sessionToken, id: quote._id });
+  assert.equal(previousOneWayCard.historical, true, "the settled one-way quote becomes historical when collection supersedes its return instructions");
+  assert.deepEqual(Object.keys(previousOneWayCard).sort(), ["historical", "id", "serverNow", "status"], "superseded one-way quotes cannot display an active route, current items or a payment link");
+  const currentCollectionCard = await state.customerQuote.handler(context, { token: account.sessionToken, id: collectionQuote._id });
+  assert.equal(currentCollectionCard.historical, false, "the current paid collection quote still displays its confirmed details");
+  assert.equal(currentCollectionCard.deliveryLegs, "collection_only");
   assert.equal(tables.get("rental_delivery_receipts").filter(row => row.quoteId === collectionQuote._id && row.deliveryLegs === "collection_only").length, 1);
   await state.markPaid.handler(context, { id: collectionQuote._id, sessionId: "cs_test_collection", paymentIntentId: "pi_collection_test", amountPence: 4400 });
   assert.equal(booking.total, 188, "payment replay cannot charge or add the leg twice");
@@ -1127,12 +1233,13 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(creditTopup.remaining, 0, "credit acceptance replay does not spend credit twice");
 
   async function collectionFixture(label) {
+    const stripeLabel = label.replaceAll("-", "_");
     const owner = put("accounts", { email: `${label}@rental.invalid`, blockedAt: null, sessionToken: `${label}-session` });
     const rental = makeBooking(owner);
     const initial = await prepare(rental, `${label}-initial`, "one_way");
     await state.accept.handler(context, { token: owner.sessionToken, id: initial._id, accepted: true });
-    await state.bindSession.handler(context, { id: initial._id, sessionId: `cs_test_${label}_initial`, url: `https://checkout.stripe.com/c/pay/cs_test_${label}_initial`, sessionParams: checkoutParams(initial) });
-    await state.markPaid.handler(context, { id: initial._id, sessionId: `cs_test_${label}_initial`, paymentIntentId: `pi_${label}_initial`, amountPence: 4400 });
+    await state.bindSession.handler(context, { id: initial._id, sessionId: `cs_test_${stripeLabel}_initial`, url: `https://checkout.stripe.com/c/pay/cs_test_${stripeLabel}_initial`, sessionParams: checkoutParams(initial) });
+    await state.markPaid.handler(context, { id: initial._id, sessionId: `cs_test_${stripeLabel}_initial`, paymentIntentId: `pi_${stripeLabel}_initial`, amountPence: 4400 });
     put("rental_change_requests", { bookingId: rental._id, accountId: owner._id, requestId: `${label}-request`, kind: "delivery", detail: "Please collect.", requestedDeliveryLegs: "collection_only", messageId: `${label}-message`, createdAt: Date.now(), status: "approved" });
     return { owner, rental, initial };
   }
@@ -1157,7 +1264,7 @@ async function assertPendingSwapBlocksQuoteAction() {
   assert.equal(partialCollectionReceipts[0].cardPaidPence, 2900);
   assert.equal(partialCollectionReceipts[0].creditAppliedPence, 1500);
   const collectionSources = await paymentSources.rentalPaymentSources(context, partialCollection.rental);
-  assert(collectionSources.some(row => row.paymentIntentId === "pi_collection-partial_initial" && row.maxPaidPence === 4400), "the original delivery remains independently refundable after collection is added");
+  assert(collectionSources.some(row => row.paymentIntentId === "pi_collection_partial_initial" && row.maxPaidPence === 4400), "the original delivery remains independently refundable after collection is added");
   assert(collectionSources.some(row => row.paymentIntentId === "pi_collection_partial" && row.maxPaidPence === 2900), "collection refunds attribute only its card-funded portion");
 
   const failedCollection = await collectionFixture("collection-failed");

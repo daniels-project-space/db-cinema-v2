@@ -80,10 +80,23 @@ const inbox = load("convex/emailInbox.ts");
   const sentPayloads = [];
   const providerResponses = [];
   let failFinishOnce = false;
+  let afterChatReservation = null;
   const call = async (token, args = {}) => inbox.sendChatOwnerReply.handler({
+    runQuery: async (ref, queryArgs) => {
+      const name = String(ref).split(".").at(-1);
+      if (name === "getForWorker") return null;
+      if (name === "chatOwnerReplyRecipientCurrent") {
+        return inbox[name].handler({ db }, queryArgs);
+      }
+      throw new Error(`Unexpected query: ${String(ref)}`);
+    },
     runMutation: async (ref, mutationArgs) => {
       const name = String(ref).split(".").at(-1);
-      if (name === "reserveChatOwnerReply") return inbox.reserveChatOwnerReply.handler({ db }, mutationArgs);
+      if (name === "reserveChatOwnerReply") {
+        const claim = await inbox.reserveChatOwnerReply.handler({ db }, mutationArgs);
+        if (afterChatReservation && claim.state === "claimed") await afterChatReservation();
+        return claim;
+      }
       if (name === "finishOwnerReply") {
         if (failFinishOnce) {
           failFinishOnce = false;
@@ -133,6 +146,7 @@ const inbox = load("convex/emailInbox.ts");
   assert.deepEqual(sentPayloads[0].references, [inbound.messageId], "email replies retain the inbound References chain");
   assert.equal(sentPayloads[0].replyTo, `gaffer+${thread.replyKey}@resend-inbox.example.invalid`, "chat-originated email replies preserve the same private inbox thread");
   assert.match(sentPayloads[0].deliveryKey, /^email-chat:/, "email retries use a stable provider idempotency key");
+  assert.doesNotMatch(sentPayloads[0].html, /Open rental conversation/, "general support replies do not guess a rental destination");
 
   const outbound = [...docs.values()].find(row => row.direction === "out" && row.threadId === thread._id);
   assert.equal(outbound.state, "sent");
@@ -220,6 +234,7 @@ const inbox = load("convex/emailInbox.ts");
   assert.equal(sentPayloads.length, 2, "a reply typed in a rental email conversation reaches the provider");
   assert.equal(sentPayloads[1].to, rentalEmail);
   assert.equal(sentPayloads[1].inReplyTo, rentalInbound.messageId);
+  assert(sentPayloads[1].html.includes(`href="https://dbcinemarentals.com/account?rental=${booking._id}#chat"`), "a rental email reply contains a working link to that exact rental conversation");
   const rentalOutbound = [...docs.values()].find(row => row.threadId === rentalThread._id && row.direction === "out");
   assert.equal(rentalOutbound.state, "sent");
   assert.equal(rentalOutbound.bookingId, booking._id, "the sent email retains its validated rental association");
@@ -228,11 +243,177 @@ const inbox = load("convex/emailInbox.ts");
   assert.equal(chatMessages[1].bookingId, booking._id, "the mirrored owner reply remains in that rental chat");
   assert.equal(chatMessages[1].sender, "owner");
 
+  const changedChatArgs = {
+    threadId: rentalThread._id, emailMessageId: rentalInbound._id, chatMessageId: rentalChatMessage._id,
+    replyId: "32345678-2234-1234-1234-123456789abc", text: "A second update about collection.",
+  };
+  const beforeChangedRecipient = sentPayloads.length;
+  afterChatReservation = () => db.patch(rentalAccount._id, { email: "replacement@example.invalid" });
+  try {
+    await assert.rejects(() => call("admin-token", changedChatArgs), error => error.data?.code === "OWNER_EMAIL_RECIPIENT_CHANGED");
+  } finally {
+    afterChatReservation = null;
+    await db.patch(rentalAccount._id, { email: rentalEmail });
+  }
+  assert.equal(sentPayloads.length, beforeChangedRecipient, "A changed chat email recipient never reaches the provider");
+  const changedChatOutbox = [...docs.values()].find(row => row.providerId === `out:email-chat:${rentalThread._id}:${rentalInbound._id}:${changedChatArgs.replyId}`);
+  assert.equal(await inbox.chatOwnerReplyRecipientCurrent.handler({ db }, {
+    threadId: rentalThread._id, outboundId: changedChatOutbox._id, accountId: rentalAccount._id,
+    bookingId: booking._id, expectedEmail: rentalEmail,
+    emailMessageId: rentalInbound._id, chatMessageId: rentalChatMessage._id,
+  }), false, "A failed outbox cannot pass the current-recipient gate once the address is restored");
+  assert.equal(changedChatOutbox.state, "failed");
+  assert.equal(changedChatOutbox.leaseUntil, undefined, "A definite preflight failure releases the email claim");
+
+  for (const [channel, replyId] of [["email","32345678-3234-1234-1234-123456789abc"],["chat","32345678-4234-1234-1234-123456789abc"]]) {
+    let newerId;
+    afterChatReservation = async () => {
+      if (channel === "email") {
+        const newer = put("email_messages", { threadId:rentalThread._id,bookingId:booking._id,direction:"in",sender:rentalEmail,state:"received",at:Date.now()+1 });
+        newerId = newer._id;
+        await db.patch(rentalThread._id,{latestInboundMessageId:newerId});
+      } else {
+        const newer = put("messages", { bookingId:booking._id,accountId:rentalAccount._id,sender:"renter",text:"Please use a later collection time.",at:rentalChatMessage.at+1 });
+        newerId = newer._id;
+      }
+    };
+    try {
+      await assert.rejects(() => call("admin-token", {...changedChatArgs,replyId,text:`Reply sent before a newer ${channel}`}), error => error.data?.code === "OWNER_EMAIL_RECIPIENT_CHANGED", `A newer ${channel} message invalidates the reply`);
+      const stale = [...docs.values()].find(row => row.providerId === `out:email-chat:${rentalThread._id}:${rentalInbound._id}:${replyId}`);
+      assert.equal(stale.state,"failed");
+      assert.equal(stale.leaseUntil,undefined);
+      assert.equal(sentPayloads.length,beforeChangedRecipient,`New ${channel} between claim and dispatch stops the stale provider call`);
+    } finally {
+      afterChatReservation = null;
+      await db.patch(rentalThread._id,{latestInboundMessageId:rentalInbound._id});
+      if (newerId) await db.delete(newerId);
+    }
+  }
+
+  const directEmailReplyId = "42345678-1234-1234-1234-123456789abc";
+  const directEmail = await inbox.sendRentalOwnerEmail.handler({
+    runQuery: async (ref) => {
+      const name = String(ref).split(".").at(-1);
+      if (name === "getForWorker") return null;
+      if (name === "rentalOwnerEmailRecipientCurrent") return true;
+      throw new Error(`Unexpected query: ${String(ref)}`);
+    },
+    runMutation: async (ref, args) => {
+      const name = String(ref).split(".").at(-1);
+      if (name === "reserveOwnerReply") return inbox.reserveOwnerReply.handler({ db }, args);
+      if (name === "finishOwnerReply") return inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, args);
+      if (name === "markEmailReplyRetryable") return inbox.markEmailReplyRetryable.handler({ db }, args);
+      if (name === "markChatOwnerReplyUncertain") return inbox.markChatOwnerReplyUncertain.handler({ db }, args);
+      throw new Error(`Unexpected mutation: ${String(ref)}`);
+    },
+    runAction: async (ref, payload) => {
+      assert.match(String(ref), /emailMailer\.sendBusinessReply$/);
+      sentPayloads.push(payload);
+      return { sent: true, messageId: `<${payload.deliveryKey}@example.invalid>`, resendEmailId: `resend-${sentPayloads.length}` };
+    },
+  }, {
+    token: "admin-token",
+    bookingId: booking._id,
+    accountId: rentalAccount._id,
+    expectedEmail: rentalEmail,
+    replyId: directEmailReplyId,
+    text: "Your pickup is confirmed for 9am.",
+  });
+  assert.deepEqual(directEmail, { ok: true, emailThreadId: rentalThread._id }, "the direct email returns its exact stored thread");
+  assert.equal(sentPayloads.length, 3, "the direct-email action sends exactly one provider message");
+  assert.equal(sentPayloads[2].to, rentalEmail, "the direct-email action targets the renter's verified address");
+  assert.equal((sentPayloads[2].html.match(/Open rental conversation/g) ?? []).length, 1, "the direct email includes one conversation CTA");
+  assert(sentPayloads[2].html.indexOf("Your pickup is confirmed for 9am.") >= 0 && sentPayloads[2].html.indexOf("Your pickup is confirmed for 9am.") < sentPayloads[2].html.indexOf("Open rental conversation"), "the email preserves the admin's message before appending the rental-chat link");
+  assert(sentPayloads[2].html.includes(`href="https://dbcinemarentals.com/account?rental=${booking._id}#chat"`), "the direct email links back to the exact rental conversation");
+  assert.equal(sentPayloads[2].text, `Your pickup is confirmed for 9am.\n\nOpen rental conversation: https://dbcinemarentals.com/account?rental=${booking._id}#chat`);
+  assert.equal(chatMessages.length, 3, "the direct email is mirrored into the rental chat exactly once");
+  assert.equal(chatMessages[2].bookingId, booking._id, "the mirrored message remains attached to its rental");
+  assert.equal(chatMessages[2].text, "Your pickup is confirmed for 9am.");
+  const directRetry = await inbox.sendRentalOwnerEmail.handler({
+    runQuery: async () => true,
+    runMutation: async (ref, args) => {
+      const name = String(ref).split(".").at(-1);
+      if (name === "reserveOwnerReply") return inbox.reserveOwnerReply.handler({ db }, args);
+      throw new Error(`Unexpected retry mutation: ${String(ref)}`);
+    },
+    runAction: async () => { throw new Error("a successful direct email retry must not call the provider again"); },
+  }, {
+    token: "admin-token", bookingId: booking._id, accountId: rentalAccount._id, expectedEmail: rentalEmail,
+    replyId: directEmailReplyId, text: "Your pickup is confirmed for 9am.",
+  });
+  assert.deepEqual(directRetry, { ok: true, duplicate: true, emailThreadId: rentalThread._id }, "retrying a direct email identifies its accepted delivery and thread without resending");
+  assert.equal(sentPayloads.length, 3, "a direct-email retry never sends a second copy");
+  const ambiguousRentalArgs = { token: "admin-token", bookingId: booking._id, accountId: rentalAccount._id,
+    expectedEmail: rentalEmail, replyId: "42345678-2234-1234-1234-123456789abc", text: "A new direct email with an ambiguous provider result." };
+  const ambiguousRentalContext = {
+    runQuery: async () => true,
+    runMutation: async (ref, args) => {
+      const name = String(ref).split(".").at(-1);
+      return inbox[name].handler({ db, scheduler: { runAfter: async () => {} } }, args);
+    },
+    runAction: async () => ({ sent: false, ambiguous: true }),
+  };
+  const rejectedRental = await inbox.sendRentalOwnerEmail.handler({ ...ambiguousRentalContext,
+    runAction: async () => ({ sent: false, ambiguous: false }),
+  }, ambiguousRentalArgs);
+  assert.deepEqual(rejectedRental, { ok: false, retryable: true, emailThreadId: rentalThread._id }, "A confirmed provider rejection can be retried directly");
+  assert.equal([...docs.values()].find(row => row.providerId === `out:email-owner:rental:${booking._id}:${ambiguousRentalArgs.replyId}`).state,"failed");
+  const providerKey = process.env.RESEND_API_KEY;
+  const gmailEnabled = process.env.GMAIL_CHAT_REPLY_ENABLED;
+  try {
+    delete process.env.RESEND_API_KEY;
+    delete process.env.GMAIL_CHAT_REPLY_ENABLED;
+    const unavailable = await inbox.sendRentalOwnerEmail.handler({
+      runMutation: async () => assert.fail("An unavailable provider must not reserve an email"),
+      runAction: async () => assert.fail("An unavailable provider must not send an email"),
+    }, ambiguousRentalArgs);
+    assert.deepEqual(unavailable,{ok:false,unavailable:true});
+  } finally {
+    process.env.RESEND_API_KEY = providerKey;
+    if (gmailEnabled === undefined) delete process.env.GMAIL_CHAT_REPLY_ENABLED;
+    else process.env.GMAIL_CHAT_REPLY_ENABLED = gmailEnabled;
+  }
+  const changedAtDispatch = await inbox.sendRentalOwnerEmail.handler({ ...ambiguousRentalContext,
+    runQuery: async ref => String(ref).endsWith("rentalOwnerEmailRecipientCurrent") ? false : true,
+    runAction: async () => { throw Error("Provider must not see an outdated recipient"); },
+  }, ambiguousRentalArgs);
+  assert.deepEqual(changedAtDispatch, { ok: false, recipientChanged: true }, "A changed recipient blocks the email before dispatch and has a distinct outcome");
+  const changedBeforeReserve = await inbox.sendRentalOwnerEmail.handler({
+    ...ambiguousRentalContext,
+    runAction: async () => { throw Error("Provider must not see an outdated recipient"); },
+  }, { ...ambiguousRentalArgs, expectedEmail: "old-address@example.invalid" });
+  assert.deepEqual(changedBeforeReserve, changedAtDispatch);
+  const pendingDirectChat = put("chat_send_attempts", { accountId: rentalAccount._id, bookingId: booking._id, sender: "owner", requestId: "pending-chat-rental-fixture", state: "pending" });
+  let separateProviderCalls=0;
+  const separateEmailContext = {...ambiguousRentalContext, runAction: async () => {
+    separateProviderCalls++;
+    return { sent: false, ambiguous: true };
+  }};
+  await assert.rejects(inbox.sendRentalOwnerEmail.handler(separateEmailContext, { ...ambiguousRentalArgs,
+    separateFromChatRequestId: "wrong-chat-fixture-request",
+  }), error => error.data?.code === "OWNER_CROSS_CHANNEL_REVIEW" && error.data.requestId === pendingDirectChat.requestId);
+  assert.equal(separateProviderCalls,0,"The wrong chat ID cannot release the provider guard");
+  const ambiguousRental = await inbox.sendRentalOwnerEmail.handler(separateEmailContext, {
+    ...ambiguousRentalArgs, separateFromChatRequestId: pendingDirectChat.requestId,
+  });
+  assert.equal(separateProviderCalls,1,"Explicit confirmation permits only the matching separate send");
+  await db.delete(pendingDirectChat._id);
+  assert.deepEqual(ambiguousRental, { ok: false, uncertain: true, emailThreadId: rentalThread._id }, "An uncertain send can open its recorded thread");
+  assert.deepEqual(await inbox.sendRentalOwnerEmail.handler({ ...ambiguousRentalContext, runAction: async () => {
+    throw Error("An ambiguous delivery must not be sent again");
+  } }, ambiguousRentalArgs), ambiguousRental, "An uncertain retry still identifies the original thread");
+  const ambiguousRentalOutbox = [...docs.values()].find(row => row.providerId === `out:email-owner:rental:${booking._id}:${ambiguousRentalArgs.replyId}`);
+  assert.equal(ambiguousRentalOutbox.state, "uncertain");
+  await db.delete(ambiguousRentalOutbox._id);
+
   const archivedEmail = "case-backfill@example.com";
   const archivedAccount = put("accounts", { email: archivedEmail, emailVerifiedAt: Date.now(), name: "Case archive renter" });
   const archivedBooking = put("bookings", { _id: "bookings-CASE001", accountId: archivedAccount._id, guestEmail: archivedEmail, at: Date.now() });
   const firstCase = put("rental_damage_cases", { bookingId: archivedBooking._id, accountId: archivedAccount._id, itemKey: "camera-1", title: "Case one", details: "Evidence one", status: "closed", openedAt: Date.now() - 5_000, closedAt: Date.now() - 1_000 });
   const secondCase = put("rental_damage_cases", { bookingId: archivedBooking._id, accountId: archivedAccount._id, itemKey: "lens-1", title: "Case two", details: "Evidence two", status: "open", openedAt: Date.now() - 3_000 });
+  const { archiveCaseConversation } = load("convex/lib/chatCaseArchive.ts");
+  await archiveCaseConversation({ db }, firstCase);
+  await archiveCaseConversation({ db }, secondCase);
   const archivedEmailThread = put("email_threads", {
     email: archivedEmail,
     subject: "Rental case follow-up",
@@ -297,7 +478,7 @@ const inbox = load("convex/emailInbox.ts");
     replyId: "22345678-1234-1234-1234-123456789abc",
     text: "Replying to the stale message.",
   }), /newer email arrived/);
-  assert.equal(sentPayloads.length, 2, "stale email context cannot send to the renter");
+  assert.equal(sentPayloads.length, 3, "stale email context cannot send to the renter");
 
   const raceThread = put("email_threads", {
     email: "race@example.invalid", subject: "New message during send", replyKey: "abcdef0123456789abcdef02",
@@ -327,9 +508,10 @@ const inbox = load("convex/emailInbox.ts");
   }), /context does not match/);
   assert.equal((await db.get(reserved.outboundId)).state, "processing", "mismatched finalization must not mark a reply sent");
   await inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, {
-    threadId: raceThread._id, outboundId: reserved.outboundId, text: "First answer", references: [], gmailThreadId: "gmail-owner-thread",
+    threadId: raceThread._id, outboundId: reserved.outboundId, text: "First answer", references: [], gmailThreadId: "gmail-owner-thread", transport: "gmail",
   });
   assert.equal((await db.get(reserved.outboundId)).providerThreadId, "gmail-owner-thread");
+  assert.equal((await db.get(reserved.outboundId)).transport, "gmail");
   assert.equal(raceThread.unreadOwner, 2, "finishing an older admin email must not clear a newer unread renter message");
   assert.equal(raceThread.status, "human_requested", "finishing an older admin email must not clear a newer escalation");
 
@@ -354,9 +536,10 @@ const inbox = load("convex/emailInbox.ts");
   }), /context does not match/, "an automatic reply cannot be finalized as an owner reply");
   assert.equal(automaticOutbound.state, "processing", "mismatched automatic finalization must not mark a reply sent");
   await inbox.finishAutomaticReply.handler({ db }, {
-    threadId: raceThread._id, inboundId: raceInbound._id, outboundId: automaticOutbound._id, text: "Earlier answer", humanRequested: false, gmailThreadId: "gmail-auto-thread",
+    threadId: raceThread._id, inboundId: raceInbound._id, outboundId: automaticOutbound._id, text: "Earlier answer", humanRequested: false, gmailThreadId: "gmail-auto-thread", transport: "gmail",
   });
   assert.equal((await db.get(automaticOutbound._id)).providerThreadId, "gmail-auto-thread");
+  assert.equal((await db.get(automaticOutbound._id)).transport, "gmail");
   assert.equal(raceThread.status, "human_requested", "finishing an older Gaffer answer must not clear a newer escalation");
 
   const sameInboundThread = put("email_threads", { email: "handoff-race@example.invalid", subject: "Help", status: "human_requested", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now() });
@@ -388,11 +571,18 @@ const inbox = load("convex/emailInbox.ts");
       if (name === "finishOwnerReply") return inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, args);
       throw new Error(`Unexpected mutation ${name}`);
     },
-    runAction: async (_reference, args) => { recipientPayload = args; return { sent: true }; },
+    runAction: async (_reference, args) => { recipientPayload = args; return { sent: true, transport: "gmail" }; },
   }, { token: "admin-fixture", threadId: currentRecipientThread._id, replyId: "current-recipient-test-123", text: "Answer" });
   assert.equal(currentRecipientResult.ok, true);
   assert.equal(recipientPayload.to, currentRecipientThread.email, "the provider receives the recipient stored in the reservation");
   assert.equal(recipientPayload.inReplyTo, currentRecipientInbound.messageId, "the reply headers come from that same reservation");
+  const reloadedThread = await inbox.adminThread.handler({ db }, { token: "admin-fixture", threadId: currentRecipientThread._id });
+  assert.equal(reloadedThread.messages.find(message => message.direction === "out")?.transport, "gmail", "The accepted transport survives a reload even without a Gmail thread receipt");
+  const legacyGmail = put("email_messages", { threadId: currentRecipientThread._id, direction: "out", state: "sent", providerId: "gmail:legacy", text: "Imported before transport was recorded", at: Date.now() });
+  const inheritedThread = put("email_messages", { threadId: currentRecipientThread._id, direction: "out", state: "sent", providerThreadId: "inherited", text: "No outbound receipt", at: Date.now() });
+  const legacyView = await inbox.adminThread.handler({ db }, { token: "admin-fixture", threadId: currentRecipientThread._id });
+  assert.equal(legacyView.messages.find(message => message._id === legacyGmail._id)?.transport, "gmail");
+  assert.equal(legacyView.messages.find(message => message._id === inheritedThread._id)?.transport, undefined, "A reserved or inherited Gmail thread ID is not a provider receipt");
 
   for (const outgoingHasThread of [false, true]) {
     const gmailThread = put("email_threads", {
@@ -452,7 +642,7 @@ const inbox = load("convex/emailInbox.ts");
 
   adminAllowed = false;
   await assert.rejects(() => call("invalid-token", {}), /unauthorized/);
-  assert.equal(sentPayloads.length, 2, "unauthorized chat callers cannot send email");
+  assert.equal(sentPayloads.length, 3, "unauthorized chat callers cannot send email");
 
   const uncertainEmail = "uncertain@example.com";
   const uncertainAccount = put("accounts", { email: uncertainEmail, emailVerifiedAt: Date.now(), name: "Uncertain renter" });
@@ -508,6 +698,23 @@ const inbox = load("convex/emailInbox.ts");
   }
   assert.equal(sentPayloads.length, beforeUncertain + 1, "unknown delivery never resends after the provider's 24-hour key window");
   assert.equal(uncertainOutbox.state, "uncertain");
+  const recoveredInbound = put("email_messages", {
+    threadId: uncertainThread._id, direction: "in", sender: uncertainEmail, recipient: "bookings@dbcinemarentals.com",
+    subject: uncertainThread.subject, text: "An earlier reply imported by Gmail recovery.", at: uncertainOutbox.at + 500,
+    providerReceivedAt: uncertainOutbox.at - 500, noAutoReply: true,
+    messageId: "<uncertain-recovered@example.invalid>", state: "received", humanRequested: false,
+  });
+  uncertainThread.latestInboundMessageId = recoveredInbound._id;
+  assert.equal((await inbox.adminThread.handler({ db }, { token: "admin-token", threadId: uncertainThread._id })).replyDeliveryStatus,
+    "uncertain", "An older email recovered after dispatch does not reopen the uncertain reply cycle");
+  assert.deepEqual(await inbox.sendOwnerReply.handler({
+    runQuery: async (ref, args) => inbox[String(ref).split(".").at(-1)].handler({ db }, args),
+    runMutation: async (ref, args) => inbox[String(ref).split(".").at(-1)].handler({ db }, args),
+    runAction: async () => assert.fail("Recovery must not dispatch another email"),
+  }, {
+    token: "admin-token", threadId: uncertainThread._id, replyId: "74345678-1234-1234-1234-123456789abc", text: "Trying again after recovery.",
+  }), { ok: false, uncertain: true }, "The reply action shares the recovery ordering guard");
+  assert.equal(sentPayloads.length, beforeUncertain + 1, "Historical recovery does not trigger a repeat send");
   const freshInbound = put("email_messages", {
     threadId: uncertainThread._id, direction: "in", sender: uncertainEmail, recipient: "bookings@dbcinemarentals.com",
     subject: uncertainThread.subject, text: "I saw your message — thanks.", at: uncertainOutbox.at + 1000,
@@ -637,8 +844,12 @@ const inbox = load("convex/emailInbox.ts");
   await assert.rejects(() => call("admin-token", definiteArgs), /could not be sent/);
   const definiteOutbox = [...docs.values()].find(row => row.threadId === definiteThread._id && row.direction === "out");
   assert.equal(definiteOutbox.state, "failed", "a definite provider rejection remains safely retryable");
+  assert.equal(sentPayloads[beforeDefinite].text, definiteArgs.text, "new owner replies include a plain-text alternative");
+  // Model an older failed delivery that was first sent without a text part.
+  delete definiteOutbox.ownerPlainTextVersion;
   assert.deepEqual(await call("admin-token", definiteArgs), { ok: true });
   assert.equal(sentPayloads.length, beforeDefinite + 2, "a definite rejection can be retried with the same delivery key");
+  assert.equal(sentPayloads[beforeDefinite + 1].text, undefined, "a legacy retry preserves its original MIME format and delivery fingerprint");
   assert.equal(definiteOutbox.state, "sent");
 
   const persistEmail = "persist@example.com";
@@ -722,6 +933,100 @@ const inbox = load("convex/emailInbox.ts");
   assert.equal(recoveryDispatches.length, 3);
   assert.equal(recoveryDispatches[2].to, recoveryThread.email);
   assert.equal(recoveryDispatches[2].inReplyTo, recoveryNext.messageId);
+
+  const inboxRentalThread = put("email_threads", {
+    email: rentalEmail, subject: "Rental inbox question", replyKey: "123456789abcdef012345678",
+    accountId: rentalAccount._id, bookingId: booking._id, verifiedRenterEmail: rentalEmail,
+    status: "open", createdAt: Date.now(), updatedAt: Date.now(), lastAt: Date.now(),
+    lastDirection: "in", lastText: "Can we discuss this rental?", unreadOwner: 1,
+  });
+  const inboxRentalInbound = put("email_messages", {
+    threadId: inboxRentalThread._id, bookingId: booking._id, direction: "in", sender: rentalEmail,
+    recipient: "bookings@dbcinemarentals.com", subject: inboxRentalThread.subject,
+    text: "Can we discuss this rental?", at: Date.now(), messageId: "<admin-inbox-rental@example.invalid>",
+    references: [], state: "received", humanRequested: false,
+  });
+  inboxRentalThread.latestInboundMessageId = inboxRentalInbound._id;
+  const inboxRentalChat = put("messages", {
+    accountId: rentalAccount._id, bookingId: booking._id, sender: "renter", text: inboxRentalInbound.text,
+    at: inboxRentalInbound.at,
+    meta: { channel: "email", emailThreadId: String(inboxRentalThread._id), emailMessageId: String(inboxRentalInbound._id) },
+  });
+  inboxRentalInbound.profileMessageId = inboxRentalChat._id;
+  const recipientChecks = [];
+  let changeThreadAtDispatch = () => {};
+  let mailerRecipientChanged = false;
+  const inboxReplyStart = sentPayloads.length;
+  const sendInboxRentalReply = (replyId, text) => inbox.sendOwnerReply.handler({
+    runMutation: async (ref, args) => {
+      const name = String(ref).split(".").at(-1);
+      if (name === "reserveOwnerReply") return inbox.reserveOwnerReply.handler({ db }, args);
+      if (name === "finishOwnerReply") return inbox.finishOwnerReply.handler({ db, scheduler: { runAfter: async () => {} } }, args);
+      if (name === "markChatOwnerReplyUncertain") return inbox.markChatOwnerReplyUncertain.handler({ db }, args);
+      if (name === "markEmailReplyRetryable") return inbox.markEmailReplyRetryable.handler({ db }, args);
+      throw Error(`Unexpected inbox reply mutation ${name}`);
+    },
+    runQuery: async (ref, args) => {
+      const name = String(ref).split(".").at(-1);
+      if (name === "rentalOwnerEmailRecipientCurrent") {
+        recipientChecks.push(args);
+        changeThreadAtDispatch();
+        return inbox.rentalOwnerEmailRecipientCurrent.handler({ db }, args);
+      }
+      throw Error(`Unexpected inbox reply query ${name}`);
+    },
+    runAction: async (ref, args) => {
+      assert.match(String(ref), /emailMailer\.sendBusinessReply$/);
+      sentPayloads.push(args);
+      if (mailerRecipientChanged) return { sent: false, recipientChanged: true };
+      return { sent: true, messageId: `<admin-inbox-${sentPayloads.length}@example.invalid>` };
+    },
+  }, { token: "admin-token", threadId: inboxRentalThread._id, replyId, text });
+  const inboxRentalReply = await sendInboxRentalReply("admin-inbox-rental-reply-0001", "I can help with that rental.");
+  assert.deepEqual(inboxRentalReply, { ok: true }, "an admin inbox reply to a linked rental sends normally");
+  const inboxRentalPayload = sentPayloads[inboxReplyStart];
+  assert.equal(inboxRentalPayload.to, rentalEmail);
+  assert.deepEqual(recipientChecks.at(-1), {
+    bookingId: booking._id, accountId: rentalAccount._id, expectedEmail: rentalEmail,
+    threadId: inboxRentalThread._id, outboundId: inboxRentalPayload.ownerReplyId, replyKey: inboxRentalThread.replyKey,
+  }, "dispatch verifies the exact thread, outbox claim and current rental recipient");
+  assert.equal((inboxRentalPayload.html.match(/Open rental conversation/g) ?? []).length, 1, "a linked inbox reply includes one conversation CTA");
+  const conversationHref = inboxRentalPayload.html.match(/href="([^"]+)"/)?.[1];
+  assert(conversationHref, "the renter email contains a conversation link");
+  const conversationUrl = new URL(conversationHref);
+  assert.equal(conversationUrl.origin, "https://dbcinemarentals.com");
+  assert.equal(conversationUrl.pathname, "/account");
+  assert.equal(conversationUrl.searchParams.get("rental"), String(booking._id));
+  assert.equal(conversationUrl.hash, "#chat");
+  assert.equal(inboxRentalPayload.text, `I can help with that rental.\n\nOpen rental conversation: ${conversationUrl.href}`);
+  assert.doesNotMatch(conversationUrl.href, /\/(?:admin|management)(?:\/|[?#]|$)/i, "customer emails never expose an internal admin URL");
+
+  delete inboxRentalInbound.profileMessageId;
+  const unmirrored = await sendInboxRentalReply("admin-inbox-rental-reply-0002", "A follow-up for this rental.");
+  assert.deepEqual(unmirrored, { ok: true });
+  assert.match(sentPayloads.at(-1).html, /Open rental conversation/, "Verified legacy threads still include the exact rental link without a mirrored inbound");
+  const countBeforeRecipientChange = sentPayloads.length;
+  const currentEmail = rentalAccount.email;
+  try {
+    rentalAccount.email = "changed-inbox-recipient@example.com";
+    assert.deepEqual(await sendInboxRentalReply("admin-inbox-rental-reply-0003", "Private rental update."), { ok: false, recipientChanged: true });
+    assert.equal(sentPayloads.length, countBeforeRecipientChange, "A previously linked thread cannot downgrade to an unverified send");
+  } finally { rentalAccount.email = currentEmail; }
+  changeThreadAtDispatch = () => { inboxRentalThread.quarantineReason = "Thread was placed on hold"; };
+  assert.deepEqual(await sendInboxRentalReply("admin-inbox-rental-reply-0004", "Private rental update."), { ok: false, recipientChanged: true });
+  assert.equal(sentPayloads.length, countBeforeRecipientChange, "A thread quarantined after its reply is reserved must not reach the email provider");
+  delete inboxRentalThread.quarantineReason;
+  changeThreadAtDispatch = () => { inboxRentalThread.replyKey = "0123456789abcdef01234567"; };
+  assert.deepEqual(await sendInboxRentalReply("admin-inbox-rental-reply-0005", "Follow up after the reply address changes."), { ok: false, recipientChanged: true });
+  assert.equal(sentPayloads.length, countBeforeRecipientChange, "A replaced reply route cannot be sent");
+  changeThreadAtDispatch = () => {};
+  mailerRecipientChanged = true;
+  assert.deepEqual(await sendInboxRentalReply("admin-inbox-rental-reply-0006", "Check the latest rental arrangements."), { ok: false, recipientChanged: true });
+  const stoppedMail = sentPayloads.at(-1);
+  assert.deepEqual(stoppedMail.linkedOwnerReply, {
+    threadId: inboxRentalThread._id, accountId: rentalAccount._id, bookingId: booking._id, replyKey: inboxRentalThread.replyKey,
+  });
+  assert.equal(docs.get(stoppedMail.ownerReplyId).state, "failed", "A mailer-side preflight stop remains a definite unsent outcome");
 
   const ui = fs.readFileSync(path.join(__dirname, "../src/components/rentals/RentalConversation.tsx"), "utf8");
   const inboxUi = fs.readFileSync(path.join(__dirname, "../src/components/admin/RentalInbox.tsx"), "utf8");

@@ -2,9 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRequire } from "node:module";
 const { load } = createRequire(import.meta.url)("./lib/rentalTestHarness.cjs");
-const { hasAmbiguousBookingLateRate, hasAmbiguousLateRate, lateDailyRate, lateFeeQuote } = load("convex/lib/lateFee.ts");
+const { hasAmbiguousBookingLateRate, hasAmbiguousLateRate, lateDailyRate, lateFeeQuote, returnCustodyPricing } = load("convex/lib/lateFee.ts");
 
 const camera = { title: "Camera", start: Date.UTC(2026, 8, 29), end: Date.UTC(2026, 8, 30), dailyRate: 100 };
+
+test("return custody charges the collected quantity and preserves legacy decisions", () => {
+  const returned = Date.parse("2026-09-30T09:01:00Z");
+  const lens = {...camera, title:"Uncollected lens", lineInstanceId:"lens", qty:1, dailyRate:90,lateRateBasis:"unit-v1"};
+  const custody = [{lineInstanceId:"camera",handedOver:1},{lineInstanceId:"lens",handedOver:0}];
+  const perUnit = {...camera,lineInstanceId:"camera", qty:3, dailyRate:12.50,lateRateBasis:"unit-v1"};
+  const booking = {lineItems:[perUnit,lens],returnTime:"10:00"};
+  const price = rate => returnCustodyPricing({...booking,lineItems:[rate,lens]},custody);
+  assert.equal(lateFeeQuote(returnCustodyPricing(booking).lineItems,"10:00",returned).amount,127.50);
+  assert.equal(lateFeeQuote(price(perUnit).lineItems,"10:00",returned).amount,12.50);
+  assert.equal(lateFeeQuote(price({...perUnit,lateRateBasis:"line-v1",dailyRate:37.50}).lineItems,"10:00",returned).amount,12.50);
+  assert.equal(hasAmbiguousBookingLateRate(price({...perUnit,lateRateBasis:"line-v1",dailyRate:37.51}),returned),true);
+  assert.equal(hasAmbiguousBookingLateRate(price({...perUnit,lateRateBasis:undefined}),returned),true);
+});
 
 test("no late fee at the agreed London return time", () => {
   assert.equal(lateFeeQuote([camera], "10:00", Date.parse("2026-09-30T09:00:00Z")).amount, 0);
@@ -14,6 +28,16 @@ test("one commenced day immediately after the return time, two after the next du
   assert.equal(lateFeeQuote([camera], "10:00", Date.parse("2026-09-30T09:01:00Z")).amount, 100);
   assert.equal(lateFeeQuote([camera], "10:00", Date.parse("2026-10-01T08:59:00Z")).amount, 100);
   assert.equal(lateFeeQuote([camera], "10:00", Date.parse("2026-10-01T09:01:00Z")).amount, 200);
+});
+
+test("the return deadline has an exact boundary even within its clock minute", () => {
+  const due = Date.parse("2026-09-30T09:00:00Z");
+  assert.equal(lateFeeQuote([camera], "10:00", due - 1, "exact").amount, 0);
+  assert.equal(lateFeeQuote([camera], "10:00", due, "exact").amount, 0);
+  assert.equal(lateFeeQuote([camera], "10:00", due + 1, "exact").amount, 100);
+  assert.equal(lateFeeQuote([camera], "10:00", due + 86400000, "exact").amount, 100);
+  assert.equal(lateFeeQuote([camera], "10:00", due + 86400001, "exact").amount, 200);
+  assert.equal(lateFeeQuote([camera], "10:00", due + 1).amount, 0, "saved return decisions retain minute precision");
 });
 
 test("rates are item-specific and absent legacy rates are never charged automatically", () => {

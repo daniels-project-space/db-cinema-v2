@@ -24,6 +24,7 @@ export function createResponseTurnGate() {
   let latestCallerEventId: number | null = null;
   let latestStartEventId: number | null = null;
   let latestAgentEventId: number | null = null;
+  let latestInterruptionEventId: number | null = null;
   let activeResponseHasId = false;
   let activeTextFinished = false;
   let activeStopObserved = false;
@@ -74,6 +75,7 @@ export function createResponseTurnGate() {
   const matchesActive = (event: AgentResponseEvent) => {
     const incomingId = responseId(event.response_id);
     const incomingEventId = eventId(event.event_id);
+    if (incomingEventId !== null && activeStartEventId !== null && incomingEventId < activeStartEventId) return false;
     if (activeResponseHasId) {
       if (incomingId) return incomingId === activeResponseId;
       // The SDK forwards event_id even on older payloads that omit response_id.
@@ -90,6 +92,7 @@ export function createResponseTurnGate() {
     const incoming = eventId(event.event_id);
     const incomingResponseId = responseId(event.response_id);
     if (incomingResponseId && (closedResponseIds.includes(incomingResponseId) || discardedResponseIds.includes(incomingResponseId))) return false;
+    if (incoming !== null && latestInterruptionEventId !== null && incoming <= latestInterruptionEventId) return false;
     if (incoming !== null && latestCallerEventId !== null && incoming < latestCallerEventId) return false;
     if (incoming !== null && latestStartEventId !== null && incoming < latestStartEventId) return false;
     if (incoming !== null && activeStartEventId !== null && incoming < activeStartEventId) return false;
@@ -122,6 +125,7 @@ export function createResponseTurnGate() {
     interrupt(event: AgentResponseEvent = {}, allowReplacement = false) {
       const incoming = eventId(event.event_id);
       if (!canInterrupt(event)) return false;
+      if (incoming !== null) latestInterruptionEventId = incoming;
       if (activeResponseId) remember(discardedResponseIds, activeResponseId);
       discardActive();
       audioSuppressedForTurn = responsePartsObserved || !allowReplacement;
@@ -130,6 +134,18 @@ export function createResponseTurnGate() {
     },
     /** Check interruption ordering before the provider mutates its audio queue. */
     canInterrupt,
+
+    canPlayAudio(event: AgentResponseEvent = {}) {
+      const incomingId = responseId(event.response_id);
+      // Overlap leaves anonymous audio ambiguous. An explicit match can
+      // continue the original answer while it remains active.
+      if (audioSuppressedForTurn &&
+          (!overlappingResponseObserved || !incomingId || incomingId !== activeResponseId)) return false;
+      if (incomingId && (closedResponseIds.includes(incomingId) || discardedResponseIds.includes(incomingId))) return false;
+      if (incomingId && activeResponseId && incomingId !== activeResponseId) return false;
+      const incoming = eventId(event.event_id);
+      return incoming === null || activeStartEventId === null || incoming >= activeStartEventId;
+    },
 
     /**
      * A second start while a response is active is a duplicate/revision, not a
@@ -150,7 +166,7 @@ export function createResponseTurnGate() {
           return false;
         }
         if (incomingEventId !== null && latestCallerEventId !== null && incomingEventId < latestCallerEventId) {
-          audioSuppressedForTurn = true;
+          if (activeResponseId === null && activeStartEventId === null) audioSuppressedForTurn = true;
           if (incomingId) {
             remember(discardedResponseIds, incomingId);
             if (!staleResponseText.has(incomingId)) staleResponseText.set(incomingId, "");
@@ -292,6 +308,7 @@ export function createResponseTurnGate() {
       latestCallerEventId = null;
       latestStartEventId = null;
       latestAgentEventId = null;
+      latestInterruptionEventId = null;
       activeResponseHasId = false;
       activeTextFinished = false;
       activeStopObserved = false;

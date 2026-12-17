@@ -8,6 +8,8 @@ import { customerReviewGate, reviewFollowUpClaimed, reviewFollowUpDueAt, reviewS
 import { findReviewInvitationMessage, reconcileReviewInvitationEmail, reconcileReviewInvitationMessage, reviewInvitationEmailState } from "./lib/reviewInvitationState";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { queueRentalEmail } from "./lib/rentalEmailQueue";
+import { assertAdminGafferRentalScope } from "./adminGafferScope";
+import { consentedReviewAvatar, uploadedReviewAvatar } from "./lib/reviewAvatar";
 
 async function invitationState(ctx: any, booking: any) {
   if (!booking) return { state: "not_found" as const };
@@ -15,14 +17,19 @@ async function invitationState(ctx: any, booking: any) {
   const reviewed = await ctx.db.query("reviews").withIndex("by_booking", (q: any) => q.eq("verifiedBookingId", booking._id)).first();
   if (reviewed) return { state: "reviewed" as const };
   if (booking.reviewFollowUpStatus === "failed") return { state: "delivery_uncertain" as const };
-  if (booking.remindedReview || booking.reviewFollowUpStatus === "sent" || booking.reviewInvitationMessageId) return { state: "sent" as const };
+  const suppressedDelivery = booking.reviewFollowUpStatus === "suppressed" && booking.reviewFollowUpReason === "notice_no_longer_applicable";
+  if ((!suppressedDelivery && booking.remindedReview) || booking.reviewFollowUpStatus === "sent" || booking.reviewInvitationMessageId) return { state: "sent" as const };
   if (await findReviewInvitationMessage(ctx, booking)) return { state: "sent" as const };
   const email = await reviewInvitationEmailState(ctx, booking);
   if (email && email.state !== "sending") return { state: email.state };
+  if (suppressedDelivery && !email) return { state: "closed" as const };
   const context = await reviewContext(ctx, booking);
   const gate = customerReviewGate(context);
   if (gate === "review_not_due") return { state: "not_due" as const };
   if (gate) return { state: "not_settled" as const };
+  // Report a send in progress only while the rental remains eligible. The
+  // email worker rechecks this same source gate before dispatch, and the admin
+  // action remains non-duplicating when the eligible state is "sending".
   if (booking.reviewFollowUpStatus === "sending" || email?.state === "sending") return { state: "sending" as const };
   if (Date.now() < reviewFollowUpDueAt(booking)) return { state: "not_due" as const };
   if (booking.reviewEligibilityFingerprint !== reviewSettlementFingerprint(context)) return { state: "check_required" as const };
@@ -38,8 +45,9 @@ async function postInvitation(ctx: any, booking: any, account: any) {
   const messageId = await postRentalMessage(ctx, { accountId: account._id, bookingId: booking._id, sender: "system",
     text: `${encoreInfo ? "Your rental is complete. Leave an honest review to count this rental toward Encore; every rating counts, and reviews remain optional. " : "Your rental is complete. "}Leave an honest review, whatever your experience. [Leave your rental review](${reviewUrl})`,
     meta: { kind: "review_invitation" } });
-  if (account.email && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(account.email)) {
-    await queueRentalEmail(ctx, booking._id, "review", { reviewChatCompanion: true });
+  const recipientEmail = account.email?.trim().toLowerCase();
+  if (recipientEmail && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(recipientEmail)) {
+    await queueRentalEmail(ctx, booking._id, "review", { reviewChatCompanion: true, recipientEmail });
   }
   await ctx.db.patch(booking._id, {
     reviewInvitationMessageId: messageId,
@@ -51,10 +59,18 @@ async function postInvitation(ctx: any, booking: any, account: any) {
 }
 
 export const adminStatus = query({
-  args: { token: v.string(), bookingId: v.id("bookings") },
+  args: { token: v.string(), bookingId: v.id("bookings"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId }) => {
     if (!checkAdminToken(token)) return null;
     return { state: (await invitationState(ctx, await ctx.db.get(bookingId))).state };
+  },
+});
+
+export const selectedAdminStatus = internalQuery({
+  args: { token: v.string(), accountId: v.id("accounts"), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const booking = await assertAdminGafferRentalScope(ctx, { ...args, includeArchive: false });
+    return { state: (await invitationState(ctx, booking)).state, explicitlyDisabled: booking.returnDecision?.sendReviewRequest === false };
   },
 });
 
@@ -64,7 +80,7 @@ export const sendByAdmin = mutation({
     await assertAdmin(ctx, token, "reviewInvitations.sendByAdmin");
     const booking = await ctx.db.get(bookingId);
     const result = await invitationState(ctx, booking);
-    if (result.state === "sent" || result.state === "sending" || result.state === "delivery_uncertain" || result.state === "reviewed") return { state: result.state };
+    if (result.state === "sent" || result.state === "sending" || result.state === "delivery_uncertain" || result.state === "reviewed" || result.state === "closed") return { state: result.state };
     if (result.state !== "ready" || !booking) throw Error("The review request cannot be sent until the rental and its security settlement have been checked and are eligible.");
     await postInvitation(ctx, booking, result.account);
     return { state: "sent" as const };
@@ -72,18 +88,32 @@ export const sendByAdmin = mutation({
 });
 
 export const eligibility = query({
-  args: { token: v.string(), bookingId: v.id("bookings") },
+  args: { token: v.string(), bookingId: v.id("bookings"), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { token, bookingId }) => {
     const account = await accountForToken(ctx, token);
     const b = await ownedBooking(ctx, account, bookingId);
-    const review = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
+    const storedReview = await ctx.db.query("reviews").withIndex("by_booking", q => q.eq("verifiedBookingId", bookingId)).first();
+    // Rental ownership can change. A review draft and its photo consent belong
+    // to the author even when the booking now belongs to another account.
+    const review = account && storedReview?.authorAccountId === account._id ? storedReview : null;
     const reviewStatus = review?.moderationStatus ?? (review?.published ? "approved" : review ? "pending" : null);
     const reviewed = !!review && reviewStatus !== "rejected";
+    const canReview = !storedReview || (review !== null && reviewStatus === "rejected");
     const context = await reviewContext(ctx, b);
     const reason = customerReviewGate(context);
-    return { reviewed, reviewStatus, rejectedReview: reviewStatus === "rejected" ? { rating: review!.rating, text: review!.text ?? "", showProfilePhoto: review!.authorImagePublic === true } : null,
-      encoreEligible:!encoreGate(b), eligible: !reviewed && !reason && b.reviewEligibilityFingerprint === reviewSettlementFingerprint(context),
-      canCheck: !reviewed && !reason, suppressed: ["deposit_retained", "partial_refund"].includes(reason ?? "") };
+    const eligible = canReview && !reason && b.reviewEligibilityFingerprint === reviewSettlementFingerprint(context);
+    const profilePhotoUrl = eligible ? await uploadedReviewAvatar(ctx, account) : null;
+    const profilePhotoId = profilePhotoUrl ? account?.avatarOwnedStorageId ?? null : null;
+    const rejectedReview = review && reviewStatus === "rejected" ? {
+      submissionDate: review.date,
+      rating: review.rating,
+      text: review.text ?? "",
+      showProfilePhoto: review.authorImagePublic === true && !!profilePhotoId && review.authorImageStorageId === profilePhotoId,
+      feedback: review.moderationNoteShared ? review.moderationNote ?? null : null,
+    } : null;
+    return { reviewed, reviewStatus, photoPublic: !!(review && await consentedReviewAvatar(ctx, account, review)), profilePhotoAvailable: !!profilePhotoId, profilePhotoId, profilePhotoUrl, rejectedReview,
+      encoreEligible:!encoreGate(b), eligible,
+      canCheck: canReview && !reason, suppressed: ["deposit_retained", "partial_refund"].includes(reason ?? "") };
   },
 });
 export const ownedContext = internalQuery({
@@ -91,11 +121,17 @@ export const ownedContext = internalQuery({
   handler: async (ctx, { token, bookingId }) => reviewContext(ctx, await ownedBooking(ctx, await accountForToken(ctx, token), bookingId)),
 });
 export const recordEligibility = internalMutation({
-  args: { bookingId: v.id("bookings"), fingerprint: v.string(), eligible: v.boolean() },
-  handler: async (ctx, { bookingId, fingerprint, eligible }) => {
-    const b = await ctx.db.get(bookingId);
+  args: {
+    bookingId: v.id("bookings"), fingerprint: v.string(), eligible: v.boolean(), token: v.optional(v.string()),
+    expectedRecipient: v.optional(v.object({ accountId: v.union(v.id("accounts"), v.null()), email: v.union(v.string(), v.null()) })),
+  },
+  handler: async (ctx, { bookingId, fingerprint, eligible, token, expectedRecipient }) => {
+    const b = token === undefined ? await ctx.db.get(bookingId)
+      : await ownedBooking(ctx, await accountForToken(ctx, token), bookingId);
     if (!b) return false;
     const context = await reviewContext(ctx, b);
+    if (expectedRecipient && (expectedRecipient.accountId !== context.reviewRecipient.accountId ||
+      expectedRecipient.email !== context.reviewRecipient.email)) return false;
     if (fingerprint !== reviewSettlementFingerprint(context)) return false;
     const allowed = eligible && !customerReviewGate(context);
     const now = Date.now();

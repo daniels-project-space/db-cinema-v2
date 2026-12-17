@@ -16,6 +16,7 @@ import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { createPublicListingCopy, publicListingVisible as publicVisible } from "./lib/publicListingCopy";
 import { bumpCatalogRevision, catalogRevision } from "./lib/catalogRevision";
 import { normalizeEquipmentName } from "../shared/equipmentIdentity";
+import { catalogueSearchTokens } from "../shared/catalogueFocalRange";
 import { contentsFor } from "../shared/rentalContents";
 import { displayListingTitle, sanitizeCustomerCopy } from "../shared/verifiedRentalCopy";
 import { catalogueTitleIndexes, searchCatalogueTitles } from "./lib/catalogueSearch";
@@ -58,6 +59,9 @@ const images = listingImages;
 // of kit contents, exact equipment identity, or readiness to rent.
 const catalogueSearchText = (listing: Pick<Doc<"listings">, "title" | "copyReview">) =>
   [listing.title, listing.copyReview?.sourceTitle ?? ""].join(" ");
+const catalogueSearchWords = (text: string) => catalogueSearchTokens(normalizeEquipmentName(text)
+  .replace(/\b(\d{1,2})\s+x\b/g, "$1x")
+  .replace(/\btripods\b/g, "tripod"));
 export const publicRevision = query({ args: {}, handler: async ctx => `v2:${await catalogRevision(ctx)}` });
 
 const card = (l: any) => ({
@@ -182,7 +186,7 @@ async function listingsForTypes(ctx: any, types: string[]) {
 }
 
 export const byItemType = query({
-  args: { types: v.array(v.string()) },
+  args: { types: v.array(v.string()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { types }) => toPublicCards(ctx, (await listingsForTypes(ctx, types)).filter(publicVisible)),
 });
 
@@ -196,12 +200,15 @@ export const listListings = query({
     category: v.optional(v.string()),
     search: v.optional(v.string()),
     limit: v.optional(v.number()),
+    readAttempt: v.optional(v.number()),
   },
   handler: async (ctx, { category, search, limit }) => {
-    const terms = search?.toLowerCase().trim().split(/\s+/).filter(Boolean) ?? [];
+    const terms = catalogueSearchWords(search ?? "");
     const matchesSearch = (text: string) => {
-      const lower = text.toLowerCase();
-      return terms.every((term) => lower.includes(term));
+      const titleWords = catalogueSearchWords(text);
+      return terms.every(term => /^(?:(?![ft]\d)[a-z]+\d+[a-z0-9]*|\d{1,2}x|\d{1,3}-\d{1,3}mm)$/.test(term)
+        ? titleWords.includes(term)
+        : titleWords.some(word => word.includes(term)));
     };
     let rows;
     if (category && category !== "All") {
@@ -234,12 +241,13 @@ export const searchHomeGear = query({
   args: {
     search: v.string(),
     category: v.optional(v.string()),
+    readAttempt: v.optional(v.number()),
   },
   handler: async (ctx, { search, category }) => {
     const normalized = search.trim().replace(/\s+/g, " ").slice(0, 96);
     if (!normalized) return { mode: "empty" as const, category: category ?? null, listings: [] };
 
-    const words = normalized.toLowerCase().match(/[a-z0-9]+/g)?.slice(0, 12) ?? [];
+    const words = catalogueSearchTokens(normalized.toLowerCase()).slice(0, 12);
     const categoryName = category?.trim() || undefined;
     const categoryKey = categoryName?.toLowerCase() ?? "";
     const ignoredCategoryWords = new Set(categoryKey.match(/[a-z0-9]+/g) ?? []);
@@ -256,17 +264,17 @@ export const searchHomeGear = query({
     }
 
     const specificWords = words.filter((word) => !ignoredCategoryWords.has(word));
-    const searchText = (specificWords.length ? specificWords : words).join(" ");
+    const searchText = (specificWords.length ? specificWords : words).join(" ").replace(/(\d)-(\d)/g, "$1 $2");
     let matching: Doc<"listings">[] = [];
 
     // A department-only request should browse its best gear, rather than
     // require the literal word "Audio" or "Cameras" in every product title.
     if (searchText && (!categoryName || specificWords.length > 0)) {
       const candidates = new Map<string, Doc<"listings">>();
-      const requiredTitleWords = normalizeEquipmentName(specificWords.join(" ")).match(/[a-z0-9]+/g) ?? [];
+      const requiredTitleWords = catalogueSearchWords(specificWords.join(" "));
       let searchLimited = false;
       function requestedWordsMatch(text: string) {
-        const titleWords = normalizeEquipmentName(text).match(/[a-z0-9]+/g) ?? [];
+        const titleWords = catalogueSearchWords(text);
         return requiredTitleWords.every(word => titleWords.some(titleWord =>
           titleWord === word || (word === "set" && titleWord === "sets") || (/^\d+$/.test(word) && titleWord.startsWith(word)),
         ));
@@ -352,7 +360,7 @@ export const itemTypes = query({
 });
 
 export const listingsByIds = query({
-  args: { ids: v.array(v.string()) },
+  args: { ids: v.array(v.string()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { ids }) => {
     const out: any[] = [];
     for (const rawId of new Set(ids)) {
@@ -366,7 +374,7 @@ export const listingsByIds = query({
 });
 
 export const getListingBySlug = query({
-  args: { slug: v.string() },
+  args: { slug: v.string(), readAttempt: v.optional(v.number()) },
   handler: async (ctx, { slug }) => {
     const l = await ctx.db
       .query("listings")
@@ -535,7 +543,7 @@ export const discoveryOffers = query({
   handler: async (ctx, { slugs }) => {
     if (slugs.length > 24 || new Set(slugs).size !== slugs.length) throw Error("Invalid discovery offer selection");
     const rows = (await Promise.all(slugs.map(slug => ctx.db.query("listings").withIndex("by_slug", q => q.eq("slug", slug)).first())))
-      .filter((row): row is NonNullable<typeof row> => !!row && !rentalUnavailable(row));
+      .filter((row): row is NonNullable<typeof row> => !!row && isPubliclyBookable(row));
     const publicRows = await createPublicListingCopy(ctx)(rows);
     return publicRows.map(row => {
       const contents = contentsFor(row);
@@ -560,14 +568,21 @@ export const discoveryCameraPage = query({
   args: { after: v.optional(v.string()) },
   handler: async (ctx, { after }) => {
     if (after !== undefined && !/^[a-z0-9-]{1,200}$/.test(after)) throw Error("Invalid camera directory position");
-    const rows = await ctx.db.query("listings").withIndex("by_category_slug", q =>
-      after ? q.eq("category", "Cameras").gt("slug", after) : q.eq("category", "Cameras")).take(49);
-    const page = rows.slice(0, 48);
-    const visible = await createPublicListingCopy(ctx)(page.filter(row => !rentalUnavailable(row)));
-    return {
-      page: visible.map(row => ({ slug: row.slug, title: row.title, category: row.category })),
-      nextAfter: rows.length > 48 ? page[page.length - 1].slug : null,
-    };
+    let nextAfter: string | null = after ?? null;
+    for (let batch = 0; batch < 3; batch++) {
+      const cursor = nextAfter;
+      const rows = await ctx.db.query("listings").withIndex("by_category_slug", q =>
+        cursor ? q.eq("category", "Cameras").gt("slug", cursor) : q.eq("category", "Cameras")).take(49);
+      const page = rows.slice(0, 48);
+      nextAfter = rows.length > 48 ? page[page.length - 1].slug : null;
+      const available = page.filter(isPubliclyBookable);
+      if (available.length) {
+        const visible = await createPublicListingCopy(ctx)(available);
+        return { page: visible.map(row => ({ slug: row.slug, title: row.title, category: row.category })), nextAfter };
+      }
+      if (!nextAfter) break;
+    }
+    return { page: [], nextAfter };
   },
 });
 

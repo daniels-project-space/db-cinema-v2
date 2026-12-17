@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const path = require("node:path");
 const { load } = require("./lib/rentalTestHarness.cjs");
 
 const { LEGAL_ARCHIVE } = load("shared/legalDocuments.ts");
@@ -16,6 +17,8 @@ const currentAgreement = LEGAL_ARCHIVE["2026-11-v27"];
 const previousAgreement = LEGAL_ARCHIVE["2026-11-v28"];
 const selectedAgreement = LEGAL_ARCHIVE["2026-11-v29"];
 const currentLegalAgreement = LEGAL_ARCHIVE[legal.IMMEDIATE_CLAIM_LEGAL_VERSION];
+const archivedV34 = LEGAL_ARCHIVE["2026-11-v34"];
+assert(archivedV34 && LEGAL_ARCHIVE["2026-12-v35"] && currentLegalAgreement === LEGAL_ARCHIVE["2026-12-v36"], "v34 and v35 stay archived and v36 is the active excess-invoice agreement copy");
 assert.deepEqual(Object.keys(currentAgreement).sort(), Object.keys(historicalScaledAgreement).sort(), "v27 retains every v26 agreement document");
 for (const kind of Object.keys(historicalScaledAgreement)) {
   assert.equal(currentAgreement[kind].sections.length, historicalScaledAgreement[kind].sections.length, `v27 retains every ${kind} section`);
@@ -37,13 +40,23 @@ for (const kind of ["terms", "rental-terms", "rental-agreement", "cancellation"]
 const currentSecurityTerms = Object.values(currentLegalAgreement).flatMap(document => document.sections.map(section => `${section.h} ${section.p}`)).join("\n");
 assert.match(currentLegalAgreement["deposit-agreement"].sections[0].p, /No security deposit is charged and no funds are reserved at checkout or pickup/);
 assert.match(currentSecurityTerms, /increases continuously by £100 for each additional £1,000.*proportionally to the penny/);
-assert.match(currentSecurityTerms, /specific permitted reason, evidence and amount/);
+assert.match(currentSecurityTerms, /records the permitted reason, calculation, evidence and amount/);
 assert.match(currentSecurityTerms, /final itemised claim invoice.*supporting evidence/);
-assert.match(currentSecurityTerms, /one off-session collection attempt/);
-assert.match(currentSecurityTerms, /No amount is automatically charged for an on-time return without a reported issue/);
-assert.match(currentSecurityTerms, /Stripe securely saves the payment method/);
+assert.match(currentSecurityTerms, /one saved-card attempt up to that allowance/);
+assert.match(currentSecurityTerms, /No amount is charged on an on-time return without a reported issue/);
+assert.match(currentSecurityTerms, /separate itemised Stripe invoice due within seven days of issue/);
+const activeClaimRules = currentLegalAgreement["deposit-agreement"].sections.find(section => section.h === "2. Future-claim ceiling and permitted reasons").p;
+assert.match(activeClaimRules, /each commenced 24-hour period after that item's accepted London return time/);
+assert.match(activeClaimRules, /No period already covered by an approved extension is charged again/);
+assert.match(activeClaimRules, /reasonable evidenced repair cost.*equivalent replacement.*age, condition and depreciation/);
+assert.match(activeClaimRules, /Recovered items, deposits, insurance proceeds, avoided costs and other recoveries are deducted/);
+assert.match(archivedV34["deposit-agreement"].sections.find(section => section.h === "2. Future-claim ceiling and permitted reasons").p, /£50 below £1,000.*£100 from £1,000 to below £4,000.*£200 at £4,000.*increases continuously by £100 for each additional £1,000.*proportionally to the penny/);
 assert.match(currentLegalAgreement.terms.sections.find(section => section.h === "Verification timing").p, /before the two-hour cutoff after the earliest scheduled London pickup time/);
 assert.match(currentLegalAgreement.terms.sections.find(section => section.h === "Verification timing").p, /Approval completed exactly at the cutoff or later does not meet this deadline/);
+const howItWorksPage = fs.readFileSync(path.join(__dirname, "../src/app/how-it-works/page.tsx"), "utf8");
+const deadlineVersions = howItWorksPage.match(/const VERIFICATION_DEADLINE_VERSIONS = \[([^\]]+)\]/)?.[1] ?? "";
+assert(deadlineVersions.includes(`"${legal.IMMEDIATE_CLAIM_LEGAL_VERSION}"`), "the How it works page shows the exact two-hour cutoff for the active legal version");
+assert.match(howItWorksPage, /Current terms require Didit to approve required checks by two hours after the earliest scheduled London pickup/);
 for (const [value, expected] of [
   [0, 50], [999.99, 50], [1000, 100], [3999.99, 100],
   [4000, 200], [4500, 250], [5000, 300],
@@ -120,7 +133,7 @@ assert.doesNotMatch(v22MembershipCopy, /allow at least seven days to dispute/);
 assert.doesNotMatch(v22MembershipCopy, /new rental deposit exemption/i);
 assert.doesNotMatch(v22MembershipCopy, /upfront refundable security payment, applicable card hold/i);
 const bookingPanel = fs.readFileSync("src/components/booking/BookingPanel.tsx", "utf8");
-assert.match(bookingPanel, /The exact amount and terms are shown in checkout before you pay\./);
+assert.match(bookingPanel, /See the rental security terms at checkout before you pay\./);
 assert.doesNotMatch(bookingPanel, /£100 from £1,000 to below £4,000|£100 up to £4,000/);
 const gafferTools = fs.readFileSync("src/components/gaffer/useGafferTools.ts", "utf8");
 assert.match(gafferTools, /immediateClaimSecurityLimit\(cart\.depositTotal\)/);
@@ -159,8 +172,10 @@ const historicV26Agreement = {
   }),
 };
 assert.doesNotThrow(() => assertAgreementBeforeRelease(historicV26Agreement), "a previously signed v26 agreement remains valid under the same scaled-security policy");
-const currentReleaseAgreement = {...historicV26Agreement, agreementDocs:[{kind:'rental-agreement',version:'2026-11-v34'}], agreementSnapshot:historicV26Agreement.agreementSnapshot.replaceAll('2026-11-v26','2026-11-v34')};
-assert.doesNotThrow(() => assertAgreementBeforeRelease(currentReleaseAgreement), "a signed current scaled-security agreement remains valid");
+const archivedV34ReleaseAgreement = {...historicV26Agreement, agreementDocs:[{kind:'rental-agreement',version:'2026-11-v34'}], agreementSnapshot:historicV26Agreement.agreementSnapshot.replaceAll('2026-11-v26','2026-11-v34')};
+assert.doesNotThrow(() => assertAgreementBeforeRelease(archivedV34ReleaseAgreement), "a previously signed v34 scaled-security agreement remains valid");
+const currentReleaseAgreement = {...historicV26Agreement, agreementDocs:[{kind:'rental-agreement',version:'2026-12-v35'}], agreementSnapshot:historicV26Agreement.agreementSnapshot.replaceAll('2026-11-v26','2026-12-v35')};
+assert.doesNotThrow(() => assertAgreementBeforeRelease(currentReleaseAgreement), "a signed current v35 scaled-security agreement remains valid");
 assert.throws(() => assertAgreementBeforeRelease({...currentReleaseAgreement,laterChargeConsentAt:undefined}), /missing or inconsistent/, "opening release cannot replace saved-card consent");
 
 const { returnStatementEmail } = load("shared/returnStatement.ts");
@@ -201,7 +216,8 @@ assert(historicHoldStatement.includes("cancelled without a charge"));
 assert(!historicHoldStatement.includes("No security payment or card hold was taken"));
 const invoiceSource = fs.readFileSync("src/lib/invoice/InvoiceDocument.tsx", "utf8");
 assert(invoiceSource.includes("isCardHoldSecurityPolicy(data.securityPolicyVersion)"));
-assert(invoiceSource.includes("Temporary card authorisation · {data.holdStatus??\"status not recorded\"}"));
+assert(invoiceSource.includes('data.holdStatus === "released" ? "Card authorisation released" : "Temporary card authorisation"'));
+assert(invoiceSource.includes('It is not a payment or refund; the issuer controls when released funds become available.'));
 
 const copy = [
   "convex/rentalCreditOffers.ts",

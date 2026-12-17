@@ -2,6 +2,7 @@
  * membership fees are not rental purchase value and never earn this bonus. */
 export const OPERATOR_CANCEL_GRACE_MS=3600000;
 export const OPERATOR_CREDIT_DAYS=365;
+export const OPERATOR_CANCEL_EMAIL_REVIEW_REASON = "Choice email delivery is failed, uncertain, or cannot be verified. Review before settlement.";
 export type OperatorCancellationPreview={
  state:"waiting"|"email_pending"|"offered"|"chosen"|"settled"|"review";
  choice:"refund"|"credit"|null;choiceDeadline:number;bookingTitle:string;creditAllowed:boolean;

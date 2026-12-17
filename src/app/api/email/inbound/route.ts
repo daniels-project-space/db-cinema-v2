@@ -4,7 +4,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
 import { handleChat } from "@/lib/gaffer";
 import { CONTACT_EMAIL } from "@/lib/site";
-import { emailAlternativeConsent, emailQuoteCustomerContext, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isGmailForwardingConfirmation, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
+import { emailAlternativeConsent, emailQuoteCustomerContext, ensureEmailRentalConversationLink, formatGafferEmailReply, hasSpecificModelQuoteMismatch, inboundReplyRoute, isGmailForwardingConfirmation, isHumanHandoffRequested, newTextOnly, plainBody, recipientCandidates, senderFrom } from "@/lib/inboundEmail";
 import { minimumRentalBasketLines } from "../../../../../shared/gafferEmailQuote";
 import type { ResendDeliveryStatus } from "../../../../../shared/emailDeliveryStatus";
 import { redactAccountBearerLinks } from "../../../../../shared/redactAccountBearerLinks";
@@ -16,6 +16,8 @@ export const maxDuration = 180;
 export const dynamic = "force-dynamic";
 
 const OWNER_EMAIL = CONTACT_EMAIL;
+const GMAIL_AUTO_REPLY_TEXT_LIMIT = 4_000;
+const GMAIL_INBOX_TEXT_LIMIT = 12_000;
 
 function verifyResendSignature(req: NextRequest, raw: string): boolean {
   const secret = process.env.RESEND_WEBHOOK_SECRET;
@@ -200,7 +202,9 @@ async function processGafferInboundEmail(message: InboundEmail) {
     const alternativesAllowed = alternativeConsent.allowed;
     const mismatchedQuote = hasSpecificModelQuoteMismatch(customerEmailText, assistant.enquiry, alternativesAllowed, alternativeConsent.history);
     const humanRequested = explicitlyRequestedHuman || assistant.humanRequested === true || mismatchedQuote;
-    const completeQuoteResolved = Boolean(quote?.timed && quote.start && quote.end && quote.complete && quote.stockVerified);
+    const exactTimes = !!quote?.timed && !quote.pickupTimeWindow && !quote.returnTimeWindow && !quote.availabilityWindow?.suggested;
+    const completeQuoteResolved = Boolean(quote && exactTimes && quote.start && quote.end && quote.complete && quote.stockVerified &&
+      !quote.requests.some(request => request.lines.some(line => line.alternative)));
     const resolvedInquiry = !humanRequested && (assistant.resolvedInquiry === true || completeQuoteResolved);
     if (humanRequested) {
       await client.mutation(api.emailInbox.markHumanRequested, { secret, inboundId: stored.inboundId, ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
@@ -210,14 +214,22 @@ async function processGafferInboundEmail(message: InboundEmail) {
     const dateOnlyChecked = !!quote && !quote.timed && !quote.estimated && quote.availabilityWindow?.suggested === true;
     if (!mismatchedQuote && quote && (quote.timed || dateOnlyChecked) && quote.start && quote.end && ((quote.complete && quote.stockVerified) || proposedLines)) {
       const lines = proposedLines ?? quote.requests.flatMap(request => request.lines.flatMap(line =>
-        Array.from({ length: Math.min(100, line.quantity) }, () => ({ listingId: line.listingId as any, start: Date.parse(quote.start + "T00:00:00Z"), end: Date.parse(quote.end + "T00:00:00Z"), ...(quote.timed ? { pickupTime: quote.pickupTime, returnTime: quote.returnTime } : {}) }))));
+        Array.from({ length: Math.min(100, line.quantity) }, () => ({ listingId: line.listingId, start: Date.parse(quote.start + "T00:00:00Z"), end: Date.parse(quote.end + "T00:00:00Z"), pickupTime: quote.pickupTime, returnTime: quote.returnTime }))));
       if (lines.length && lines.length <= 100) {
         const shareKey = createHmac("sha256", secret).update(`email-cart:${stored.inboundId}`).digest("base64url");
-        const prepared = await client.mutation(api.emailInbox.prepareQuotedCart, { secret, inboundId: stored.inboundId, shareKey, lines: lines.map(line => ({ ...line, listingId: line.listingId as any })), ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}) });
+        const prepared = await client.mutation(api.emailInbox.prepareQuotedCart, {
+          secret, inboundId: stored.inboundId, shareKey,
+          lines: lines.map(({ listingId, start, end, pickupTime, returnTime }) =>
+            ({ listingId: listingId as any, start, end, ...(exactTimes ? { pickupTime, returnTime } : {}) })),
+          ...(message.gmailLease ? { gmailLease: message.gmailLease } : {}),
+        });
         if (prepared?.ok) preparedBasketUrl = `https://dbcinemarentals.com/cart/quote/${shareKey}`;
       }
     }
-    const replyText = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText, alternativesAllowed, alternativeConsent.history);
+    const firstReply = !(claim.history ?? []).some((turn: { role: string }) => turn.role === "assistant");
+    const formattedReply = formatGafferEmailReply(assistant.reply, assistant.cards, assistant.enquiry, preparedBasketUrl, assistant.additionalAnswer, message.name, customerEmailText, alternativesAllowed, alternativeConsent.history, firstReply);
+    const trustedBookingId = claim.rentalContext?.booking?._id ? String(claim.rentalContext.booking._id) : undefined;
+    const replyText = ensureEmailRentalConversationLink(formattedReply, trustedBookingId);
     const delivered: any = await client.action(api.emailInbox.sendAssistantReply, {
       secret,
       threadId: stored.threadId,
@@ -416,10 +428,9 @@ async function processGmailMessage(raw: string) {
   const providerId = typeof message?.providerId === "string" ? message.providerId : "";
   const from = typeof message?.from === "string" ? message.from.trim().toLowerCase() : "";
   const to = typeof message?.to === "string" ? message.to.trim().toLowerCase() : "";
-  const text = typeof message?.text === "string" ? newTextOnly(message.text).trim() : "";
   const emailPattern = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
   const safeHeader = (value: unknown) => typeof value === "string" && value.length <= 512 && !/[\r\n]/.test(value);
-  if (source !== "gmail" || !message || typeof message !== "object" || !/^gmail:[A-Za-z0-9_-]{1,255}$/.test(providerId) || !emailPattern.test(from) || !emailPattern.test(to) || !text || text.length > 50_000 || typeof message.subject !== "string" || message.subject.length > 500) {
+  if (source !== "gmail" || !message || typeof message !== "object" || !/^gmail:[A-Za-z0-9_-]{1,255}$/.test(providerId) || !emailPattern.test(from) || !emailPattern.test(to) || typeof message.text !== "string" || typeof message.subject !== "string" || message.subject.length > 500) {
     return NextResponse.json({ error: "invalid Gmail payload" }, { status: 400 });
   }
   if (from === OWNER_EMAIL.toLowerCase()) return NextResponse.json({ ok: true, ignored: "self mail" });
@@ -431,10 +442,14 @@ async function processGmailMessage(raw: string) {
   const recipients = Array.isArray(message.recipients) ? message.recipients : [];
   const invalidRecipients = recipients.length > 30 || recipients.some((value: unknown) => typeof value !== "string" || value.length > 4096);
   const replyRoute = invalidRecipients ? { kind: "quarantine" as const } : inboundReplyRoute(process.env.INBOUND_REPLY_ADDRESS, to, recipients);
+  const newText = newTextOnly(message.text, GMAIL_INBOX_TEXT_LIMIT + 1);
+  const previewNotice = "\n\n[Open Gmail to read the complete message.]";
+  const text = !newText ? "No new text was found. Open Gmail to review the message." :
+    newText.length > GMAIL_INBOX_TEXT_LIMIT ? newText.slice(0, GMAIL_INBOX_TEXT_LIMIT - previewNotice.length) + previewNotice : newText;
   return processGafferInboundEmail({
     providerId, from, to, text, references, gmailLease: { generation: gmailLease.generation, historical: gmailLease.historical },
     ...(Number.isSafeInteger(message.providerReceivedAt) && message.providerReceivedAt > 0 ? { providerReceivedAt: message.providerReceivedAt } : {}),
-    ...(message.noAutoReply === true ? { noAutoReply: true } : {}),
+    ...(message.noAutoReply === true || !newText || newText.length > GMAIL_AUTO_REPLY_TEXT_LIMIT ? { noAutoReply: true } : {}),
     ...(typeof message.providerThreadId === "string" && /^[A-Za-z0-9_-]{1,255}$/.test(message.providerThreadId) ? { providerThreadId: message.providerThreadId } : {}),
     subject: message.subject.replace(/[\r\n\t]+/g, " ").slice(0, 500),
     ...(typeof message.name === "string" && message.name.length <= 120 ? { name: message.name } : {}),

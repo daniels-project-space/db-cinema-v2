@@ -2,6 +2,9 @@ import { cronJobs } from "convex/server";
 import { api, internal } from "./_generated/api";
 
 const crons = cronJobs();
+// Finish the normalized-email index migration automatically in bounded
+// transactions; account creation remains fail-closed until it completes.
+crons.interval("backfill-normalized-account-emails", { minutes: 1 }, internal.normalizedAccountEmailMigration.backfill, {});
 crons.interval("purge-expired-basket-consents", { hours: 1 }, (internal as any).accountBasketSnapshot.purgeExpiredConsent, {});
 crons.interval("recover-checkout-profile-photo-cleanup", { minutes: 5 }, (internal as any).checkoutPhotos.recoverDue, {});
 crons.interval("recover-guest-rental-claims", { minutes: 5 }, (internal as any).guestRentalClaims.dispatchDue, {});
@@ -19,6 +22,7 @@ crons.interval("audit-orphan-inventory-holds", { hours: 24 }, internal.bookings.
 // Reconcile paid checkouts when webhooks are delayed; retire only Stripe-confirmed unpaid ones.
 crons.interval("reconcile-rental-checkouts", { minutes: 5 }, internal.checkout.reconcilePendingPayments, {});
 crons.interval("reconcile-requested-cancellations", { minutes: 5 }, internal.checkout.reconcileCancellations, {});
+crons.interval("reconcile-booking-stock-claims", { minutes: 1 }, (internal as any).bookingStockClaims.reconcile, {});
 
 crons.interval("reconcile-rental-extensions",{minutes:5},internal.rentalExtensionPayments.reconcile,{});
 crons.interval("reconcile-rental-prices",{minutes:5},internal.rentalPricePayments.reconcile,{});
@@ -111,6 +115,7 @@ crons.interval("sweep-rate-limits", { hours: 24 }, internal.rateLimit.sweep, {})
 crons.interval("waitlist-check", { minutes: 15 }, internal.waitlist.checkAndNotify, {});
 
 crons.interval("automatic-basket-followups", { minutes: 1 }, internal.checkoutRecoveryMail.processDue, {});
+crons.interval("recover-guest-basket-confirmations", { minutes: 1 }, internal.checkoutRecoveryMail.recoverGuestConfirmations, {});
 crons.interval("purge-guest-basket-followups", { hours: 24 }, (internal as any).checkoutRecovery._purgeExpiredGuests, {});
 crons.interval("consented-film-fund-opening", { minutes: 15 }, internal.filmFundNotifications.processOpeningAnnouncements, {});
 crons.interval("reconcile-film-fund-refunds", { minutes: 5 }, internal.filmFundEntries.dispatchPendingRefunds, {});
@@ -128,4 +133,7 @@ crons.interval("account-restriction-notices", { minutes: 1 }, internal.accountRe
 // Pull Gmail history from one persistent cursor; Gaffer processing remains on
 // the site API so incoming email uses the same claims, retries and handoff path.
 crons.interval("sync-business-gmail", { minutes: 1 }, internal.gmailSync.sync, {});
+// Resend status polling backs up generic inbox messages when outbound-status
+// webhooks are not configured. Booking transactional mail has its own poller.
+crons.interval("generic-email-provider-status", { minutes: 5 }, (internal as any).emailInbox.checkResendDeliveryDue, {});
 export default crons;

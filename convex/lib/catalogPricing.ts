@@ -9,14 +9,21 @@ export async function repriceRentalLines(ctx: any, items: { listingId: any; star
   return items.map((item, index) => {
     const listing: any = listings[index];
     if (!listing || !listing.active) return null;
+    const marketingOnly = isMarketingOnly(listing);
+    const displayOnly = !!listing.suppressed && !marketingOnly;
+    if (listing.stockMappingStatus === "not_owned") {
+      // A reviewed missing-original replacement still needs its catalogue base price.
+      const canPriceReviewedReplacement = listing.componentReplacementEvidence?.checkoutAvailable === false &&
+        listing.componentReplacementEvidence.reviewedSubstitutions?.some((rule: { declaredMissingOriginal?: unknown }) => !!rule.declaredMissingOriginal);
+      if (!canPriceReviewedReplacement) return null;
+    }
     const days = rentalPricingDays(item.start, item.end, item.pickupTime, item.returnTime);
-    assertMinimumRentalDays(days, listing.minimumRentalDays, listing.title);
-    const priced = quote(listing.pricing, days);
-    return { title: listing.title, total: priced.total, deposit: listing.depositAmount ?? 0, dailyRate: quote(listing.pricing, 1).perDay,
-      weekendSaving: weekendDays(item.start, item.end) ? Math.max(0, priced.total - quote(listing.pricing, days - 1).total) : 0,
+    if (!marketingOnly && !displayOnly) assertMinimumRentalDays(days, listing.minimumRentalDays, listing.title);
+    const priced = marketingOnly || displayOnly ? null : quote(listing.pricing, days);
+    return { title: listing.title, total: priced?.total ?? 0, deposit: listing.depositAmount ?? 0, dailyRate: priced ? quote(listing.pricing, 1).perDay : 0,
+      weekendSaving: priced && weekendDays(item.start, item.end) ? Math.max(0, priced.total - quote(listing.pricing, days - 1).total) : 0,
       itemType: listing.itemType ?? deriveItemType(listing.title), catalogItemType: listing.itemType ?? null, sizeScore: listing.sizeScore ?? 2, weightKg: listing.weightKg ?? 1, category: listing.category, specs: listing.specs ?? null,
       components: listing.components ?? [], inventoryFacts: listing.inventoryFacts ?? null, rentalContents: listing.rentalContents ?? null,
-      verifiedComponentContents: listing.verifiedComponentContents ?? [], marketingOnly: isMarketingOnly(listing),
-      displayOnly: !!listing.suppressed && !isMarketingOnly(listing), stockMappingStatus: listing.stockMappingStatus };
+      verifiedComponentContents: listing.verifiedComponentContents ?? [], marketingOnly, displayOnly, stockMappingStatus: listing.stockMappingStatus };
   });
 }

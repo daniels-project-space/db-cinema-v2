@@ -114,6 +114,10 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const lateAccessCtx={runQuery:async ref=>ref==='bookings.verificationAccess'?lateBooking:ref==='accounts._ownsRental'?true:null,runMutation:async()=>{throw Error('closed verification must not mutate') }};
  await assert.rejects(bookingSession.handler(lateAccessCtx,{bookingId:'late-booking',accountToken:'owner'}),/closed two hours after its scheduled start/);
  await assert.rejects(retryRejected.handler({...lateAccessCtx,runQuery:async ref=>ref==='bookings.verificationAccess'?{...lateBooking,idVerifyStatus:'rejected'}:ref==='accounts._ownsRental'?true:null},{bookingId:'late-booking',accountToken:'owner'}),/closed two hours after its scheduled start/);
+ const closingAccessCtx={...lateAccessCtx,runQuery:async ref=>ref==='bookings.verificationAccess'
+   ? {...lateBooking,noHandoverClosurePending:true} : ref==='accounts._ownsRental'};
+ await assert.rejects(bookingSession.handler(closingAccessCtx,{bookingId:'late-booking',accountToken:'owner'}),/closing without handover/i);
+ await assert.rejects(retryRejected.handler(closingAccessCtx,{bookingId:'late-booking',accountToken:'owner'}),/closing without handover/i);
  for(const target of [null, lateBooking, {...lateBooking,idVerifyStatus:'rejected'}, {...lateBooking,status:'returned'}]) {
   const outsider={runQuery:async ref=>ref==='bookings.verificationAccess'?target:false,runMutation:async()=>{throw Error('outsider must not mutate')}};
   await assert.rejects(bookingSession.handler(outsider,{bookingId:'late-booking',accountToken:'outsider'}),/sign in to verify/i,'session opening must not disclose another rental’s state');
@@ -193,9 +197,9 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
  const account={_id:'account-1',email:booking.guestEmail};
  let mutations=[],gets=0,claim=true;
  const provider={session_id:booking.diditSessionId,session_kind:'user',vendor_data:'dbc-booking-booking-1',contact_details:{email:booking.guestEmail},workflow_id:'workflow-1',status:'In Review',id_verifications:[{status:'Approved'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'In Review'}],poa_verifications:[{status:'In Review'}]};
- const claimValue=()=>claim?{sessionId:booking.diditSessionId,email:booking.guestEmail,eventId:booking.diditEventId??null,eventAt:booking.diditEventAt??null,manualDecisionAt:booking.diditManualDecisionAt??null,lateEventId:booking.verificationLateBlockedEventId??null,lateEventAt:booking.verificationLateBlockedEventAt??null,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(booking),ownerAccountId:'account-1',readGeneration:1}:false;
+ const claimValue=(record=booking)=>claim?{sessionId:record.diditSessionId,email:record.guestEmail,eventId:record.diditEventId??null,eventAt:record.diditEventAt??null,manualDecisionAt:record.diditManualDecisionAt??null,lateEventId:record.verificationLateBlockedEventId??null,lateEventAt:record.verificationLateBlockedEventAt??null,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(record),ownerAccountId:'account-1',readGeneration:1}:false;
  let persistManualApprovalAudit=false;
- const actionCtx={runQuery:async(ref,args)=>ref==='bookings.verificationAccess'?booking:ref==='accounts._ownsRental'?args.token==='owner':account,runMutation:async(ref,a)=>{mutations.push([ref,a]);if(ref==='bookings.setDiditResult'&&persistManualApprovalAudit&&a.manualApprovalOverride===true){booking.diditManualApprovalSessionId=a.sessionId;booking.diditManualApprovalAt=a.eventAt;}return ref==='bookings.claimDiditProgressRefresh'?claimValue():true;}};
+ const actionCtx={runQuery:async(ref,args)=>ref==='bookings.verificationAccess'?booking:ref==='accounts._ownsRental'?args.token==='owner':account,runMutation:async(ref,a)=>{mutations.push([ref,a]);if(ref==='bookings.setDiditResult'&&persistManualApprovalAudit&&a.manualApprovalOverride===true){booking.diditManualApprovalSessionId=a.sessionId;booking.diditManualApprovalAt=a.eventAt;}if(ref==='bookings.retryPaidDiditConfirmation')return 'queued';return ref==='bookings.claimDiditProgressRefresh'?claimValue():true;}};
  const previousFetch=global.fetch;
  try{
   const auditMarker='c'.repeat(32),auditStartedAt=Date.now()-1000;
@@ -250,6 +254,17 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   const legacyCtx={runQuery:async()=>legacyReview,runMutation:async(ref,args)=>{if(ref==='bookings.claimDiditProgressRefresh')return {...claimSnapshot,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(legacyReview)};if(ref==='bookings.setDiditResult')recoveredStatus=args;return true;}};
   assert.equal((await refreshForGaffer.handler(legacyCtx,{accountId:'account-1',bookingId:'booking-1'})).status,'updated');
   assert.equal(recoveredStatus.providerStatus,'In Review','legacy reviews backfill the real provider decision on refresh');
+  const incompleteApproval={...legacyReview,idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now()-1000};
+  let repairedDecision;
+  const incompleteCtx={...legacyCtx,runQuery:async(ref)=>ref==='accounts._ownsRental'?true:incompleteApproval,runMutation:async(ref,args)=>{
+    if(ref==='bookings.claimDiditProgressRefresh')return {...claimSnapshot,stateSnapshot:load('convex/lib/diditReconciliationFence.ts').diditFailureState(incompleteApproval)};
+    if(ref==='bookings.setDiditResult')repairedDecision=args;
+    if(ref==='bookings.retryPaidDiditConfirmation')throw Error('An incomplete decision must not retry confirmation');
+    return true;
+  }};
+  assert.equal((await refreshProgress.handler(incompleteCtx,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');
+  assert.equal(repairedDecision.status,'manual_review','The existing owned case is reconciled to Didit’s actual decision');
+  assert.equal(repairedDecision.sessionId,incompleteApproval.diditSessionId,'The recovery reads the original session instead of opening a new one');
   assert.equal(saved.sessionId,booking.diditSessionId);
   assert.equal(saved.expectedEventId,null);assert.equal(saved.expectedEventAt,null);assert.equal(saved.expectedManualDecisionAt,null);
   const concurrent=put('bookings',{_id:'booking-1',verificationProvider:'didit',status:'confirmed',diditSessionId:booking.diditSessionId,diditEventId:'webhook-arrived',diditEventAt:Date.now()});
@@ -277,12 +292,32 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
    const original=provider[field];provider[field]=bad;mutations=[];
    await assert.rejects(refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'}),/does not match/);assert(!mutations.some(([ref])=>ref==='bookings.setDiditResult'));provider[field]=original;
   }
+  {
+   const retryGuidance=load('shared/diditFailureReason.ts');
+   const oldDecline={...booking,idVerifyStatus:'rejected',diditProviderStatus:'Declined',
+    verificationNote:retryGuidance.DIDIT_FAILURE_SUPPORT,verificationChecks:{identity:'rejected',selfie:'approved',address:'approved'}};
+   Object.assign(provider,{status:'Declined',decision_trace:{decided_by:'automatic'},
+    id_verifications:[{status:'Declined'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],
+    poa_verifications:[{status:'Approved'}]});
+   mutations=[];
+   const refreshOldDecline={...actionCtx,
+    runQuery:async (ref,args)=>ref==='bookings.verificationAccess'?oldDecline:actionCtx.runQuery(ref,args),
+    runMutation:async (ref,args)=>ref==='bookings.claimDiditProgressRefresh'?claimValue(oldDecline):actionCtx.runMutation(ref,args)};
+   assert.equal((await refreshProgress.handler(refreshOldDecline,{bookingId:'booking-1',accountToken:'owner'})).status,'updated');
+   const corrected=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];
+   assert.equal(corrected.status,'rejected','a verified empty action list changes the next step, not the provider’s disposition');
+   assert.equal(corrected.note,retryGuidance.DIDIT_RETRY_UNAVAILABLE,'the ordinary bound refresh replaces legacy retry copy pointing to no available action');
+   assert.equal(retryGuidance.customerDiditRetryAvailable(corrected.status,corrected.note),false);
+  }
   provider.status='Approved';provider.decision_trace={decided_at:'2026-11-05T16:41:24.177118Z',decided_by:'manual',automatic_status:'In Review'};provider.id_verifications=[{status:'Approved'}];provider.liveness_checks=[{status:'Approved'}];provider.face_matches=[{status:'Approved'}];provider.poa_verifications=[{status:'Approved'}];mutations=[];
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'verified','Didit approval with all required checks passes');assert.deepEqual(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].checks,{identity:'approved',selfie:'approved',address:'approved'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].decisionAt,Date.parse(provider.decision_trace.decided_at),'the provider decision time is retained separately from the later refresh time');
   for(const field of ['id_verifications','liveness_checks','face_matches','poa_verifications']){
    const original=provider[field];provider[field]=[{status:'Skipped'}];mutations=[];
    await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});
-   assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'manual_review',`${field}: a skipped required check cannot grant a pass even when the overall session says Approved`);
+   const skippedApproval=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];
+   assert.equal(skippedApproval.status,'verified',`${field}: Didit's final session approval remains authoritative when its feature row is skipped`);
+   assert.deepEqual(skippedApproval.checks,{identity:'approved',selfie:'approved',address:'approved'});
+   assert(skippedApproval.providerCheckDiscrepancies.some(discrepancy=>discrepancy.state==='processing'),`${field}: preserve the skipped provider row as an audit discrepancy`);
    provider[field]=original;
   }
   Object.assign(booking,{status:'pending_verification',idVerifyStatus:'manual_review',lineItems:[{start:Date.UTC(2026,10,6),end:Date.UTC(2026,10,7),pickupTime:'16:00'}],pickupTime:'16:00'});mutations=[];
@@ -293,7 +328,7 @@ const {customerReviewGate,reviewSuppressed}=load('convex/lib/reviewEligibility.t
   assert.equal(lateFinalApproval.status,'late_approved','a final Didit approval after the cutoff is reported distinctly from a provider manual review');assert.equal(lateApprovalArgs.status,'verified');
   provider.decision_trace={decided_at:'2026-11-05T16:41:24.177118Z',decided_by:'manual',automatic_status:'In Review'};mutations=[];
   provider.status='Approved';provider.face_matches=[{status:'Approved'}];provider.poa_verifications=[];mutations=[];
-  await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'manual_review','an overall approval cannot replace missing address evidence');assert.deepEqual(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].checks,{identity:'approved',selfie:'approved',address:'waiting'});
+  await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});const missingAddressApproval=mutations.find(([ref])=>ref==='bookings.setDiditResult')[1];assert.equal(missingAddressApproval.status,'verified','a final Didit approval remains authoritative when its address detail row is omitted');assert.deepEqual(missingAddressApproval.checks,{identity:'approved',selfie:'approved',address:'approved'});assert.deepEqual(missingAddressApproval.providerCheckDiscrepancies,[{feature:'address',state:'waiting'}]);
   provider.poa_verifications=[{status:'Approved'}];mutations=[];
   await refreshProgress.handler(actionCtx,{bookingId:'booking-1',accountToken:'owner'});assert.equal(mutations.find(([ref])=>ref==='bookings.setDiditResult')[1].status,'verified','Didit approval is not blocked by unavailable cross-account matching');
   provider.id_verifications=[{status:'Approved',full_name:'Test Rental Customer',date_of_birth:'1990-01-01'}];mutations=[];

@@ -1,9 +1,11 @@
 const assert=require('node:assert/strict');
 const {load,db,put,setMock}=require('./lib/rentalTestHarness.cjs');
 setMock('./lib/shared_stock_sync',{hasFreshSharedStock:async ctx=>ctx.stockFresh!==false});
-setMock('./lib/rentalInventory',{assertRentalInventory:async(ctx,lines)=>{
+class RentalInventoryUnavailableError extends Error {}
+setMock('./lib/rentalInventory',{RentalInventoryUnavailableError,assertRentalInventory:async(ctx,lines)=>{
   const candidate=lines.at(-1);
-  if(ctx.unavailable?.has(String(candidate.listingId)) || ctx.unavailableWindow?.listingId===String(candidate.listingId) && ctx.unavailableWindow.start===candidate.start)throw Error('unavailable');
+  if(ctx.badCandidateStock && candidate.listingId!==ctx.baseListing)throw Error('stock read failed');
+  if(ctx.unavailable?.has(String(candidate.listingId)) || ctx.unavailableWindow?.listingId===String(candidate.listingId) && ctx.unavailableWindow.start===candidate.start)throw new RentalInventoryUnavailableError('unavailable');
 }});
 const policy=load('shared/checkoutAccessoryOffer.ts');
 const allocation=load('shared/checkoutAccessoryAllocation.ts');
@@ -35,12 +37,16 @@ const basket=[{listingId:camera._id,start,end,pickupTime:'09:00',returnTime:'18:
 
 assert.equal(policy.checkoutAccessoryPercent(149.99),null);
 assert.equal(policy.checkoutAccessoryPercent(150),30);
+assert.equal(policy.checkoutAccessoryPercent(150 - 2.842170943040401e-14),30,'The threshold uses rounded pence for the entire pricing flow');
 assert.equal(policy.checkoutAccessoryPercent(249.99),30);
 assert.equal(policy.checkoutAccessoryPercent(250),40);
 assert.equal(policy.checkoutAccessoryPercent(349.99),40);
 assert.equal(policy.checkoutAccessoryPercent(350),50);
 assert.equal(policy.checkoutAccessoryPercent(400),50);
 assert.equal(policy.checkoutAccessoryPercent(900),50);
+assert.throws(()=>policy.checkoutAccessoryTotals(40,35),/invalid checkout accessory offer/i);
+assert.deepEqual(policy.checkoutAccessoryTotals(.01,30),{originalTotal:.01,saving:0,total:.01});
+assert.deepEqual(policy.checkoutAccessoryTotals(.35,30),{originalTotal:.35,saving:.11,total:.24},'A half-penny saving rounds up once');
 assert.equal(policy.isCheckoutAccessory({itemType:'camera-body'}),false);
 assert.equal(policy.isCheckoutAccessory({itemType:'lens'}),false);
 assert.equal(policy.isCheckoutAccessory({itemType:'battery'}),false);
@@ -152,6 +158,25 @@ const priceInput={items:[
   assert.equal(live.offers.some(item=>item.listingId===namedAccessory._id),true,'recommendation query uses the same confirmed-kit evidence rule as checkout');
   assert.equal(live.offers.some(item=>item.listingId===unverifiedAccessory._id||item.listingId===unrelatedAccessory._id),false,'unverified and unrelated accessories stay out of live offers');
   assert.equal(live.offers.some(item=>item.listingId===addOns[5]._id),false,'battery is not classified as the accessory-only offer');
+  const exactOfferWindow={...queryInput.items[0],pickupTime:'09:30',returnTime:'17:30'};
+  const exactOffers=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[exactOfferWindow]});
+  assert.equal(exactOffers.status,'ready','Valid exact-minute checkout clocks still qualify for compatible accessories');
+  assert(exactOffers.offers.length && exactOffers.offers.every(offer=>offer.pickupTime==='09:30'&&offer.returnTime==='17:30'));
+  const invalidClockOffers=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[{...exactOfferWindow,pickupTime:'08:30'}]});
+  assert.equal(invalidClockOffers.status,'times_needed','Clocks outside London opening hours still need correction');
+  const outsideCalendar = 8640000086400000;
+  assert.equal((await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[{...exactOfferWindow,start:outsideCalendar,end:outsideCalendar}]})).status,'times_needed');
+  const lostCandidates=await recommendations.checkoutAccessoryOffers.handler({...offerCtx,badCandidateStock:true,baseListing:camera._id},queryInput);
+  assert.deepEqual(lostCandidates,{offers:[],status:'refresh_required',percent:null},'Unreadable candidate stock offers a retry instead of announcing no eligible accessories');
+  const unavailableBasket=await recommendations.checkoutAccessoryOffers.handler({...offerCtx,unavailable:new Set([camera._id])},queryInput);
+  assert.deepEqual(unavailableBasket,{offers:[],status:'not_eligible',percent:null},'A basket that already fails its stock check does not show add-on offers');
+  const withMarketingLine=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[...basket,extraGear(marketingLight150)]});
+  assert.deepEqual(withMarketingLine,{offers:[],status:'not_eligible',percent:null},'A marketing-only basket line cannot raise the accessory tier');
+  const unmapped=put('listings',{...light150,_id:'listings-accessory-unmapped',stockMappingStatus:'incomplete',components:[]});
+  const withUnmappedLine=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[...basket,extraGear(unmapped)]});
+  assert.deepEqual(withUnmappedLine,{offers:[],status:'refresh_required',percent:null},'Missing component evidence requests a fresh check instead of adding unknown value to the tier');
+  const withRetiredAccessory=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[...basket,{...extraGear(marketingLight150),offerType:policy.CHECKOUT_ACCESSORY_OFFER}]});
+  assert.deepEqual(withRetiredAccessory,{offers:[],status:'not_eligible',percent:null},'A removed or display-only item already in the accessory selection blocks new recommendations');
   const liveAt250=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[...basket,extraGear(light50)]});
   const liveAt350=await recommendations.checkoutAccessoryOffers.handler(offerCtx,{items:[...basket,extraGear(light150)]});
   assert.equal(liveAt250.percent,40,'recommendation tier matches authoritative checkout at £250');

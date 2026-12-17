@@ -4,17 +4,20 @@ import { z } from "zod";
 import { generateBotObject } from "@/lib/ai";
 import { quote } from "@/lib/pricing";
 import { tierByKey } from "@/lib/membership";
-import { dayMs, londonDateIso } from "@/lib/dates";
+import { dayMs, isCalendarDate, londonDateIso } from "@/lib/dates";
 import { lensScore, bestCompat, parseMounts } from "@/lib/mount";
 import { rentalDateLabel } from "../../shared/rentalDateLabel";
+import { accountAccessDestination } from "../../shared/accountAccess";
 import { listingImageSources } from "../../shared/listingImages";
-import { buildGafferMembershipContext, buildGafferRenterBookingFacts, focusGafferRenterBookings, gafferBookedKitQuestion, gafferHandoverDisclosureReady, gafferIsRenterHistoryQuestion, gafferNeedsRenterBookingContext, hasExplicitGafferRentalReference, selectGafferRenterBooking } from "../../shared/gafferBookingContext";
+import { buildGafferMembershipContext, buildGafferRenterBookingFacts, emailBookedKitQuestionText, focusGafferRenterBookings, gafferBookedKitQuestion, gafferHandoverClarificationKind, gafferHandoverDisclosureReady, gafferIsRenterHistoryQuestion, gafferNeedsRenterBookingContext, gafferRentalClarificationQuestion, hasExplicitGafferRentalReference, selectGafferRenterBooking } from "../../shared/gafferBookingContext";
 import { redactRenterHandoverText } from "../../shared/pickupLocation";
-import { cancellationEligibilityRecovery } from "../../shared/gafferCancellationGuidance";
-import { verificationRecovery, verificationFollowUpMessage } from "../../shared/gafferVerificationGuidance";
+import { cancellationEligibilityRecovery, cancellationRentalClarification } from "../../shared/gafferCancellationGuidance";
+import { expiredVerificationLinkRequest, gafferVerificationNeedsRenewal, verificationRecovery, verificationFollowUpMessage } from "../../shared/gafferVerificationGuidance";
 import { personalDocumentCheckReply, requestedPersonalDocumentCheck } from "../../shared/gafferVerificationFacts";
 import { explicitlyRequestsHuman, requiresImmediateNonCancellationReview, requiresUrgentHumanReview, hasImmediateSafetyRisk } from "../../convex/lib/gafferHumanIntent";
 import { stockReviewRecovery } from "../../shared/gafferStockReview";
+import { gafferCheckoutDetailsHelp } from "../../shared/gafferCheckoutDetails";
+import { rentalDocumentLibraryAction, requestedRentalDocument } from "../../shared/gafferRentalDocuments";
 import { parseRentalExtensionIntent } from "../../shared/rentalExtensionConversation";
 import { faqsForPolicy, type CurrentFaq } from "./currentFaqs";
 import { EQUIPMENT_QUOTE_QUESTIONS, equipmentModelsMatch, equipmentRequest, equipmentRequestDisplayLabel, equipmentRequestLabel, explicitCategoryQuantities, explicitEquipmentQuantityNearModel, normalizeEquipmentName, normalizeEquipmentQuantityAnswers, relativeEquipmentQuantity, unresolvedEquipmentQuoteFields, type EquipmentQuoteField } from "../../shared/equipmentIdentity";
@@ -30,12 +33,15 @@ import { lensPriority, isCameraSet, isLensSet } from "@/lib/kitRank";
 import { mountOf, coverageOf, deriveItemType, CATEGORY_OF } from "../../convex/lib/taxonomy";
 import { contentsFor, contentsText } from "../../shared/rentalContents";
 import { displayListingTitle } from "../../shared/verifiedRentalCopy";
-import { PICKUP_SLOTS, CONTACT_EMAIL } from "@/lib/site";
+import { isAllowedReturnTime, CONTACT_EMAIL } from "@/lib/site";
 import { alreadySupplied, automaticLens, automaticRecommendation, lensFit, recommendationCompatible, rentableCandidate, unrequestedCameraExtras, type RecommendationItem } from "../../shared/recommendationPolicy";
 import { createTypeListingLoader, type TypeListingLoader } from "./catalogCandidates";
 import { spokenPackingReview } from "./voiceQuoteFormatting";
 import { mayOfferGafferSupportActions, suppressIneligibleGafferSupportActions } from "../../shared/gafferSupportActions";
 import { alternativeLensMountFit } from "../../shared/gafferAlternativeFit";
+import { groupDeliveryItems } from "../../shared/deliveryGroups";
+import { formatDeliveryPostcode, normalizeDeliveryPostcode } from "../../shared/deliveryPostcode";
+import { deliveryBasketFingerprint, gafferDeliveryQuoteCorrection, isGafferDeliveryQuoteRequest, parseGafferDeliveryPostcode, requestedGafferDeliveryLegFromHistory, GAFFER_DELIVERY_QUOTE_MARKER, GAFFER_DELIVERY_POSTCODE_PROMPT_MARKER, GAFFER_DELIVERY_POSTCODE_INVALID, GAFFER_DELIVERY_POSTCODE_AMBIGUOUS } from "../../shared/gafferDeliveryQuote";
 
 /**
  * Gaffer v2 — "engine decides, LLM narrates".
@@ -68,6 +74,13 @@ function toks(s: string): string[] {
 function stripCompare(s: string): string {
   return String(s || "").replace(/\((?:like|such as|similar to|comparable to|vs\.?|alternative to)[^)]*\)/gi, " ");
 }
+function gafferTranscriptSpeaker(message: any): string {
+  if (message?.role === "user") return "CUSTOMER";
+  if (message?.role === "owner" || message?.author === "owner") return "DB CINEMA TEAM";
+  if (message?.role === "system") return "SYSTEM EVENT";
+  return "GAFFER";
+}
+
 /** Spacing variants so "FX6" finds a listing titled "Sony fx 6" (search is substring). */
 function searchVariants(term: string): string[] {
   const t = term.toLowerCase().trim();
@@ -692,10 +705,11 @@ async function findAlternatives(
         if (minimumPriority) return minimumPriority;
       }
       const candidateCost = (listing: any) => {
-        if (!listing.pricing || !Number.isFinite(listing.pricing.daily) || listing.pricing.daily < 0 ||
-            (Number.isSafeInteger(listing.minimumRentalDays) && listing.minimumRentalDays > days)) return Infinity;
+        if (!listing.pricing || !Number.isFinite(listing.pricing.daily) || listing.pricing.daily < 0) return Infinity;
+        const minimum = Number.isSafeInteger(listing.minimumRentalDays) ? listing.minimumRentalDays : 1;
+        if (minimum > days && !ctx.preferMinimumAlternatives) return Infinity;
         const units = unitsPerEnquiryOffer(listing, subjectText, true);
-        const total = quote(listing.pricing, days).total * Math.ceil(ctx.budgetCandidateQuantity! / units);
+        const total = quote(listing.pricing, Math.max(days, minimum)).total * Math.ceil(ctx.budgetCandidateQuantity! / units);
         return Number.isFinite(total) && total >= 0 ? total : Infinity;
       };
       const costDifference = candidateCost(a.x) - candidateCost(b.x);
@@ -716,8 +730,16 @@ async function findAlternatives(
   // candidates, keep the first n that are available (fall back to top if nothing in range is free).
   if (ctx.availabilityReady && ctx.start && ctx.end && pool.length) {
     const free: any[] = [];
+    const requestedDays = ctx.preferMinimumAlternatives
+      ? quoteDays(ctx.start, ctx.end, ctx.pickupTime, ctx.returnTime)
+      : null;
     for (const { x } of pool.slice(0, 24)) {
       if (free.length >= n) break;
+      if (requestedDays !== null && Number.isSafeInteger(x.minimumRentalDays) && x.minimumRentalDays > requestedDays) {
+        // The basket planner checks these candidates on their extended windows.
+        free.push(x);
+        continue;
+      }
       try {
         const av: any = await availabilityForContext(c,x._id,ctx.start,ctx.end,ctx);
         if (!Number.isSafeInteger(av?.available) || av.available < 0) {
@@ -938,6 +960,7 @@ type Ctx = {
   typeListingLoader?: TypeListingLoader;
   requestedMicKitCount?: number | null;
   allowOptionalAddOns?: boolean;
+  deliveryTimedTripPricing?: boolean;
   singleLensRequested?: boolean;
   requestedAddOnTypes?: string[] | null;
   addOnBudget?: ReturnType<typeof optionalAddOnBudget>;
@@ -1117,6 +1140,7 @@ function linkGafferAddonBooking(ctx: Ctx, booking: any, messages: any[] = []): v
 
 type TrustedEmailRentalContext = {
   customerName?: string;
+  membershipContext?: Record<string, unknown> | null;
   booking?: any;
 } | null;
 
@@ -1177,6 +1201,7 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
   try {
     const settings = await c.query(api.settings.get, {});
     ctx.faqFacts = faqsForPolicy(settings);
+    ctx.deliveryTimedTripPricing = settings.deliveryTimedTripPricing === true;
     ctx.publicFacts.push(`CURRENT OPENING HOURS: ${settings.openingHours}. Delivery is offered within ${settings.deliveryMaxKm} km; the customer's address, delivery cost and slot must be checked before confirmation.`);
     ctx.publicFacts.push(`CHECKOUT: ${settings.rentalCheckoutEnabled ? "Online checkout is enabled; a quote does not reserve equipment or confirm a booking." : "Online rental payment is currently paused. Help prepare the kit and answer questions, but do not promise an immediately confirmed online booking."}`);
   } catch { /* Keep the verified public location; never guess live business settings. */ }
@@ -1218,6 +1243,7 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
     ctx.customerName = typeof trustedEmailContext.customerName === "string" && trustedEmailContext.customerName.trim()
       ? trustedEmailContext.customerName.trim().slice(0, 120)
       : "there";
+    ctx.membershipContext = trustedEmailContext.membershipContext ?? null;
     ctx.renterBookings = [booking];
     const selected = selectGafferRenterBooking([booking], body?.messages);
     if (selected && isGafferAddonBookingStatus(booking.status)) linkGafferAddonBooking(ctx, booking, body?.messages);
@@ -1263,6 +1289,138 @@ async function loadContext(body: any, trustedEmailContext?: TrustedEmailRentalCo
   return ctx;
 }
 
+type GafferDeliveryQuotePreflight = {
+  cart: any[];
+  postcode: string;
+  preferredLeg?: "one_way" | "round_trip";
+} | { reply: string } | null;
+
+function preflightGafferDeliveryQuote(body: any, history: any[], latestUserText: string): GafferDeliveryQuotePreflight {
+  if ((body?.channel && body.channel !== "chat") || !isGafferDeliveryQuoteRequest(history)) return null;
+  const cart = Array.isArray(body?.cart) ? body.cart : [];
+  // A delivery question can share a message with an equipment request, or
+  // follow one in the same conversation. Without a basket, keep that catalogue
+  // context in the normal answer flow instead of replacing it with a delivery
+  // only prompt.
+  if (!cart.length && history.some((message: any) => message?.role === "user" && namedEquipmentModels(String(message.content || "")).length)) return null;
+  if (!cart.length) return { reply: "Add the equipment and rental dates to your basket first, then ask me to price delivery." };
+  if (cart.length > 100) return { reply: "Your basket needs a fresh check. Open checkout to get a current delivery price." };
+
+  const today = londonDateIso();
+  const todayMs = dayMs(today);
+  const lines: Array<Record<string, unknown> | null> = cart.map((item: any) => {
+    if (!item || typeof item.listingId !== "string" || !item.listingId || item.listingId.length > 128 ||
+        typeof item.start !== "string" || typeof item.end !== "string" ||
+        !isCalendarDate(item.start) || !isCalendarDate(item.end) || dayMs(item.start) < todayMs || dayMs(item.end) < dayMs(item.start) ||
+        (item.qty !== undefined && item.qty !== 1)) return null;
+    return item as Record<string, unknown>;
+  });
+  if (lines.some((line: Record<string, unknown> | null) => line === null)) return { reply: "Your basket dates need a fresh check. Update the items and rental dates, then ask me again." };
+
+  const correction = gafferDeliveryQuoteCorrection(history);
+  if (correction) return { cart: lines as any[], ...correction };
+  const parsed = parseGafferDeliveryPostcode(latestUserText);
+  if (parsed.status === "ambiguous") return { reply: GAFFER_DELIVERY_POSTCODE_AMBIGUOUS };
+  if (parsed.status === "invalid") return { reply: GAFFER_DELIVERY_POSTCODE_INVALID };
+  if (parsed.status === "missing") return { reply: `${GAFFER_DELIVERY_POSTCODE_PROMPT_MARKER} What’s the full UK postcode? I’ll show one-way and delivery + collection prices.` };
+  if (parsed.status !== "valid") return { reply: "Please send a complete UK postcode so I can check delivery." };
+  return { cart: lines as any[], postcode: parsed.postcode, preferredLeg: requestedGafferDeliveryLegFromHistory(history) };
+}
+
+async function createGafferDeliveryQuote(ctx: Ctx, input: Extract<GafferDeliveryQuotePreflight, { cart: any[] }>): Promise<
+  | { reply: string; deliveryQuote?: undefined }
+  | { reply: string; deliveryQuote: Record<string, any> }
+> {
+  const evidence = ctx.cartEvidence ?? [];
+  const byId = new Map(evidence.map((listing: any) => [String(listing._id), listing]));
+  const requestedIds = [...new Set(input.cart.map(item => String(item.listingId)))];
+  if (requestedIds.some(id => !byId.has(id))) {
+    return { reply: "One of those listings has changed. Refresh your basket and ask me for a new delivery price." };
+  }
+  const listings = input.cart.map(item => byId.get(String(item.listingId)) as any);
+  if (listings.some(listing => !listing || !rentableCandidate(listing))) {
+    return { reply: "A basket listing has changed and can’t be included in this delivery preview. Refresh your basket or continue to checkout for current options." };
+  }
+
+  const clocksAreConfigured = ctx.deliveryTimedTripPricing === true;
+  const deliveryLines = input.cart.map(item => ({
+    listingId: String(item.listingId),
+    start: dayMs(item.start),
+    end: dayMs(item.end),
+    pickupTime: typeof item.pickupTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(item.pickupTime) ? item.pickupTime : undefined,
+    returnTime: typeof item.returnTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(item.returnTime) ? item.returnTime : undefined,
+  }));
+  const groups = groupDeliveryItems(deliveryLines, clocksAreConfigured);
+  if (!groups.length || groups.some(group => !group.listingIds.length)) {
+    return { reply: "I couldn’t read the rental dates in your basket. Refresh it and try again." };
+  }
+
+  let quote: any;
+  try {
+    quote = await ctx.c.action(api.delivery.quote, {
+      postcode: input.postcode,
+      groups: groups.map(group => ({ ...group, listingIds: group.listingIds as any })),
+      deliveryLegs: input.preferredLeg ?? "round_trip",
+    });
+  } catch {
+    return { reply: "I couldn’t check a delivery price just now. Please try again in checkout." };
+  }
+  if (!quote || quote.ok !== true || !Array.isArray(quote.groups) || quote.groups.length !== groups.length) {
+    const reason = typeof quote?.reason === "string" && quote.reason.trim()
+      ? quote.reason.trim().slice(0, 240)
+      : "Delivery needs a fresh check. Please try again in checkout.";
+    return { reply: reason };
+  }
+  if (quote.groups.some((group: any, index: number) => group?.start !== groups[index].start || group?.end !== groups[index].end ||
+      !Number.isSafeInteger(group?.oneWayFee) || !Number.isSafeInteger(group?.roundTripFee) ||
+      group.oneWayFee < 0 || group.roundTripFee < group.oneWayFee)) {
+    return { reply: "I couldn’t verify the delivery total. Please get a fresh price in checkout." };
+  }
+  const totals = quote.groups.reduce((sum: { oneWay: number; roundTrip: number }, group: any) => ({
+    oneWay: sum.oneWay + group.oneWayFee,
+    roundTrip: sum.roundTrip + group.roundTripFee,
+  }), { oneWay: 0, roundTrip: 0 });
+  if (!Number.isSafeInteger(totals.oneWay) || !Number.isSafeInteger(totals.roundTrip)) {
+    return { reply: "I couldn’t verify the delivery total. Please get a fresh price in checkout." };
+  }
+
+  const items = input.cart.map((line, index) => {
+    const listing = listings[index];
+    const images = listingImageSources(listing);
+    return {
+      listingId: String(listing._id), title: displayListingTitle(listing.title) ?? listing.title,
+      slug: typeof listing.slug === "string" ? listing.slug : null,
+      image: images[0] ?? null, imageSources: images,
+      start: line.start, end: line.end,
+      pickupTime: deliveryLines[index].pickupTime,
+      returnTime: deliveryLines[index].returnTime,
+    };
+  });
+  return {
+    reply: `${GAFFER_DELIVERY_QUOTE_MARKER}${formatDeliveryPostcode(input.postcode)}. Choose one option to continue to checkout, where we’ll recheck the full address, stock and exact times. Nothing has been reserved.`,
+    deliveryQuote: {
+      postcode: formatDeliveryPostcode(input.postcode),
+      preferredLeg: input.preferredLeg ?? null,
+      oneWayTotal: totals.oneWay,
+      roundTripTotal: totals.roundTrip,
+      timedPricing: quote.pricingVersion === "timed-trips-v1",
+      vehicleLabel: typeof quote.vehicleLabel === "string" ? quote.vehicleLabel : null,
+      groups: quote.groups.map((group: any) => ({
+        start: new Date(group.start).toISOString().slice(0, 10),
+        end: new Date(group.end).toISOString().slice(0, 10),
+        oneWay: group.oneWayFee,
+        roundTrip: group.roundTripFee,
+      })),
+      items,
+      basketFingerprint: deliveryBasketFingerprint(input.cart.map(line => ({
+        listingId: String(line.listingId), start: line.start, end: line.end,
+        ...(typeof line.pickupTime === "string" ? { pickupTime: line.pickupTime } : {}),
+        ...(typeof line.returnTime === "string" ? { returnTime: line.returnTime } : {}),
+      }))),
+    },
+  };
+}
+
 // ── stage 1: understand ───────────────────────────────────────────────────────────
 const IntentSchema = z.object({
   intent: z.enum(["availability", "alternative", "recommend", "build_kit", "spec", "price", "compatibility", "support", "partner", "other"])
@@ -1286,7 +1444,7 @@ const IntentSchema = z.object({
 });
 
 async function understand(history: any[], today: string): Promise<z.infer<typeof IntentSchema>> {
-  const convo = history.map((m: any) => `${m.role === "user" ? "CUSTOMER" : "GAFFER"}: ${String(m.content || "")}`).join("\n");
+  const convo = history.map((m: any) => `${gafferTranscriptSpeaker(m)}: ${String(m.content || "")}`).join("\n");
   const object = await generateBotObject({
     schema: IntentSchema,
     prompt:
@@ -1328,7 +1486,7 @@ async function execute(intent: z.infer<typeof IntentSchema>, ctx: Ctx, requestTe
   const savedWindow = ctx.cartWindow?.start === start && ctx.cartWindow.end === end ? ctx.cartWindow : undefined;
   ctx.pickupTime = intent.pickupTime || savedWindow?.pickupTime;
   ctx.returnTime = intent.returnTime || savedWindow?.returnTime;
-  ctx.availabilityReady = !ctx.basketDatesMissing && !estimated && !!ctx.pickupTime && !!ctx.returnTime && PICKUP_SLOTS.includes(ctx.pickupTime) && PICKUP_SLOTS.includes(ctx.returnTime) && (start !== end || ctx.returnTime > ctx.pickupTime);
+  ctx.availabilityReady = !ctx.basketDatesMissing && !estimated && !!ctx.pickupTime && !!ctx.returnTime && isAllowedReturnTime(ctx.pickupTime) && isAllowedReturnTime(ctx.returnTime) && (start !== end || ctx.returnTime > ctx.pickupTime);
   ctx.requestedMicKitCount = requestedMicKitCount(requestText);
   if ((channel === "email" || channel === "chat") && intent.requests?.length && ["availability", "alternative", "price", "recommend", "build_kit"].includes(intent.intent)) {
     return planEmailEnquiry(intent, ctx);
@@ -1858,6 +2016,7 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
     }
     let remaining = request.quantity;
     let stockUncertain = false;
+    let conflictingListing: any;
     const minimumRentalOffers: { listing: any; minimumDays: number; total: number; alternative: boolean }[] = [];
     const recordConfigurationConflict = async (listing: any) => {
       if (line.configurationConflict) return;
@@ -1868,7 +2027,6 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
       const verifiedContents = listing.inventoryFacts?.reviewRequired === true
         ? []
         : Array.isArray(listing.inventoryFacts?.contents) ? listing.inventoryFacts.contents : [];
-      line.fulfilled = 0;
       line.availabilityIssue = "configuration_conflict";
       line.configurationConflict = {
         title: listing.title,
@@ -1952,7 +2110,7 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
       const configurationChange = unrequestedCameraExtras(listing, configurationText, noExtraConfiguration) > 0;
       const explicitlyExcluded = unrequestedCameraExtras(listing, configurationText, false, true) > 0;
       if (explicitlyExcluded || configurationChange && (request.allowAlternatives !== true || noExtraConfiguration)) {
-        await recordConfigurationConflict(listing);
+        conflictingListing ??= listing;
         continue;
       }
       if (configurationChange && planning.alternativeBudgetActive) continue;
@@ -1974,6 +2132,7 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
         if (remaining && availabilityCheck.unknown) stockUncertain = true;
       } catch { stockUncertain = true; }
     }
+    if (remaining > 0 && conflictingListing) await recordConfigurationConflict(conflictingListing);
     const fittingMinimumOffers = minimumRentalOffers.filter(option =>
       Math.floor(remaining / unitsPerEnquiryOffer(option.listing, request.subject, option.alternative)) > 0 || request.allowAlternatives === true);
     if (remaining > 0 && !stockUncertain && fittingMinimumOffers.length) {
@@ -1997,29 +2156,46 @@ export async function planEmailEnquiry(intent: z.infer<typeof IntentSchema>, ctx
   if (dated && hasProposals) {
     try {
       if (timed) {
-        const stock: any = await readStockWithRetry(() => c.query(api.availability.forCart, { items: planning.cartStock! }));
-        const statuses = planning.cartStock!.map(x => stock[String(x.listingId)]?.ok);
-        const completeResult = statuses.length > 0 && statuses.every(value => typeof value === "boolean");
-        enquiry.stockVerified = completeResult && statuses.every(value => value === true);
+        const stock = await readStockWithRetry(() => c.query(api.availability.forCartLines, { items: planning.cartStock! }));
+        const proposals = planning.cartStock!.slice(ctx.cartStock?.length ?? 0);
+        const proposalRows = stock?.lines?.slice(ctx.cartStock?.length ?? 0) ?? [];
+        const statuses = proposals.map((_, index) => {
+          const row = proposalRows[index];
+          return row?.stockStatus !== "refresh_required" && typeof row?.ok === "boolean" ? row.ok : null;
+        });
+        const hasUnknown = statuses.some(status => status === null);
+        const byListing = new Map<string, boolean | null>();
+        proposals.forEach((line, index) => {
+          const id = String(line.listingId);
+          const previous = byListing.get(id);
+          const status = statuses[index];
+          byListing.set(id, previous === null || status === null ? null : previous === false || status === false ? false : true);
+        });
+        enquiry.stockVerified = proposals.length > 0 && statuses.every(status => status === true);
         if (!enquiry.stockVerified) {
-          enquiry.availabilityIssue = completeResult ? "combined_stock_changed" : "stock_check_failed";
-          if (completeResult) {
-            for (const request of enquiry.requests) {
-              const confirmed = request.lines.filter(line => stock[line.listingId]?.ok === true);
-              if (confirmed.length !== request.lines.length) {
-                request.lines = confirmed;
-                request.fulfilled = confirmed.reduce((sum, line) => sum + (line.providedUnits ?? line.quantity), 0);
-                request.availabilityIssue = "combined_stock_changed";
-              }
-            }
-          } else {
-            for (const request of enquiry.requests) if (request.lines.length) { request.fulfilled = null; request.availabilityIssue = "stock_check_failed"; }
+          enquiry.availabilityIssue = hasUnknown ? "stock_check_failed" : "combined_stock_changed";
+          for (const request of enquiry.requests) {
+            const confirmed = request.lines.filter(line => byListing.get(line.listingId) === true);
+            if (confirmed.length === request.lines.length) continue;
+            const unconfirmed = request.lines.some(line => byListing.get(line.listingId) == null);
+            request.lines = confirmed;
+            request.fulfilled = unconfirmed ? null : confirmed.reduce((sum, line) => sum + (line.providedUnits ?? line.quantity), 0);
+            request.availabilityIssue = unconfirmed ? "stock_check_failed" : "combined_stock_changed";
           }
-          for (const card of cards) if (stock[String(card.item.listingId)]?.ok !== true) { card.item.available = null; card.item.availableUnits = null; }
-          facts.push("The final combined stock check found that the proposed quantities no longer fit together for these exact times. Only lines that passed that final check are confirmed; the remaining quantity needs another date or time check.");
+          for (const card of cards) {
+            const status = byListing.get(String(card.item.listingId));
+            if (status !== true) { card.item.available = status ?? null; card.item.availableUnits = status === false ? 0 : null; }
+          }
+          facts.push(hasUnknown
+            ? "The final live stock check could not verify every proposed item. Keep the confirmed items and offer to recheck the uncertain ones."
+            : "The final combined stock check found that the proposed quantities no longer fit together for these exact times. Only lines that passed that final check are confirmed; the remaining quantity needs another date or time check.");
         }
       } else {
-        const stock: any = await readStockWithRetry(() => c.query(api.availability.forCheckoutTimeSlots, { items: planning.cartStock! }));
+        const stock: any = await readStockWithRetry(() => c.query(api.availability.forCheckoutTimeSlots, {
+          items: planning.cartStock!,
+          ...(ctx.pickupTime ? { pickupTime: ctx.pickupTime } : {}),
+          ...(ctx.returnTime ? { returnTime: ctx.returnTime } : {}),
+        }));
         const pairs = (Array.isArray(stock?.validPairs) ? stock.validPairs : []).filter((pair: { pickupTime: string; returnTime: string }) =>
           (!ctx.pickupTime || pair.pickupTime === ctx.pickupTime) && (!ctx.returnTime || pair.returnTime === ctx.returnTime));
         enquiry.stockVerified = pairs.length > 0;
@@ -2250,7 +2426,7 @@ export async function quoteRentalEnquiry(input: {
   ctx.allowOptionalAddOns = input.allowOptionalAddOns === true && !explicitlyNoOptionalAddOns(requestSubjects);
   ctx.requestedAddOnTypes = requestedOptionalAddOnTypes([{ role: "user", content: requestSubjects }]);
   ctx.addOnBudget = optionalAddOnBudget(requestSubjects);
-  ctx.availabilityReady = !ctx.estimated && !!input.pickupTime && !!input.returnTime && PICKUP_SLOTS.includes(input.pickupTime) && PICKUP_SLOTS.includes(input.returnTime) && (ctx.start !== ctx.end || input.returnTime > input.pickupTime);
+  ctx.availabilityReady = !ctx.estimated && !!input.pickupTime && !!input.returnTime && isAllowedReturnTime(input.pickupTime) && isAllowedReturnTime(input.returnTime) && (ctx.start !== ctx.end || input.returnTime > input.pickupTime);
   const itemType = input.itemType === "camera-body" ? "camera" : input.itemType;
   const requests = input.requests?.map(request => ({ ...request, itemType: request.itemType === "camera-body" ? "camera" : request.itemType,
     allowAlternatives: request.allowAlternatives === true })) ??
@@ -2286,8 +2462,8 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
     ? buildGafferRenterBookingFacts(focusedRenterBooking ? [focusedRenterBooking] : renterHistoryQuestion ? ctx.renterBookings : [])
     : [];
   const membershipFact = ctx.membershipContext
-    ? `SIGNED-IN MEMBERSHIP SNAPSHOT: ${JSON.stringify(ctx.membershipContext)}. Tier details describe the plan, not necessarily current entitlements: if rentalBenefitsActive is false, do not promise its rental or delivery perks. Plan credit is a plan benefit, not the available account-credit balance. Only the separately supplied account credit or quote totals establish an available amount. Delivery perks are not proof that a one-off delivery has been quoted or paid; don't claim a monthly delivery benefit has been unused or applied.`
-    : "No signed-in membership snapshot is available for this conversation. Do not assume a tier, discount, subscription or delivery entitlement.";
+    ? `VERIFIED MEMBERSHIP SNAPSHOT: ${JSON.stringify(ctx.membershipContext)}. Tier details describe the plan, not necessarily current entitlements: if rentalBenefitsActive is false, do not promise its rental or delivery perks. Plan credit is a plan benefit, not the available account-credit balance. Only the separately supplied account credit or quote totals establish an available amount. Delivery perks are not proof that a one-off delivery has been quoted or paid; don't claim a monthly delivery benefit has been unused or applied.`
+    : "No verified membership snapshot is available for this conversation. Do not assume a tier, discount, subscription or delivery entitlement.";
   const quoteBenefitFact = result.enquiry?.memberBenefit
     ? `SIGNED-IN QUOTE BENEFIT: this quote uses exactly one eligible benefit (${result.enquiry.memberBenefit.label}), saving £${result.enquiry.memberBenefit.saving.toFixed(2)} on equipment. The total due is £${result.enquiry.memberBenefit.total.toFixed(2)}${result.enquiry.memberBenefit.sameDayFee ? ` after adding £${result.enquiry.memberBenefit.sameDayFee.toFixed(2)} same-day fee` : ""}. State the exact discounted amount, never add another member discount, and keep plan/account credit separate unless checkout gives an exact available amount.`
     : "";
@@ -2299,7 +2475,7 @@ async function narrate(history: any[], result: ExecResult, ctx: Ctx, channel: "c
     : "";
   const promptFacts = [...(ctx.publicFacts ?? []), membershipFact, quoteBenefitFact, renterBookingSelectionFact, renterBookingHistoryLimitFact, ...result.facts, ...renterBookingFacts];
   if (!promptFacts.some((fact) => fact.includes(CONTACT_FACT))) promptFacts.push(CONTACT_FACT);
-  const convo = history.map((m: any) => `${m.role === "user" ? "CUSTOMER" : "GAFFER"}: ${String(m.content || "")}`).join("\n");
+  const convo = history.map((m: any) => `${gafferTranscriptSpeaker(m)}: ${String(m.content || "")}`).join("\n");
   const object = await generateBotObject({
     schema: NarrateSchema,
     prompt:
@@ -2320,6 +2496,7 @@ ABSOLUTE GROUNDING RULES (never break):
 - RENTAL QUOTES: quote gear rental only. Never add deposits, refundable security payments, card holds or delivery into rental rates or totals. Discuss security amounts only when specifically asked, always separately.
 - PERSONAL RENTAL PRICES: use the saved checkout amount and its stated credit/discount/delivery breakdown for the selected booking. Item line amounts are not the final total; never sum them to reconstruct one. The saved total is not proof of Stripe settlement and does not account for later refunds. Keep separate security and membership charges separate.
 - MEMBERSHIP: use the signed-in membership snapshot only for this account. Distinguish plan benefits from the actual available account-credit balance. Explain recorded tier benefits, but do not claim a free monthly delivery is unused or applied without entitlement-usage evidence. Do not call a delivery price confirmed unless a delivery quote or booking fact supplies it.
+- DELIVERY SCOPE: DB Cinema transports rental equipment; staff do not set it up, assemble, install, rig, or operate it at the renter's location. Never imply on-site setup is included. If asked, say setup is not included.
 - MEMBER QUOTES: when a SIGNED-IN QUOTE BENEFIT fact is present, use its exact discounted gear-hire total and saving. It already represents the single best checkout-aligned member rate; never restate the pre-saving subtotal as the amount due, apply another member discount, or subtract an unknown plan/account-credit balance.
 - Actively answer the actual enquiry and move towards booking using verified options and links. Never substitute a generic acknowledgement or promise of a team reply for an answer you can give.
 - State ONLY what the FACTS below say. Do NOT claim we have, lack, or recommend any gear not in FACTS/CARDS.
@@ -2428,7 +2605,7 @@ function uncertainEquipmentQuantity(messages: { role?: string; content?: unknown
   return uncertain.size > 0;
 }
 
-export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string; quoteClarification?: EquipmentQuoteField }> {
+export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRentalContext): Promise<{ reply: string; cards: any[]; suggestions: string[]; booking: any; resolvedInquiry?:boolean; humanRequested?: boolean; enquiry?: GafferEmailQuote; additionalAnswer?: string; quoteClarification?: EquipmentQuoteField; deliveryQuote?: Record<string, any> }> {
   const suppliedMessages: any[] = Array.isArray(body?.messages) ? body.messages : [];
   const newestUserText = String([...suppliedMessages].reverse().find((message: any) => message?.role === "user")?.content || "");
   if (requiresImmediateNonCancellationReview(newestUserText, !!trustedEmailContext?.booking)) {
@@ -2438,16 +2615,67 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
       : `${safety ? "If anyone is in immediate danger, call 999 immediately. " : ""}Please [contact the team](/contact) so they can review this. Nothing has been charged or changed.`;
     return { reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false, ...(body?.channel === "email" ? { humanRequested: true } : {}) };
   }
-  if (!process.env.OPENROUTER_API_KEY) return { reply: body?.channel === "email" ? "The assistant isn't configured yet." : "The assistant isn't configured yet. Please try again shortly, or [open the contact form](/contact).", cards: [], suggestions: body?.channel === "email" ? [] : ["Try again"], booking: null, resolvedInquiry: false, ...(body?.channel === "email" ? { humanRequested: requiresUrgentHumanReview(newestUserText, !!trustedEmailContext?.booking) || explicitlyRequestsHuman(newestUserText) } : {}) };
+  const checkoutDetailsHelp = body?.channel !== "email" && !body?.rentalBookingId && !explicitlyRequestsHuman(newestUserText)
+    ? gafferCheckoutDetailsHelp(newestUserText) : null;
+  if (checkoutDetailsHelp) return { reply: checkoutDetailsHelp, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  if (body?.channel !== "email" && requestedRentalDocument(newestUserText)) {
+    return { reply: "Open Invoices in your account to find documents for your rentals. Sign in with the email you used to book.\n\n" + rentalDocumentLibraryAction(), cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
   const recentMessages = suppliedMessages.slice(-12);
   const firstEmailUser = body?.channel === "email" ? suppliedMessages.find((message: any) => message?.role === "user") : null;
-  const history: any[] = (firstEmailUser && !recentMessages.includes(firstEmailUser)
-    ? [firstEmailUser, ...recentMessages.slice(-11)]
-    : recentMessages).map((message: any) => ({ ...message }));
+  const recentUserHasNamedGear = recentMessages.some((message: any) => message?.role === "user" && namedEquipmentModels(String(message.content || "")).length > 0);
+  const recentStart = Math.max(0, suppliedMessages.length - recentMessages.length);
+  // Keep the original gear anchor when a renter returns only with the dates or
+  // pickup times Gaffer asked for. The full message list still drives explicit
+  // preferences and date parsing below; this bounded carry prevents a 12-message
+  // model window from turning that follow-up into an unrelated catalogue query.
+  const canRetainEarlierGear = !body?.channel || body.channel === "chat" || body.channel === "email";
+  const priorGearRequest = canRetainEarlierGear && !recentUserHasNamedGear
+    ? suppliedMessages.slice(Math.max(0, suppliedMessages.length - 100), recentStart)
+      .map((message: any, index: number) => ({ message, index: index + Math.max(0, suppliedMessages.length - 100), text: String(message?.content || "") }))
+      .reverse()
+      .find(({ message, text }: { message: any; text: string }) => message?.role === "user" && text.length <= 500 &&
+        namedEquipmentModels(text).length > 0 && !/\b(?:remove|exclude|cancel|forget|skip|replace)\b/i.test(text))
+    : null;
+  const priorGearFollowUpMessages = priorGearRequest
+    ? suppliedMessages.slice(priorGearRequest.index + 1).filter((message: any) => message?.role === "user").map((message: any) => String(message.content || ""))
+    : [];
+  const hasDateOrTimeFollowUp = (text: string) =>
+    /\b(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december)\b|\b\d{1,2}(?:st|nd|rd|th)?(?:\s*[-/.]\s*\d{1,2})?(?:\s*[-/.]\s*\d{2,4})?\b|\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(text) &&
+    /\b(?:pickup|pick\s*up|return|drop\s*off|from|until|to|at|on|for|between)\b/i.test(text);
+  const hasTopicSwitch = (text: string) => /\b(?:verification|verify|identity|document|sign\s*in|login|password|invoice|refund|cancel(?:lation)?|damage|late\s*fee|payment|human|support|complaint|call\s+me|email\s+address|phone\s+number|remove|exclude|replace|skip|forget|instead)\b/i.test(text);
+  const canCarryPriorGear = !!priorGearRequest && priorGearFollowUpMessages.length > 0 &&
+    priorGearFollowUpMessages.every(text => !hasTopicSwitch(text)) &&
+    hasDateOrTimeFollowUp(priorGearFollowUpMessages.at(-1)!);
+  const retainedMessages = [...new Set([
+    ...(firstEmailUser && !recentMessages.includes(firstEmailUser) ? [firstEmailUser] : []),
+    ...(canCarryPriorGear ? [priorGearRequest!.message] : []),
+  ])];
+  const history: any[] = [...retainedMessages, ...recentMessages.slice(retainedMessages.length)]
+    .map((message: any) => ({
+      ...message,
+      ...(body?.channel === "email" && message.role === "user" && typeof message.content === "string"
+        ? { content: emailBookedKitQuestionText(message.content) }
+        : {}),
+    }));
   if (body?.channel === "email" && typeof body.emailSubject === "string" && body.emailSubject.trim() && history.some((message: any) => message.role === "user")) {
     history.unshift({ role: "user", content: `Email subject (customer text): ${body.emailSubject.slice(0, 500)}` });
   }
+  const lastUser = String([...history].reverse().find((message: any) => message?.role === "user")?.content || "");
+  const deliveryQuotePreflight = preflightGafferDeliveryQuote(body, history, lastUser);
+  if (deliveryQuotePreflight && "reply" in deliveryQuotePreflight) {
+    return { reply: deliveryQuotePreflight.reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
+  if (!process.env.OPENROUTER_API_KEY && !deliveryQuotePreflight) return { reply: body?.channel === "email" ? "The assistant isn't configured yet." : "The assistant isn't configured yet. Please try again shortly, or [open the contact form](/contact).", cards: [], suggestions: body?.channel === "email" ? [] : ["Try again"], booking: null, resolvedInquiry: false, ...(body?.channel === "email" ? { humanRequested: requiresUrgentHumanReview(newestUserText, !!trustedEmailContext?.booking) || explicitlyRequestsHuman(newestUserText) } : {}) };
   const ctx = await loadContext(body, trustedEmailContext);
+  if (deliveryQuotePreflight && "cart" in deliveryQuotePreflight) {
+    try {
+      const deliveryQuote = await createGafferDeliveryQuote(ctx, deliveryQuotePreflight);
+      return { ...deliveryQuote, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+    } catch {
+      return { reply: "I couldn’t check a delivery price just now. Please try again in checkout.", cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+    }
+  }
   // camera mounts from the whole conversation
   const allUserText = history.filter((m: any) => m.role === "user").map((m: any) => String(m.content || "")).join("  \n  ");
   try {
@@ -2461,12 +2689,34 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   ctx.commercialShoot = COMMERCIAL_RE.test(allUserText);
   ctx.partnerMentioned = history.some((m: any) => m.role !== "user" && PARTNER_MENTIONED_RE.test(String(m.content || "")));
 
-  const lastUser = String([...history].reverse().find((m: any) => m.role === "user")?.content || "");
-  ctx.requestText = lastUser;
+  ctx.requestText = canCarryPriorGear ? `${lastUser}\n${priorGearRequest!.text}` : lastUser;
   ctx.singleLensRequested = /\b(?:(?:exactly|only)\s+)?one\s+(?:compatible\s+)?lens\b|\b(?:a\s+)?single\s+(?:compatible\s+)?lens\b/i.test(lastUser);
   const recentUserContext = history.filter((message: any) => message.role === "user").slice(-5)
     .map((message: any) => String(message.content || "")).join("\n");
   const cancellationBooking = selectGafferRenterBooking(ctx.renterBookings, history);
+  const handoverClarification = gafferHandoverClarificationKind(history);
+  if (handoverClarification && !cancellationBooking) {
+    const reply = ctx.renterBookings.length > 1
+      ? "Which rental is this for? Please share its booking reference or current pickup date. Nothing has changed yet."
+      : "Open your rental chat to request that change so we can check the right booking. Nothing has changed yet.";
+    return { reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
+  if (handoverClarification && cancellationBooking) {
+    const status = cancellationBooking.status;
+    const activePickup = status === "active" && handoverClarification === "pickup";
+    const requestEligible = cancellationBooking.stockReviewPending !== true &&
+      cancellationBooking.verificationLateApprovalBlocked !== true &&
+      (status === "confirmed" || (status === "active" && handoverClarification === "return"));
+    const rentalId = typeof cancellationBooking._id === "string" ? cancellationBooking._id : undefined;
+    const change = handoverClarification === "delivery" ? "delivery timing" : `${handoverClarification} time`;
+    let reply: string;
+    if (activePickup) reply = "The rental has already started, so the pickup time can’t be changed.";
+    else if (requestEligible) reply = `To request a different ${change}, open your rental chat and tell us which items it applies to. The team needs to check availability and approve the change.`;
+    else if (status === "active" || status === "confirmed") reply = `Open the rental chat so the team can check whether the ${change} can be changed.`;
+    else reply = `I can help with the ${change} once the rental is confirmed. Open the rental chat to check the current status.`;
+    const link = rentalId ? `\n\n[Open this rental conversation](https://dbcinemarentals.com${accountAccessDestination(rentalId, "chat")})` : "";
+    return { reply: `${reply} Nothing has changed yet.${link}`, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+  }
   const contentsQuestion = body?.channel === "email" ? gafferBookedKitQuestion(lastUser) : null;
   if (contentsQuestion && cancellationBooking && Array.isArray(cancellationBooking.lineItems)) {
     const items = cancellationBooking.lineItems.slice(0, 12);
@@ -2497,42 +2747,84 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
   const stockReviewBooking = cancellationBooking ?? (emailVerificationBooking && !priorRentalConflict && selectGafferRenterBooking([emailVerificationBooking], [{ role: "user", content: `My rental: ${lastUser}` }]) ? emailVerificationBooking : null);
   const stockReviewReply = stockReviewRecovery(lastUser, stockReviewBooking?.stockReviewPending);
   if (stockReviewReply) return { reply: stockReviewReply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
-  if (body?.channel === "email" && cancellationBooking?.pendingLateOffer &&
+  if (body?.channel === "email" && (cancellationBooking?.pendingLateOffer || cancellationBooking?.extensionNeedsReview) &&
       !explicitlyRequestsHuman(lastUser) && !requiresUrgentHumanReview(lastUser, true) && parseRentalExtensionIntent(lastUser).requested &&
       !/\b(?:refund\w*|cancel\w*|disput\w*|chargeback\w*|fraud\w*|threat\w*|injur\w*|abus\w*|harm\w*|suicid\w*|unsafe|safety|safeguard\w*|call me)\b/i.test(lastUser)) {
-    const reply = cancellationBooking.pendingLateOffer.awaitingRenterAcceptance
+    const reply = cancellationBooking.extensionNeedsReview
+      ? "The team needs to check the existing extension records. This email does not change your rental dates. Follow the return times in your rental until an update is confirmed."
+      : cancellationBooking.pendingLateOffer?.awaitingRenterAcceptance
       ? "The team has sent a late-return offer in your rental conversation. Please review it there; your rental dates have not changed, and any required payment must complete."
       : "There is an earlier late-return offer for this rental. The team can confirm its current status; your rental dates have not changed unless the update is completed.";
-    return { reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+    const rentalId = typeof cancellationBooking._id === "string" ? cancellationBooking._id : undefined;
+    const chatLink = rentalId
+      ? `\n\n[Open this rental conversation](https://dbcinemarentals.com${accountAccessDestination(rentalId, "chat")})`
+      : "";
+    return { reply: reply + chatLink, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
   }
-  const documentCheck = requestedPersonalDocumentCheck(lastUser);
-  if (documentCheck && !explicitlyRequestsHuman(lastUser) && !/\b(?:refund\w*|cancel\w*|disput\w*|chargeback\w*|fraud\w*|threat\w*|injur\w*|abus\w*|harm\w*|suicid\w*|unsafe|safety|safeguard\w*|call me)\b/i.test(lastUser)) {
+  const documentClarification = "Which rental is this for? Please share its item name or pickup date so I can check the right record.";
+  const documentQuestion = gafferRentalClarificationQuestion(history, documentClarification) ?? lastUser;
+  const documentCheck = requestedPersonalDocumentCheck(documentQuestion);
+  if (documentCheck && !explicitlyRequestsHuman(documentQuestion) && !explicitlyRequestsHuman(lastUser) &&
+      !/\b(?:refund\w*|cancel\w*|disput\w*|chargeback\w*|fraud\w*|threat\w*|injur\w*|abus\w*|harm\w*|suicid\w*|unsafe|safety|safeguard\w*|call me)\b/i.test(`${documentQuestion}\n${lastUser}`)) {
     const reply = cancellationBooking
-      ? personalDocumentCheckReply(documentCheck, cancellationBooking.verificationChecks, cancellationBooking.idVerificationSource)
+      ? cancellationBooking.diditProviderPendingRevision != null
+        ? "The latest verification result is being checked, so I can’t confirm the document check yet. Please don’t send ID in chat."
+        : personalDocumentCheckReply(documentCheck, cancellationBooking.verificationChecks, cancellationBooking.idVerificationSource)
       : ctx.renterBookings.length > 0
-        ? "Which rental is this for? Please share its item name or pickup date so I can check the right record."
+        ? documentClarification
         : "I can't see a matching rental record. Please open your rental chat or contact the team so they can check.";
-    return { reply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+    const rentalId = cancellationBooking?._id;
+    const verificationLink = typeof rentalId === "string"
+      ? `\n\n[Open this rental's verification page](https://dbcinemarentals.com${accountAccessDestination(rentalId, "verification")})`
+      : "";
+    return { reply: reply + verificationLink, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
   }
   const verificationMessage = verificationFollowUpMessage(history);
   const verificationBookingContext = [{ role: "user", content: `My rental: ${verificationMessage}` }];
   if (emailVerificationBooking && !priorRentalConflict && selectGafferRenterBooking([emailVerificationBooking], verificationBookingContext)) {
-    const verificationReply = verificationRecovery(verificationMessage, {
+    const verification: Parameters<typeof verificationRecovery>[1] = {
       status: typeof emailVerificationBooking.idVerifyStatus === "string" ? emailVerificationBooking.idVerifyStatus : null,
       expired: typeof emailVerificationBooking.verificationExpiredForRental === "boolean" ? emailVerificationBooking.verificationExpiredForRental : typeof emailVerificationBooking.verificationExpiresAt !== "number" || emailVerificationBooking.verificationExpiresAt <= Date.now(),
       pickupIssue: emailVerificationBooking.verificationPickupIssue === "expires" || emailVerificationBooking.verificationPickupIssue === "unknown" ? emailVerificationBooking.verificationPickupIssue : null,
       lateApprovalBlocked: emailVerificationBooking.verificationLateApprovalBlocked === true,
+      windowClosed: emailVerificationBooking.verificationWindowClosed === true,
+      reason: typeof emailVerificationBooking.verificationFailureReason === "string" ? emailVerificationBooking.verificationFailureReason : null,
+      retryAvailable: emailVerificationBooking.verificationRetryAvailable === true,
+      providerPending: emailVerificationBooking.diditProviderPendingRevision != null,
       source: typeof emailVerificationBooking.idVerificationSource === "string" ? emailVerificationBooking.idVerificationSource : null,
       approvalProven: emailVerificationBooking.verificationApprovalProven === true,
       checks: emailVerificationBooking.verificationChecks && typeof emailVerificationBooking.verificationChecks === "object" ? emailVerificationBooking.verificationChecks as Record<string, string> : null,
-    });
-    if (verificationReply) return { reply: verificationReply, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+    };
+    const verificationReply = verificationRecovery(verificationMessage, verification);
+    if (verificationReply) {
+      const rentalId = emailVerificationBooking._id;
+      const needsTeam = verification.windowClosed || verification.lateApprovalBlocked ||
+        verification.status === "rejected" && !verification.retryAvailable;
+      const openVerification = !verification.providerPending && (verification.retryAvailable ||
+        gafferVerificationNeedsRenewal(verification) || expiredVerificationLinkRequest(verificationMessage));
+      const verificationLink = typeof rentalId !== "string" ? ""
+        : needsTeam
+          ? `\n\n[Message the team about this rental](https://dbcinemarentals.com${accountAccessDestination(rentalId, "chat")})`
+          : openVerification
+            ? `\n\n[Open this rental's verification page](https://dbcinemarentals.com${accountAccessDestination(rentalId, "verification")})`
+            : "";
+      return { reply: verificationReply + verificationLink, cards: [], suggestions: [], booking: null, resolvedInquiry: false };
+    }
   }
+  if (body?.channel === "email" && expiredVerificationLinkRequest(verificationMessage)) return {
+    reply: "Sign in with the email you used at checkout, open your rental, and select Verification. You can check the current status and restart there if prompted. Please don’t send ID by email or in chat.\n\n[Sign in to DB Cinema](https://dbcinemarentals.com/account)",
+    cards: [], suggestions: [], booking: null, resolvedInquiry: false,
+  };
   const handoverApprovedForCurrentRental = !!cancellationBooking?.handoverDetails &&
     ["confirmed", "active"].includes(String(cancellationBooking.status ?? "").toLowerCase()) &&
     typeof cancellationBooking.paidConfirmedAt === "number" &&
     Number.isSafeInteger(cancellationBooking.paidConfirmedAt) && cancellationBooking.paidConfirmedAt > 0;
-  const cancellationReply = cancellationEligibilityRecovery(lastUser, cancellationBooking ? {
+  const clarifiedCancellation = gafferRentalClarificationQuestion(history, cancellationRentalClarification);
+  const cancellationQuestion = clarifiedCancellation &&
+    cancellationEligibilityRecovery(clarifiedCancellation, null, 2) === cancellationRentalClarification
+      ? clarifiedCancellation
+      : lastUser;
+  const cancellationReply = cancellationEligibilityRecovery(cancellationQuestion, cancellationBooking ? {
     stage: typeof cancellationBooking.status === "string" ? cancellationBooking.status : undefined,
     verification: {
       status: typeof cancellationBooking.idVerifyStatus === "string" ? cancellationBooking.idVerifyStatus : undefined,
@@ -2540,6 +2832,7 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
         ? false
         : typeof cancellationBooking.verificationExpiresAt !== "number" || cancellationBooking.verificationExpiresAt <= Date.now(),
       lateApprovalBlocked: cancellationBooking.verificationLateApprovalBlocked === true,
+      providerPending: cancellationBooking.diditProviderPendingRevision != null,
     },
     cancellation: {
       termsVersion: typeof cancellationBooking.cancellation?.termsVersion === "string" ? cancellationBooking.cancellation.termsVersion : undefined,
@@ -2552,12 +2845,16 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
     },
   } : null, ctx.renterBookings.length);
   if (cancellationReply) {
+    const rentalId = cancellationBooking?._id;
+    const rentalLink = typeof rentalId === "string"
+      ? `\n\n[Open this rental conversation](https://dbcinemarentals.com${accountAccessDestination(rentalId, "chat")})`
+      : "";
     return {
-      reply: cancellationReply,
+      reply: cancellationReply + rentalLink,
       cards: [],
-      suggestions: ["Open my rental", "Ask another question"],
+      suggestions: ["Ask another question"],
       booking: ctx.activeBooking,
-      resolvedInquiry: true,
+      resolvedInquiry: cancellationReply.startsWith("Based on this rental's recorded "),
     };
   }
   ctx.allowOptionalAddOns = optionalAddOnsAllowedInConversation(history);
@@ -2873,9 +3170,13 @@ export async function handleChat(body: any, trustedEmailContext?: TrustedEmailRe
         : "I need your pickup and return times before I can confirm availability.";
     const price = unavailable ? "" : ` One listing is ${money} for ${duration}.`;
     const next = unavailable
-      ? "Would another time or date work, or should I look for another FX3 configuration?"
+      ? "Would another time or date work, or should I check another package with the same model?"
       : "Would you accept this package?";
-    reply = `The ${item} is listed as ${listing}, with a different package configuration.${contents} ${stock}${price} ${next}`;
+    const fulfilled = configurationConflictRequest.fulfilled;
+    const partial = typeof fulfilled === "number" && fulfilled > 0
+      ? `I can supply ${fulfilled} of the ${configurationConflictRequest.quantity} requested ${item}. For the rest, `
+      : "";
+    reply = `${partial}${partial ? "the" : "The"} ${item} is listed as ${listing}, with a different package configuration.${contents} ${stock}${price} ${next}`;
     if (additionalAnswer) reply += `\n\n${additionalAnswer}`;
   } else if (body?.channel !== "email" && dateOnlyQuote && !dateOnlyQuote.timed && dateOnlyQuote.complete &&
       dateOnlyQuote.availabilityWindow?.suggested && dateOnlyRequest && dateOnlyRequest.fulfilled === dateOnlyRequest.quantity &&

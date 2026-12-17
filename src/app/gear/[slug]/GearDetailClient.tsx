@@ -1,11 +1,13 @@
 "use client";
 
-import { pickRentalDates } from "@/lib/dateSelection";
+import { pickRentalDates, withinRentalDateSpan } from "@/lib/dateSelection";
+import { addDaysIso, isCalendarDate, londonCalendarMonth, londonDateIso } from "@/lib/dates";
 import { formatRate } from "@/lib/pricing";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { TouchEvent as ReactTouchEvent } from "react";
-import { useQuery } from "convex/react";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 import { api } from "@cvx/_generated/api";
 import Link from "next/link";
 import { SiteHeader } from "@/components/SiteHeader";
@@ -15,7 +17,7 @@ import {RentalContentsList} from "@/components/booking/RentalContentsList";
 import { Recommendations } from "@/components/Recommendations";
 import { useGafferFocus } from "@/components/gaffer/GafferFocus";
 import { SmartImage } from "@/components/SmartImage";
-import { addDaysIso, daysInclusive } from "@/components/booking/Calendar";
+import { daysInclusive } from "@/components/booking/Calendar";
 import { IconCheck, IconChevronLeft, IconChevronRight } from "@/components/icons";
 
 function expandUnavailable(raw: string[]): Set<string> {
@@ -71,46 +73,67 @@ function ShareButton({ title }: { title: string }) {
   );
 }
 
-export default function GearDetailClient({ slug, initialListing }: { slug: string; initialListing?: NonNullable<import("convex/server").FunctionReturnType<typeof api.catalog.getListingBySlug>> }) {
+export default function GearDetailClient({ slug, initialListing, initialReadFailed = false }: {
+  slug: string;
+  initialListing?: NonNullable<import("convex/server").FunctionReturnType<typeof api.catalog.getListingBySlug>>;
+  initialReadFailed?: boolean;
+}) {
   const { focusedId } = useGafferFocus();
-  const liveListing = useQuery(api.catalog.getListingBySlug, { slug });
+  const [readAttempt, setReadAttempt] = useState(0);
+  const { data: liveListing, failed: listingReadFailed } = useOptionalConvexQuery(api.catalog.getListingBySlug, { slug, readAttempt });
   const listing = liveListing === undefined ? initialListing : liveListing;
-  const reviewStats = useQuery(api.reviews.stats, {});
+  const listingReadTimedOut = useChatReadTimeout(liveListing === undefined && !listingReadFailed ? JSON.stringify([slug, readAttempt]) : null);
+  const listingNeedsRetry = listingReadFailed || listingReadTimedOut
+    || (initialReadFailed && readAttempt === 0 && liveListing === undefined);
+  const listingRetryPending = readAttempt > 0 && liveListing === undefined && !listingNeedsRetry;
+  const { data: reviewStats } = useOptionalConvexQuery(api.reviews.stats, {});
 
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
+  const [expiredLinkedDates, setExpiredLinkedDates] = useState(false);
   useEffect(() => {
-    const q = new URLSearchParams(window.location.search),
-      s = q.get("start"),
-      e = q.get("end");
-    const valid = (d: string | null) =>
-      !!d &&
-      /^\d{4}-\d{2}-\d{2}$/.test(d) &&
-      Number.isFinite(Date.parse(`${d}T00:00:00Z`)) &&
-      new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
-    if (
-      valid(s) &&
-      valid(e) &&
-      e! >= s! &&
-      Date.parse(e!) - Date.parse(s!) <= 365 * 86400000 &&
-      Date.parse(s!) <= Date.now() + 730 * 86400000
-    ) {
-      setStart(s);
-      setEnd(e);
-      const [y, m] = s!.split("-").map(Number);
-      setMonth(new Date(y, m - 1, 1));
+    const query = new URLSearchParams(window.location.search);
+    const from = query.get("start");
+    const to = query.get("end");
+    if (!from || !to || !isCalendarDate(from) || !isCalendarDate(to) || to < from || !withinRentalDateSpan(from, to)) return;
+    const today = londonDateIso();
+    if (from < today) {
+      setExpiredLinkedDates(true);
+      return;
     }
+    if (from > addDaysIso(today, 730)) return;
+    setStart(from);
+    setEnd(to);
+    const [year, selectedMonth] = from.split("-").map(Number);
+    setMonth(new Date(year, selectedMonth - 1, 1));
   }, []);
   const [imgIdx, setImgIdx] = useState(0);
   const galleryTouchStart = useRef<{ x: number; y: number } | null>(null);
+  const thumbnailRail = useRef<HTMLDivElement>(null);
   useEffect(() => setImgIdx(0), [slug]);
+  const activeImageIndex = Math.max(0, Math.min(imgIdx, (listing?.gallery.length ?? 0) - 1));
+  useEffect(() => {
+    const rail = thumbnailRail.current;
+    const selected = rail?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!rail || !selected) return;
+    const railBounds = rail.getBoundingClientRect();
+    const photoBounds = selected.getBoundingClientRect();
+    const inset = 4;
+    if (photoBounds.left < railBounds.left + inset) {
+      rail.scrollLeft += photoBounds.left - railBounds.left - inset;
+    } else if (photoBounds.right > railBounds.right - inset) {
+      rail.scrollLeft += photoBounds.right - railBounds.right + inset;
+    }
+  }, [activeImageIndex, listing?._id, listing?.gallery.length]);
   const bookingPanelRef = useRef<HTMLDivElement>(null);
   const [bookingActionVisible, setBookingActionVisible] = useState(false);
-  const canChooseDates = !!listing && (listing.marketingOnly || listing.bookable !== false);
-  const [month, setMonth] = useState(() => {
-    const t = new Date();
-    return new Date(t.getFullYear(), t.getMonth(), 1);
-  });
+  // Demand listings can enter the renter's kit so checkout can label them
+  // unavailable and collect demand. They never run a stock quote or create a
+  // reservation; confirmed stock keeps the normal booking path, while other
+  // non-bookable listings use the live alternatives flow.
+  const isDisplayOnly = !!listing?.displayOnly && !listing?.marketingOnly;
+  const canChooseDates = !!listing && !listingNeedsRetry && !listingRetryPending && !isDisplayOnly && (listing.marketingOnly || listing.bookable !== false);
+  const [month, setMonth] = useState(londonCalendarMonth);
 
   // The shared Gaffer launcher is fixed to the bottom of the viewport. When
   // the product date shortcut is present, move both the launcher and its chat
@@ -143,10 +166,11 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
     // Let the browser keep vertical page scrolling. Only a deliberate,
     // predominantly horizontal gesture changes the selected product photo.
     if (Math.abs(dx) < 42 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
-    setImgIdx((current) => (current + (dx < 0 ? 1 : -1) + gallery.length) % gallery.length);
+    setImgIdx((current) => (Math.min(current, gallery.length - 1) + (dx < 0 ? 1 : -1) + gallery.length) % gallery.length);
   }
 
   function pick(iso: string) {
+    setExpiredLinkedDates(false);
     const next = pickRentalDates(start, end, iso);
     setStart(next.start);
     setEnd(next.end);
@@ -170,11 +194,21 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
     return () => observer.disconnect();
   }, [canChooseDates, listing?._id]);
 
+  const listingRetry = <div className="rounded-2xl border border-white/10 bg-white/[.035] p-5 text-sm text-white/80">
+    <p role="status">{listingRetryPending ? "Checking listing…" : "Couldn’t check this listing."}</p>
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <button type="button" aria-disabled={listingRetryPending} className="btn-ghost min-h-11 px-4 aria-disabled:opacity-60" onClick={() => {
+        if (!listingRetryPending) setReadAttempt(attempt => attempt + 1);
+      }}>Retry listing</button>
+      <Link href="/contact" className="inline-flex min-h-11 items-center px-4 text-accent-400 hover:text-white">Ask about this gear</Link>
+    </div>
+  </div>;
   if (listing === undefined)
     return (
       <>
         <SiteHeader />
         <main className="mx-auto max-w-7xl px-6 py-10">
+          {listingNeedsRetry || listingRetryPending ? listingRetry : <>
           <div className="h-4 w-24 animate-pulse rounded bg-charcoal-800" />
           <div className="mt-8 grid gap-10 lg:grid-cols-2">
             <div>
@@ -184,7 +218,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
               <div className="mt-4 h-3 w-full animate-pulse rounded bg-charcoal-800" />
             </div>
             <div className="h-96 animate-pulse rounded-2xl bg-charcoal-800/60" />
-          </div>
+          </div></>}
         </main>
       </>
     );
@@ -207,7 +241,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
   const gallery = listing.gallery.length
     ? listing.gallery
     : ([listing.heroImage].filter(Boolean) as string[]);
-  const hero = gallery[Math.min(imgIdx, gallery.length - 1)] ?? null;
+  const hero = gallery[activeImageIndex] ?? null;
   const k: any = (listing as any).knowledge ?? {};
 
   function jumpToBookingPanel() {
@@ -223,7 +257,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
   return (
     <>
       <SiteHeader />
-      <main data-listing-id={listing._id} data-gaffer-focused={focusedId === listing._id || undefined} className="section-window mx-auto max-w-7xl px-4 pt-6 pb-28 sm:px-6 sm:py-10">
+      <main data-listing-id={listing._id} data-gaffer-focused={focusedId === listing._id || undefined} className="section-window mx-auto max-w-7xl px-4 pt-6 pb-[calc(4rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pt-10 sm:pb-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:py-10">
         <Link
           href="/gear"
           className="group inline-flex items-center gap-1.5 text-sm text-white/40 transition-colors hover:text-white"
@@ -254,7 +288,7 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
                 <>
                   <button
                     type="button"
-                    onClick={() => setImgIdx((imgIdx - 1 + gallery.length) % gallery.length)}
+                    onClick={() => setImgIdx((activeImageIndex - 1 + gallery.length) % gallery.length)}
                     aria-label="Previous product photo"
                     className="absolute left-2 top-1/2 z-10 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-black/55 text-white shadow-lg backdrop-blur-md transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300 lg:hidden"
                   >
@@ -262,14 +296,14 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
                   </button>
                   <button
                     type="button"
-                    onClick={() => setImgIdx((imgIdx + 1) % gallery.length)}
+                    onClick={() => setImgIdx((activeImageIndex + 1) % gallery.length)}
                     aria-label="Next product photo"
                     className="absolute right-2 top-1/2 z-10 grid h-11 w-11 -translate-y-1/2 place-items-center rounded-full border border-white/20 bg-black/55 text-white shadow-lg backdrop-blur-md transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-300 lg:hidden"
                   >
                     <IconChevronRight className="h-5 w-5" />
                   </button>
                   <span aria-live="polite" className="absolute bottom-3 right-3 z-10 rounded-full border border-white/15 bg-black/60 px-2.5 py-1 font-mono text-[10px] text-white/85 backdrop-blur-md lg:hidden">
-                    {imgIdx + 1} / {gallery.length}
+                    {activeImageIndex + 1} / {gallery.length}
                   </span>
                 </>
               )}
@@ -279,21 +313,21 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
               >
                 <span className="hud-label rounded bg-black/45 px-2 py-1">
                   {listing.category} <span className="tick">/</span>{" "}
-                  {String(Math.min(imgIdx + 1, gallery.length)).padStart(2, "0")}—
+                  {String(gallery.length ? activeImageIndex + 1 : 0).padStart(2, "0")}—
                   {String(gallery.length).padStart(2, "0")}
                 </span>
               </div>
             </div>
             {gallery.length > 1 && (
-              <div className="mt-3 flex gap-2.5 overflow-x-auto pb-2">
+              <div ref={thumbnailRail} className="mt-3 flex gap-2.5 overflow-x-auto px-1 pb-2 pt-1">
                 {gallery.map((g, i) => (
                   <button
                     key={i}
                     onClick={() => setImgIdx(i)}
                     aria-label={`Photo ${i + 1} of ${gallery.length}`}
-                    aria-pressed={i === imgIdx}
+                    aria-pressed={i === activeImageIndex}
                     className={`w-16 shrink-0 overflow-hidden rounded-lg transition-all sm:w-20 ${
-                      i === imgIdx
+                      i === activeImageIndex
                         ? "ring-2 ring-accent-400"
                         : "opacity-55 ring-1 ring-white/10 hover:opacity-90"
                     }`}
@@ -402,7 +436,8 @@ export default function GearDetailClient({ slug, initialListing }: { slug: strin
             className="page-in min-w-0 scroll-mt-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-400/60 lg:sticky lg:top-24 lg:self-start"
             style={{ animationDelay: "0.15s" }}
           >
-            {!canChooseDates ? (
+            {expiredLinkedDates && <p className="mb-3 text-sm text-white/70" role="status">The dates in this link have passed. Choose new dates below.</p>}
+            {listingNeedsRetry || listingRetryPending ? listingRetry : !canChooseDates ? (
               <GearDetailAlternatives
                 listing={listing as any}
                 start={start}

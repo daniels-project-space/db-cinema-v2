@@ -207,7 +207,7 @@ async function main() {
   });
   const start = Date.UTC(2031, 0, 1, 10);
   const returnAt = Date.UTC(2031, 0, 1, 18);
-  const makeSiteBooking = ({ id, revision = 1, status, itemId, diditStatus = 'processing', paidConfirmedAt, checkoutPaidAt, includePhysicalReservations = true }) => {
+  const makeSiteBooking = ({ id, revision = 1, status, itemId, diditStatus = 'processing', paidConfirmedAt, checkoutPaidAt, physicalReservations, includePhysicalReservations = true }) => {
     const verified = diditStatus === 'verified';
     const checkStatus = verified ? 'approved' : diditStatus === 'manual_review' ? 'review' : diditStatus;
     return {
@@ -248,7 +248,7 @@ async function main() {
       ...(Number.isFinite(paidConfirmedAt) ? { paidConfirmedAt } : {}),
       ...(Number.isFinite(checkoutPaidAt) ? { checkoutPaidAt } : {}),
       lineItems: [{ title: 'Synthetic shared stock camera', qty: 1, start, end: returnAt, units: [] }],
-      ...(includePhysicalReservations ? { physicalReservations: [{
+      ...(physicalReservations !== undefined ? { physicalReservations } : includePhysicalReservations ? { physicalReservations: [{
         rmv2ItemId: itemId,
         qty: 1,
         start,
@@ -372,15 +372,26 @@ async function main() {
       const rejected = await syncBooking(makeSiteBooking({ id: bookingId, revision: 2, status: 'pending_verification', itemId: pendingItem, diditStatus: 'rejected', checkoutPaidAt, includePhysicalReservations: false }));
       assert.equal(rejected.upserted, 1);
       const terminal = (await readyManager.client.query(inspect, {})).reservations.find(row => row.hygglo_order_id === bookingId);
-      assert.equal(terminal.status, 'cancelled');
-      assert.equal(terminal.is_obsolete, true);
-      assert.equal(terminal.obsolete_reason, 'verification_failed');
-      const released = await sendRequest({ operation: 'acquire', args: {
-        requestId: 'synthetic_didit_rejection_releases_0001',
+      assert.equal(terminal.status, 'pending_review');
+      assert.equal(terminal.is_obsolete, false);
+      assert.equal(terminal.booking_status, 'pending_verification');
+      assert.equal(terminal.site_verification.status, 'rejected');
+      assert.equal(terminal.site_item_windows.length, 1, 'An omitted physical ledger preserves the last authoritative rental window');
+      const stillHeld = await sendRequest({ operation: 'acquire', args: {
+        requestId: 'synthetic_didit_rejection_keeps_stock_0001',
         items: [{ itemId: pendingItem, start, returnAt, quantity: 1 }],
       } });
-      assert.equal(released.status, 'confirmed', `Didit rejection should release stock: ${JSON.stringify(released)}`);
-      console.log('PASS terminal Didit rejection releases pending paid stock.');
+      assert.equal(stillHeld.status, 'capacity_conflict', `Didit rejection alone must not release paid pending stock: ${JSON.stringify(stillHeld)}`);
+      const emptyPendingWindows = await syncBooking(makeSiteBooking({ id: bookingId, revision: 3, status: 'pending_verification', itemId: pendingItem, diditStatus: 'rejected', checkoutPaidAt, physicalReservations: [] }));
+      assert.equal(emptyPendingWindows.upserted, 1);
+      const afterEmptyPending = (await readyManager.client.query(inspect, {})).reservations.find(row => row.hygglo_order_id === bookingId);
+      assert.equal(afterEmptyPending.status, 'pending_review');
+      assert.equal(afterEmptyPending.site_item_windows.length, 1, 'An explicit empty window set cannot release paid stock while the booking remains pending');
+      assert.equal((await sendRequest({ operation: 'acquire', args: {
+        requestId: 'synthetic_didit_empty_pending_keeps_stock_0001',
+        items: [{ itemId: pendingItem, start, returnAt, quantity: 1 }],
+      } })).status, 'capacity_conflict', 'A second renter remains blocked after an empty pending update');
+      console.log('PASS Didit rejection alone leaves paid pending stock held and visible for manual review.');
     }
   }
 
@@ -393,12 +404,13 @@ async function main() {
       requestId: `synthetic_pending_blocks_before_${bookingStatus}_0001`,
       items: [{ itemId: pendingItem, start, returnAt, quantity: 1 }],
     } }), { status: 'capacity_conflict' });
-    const terminal = await syncBooking(makeSiteBooking({ id: bookingId, revision: 2, status: bookingStatus, itemId: pendingItem, diditStatus: 'processing', checkoutPaidAt, includePhysicalReservations: false }));
+    const terminal = await syncBooking(makeSiteBooking({ id: bookingId, revision: 2, status: bookingStatus, itemId: pendingItem, diditStatus: 'processing', checkoutPaidAt, physicalReservations: [] }));
     assert.equal(terminal.upserted, 1);
     const terminalRow = (await readyManager.client.query(inspect, {})).reservations.find(row => row.hygglo_order_id === bookingId);
     assert.equal(terminalRow.status, 'cancelled');
     assert.equal(terminalRow.is_obsolete, true);
     assert.equal(terminalRow.booking_status, 'cancelled');
+    assert.deepEqual(terminalRow.site_item_windows, [], 'An authoritative cancellation can explicitly clear the persisted rental windows');
     const released = await sendRequest({ operation: 'acquire', args: {
       requestId: `synthetic_didit_${bookingStatus}_releases_0001`,
       items: [{ itemId: pendingItem, start, returnAt, quantity: 1 }],

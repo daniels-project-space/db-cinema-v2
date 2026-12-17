@@ -1,20 +1,17 @@
-export const TRAFALGAR_PICKUP_ADDRESS = "The Grand Building, Trafalgar Square, London, WC2N 5EJ";
-export const TRAFALGAR_PICKUP_INSTRUCTIONS = "Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square.";
 // Public checkout and signed pre-verification particulars disclose the area
 // only. The exact address/instructions stay behind the paid + verified +
 // confirmed handover gate.
 export const TRAFALGAR_PICKUP_AREA = "Trafalgar Square";
-export const LEO_SUPPORT_PHONE = "+44 7933 019849";
-const PROTECTED_PICKUP_PHONE = /(?<!\d)(?:(?:\+?44|0044)[\s().-]*(?:\(0\)|0)?|0)?[\s().-]*7[\s().-]*9[\s().-]*3[\s().-]*3[\s().-]*0[\s().-]*1[\s().-]*9[\s().-]*8[\s().-]*4[\s().-]*9(?!\d)/i;
 type HandoverBooking = { fulfilment?: unknown; deliveryLegs?: unknown; address?: unknown };
+
+// Browser-side transcript redaction must not contain the private pickup
+// address, landmark or team phone as literals. Server code passes approved
+// handover details dynamically after checking the booking gates.
+const UK_PHONE_LIKE = /(?<!\d)(?:(?:\+?44|0044)[\s().-]*(?:\(0\)[\s().-]*)?|0[\s().-]*)?7(?:[\s().-]*\d){9}(?!\d)/i;
+const UK_POSTCODE_LIKE = /\b(?:[A-Z][\s.-]*){1,2}\d[\s.-]*[A-Z\d]?[\s.-]*\d[\s.-]*(?:[A-Z][\s.-]*){2}\b/gi;
 
 export function rentalUsesTrafalgarMeetingPoint(booking?: HandoverBooking | null): boolean {
   return booking?.fulfilment === "pickup" || booking?.fulfilment === "delivery" && booking.deliveryLegs === "one_way";
-}
-
-export function isProtectedPickupPhone(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  return PROTECTED_PICKUP_PHONE.test(value);
 }
 
 export function redactPrivateDeliveryAddress(value: unknown, address: unknown): string {
@@ -50,19 +47,37 @@ export function redactPickupDisclosureText(value: unknown, privateAddress?: unkn
       decoded = decoded.replace(/\+/g, " ");
       const address = typeof privateAddress === "string" ? privateAddress.trim() : "";
       const containsPrivateAddress = address.length > 0 && decoded.toLowerCase().includes(address.toLowerCase());
-      return containsPrivateAddress || /\b(?:the[\s,.-]+)?grand[\s,.-]+(?:building|bldg)\b|\bwaterstone['’]?s\b|\bw[\s,.-]*c[\s,.-]*2[\s,.-]*n[\s,.-]*5[\s,.-]*e[\s,.-]*j\b/i.test(decoded) || !preserveClearedDelivery && PROTECTED_PICKUP_PHONE.test(decoded)
+      let containsNamedPlaceSearch = false;
+      try {
+        const parsed = new URL(decoded);
+        for (const [key, queryValue] of parsed.searchParams) {
+          if (/^(?:q|query|search|destination|daddr|address|location|place)$/i.test(key) && /\b[A-Z][a-z]{3,}\b/.test(queryValue)) containsNamedPlaceSearch = true;
+        }
+      } catch { /* malformed links are handled as plain text below */ }
+      const containsPostcode = new RegExp(UK_POSTCODE_LIKE.source, "i").test(decoded);
+      return containsPrivateAddress || containsNamedPlaceSearch || containsPostcode || /\/maps(?:[/?#]|$)|\b(?:pickup|collection|return)\b.{0,50}\b(?:address|postcode|directions?)\b/i.test(decoded) || !preserveClearedDelivery && UK_PHONE_LIKE.test(decoded)
         ? preserveClearedDelivery ? deliveryDetails : "[Pickup details hidden until the rental is ready]" : url;
     });
+  safe = safe.replace(/\s*Location:\s*[^\n]*/gi,
+    preserveClearedDelivery ? ` ${deliveryDetails}` : " Exact pickup details will appear after payment, verification and booking confirmation.");
   if (!preserveClearedDelivery) safe = safe
-    .replace(/\s*Location:\s*[^\n]*/gi, " Exact pickup details will appear after payment, verification and booking confirmation.")
-    .replace(/(?:pickup|return|delivery|collection|meeting)\s+(?:address|location|point|instructions?)\s*:\s*[^\n\r]+/gi, "[Exact handover details hidden until the rental is ready]")
-    .replace(new RegExp(PROTECTED_PICKUP_PHONE.source, "gi"), "[Support number hidden until the rental is ready]");
+    .replace(new RegExp(UK_PHONE_LIKE.source, "gi"), "[Support number hidden until the rental is ready]")
+    .replace(UK_POSTCODE_LIKE, "[Exact postcode hidden until the rental is ready]");
+  else safe = safe.split(/\r?\n/).map((line) => /^\s*delivery\s+(?:address|location)\s*:/i.test(line) ? line
+    : line.replace(new RegExp(UK_POSTCODE_LIKE.source, "gi"), deliveryDetails)).join("\n");
+  safe = safe.replace(/(?:pickup|return|collection|meeting)\s+(?:address|location|point|instructions?)\s*:\s*[^\n\r]+/gi,
+    preserveClearedDelivery ? deliveryDetails : "[Exact handover details hidden until the rental is ready]");
+  if (!preserveClearedDelivery) safe = safe.replace(/delivery\s+(?:address|location|point|instructions?)\s*:\s*[^\n\r]+/gi, "[Exact handover details hidden until the rental is ready]");
   safe = safe
     .replace(/https?:\/\/(?:www\.google\.(?:com|co\.uk)\/maps(?:[/?#][^\s)]*)?|maps\.google\.(?:com|co\.uk)(?:[/?#][^\s)]*)?|maps\.app\.goo\.gl\/[^\s)]+|goo\.gl\/maps\/[^\s)]+|maps\.apple\.com(?:[/?#][^\s)]*)?|(?:www\.)?openstreetmap\.org(?:[/?#][^\s)]*)?)/gi, preserveClearedDelivery ? deliveryDetails : "[Pickup directions hidden until the rental is ready]")
-    .replace(/(?:please\s+)?meet(?:ing)?\s+(?:us\s+)?(?:at|outside)\s+(?:the\s+)?waterstone['’]?s[^.!?\n]*(?:[.!?]?)/gi, preserveClearedDelivery ? deliveryDetails : "[Exact meeting instructions hidden until the rental is ready]")
-    .replace(/\bwaterstone['’]?s\b/gi, preserveClearedDelivery ? deliveryDetails : "[Exact meeting landmark hidden until the rental is ready]")
-    .replace(/\b(?:the[\s,.-]+)?grand[\s,.-]+(?:building|bldg)\b\.?/gi, preserveClearedDelivery ? deliveryDetails : "[Exact pickup address hidden until the rental is ready]")
-    .replace(/\bw[\s,.-]*c[\s,.-]*2[\s,.-]*n[\s,.-]*5[\s,.-]*e[\s,.-]*j\b/gi, preserveClearedDelivery ? deliveryDetails : "[Exact postcode hidden until the rental is ready]");
+    .replace(/(?:please\s+)?meet(?:ing)?\s+(?:us\s+)?outside\s+[^.!?\n]*(?:[.!?]?)/gi, preserveClearedDelivery ? deliveryDetails : "[Exact meeting instructions hidden until the rental is ready]")
+    .replace(/\b(?:meet|collect|pickup|return)\s+(?:us\s+)?at\s+((?:the\s+)?[A-Z][A-Za-z'’]*(?:\s+[A-Z][A-Za-z'’]*){0,3})\b[^.!?\n]*/gi, (match, destination: string) => {
+      if (destination.trim().replace(/^the\s+/i, "").toLowerCase() === TRAFALGAR_PICKUP_AREA.toLowerCase()) return match;
+      return preserveClearedDelivery ? deliveryDetails : "[Exact meeting instructions hidden until the rental is ready]";
+    })
+    .replace(/\b(?:landmark|meeting point)\s*(?:is|:)\s*[^.!?\n]+/gi, preserveClearedDelivery ? deliveryDetails : "[Exact pickup landmark hidden until the rental is ready]")
+    .replace(/\b(?:the\s+)?[A-Z][\w'’]*(?:(?:\s+|-)[A-Z][\w'’]*){0,3}(?:\s+|-)(?:building|bldg|tower|bookstore|bookshop|hotel|entrance)\b/gi, preserveClearedDelivery ? deliveryDetails : "[Exact pickup landmark hidden until the rental is ready]")
+    .replace(/(\[(?:See current delivery details|Exact pickup landmark|Exact postcode|Exact handover details)[^\]]*\]\.?\s*)[A-Z][A-Za-z'’-]{3,}\.(?=\s*(?:Call|Phone|Tel\b))/gi, "$1");
   for (const address of [privateAddress]) {
     if (typeof address !== "string" || !address.trim()) continue;
     const pattern = address.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
@@ -76,10 +91,4 @@ export function redactRenterHandoverText(value: unknown, booking: HandoverBookin
   const privateAddress = audience === "assistant" && booking?.fulfilment === "delivery" ? booking.address : null;
   const safe = redactPrivateDeliveryAddress(value, privateAddress);
   return rentalUsesTrafalgarMeetingPoint(booking) ? safe : redactPickupDisclosureText(safe, privateAddress, true);
-}
-
-export function pickupMapAvailable(address: unknown): boolean {
-  if (typeof address !== "string") return false;
-  const normalized = address.toLowerCase().replace(/\s+/g, " ");
-  return normalized.includes("grand building") && normalized.includes("trafalgar square") && /\bwc2n\s*5ej\b/i.test(normalized);
 }

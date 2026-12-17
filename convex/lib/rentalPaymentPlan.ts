@@ -23,6 +23,35 @@ function validate(payments: PaymentBalance[]) {
     seen.add(p.paymentIntentId);
   }
 }
+
+/** Admin cancellation can split only captured rental value; refundable security is always returned separately. */
+export function adminCancellationPaymentPlan(
+  choice:"refund"|"credit"|"split"|"no_refund",
+  payments:PaymentBalance[],
+  restoredCreditPence:number,
+  requestedRefundPence?:number,
+  requestedCreditPence?:number,
+) {
+  validate(payments);
+  if(!Number.isSafeInteger(restoredCreditPence)||restoredCreditPence<0||
+    requestedRefundPence!==undefined&&(!Number.isSafeInteger(requestedRefundPence)||requestedRefundPence<0)||
+    requestedCreditPence!==undefined&&(!Number.isSafeInteger(requestedCreditPence)||requestedCreditPence<0))throw Error("Invalid admin cancellation amount.");
+  if(choice==="refund"&&requestedCreditPence!==undefined||choice==="credit"&&requestedRefundPence!==undefined||choice==="split"&&(requestedRefundPence===undefined||requestedCreditPence===undefined)||choice==="no_refund"&&(requestedRefundPence!==undefined||requestedCreditPence!==undefined))throw Error("Settlement amounts do not match the selected choice.");
+  const securityAllocations=payments.map(p=>({paymentIntentId:p.paymentIntentId,amountPence:Math.min(p.availablePence,p.securityPence)})).filter(a=>a.amountPence>0);
+  const securityPence=securityAllocations.reduce((sum,a)=>sum+a.amountPence,0);
+  const rentalAvailablePence=payments.reduce((sum,p)=>sum+Math.max(0,p.availablePence-Math.min(p.availablePence,p.securityPence)),0);
+  const rentalRefundPence=choice==="credit"||choice==="no_refund"?0:requestedRefundPence??rentalAvailablePence;
+  const cashCreditPence=choice==="refund"||choice==="no_refund"?0:requestedCreditPence??rentalAvailablePence;
+  if(rentalRefundPence+cashCreditPence>rentalAvailablePence)throw Error("Card refund and account credit exceed the captured rental balance after refundable security.");
+  if(choice==="split"&&(rentalRefundPence<=0||cashCreditPence<=0))throw Error("A split settlement needs both a card refund and account credit.");
+  if(choice==="refund"&&requestedRefundPence===0&&rentalAvailablePence>0||choice==="credit"&&requestedCreditPence===0&&rentalAvailablePence>0)throw Error("Choose a positive amount or use the signed-terms cancellation path for no rental refund.");
+  const rentalAllocations=rentalRefundPence>0?rentalRefundPlan(payments,rentalRefundPence):[];
+  const combined=new Map<string,number>();
+  for(const a of [...securityAllocations,...rentalAllocations])combined.set(a.paymentIntentId,(combined.get(a.paymentIntentId)??0)+a.amountPence);
+  const allocations=[...combined].map(([paymentIntentId,amountPence])=>({paymentIntentId,amountPence}));
+  if(allocations.some(a=>a.amountPence>payments.find(p=>p.paymentIntentId===a.paymentIntentId)!.availablePence))throw Error("A cancellation refund exceeds the verified amount captured on its payment.");
+  return {allocations,securityRefundPence:securityPence,rentalRefundPence,refundPence:securityPence+rentalRefundPence,cashCreditPence,creditPence:cashCreditPence+restoredCreditPence,rentalAvailablePence};
+}
 export function rentalRefundPlan(
   payments: PaymentBalance[],
   amountPence: number,

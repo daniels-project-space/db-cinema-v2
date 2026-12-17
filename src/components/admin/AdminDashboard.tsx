@@ -10,13 +10,15 @@ import { RentalKit } from "@/components/rentals/RentalKit";
 import { rentalDate, rentalTitle } from "@/lib/rentalPresentation";
 import styles from "./AdminDashboard.module.css";
 import { formatGbp } from "@/lib/pricing";
-import { groupRentalKitPhotos } from "@/lib/rentalKit";
+import { summarizeRentalKitPhotos } from "@/lib/rentalKit";
+import { combineOperationalCalendarRentals } from "@/lib/rentalCalendar";
 
 type RentalRevenueData = Extract<FunctionReturnType<typeof api.analytics.dashboardPanels>, { authorized: true }>;
 type SignedCashData = Extract<FunctionReturnType<typeof api.analytics.verifiedCashByMonth>, { authorized: true }>;
 const receiptMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
 const receiptMonthYear = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 const signedCashMonth = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
+const handoverDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "Europe/London" });
 
 function BookingAttributedRevenue({ data }: { data: RentalRevenueData }) {
   const maximum = Math.max(1, ...data.months.map(month => month.cashPence));
@@ -157,10 +159,10 @@ function RentalRevenue({ data, signedCash }: { data: RentalRevenueData; signedCa
   </div>;
 }
 
-export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onCalendar, onMessages, onReports, onInventory }: {
+export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onCalendar, onMessages, onReviewQueue, onReports, onInventory }: {
   token: string; unread: number; alerts: number;
-  onRental: (id: string) => void; onRentals: () => void; onCalendar: () => void;
-  onMessages: () => void; onReports: () => void;
+  onRental: (id: string) => void; onRentals: () => void; onCalendar: (monthStart?: number) => void;
+  onMessages: () => void; onReviewQueue?: () => void; onReports: () => void;
   onInventory?: () => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
@@ -181,36 +183,44 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
     { key: "active", title: "Current rentals", description: "Collected equipment stays here until its return is recorded.", rows: summary.ongoing, empty: "No equipment is currently marked on hire." },
     { key: "verification", title: "Verification follow-up", description: "Confirmed rentals needing identity, address or drone document review.", rows: pendingVerification, empty: "No confirmed rentals are awaiting document verification." },
   ];
+  const operationalCalendarRentals = combineOperationalCalendarRentals(
+    summary.ongoing,
+    summary.awaitingCollection,
+    paidPendingVerification,
+  );
   return <section className={styles.dashboard} aria-label="Rental operations">
     <div className={styles.metrics}>
-      <button onClick={onRentals}><span>Active rentals</span><strong>{summary.ongoing.length}</strong><small>{summary.overdueCount ? `${summary.overdueCount} past an agreed return time` : "Recorded as on hire"}</small></button>
-      <button onClick={onRentals}><span>Confirmed rentals</span><strong>{summary.awaitingCollection.length}</strong><small>Awaiting collection or delivery</small></button>
-      <button onClick={onRentals}><span>Items out</span><strong>{summary.itemsOut ?? "—"}</strong><small>Units across equipment on hire</small></button>
-      <button onClick={onRentals}><span>Paid · not confirmed</span><strong>{paidPendingVerification.length}</strong><small>Verification or availability still pending</small></button>
-      <button onClick={onRentals}><span>Verification follow-up</span><strong>{pendingVerification.length}</strong><small>Confirmed rentals needing document checks</small></button>
-      <button onClick={onRentals}><span>Overdue returns</span><strong>{summary.overdueCount}</strong><small>Against agreed London return times</small></button>
+      <article><span>Active rentals</span><strong>{summary.ongoing.length}</strong><small>{summary.overdueCount ? `${summary.overdueCount} past an agreed return time` : "Recorded as on hire"}</small></article>
+      <article><span>Confirmed rentals</span><strong>{summary.awaitingCollection.length}</strong><small>Awaiting collection or delivery</small></article>
+      <article><span>Items out</span><strong>{summary.itemsOut ?? "—"}</strong><small>Units across equipment on hire</small></article>
+      <article><span>Paid · not confirmed</span><strong>{paidPendingVerification.length}</strong><small>Verification or availability still pending</small></article>
+      <article><span>Verification follow-up</span><strong>{pendingVerification.length}</strong><small>Confirmed rentals needing document checks</small></article>
+      <article><span>Overdue returns</span><strong>{summary.overdueCount}</strong><small>Against agreed London return times</small></article>
     </div>
     <div className={styles.columns}><div className={styles.primary}>
       {groups.map(group => <section key={group.key} className={styles.panel} aria-label={group.title}>
         <header><div><h2>{group.title}<span>{group.rows.length}</span></h2><p>{group.description}</p></div><button onClick={onRentals}>View rentals →</button></header>
         {group.rows.length === 0 ? <p className={styles.empty}>{group.empty}</p> : <div className={styles.list}>
-          {group.rows.slice(0, 4).map(rental => <article key={rental._id} className={styles.rental}>
+          {group.rows.slice(0, 4).map(rental => {
+            const kitSummary = summarizeRentalKitPhotos(rental.kit);
+            return <article key={rental._id} className={styles.rental}>
             <div className={styles.rentalPhotos} aria-label="Equipment in this rental">
-              {groupRentalKitPhotos(rental.kit).map((item, index) => <div key={index} className={styles.rentalPhoto} title={item.title}><SmartImage fit="contain" src={item.heroImage} fallbackSources={item.imageSources} alt={item.title} className={styles.rentalPhotoImage}/>{(item.qty ?? 1) > 1 && <span>×{item.qty}</span>}</div>)}
+              {kitSummary.photos.map((item, index) => <div key={index} className={styles.rentalPhoto} title={item.title}><SmartImage fit="contain" src={item.heroImage} fallbackSources={item.imageSources} alt={item.title} className={styles.rentalPhotoImage}/>{(item.qty ?? 1) > 1 && <span>×{item.qty}</span>}</div>)}
             </div>
             <div className={styles.rentalSummary}>
-              <div className={styles.kitSummary}><h3 title={rental.kit[0]?.title ?? rental.items}>{rentalTitle(rental.kit[0]?.title ?? rental.items ?? "Rental kit")}</h3><span className={styles.source}>DB Cinema Web</span><p>{rental.start != null && rental.end != null ? rentalDate(rental.start, rental.end) : "Dates need review"}</p><small>{rental.kit.reduce((total,line)=>total+line.qty,0)} {rental.kit.reduce((total,line)=>total+line.qty,0)===1?"unit":"units"} · {rental.kit.length} {rental.kit.length===1?"listing":"listings"}</small></div>
-              <div className={styles.customer}><h4>{rental.customerName || rental.guestEmail}</h4><p>{rental.guestEmail}</p><span className={rental.overdue || rental.deadlineNeedsReview || rental.verificationConfirmationIssue ? styles.warning : styles.status}>{rental.deadlineNeedsReview ? "Check return time" : rental.overdue ? "Return overdue" : group.key === "active" ? "On hire" : group.key === "unconfirmed" ? rental.verificationConfirmationIssue === "manager_capacity_conflict" ? "Manager stock conflict · not confirmed" : rental.verificationConfirmationIssue === "inventory_unavailable" ? "Stock review · not confirmed" : rental.verificationConfirmationIssue === "rental_window_expired" ? "Dates passed · update required" : rental.verificationConfirmationIssue ? "Confirmation needs attention" : rental.verification === "verified" ? "Didit approved · finalizing" : "Verification pending · not confirmed" : "Needs verification"}</span></div>
+              <div className={styles.kitSummary}><h3 title={rental.kit[0]?.title ?? rental.items}>{rentalTitle(rental.kit[0]?.title ?? rental.items ?? "Rental kit")}</h3><span className={styles.source}>DB Cinema Web</span><p>{rental.start != null && rental.end != null ? rentalDate(rental.start, rental.end) : "Dates need review"}</p><small>{kitSummary.unitCount} {kitSummary.unitCount===1?"unit":"units"} · {kitSummary.listingCount} {kitSummary.listingCount===1?"listing":"listings"}</small></div>
+              <div className={styles.customer}><h4>{rental.customerName || rental.guestEmail}</h4><p>{rental.guestEmail}</p><span className={rental.overdue || rental.deadlineNeedsReview || rental.stockReviewPending || rental.verificationConfirmationIssue ? styles.warning : styles.status}>{rental.deadlineNeedsReview ? "Check return time" : rental.overdue ? "Return overdue" : group.key === "active" ? "On hire" : group.key === "unconfirmed" ? rental.verificationConfirmationIssue === "manager_capacity_conflict" ? "Manager stock conflict · not confirmed" : rental.stockReviewPending || rental.verificationConfirmationIssue === "inventory_unavailable" ? "Stock review · not confirmed" : rental.verificationConfirmationIssue === "rental_window_expired" ? "Dates passed · update required" : rental.verificationConfirmationIssue ? "Confirmation needs attention" : rental.verification === "verified" ? "Didit approved · finalizing" : "Verification pending · not confirmed" : "Needs verification"}</span>{rental.unrecordedPickupUnits > 0 && <span className={styles.warning}>{rental.unrecordedPickupUnits} {rental.unrecordedPickupUnits === 1 ? "unit" : "units"} without a pickup record</span>}</div>
             </div>
-            <div className={styles.rentalActions}><details className={styles.kitDetails}><summary>Equipment & handover details <span>+</span></summary><RentalKit items={rental.kit} compact /><p>{rental.fulfilment === "delivery" ? "Delivery" : "Collection"}{rental.pickupTime ? ` · ${rental.pickupTime}` : " · time to confirm"}{rental.returnTime ? ` · latest return ${rental.returnTime}` : " · return time to confirm"}</p></details>
+            <div className={styles.rentalActions}><details className={styles.kitDetails}><summary>Equipment & handover details <span>+</span></summary><RentalKit items={rental.kit} compact /><p>{rental.fulfilment === "delivery" ? "Delivery" : "Collection"}{rental.pickupTime ? ` · ${rental.pickupTime}` : " · time to confirm"}</p><p>{rental.returnTime && rental.returnDay != null ? `Latest return · ${handoverDate.format(rental.returnDay)} · ${rental.returnTime} London time` : "Return time to confirm"}</p></details>
             <footer><span>{rental.fulfilment === "delivery" ? "Delivery" : "Collection"} · {rental.pickupTime ?? "Time to confirm"}</span><button onClick={() => onRental(rental._id)}>Manage rental →</button></footer></div>
-          </article>)}
+            </article>;
+          })}
           {group.rows.length > 4 && <button className={styles.more} onClick={onRentals}>View all {group.rows.length} {group.key === "active" ? "active" : group.key === "unconfirmed" ? "paid unconfirmed" : "verification follow-up"} rentals →</button>}
         </div>}
       </section>)}
       {summary.paidPendingVerificationTruncated && <p role="status" className={styles.panelNote}>Showing the 100 most recent paid rentals awaiting confirmation. Open Rentals to search earlier cases.</p>}
     </div><aside className={styles.secondary}>
-      {[...summary.ongoing,...summary.awaitingCollection].every(row=>Array.isArray(row.calendarLines)) ? <OperationsCalendar rentals={[...summary.ongoing,...summary.awaitingCollection]} onRental={onRental} onCalendar={onCalendar}/> : <section className={styles.panel}><h2>Rental calendar</h2><p className={styles.empty}>The calendar data is temporarily unavailable.</p><button className={styles.more} onClick={onCalendar}>Open calendar →</button></section>}
+      {operationalCalendarRentals.every(row=>Array.isArray(row.calendarLines)) ? <OperationsCalendar rentals={operationalCalendarRentals} onRental={onRental} onCalendar={onCalendar}/> : <section className={styles.panel}><h2>Rental calendar</h2><p className={styles.empty}>The calendar data is temporarily unavailable.</p><button className={styles.more} onClick={()=>onCalendar()}>Open calendar →</button></section>}
       <section className={`${styles.panel} ${styles.revenue}`} aria-label="Rental revenue">
         <header><h2>Rental revenue</h2><span>Last 6 months</span></header>
         {panels?.authorized ? <RentalRevenue data={panels} signedCash={signedCash} /> : <p className={styles.empty}>Loading rental revenue…</p>}
@@ -222,10 +232,10 @@ export function AdminDashboard({ token, unread, alerts, onRental, onRentals, onC
       {website?.authorized ? <><div className={styles.websiteMetrics}>{[
         ["Page views", website.pageViews], ["Unique browsers", website.uniqueVisitors], ["Equipment searches", website.searchCount], ["Cart additions", website.cartAdds], ["Active members", website.membership.active], ["Gaffer calls", website.gaffer], ["No-result searches", website.noResults], ["Interest registrations",website.interest]
       ].map(([label,value])=><button key={label} onClick={onReports}><span>{label}</span><strong>{value}</strong></button>)}</div>{website.eventsPartial&&<p role="status">Traffic: latest 20,000 events shown; counts may be incomplete.</p>}{website.purchasesPartial&&<p role="status">Paid bookings: latest 10,000 payment records checked; count may be incomplete.</p>}
-      <div className={styles.funnel}><span>Last 24 hours</span><span>{summary.live} browsers seen in 15m</span><span>{summary.views24} views → {summary.carts24} cart additions → {summary.checkouts24} checkout starts → {summary.purchasesPartial ? "At least " : ""}{summary.purchases24} recorded paid bookings</span><span>{summary.conversion}% recorded paid bookings / page-view ratio · {summary.views7} views in 7d</span><span>Based on saved checkout evidence and first payment time; not a live bank or refund check. Earlier records without payment evidence are excluded.</span></div>
+      <div className={styles.funnel}><span>Last 24 hours</span><span>{summary.live} opted-in browsers seen in 15m</span><span>Opted-in activity: {summary.views24} page views → {summary.carts24} cart additions → {summary.checkouts24} checkout starts</span><span>Paid receipts across all analytics choices: {summary.purchasesPartial ? "at least " : ""}{summary.purchases24}</span><span>These are separate measures; paid receipts are not divided by opted-in page views. Receipt counts use saved checkout evidence, not live bank or refund status. Earlier records without payment evidence are excluded.</span></div>
       <div className={styles.websiteLists}><section><h3>Most visited pages</h3>{website.pages.slice(0,5).map(([path,count])=><div key={path}><span>{path}</span><strong>{count} browsers</strong></div>)}{!website.pages.length&&<p>No visits recorded yet.</p>}</section><section><h3>Popular searches</h3>{website.searches.slice(0,5).map(([term,count])=><div key={term}><span>{term}</span><strong>{count}</strong></div>)}{!website.searches.length&&<p>No searches recorded yet.</p>}</section><section><h3>Unmet demand · 7 days</h3>{summary.topMisses.map(([term,count])=><div key={term}><span>{term}</span><strong>{count}</strong></div>)}{!summary.topMisses.length&&<p>No unsuccessful searches recorded.</p>}</section></div></> : <p className={styles.empty}>Loading website activity…</p>}
     </section>
     {demand?.authorized && <section className={styles.panel} aria-label="Equipment demand summary"><header><h2>Equipment demand · 30 days</h2><button onClick={onReports}>Detailed demand →</button></header><p className={styles.panelNote}>{demand.total} recorded cart additions and interest registrations{demand.partial && ' · some earlier activity is outside the sample'}</p><div className={styles.demandRows}>{demand.top.slice(0,5).map(row=><article key={row.listingId??row.title}><SmartImage fit="contain" src={row.heroImage} fallbackSources={row.imageSources} alt={row.title} className={styles.demandImage}/><div><strong>{row.title}</strong><small>{row.cartAdds} cart additions · {row.interestRequests} interest registrations · {row.units} units</small><meter min={0} max={Math.max(1,...demand.top.map(item=>item.adds))} value={row.adds} aria-label={`${row.title} demand`}/></div><b>{row.adds}</b></article>)}</div>{!demand.top.length&&<p className={styles.empty}>No equipment demand recorded yet.</p>}</section>}
-    <div className={styles.tools}><button onClick={onMessages}>Messages · {unread} unread</button><span>{alerts} operational alerts</span></div>
+    <div className={styles.tools}><button onClick={onMessages}>Messages · {unread} unread</button>{onReviewQueue && <button onClick={onReviewQueue}>Review queue{alerts > 0 ? ` · ${alerts >= 30 ? "30+" : alerts} to review` : ""}</button>}</div>
   </section>;
 }

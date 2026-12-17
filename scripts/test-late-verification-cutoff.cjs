@@ -86,6 +86,36 @@ const financialState = target => ({
 const originalFinancialState = financialState(booking);
 
 async function run() {
+  const adminNotifications=load("convex/adminNotifications.ts");
+  const ownerTelegram=load("convex/ownerTelegram.ts");
+  const reviewBooking=put("bookings",{...booking,_id:"bookings-cutoff-review-race",diditSessionId:"cutoff-review-race-session"});
+  const reviewEvent={bookingId:reviewBooking._id,sessionId:reviewBooking.diditSessionId,eventId:"cutoff-review-race",
+    status:"manual_review",providerStatus:"In Review",eventAt:deadline-2,
+    checks:{identity:"approved",selfie:"approved",address:"review"},note:"Proof of address is under review.",poaPostcodes:[]};
+  now=deadline-1;
+  assert.equal(await bookings.setDiditResult.handler(ctx,reviewEvent),true);
+  const reviewNotice=tables.get("admin_notifications").find(row=>row.eventKey===`didit-review:${reviewBooking._id}:${reviewEvent.eventId}`);
+  assert.ok(reviewNotice,"The real Didit result creates an owner review alert");
+  const reviewSubscription=put("admin_push_subscriptions",{enabled:true,updatedAt:now});
+  const reviewDelivery=put("admin_push_deliveries",{notificationId:reviewNotice._id,subscriptionId:reviewSubscription._id,subscriptionUpdatedAt:now,
+    status:"queued",attempts:0,updatedAt:now,nextAttemptAt:now});
+  const reviewPhoneClaim={deliveryId:reviewDelivery._id,claimId:"cutoff-phone-review"};
+  assert.ok(await adminNotifications.claim.handler(ctx,reviewPhoneClaim));
+  await db.patch(reviewNotice._id,{telegramStatus:"sending",telegramGeneration:1});
+  const reviewTelegramClaim={notificationId:reviewNotice._id,generation:1};
+  assert.ok(await ownerTelegram.beforeDelivery.handler(ctx,reviewTelegramClaim));
+  assert.ok(await adminNotifications.beforeDelivery.handler(ctx,reviewPhoneClaim));
+  now=deadline;
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,reviewNotice),null,"The dashboard drops a manual review once the booking passes its cutoff");
+  assert.equal(await ownerTelegram.beforeDelivery.handler(ctx,reviewTelegramClaim),null,"The exact cutoff stops a leased Telegram review");
+  assert.equal(await adminNotifications.beforeDelivery.handler(ctx,reviewPhoneClaim),null,"The exact cutoff stops a leased phone review");
+  assert.equal(await adminNotifications.diditReviewEmailNotice.handler(ctx,{bookingId:reviewBooking._id,eventId:reviewEvent.eventId}),null,"A queued review email also checks the current cutoff");
+  assert.deepEqual(financialState(reviewBooking),originalFinancialState,"The notification cutoff does not change the paid booking or refund");
+  await bookings.adminAllowLateVerification.handler(ctx,{token:process.env.ADMIN_TOKEN,bookingId:reviewBooking._id,reason:"Continue the existing provider review."});
+  assert.ok(await adminNotifications.currentAdminNotification(ctx,reviewNotice),"A booking-scoped manual override reopens its still-current review");
+  assert.ok(await ownerTelegram.beforeDelivery.handler(ctx,reviewTelegramClaim));
+  now=deadline+1000;
+
   const delayedApproval = put("bookings", { ...booking, _id: "pre-cutoff-approval-delivered-late", diditSessionId: "pre-cutoff-session" });
   const delayedFinancialState = financialState(delayedApproval);
   assert.equal(await bookings.setDiditResult.handler(ctx, {
@@ -150,6 +180,12 @@ async function run() {
   assert.equal(booking.status, "pending_verification", "late approval never confirms the rental");
   assert.equal(booking.verificationLateBlockedProviderStatus, "Approved");
   const alertCount = tables.get("admin_notifications").filter(row => row.bookingId === booking._id && row.title === "Didit approved after cutoff").length;
+  const {currentAdminNotification}=load('convex/adminNotifications.ts');
+  const cutoffAlert=tables.get("admin_notifications").find(row=>row.bookingId===booking._id&&row.title==="Didit approved after cutoff");
+  assert.ok(await currentAdminNotification(ctx,cutoffAlert),'The exact blocked approval remains actionable');
+  await db.patch(booking._id,{verificationLateBlockedDecisionAt:lateApprovalAt+1000});
+  assert.equal(await currentAdminNotification(ctx,cutoffAlert),null,'A newer provider decision retires the superseded warning');
+  await db.patch(booking._id,{verificationLateBlockedDecisionAt:lateApprovalAt});
   assert.equal(await bookings.setDiditResult.handler(ctx, { bookingId: booking._id, sessionId: booking.diditSessionId, eventId: "late-approval-before-override", status: "verified", providerStatus: "Approved", decisionAt: lateApprovalAt, eventAt: lateApprovalAt, checks: { identity: "approved", selfie: "approved", address: "approved" }, poaPostcodes: [] }), true);
   assert.equal(tables.get("admin_notifications").filter(row => row.bookingId === booking._id && row.title === "Didit approved after cutoff").length, alertCount, "A retried webhook cannot duplicate the late-approval alert");
   assert.equal(booking.idVerifyStatus, "processing", "A retried late callback cannot bypass the cutoff");
@@ -172,6 +208,7 @@ async function run() {
   assert.equal(booking.verificationLateOverrideAt, now);
   assert.equal(booking.verificationLateOverrideReason, reason, "the rationale stays on this rental's admin record");
   assert.equal(verification.verificationWindowClosed(booking, now), false, "the override reopens only this rental's verification window");
+  assert.equal(await currentAdminNotification(ctx,cutoffAlert),null,'Allowing late verification closes the obsolete alert before the provider recheck');
   const audit = tables.get("admin_audit_log").find(entry => entry.entityId === booking._id);
   assert.deepEqual({ fn: audit.fn, entityId: audit.entityId, reason: audit.reason }, {
     fn: "bookings.adminAllowLateVerification", entityId: booking._id, reason,

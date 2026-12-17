@@ -6,6 +6,19 @@ cancelled merely to release inventory. In particular, do not create a refund,
 review request, return email, or a fictitious handover. The existing paid
 booking and its payment history must remain visible.
 
+The local candidate now includes the website preflight and finalization, Manager
+allocation inspection and gated Manager release. The Manager release requires the same
+pending revision, mirror, physical allocation and closure ID. It records
+`no_handover_closed` on the mirror, removes its paid claim from inventory and
+preserves financial amounts. Exact release retries return the same receipt.
+The mirror's existing reporting status remains `pending_review`; its distinct
+website outcome prevents future import from reopening it. Only a terminal
+projection carrying the matched receipt is acknowledged at the same revision.
+The isolated paired runtime recovered a lost Manager reply, finalized the
+website state and verified that routine return, cancellation, refund and email
+side effects were absent. Both production switches remain off. The staff
+entry point and real operating procedure still need qualification.
+
 ## Current evidence
 
 - `convex/schema.ts` has no terminal no-handover status. The

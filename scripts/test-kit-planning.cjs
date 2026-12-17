@@ -152,13 +152,24 @@ const start = londonDay() + 30 * DAY,
     ).available,
     false,
   );
-  const planId = await plans.save.handler(ctx, {
+  const createDraft = {
     token: "a",
+    createRequestId: "shoot-list-create-fixture",
     title: "Shoot <one>",
     lines: source.lines,
     start,
     end,
-  });
+  };
+  const planId = await plans.save.handler(ctx, createDraft);
+  assert.equal(await plans.save.handler(ctx, createDraft), planId, "retrying a new draft returns its first saved list");
+  await assert.rejects(plans.save.handler(ctx,{...createDraft,title:"Edited draft"}),/original shoot list draft/);
+  assert.equal((await plans.list.handler(ctx,{token:"a"})).some(row=>"createFingerprint" in row||"createRequestId" in row),false);
+  const firstVersion=(await plans.source.handler(ctx,{token:"a",planId})).editVersion;
+  const edit={token:"a",planId,title:"Updated shoot list",lines:source.lines,start,end,expectedEditVersion:firstVersion};
+  await plans.save.handler(ctx,edit);
+  assert.equal(await plans.save.handler(ctx,edit),planId,"An exact retry accepts its already saved edit");
+  await assert.rejects(plans.save.handler(ctx,{...edit,title:"Another tab"}),/changed in another window/);
+  assert.equal((await plans.source.handler(ctx,{token:"a",planId})).title,edit.title);
   await assert.rejects(
     () => plans.remove.handler(ctx, { token: "b", planId }),
     /not found/,
@@ -169,6 +180,8 @@ const start = londonDay() + 30 * DAY,
     enabled: true,
   });
   assert.equal(shareKey.length, 48);
+  assert.equal(await plans.share.handler(ctx, { token: "a", planId, enabled: true }), shareKey,
+    "a retried share keeps the URL from the first request");
   const pub = await plans.source.handler(ctx, { shareKey });
   for (const field of [
     "email",
@@ -185,6 +198,9 @@ const start = londonDay() + 30 * DAY,
     null,
     "revoke closes published quote",
   );
+  const replacementShareKey = await plans.share.handler(ctx, { token: "a", planId, enabled: true });
+  assert.notEqual(replacementShareKey, shareKey, "sharing again after revocation creates a new link");
+  assert.equal(await plans.source.handler(ctx, { shareKey }), null, "an older shared link stays revoked");
   const merged = mergeKitLines([
     { listingId: "a", qty: 1 },
     { listingId: "a", qty: 2 },
@@ -378,7 +394,10 @@ const start = londonDay() + 30 * DAY,
   );
   await db.delete(external._id);
   let accepted = false;
+  let gmailReady = true;
+  let preferredTransport = "resend";
   const sentMail = [];
+  const sentTransports = [];
   setMock("./lib/mailer", {
     sendMail: async (_ctx, mail) => {
       sentMail.push(mail);
@@ -388,14 +407,24 @@ const start = londonDay() + 30 * DAY,
       sentMail.push(mail);
       return { sent: accepted, ambiguous: false };
     },
+    preferredBusinessMailTransport: async () => preferredTransport,
+    sendBusinessMailOnTransport: async (_ctx, transport, mail) => {
+      sentMail.push(mail);
+      sentTransports.push(transport);
+      return accepted
+        ? { sent: true, provider: transport }
+        : { sent: false, failure: { provider: transport, code: transport === "gmail" ? "gmail_failed_before_dispatch" : "resend_http_rejected", ambiguous: false } };
+    },
     OWNER_EMAIL: () => "owner@rental-test.invalid",
   });
   const notify = load("convex/notify.ts"),
     recoveryMail = load("convex/checkoutRecoveryMail.ts");
   const functions = { waitlist, checkoutRecovery: recovery };
+  let beforeWaitlistDispatch;
   const actionCtx = {
     ...ctx,
     runQuery: async (ref, args) => {
+      if (ref === "gmailConnection.canSendTransactional") return gmailReady;
       const [group, name] = ref.split(".");
       return functions[group][name].handler(ctx, args);
     },
@@ -405,7 +434,8 @@ const start = londonDay() + 30 * DAY,
     },
     runAction: async (ref, args) => {
       assert.equal(ref, "notify.waitlistEmail");
-      return notify.waitlistEmail.handler(ctx, args);
+      await beforeWaitlistDispatch?.(args);
+      return notify.waitlistEmail.handler(actionCtx, args);
     },
   };
   await waitlist.add.handler(ctx, {
@@ -431,22 +461,89 @@ const start = londonDay() + 30 * DAY,
   assert.equal(sentMail.at(-2).deliveryKey, mail.deliveryKey, "a retry uses the same provider idempotency key");
   assert.equal(mail.deliveryKey, `waitlist-availability:${abandonedLease._id}`, "lease-expiry recovery retains the alert identity");
   assert.deepEqual(sentMail.at(-2), mail, "the provider receives identical message content on retry");
+  assert.deepEqual(sentTransports.slice(-2), ["resend", "resend"], "a historical waitlist retry retains its Resend route");
+  const alertCount = sentMail.length;
+  const raceAlert = () => put("availability_waitlist", { accountId: account._id, email: account.email, listingId: listing2._id,
+    listingTitle: "Camera", slug: "camera", start, end, notified: false });
+  const cancelledAlert = raceAlert();
+  beforeWaitlistDispatch = async args => {
+    assert.equal(args.id, cancelledAlert._id);
+    await waitlist.cancel.handler(ctx, { token: "a", id: args.id });
+  };
+  assert.equal((await waitlist.checkAndNotify.handler(actionCtx, {})).sent, 0);
+  assert.equal(sentMail.length, alertCount, "a renter cancelling after claim cannot receive the alert");
+  assert.equal(cancelledAlert.deliveredAt, undefined);
+  const changedStockAlert = raceAlert();
+  beforeWaitlistDispatch = async args => {
+    assert.equal(args.id, changedStockAlert._id);
+    await db.patch(listing2._id, { suppressed: true });
+  };
+  assert.equal((await waitlist.checkAndNotify.handler(actionCtx, {})).sent, 0);
+  assert.equal(sentMail.length, alertCount, "stock becoming unavailable after claim prevents sending");
+  assert.equal(changedStockAlert.notified, false, "lost stock keeps the alert eligible for another opening");
+  await db.patch(listing2._id, { suppressed: undefined });
+  beforeWaitlistDispatch = undefined;
+  assert.equal((await waitlist.checkAndNotify.handler(actionCtx, {})).sent, 1);
+  assert.equal(sentMail.at(-1).deliveryKey, `waitlist-availability:${changedStockAlert._id}`);
+  const changedRecipientAlert = raceAlert();
+  const originalEmail = account.email;
+  beforeWaitlistDispatch = async args => {
+    assert.equal(args.id, changedRecipientAlert._id);
+    await db.patch(account._id, { email: "updated@rental-test.invalid" });
+  };
+  assert.equal((await waitlist.checkAndNotify.handler(actionCtx, {})).sent, 0);
+  assert.equal(sentMail.length, alertCount + 1, "an alert cannot use a linked account's old address");
+  assert.equal(await waitlist._claim.handler(ctx, { id: changedRecipientAlert._id }), null);
+  await db.patch(changedRecipientAlert._id, { notified: true, cancelled: true });
+  await db.patch(account._id, { email: originalEmail });
+  beforeWaitlistDispatch = undefined;
   const definiteFailure = put("availability_waitlist", { email: account.email, listingId: listing2._id, listingTitle: "Camera", slug: "camera", start, end, notified: false });
   const definiteLease = await waitlist._claim.handler(ctx, { id: definiteFailure._id });
   await waitlist._finish.handler(ctx, { id: definiteFailure._id, leaseUntil: definiteLease.leaseUntil, sent: false, ambiguous: false });
   assert.equal(definiteFailure.firstSendRiskAt, undefined, "a definite rejection does not consume the ambiguous-send window");
   assert.ok(await waitlist._claim.handler(ctx, { id: definiteFailure._id }), "a definitely unsent alert stays retryable");
-  const uncertain = put("availability_waitlist", { email: account.email, listingId: listing2._id, listingTitle: "Camera", slug: "camera", start, end, notified: false, attempts: 1, firstSendRiskAt: Date.now() - 23 * 3600000, leaseUntil: Date.now() - 1 });
+  const uncertain = put("availability_waitlist", { accountId:account._id,email: account.email, listingId: listing2._id, listingTitle: "Camera", slug: "camera", start, end, notified: false, attempts: 1, firstSendRiskAt: Date.now() - 23 * 3600000, leaseUntil: Date.now() - 1 });
   assert.equal(await waitlist._claim.handler(ctx, { id: uncertain._id }), null, "an abandoned send cannot retry beyond the provider window");
   assert.ok(uncertain.deliveryReviewAt, "an ambiguous expired lease enters review rather than claiming delivery");
   assert.equal((tables.get("admin_notifications") ?? []).filter(row => row.eventKey === `waitlist-send-review:${uncertain._id}`).length, 1);
   assert.equal(await waitlist._claim.handler(ctx, { id: uncertain._id }), null);
   assert.equal((tables.get("admin_notifications") ?? []).filter(row => row.eventKey === `waitlist-send-review:${uncertain._id}`).length, 1, "review alerts are not duplicated");
+  const {currentAdminNotification}=load("convex/adminNotifications.ts");
+  const notice=tables.get("admin_notifications").find(row=>row.eventKey===`waitlist-send-review:${uncertain._id}`);
+  assert(!notice.body.includes(account.email),'The new notification never stores the renter email in its copy');
+  const legacyNotice={...notice,body:`Original copy included ${account.email}`};
+  assert.match((await currentAdminNotification(ctx,legacyNotice)).body,/Check the mail provider/);
+  assert(!(await currentAdminNotification(ctx,legacyNotice)).body.includes(account.email),'Historical notification delivery also removes the renter email');
+  const manager=load("convex/managerNotifications.ts");
+  await db.patch(notice._id,{managerStatus:"queued",managerDueAt:0,managerPayload:JSON.stringify(legacyNotice)});
+  const claim=await manager.claim.handler(ctx,{notificationId:notice._id});
+  assert(!claim.payload.includes(account.email),'A queued legacy notification gets the current private-safe copy');
+  const managerArgs={notificationId:notice._id,generation:claim.generation};
+  assert(await manager.beforeDelivery.handler(ctx,managerArgs));
+  await db.patch(notice._id,{managerPayload:JSON.stringify(legacyNotice)});
+  assert.equal(await manager.beforeDelivery.handler(ctx,managerArgs),null,'A previously leased raw recipient cannot be forwarded');
+  const originalNow=Date.now;
+  try{
+    Date.now=()=>start+86400000+12*3600000;
+    assert.equal(await currentAdminNotification(ctx,notice),null,'Requests clear once the requested start day passes in London');
+  }finally{Date.now=originalNow;}
+  await waitlist.cancel.handler(ctx,{token:"a",id:uncertain._id});
+  assert.equal(await currentAdminNotification(ctx,notice),null,'Cancelling the waitlist request clears the owner alert');
   const legacy = put("availability_waitlist", { email: account.email, listingId: listing2._id, listingTitle: "Camera", slug: "camera", start, end, notified: false, attempts: 1 });
   assert.equal(await waitlist._claim.handler(ctx, { id: legacy._id }), null);
   assert.ok(legacy.deliveryReviewAt, "untracked historical attempts are treated as uncertain");
   assert.ok(mail.html.includes("?start="));
   assert.ok(!mail.html.includes("Shoot <one>"));
+  const providerPinned = put("availability_waitlist", { email: account.email, listingId: listing2._id, listingTitle: "Camera", slug: "camera", start, end, notified: false });
+  gmailReady = true;
+  accepted = false;
+  assert.equal((await waitlist.checkAndNotify.handler(actionCtx, {})).sent, 0);
+  assert.equal(providerPinned.deliveryTransport, "gmail", "a new waitlist delivery persists Gmail with the claim");
+  assert.equal(sentTransports.at(-1), "gmail");
+  gmailReady = false;
+  accepted = true;
+  assert.equal((await waitlist.checkAndNotify.handler(actionCtx, {})).sent, 1);
+  assert.equal(sentTransports.at(-1), "gmail", "a waitlist retry does not switch providers when readiness changes");
   const recovery3 = await recovery.sync.handler(ctx, {
     token: "a",
     enabled: true,
@@ -454,22 +551,47 @@ const start = londonDay() + 30 * DAY,
     optInVersion: recoveryConsentVersion(await db.get(id2)),
     lines: [{ listingId: listing2._id, qty: 1, start, end }],
   });
+  const previousAppUrl = process.env.APP_URL;
+  process.env.APP_URL = "https://dbcinemarentals.com/";
   await db.patch(recovery3, { dueAt: Date.now() - 1 });
   accepted = false;
+  preferredTransport = "gmail";
   assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 0);
+  assert.equal((await db.get(recovery3)).deliveryTransport, "gmail", "a checkout reminder pins its provider before dispatch");
   const retryKey = sentMail.at(-1).deliveryKey;
   assert.equal((await db.get(recovery3)).state, "waiting");
   await db.patch(recovery3, { dueAt: Date.now() - 1 });
   accepted = true;
+  preferredTransport = "resend";
   assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 1);
+  assert.equal(sentTransports.at(-1), "gmail", "a checkout reminder retry remains on its original transport");
+  assert.equal((await db.get(recovery3)).deliveryTransport, undefined, "a successful reminder stage releases its pin for the distinct next stage");
   assert.equal(sentMail.at(-1).deliveryKey, retryKey, "a definite failed send retries with the same idempotency key");
+  const dayOneMail = sentMail.at(-1);
+  assert.equal(dayOneMail.subject, "Your DB Cinema kit is still saved");
+  assert.ok(dayOneMail.html.includes(`https://dbcinemarentals.com/plan?recovery=${encodeURIComponent(recovery3)}`), "the one-day reminder resumes the correct saved basket even when APP_URL has a trailing slash");
+  assert.doesNotMatch(dayOneMail.html, /DBC10OFF/i, "the one-day reminder does not include the seven-day discount code");
   assert.equal((await db.get(recovery3)).state, "waiting", "First email keeps the one-week stage queued");
   assert.equal((await db.get(recovery3)).followupStage, "week_one");
+  assert.equal((await db.get(recovery3)).dueAt, (await db.get(recovery3)).updatedAt + 7 * DAY, "the second reminder is scheduled seven days after the last basket update");
+  assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 0, "the seven-day reminder is not sent immediately after the first email");
+  const weekUpdatedAt = Date.now() - 7 * DAY;
+  await db.patch(recovery3, { updatedAt: weekUpdatedAt, deliveredAt: Date.now() - 2 * DAY, dueAt: Date.now() - 1, expiresAt: Date.now() + DAY, attempts: 0, attemptStartedAt: undefined, leaseUntil: undefined, dispatchStartedAt: undefined });
+  assert.equal((await recoveryMail.processDue.handler(actionCtx, {})).sent, 1, "the final reminder sends at the seven-day stage");
+  const weekOneMail = sentMail.at(-1);
+  assert.equal(weekOneMail.subject, "Still planning your rental kit?");
+  assert.ok(weekOneMail.html.includes("DBC10OFF"), "only the seven-day reminder includes DBC10OFF when the email is eligible");
+  assert.ok(weekOneMail.html.includes(`https://dbcinemarentals.com/plan?recovery=${encodeURIComponent(recovery3)}`), "the seven-day reminder resumes the same saved basket");
+  assert.notEqual(weekOneMail.deliveryKey, dayOneMail.deliveryKey, "each follow-up stage has a distinct idempotency key");
+  assert.equal((await db.get(recovery3)).state, "sent");
+  assert.equal((await db.get(recovery3)).followupStage, "complete");
   assert.equal(
     (await recoveryMail.processDue.handler(actionCtx, {})).sent,
     0,
-    "sent recovery cannot be mailed twice",
+    "completed recovery cannot be mailed twice",
   );
+  if (previousAppUrl === undefined) delete process.env.APP_URL;
+  else process.env.APP_URL = previousAppUrl;
 
   const payer = put("accounts", { email: "payer@rental-test.invalid", normalizedEmail: "payer@rental-test.invalid", emailVerifiedAt: Date.now() - 1000 });
   put("sessions", {

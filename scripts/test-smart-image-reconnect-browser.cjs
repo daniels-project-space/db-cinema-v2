@@ -18,7 +18,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   const server = http.createServer((request, response) => {
     if (request.url === '/bundle.js') { response.setHeader('content-type', 'text/javascript'); return response.end(bundle.outputFiles[0].text); }
     if (request.url === '/listing.svg' || request.url === '/stable.svg') {
-      if (request.url === '/listing.svg' && ++attempts === 1) { response.statusCode = 503; return response.end(); }
+      // Simulate an offline window long enough to exhaust SmartImage's
+      // immediate retry. The image should recover only after reconnection.
+      if (request.url === '/listing.svg' && ++attempts <= 2) { response.statusCode = 503; return response.end(); }
       if (request.url === '/stable.svg') stableAttempts++;
       response.setHeader('content-type', 'image/svg+xml'); response.setHeader('cache-control', 'no-store');
       return response.end('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="gold"/></svg>');
@@ -38,7 +40,7 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     await client.evaluate(`window.dispatchEvent(new Event('online'))`);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`document.querySelector('img[alt="Camera"]')?.naturalWidth > 0`); attempt++) await wait(50);
     assert.equal(await client.evaluate(`document.querySelector('img[alt="Camera"]')?.naturalWidth > 0`), true, 'The failed listing image reloads on reconnection');
-    assert.equal(attempts, 2); assert.equal(stableAttempts, 1, 'A healthy image is not reloaded');
+    assert.equal(attempts, 3); assert.equal(stableAttempts, 1, 'A healthy image is not reloaded');
     console.log('PASS listing image recovery after reconnection, without reloading healthy images');
   } finally {
     if (client) client.close();

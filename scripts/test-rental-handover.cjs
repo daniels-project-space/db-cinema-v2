@@ -5,7 +5,7 @@ setMock("../shared/verificationSourceRollout",sourceRollout);
 setMock("../../shared/verificationSourceRollout",sourceRollout);
 setMock("../verificationArchive",{assertVerificationArchive:async()=>{}});
 const {rentalHandoverLabel,rentalClockLabel}=load('shared/rentalHandover.ts'),{groupRentalKit}=load('src/lib/rentalKit.ts');
-const {LEO_SUPPORT_PHONE,TRAFALGAR_PICKUP_ADDRESS,TRAFALGAR_PICKUP_INSTRUCTIONS}=load('shared/pickupLocation.ts');
+const {LEO_SUPPORT_PHONE,TRAFALGAR_PICKUP_ADDRESS,TRAFALGAR_PICKUP_INSTRUCTIONS}=load('convex/lib/pickupLocation.ts');
 const operations=load('convex/rentalOperations.ts'),chat=load('convex/rentalChat.ts'),directChat=load('convex/chat.ts'),accounts=load('convex/accounts.ts');
 process.env.ADMIN_TOKEN='qa-owner';
 const day=Date.UTC(2026,9,23),listing=put('listings',{title:'QA lens',itemType:'lens',components:[]});
@@ -30,6 +30,16 @@ const ctx={db};
  assert.equal(rentalHandoverLabel({lineItems:[line()],pickupTime:'00:00',returnTime:'23:30'},'pickup'),'00:00','Confirmed midnight is a real clock');
  assert.equal(rentalClockLabel('TBD'),'Time to confirm');assert.equal(rentalClockLabel('25:00'),'Time to confirm');
  assert.equal(rentalHandoverLabel({lineItems:[]},'return'),'Dates need review');
+ const spring=Date.UTC(2026,2,29), autumn=Date.UTC(2026,9,25);
+ for (const date of [spring,autumn]) {
+  const handover={lineItems:[line({start:date,end:date,pickupTime:'01:30',returnTime:'18:00'})]};
+  assert.match(rentalHandoverLabel(handover,'pickup',true),/Time to confirm$/,'Ambiguous or skipped London clock times are never presented as confirmed');
+  assert.equal(rentalHandoverLabel(handover,'return'),'18:00','An independently valid return time remains visible');
+ }
+ assert.equal(rentalHandoverLabel({lineItems:[line({start:day,end:day-86400000})]},'pickup',true),'Dates need review');
+ const reversedClock={lineItems:[line({start:day,end:day,pickupTime:'19:00',returnTime:'18:00'})]};
+ assert.equal(rentalHandoverLabel(reversedClock,'pickup'),'Time to confirm');
+ assert.equal(rentalHandoverLabel(reversedClock,'return'),'Time to confirm');
  const twoDays={lineItems:[line({pickupTime:'10:00'}),line({start:day+86400000,end:day+2*86400000,pickupTime:'10:00'})]};
  assert.equal(rentalHandoverLabel(twoDays,'pickup'),'23 Oct 2026 · 10:00 / 24 Oct 2026 · 10:00','Same clock across different dates remains distinct');
  let details=await operations.details.handler(ctx,{token:'qa-owner',bookingId:booking._id});assert.equal(rentalHandoverLabel(details,'pickup'),'10:00');
@@ -96,7 +106,11 @@ const ctx={db};
  const originalDeliveryLegs=deliveryBooking.deliveryLegs;
  for(const [legs,expected] of [[undefined,null],["one_way",TRAFALGAR_PICKUP_ADDRESS],["round_trip","Private QA delivery address"]]){
   deliveryBooking.deliveryLegs=legs;
-  for(const view of [await deliveryFromAccount(),await deliveryFromAccountPage(),await chat.getConversation.handler(ctx,{token:'qa-renter',bookingId:deliveryBooking._id}),await deliveryFromChatMine(),await deliveryFromChatPage()]) assert.equal(view.handoverDetails.returnAddress,expected,'all renter projections agree on the recorded return leg');
+  for(const view of [await deliveryFromAccount(),await deliveryFromAccountPage(),await chat.getConversation.handler(ctx,{token:'qa-renter',bookingId:deliveryBooking._id}),await deliveryFromChatMine(),await deliveryFromChatPage()]){
+   assert.equal(view.handoverDetails.returnAddress,expected,'all renter projections agree on the recorded return leg');
+   assert.equal(view.handoverDetails.pickupInstructions,null,'a courier delivery never carries Trafalgar Square meeting instructions');
+   assert.equal(view.handoverDetails.returnInstructions??null,legs==='one_way'?TRAFALGAR_PICKUP_INSTRUCTIONS:null,'one-way delivery attaches the meeting instructions to the in-person return');
+  }
  }
  deliveryBooking.deliveryLegs=originalDeliveryLegs;
  for(const view of [diditAccountView,diditPageView]){
@@ -104,7 +118,8 @@ const ctx={db};
   assert.equal(view.idVerifiedAt,deliveryBooking.idVerifiedAt,'the account projection carries the timestamp required by the shared Gaffer gate');
  }
  const openGateMessages=await chat.messages.handler(ctx,{token:'qa-renter',bookingId:deliveryBooking._id,paginationOpts:{numItems:20,cursor:null}});
- assert.equal(openGateMessages.page.find(m=>m._id===staleVerificationCard._id).meta.supportPhone,LEO_SUPPORT_PHONE,'After the current payment, verification and confirmation gates pass, the renter can see the gated phone action');
+ assert.equal(diditChatView.handoverDetails.phone,LEO_SUPPORT_PHONE,'Current handover details expose the phone after all gates pass');
+ assert.equal(openGateMessages.page.find(m=>m._id===staleVerificationCard._id).meta.supportPhone,undefined,'An unversioned historical verification update cannot restore old contact actions');
  assert.equal(openGateMessages.page.find(m=>m._id===staleVerificationCard._id).meta.pickupMapUrl,undefined,'An approved delivery never restores a stale in-person pickup map');
  deliveryBooking.idVerificationSource='manual';deliveryBooking.verificationProvider=undefined;deliveryBooking.verificationChecks=undefined;
  assert.equal((await deliveryFromAccount()).handoverDetails,null,'A legacy manual verification label cannot bypass the booking-level Didit approval gate');
@@ -140,6 +155,7 @@ const ctx={db};
    assert.equal(view.handoverDetails.returnInstructions,TRAFALGAR_PICKUP_INSTRUCTIONS);
    assert.equal(view.handoverDetails.phone,LEO_SUPPORT_PHONE);
   }
+  for(const view of projections.slice(-2)) assert.deepEqual(view.lineItems.map(item=>item.handedOver),[1,0],'both authenticated account calendar routes receive the exact collected quantities');
   const history=(await chat.messages.handler(ctx,{...chatScope,paginationOpts:{numItems:10,cursor:null}})).page;
   const approval=history.find(message=>message._id===originalApproval._id);
   assert.equal(approval.meta.pickupMapUrl,undefined,'historical approval cannot offer a current pickup map');

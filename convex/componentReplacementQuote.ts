@@ -1,7 +1,7 @@
 "use node";
 
 import { createHash } from "node:crypto";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { action, internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { calculateRentalPrice, normalizeCheckoutRentalTimes } from "./lib/rentalPrice";
@@ -14,6 +14,7 @@ import { isCheckoutPhone } from "../shared/checkoutPhone";
 import { assertCheckoutLineShape } from "../shared/checkoutLineLimit";
 import { TIMED_DELIVERY_PRICING_VERSION } from "../shared/deliveryGroups";
 import { replacementReview } from "../shared/componentReplacementReview";
+import { COMPONENT_QUOTE_DISABLED, COMPONENT_QUOTE_RATE_LIMITED } from "../shared/checkoutQuoteError";
 
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 
@@ -31,7 +32,7 @@ const clientInput = v.object({
 });
 
 async function authorizeClientQuote(ctx: any, token?: string, guestCapability?: string) {
-  if (process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED !== "true") throw Error("Replacement quotes are not available online yet.");
+  if (process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED !== "true") throw new ConvexError({ code: COMPONENT_QUOTE_DISABLED });
   if (!!token === !!guestCapability) throw Error("Use one quote ownership method.");
   let owner: string;
   if (token) {
@@ -42,7 +43,7 @@ async function authorizeClientQuote(ctx: any, token?: string, guestCapability?: 
     if (!guestCapability || !/^[a-f0-9]{64}$/.test(guestCapability)) throw Error("A secure guest checkout capability is required.");
     owner = `guest:${guestCapability}`;
   }
-  if (!await ctx.runMutation((internal as any).componentReplacementClientLimit.check, { ownerDigest: digest(owner) })) throw Error("Too many quote requests. Please try again shortly.");
+  if (!await ctx.runMutation((internal as any).componentReplacementClientLimit.check, { ownerDigest: digest(owner) })) throw new ConvexError({ code: COMPONENT_QUOTE_RATE_LIMITED });
 }
 
 export const issueForCustomer = action({

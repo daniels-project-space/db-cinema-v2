@@ -6,13 +6,14 @@ const requests = load('convex/rentalRequests.ts');
   const account = put('accounts', { email: 'item-validation@example.invalid' });
   put('sessions', { token: 'item-validation-session', accountId: account._id, expiresAt: Date.now() + 60000 });
   const verifiedAt = Date.now() - 1000;
+  const camera = put('listings', { title: 'Camera', reviewedImageUrls: ['/images/reviewed-camera.webp'], sourceImages: ['/images/old-camera.webp'] });
   const booking = put('bookings', {
     accountId: account._id, status: 'confirmed', paidConfirmedAt: verifiedAt,
     verificationProvider: 'didit', idVerifyStatus: 'verified', idVerificationSource: 'didit',
     idVerifiedAt: verifiedAt, verificationExpiresAt: verifiedAt + 90 * 86400000,
     verificationChecks: { identity: 'approved', selfie: 'approved', address: 'approved' },
     pickupTime: '10:00',
-    lineItems: [{ listingId: 'camera', title: 'Camera', qty: 1, start: Math.floor(Date.now() / 86400000) * 86400000 + 86400000, end: Math.floor(Date.now() / 86400000) * 86400000 + 2 * 86400000, lineTotal: 50 }], total: 50,
+    lineItems: [{ listingId: camera._id, title: 'Camera', qty: 1, start: Math.floor(Date.now() / 86400000) * 86400000 + 86400000, end: Math.floor(Date.now() / 86400000) * 86400000 + 2 * 86400000, lineTotal: 50 }], total: 50,
   });
   const ctx = { db, scheduler: { runAfter: async () => {} } };
   const key = line => JSON.stringify([line.listingId, line.title, line.qty, line.start, line.end, line.lineTotal, line.dailyRate ?? null, line.pickupTime ?? null, line.returnTime ?? null]);
@@ -35,11 +36,17 @@ const requests = load('convex/rentalRequests.ts');
   assert.equal(storedChoice.requestedAlternativeMessageId, source._id);
   const ownerPage = await requests.list.handler(ctx, { token: process.env.ADMIN_TOKEN = 'item-validation-admin', bookingId: alternativeBooking._id, admin: true, paginationOpts: { numItems: 20, cursor: null } });
   assert.deepEqual(ownerPage.page[0].requestedAlternative, { id: alternative._id, title: 'Alternative camera' });
+  assert.deepEqual(ownerPage.page[0].itemChangeItems, [{lineIndex: 0, title: 'Camera', qty: 1, imageSources: ['/images/reviewed-camera.webp']}]);
+  const renterPage = await requests.list.handler(ctx, { token: alternativeArgs.token, bookingId: alternativeBooking._id, paginationOpts: { numItems: 20, cursor: null } });
+  assert.deepEqual(renterPage.page[0].itemChangeItems, ownerPage.page[0].itemChangeItems);
   assert.deepEqual(await requests.submit.handler(ctx, alternativeArgs), alternativeReceipt);
   await assert.rejects(requests.submit.handler(ctx, { ...alternativeArgs, requestedAlternativeListingId: 'other-listing' }), /different change/, 'An idempotent replay cannot alter the requested listing');
   alternative.active = false;
+  alternativeBooking.lineItems = [{ ...alternativeBooking.lineItems[0], listingId: alternative._id }];
   const stalePage = await requests.list.handler(ctx, { token: process.env.ADMIN_TOKEN, bookingId: alternativeBooking._id, admin: true, paginationOpts: { numItems: 20, cursor: null } });
   assert.equal(stalePage.page[0].requestedAlternative, undefined, 'A removed suggestion is not preselected for admin');
+  assert.equal(stalePage.page[0].itemSelectionStale, true);
+  assert.deepEqual(stalePage.page[0].itemChangeItems[0].imageSources, ['/images/reviewed-camera.webp'], 'A changed booking line cannot replace the requested listing photo');
   await db.delete(alternativeBooking._id);
   for (const row of [...(tables.get('rental_change_requests') ?? []), ...(tables.get('messages') ?? [])]) if (row.bookingId === alternativeBooking._id) await db.delete(row._id);
   const duplicateLine = { ...booking.lineItems[0] };
@@ -124,8 +131,8 @@ const requests = load('convex/rentalRequests.ts');
   const legacyArgs = { ...args, requestId: legacy.requestId, expectedItemKeys: undefined };
   assert.deepEqual(await requests.submit.handler(ctx, legacyArgs), { ok: true, messageId: 'legacy-message' }, 'Legacy requests can still be replayed without a new snapshot');
   const handoverBooking = put('bookings', { ...duplicateBooking, _id: 'tagged-handover-booking', lineItems: [{ ...duplicateLine, title: 'Camera | tags: cinema, internal' }] });
-  ctx.runQuery = async (_reference, query) => ({ ok: true, controlsSnapshot: 'synthetic-handover-snapshot', lineIndexes: query.lineIndexes });
-  const handoverReceipt = await requests.submit.handler(ctx, { ...handover, bookingId: handoverBooking._id, requestId: 'tagged-handover-request-0001', expectedItemKeys: [key(handoverBooking.lineItems[0])] });
+  ctx.runQuery = async (_reference, query) => ({ ok: true, controlsSnapshot: 'synthetic-handover-snapshot', lineIndexes: query.lineIndexes, kind: query.kind, time: query.time });
+  const handoverReceipt = await requests.submit.handler(ctx, { ...handover, bookingId: handoverBooking._id, requestId: 'tagged-handover-request-0001', expectedItemKeys: [key(handoverBooking.lineItems[0])], displayedHandoverSnapshot:'synthetic-handover-snapshot' });
   const handoverMessage = await db.get(handoverReceipt.messageId);
   assert.match(handoverMessage.text, /for 1× Camera\./);
   assert.doesNotMatch(handoverMessage.text, /tags: cinema, internal/i, 'Handover chat hides internal listing search tags');

@@ -5,11 +5,11 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 (async () => {
-  const bundle = await esbuild.build({ stdin: { resolveDir: process.cwd(), loader: 'jsx', contents: `import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {useVerificationRefresh} from './src/components/rentals/useVerificationRefresh';function App(){const [id,setId]=useState('first');window.selectRental=setId;const error=useVerificationRefresh(id,'token',null,true,true,true);return <output>{id}:{String(error)}</output>}createRoot(document.getElementById('root')).render(<App/>);` }, bundle: true, write: false, plugins: [{ name: 'fixture', setup(build) {
+  const bundle = await esbuild.build({ stdin: { resolveDir: process.cwd(), loader: 'jsx', contents: `import React,{useLayoutEffect,useState} from 'react';import {createRoot} from 'react-dom/client';import {useVerificationRefresh} from './src/components/rentals/useVerificationRefresh';function App(){const [id,setId]=useState('first'),[recovery,setRecovery]=useState('closed_window');window.selectRental=setId;window.setRecovery=setRecovery;const {error,checking,offline,retry}=useVerificationRefresh(id,'token',null,true,true,recovery);useLayoutEffect(()=>{window.firstRender ??= {};window.firstRender[id] ??= {error,checking,offline};},[id]);return <><output data-offline={offline}>{id}:{String(error)}</output>{error&&<button disabled={checking} onClick={retry}>Check status again</button>}{recovery==='booking_confirmation'&&<button id='manual-confirmation' disabled={checking} onClick={retry}>Check booking status</button>}</>}createRoot(document.getElementById('root')).render(<App/>);` }, bundle: true, write: false, plugins: [{ name: 'fixture', setup(build) {
     build.onResolve({ filter: /^convex\/react$|_generated\/api$/ }, args => ({ path: args.path, namespace: 'fixture' }));
     build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? `const refresh=args=>{window.calls.push(args);return new Promise((resolve,reject)=>{window.pending[args.bookingId]={resolve,reject}})};export const useAction=()=>refresh;` : `export const api={didit:{refreshProgress:'refresh'}};` }));
   } }] });
-  const server = http.createServer((request, response) => { if (request.url === '/bundle.js') { response.setHeader('content-type', 'text/javascript'); return response.end(bundle.outputFiles[0].text); } response.end('<div id="root"></div><script>window.calls=[];window.pending={}</script><script src="/bundle.js"></script>'); });
+  const server = http.createServer((request, response) => { if (request.url === '/bundle.js') { response.setHeader('content-type', 'text/javascript'); return response.end(bundle.outputFiles[0].text); } response.end('<div id="root"></div><script>window.calls=[];window.pending={};Object.defineProperty(navigator,"onLine",{configurable:true,value:true})</script><script src="/bundle.js"></script>'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-refresh-scope-'));
   const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${temporary}`], { stdio: 'ignore' });
@@ -29,6 +29,139 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'second:false', 'an old completion does not change the selected rental');
     await client.evaluate(`window.pending.second.resolve({status:'updated'})`); await wait(50);
     assert.equal(await client.evaluate('window.calls.length'), 2, 'a shared pending request is not duplicated');
-    console.log('PASS verification refresh: selected-rental scope, in-flight reuse, stale result isolation. Synthetic browser only.');
-  } finally { if (client) client.close(); if (chrome.exitCode === null && chrome.signalCode === null) { chrome.kill(); await new Promise(resolve => chrome.once('exit', resolve)); } server.close(); fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+    await client.evaluate(`window.selectRental('reconnecting')`);
+    for (let attempt=0; attempt<100 && !await client.evaluate('!!window.pending.reconnecting'); attempt++) await wait(50);
+    await client.evaluate(`window.pending.reconnecting.reject(new Error('Network failed'))`);
+    await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'reconnecting:true');
+    await client.evaluate(`window.selectRental('fresh-case');`);
+    for (let attempt=0; attempt<100 && !await client.evaluate('!!window.pending["fresh-case"]'); attempt++) await wait(50);
+    assert.deepEqual(await client.evaluate('window.firstRender["fresh-case"]'),{error:false,checking:false,offline:false},'A new case must not render the previous case’s recovery notice or button');
+    await client.evaluate(`window.pending['fresh-case'].resolve({status:'updated'});window.selectRental('reconnecting');`);
+    for (let attempt=0; attempt<100 && await client.evaluate(`window.calls.filter(call=>call.bookingId==='reconnecting').length`) < 2; attempt++) await wait(50);
+    await client.evaluate(`window.pending.reconnecting.reject(new Error('Network failed'))`);
+    await wait(50);
+    await client.evaluate(`window.dispatchEvent(new Event('online'));window.dispatchEvent(new Event('online'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='reconnecting').length`), 3, 'Connectivity restoration refreshes immediately and deduplicates bursts');
+    await client.evaluate(`window.pending.reconnecting.resolve({status:'late_approved'})`);
+    await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'reconnecting:false');
+    await client.evaluate(`window.dispatchEvent(new Event('online'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='reconnecting').length`), 3, 'Reconnection does not repeat completed one-shot recovery');
+    await client.evaluate(`Object.defineProperty(navigator,'onLine',{configurable:true,value:false});window.selectRental('offline')`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='offline').length`), 0, 'Opening a rental offline does not initiate a request');
+    assert.equal(await client.evaluate(`document.querySelector('output').dataset.offline`), 'true');
+    await client.evaluate(`Object.defineProperty(navigator,'onLine',{configurable:true,value:true});window.dispatchEvent(new Event('online'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='offline').length`), 1, 'The same case refreshes when connectivity is restored');
+    assert.equal(await client.evaluate(`document.querySelector('output').dataset.offline`), 'false');
+    await client.evaluate(`window.selectRental('changing-provider')`);
+    for (let attempt=0; attempt<100 && !await client.evaluate('!!window.pending["changing-provider"]'); attempt++) await wait(50);
+    await client.evaluate(`window.pending['changing-provider'].resolve({status:'stale'})`);
+    await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'changing-provider:true',
+      'A stale provider response offers a visible recovery action');
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='changing-provider').length`), 2, 'An obsolete provider snapshot does not complete one-shot recovery');
+    await client.evaluate(`window.pending['changing-provider'].resolve({status:'decision_uncertain'})`);
+    await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'changing-provider:true',
+      'An uncertain provider decision does not hide the recovery action');
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='changing-provider').length`), 3, 'An unsettled provider decision keeps recovery available');
+    await client.evaluate(`window.pending['changing-provider'].resolve({status:'late_approved'})`);
+    await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'changing-provider:false');
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='changing-provider').length`), 3, 'A confirmed late approval completes the closed-window recovery');
+    await client.evaluate(`window.selectRental('attaching-session')`);
+    for (let attempt=0; attempt<100 && !await client.evaluate('!!window.pending["attaching-session"]'); attempt++) await wait(50);
+    await client.evaluate(`window.pending['attaching-session'].resolve({status:'not_started'})`);
+    await wait(50);
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='attaching-session').length`), 2,
+      'A missing provider session does not stop recovery before the session is attached');
+    await client.evaluate(`window.pending['attaching-session'].resolve({status:'updated'})`);
+    await client.evaluate(`window.selectRental('manual')`);
+    for (let attempt=0; attempt<100 && !await client.evaluate('!!window.pending.manual'); attempt++) await wait(50);
+    await client.evaluate(`window.pending.manual.reject(new Error('Network failed'))`);
+    await wait(50);
+    await client.evaluate(`document.querySelector('button').click();document.querySelector('button').click()`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='manual').length`), 2, 'The manual refresh reuses the pending check on repeated clicks');
+    assert.equal(await client.evaluate(`document.querySelector('button').disabled`), true, 'Manual refresh shows a pending state');
+    await client.evaluate(`window.pending.manual.resolve({status:'updated'})`);
+    await wait(50);
+    assert.equal(await client.evaluate(`document.querySelector('button')`), null, 'A successful status check clears the recovery action');
+    await client.evaluate(`window.realTimeout = window.setTimeout; window.setTimeout = (fn, delay, ...args) =>
+      window.realTimeout(fn, delay === 45000 ? 120 : delay, ...args); window.selectRental('stalled')`);
+    for (let attempt=0; attempt<100 && !await client.evaluate('!!window.pending.stalled'); attempt++) await wait(50);
+    await client.evaluate(`window.setTimeout=window.realTimeout; window.originalStalled=window.pending.stalled`);
+    for (let attempt=0; attempt<20 && !await client.evaluate('!!document.querySelector("button")'); attempt++) await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'stalled:true', 'A hung provider response offers a retry');
+    await client.evaluate(`document.querySelector('button').click(); document.querySelector('button').click()`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='stalled').length`), 2, 'The timed-out refresh is replaced once');
+    await client.evaluate(`window.originalStalled.resolve({status:'updated'})`);
+    await wait(50);
+    assert.equal(await client.evaluate(`document.querySelector('button')?.disabled`), true, 'An obsolete response leaves the newer retry pending');
+    await client.evaluate(`window.pending.stalled.resolve({status:'updated'})`);
+    await wait(50);
+    assert.equal(await client.evaluate('document.querySelector("output").textContent'), 'stalled:false', 'The retry clears the timeout');
+    await client.evaluate(`window.setTimeout = (fn, delay, ...args) =>
+      window.realTimeout(fn, delay === 45000 ? 120 : delay, ...args); window.selectRental('late-confirmed')`);
+    for (let i=0; i<30 && !await client.evaluate(`document.querySelector('output').textContent==='late-confirmed:true'`); i++) await wait(50);
+    assert.equal(await client.evaluate(`document.querySelector('output').textContent`), 'late-confirmed:true');
+    await client.evaluate(`window.setTimeout=window.realTimeout;window.pending['late-confirmed'].resolve({status:'late_approved'})`);
+    await wait(50);
+    assert.equal(await client.evaluate(`document.querySelector('output').textContent`), 'late-confirmed:false');
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);
+    await wait(50);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='late-confirmed').length`), 1,
+      'A definitive late receipt completes recovery without repeating the provider check');
+    await client.evaluate(`window.selectRental('confirmation-after-cutoff')`);
+    for(let i=0;i<30&&!await client.evaluate(`!!window.pending['confirmation-after-cutoff']`);i++)await wait(30);
+    await client.evaluate(`window.pending['confirmation-after-cutoff'].resolve({status:'late_approved'})`);await wait(50);
+    await client.evaluate(`window.setRecovery('booking_confirmation')`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='confirmation-after-cutoff').length`),2,'A completed late-window check must not stop paid booking confirmation recovery');
+    await client.evaluate(`window.pending['confirmation-after-cutoff'].resolve({status:'unchanged'})`);await wait(50);
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='confirmation-after-cutoff').length`),3,'An unchanged receipt does not claim that confirmation was queued');
+    await client.evaluate(`window.pending['confirmation-after-cutoff'].resolve({status:'confirmation_retry_queued'})`);await wait(50);
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='confirmation-after-cutoff').length`),3,'Paid confirmation recovery remains one shot once work is queued');
+    await client.evaluate(`document.querySelector('#manual-confirmation').click();document.querySelector('#manual-confirmation').click()`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='confirmation-after-cutoff').length`),4,'A manual status check is still available after queuing, without doubling the request');
+    await client.evaluate(`window.pending['confirmation-after-cutoff'].resolve({status:'throttled'})`);await wait(60);
+
+    await client.evaluate(`window.selectRental('pending-after-cutoff');window.setRecovery('closed_window')`);
+    for(let i=0;i<30&&!await client.evaluate(`!!window.pending['pending-after-cutoff']`);i++)await wait(30);
+    for(const [index,status] of ['unchanged','late','updated'].entries()) {
+      await client.evaluate(`window.pending['pending-after-cutoff'].resolve({status:${JSON.stringify(status)}})`);await wait(50);
+      assert.equal(await client.evaluate(`document.querySelector('output').textContent`),'pending-after-cutoff:false','An inconclusive but successful read keeps the current status visible');
+      await client.evaluate(`window.dispatchEvent(new Event('focus'))`);await wait(60);
+      assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='pending-after-cutoff').length`),index+2,'A later manual provider approval can still be reconciled after a pending read');
+    }
+    await client.evaluate(`window.pending['pending-after-cutoff'].resolve({status:'late_approved'})`);await wait(50);
+    await client.evaluate(`window.dispatchEvent(new Event('focus'))`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='pending-after-cutoff').length`),4,'A confirmed late approval does not restart polling or open a new verification');
+    await client.evaluate(`window.selectRental('confirmation-during-cutoff');window.setRecovery('closed_window')`);
+    for(let i=0;i<30&&!await client.evaluate(`!!window.pending['confirmation-during-cutoff']`);i++)await wait(30);
+    await client.evaluate(`window.oldPurpose=window.pending['confirmation-during-cutoff'];window.setRecovery('booking_confirmation')`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='confirmation-during-cutoff').length`),2,'An in-flight late-window result cannot substitute for the confirmation check');
+    await client.evaluate(`window.oldPurpose.resolve({status:'updated'});window.pending['confirmation-during-cutoff'].resolve({status:'decision_uncertain'})`);await wait(60);
+    assert.equal(await client.evaluate(`document.querySelector('output').textContent`),'confirmation-during-cutoff:true','A late result cannot clear the current confirmation recovery error');
+    await client.evaluate(`document.querySelector('button').click()`);await wait(60);
+    assert.equal(await client.evaluate(`window.calls.filter(call=>call.bookingId==='confirmation-during-cutoff').length`),3,'The exact current recovery can be retried');
+    await client.evaluate(`window.pending['confirmation-during-cutoff'].resolve({status:'confirmation_retry_queued'})`);await wait(60);
+    assert.equal(await client.evaluate(`document.querySelector('output').textContent`),'confirmation-during-cutoff:false');
+    console.log('PASS verification refresh: selected-rental scope, network recovery, in-flight reuse, stale result isolation. Synthetic browser only.');
+  } finally { if (client) client.close(); if (chrome.exitCode === null && chrome.signalCode === null) { chrome.kill(); await new Promise(resolve => chrome.once('exit', resolve)); } server.close(); await wait(200); await fs.promises.rm(temporary, { recursive: true, force: true, maxRetries: 12, retryDelay: 100 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

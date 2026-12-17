@@ -15,8 +15,8 @@ const checks = { identity: "approved", selfie: "approved", address: "approved" }
 const jobs = [];
 const ctx = { db: h.db, scheduler: { runAfter: async (...args) => jobs.push(args) } };
 
-function rental(id, value, status, date = start, personKey = undefined) {
-  const account = h.put("accounts", { email: `${id}@example.invalid`, renterPersonKey: personKey });
+function rental(id, value, status, date = start, personKey = undefined, existingAccount = undefined) {
+  const account = existingAccount ?? h.put("accounts", { email: `${id}@example.invalid`, renterPersonKey: personKey });
   const unit = h.put("inventory_units", { quantityOwned: 2, active: true, rmv2ItemId: id });
   const listing = h.put("listings", { title: id, active: true, depositAmount: value, components: [{ inventoryUnitId: unit._id, qty: 1 }] });
   const line = { listingId: listing._id, title: id, qty: 1, start: date, end: date, pickupTime: "10:00", returnTime: "17:00", lineTotal: 100 };
@@ -95,6 +95,83 @@ const confirmRental = booking => confirm.handler(ctx, { bookingId: booking._id, 
     await confirmRental(own.booking);
     assert.equal(own.booking.status, "confirmed", `${label} is not falsely blocked`);
   }
+
+  const accountWithoutFingerprint = h.put("accounts", { email: "same-renter@example.invalid", emailVerifiedAt: now - 1000 });
+  const settledFirst = rental("same-account-first", 7000, "pending_verification", start, undefined, accountWithoutFingerprint);
+  await diditApproved(settledFirst.booking);
+  const sameAccountClaimArgs = { bookingId: settledFirst.booking._id, sessionId: settledFirst.booking.stripeCheckoutSessionId, paymentIntentId: settledFirst.booking.stripePaymentIntentId };
+  stockAuthorityEnabled = true;
+  const firstClaim = await claims.prepare.handler(ctx, sameAccountClaimArgs);
+  assert.equal(firstClaim.ready, true, "The first paid rental can queue a Manager claim within the cap");
+  const settledSecond = rental("same-account-second", 6000, "pending_verification", start, undefined, accountWithoutFingerprint);
+  assert.deepEqual(await claims.prepare.handler(ctx, sameAccountClaimArgs), { ready: false }, "A new settled payment blocks Manager claim preparation without a fingerprint");
+  assert.deepEqual(await claims.lease.handler(ctx, { id: firstClaim.id, token: "same-account-overlap" }), { status: "exposure_review" }, "An already queued claim rechecks the concurrent value before provider dispatch");
+  stockAuthorityEnabled = false;
+  assert.equal(settledFirst.booking.renterPersonKey, undefined, "Didit may omit the cross-account identity fingerprint");
+  assert.equal((await confirmRental(settledFirst.booking)).awaitingExposureReview, true,
+    "Two distinct settled payments on the same account cannot approve £13,000 of overlapping kit even when the provider omits the fingerprint");
+  assert.equal(settledFirst.booking.idVerifyStatus, "verified");
+  assert.equal(settledFirst.booking.verificationExposureReviewScope, "account");
+  assert.equal(settledSecond.booking.checkoutPaymentStatus, "paid");
+  assert.equal(settledSecond.reservation.status, "hold");
+  const sameAccountSeparate = rental("same-account-separate", 6000, "pending_verification", start + day, undefined, accountWithoutFingerprint);
+  await diditApproved(sameAccountSeparate.booking);
+  await confirmRental(sameAccountSeparate.booking);
+  assert.equal(sameAccountSeparate.booking.status, "confirmed", "The same renter may confirm a disjoint schedule without a fingerprint");
+  await h.db.patch(settledSecond.booking._id, { status: "cancelled" });
+  const resolvedAccountReview = await adminRecheckInsuranceCapacity.handler(ctx, { token: "qa-exposure-owner", bookingId: settledFirst.booking._id });
+  assert.deepEqual(resolvedAccountReview, { status: "queued" }, "Removing the overlap clears an account-scoped review without requiring new fingerprints or verification");
+  await confirmRental(settledFirst.booking);
+  assert.equal(settledFirst.booking.status, "confirmed");
+  assert.equal(settledFirst.booking.verificationExposureReviewScope, undefined);
+
+  const promotedFirst = rental("scope-promotion-first", 7000, "pending_verification", start + 2 * day, undefined, accountWithoutFingerprint);
+  const promotedSecond = rental("scope-promotion-second", 6000, "pending_verification", start + 2 * day, undefined, accountWithoutFingerprint);
+  await diditApproved(promotedFirst.booking);
+  assert.equal((await confirmRental(promotedFirst.booking)).awaitingExposureReview, true);
+  assert.equal(promotedFirst.booking.verificationExposureReviewScope, "account");
+  await h.db.patch(promotedFirst.booking._id, { renterPersonKey: samePerson });
+  assert.equal((await confirmRental(promotedFirst.booking)).awaitingExposureReview, true);
+  assert.equal(promotedFirst.booking.verificationExposureReviewScope, "person");
+  await h.db.patch(promotedFirst.booking._id, { renterPersonKey: undefined });
+  await h.db.patch(promotedSecond.booking._id, { status: "cancelled" });
+  assert.deepEqual(await adminRecheckInsuranceCapacity.handler(ctx, { token: "qa-exposure-owner", bookingId: promotedFirst.booking._id }), { status: "unavailable" }, "A review that acquired person-level evidence never silently downgrades to account-only");
+
+  const inheritedPerson = "9".repeat(64), inheritedDate = start + 3 * day;
+  const inheritedAccount = h.put("accounts", { email: "same-fingerprint@example.invalid", renterPersonKey: inheritedPerson });
+  const olderBooking = rental("inherited-fingerprint", 6000, "pending_verification", inheritedDate, undefined, inheritedAccount);
+  const crossAccountBooking = rental("inherited-fingerprint-overlap", 7000, "confirmed", inheritedDate, inheritedPerson);
+  await diditApproved(olderBooking.booking);
+  assert.equal((await confirmRental(olderBooking.booking)).awaitingExposureReview, true);
+  assert.equal(olderBooking.booking.verificationExposureReviewScope, "account_person");
+  const recheckInherited = () => adminRecheckInsuranceCapacity.handler(ctx, { token: "qa-exposure-owner", bookingId: olderBooking.booking._id });
+  await h.db.patch(inheritedAccount._id, { renterPersonKey: undefined });
+  assert.deepEqual(await recheckInherited(), { status: "unavailable" }, "Losing inherited proof does not erase the other account from an existing review");
+  await h.db.patch(inheritedAccount._id, { renterPersonKey: inheritedPerson });
+  assert.deepEqual(await recheckInherited(), { status: "limit_exceeded" });
+  await h.db.patch(crossAccountBooking.booking._id, { status: "cancelled" });
+  assert.deepEqual(await recheckInherited(), { status: "queued" });
+
+  const withAmendment = rental("separate-amendment-hold", 1000, "pending_verification");
+  await diditApproved(withAmendment.booking, "e".repeat(64));
+  const extensionHold = h.put("reservations", {
+    bookingId: withAmendment.booking._id, listingId: withAmendment.reservation.listingId,
+    inventoryUnitId: withAmendment.reservation.inventoryUnitId, qty: 1, source: "site", status: "hold",
+    extensionRequestId: "extension-fixture", start: start + day, end: start + day, holdExpiresAt: now + 60_000,
+  });
+  await confirmRental(withAmendment.booking);
+  assert.equal(withAmendment.booking.status, "confirmed", "A separate amendment hold does not invalidate the signed base allocation");
+  assert.equal((await h.db.get(extensionHold._id)).status, "hold", "Base confirmation must not convert or delete the separate amendment hold");
+  const withOverlap = rental("competing-amendment-hold", 1000, "pending_verification");
+  await diditApproved(withOverlap.booking, "f".repeat(64));
+  const overlapHold = h.put("reservations", {
+    bookingId: withOverlap.booking._id, listingId: withOverlap.reservation.listingId,
+    inventoryUnitId: withOverlap.reservation.inventoryUnitId, qty: 2, source: "site", status: "hold",
+    externalRef: "addition:unresolved-fixture", start, end: start, holdExpiresAt: now + 60_000,
+  });
+  assert.equal((await confirmRental(withOverlap.booking)).awaitingInventoryReview,true,"A conflicting, unsettled amendment still occupies the equipment");
+  assert.equal(withOverlap.booking.status,"pending_verification");
+  assert.equal((await h.db.get(overlapHold._id)).status,"hold");
 
   const linkedPerson = "d".repeat(64);
   const waiting = rental("waiting-overlap", 6000, "pending_verification", start, linkedPerson);

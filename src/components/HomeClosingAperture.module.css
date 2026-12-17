@@ -1,4 +1,4 @@
-.section { isolation: isolate; min-height: 580px; display: grid; place-items: center; }
+.section { isolation: isolate; min-height: 580px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; }
 .lights { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: -1; }
 .lights span { position: absolute; width: 170px; height: 170px; border-radius: 50%; background: radial-gradient(circle, #c67b4c55, transparent 70%); filter: blur(28px); opacity: .4; animation: drift 13s ease-in-out infinite alternate; }
 .lights span:nth-child(1) { left: 8%; top: 15%; }
@@ -9,15 +9,14 @@
 .lights span:nth-child(6) { left: 42%; bottom: 8%; width: 130px; height: 130px; animation-delay: -2s; }
 .content { position: relative; z-index: 1; display: flex; width: min(100%, 760px); flex-direction: column; align-items: center; transition: filter .55s ease; }
 .accessibleCopy { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.visibleCopy { display: flex; flex-direction: column; align-items: center; }
+.visibleCopy { display: flex; width: 100%; flex-direction: column; align-items: center; }
 .kicker { display: block; color: rgb(220 150 103 / .84); font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .24em; text-transform: uppercase; }
 .title { display: block; margin-top: 1rem; color: rgb(255 255 255 / .92); font-family: var(--font-display, Georgia, serif); font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.12; }
-.title .letter:last-child { color: #e8ab78; }
+.title > :last-child .letter:last-child { color: #e8ab78; }
 .description { display: block; max-width: 28rem; margin-top: 1rem; color: rgb(255 255 255 / .62); font-size: 1rem; line-height: 1.7; }
-.letter { display: inline-block; }
-.space { display: inline; }
+.word,.letter { display: inline-block; }
 .anticipating .visibleCopy { animation: copy-strain 2.5s cubic-bezier(.25,.15,.35,1) both; }
-.anticipating .letter:nth-child(3n) { animation: letter-strain 2.5s cubic-bezier(.25,.15,.35,1) var(--strain-delay, 0ms) both; }
+.anticipating .strainLetter { animation: letter-strain 2.5s cubic-bezier(.25,.15,.35,1) var(--strain-delay, 0ms) both; }
 .anticipating .buttonLabel,.anticipating .hint { transform: translateY(-5px); opacity: .65; }
 .sucked .buttonLabel,.sucked .hint { transform: translateY(-24px) scale(.7); opacity: 0; }
 .irisButton { --iris-size: 132px; position: relative; display: flex; flex-direction: column; align-items: center; gap: 13px; margin-top: 2rem; padding: 0; border: 0; background: none; color: white; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }

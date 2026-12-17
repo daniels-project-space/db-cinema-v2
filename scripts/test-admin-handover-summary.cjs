@@ -42,7 +42,8 @@ assert.match(html, /Delivery time/);
 assert.match(html, /Return collection/);
 assert.match(html, /4 Jan 2027 · 09:00/);
 assert.match(html, /5 Jan 2027 · 18:00/);
-assert.doesNotMatch(html, /Times by item/, "a shared schedule should not repeat each item");
+assert.match(html, /London time/);
+assert.doesNotMatch(html, /Handover schedule/, "a shared schedule should not repeat each item");
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { ...rental, lineItems: [
@@ -51,11 +52,13 @@ html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
     { ...rental.lineItems[0], title: "Tripod", pickupTime: null },
   ] },
 }));
-assert.match(html, /Times by item/);
+assert.match(html, /Handover schedule/);
 assert.match(html, /Camera ×2/);
 assert.match(html, /Lens/);
 assert.match(html, /5 Jan 2027 · 16:00/);
 assert.match(html, /Time to confirm/, "explicit unknown item time must not inherit the booking time");
+assert.equal((html.match(/5 Jan 2027 · 18:00/g) ?? []).length, 1, "Camera and tripod share the same confirmed return time");
+assert.equal((html.match(/4 Jan 2027 · 09:00/g) ?? []).length, 1, "Camera and lens share the same confirmed delivery time");
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "delivery", deliveryLegs: "one_way", address: "12 North Road, London, WC2N 5EJ", lineItems: rental.lineItems },
@@ -63,6 +66,7 @@ html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   pickupInstructions: "Meet outside Waterstones at the confirmed time.",
 }));
 assert.match(html, /One-way delivery/);
+assert.match(html, /In-person return time/);
 assert.match(html, /Return address/);
 assert.match(html, /Meet outside Waterstones at the confirmed time/, "one-way returns retain the configured meeting instructions");
 assert.match(html, /The Grand Building, Trafalgar Square, London, WC2N 5EJ/);
@@ -72,6 +76,7 @@ html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "delivery", address: "12 North Road, London, WC2N 5EJ", lineItems: rental.lineItems },
 }));
 assert.match(html, /Delivery plan not recorded/, "legacy delivery must not be silently presented as round-trip");
+assert.match(html, /Confirm whether the return is in person or by courier/);
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "delivery", address: "", lineItems: rental.lineItems },
@@ -84,6 +89,13 @@ html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
 }));
 assert.match(html, /Check address/, "ambiguous postcodes must not select the first match");
 assert.match(html, /Confirm the postcode with the renter before dispatch/);
+
+html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
+  booking: { ...rental, address: "WC2N 5EJ" },
+}));
+assert.match(html, /Confirm the full street address before dispatch/);
+assert.match(html, /Confirm the collection address before dispatch/);
+assert.doesNotMatch(html, /Copy address|Same as the delivery address above/);
 
 html = renderToStaticMarkup(React.createElement(AdminHandoverSummary, {
   booking: { fulfilment: "delivery", address: "12 North Road, London, wc2n5ej", lineItems: rental.lineItems },

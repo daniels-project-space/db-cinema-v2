@@ -1,5 +1,6 @@
 import { LEGAL_DOCS, type LegalDoc } from "./legalDocuments";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "./privacyNoticeVersion";
+import privacyNotice20261208 from "./legal-history/privacy-2026-12-08";
 
 export { CURRENT_PRIVACY_NOTICE_VERSION };
 
@@ -24,15 +25,17 @@ export const PRIVACY_NOTICE_2026_11_28: LegalDoc = {
   }).concat(LEGAL_DOCS.privacy.sections.some((section) => /cookie|analytics/i.test(section.h)) ? [] : [COOKIES_SECTION]),
 };
 
+/** Frozen prior notice. Keep this exact text available for accepted records. */
+export const PRIVACY_NOTICE_2026_12_08: LegalDoc = {
+  ...privacyNotice20261208,
+  sections: privacyNotice20261208.sections.map((section) => ({ ...section })),
+};
+
 export const CURRENT_PRIVACY_NOTICE: LegalDoc = {
-  ...PRIVACY_NOTICE_2026_11_28,
+  ...PRIVACY_NOTICE_2026_12_08,
   updated: "December 2026",
-  sections: [
-    PRIVACY_NOTICE_2026_11_28.sections[0],
-    {
-      h: "Profile photos",
-      p: "We use the photo you upload to help identify you at collection and to display on your renter profile and in rental chat. It appears alongside a published review only if you choose to show it when submitting that review. The checkout photo is separate from your verification selfie. A photo provided during checkout for a new account is added to your profile after you verify your email. You can change or remove it in your account.",
-    },
-    ...PRIVACY_NOTICE_2026_11_28.sections.slice(1),
-  ],
+  sections: PRIVACY_NOTICE_2026_12_08.sections.map((section) => ({
+    ...section,
+    p: section.p.replace(/dbcinemarentals@gmail\.com/gi, "info@dbcinemarentals.com"),
+  })),
 };

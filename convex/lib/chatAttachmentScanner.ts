@@ -66,7 +66,8 @@ export async function chatAttachmentScannerHealth(options?: ScannerOptions): Pro
       });
       const result = await readScannerJson(response);
       const now = options?.now ?? Date.now();
-      const healthy = result.nonce === nonce && result.ready === true && /^ClamAV [0-9][0-9.]+$/.test(result.engine) &&
+      const healthy = result.nonce === nonce && result.ready === true &&
+        typeof result.engine === "string" && /^ClamAV [0-9][0-9.]+$/.test(result.engine) &&
         typeof result.signatureVersion === "string" && /^\d+$/.test(result.signatureVersion) &&
         Number.isSafeInteger(result.signatureUpdatedAt) && result.signatureUpdatedAt <= now &&
         result.signatureUpdatedAt >= now - 48 * 60 * 60 * 1000;

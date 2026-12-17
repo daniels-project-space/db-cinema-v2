@@ -48,5 +48,5 @@ export async function rentalRevenueSnapshot(ctx: any, recordId: any) {
 export async function queueChangedRentalRevenue(ctx: any, bookingId: any, recordId: any, before: Awaited<ReturnType<typeof rentalRevenueSnapshot>>) {
   const after = await rentalRevenueSnapshot(ctx, recordId);
   if (before === undefined || after === undefined || before !== after)
-    await queueRmv2Sync(ctx, bookingId, false);
+    await queueRevenueEvidenceSync(ctx, bookingId);
 }

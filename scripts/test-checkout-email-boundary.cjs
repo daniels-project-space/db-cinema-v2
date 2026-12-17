@@ -3,7 +3,7 @@ const { load, setMock } = require('./lib/rentalTestHarness.cjs');
 
 setMock('../shared/rentalAgreementRelease', { RENTAL_DRAFT_RELEASE_READY: true });
 setMock('./lib/rentalSwapAuthority', { checkoutStockAuthorityAvailable: () => true, swapAuthorityAvailable: () => true });
-Object.assign(process.env, { RENTAL_CHECKOUT_ENABLED: 'true', DIDIT_API_KEY: 'fixture', DIDIT_WORKFLOW_ID: 'fixture', DIDIT_WEBHOOK_SECRET: 'fixture', DIDIT_APPLICATION_ID: 'fixture', DIDIT_ENVIRONMENT: 'sandbox', STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'fixture', INVOICE_SECRET: 'fixture', APP_URL: 'https://rental.fixture.invalid', BUSINESS_LEGAL_NAME: 'DB Cinema Rentals Ltd', BUSINESS_INVOICE_ADDRESS: 'London', RESEND_API_KEY: 'fixture', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>' });
+Object.assign(process.env, { RENTAL_CHECKOUT_ENABLED: 'true', DIDIT_API_KEY: 'fixture', DIDIT_WORKFLOW_ID: 'fixture', DIDIT_WEBHOOK_SECRET: 'fixture', DIDIT_APPLICATION_ID: 'fixture', DIDIT_ENVIRONMENT: 'sandbox', STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: 'fixture', INVOICE_SECRET: 'fixture', APP_URL: 'https://rental.fixture.invalid', BUSINESS_LEGAL_NAME: 'DB Cinema Rentals Ltd', BUSINESS_INVOICE_ADDRESS: 'London', RESEND_API_KEY: 'fixture', RESEND_FROM: 'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS: "gaffer@example.invalid" });
 const checkout = load('convex/checkout.ts');
 const { checkoutBillingAddress } = load('src/lib/billingAddress.ts');
 const { billingAddressContainsPostcode, isCheckoutBillingPostcode } = load('shared/checkoutBillingPostcode.ts');
@@ -16,10 +16,15 @@ const base = {
   items: [{ listingId: 'fixture', title: 'Camera', start: 1900000000000, end: 1900086400000, qty: 1, total: 100, deposit: 50 }],
   customer: { name: 'Fixture Renter', phone: '+44 7700 900123', billingAddress: '123 Fixture Street, SW1A 1AA', billingPostcode: 'SW1A 1AA', email: '' },
   fulfilment: 'pickup', pickupTime: '10:00', returnTime: '18:00',
-  agreement: { name: 'Fixture Renter', requestId: 'email-boundary-fixture-000001', securityHoldConsent: true, laterChargeConsent: true, documents: load('src/lib/legal.ts').agreementsForSecurityPolicy(load('shared/rentalSecurity.ts').SECURITY_POLICY_VERSION, false).map(({kind, version}) => ({kind, version})) },
+  agreement: { name: 'Fixture Renter', requestId: 'email-boundary-fixture-000001', securityHoldConsent: true, laterChargeConsent: true, documents: load('src/lib/legal.ts').agreementsForSecurityPolicy(load('shared/rentalSecurity.ts').currentRentalSecurityPolicy(process.env), false).map(({kind, version}) => ({kind, version})) },
 };
 
 (async () => {
+  for (const gmailReady of [false, true]) for (const resendReady of [false, true]) for (const privateVerificationEnabled of [false, true]) {
+    const readiness = checkout.checkoutMailTransportReadiness({ gmailReady, resendReady, privateVerificationEnabled });
+    assert.equal(readiness.confirmation, gmailReady || resendReady, 'Confirmation needs its selected sender');
+    assert.equal(readiness.paidVerification, privateVerificationEnabled ? gmailReady : (gmailReady || resendReady), 'Paid verification can use either approved sender unless its private mode is Gmail-only');
+  }
   for (const postcode of ['SW1A 1AA', '75001', 'A1A 1A1', '１２３-４５６７'])
     assert.equal(isCheckoutBillingPostcode(postcode), true, `Accept real international postal-code formats: ${postcode}`);
   for (const postcode of ['--', '.!', 'A-', '75\u000001', 'SW1A\u200b1AA'])
@@ -34,6 +39,8 @@ const base = {
   assert.equal(checkoutBillingAddress('123 Rue Fixture, 750012, Paris', '75001').address, '123 Rue Fixture, 750012, Paris, 75001', 'A partial postal code is not mistaken for the complete code');
   for (const [billingPostcode,billingAddress] of [['', '123 Fixture Street'], ['1', '123 Fixture Street, 1'], ['--', '123 Fixture Street, --'], ['75\u000001', '123 Fixture Street, 75\u000001'], ['x'.repeat(41), '123 Fixture Street, ' + 'x'.repeat(41)], ['SW1A 1AA', '123 Fixture Street, EC1A 1BB'], ['SW1A 1AA', '123 Fixture Street, SW1A 1AA, EC1A 1BB'], ['AB', '123 Abbey Street, London']])
     await assert.rejects(checkout.start.handler(context, { ...base, customer: { ...base.customer, email:'renter@example.com', billingPostcode, billingAddress } }), /billing postcode/i, 'New checkout cannot bypass required or matching postcode');
+  for (const postcodeOnly of ['SW1A 1AA, SW1A1AA', 'SW1A 1AA / SW1A1AA'])
+    await assert.rejects(checkout.start.handler(context, { ...base, customer: { ...base.customer, email: 'renter@example.com', billingAddress: postcodeOnly } }), /full billing address/i);
   for (const email of ['', 'before renter@example.com', 'renter@example.com after', 'first@example.com,second@example.com', 'a'.repeat(250) + '@example.com']) {
     await assert.rejects(checkout.start.handler(context, { ...base, customer: { ...base.customer, email } }), /valid email/i, `Reject ${JSON.stringify(email)} before checkout side effects`);
   }

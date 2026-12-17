@@ -27,8 +27,14 @@ const active = put('bookings', { accountId: account._id, status: 'active', paidC
   await jobs.processScan.handler(ctx, { id: activeScan._id, generation: activeScan.generation, attempt: activeScan.attempts });
   assert.equal(tables.get('admin_notifications').filter(row => row.bookingId === active._id && row.title === 'Possible match to a rental case' && !row.read).length, 0, 'same-account case history is not an identity match');
   const knownAlert = tables.get('admin_notifications').find(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case');
+  assert.match(knownAlert.body, /Open the linked rental and review the customer’s case history/);
+  assert.match(knownAlert.body, /No booking is blocked automatically/);
   assert(knownAlert && !knownAlert.read, 'a prior case on the same account is flagged as known history');
   assert.equal(tables.get('admin_notifications').filter(row => row.bookingId === active._id && row.title === 'Renter has a previous rental case').length, 1, 'repeat scans do not duplicate the known case alert');
+  await db.patch(active._id,{returnDecision:{}});
+  const whileClosing = await jobs.matchingCases.handler(ctx,{token:'case-test-admin',bookingId:active._id,paginationOpts:{cursor:null,numItems:10}});
+  assert.deepEqual(whileClosing.page,[],'A pending return hides actionable matches for the current rental');
+  await db.patch(active._id,{returnDecision:undefined});
   await db.patch(link._id, { revokedAt: Date.now() });
   await notifyRestrictedIdentityMatch(ctx, active, key);
   await jobs.processScan.handler(ctx, { id: activeScan._id, generation: activeScan.generation, attempt: activeScan.attempts });

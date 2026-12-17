@@ -2,6 +2,7 @@ import { internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import { queueOwnerNotification } from "./lib/adminPush";
+import { canUseGmailTransactional } from "./gmailConnection";
 
 const LEASE = 10 * 60_000;
 
@@ -22,7 +23,8 @@ async function dispatch(ctx: any, notice: any) {
     return;
   }
   if (!account.emailVerifiedAt || account.emailVerificationRequired) return attention(ctx, notice);
-  const transport=notice.transport??(process.env.GMAIL_TRANSACTIONAL_ENABLED==="true"?"gmail":"resend");
+  const gmailReady=canUseGmailTransactional(await ctx.db.query("gmail_connections").first());
+  const transport=notice.transport??(gmailReady?"gmail":"resend");
   await ctx.db.patch(notice._id, { state: "sending", transport, dueAt: now + LEASE, updatedAt: now });
   await ctx.scheduler.runAfter(0, internal.accountRestrictionMail.deliver, { noticeId: notice._id });
 }
@@ -45,10 +47,10 @@ export const claim = internalMutation({ args: { noticeId: v.id("account_restrict
   await ctx.db.patch(noticeId, { state: "delivering", updatedAt: Date.now() });
   return { recipient: notice.recipient, reason: typeof notice.reason === "string" ? notice.reason.slice(0, 500) : "",transport:notice.transport??"resend" };
 } });
-export const finish = internalMutation({ args: { noticeId: v.id("account_restriction_notices"), result: v.union(v.literal("sent"), v.literal("skipped"), v.literal("uncertain")) }, handler: async (ctx, { noticeId, result }) => {
+export const finish = internalMutation({ args: { noticeId: v.id("account_restriction_notices"), result: v.union(v.literal("sent"), v.literal("skipped"), v.literal("uncertain")),transport:v.optional(v.union(v.literal("gmail"),v.literal("resend"))) }, handler: async (ctx, { noticeId, result,transport }) => {
   const notice = await ctx.db.get(noticeId);
   if (!notice || notice.state !== "delivering") return;
   if (result === "uncertain") return attention(ctx, notice);
   const now = Date.now();
-  await ctx.db.patch(noticeId, { state: result, dueAt: now, updatedAt: now, ...(result === "sent" ? { sentAt: now } : {}) });
+  await ctx.db.patch(noticeId, { state: result, dueAt: now, updatedAt: now, ...(result === "sent" ? { sentAt: now,...(transport?{transport}:{}) } : {}) });
 } });

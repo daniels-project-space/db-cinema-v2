@@ -24,10 +24,113 @@
 .embedded .activity>div{width:100%;padding-left:0;border-left:0}
 .embedded .activity>.private{margin-left:0;white-space:normal}
 .embedded .original button{min-height:44px}
+.embedded .retentionStrip{gap:10px;padding:12px}
+.embedded .retentionStrip>div{min-width:0}
+.embedded .retentionStrip ol{
+  box-sizing:border-box;
+  display:grid;
+  gap:8px;
+  flex-basis:100%;
+  min-width:0;
+  margin:2px 0 0;
+  padding:0;
+}
+.embedded .retentionStrip li{
+  grid-template-columns:12px minmax(0,1fr) minmax(0,4.5em);
+  justify-items:start;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  text-align:left;
+}
+.embedded .retentionStrip li::before{
+  top:-8px;
+  bottom:50%;
+  left:5px;
+  width:1px;
+  height:auto;
+  border-top:0;
+  border-left:1px dashed #777b70;
+}
+.embedded .retentionStrip li.reached::before{border-left:1px solid #b58161}
+.embedded .retentionStrip li>span{box-sizing:border-box;width:12px;height:12px}
+.embedded .retentionStrip li small{justify-self:end;text-align:right}
+.embedded .original>div:last-child{flex-wrap:wrap}
 .retention .reviewDetails dl>div{display:grid;grid-template-columns:5em minmax(0,1fr);gap:8px}
 .reviewDetails dt{width:auto}
 .reviewDetails dd{overflow-wrap:anywhere;text-align:right}
 .reviewDetails button{min-height:44px;margin-top:8px;padding:0 14px;border:1px solid #bd906a80;border-radius:8px;color:#f1d3b2;background:#b4804d20;font-weight:600}
+
+/* Verification retention recovery: compact, quiet glass surfaces that keep
+   the audit controls readable without turning a customer profile into a form. */
+.retentionReview.retentionReview{
+  padding:14px;
+  border:1px solid #ffffff20;
+  border-radius:18px;
+  background:radial-gradient(ellipse at 92% 0%,#d9aa6e18,transparent 46%),linear-gradient(145deg,#ffffff0d,#ffffff04 55%,#c8955b0b);
+  box-shadow:inset 0 1px #ffffff12,0 16px 38px #0004;
+  -webkit-backdrop-filter:blur(20px);
+  backdrop-filter:blur(20px);
+}
+.retentionReviewHeader{gap:10px;min-height:42px}
+.retentionReviewIcon{flex-basis:36px;height:36px;border-color:#e4c28b45;border-radius:12px;background:linear-gradient(145deg,#eacb991d,#ffffff08);box-shadow:inset 0 1px #fff2}
+.retentionReviewHeader>span:nth-child(2){gap:2px}
+.retentionReviewHeader small{font-size:8px;letter-spacing:.14em;color:#d4b88e}
+.retentionReviewHeader strong{font:500 15px/1.2 var(--font-playfair,Georgia),serif}
+.retentionReviewStatus{padding:4px 8px;border-color:#ffffff20;background:#ffffff0b;color:#d6d2ca;font-size:9px}
+.retentionReviewStatus[data-state=complete]{border-color:#8fc9a344;background:#6fb58917;color:#b9e2c4}
+.retentionReviewStatus[data-state=attention]{border-color:#e0bb8150;background:#d6a85815;color:#f1d8a9}
+.retentionReviewStatus[data-state=scanning]{border-color:#8eb9d166;background:#243947;color:#d0e9f8}
+.retentionReview.retentionReview>p{margin-top:9px;color:#c9c6bf;font-size:12px;line-height:1.45}
+.retentionReviewDisclosure>summary:after{width:22px;height:22px;border-color:#ffffff20;background:#ffffff07;color:#ead1a8}
+.retentionReviewBody>details.retentionTask{
+  display:grid;
+  gap:10px;
+  margin-top:9px;
+  padding:11px;
+  border-color:#ffffff18;
+  border-radius:14px;
+  background:linear-gradient(140deg,#ffffff0b,#ffffff04 72%,#d4a36a0a);
+  box-shadow:inset 0 1px #ffffff0b;
+  -webkit-backdrop-filter:blur(14px);
+  backdrop-filter:blur(14px);
+}
+.retentionTask>summary{gap:9px;min-height:38px}
+.retentionTask>summary .retentionTaskIcon{display:grid;place-items:center;flex:0 0 30px;height:30px;border:1px solid #e4c28b42;border-radius:10px;background:#d6ad7512;color:#f0d19f}
+.retentionTaskIcon svg{width:16px;height:16px}
+.retentionTask>summary strong{font-size:12px;line-height:1.3}
+.retentionTask>summary span:last-of-type{padding:4px 7px;border:1px solid #ffffff16;border-radius:999px;background:#ffffff08;color:#d7c6a9;font-size:9px;white-space:nowrap}
+.retentionTask>summary:after{margin-left:1px}
+.retentionTask[open]>:not(summary){margin-top:0}
+.retentionReviewBody>details.retentionTask label{display:grid;gap:5px;font-size:11px;line-height:1.35;color:#e3dfd8}
+.retentionReview.retentionReview input,.retentionReview.retentionReview select{width:100%;min-width:0;min-height:42px;padding:9px 11px;border-color:#ffffff20;border-radius:11px;background:#101211b8;color:#f3f0eb}
+.retentionReviewBody>details.retentionTask button{justify-self:start;min-height:38px;margin-top:0;padding:8px 12px;border:1px solid #e6c28a55;border-radius:11px;background:linear-gradient(135deg,#e5c38e,#bd8e61);box-shadow:0 5px 16px #0003;color:#171410;font-size:11px}
+.retentionReviewBody>details.retentionTask button:focus-visible{outline-offset:3px}
+.retentionReviewBody>details.retentionTask .reviewFacts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:0;padding:0;border:0}
+.retentionReviewBody>details.retentionTask .reviewFacts>div{display:grid;gap:3px;min-width:0;padding:8px 9px;border:1px solid #ffffff12;border-radius:10px;background:#ffffff06}
+.retentionReviewBody>details.retentionTask .reviewFacts dt{width:auto;color:#aaa9a1;font-size:9px;line-height:1.3}
+.retentionReviewBody>details.retentionTask .reviewFacts dd{min-width:0;overflow-wrap:anywhere;text-align:left;color:#e4dfd5;font-size:10px;line-height:1.35}
+.retentionSafety{margin-top:10px;padding-top:8px;border-color:#ffffff12}
+.retentionSafety summary{min-height:34px;color:#d8c29f;font-size:10px}
+.retentionSafety summary:before{width:20px;height:20px;border-color:#ffffff20;background:#ffffff07}
+.retentionSafety small{margin-top:5px;font-size:10px;line-height:1.45}
+.retentionReviewBody>details.retentionTask [role=alert]{margin:0;color:#ffb4a9;font-size:11px;line-height:1.4}
+@media(max-width:600px){
+  .retentionReview.retentionReview{padding:11px;border-radius:15px}
+  .retentionReviewHeader{gap:8px}
+  .retentionReviewHeader strong{font-size:14px}
+  .retentionReviewStatus{padding:4px 6px;font-size:8px}
+  .retentionReview.retentionReview>p{font-size:11px}
+  .retentionReviewBody>details.retentionTask{padding:9px;border-radius:12px}
+  .retentionTask>summary{gap:7px}
+  .retentionTask>summary .retentionTaskIcon{flex-basis:28px;height:28px}
+  .retentionTask>summary strong{font-size:11px}
+  .retentionTask>summary span:last-of-type{padding:3px 6px;font-size:8px}
+  .retentionReviewBody>details.retentionTask .reviewFacts{grid-template-columns:minmax(0,1fr)}
+  .retentionReviewBody>details.retentionTask .reviewFacts>div{grid-template-columns:5em minmax(0,1fr);align-items:start}
+}
+@media(prefers-reduced-motion:reduce){.retentionReviewDisclosure>summary:after,.retentionTask>summary:after{transition:none}}
+.embedded .retentionReviewBody>details.retentionTask .reviewFacts{grid-template-columns:minmax(0,1fr)}
 .retentionReview>div{display:grid;gap:10px;margin-top:14px;padding:14px;border:1px solid #b5845b52;border-radius:10px;background:#17171580;min-width:0}.retentionReview label{display:grid;gap:6px;min-width:0;font-size:11px;line-height:1.4;color:#ead6c2}.retentionReview input,.retentionReview select{display:block;width:100%;min-width:0;min-height:42px;box-sizing:border-box;padding:9px 10px;border:1px solid #74604e;border-radius:7px;background:#171715;color:#f2e7dc;color-scheme:dark}.retentionReview>div button{justify-self:start;min-height:42px;padding:9px 14px;border:1px solid #bd906a80;border-radius:8px;background:#b4804d20;font-weight:600}.retentionReview>small{display:block;margin-top:12px;line-height:1.6}.retentionReview [role=alert]{color:#ffb7a7}
 .notice{display:flex;align-items:center;gap:10px;margin:0 0 14px;padding:11px 14px;border:1px solid #86b99155;border-radius:10px;background:linear-gradient(110deg,#203128c9,#1a201dba);backdrop-filter:blur(14px);color:#c4e0ca;font-size:12px;line-height:1.5}
 .original button{min-height:38px;border-color:#ffffff24;border-radius:9px;background:#ffffff08;transition:background .18s ease,border-color .18s ease,transform .18s ease}
@@ -90,5 +193,5 @@
 .retentionTask[open]>summary::after{content:"−"}
 .retentionTask[open]>:not(summary){margin-top:10px}
 .retentionTask>p{color:#c6c6bf;font-size:12px;line-height:1.5}
-.retentionReviewBody>details.retentionTask button{min-height:42px;padding:9px 14px;border:1px solid #d8b07a66;border-radius:9px;background:linear-gradient(125deg,#c79b68,#9a704e);color:#171410;font-weight:700}
+.retentionReviewBody>details.retentionTask button{min-height:44px;max-width:100%;padding:9px 14px;border:1px solid #d8b07a66;border-radius:9px;background:linear-gradient(125deg,#c79b68,#9a704e);color:#171410;font-weight:700;overflow-wrap:anywhere}
 .retentionReviewBody>details.retentionTask button:disabled{background:#ffffff0b;border-color:#ffffff16;color:#b5aaa0;opacity:.65;cursor:not-allowed}

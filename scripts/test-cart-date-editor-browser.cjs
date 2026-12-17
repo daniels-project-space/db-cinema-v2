@@ -21,6 +21,14 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       {key:'camera',listingId:'camera',title:'FX3',slug:'camera',start:'2030-11-06',end:'2030-11-08',days:3,total:300,deposit:0},
       {key:'accessory',listingId:'accessory',title:'FX3 cage',slug:'accessory',start:'2030-11-06',end:'2030-11-08',days:3,total:30,deposit:0,minimumRentalDays:3,offerType:'accessory-offer'}
     ]};
+    if(location.search.includes('duplicate')) {
+      const original=window.fixtureCart.items[0];
+      window.fixtureCart.items=[original,{...original,key:'camera-copy'}];
+      window.fixtureCart.removeAsync=async key=>{
+        window.fixtureCart.items=window.fixtureCart.items.filter(item=>item.key!==key);
+        window.render();
+      };
+    }
     if(location.search.includes('marketing')) window.fixtureCart.items[0].marketingOnly=true;
     const repairing=location.pathname.startsWith('/repair');
     if(location.pathname==='/repair'){
@@ -78,6 +86,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         window.stockReadCalls=(window.stockReadCalls??0)+1;
         window.stockReadArgs=args;
         if(window.finalReadFailed)throw Error('Missing stock query');
+        if(window.deferFinalRead)await new Promise(resolve=>window.finishFinalRead=resolve);
         return window.finalFit??available;
       }});
       export const useAction=ref=>async args=>{
@@ -100,9 +109,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const drawerMock = `
       export default function Link({children,...props}){return <a {...props}>{children}</a>}
       export const useCheckoutStatus=()=>({enabled:window.fixtureQuoteEnabled,loading:false,cancellationProtection:false});
-      export const useBasketPrice=()=>({quote:null,recommendations:[],unavailableListingIndices:location.search.includes('retired')?[0]:[],error:null,loading:false});
-      export const useAsyncCartAction=()=>({run:()=>{},pending:false,error:null});
-      export const SmartImage=()=>null,IconX=()=>null,IconArrowRight=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutMembership=()=>null,CartThirdDayOffer=({item})=><span data-testid="fixture-duration-offer" data-listing={item.key}/>,BasketRecoveryConsent=()=>null,BasketVersionRecovery=()=>null,GuestBasketTransfer=()=>null;
+      export const useBasketPrice=()=>({quote:/marketing|retired/.test(location.search)?{items:[{total:270},{total:30}],subtotal:300,combinedTotalDue:266,depositAmount:0,membershipSignupOfferSaving:12,membershipCreditApplied:18,totalReduction:34,sameDayFee:10,creditApplied:18,membershipFee:19}:null,recommendations:[],unavailableListingIndices:location.search.includes('retired')?[0]:[],error:null,loading:false});
+      export const useAsyncCartAction=()=>({run:operation=>operation(),pending:false,error:null});
+      export const SmartImage=()=>null,IconX=()=>null,IconArrowRight=()=>null,CheckoutPauseNotice=()=>null,CancellationProtectionSummary=()=>null,CheckoutMembership=()=><span data-testid="fixture-membership-pitch"/>,CartThirdDayOffer=({item})=><span data-testid="fixture-duration-offer" data-listing={item.key}/>,BasketRecoveryConsent=()=>null,BasketVersionRecovery=()=>null,GuestBasketTransfer=()=>null;
     `;
     build.onLoad({filter:/.*/,namespace:'mock'},args=>({
       loader:'jsx',resolveDir:root,contents:args.path==='cart'
@@ -124,7 +133,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   try {
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}
-    assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+    assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');browser.on(message=>{if(message.method==='Runtime.exceptionThrown')console.error(message.params.exceptionDetails.exception?.description??message.params.exceptionDetails.text)});await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     async function until(expression){for(let attempt=0;attempt<150;attempt++){if(await browser.evaluate(expression))return;await wait(50)}throw Error(`Timed out: ${expression}`)}
     await until(`!!document.querySelector('[data-cart-dates] button')`);
     await browser.evaluate(`document.querySelector('[data-cart-dates] button').click()`);
@@ -133,7 +142,13 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await browser.evaluate(`(()=>{const input=document.querySelector('input[aria-label^="Return date"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'2030-11-07');input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
     await until(`document.querySelector('[data-cart-date-save]').disabled&&document.querySelector('[data-cart-dates] [aria-live]').textContent.includes('at least 3 rental days')`);
     assert.equal(await browser.evaluate('window.quoteArgs!==undefined'),false,'Typed dates below the minimum never trigger a quote');
+    await browser.evaluate(`(()=>{const input=document.querySelector('input[aria-label^="Return date"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'2031-11-07');input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-cart-date-save]').disabled&&document.querySelector('[data-cart-dates] [aria-live]').textContent.includes('6 Nov 2031')&&window.fitSubscriptions.at(-1)===false`);
+    assert.equal(await browser.evaluate(`document.querySelector('input[aria-label^="Return date"]').max`),'2031-11-06','The native return control uses the same range limit as stock and checkout');
+    await browser.evaluate(`(()=>{const input=document.querySelector('input[aria-label^="Return date"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,input.max);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-cart-date-save]')?.disabled===false&&window.fitSubscriptions.at(-1)===true`);
     await browser.evaluate(`(()=>{const input=document.querySelector('input[aria-label^="Return date"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'2030-11-09');input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+    await until(`document.querySelector('[data-cart-date-save]')?.disabled===false`);
     await browser.evaluate(`document.querySelector('[data-cart-date-save]').click()`);await until('window.saved===true');
     const result=await browser.evaluate(`({quote:window.quoteArgs,update:window.updateArgs})`);
     assert.equal(result.quote.items.length,2,'The actual editor sends the qualifying camera with the accessory');
@@ -146,6 +161,28 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const editor='[data-cart-dates="accessory"]';
       const select=selector=>`document.querySelector(${JSON.stringify(editor+' '+selector)})`;
       await until(`location.pathname===${JSON.stringify(route)}&&!!${select('button')}`);
+      await browser.evaluate(`(() => {
+        const original = window.setTimeout.bind(window);
+        window.setTimeout = (callback, delay, ...args) => original(callback, delay === 20000 ? 150 : delay, ...args);
+        window.setFit(undefined);
+        ${select('button')}.click();
+      })()`);
+      await until(`${select('p[aria-live]')}?.textContent.includes('Couldn’t confirm stock')`);
+      assert.equal(await browser.evaluate(`${select('[data-cart-date-save]')}.disabled`),true,'Stalled lookup stays blocked and offers recovery');
+      await browser.evaluate(`${select('p[aria-live] button')}.click();window.setFit({lines:[{ok:true},{ok:true}]})`);
+      await until(`${select('[data-cart-date-save]')}?.disabled===false`);
+      await browser.evaluate(`window.deferFinalRead=true;${select('[data-cart-date-save]')}.click()`);
+      await until(`!!window.finishFinalRead&&${select('[role=alert]')}?.textContent.includes('Couldn’t confirm stock')`);
+      await browser.evaluate('window.deferFinalRead=false;window.finishFinalRead()');
+      await wait(100);
+      assert.equal(await browser.evaluate('window.quoteArgs!==undefined||window.saved===true'),false,'A timed-out stock read cannot quote or save after it returns');
+      await browser.evaluate(`window.deferQuote=true;${select('[data-cart-date-save]')}.click()`);
+      await until(`!!window.finishQuote&&${select('[role=alert]')}?.textContent.includes('Couldn’t check the updated rental price')`);
+      await browser.evaluate('window.deferQuote=false;window.finishQuote()');
+      await wait(100);
+      assert.equal(await browser.evaluate('window.saved===true'),false,'A timed-out price check never saves dates after it returns');
+      await browser.evaluate('window.quoteArgs=undefined;window.stockReadCalls=0');
+      await browser.evaluate(`${select('button')}.click()`);
       await browser.evaluate(`window.setFit(new Error('Availability function unavailable'));${select('button')}.click()`);
       await until(`${select('[data-cart-date-save]')}?.disabled&&${select('p[aria-live]')}?.textContent.includes('Couldn’t confirm stock')`);
       const subscriptionCount=await browser.evaluate('window.fitSubscriptions.length');
@@ -167,6 +204,15 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       await until(`window.fitSubscriptions.at(-1)===false&&${select('[data-cart-date-save]')}?.disabled&&${select('p[aria-live]')}?.textContent.includes('Checkout is paused')`);
       assert.equal(await browser.evaluate(`!!${select('p[aria-live] button')}`),false,'Paused checkout cannot retry stock or save dates');
     }
+    await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/drawer?duplicate`});
+    const firstDateEditor = `document.querySelector('[data-cart-dates="camera"] button')`;
+    const secondDateEditor = `document.querySelector('[data-cart-dates="camera-copy"] button')`;
+    await until(`!!${secondDateEditor}`);
+    await browser.evaluate(`${firstDateEditor}.click()`);
+    await until(`${firstDateEditor}.getAttribute('aria-expanded')==='true'`);
+    await browser.evaluate(`document.querySelector('button[aria-label="Remove"]').click()`);
+    await until(`!${firstDateEditor} && !!${secondDateEditor}`);
+    assert.equal(await browser.evaluate(`${secondDateEditor}.getAttribute('aria-expanded')`),'false','Removing one copy never moves its open date editor to another copy');
     for (const reason of ['marketing', 'retired']) {
       await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/drawer?${reason}`});
       await until(`!!document.querySelector('[data-testid="basket-listing-unavailable"]')`);
@@ -174,15 +220,17 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         const panel = document.querySelector('aside');
         const status = panel.querySelector('[data-testid="basket-listing-unavailable"]');
         const row = status.closest('.glass');
-        return {text: row.innerText, statuses: panel.querySelectorAll('[data-testid="basket-listing-unavailable"]').length, duration: !!row.querySelector('[data-testid="fixture-duration-offer"]'), dates: !!row.querySelector('[data-cart-dates]'), otherDates: !!panel.querySelector('[data-cart-dates="accessory"]'), total: [...panel.querySelectorAll('span')].find(element=>element.textContent==='Estimated basket total')?.nextElementSibling?.textContent.trim(), remove: !!row.querySelector('[aria-label="Remove"]'), review: panel.querySelector('a[href="/cart"]')?.textContent};
+        return {text: row.innerText, statuses: panel.querySelectorAll('[data-testid="basket-listing-unavailable"]').length, duration: !!row.querySelector('[data-testid="fixture-duration-offer"]'), dates: !!row.querySelector('[data-cart-dates]'), otherDates: !!panel.querySelector('[data-cart-dates="accessory"]'), receipt: panel.innerText, membershipPitch: !!panel.querySelector('[data-testid="fixture-membership-pitch"]'), remove: !!row.querySelector('[aria-label="Remove"]'), review: panel.querySelector('a[href="/cart"]')?.textContent};
       })()`);
-      assert.match(drawer.text, /FX3[\s\S]*Unavailable to rent/);
+      assert.match(drawer.text, /FX3[\s\S]*Can’t be included in this booking/);
       assert.doesNotMatch(drawer.text, /marketing|display only/i);
       assert.equal(drawer.statuses, 1, 'Only the unavailable row has an availability label');
       assert.equal(drawer.duration, false, 'The unavailable listing does not offer a duration change');
       assert.equal(drawer.dates, false, 'The unavailable listing does not offer date changes');
       assert.equal(drawer.otherDates, false, 'A mixed unavailable basket cannot offer edits that require a full-basket quote');
-      assert.equal(drawer.total, '—', 'A mixed unavailable basket does not show a price');
+      assert.match(drawer.receipt, /Replace or remove unavailable gear to see your total/);
+      assert.doesNotMatch(drawer.receipt, /£|credit applied|Rental discount|Same-day booking fee/i, 'A mixed unavailable basket hides stale amounts and adjustments');
+      assert.equal(drawer.membershipPitch, false, 'The drawer does not upsell a subscription before the renter resolves unavailable stock');
       assert.equal(drawer.remove, true, 'The customer can remove the unavailable listing');
       assert.match(drawer.review, /See available alternatives/);
     }

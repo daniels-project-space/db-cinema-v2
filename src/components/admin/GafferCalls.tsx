@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { preferredCallSummaryPoints } from "@/lib/gafferCallSummary";
+import { groupCallSummaryPoints, preferredCallSummaryPoints } from "@/lib/gafferCallSummary";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 
 /**
  * INTERNAL ONLY — Gaffer voice-call log for the admin panel.
@@ -103,6 +104,7 @@ export function AdminGafferCalls({ token }: { token: string }) {
   const listGeneration = useRef(0);
 
   const [openId, setOpenId] = useState<string | null>(null);
+  const openCallId = useRef<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [detailToken, setDetailToken] = useState<string | null>(null);
   const [detailBusy, setDetailBusy] = useState(false);
@@ -111,6 +113,7 @@ export function AdminGafferCalls({ token }: { token: string }) {
   const currentToken = useRef(token);
   currentToken.current = token;
   const [voiceSettings, setVoiceSettings] = useState<ProviderAgentSettings[] | null>(null);
+  const [voiceSettingsOpen, setVoiceSettingsOpen] = useState(false);
   const [voiceSettingsBusy, setVoiceSettingsBusy] = useState(false);
   const [voiceSettingsError, setVoiceSettingsError] = useState<string | null>(null);
   const [settingsToken, setSettingsToken] = useState(token);
@@ -123,14 +126,17 @@ export function AdminGafferCalls({ token }: { token: string }) {
     setDetail(null);
     setDetailBusy(true);
     try {
-      const r = await fetch("/api/admin/gaffer-calls", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token, conversationId: id }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j?.error ?? "Transcript unavailable.");
+      const { response, data: j } = await withActionDeadline(
+        fetch("/api/admin/gaffer-calls", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token, conversationId: id }),
+        }).then(async response => ({ response, data: await response.json() })),
+        "The transcript is taking too long. Try loading it again.",
+      );
+      if (!response.ok) throw new Error("Transcript unavailable. Try loading it again.");
       if (j?.id !== id) throw new Error("Transcript does not match the selected call.");
+      if (!Array.isArray(j.turns)) throw new Error("Couldn’t read this transcript. Try loading it again.");
       if (!isCurrent()) return;
       setDetailToken(token);
       setDetail(j);
@@ -141,33 +147,54 @@ export function AdminGafferCalls({ token }: { token: string }) {
     }
   }, [token]);
 
-  const load = useCallback(async (refreshId?: string) => {
+  const load = useCallback(async (refresh = false) => {
     const generation = ++listGeneration.current;
     const isCurrent = () => listGeneration.current === generation && currentToken.current === token;
-    if (refreshId) {
-      detailGeneration.current += 1;
-      setDetail(null);
-      setDetailBusy(false);
-      setDetailError(null);
+    if (!refresh) {
+      setListToken(token);
+      setData(null);
     }
-    setListToken(token);
-    setData(null);
     setLoading(true);
     setError(null);
     try {
-      const r = await fetch("/api/admin/gaffer-calls", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j?.error ?? `Request failed (${r.status})`);
-      if (!Array.isArray(j?.calls) || !j?.metrics) throw new Error("Could not read the call list.");
+      const { response, data: j } = await withActionDeadline(
+        fetch("/api/admin/gaffer-calls", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token }),
+        }).then(async response => ({ response, data: response.ok ? await response.json() : null })),
+        "Gaffer calls are taking too long to load.",
+      );
       if (!isCurrent()) return;
+      if (response.status === 401 || response.status === 403) {
+        detailGeneration.current += 1;
+        settingsGeneration.current += 1;
+        openCallId.current = null;
+        setOpenId(null);
+        setDetail(null);
+        setDetailError(null);
+        setDetailBusy(false);
+        setVoiceSettings(null);
+        setVoiceSettingsOpen(false);
+        setVoiceSettingsError(null);
+        setVoiceSettingsBusy(false);
+        setData(null);
+        throw new Error("Couldn’t confirm access to Gaffer calls. Retry or sign in again.");
+      }
+      if (!response.ok) throw new Error("Could not load Gaffer calls.");
+      if (!Array.isArray(j?.calls) || !j?.metrics) throw new Error("Could not read the call list.");
       setData(j);
-      if (refreshId) {
+      const refreshId = openCallId.current;
+      if (refresh && refreshId) {
         if (j.calls.some((call: Call) => call.id === refreshId)) void loadCallDetail(refreshId);
-        else setOpenId(null);
+        else {
+          detailGeneration.current += 1;
+          openCallId.current = null;
+          setOpenId(null);
+          setDetail(null);
+          setDetailError(null);
+          setDetailBusy(false);
+        }
       }
     } catch (e: any) {
       if (isCurrent()) setError(e?.message ?? "Could not load calls.");
@@ -179,11 +206,13 @@ export function AdminGafferCalls({ token }: { token: string }) {
   useEffect(() => { void load(); return () => { listGeneration.current += 1; }; }, [load]);
 
   useEffect(() => {
+    openCallId.current = null;
     setOpenId(null);
     setDetail(null);
     setDetailBusy(false);
     setDetailError(null);
     setVoiceSettings(null);
+    setVoiceSettingsOpen(false);
     setVoiceSettingsError(null);
     setVoiceSettingsBusy(false);
     return () => { detailGeneration.current += 1; settingsGeneration.current += 1; };
@@ -196,14 +225,16 @@ export function AdminGafferCalls({ token }: { token: string }) {
     setVoiceSettingsBusy(true);
     setVoiceSettingsError(null);
     try {
-      const r = await fetch("/api/admin/gaffer-calls", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ token, action: "settings" }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j?.error ?? `Request failed (${r.status})`);
-      if (isCurrent()) setVoiceSettings(Array.isArray(j?.agents) ? j.agents : []);
+      const { response, data: j } = await withActionDeadline(
+        fetch("/api/admin/gaffer-calls", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token, action: "settings" }),
+        }).then(async response => ({ response, data: await response.json() })),
+        "Voice settings are taking too long to load.",
+      );
+      if (!response.ok || !Array.isArray(j?.agents)) throw new Error("Could not read voice settings.");
+      if (isCurrent()) setVoiceSettings(j.agents);
     } catch (e: any) {
       if (isCurrent()) setVoiceSettingsError(e?.message ?? "Could not read provider settings.");
     } finally {
@@ -211,27 +242,40 @@ export function AdminGafferCalls({ token }: { token: string }) {
     }
   }
 
+  function toggleVoiceSettings() {
+    if (voiceSettingsOpen) {
+      setVoiceSettingsOpen(false);
+      return;
+    }
+    setVoiceSettingsOpen(true);
+    if (settingsToken !== token || (!voiceSettings && !voiceSettingsBusy && !voiceSettingsError)) {
+      void loadVoiceSettings();
+    }
+  }
+
   function openCall(id: string) {
-    if (openId === id) {
+    if (openCallId.current === id) {
       detailGeneration.current += 1;
+      openCallId.current = null;
       setOpenId(null);
       setDetail(null);
       setDetailError(null);
       setDetailBusy(false);
       return;
     }
+    openCallId.current = id;
     setOpenId(id);
     void loadCallDetail(id);
   }
 
-  if (listToken !== token || loading) return <div className="mt-6 text-sm text-white/35">Loading Gaffer calls…</div>;
+  if (listToken !== token || (loading && !data)) return <div role="status" className="mt-6 text-sm text-white/55">Loading Gaffer calls…</div>;
 
   if (error && !data) {
     return (
       <div className="mt-6 rounded-xl border border-rose-400/25 bg-rose-500/[0.06] px-4 py-3 text-sm text-rose-200/90">
-        {error}
-        <button onClick={() => void load(openId ?? undefined)} className="ml-3 underline underline-offset-2 hover:text-white">
-          Retry
+        <p role="alert">{error}</p>
+        <button type="button" onClick={() => void load(true)} className="mt-2 min-h-11 rounded-md border border-white/15 px-3 text-white/85 focus-visible:outline focus-visible:outline-accent-300">
+          Retry call list
         </button>
       </div>
     );
@@ -265,30 +309,56 @@ export function AdminGafferCalls({ token }: { token: string }) {
             <span><b className="text-rose-300">{m.failed}</b> failed</span>
           </>
         )}
-        <button onClick={() => void load(openId ?? undefined)} className="ml-auto text-white/40 underline underline-offset-2 hover:text-white/80">
-          Refresh
+        <button type="button" onClick={() => void load(true)} disabled={loading} className="ml-auto min-h-11 px-2 text-white/65 underline underline-offset-2 hover:text-white disabled:opacity-60">
+          {loading ? "Refreshing…" : "Refresh"}
         </button>
-        <button onClick={() => void loadVoiceSettings()} aria-expanded={settingsToken === token && voiceSettings !== null} className="rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/30 hover:text-white">
-          {voiceSettingsBusy ? "Reading…" : "Voice settings"}
+        <button type="button" onClick={toggleVoiceSettings} aria-expanded={settingsToken === token && voiceSettingsOpen} aria-controls="gaffer-voice-settings" className="min-h-11 rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-white/65 transition hover:border-accent-300/30 hover:text-white">
+          Voice settings
         </button>
       </div>
+      {error && <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 rounded-xl border border-amber-300/20 bg-amber-500/[0.06] px-3 py-1 text-xs text-amber-100/85">
+        <p role="status">{error} Showing the previous results.</p>
+        <button type="button" onClick={() => void load(true)} className="min-h-11 rounded-lg px-2 underline underline-offset-2">Retry call list</button>
+      </div>}
 
-      {settingsToken === token && voiceSettingsError && <p role="alert" className="mt-2 text-xs text-rose-300/80">{voiceSettingsError}</p>}
-      {settingsToken === token && voiceSettings && <section className="mt-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3" aria-label="Read-only voice provider settings">
-        <div className="flex flex-wrap items-baseline justify-between gap-2"><strong className="text-xs text-white/80">Voice setup</strong><span className="text-[10px] text-white/35">Provider readback · not an audio test</span></div>
-        <div className="mt-2 grid gap-2 md:grid-cols-2">{voiceSettings.map(agent => <article key={agent.agentId} className="rounded-lg border border-white/[0.06] bg-black/15 px-3 py-2">
-          <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs"><strong className="text-white/80">{agent.role}</strong><span className="text-white/40">{agent.name ?? agent.agentId}</span></div>
-          {!agent.available ? <p className="mt-2 text-[11px] text-amber-200/80">Provider settings unavailable{agent.providerStatus ? ` · ${agent.providerStatus}` : ""}</p> : <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-white/45">
-            <span>Turn <b className="text-white/75">{agent.turnEagerness ?? "unknown"}</b></span>
-            <span>Interruptions <b className="text-white/75">{agent.interruptionsEnabled === null || agent.interruptionsEnabled === undefined ? "unknown" : agent.interruptionsEnabled ? "on" : "off"}</b></span>
-            <span>Silence <b className="text-white/75">{agent.turnTimeoutSeconds === null || agent.turnTimeoutSeconds === undefined ? "unknown" : `${agent.turnTimeoutSeconds}s`}</b></span>
-            <span>ASR speech filter <b className="text-white/75">{agent.backgroundVoiceDetection === null || agent.backgroundVoiceDetection === undefined ? "unknown" : agent.backgroundVoiceDetection ? "on" : "off"}</b></span>
-            <span>Other-voice trigger <b className="text-white/75">{agent.noisyEnvironmentDetection === null || agent.noisyEnvironmentDetection === undefined ? "unknown" : agent.noisyEnvironmentDetection ? "on" : "off"}</b></span>
-            <span>Trigger prompt <b className="text-white/75">{agent.noisyEnvironmentMessageConfigured === null || agent.noisyEnvironmentMessageConfigured === undefined ? "unknown" : agent.noisyEnvironmentMessageConfigured ? "set" : "missing"}</b></span>
-            {agent.speculativeTurn !== null && agent.speculativeTurn !== undefined && <span>Speculative <b className="text-white/75">{agent.speculativeTurn ? "on" : "off"}</b></span>}
-          </div>}
-        </article>)}</div>
-      </section>}
+      <section id="gaffer-voice-settings" hidden={settingsToken !== token || !voiceSettingsOpen} className="mt-3 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3" aria-label="Voice provider settings">
+        {settingsToken === token && voiceSettingsOpen && <>
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
+          <strong className="text-xs text-white/80">Voice provider settings</strong>
+          {(voiceSettings || voiceSettingsError) && <button type="button" disabled={voiceSettingsBusy} onClick={() => void loadVoiceSettings()} className="min-h-11 rounded-lg px-2 text-xs text-white/65 hover:text-white disabled:opacity-60">
+            {voiceSettingsError ? "Retry settings" : "Refresh settings"}
+          </button>}
+        </div>
+        {voiceSettingsBusy && <p role="status" className="mt-2 text-xs text-white/65">Loading voice settings…</p>}
+        {voiceSettingsError && <p role="alert" className="mt-2 text-xs text-rose-300/80">{voiceSettingsError}</p>}
+        {voiceSettings?.length === 0 && !voiceSettingsBusy && !voiceSettingsError && <p className="mt-2 text-xs text-white/65">No voice agents configured.</p>}
+        {voiceSettings && <div className="mt-2 grid gap-2 md:grid-cols-2">{voiceSettings.map(agent => {
+          const settings = [
+            {label: "Turn timing", value: agent.turnEagerness},
+            {label: "Interruptions", value: agent.interruptionsEnabled},
+            {label: "Silence timeout", value: agent.turnTimeoutSeconds == null ? null : `${agent.turnTimeoutSeconds}s`},
+            {label: "Background voice filter", value: agent.backgroundVoiceDetection},
+            {label: "Other-voice detection", value: agent.noisyEnvironmentDetection},
+            {label: "Other-voice prompt", value: agent.noisyEnvironmentMessageConfigured == null ? null : agent.noisyEnvironmentMessageConfigured ? "set" : "missing"},
+            {label: "Speculative turn", value: agent.speculativeTurn},
+          ].filter(setting => setting.value != null);
+          return <article key={agent.agentId} className="min-w-0 rounded-lg border border-white/[0.08] bg-black/20 px-3 py-2.5">
+            <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs [overflow-wrap:anywhere]">
+              <strong className="text-white/85">{agent.role}</strong>
+              {agent.name && <span className="text-white/55">{agent.name}</span>}
+            </div>
+            {!agent.available ? <p className="mt-2 text-xs text-amber-200/80">Provider settings unavailable{agent.providerStatus ? ` · ${agent.providerStatus}` : ""}</p>
+              : settings.length === 0 ? <p className="mt-2 text-xs text-white/60">No settings reported.</p>
+              : <dl className="mt-2 divide-y divide-white/[0.06] border-t border-white/[0.06] text-xs">{settings.map(({label, value}) =>
+                <div key={label} className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-1.5">
+                  <dt className="text-white/60">{label}</dt>{" "}
+                  <dd className="font-medium text-white/85">{typeof value === "boolean" ? value ? "on" : "off" : value}</dd>
+                </div>
+              )}</dl>}
+          </article>;
+        })}</div>}
+        </>}
+      </section>
 
       {m.truncated && (
         <p className="mt-2 text-[11px] text-amber-200/70">
@@ -296,7 +366,6 @@ export function AdminGafferCalls({ token }: { token: string }) {
         </p>
       )}
 
-      {error && <p className="mt-2 text-xs text-rose-300/80">{error}</p>}
 
       <h2 className="mt-8 font-display text-lg font-semibold text-white/80">
         Conversations ({calls.length})
@@ -309,13 +378,12 @@ export function AdminGafferCalls({ token }: { token: string }) {
           const open = openId === c.id;
           const hasCurrentDetail = open && detail?.id === c.id && detailToken === token;
           const summaryPoints = preferredCallSummaryPoints(c.summary, hasCurrentDetail ? detail.summary : undefined);
+          const summarySections = groupCallSummaryPoints(summaryPoints);
+          const callLabel = c.title?.trim() || `${c.channel === "phone" ? "Phone call" : c.channel === "web" ? "Web call" : "Call"} · ${when(c.startedAt)}`;
+          const transcriptId = `gaffer-transcript-${c.id}`;
           return (
             <div key={c.id} className="rounded-2xl border border-white/[0.06] bg-[#141414]">
-              <button
-                onClick={() => void openCall(c.id)}
-                aria-expanded={open}
-                className="flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 px-5 py-4 text-left"
-              >
+              <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3 sm:px-5">
                 <span
                   className={`rounded px-2 py-0.5 text-[10px] uppercase tracking-wide ${
                     c.channel === "phone"
@@ -334,80 +402,89 @@ export function AdminGafferCalls({ token }: { token: string }) {
                       c.callSuccessful === "success" ? "text-emerald-400/80" : "text-rose-400/80"
                     }`}
                   >
-                    {c.callSuccessful}
+                    {c.callSuccessful === "success" ? "Provider: completed" : "Provider: unsuccessful"}
                   </span>
                 )}
-                <span className="ml-auto text-xs text-white/30">{open ? "Hide" : "Transcript"}</span>
+                <button
+                  type="button"
+                  onClick={() => void openCall(c.id)}
+                  aria-label={`${open ? "Hide transcript" : "Show transcript"} for ${callLabel}`}
+                  aria-expanded={open}
+                  aria-controls={transcriptId}
+                  data-testid={`gaffer-call-transcript-${c.id}`}
+                  className="ml-auto min-h-11 rounded-lg border border-white/10 bg-white/[0.035] px-3 text-xs font-medium text-white/70 hover:bg-white/[0.08] hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-300"
+                >{open ? "Hide transcript" : "Transcript"}</button>
+              </div>
+              <section aria-label={`Call summary for ${callLabel}`} data-testid={`gaffer-call-summary-${c.id}`} className="@container mx-4 mb-4 min-w-0 rounded-xl border border-white/[0.07] bg-white/[0.025] px-4 py-3 sm:mx-5">
+                <h3 className="text-[10px] font-semibold uppercase tracking-[0.14em] text-accent-300/75">Call summary</h3>
+                {c.title && <p className="mt-1 text-sm font-semibold text-white/90 [overflow-wrap:anywhere]">{c.title}</p>}
+                {summarySections.length ? <div className={`mt-2 grid gap-2 ${summarySections.length > 1 ? "@[32rem]:grid-cols-2" : ""}`}>
+                  {summarySections.map(section => <div key={section.id} className="min-w-0 rounded-lg border border-white/[0.05] bg-black/10 px-2.5 py-2">
+                    <h4 className="text-[10px] font-semibold uppercase tracking-[0.12em] text-white/55">{section.label}</h4>
+                    <ul className="mt-1 list-disc space-y-1 pl-4 text-xs leading-relaxed text-white/70 marker:text-accent-300">
+                      {section.points.map(point => <li key={point} className="[overflow-wrap:anywhere]">{point}</li>)}
+                    </ul>
+                  </div>)}
+                </div> : <p className="mt-1 text-xs text-white/55">No substantive summary available. Open the transcript for details.</p>}
+              </section>
 
-                <span className="mt-2 w-full rounded-xl border border-white/[0.07] bg-white/[0.025] px-4 py-3">
-                  <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-accent-300/75">Call summary</span>
-                  {c.title && <span className="mt-1 block text-sm font-semibold text-white/90">{c.title}</span>}
-                  {summaryPoints.length ? <span className="mt-2 grid gap-1.5">{summaryPoints.map((point, index) => <span key={`${index}-${point}`} className="flex gap-2 text-sm leading-relaxed text-white/65"><span aria-hidden="true" className="text-accent-300">•</span><span>{point}</span></span>)}</span> : <span className="mt-1 block text-xs text-white/35">No substantive summary available. Open the transcript for details.</span>}
-                </span>
-              </button>
-
-              {open && (
-                <div className="border-t border-white/[0.06] px-4 py-3">
-                  {detailBusy && <div className="text-xs text-white/35">Fetching transcript…</div>}
-                  {detailError && <div role="alert" className="text-xs text-rose-200/90">{detailError}</div>}
-                  {detail && detailToken === token && (
-                    <section className="mb-4 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3">
-                      <div className="text-[10px] uppercase tracking-[0.12em] text-white/40">Voice timing · metadata only</div>
-                      {detail.telemetry ? (
-                        <>
-                          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/70">
-                            <span>{detail.telemetry.counts.interruption} interruptions</span>
-                            <span>{detail.telemetry.counts.agentCorrection} corrections</span>
-                            <span>{detail.telemetry.counts.agentResponseStart}/{detail.telemetry.counts.agentResponseStop} response starts/stops</span>
-                            <span>{detail.telemetry.counts.agentSpeakingStart}/{detail.telemetry.counts.agentSpeakingStop} speech starts/stops</span>
-                          </div>
-                          <div className="mt-2 flex flex-col gap-1">
-                            {detail.telemetry.events.slice(-24).map((event) => (
-                              <div key={event.sequence} className="flex items-center gap-2 font-mono text-[10px] text-white/40">
-                                <span>{new Date(event.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
-                                <span>{event.kind.replaceAll("_", " ")}</span>
-                                {event.agentWasSpeaking !== undefined && <span>{event.agentWasSpeaking ? "Gaffer speaking" : "Gaffer quiet"}</span>}
-                                {event.originalResponseChars !== undefined && event.correctedResponseChars !== undefined && <span>{event.originalResponseChars} → {event.correctedResponseChars} chars</span>}
-                                {event.providerEventId !== undefined && <span>provider event {event.providerEventId}</span>}
-                              </div>
-                            ))}
-                          </div>
-                          {(detail.telemetry.timelineTruncated || detail.telemetry.events.length > 24) && (
-                            <div className="mt-2 text-[10px] text-white/35">Showing the latest {Math.min(24, detail.telemetry.eventCount)} of {detail.telemetry.eventCount} metadata events.</div>
-                          )}
-                          <div className="mt-2 text-[10px] text-white/30">No audio or transcript content is stored in this diagnostic trace.</div>
-                        </>
-                      ) : (
-                        <div className="mt-2 text-xs text-white/40">No client event trace was recorded for this call.</div>
-                      )}
-                    </section>
-                  )}
-                  {detail && detailToken === token && detail.turns.length === 0 && (
-                    <div className="text-xs text-white/35">No spoken turns recorded on this call.</div>
-                  )}
-                  {detail && detailToken === token && detail.turns.length > 0 && (
-                    <div className="flex flex-col gap-2">
-                      {detail.turns.map((t, i) => (
-                        <div key={i} className="flex gap-3 text-sm">
-                          <span className="w-10 shrink-0 pt-0.5 text-right font-mono text-[10px] text-white/25">
-                            {dur(t.at)}
-                          </span>
-                          <span
-                            className={`w-14 shrink-0 text-[10px] uppercase tracking-wide ${
-                              t.role === "gaffer" ? "text-accent-300/80" : "text-white/40"
-                            }`}
-                          >
-                            {t.role === "gaffer" ? "Gaffer" : "Caller"}
-                          </span>
-                          <span className={t.role === "gaffer" ? "text-white/75" : "text-white/90"}>
-                            {t.message}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              <section id={transcriptId} aria-label={`Transcript for ${callLabel}`} hidden={!open} className="border-t border-white/[0.06] px-4 py-3 sm:px-5">
+                {open && <>
+                  {detailBusy && <div role="status" className="text-xs text-white/55">Fetching transcript…</div>}
+                  {detailError && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-rose-200/90">
+                    <p role="alert">{detailError}</p>
+                    <button type="button" className="min-h-11 rounded-md border border-white/15 px-3 text-white/85 focus-visible:outline focus-visible:outline-accent-300" onClick={() => void loadCallDetail(c.id)}>Retry transcript</button>
+                  </div>}
+                  {hasCurrentDetail && <>
+                    <h3 className="mb-3 text-sm font-semibold text-white/90">Call transcript</h3>
+                    {detail.turns.length === 0 ? <p className="text-sm text-white/65">No spoken turns recorded on this call.</p> : (
+                      <ol role="list" aria-label="Spoken turns in order" className="space-y-2">
+                        {detail.turns.map((t, i) => (
+                          <li key={i} className="grid min-w-0 items-start gap-x-4 gap-y-1 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3 py-2.5 sm:grid-cols-[7rem_minmax(0,1fr)]">
+                            <div className="flex items-center justify-between gap-2 sm:flex-wrap sm:justify-start">
+                              <span className={`text-xs font-semibold ${t.role === "gaffer" ? "text-accent-300" : "text-white/85"}`}>{t.role === "gaffer" ? "Gaffer" : "Caller"}</span>
+                              <span className="font-mono text-xs tabular-nums text-white/65"><span className="sr-only">Elapsed time </span>{dur(t.at)}</span>
+                            </div>
+                            <p data-testid="gaffer-transcript-utterance" className="min-w-0 whitespace-pre-wrap text-[13px] leading-relaxed text-white/85 [overflow-wrap:anywhere] sm:text-sm">{t.message}</p>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    <details className="mt-4 rounded-xl border border-white/[0.08] bg-white/[0.025] px-3">
+                      <summary className="min-h-11 cursor-pointer content-center rounded-md text-xs font-medium text-white/75 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-300">Voice timing diagnostics</summary>
+                      <div className="pb-3">
+                        {detail.telemetry ? (
+                          <>
+                            <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/70">
+                              <span>{detail.telemetry.counts.interruption} interruptions</span>
+                              <span>{detail.telemetry.counts.agentCorrection} corrections</span>
+                              <span>{detail.telemetry.counts.agentResponseStart}/{detail.telemetry.counts.agentResponseStop} response starts/stops</span>
+                              <span>{detail.telemetry.counts.agentSpeakingStart}/{detail.telemetry.counts.agentSpeakingStop} speech starts/stops</span>
+                            </div>
+                            <div className="mt-2 flex flex-col gap-1">
+                              {detail.telemetry.events.slice(-24).map((event) => (
+                                <div key={event.sequence} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-white/65 [overflow-wrap:anywhere]">
+                                  <span>{new Date(event.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+                                  <span>{event.kind.replaceAll("_", " ")}</span>
+                                  {event.agentWasSpeaking !== undefined && <span>{event.agentWasSpeaking ? "Gaffer speaking" : "Gaffer quiet"}</span>}
+                                  {event.originalResponseChars !== undefined && event.correctedResponseChars !== undefined && <span>{event.originalResponseChars} → {event.correctedResponseChars} chars</span>}
+                                  {event.providerEventId !== undefined && <span>provider event {event.providerEventId}</span>}
+                                </div>
+                              ))}
+                            </div>
+                            {(detail.telemetry.timelineTruncated || detail.telemetry.events.length > 24) && (
+                              <div className="mt-2 text-[10px] text-white/35">Showing the latest {Math.min(24, detail.telemetry.eventCount)} of {detail.telemetry.eventCount} metadata events.</div>
+                            )}
+                            <div className="mt-2 text-[10px] text-white/30">No audio or transcript content is stored in this diagnostic trace.</div>
+                          </>
+                        ) : (
+                          <div className="mt-2 text-xs text-white/40">No client event trace was recorded for this call.</div>
+                        )}
+                      </div>
+                    </details>
+                  </>}
+                </>}
+              </section>
             </div>
           );
         })}

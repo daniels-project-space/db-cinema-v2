@@ -84,7 +84,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const googleReport = await result.json();
   assert.equal(googleReport.series.length, 7);
   assert.equal(googleReport.series[0].metrics.clicks, 4);
-  assert.equal(googleReport.series[1].metrics, null);
+  assert.deepEqual(googleReport.series[1].metrics,{clicks:0,impressions:0,ctr:0,position:0},"Search Console omits dates with no data; the report charts them as zero activity rather than a gap");
   assert.equal(googleReport.series.at(-1).metrics.clicks, 0);
   assert.equal(googleReport.summary.impressions, 130);
   assert.deepEqual(googleReport.coverage,{reportedDays:2,requestedDays:7});
@@ -92,8 +92,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   assert.equal(googleReport.summary.impressions, googleReport.series.reduce((sum, day) => sum + (day.metrics?.impressions ?? 0), 0), "Headline impressions reconcile with the displayed daily rows");
   googleMode = "empty";
   const emptyReport = await (await searchConsole.POST(searchRequest("fixture", 7))).json();
-  assert.equal(emptyReport.summary,null);
+  assert.deepEqual(emptyReport.summary,{clicks:0,impressions:0,ctr:0,position:0},"A successful empty Search Console response is a zero-activity report, not an unavailable report");
   assert.deepEqual(emptyReport.coverage,{reportedDays:0,requestedDays:7});
+  assert(emptyReport.series.every(day=>day.metrics?.clicks===0&&day.metrics?.impressions===0),"An empty response fills every finalized date with zero activity");
   googleMode = "zero";
   const zeroReport = await (await searchConsole.POST(searchRequest("fixture", 7))).json();
   assert.deepEqual(zeroReport.coverage,{reportedDays:1,requestedDays:7});
@@ -102,24 +103,38 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   const report = {
     authorized: true, purchases: 7, purchasesPartial: true, eventsPartial: true,
-    pageViews: 30, searchCount: 0, uniqueVisitors: 20, cartAdds: 19, gaffer: 0, noResults: 0, checkouts: 18, interest: 0,
-    top: [], searches: [], misses: [], pages: [], terms: [], tags: [],
+    pageViews: 30, listingOpens: 13, searchCount: 5, searchOutcomes: {completed:2,noResults:1}, uniqueVisitors: 20, cartAdds: 19, gaffer: 0, noResults: 4, checkouts: 18, interest: 0,
+    top: [], topOpened: [{listingId:"listing-1",title:"Sony FX3 camera",opens:8,adds:3,browserActivity:{opened:5,addedAfterOpen:2},marketingOnly:false,heroImage:null,imageSources:[]}], searches: [["unlisted mount",2],["large dolly",2]], misses: [["unlisted mount",2],["large dolly",2]], pages: [], terms: [], tags: [],
     series: [
-      {date:"2026-10-25",visitors:0,adds:0,coverage:"unavailable"},
-      {date:"2026-10-26",visitors:3,adds:2,coverage:"partial"},
-      {date:"2026-10-27",visitors:0,adds:0,coverage:"complete"},
-      {date:"2026-10-28",visitors:5,adds:2,coverage:"complete"},
+      {date:"2026-10-25",visitors:0,clicks:0,adds:0,coverage:"unavailable"},
+      {date:"2026-10-26",visitors:3,clicks:4,adds:2,coverage:"partial"},
+      {date:"2026-10-27",visitors:0,clicks:0,adds:0,coverage:"complete"},
+      {date:"2026-10-28",visitors:5,clicks:3,adds:2,coverage:"complete"},
     ],
     membership: { active: 0, new: 0, scheduledCancellations: 0, tiers: [] },
     journey: {
       unavailable: [], replacements: [], exitStages: [], checkoutSessions: 25, paymentHandoffs: 15, recoveredPayments: 2, recentBeforePayment: 1, inactiveBeforePayment: 7,
-      observedAttempts: { checkoutSessions: 15, paymentHandoffs: 9, recoveredPayments: 2, recentBeforePayment: 1, inactiveBeforePayment: 3, exitStages: [["Checkout opened",2],["Payment could not start",1]] },
-      legacySessions: { checkoutSessions: 10, paymentHandoffs: 6, recoveredPayments: 0, recentBeforePayment: 0, inactiveBeforePayment: 4, exitStages: [["Checkout opened",4]] },
+      observedAttempts: { checkoutSessions: 15, paymentHandoffs: 9, recoveredPayments: 2, recentBeforePayment: 1, inactiveBeforePayment: 3, exitStages: [["Checkout opened",2],["Payment could not start",1]], stageReach: [["Checkout opened",15],["Details & agreements complete",11],["Payment requested",8]] },
+      paymentFriction: { affected: 4, reachedPayment: 2, recent: 1, inactive: 1 },
+      legacySessions: { checkoutSessions: 10, paymentHandoffs: 6, recoveredPayments: 0, recentBeforePayment: 0, inactiveBeforePayment: 4, exitStages: [["Checkout opened",4]], stageReach: [["Checkout opened",10],["Details & agreements complete",6],["Payment requested",4]] },
     },
   };
+  const populatedActivityReport = {
+    ...report,
+    terms: [["sony fx3", 4]],
+    tags: [["camera", 3]],
+    pages: [["/gear/sony-fx3-camera", 6]],
+  };
+  const completeActivityReport = {...report, eventsPartial:false};
+  const revenueReport = {
+    authorized:true, receiptsAvailable:true, receiptUnavailableReason:undefined, unassignedVerifiedReceiptCount:2,
+    verifiedCashTotalPence:62345, verifiedCreditTotalPence:7500,
+    months:Array.from({length:6},(_,index)=>({at:index,cashPence:index===2?12345:0,creditPence:index===2?2500:0,rentalPence:0,verifiedReceiptCount:0,receiptIssueCount:0})),
+  };
+  const unavailableRevenueReport = {...revenueReport,receiptsAvailable:false,receiptUnavailableReason:"Payment records need reconciliation."};
   const mocks = {
-    "convex/react": `export const useQuery = reference => reference === "insights" ? ${JSON.stringify(report)} : undefined;`,
-    "@cvx/_generated/api": 'export const api = {analytics:{insights:"insights",cartDemand:"cartDemand"}};',
+    "convex/react": `export const useQuery = reference => reference === "insights" ? (location.search.includes("activity=populated") ? ${JSON.stringify(populatedActivityReport)} : location.search.includes("activity=complete") ? ${JSON.stringify(completeActivityReport)} : ${JSON.stringify(report)}) : reference === "dashboardPanels" ? (location.search.includes("receipts-unavailable=1") ? ${JSON.stringify(unavailableRevenueReport)} : ${JSON.stringify(revenueReport)}) : undefined;`,
+    "@cvx/_generated/api": 'export const api = {analytics:{insights:"insights",cartDemand:"cartDemand",dashboardPanels:"dashboardPanels"}};',
   };
   const bundle = await esbuild.build({
     stdin: {
@@ -216,19 +231,105 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.fail(`Search Console did not render ${selector}`);
     };
     await waitForSearch("[data-metric]");
-    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Totals cover 2 of 30 days. Google has gaps in this period.')`),true);
-    for (const width of [320,1440]) {
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Google returned daily rows for 2 of 30 dates; dates with no row are counted as zero clicks and impressions.')`),true);
+    for (const width of [320,390,768,1024,1280,1440]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      const demand = await browser.evaluate(`(() => {
+        const section=[...document.querySelectorAll('section')].find(node=>node.querySelector('h2')?.textContent==='Unmet demand');
+        const figure=section?.querySelector('[class*="demandSummary"]'), rect=figure?.getBoundingClientRect();
+        return {total:figure?.querySelector('strong')?.textContent,rate:section?.querySelector('[data-testid=search-outcome-rate]')?.textContent,fits:rect?.left>=0&&rect?.right<=innerWidth};
+      })()`);
+      assert.deepEqual(demand,{total:'4',rate:'50% of 2 searches with a recorded outcome found no listings',fits:true});
+      if (width === 320 || width === 1440) {
+        await browser.evaluate(`document.getElementById('insights-search-demand').parentElement.scrollIntoView({block:'center',behavior:'instant'})`);
+        fs.writeFileSync(`/tmp/dbc-insights-search-outcomes-${width}.png`,Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+      }
       const state = await browser.evaluate(`(() => {
         const page=document.querySelector('[aria-label="Website insights"]');
         const paid=[...page.querySelectorAll('span')].find(label=>label.textContent==='Paid bookings').parentElement;
         const outcomes=[...page.querySelectorAll('[aria-label="Unmet demand and checkout journey"] span')].filter(label=>label.previousElementSibling?.tagName==='STRONG');
+        const stages=[...page.querySelectorAll('[aria-label="Checkout progress checkpoints"] [class*="stageReachRow"]')].map(row=>[row.querySelector('span').textContent,row.querySelector('strong').textContent.replace(/\s+/g,' ').trim()]);
+        const progress=document.querySelector('[aria-label="Checkout progress checkpoints"]');
         const box=paid.getBoundingClientRect();
-        return {route:location.pathname,paid:paid.querySelector('strong').textContent,outcomes:Object.fromEntries(outcomes.map(label=>[label.textContent,label.previousElementSibling.textContent])),
+        const click=[...page.querySelectorAll('span')].find(label=>label.textContent==='Listing opens').parentElement;
+        const scope=[...page.querySelectorAll('p')].find(paragraph=>paragraph.textContent.includes('Anonymous site activity')).getBoundingClientRect();
+        const notes=[...page.querySelectorAll('details')].find(disclosure=>disclosure.querySelector('summary')?.textContent==='About these numbers');
+        const notesBox=notes.querySelector('summary').getBoundingClientRect();
+        const receipts=document.querySelector('[aria-label="Rental payment accounting"]');
+        const receiptValues=[...receipts.querySelectorAll('[class*="receiptTotals"] strong')].map(value=>value.textContent);
+        const receiptBoxes=[...receipts.querySelectorAll('[class*="receiptTotals"] > div')].map(card=>card.getBoundingClientRect());
+        return {route:location.pathname,paid:paid.querySelector('strong').textContent,paidNote:paid.querySelector('small').textContent,listingOpens:click.querySelector('strong').textContent,scopeFits:scope.left>=0&&scope.right<=innerWidth,notesPresent:!!notes&&!notes.open&&notesBox.left>=0&&notesBox.right<=innerWidth,notesSummary:notes?.querySelector('summary')?.textContent,notesBounds:notes&&[notesBox.left,notesBox.right,innerWidth],receiptTitle:receipts.querySelector('h2').textContent,receiptPeriod:receipts.querySelector('header>span').textContent,receiptValues,receiptCardsFit:receiptBoxes.every(box=>box.left>=0&&box.right<=innerWidth),receiptAccountingIsSeparate:receipts.textContent.includes('Account credit applied · not cash')&&receipts.textContent.includes('Refundable security is excluded')&&receipts.textContent.includes('2 receipts without a verified month are excluded')&&!receipts.textContent.includes('£623.45'),progressTitle:progress?.querySelector('h4')?.textContent,progressNote:progress?.querySelector('p')?.textContent,stages,outcomes:Object.fromEntries(outcomes.map(label=>[label.textContent,label.previousElementSibling.textContent])),
           outcomesFit:outcomes.every(label=>{const cell=label.parentElement.getBoundingClientRect();return cell.left>=0&&cell.right<=innerWidth}),
           legacy:page.textContent.includes('Earlier browser-based estimates'),warning:page.textContent.includes('count may be incomplete'),fits:box.left>=0&&box.right<=innerWidth};
       })()`);
-      assert.deepEqual(state,{route:"/admin",paid:"7",outcomes:{"Checkout attempts":"15","Payment handoffs":"9","Existing payments recovered":"2","Recent without outcome":"1","Inactive before handoff":"3"},outcomesFit:true,legacy:true,warning:true,fits:true});
+      const {notesBounds,...stateSummary}=state;
+      assert.deepEqual(stateSummary,{route:"/admin",paid:"7",paidNote:"Payment proof recorded · card or account credit",listingOpens:"13",scopeFits:true,notesPresent:true,notesSummary:"About these numbers",receiptTitle:"Paid rental receipts",receiptPeriod:"Last 6 months",receiptValues:["£123.45","£25.00"],receiptCardsFit:true,receiptAccountingIsSeparate:true,progressTitle:"Checkout progress",progressNote:"Percent of observed checkout attempts reaching each step.",stages:[["Checkout opened","15 100%"],["Details & agreements complete","11 73%"],["Payment requested","8 53%"]],outcomes:{"Checkout attempts":"15","Payment handoffs":"9","Existing payments recovered":"2","Recent without outcome":"1","Inactive before handoff":"3"},outcomesFit:true,legacy:true,warning:true,fits:true});
+      assert.equal(state.notesPresent,true,`The notes disclosure must fit ${width}px: ${JSON.stringify(state.notesBounds)}`);
+      const friction = await browser.evaluate(`(() => {
+        const panel = document.querySelector('[aria-label="Payment start issues"]');
+        const bounds = panel.getBoundingClientRect();
+        const progressBounds = document.querySelector('[aria-label="Checkout progress checkpoints"]').getBoundingClientRect();
+        return {
+          total: panel.querySelector('header strong').textContent,
+          coverage: panel.querySelector('p').textContent.includes('sampled events'),
+          outcomes: Array.from(panel.querySelectorAll('dl > div'), row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]),
+          fits: bounds.left >= 0 && bounds.right <= innerWidth && panel.scrollWidth <= panel.clientWidth,
+          alongsideProgress: bounds.left > progressBounds.left && Math.abs(bounds.top - progressBounds.top) < 1,
+        };
+      })()`);
+      assert.deepEqual(friction,{total:"4 of 15",coverage:true,outcomes:[["Reached payment or recovered an existing payment","2"],["Still recent without a handoff","1"],["Inactive before handoff","1"]],fits:true,alongsideProgress:width>=768});
+      const emptyDemand=await browser.evaluate(`(() => {
+        const panel=document.querySelector('[aria-label="Unmet demand and checkout journey"]');
+        const message=[...panel.querySelectorAll('p')].find(item=>item.textContent.includes('No unavailable requests or accepted alternatives in this period.'));
+        const grid=message?.parentElement;
+        const box=message?.getBoundingClientRect();
+        const parent=grid?.getBoundingClientRect();
+        const style=message&&getComputedStyle(message);
+        const gridColumns=grid&&getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).length;
+        return {present:!!message,containsExpectedCopy:message?.textContent.includes('No unavailable requests or accepted alternatives in this period.')??false,
+          contained:!!box&&!!parent&&box.left>=parent.left&&box.right<=parent.right,spansUsefulWidth:!!box&&!!parent&&box.width/parent.width>=(innerWidth<1100?.9:.4),
+          gridColumns,compactStatus:!!style&&style.display==='flex'&&box.height<=60&&parseFloat(style.minHeight)===0&&style.borderLeftWidth==='0px'};
+      })()`);
+      assert.deepEqual(emptyDemand,{present:true,containsExpectedCopy:true,contained:true,spansUsefulWidth:true,gridColumns:1,compactStatus:true},`Empty demand is a compact status below the full-width checkout metrics at ${width}px`);
+      const notesOpen=await browser.evaluate(`(() => {
+        const disclosure=[...document.querySelectorAll('details')].find(item=>item.querySelector('summary')?.textContent==='About these numbers');
+        disclosure.open=true;
+        const body=disclosure.querySelector('p').getBoundingClientRect();
+        const result={open:disclosure.open,left:body.left>=0,right:body.right<=innerWidth,hasConsent:disclosure.textContent.includes('accepted analytics consent')};
+        disclosure.open=false;
+        return result;
+      })()`);
+      assert.deepEqual(notesOpen,{open:true,left:true,right:true,hasConsent:true},`The detailed consent and bot note opens without clipping at ${width}px`);
+      const emptyActivity=await browser.evaluate(`(() => {
+        const reports=document.querySelector('[aria-label="Search and page activity"]');
+        const summary=reports.querySelector('summary');
+        return {collapsed:!reports.open,compact:reports.getBoundingClientRect().height<80,
+          summary:summary.textContent.includes('No activity this period')};
+      })()`);
+      assert.deepEqual(emptyActivity,{collapsed:true,compact:true,summary:true},`Empty search/page reports collapse to one compact row at ${width}px`);
+      const expandedEmpty=await browser.evaluate(`(() => {
+        const reports=document.querySelector('[aria-label="Search and page activity"]');
+        reports.open=true;
+        const result={message:reports.textContent.includes('Search terms, category picks and identifiable page visits will appear here'),reports:reports.querySelectorAll('section').length};
+        reports.open=false;
+        return result;
+      })()`);
+      assert.deepEqual(expandedEmpty,{message:true,reports:0},`The empty summary expands to one clear explanation at ${width}px`);
+      await browser.evaluate(`(() => {
+        const group=document.querySelector('[aria-label="Equipment activity"]');
+        const button=[...group.querySelectorAll('button')].find(candidate=>candidate.textContent.trim()==='Opened');
+        button.click();
+      })()`);
+      for (let attempt=0;attempt<30&&!await browser.evaluate(`!![...document.querySelectorAll('h2')].find(heading=>heading.textContent==='Most opened listings')`);attempt++) await wait(20);
+      const equipmentViewAfter = await browser.evaluate(`(() => {
+        const group=document.querySelector('[aria-label="Equipment activity"]');
+        const panel=group.closest('section');
+        const button=[...panel.querySelectorAll('button')].find(candidate=>candidate.textContent.trim()==='Opened');
+        return {heading:panel.querySelector('h2').textContent,opens:panel.querySelector('article strong')?.textContent,
+          adds:panel.querySelector('[data-testid="equipment-related-count"]')?.textContent, hasMore:[...panel.querySelectorAll('button')].some(control=>control.textContent.includes('Show more equipment')),selected:button.getAttribute('aria-pressed'),fits:panel.getBoundingClientRect().right<=innerWidth};
+      })()`);
+      assert.deepEqual(equipmentViewAfter,{heading:"Most opened listings",opens:"8",adds:"3 basket adds",hasMore:false,selected:"true",fits:true},"The opened-listings view switches to real recorded listing clicks and fits both viewports");
+      assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="equipment-browser-sequence"]')`),false,"A partially sampled report hides the browser sequence");
       const trend = await browser.evaluate(`(() => {
         const panel=${panel};
         const [clicks,impressions]=panel.querySelectorAll('[data-metric]');
@@ -237,23 +338,29 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
           missing:clicks.querySelectorAll('[data-missing]').length, counts:panel.textContent.includes('Peak 120'),
           distinct:panel.textContent.includes('Crawler request counts are not connected to this panel')};
       })()`);
-      assert.deepEqual(trend, { fits: true, stacked: width < 600, missing: 28, counts: true, distinct: true });
+      assert.deepEqual(trend, { fits: true, stacked: width < 600, missing: 0, counts: true, distinct: true }, "Dates omitted by Search Console are zero-activity days, not display gaps");
       const traffic = await browser.evaluate(`(() => {
-        const chart=document.querySelector('[aria-label="Daily website traffic"]');
+        const chart=document.querySelector('[aria-label="Daily opted-in browsing and cart activity"]');
         const rows=[...chart.querySelectorAll('tbody tr')].map(row=>[...row.cells].map(cell=>cell.textContent));
         return {fits:chart.getBoundingClientRect().right<=innerWidth, rows, plot:[...chart.querySelectorAll('svg path')].map(path=>path.getAttribute('d')),
           ticks:[...chart.querySelectorAll('svg text[y="178"]')].map(tick=>[tick.textContent.trim(),Math.round(Number(tick.getAttribute('x')))])};
       })()`);
       assert.equal(traffic.fits,true);
       assert.deepEqual(traffic.rows,[
-        ["2026-10-25","No daily data"],["2026-10-26","Partial day"],["2026-10-27","0","0"],["2026-10-28","5","2"],
+        ["2026-10-25","No daily data"],["2026-10-26","Partial day"],["2026-10-27","0","0","0"],["2026-10-28","5","3","2"],
       ]);
-      assert.equal(traffic.plot.length,2);
-      assert(traffic.plot.every(path=>/^M376\.\d+ 155 L550 /.test(path)),"Both trend lines start at the actual measured zero, after the omitted days");
+      assert.equal(traffic.plot.length,3);
+      assert(traffic.plot.every(path=>/^M376\.\d+ 155 L550 /.test(path)),"All activity trend lines start at the actual measured zero, after the omitted days");
       assert.deepEqual(traffic.ticks,[["25 Oct",30],["26 Oct",203],["28 Oct",550]],"Date labels use the same positions as the daily observations");
       if (process.env.DBC_INSIGHTS_EVIDENCE) {
+        await browser.evaluate(`document.querySelector('[aria-label="Rental payment accounting"]').scrollIntoView()`);
+        const receipts = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE, `dbc-revenue-accounting-${width}.png`), Buffer.from(receipts.data,"base64"));
+        await browser.evaluate(`document.querySelector('[aria-label="Equipment activity"]').closest('section').scrollIntoView()`);
+        const listingActivity = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE, `dbc-listing-clicks-${width}.png`), Buffer.from(listingActivity.data,"base64"));
         await browser.evaluate(`(() => {
-          const traffic=document.querySelector('[aria-label="Daily website traffic"]');
+          const traffic=document.querySelector('[aria-label="Daily opted-in browsing and cart activity"]');
           traffic.querySelector('details').open=true;
           traffic.scrollIntoView();
         })()`);
@@ -280,33 +387,70 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
       const rows=details.querySelectorAll('tbody tr');
       return {open:details.open, days:rows.length, missing:rows[1].lastElementChild.textContent,
         zero:rows[rows.length-1].querySelector('td').textContent};
-    })()`), { open: true, days: 30, missing: "No data from Google", zero: "0" });
+    })()`), { open: true, days: 30, missing: "0", zero: "0" });
     await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Export report')).click()`);
     const csv = await browser.evaluate("window.exportedCsv");
+    const activity = await browser.evaluate(`[...document.querySelectorAll('section')].find(section=>section.querySelector('h2')?.textContent==='Gaffer & website activity')?.textContent??''`);
+    assert.match(activity,/18\s*Payment requests/i);
+    assert.doesNotMatch(activity,/checkout starts/i);
+    assert.match(csv, /"Summary","Payment requests \(events\)","18",""/);
     assert.match(csv, /"Summary","Paid bookings","7",""/);
+    assert.match(csv, /"Summary","Listing opens","13",""/);
+    assert.doesNotMatch(csv, /"Listing open to basket"/, "The partial traffic export also omits browser sequences");
+    assert.match(csv, /"Recorded search outcomes","Completed searches","2",""/);
+    assert.match(csv, /"Recorded search outcomes","Searches with no results","1",""/);
     assert.match(csv, /"Coverage","Paid bookings","Partial: latest 10,000 payment records only",""/);
+    assert.match(csv, /"Coverage","Visitor identification","Only browsers accepting analytics consent; anonymous IDs, not people; known automation excluded",""/);
     assert.match(csv, /"Daily coverage","2026-10-25","No daily data",""/);
     assert.match(csv, /"Daily coverage","2026-10-26","Partial day",""/);
-    assert.match(csv, /"Daily visitors","2026-10-27","0",""/);
-    assert.doesNotMatch(csv, /"Daily visitors","2026-10-2[56]"/);
+    assert.match(csv, /"Daily opted-in browsers","2026-10-27","0",""/);
+    assert.match(csv, /"Daily listing opens","2026-10-27","0",""/);
+    assert.doesNotMatch(csv, /"Daily opted-in browsers","2026-10-2[56]"/);
     assert.match(csv, /"Checkout attempts","Payment handoffs","9",""/);
+    assert.match(csv, /"Checkout attempts","Reached: Details & agreements complete","11",""/);
     assert.match(csv, /"Checkout attempts","Existing payments recovered","2",""/);
     assert.match(csv, /"Checkout attempts","Recent without outcome","1",""/);
+    assert.match(csv, /"Payment start issues","Attempts affected","4",""/);
+    assert.match(csv, /"Payment start issues","Reached payment or recovered an existing payment","2",""/);
     assert.match(csv, /"Earlier browser-based checkout estimates","Payment handoffs","6",""/);
     assert.doesNotMatch(csv, /"Summary","Paid bookings","9",""/);
     assert.equal(await browser.evaluate("window.exportFilename"),"db-cinema-insights-30days.csv");
     googleMode = "empty";
     await browser.evaluate(`${panel}.querySelector('button').click()`);
-    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`${panel}.textContent.includes('Google returned no daily data')`); attempt++) await wait(50);
-    assert.equal(await browser.evaluate(`${panel}.textContent.split('Google returned no daily data').length - 1`), 1);
-    assert.equal(await browser.evaluate(`!!${panel}.querySelector('[data-metric]')`), false);
-    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Headline totals are unavailable')`),true);
-    assert.deepEqual(await browser.evaluate(`[...${panel}.querySelectorAll('strong')].slice(0,4).map(node=>node.textContent)`),['—','—','—','—']);
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`${panel}.textContent.includes('Google returned daily rows for 0 of 30 dates')`); attempt++) await wait(50);
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Google returned daily rows for 0 of 30 dates; dates with no row are counted as zero clicks and impressions.')`), true);
+    assert.equal(await browser.evaluate(`!!${panel}.querySelector('[data-metric]')`), true);
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Headline totals are unavailable')`),false);
+    assert.deepEqual(await browser.evaluate(`[...${panel}.querySelectorAll('strong')].slice(0,4).map(node=>node.textContent)`),['0','0','0%','—']);
     googleMode = "zero";
     await browser.evaluate(`${panel}.querySelector('button').click()`);
-    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`${panel}.textContent.includes('Totals cover 1 of 30 days')`); attempt++) await wait(50);
-    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Totals cover 1 of 30 days')`),true);
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`${panel}.textContent.includes('Google returned daily rows for 1 of 30 dates')`); attempt++) await wait(50);
+    assert.equal(await browser.evaluate(`${panel}.textContent.includes('Google returned daily rows for 1 of 30 dates')`),true);
     assert.equal(await browser.evaluate(`${panel}.querySelector('strong').textContent`),'0','An explicitly reported zero remains zero');
+    await browser.cmd("Page.navigate", { url: new URL("/admin?receipts-unavailable=1", url).href });
+    for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!document.querySelector('[aria-label="Rental payment accounting"]')`); attempt++) await wait(50);
+    assert.deepEqual(await browser.evaluate(`(() => {
+      const panel=document.querySelector('[aria-label="Rental payment accounting"]');
+      return {message:panel.textContent.includes('Payment records need reconciliation.'),amounts:panel.querySelectorAll('[class*="receiptTotals"] strong').length};
+    })()`),{message:true,amounts:0},"Incomplete receipt records show a reconciliation status instead of partial money figures");
+    for (const width of [320, 1280]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      await browser.cmd("Page.navigate", { url: new URL("/admin?activity=complete", url).href });
+      const equipmentGroup = `document.querySelector('[aria-label="Equipment activity"]')`;
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!${equipmentGroup}`); attempt++) await wait(50);
+      await browser.evaluate(`[...${equipmentGroup}.querySelectorAll('button')].find(button=>button.textContent.trim()==='Opened').click()`);
+      const sequence = `document.querySelector('[data-testid="equipment-browser-sequence"]')`;
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`!!${sequence}`); attempt++) await wait(50);
+      assert.deepEqual(await browser.evaluate(`({text:${sequence}?.textContent,fits:${sequence}?.getBoundingClientRect().right<=innerWidth})`),
+        {text:"2 of 5 browsers added after opening",fits:true}, `The observed browser sequence fits the listing row at ${width}px`);
+      await browser.evaluate(`[...document.querySelectorAll('button')].find(button=>button.textContent.includes('Export report')).click()`);
+      assert.match(await browser.evaluate("window.exportedCsv"), /"Listing open to basket","Sony FX3 camera","2","5 browsers opened"/);
+      if (process.env.DBC_INSIGHTS_EVIDENCE) {
+        await browser.evaluate(`${equipmentGroup}.closest('section').scrollIntoView()`);
+        const screenshot = await browser.cmd("Page.captureScreenshot", {format:"png"});
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE,`dbc-listing-browser-sequence-${width}.png`),Buffer.from(screenshot.data,"base64"));
+      }
+    }
     await browser.cmd("Page.navigate", { url: new URL("/checkout-attempt-browser", url).href });
     const awaitValue = async expression => {
       for (let attempt = 0; attempt < 80; attempt++) {
@@ -330,6 +474,25 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await browser.cmd("Page.reload");
     await awaitValue(`performance.timeOrigin !== ${loaded} && window.checkoutAttemptId`);
     assert.equal(await browser.evaluate("window.checkoutAttemptId"), attemptId, "Reload kept the original tab's attempt");
+    const populatedUrl = new URL("/admin?activity=populated", url).href;
+    for (const width of [320, 768, 1280, 1440]) {
+      await browser.cmd("Page.navigate", { url: populatedUrl });
+      for (let attempt = 0; attempt < 80 && !await browser.evaluate(`document.querySelector('[aria-label="Search and page activity"]')?.querySelectorAll('section').length === 3`); attempt++) await wait(50);
+      await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
+      const populatedActivity = await browser.evaluate(`(() => {
+        const reports=document.querySelector('[aria-label="Search and page activity"]');
+        const cards=[...reports.querySelectorAll('section')];
+        return {open:reports.open,summary:reports.querySelector('summary').textContent.trim(),titles:cards.map(card=>card.querySelector('h2').textContent),
+          content:cards.map(card=>card.querySelector('ol')?.textContent.replace(/\\s+/g,' ').trim()),fits:reports.getBoundingClientRect().right<=innerWidth};
+      })()`);
+      assert.deepEqual(populatedActivity,{open:true,summary:"Search & page activity3 reports",titles:["Search terms","Category tags","Pages by unique browsers"],
+        content:["1sony fx34","1camera3","1/gear/sony-fx3-camera6"],fits:true},`Populated search/page reports expand and retain all three rankings at ${width}px`);
+      if (process.env.DBC_INSIGHTS_EVIDENCE) {
+        await browser.evaluate(`document.querySelector('[aria-label="Search and page activity"]').scrollIntoView()`);
+        const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png" });
+        fs.writeFileSync(path.join(process.env.DBC_INSIGHTS_EVIDENCE, `dbc-search-page-activity-${width}.png`), Buffer.from(screenshot.data,"base64"));
+      }
+    }
   } finally {
     browser?.close();
     if (chrome.exitCode===null) {
@@ -341,5 +504,5 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     global.fetch = nativeFetch;
     await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:20,retryDelay:100});
   }
-  console.log("PASS paid bookings and CSV coverage, admin-only Search Console, authentication failures, distinct search and crawler figures, zero/missing days, daily chart and keyboard table at 320px and 1440px, cloned checkout tabs and same-tab reload.");
+  console.log("PASS verified cash/credit receipts and dated-only totals, paid bookings and CSV coverage, admin-only Search Console, authentication failures, distinct search and crawler figures, zero/missing days, daily chart and keyboard table, responsive search/page activity at 320/390/768/1024/1280/1440px, cloned checkout tabs and same-tab reload.");
 })().catch(error=>{console.error(error);process.exitCode=1;});

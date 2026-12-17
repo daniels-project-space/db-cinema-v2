@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
       const latest=messages?.at(-1);
       if(!messages||!latest||String(latest._id)!==body.renterMessageId||latest.sender!=="renter")return NextResponse.json({reply:"Your conversation changed. Please try again in Account → Messages.",cards:[],suggestions:[]},{status:409});
       verifiedMessageId=String(latest._id);
-      body={...body,channel:"chat",messages:messages.map(message=>({role:message.sender==="renter"?"user":"assistant",content:message.text}))};
+      body={...body,channel:"chat",messages:messages.map(message=>({role:message.sender==="renter"?"user":message.sender==="owner"?"owner":message.sender==="system"?"system":"assistant",content:message.text}))};
     }
     const secret=process.env.GAFFER_COMPLETION_PROOF_SECRET??"";
     if(verifiedMessageId&&secret.length<32)return NextResponse.json({reply:"Gaffer couldn't save that reply securely. Please try again.",cards:[],suggestions:[]},{status:503,headers:{"cache-control":"no-store"}});

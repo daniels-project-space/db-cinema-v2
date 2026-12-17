@@ -1,5 +1,8 @@
 "use client";
 
+import type { AccountAccessSection } from "../../../shared/accountAccess";
+import { ACCOUNT_SESSION_STORAGE_KEY as KEY } from "@/lib/accountSessionStorage";
+
 import {
   Fragment,
   createContext,
@@ -8,22 +11,28 @@ import {
   useState,
   useCallback,
   useMemo,
+  useRef,
   ReactNode,
 } from "react";
-import { useQuery, useAction, useMutation } from "convex/react";
+import { useAction, useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { LoyaltyCelebration } from "./LoyaltyCelebration";
 import { useFreshVerification } from "./useFreshVerification";
 import { PrivatePortraitOnboarding } from "./PrivatePortraitOnboarding";
 import { PendingCheckoutPhoto } from "./PendingCheckoutPhoto";
+import { withActionDeadline } from "@/lib/withActionDeadline";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
 
 type Me = {
   _id: string;
   email: string;
+  emailVerified: boolean;
   name: string | null;
   phone: string | null;
   address: string | null;
   marketingEmails: boolean;
+  profileWriteRevision?: number;
   favorites: string[];
   avatarUrl: string | null;
   hasUploadedAvatar?: boolean;
@@ -59,16 +68,21 @@ type AccountCtx = {
   token: string | null;
   me: Me;
   loading: boolean;
-  signUp: (email: string, password: string, name: string | undefined, next: "chat" | "review" | "verification" | undefined, bookingId: string | undefined, acceptance: AccountTermsAcceptance) => Promise<void>;
+  profileReadFailed: boolean;
+  retryProfileRead: () => void;
+  signUp: (email: string, password: string, name: string | undefined, next: AccountAccessSection | undefined, bookingId: string | undefined, acceptance: AccountTermsAcceptance) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  signInWithGoogle: (credential: string, acceptance?: AccountTermsAcceptance) => Promise<void>;
-  signOut: () => Promise<void>;
+  signInWithGoogle: (credential: string, acceptance?: AccountTermsAcceptance) => Promise<boolean>;
+  finishSignIn: <T extends { token: string }>(authenticate: () => Promise<T>, timeoutMessage: string, isCurrent?: () => boolean) => Promise<T | null>;
+  signOut: () => Promise<boolean>;
   acceptSession: (token: string) => void;
   updateProfile: (patch: {
     name?: string;
     phone?: string;
     address?: string;
     marketingEmails?: boolean;
+    expectedRevision?: number;
+    expected?: { name: string; phone: string; address: string; marketingEmails: boolean };
   }) => Promise<void>;
   toggleFavorite: (listingId: string) => Promise<void>;
 };
@@ -76,9 +90,10 @@ type AccountCtx = {
 export type AccountTermsAcceptance = { termsVersion: string; privacyNoticeVersion: string };
 
 const Ctx = createContext<AccountCtx | null>(null);
-const KEY = "dbc_acct";
 
 export function AccountProvider({ children }: { children: ReactNode }) {
+  const sessionRevision = useRef(0);
+  const signInAttempt = useRef(0);
   const [{ token, sessionGeneration }, setSession] = useState<{ token: string | null; sessionGeneration: number }>({
     token: null,
     sessionGeneration: 0,
@@ -92,11 +107,31 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
+    function syncSession(event: StorageEvent) {
+      if (event.storageArea !== localStorage || (event.key !== KEY && event.key !== null)) return;
+      sessionRevision.current += 1;
+      window.dispatchEvent(new Event("dbc:chat-scope-changing"));
+      setToken(localStorage.getItem(KEY));
+    }
+
+    window.addEventListener("storage", syncSession);
     setToken(localStorage.getItem(KEY));
     setHydrated(true);
+    return () => window.removeEventListener("storage", syncSession);
   }, [setToken]);
 
-  const meRes = useQuery(api.accounts.me, token ? { token } : "skip");
+  const [profileRetry, setProfileRetry] = useState<{ generation: number; count: number } | null>(null);
+  const readAttempt = profileRetry?.generation === sessionGeneration ? profileRetry.count : 0;
+  const { data: meRes, failed: profileQueryFailed } = useOptionalConvexQuery(
+    api.accounts.me, token ? { token, ...(readAttempt ? { readAttempt } : {}) } : "skip",
+  );
+  const profileReadTimedOut = useChatReadTimeout(token && meRes === undefined && !profileQueryFailed
+    ? `${sessionGeneration}:${readAttempt}` : null);
+  const profileReadFailed = !!token && (profileQueryFailed || profileReadTimedOut);
+  const retryProfileRead = useCallback(() => {
+    if (!profileReadFailed) return;
+    setProfileRetry(previous => ({ generation: sessionGeneration, count: previous?.generation === sessionGeneration ? previous.count + 1 : 1 }));
+  }, [profileReadFailed, sessionGeneration]);
   const verificationFresh=useFreshVerification(meRes?.verificationValidUntil);
   const me=useMemo(()=>meRes ? {...meRes,idVerified:meRes.idVerified&&verificationFresh} : null,[meRes,verificationFresh]);
   const signUpA = useAction(api.accounts.signUp);
@@ -107,6 +142,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const favM = useMutation(api.accounts.toggleFavorite);
   const ensureReferral = useMutation(api.referrals.ensureMine);
   useEffect(()=>{if(token&&meRes?.email&&!meRes.referralCode)void ensureReferral({token}).catch(()=>{});},[token,meRes?.email,meRes?.referralCode,ensureReferral]);
+  const recoverContact = useMutation(api.accountClaims.recoverMyConfirmedRentalContact);
+  const contactRecoverySession = useRef<number | null>(null);
+  useEffect(() => {
+    // Paid guest checkout data can populate the profile only after the renter
+    // proves control of that email. Do not consume the once-per-session
+    // recovery attempt before verification; email verification can complete
+    // later in the same signed-in session.
+    if (!token || !meRes || !meRes.emailVerified || (meRes.phone?.trim() && meRes.address?.trim()) || contactRecoverySession.current === sessionGeneration) return;
+    contactRecoverySession.current = sessionGeneration;
+    void recoverContact({ token }).catch(() => {});
+  }, [token, meRes, meRes?.emailVerified, sessionGeneration, recoverContact]);
   const acknowledgeLoyalty = useMutation(api.accounts.acknowledgeLoyalty);
   const claimFollowUpsM = useMutation(api.followUp.claimForAccount);
   const claimEmails = useMutation(api.emailInbox.claimForAccount);
@@ -118,14 +164,18 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       void claimFollowUpsM({ token, email: meRes.email }).catch(() => {});
   }, [token, meRes?.email, claimFollowUpsM]);
 
-  const persist = (t: string | null) => {
+  const persist = useCallback((t: string | null) => {
+    if (localStorage.getItem(KEY) !== t) {
+      sessionRevision.current += 1;
+      window.dispatchEvent(new Event("dbc:chat-scope-changing"));
+    }
     setToken(t);
     if (t) localStorage.setItem(KEY, t);
     else localStorage.removeItem(KEY);
-  };
+  }, [setToken]);
 
   const signUp = useCallback(
-    async (email: string, password: string, name: string | undefined, next: "chat" | "review" | "verification" | undefined, bookingId: string | undefined, acceptance: AccountTermsAcceptance) => {
+    async (email: string, password: string, name: string | undefined, next: AccountAccessSection | undefined, bookingId: string | undefined, acceptance: AccountTermsAcceptance) => {
       const { token } = await signUpA({ email, password, name, next, bookingId: bookingId as any, termsAndPrivacyAcknowledged: true, ...acceptance });
       if(!token)return;
       persist(token);
@@ -138,27 +188,42 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         /* continuity is a bonus, never a reason to fail a signup */
       }
     },
-    [signUpA, claimFollowUpsM],
+    [signUpA, claimFollowUpsM, persist],
+  );
+  const finishSignIn = useCallback(
+    async <T extends { token: string }>(authenticate: () => Promise<T>, timeoutMessage: string, isCurrent?: () => boolean) => {
+      const request = ++signInAttempt.current;
+      const revision = sessionRevision.current;
+      const previousToken = localStorage.getItem(KEY);
+      const result = await withActionDeadline(authenticate(), timeoutMessage);
+      if (request !== signInAttempt.current || revision !== sessionRevision.current ||
+          localStorage.getItem(KEY) !== previousToken || isCurrent?.() === false) return null;
+      persist(result.token);
+      return result;
+    },
+    [persist],
   );
   const signIn = useCallback(
     async (email: string, password: string) => {
-      const { token } = await signInA({ email, password });
-      persist(token);
+      await finishSignIn(() => signInA({ email, password }), "Password sign-in didn’t respond.");
     },
-    [signInA],
+    [signInA, finishSignIn],
   );
   const signInWithGoogle = useCallback(
-    async (credential: string, acceptance?: AccountTermsAcceptance) => {
-      const { token } = await signInGoogleA({ credential, ...(acceptance ? { termsAndPrivacyAcknowledged: true, ...acceptance } : {}) });
-      persist(token);
-    },
-    [signInGoogleA],
+    async (credential: string, acceptance?: AccountTermsAcceptance) => !!(await finishSignIn(
+      () => signInGoogleA({ credential, ...(acceptance ? { termsAndPrivacyAcknowledged: true, ...acceptance } : {}) }),
+      "Google sign-in didn’t respond.",
+    )),
+    [signInGoogleA, finishSignIn],
   );
   const signOut = useCallback(async () => {
+    sessionRevision.current += 1;
     window.dispatchEvent(new Event("dbc:chat-scope-changing"));
     if (token) await signOutM({ token });
+    if (localStorage.getItem(KEY) !== token) return false;
     persist(null);
-  }, [token, signOutM]);
+    return true;
+  }, [token, signOutM, persist]);
   const updateProfile = useCallback(
     async (patch: any) => {
       if (token) await updateM({ token, ...patch });
@@ -174,11 +239,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   // invalid token (me === null) → clear it
   useEffect(() => {
-    if (token && meRes === null) {
-      window.dispatchEvent(new Event("dbc:chat-scope-changing"));
-      persist(null);
-    }
-  }, [token, meRes]);
+    if (token && meRes === null && localStorage.getItem(KEY) === token) persist(null);
+  }, [token, meRes, persist]);
 
   return (
     <Ctx.Provider
@@ -186,9 +248,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         token,
         me: me as Me,
         loading: !hydrated || (!!token && meRes === undefined),
+        profileReadFailed,
+        retryProfileRead,
         signUp,
         signIn,
         signInWithGoogle,
+        finishSignIn,
         signOut,
         acceptSession: persist,
         updateProfile,

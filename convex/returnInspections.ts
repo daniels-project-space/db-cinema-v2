@@ -5,7 +5,7 @@ import { query, mutation, internalQuery, type QueryCtx, type MutationCtx } from 
 import { ConvexError, v } from "convex/values";
 import { checkAdminToken, assertAdmin } from "./adminAuth";
 import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
-import { hasAmbiguousBookingLateRate, lateFeeQuote } from "./lib/lateFee";
+import { hasAmbiguousBookingLateRate, lateFeeQuote, returnCustodyPricing } from "./lib/lateFee";
 import { returnInspectionSchedule } from "./lib/returnInspection";
 import { inspectionInput } from "./lib/returnInspectionFields";
 import { normalizeReturnInspection, sameReturnInspection } from "../shared/returnInspection";
@@ -15,7 +15,10 @@ import { archiveRetention } from "./verificationArchive";
 import { archiveCaseConversation } from "./lib/chatCaseArchive";
 import { adminSessionMigrationReady, assertAdminScopeSession } from "./adminAccountSessionV2";
 import type { InspectionItem } from "../shared/returnInspection";
+import { projectPartialReturnCustody } from "./lib/projectItemHandover";
 import { bumpVerificationRetentionRevision } from "./lib/verificationRetentionRevision";
+import { scheduledReturnEstimateAt } from "../shared/rentalWindow";
+import { issuedRentalReturnStatement } from "./lib/returnStatementDelivery";
 
 async function caseAdminRead(ctx:QueryCtx,token:string) {
   if(process.env.ADMIN_SESSION_RENTAL_CASES_V2==="enabled") {
@@ -59,12 +62,12 @@ export const validate = internalQuery({ args: { bookingId: v.id("bookings"), ins
   return inspection;
 } });
 
-export const schedule = query({ args: { token: v.string(), bookingId: v.id("bookings") }, handler: async (ctx, args) => {
+export const schedule = query({ args: { token: v.string(), bookingId: v.id("bookings"), refreshKey: v.optional(v.number()) }, handler: async (ctx, args) => {
   await caseAdminRead(ctx,args.token);
   const booking = await ctx.db.get(args.bookingId);
   if (!booking) throw Error("Rental not found");
   const items = await returnInspectionSchedule(ctx, booking);
-  return { items: await inspectionDisplay(ctx, booking, items), legacy: items.some(i => i.key.startsWith("legacy:")), inspection: booking.returnDecision?.inspection ?? [], cases: await ctx.db.query("rental_damage_cases").withIndex("by_booking", q => q.eq("bookingId", args.bookingId)).collect() };
+  return { items: await inspectionDisplay(ctx, booking, items), lateClaimCustody: await projectPartialReturnCustody(ctx, booking), legacy: items.some(i => i.key.startsWith("legacy:")), inspection: booking.returnDecision?.inspection ?? [], cases: await ctx.db.query("rental_damage_cases").withIndex("by_booking", q => q.eq("bookingId", args.bookingId)).collect() };
 } });
 async function assertCaseRetentionAvailable(ctx: any, booking: any) {
   const links = await ctx.db.query("verification_archive_links").withIndex("by_booking", (q:any) => q.eq("bookingId", booking._id)).take(31);
@@ -207,15 +210,19 @@ export const context = query({ args: {token:v.string(),bookingId:v.id("bookings"
   const items=await returnInspectionSchedule(ctx,b);
   const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",b._id)).take(101);if(refunds.length>100)throw Error("Refund history requires review.");
   const returnedAt=args.actualReturnedAt??b.returnDecision?.actualReturnedAt??Date.now();
-  const lateRateNeedsReview=hasAmbiguousBookingLateRate(b,returnedAt);
+  const custody = await projectPartialReturnCustody(ctx,b);
+  const pricing = returnCustodyPricing(b, custody);
+  const lateRateNeedsReview=hasAmbiguousBookingLateRate(pricing,returnedAt);
+  const scheduledReturnEstimate=scheduledReturnEstimateAt(pricing);
   return {bookingId:b._id,status:b.status,guestName:b.guestName??null,lineItems:b.lineItems,returnTime:b.returnTime??null,discount:b.discount??0,
     securityPolicyVersion:b.securityPolicyVersion??null,savedCardLimit:b.savedCardLimit??0,
     replacementValue:b.lineItems.reduce((sum,line)=>sum+(replacementValueForLine(b.replacementValues,line)??0)*line.qty/100,0),
     depositAmount:b.depositAmount,depositHoldAmount:b.depositHoldAmount??0,depositHoldStatus:b.depositHoldStatus??null,
     depositRefunded:b.depositRefunded??false,depositRefundAmount:b.depositRefundAmount??0,depositKept:b.depositKept??0,
     depositSettlement:{...depositRefundProjection(b),snapshot:rentalControlsSnapshot(b,refunds)},
-    returnDecision:b.returnDecision??null,returnStatement:b.returnStatement??null,
+    returnDecision: b.returnDecision ?? null,
+    returnStatement: issuedRentalReturnStatement(b),
     settlementEmailStatus:b.returnStatementEmailStatus??null,
-    lateRateNeedsReview,lateQuote:lateRateNeedsReview?null:lateFeeQuote(b.lineItems,b.returnTime??null,returnedAt),
+    scheduledReturnEstimate,lateRateNeedsReview,lateQuote:lateRateNeedsReview?null:lateFeeQuote(pricing.lineItems,b.returnTime??null,returnedAt),
     items:await inspectionDisplay(ctx,b,items),legacy:items.some(i=>i.key.startsWith("legacy:")),cases:await ctx.db.query("rental_damage_cases").withIndex("by_booking",q=>q.eq("bookingId",b._id)).collect()};
 } });

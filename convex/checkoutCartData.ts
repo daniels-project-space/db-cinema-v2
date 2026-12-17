@@ -195,7 +195,7 @@ export const purgeExpired = internalMutation({
 });
 
 export const get = query({
-  args: { shareKey: v.string(), start: v.optional(v.number()), end: v.optional(v.number()) },
+  args: { shareKey: v.string(), start: v.optional(v.number()), end: v.optional(v.number()), readAttempt: v.optional(v.number()) },
   handler: async (ctx, args) => {
     if (!/^[A-Za-z0-9_-]{43}$/.test(args.shareKey)) return null;
     const cart = await ctx.db.query("checkout_carts").withIndex("by_share", q => q.eq("shareKey", args.shareKey)).unique();

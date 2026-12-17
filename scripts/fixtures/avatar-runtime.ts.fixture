@@ -13,3 +13,15 @@ export const commitThenFail = mutation({ args: { accountId: v.id("accounts"), re
   throw new Error("Synthetic failure after storage and binding");
 } });
 export const inspect = query({ args: { accountId: v.id("accounts") }, handler: async (ctx, { accountId }) => ({ account: await ctx.db.get(accountId), storage: await ctx.db.system.query("_storage").collect() }) });
+
+export const seedReviewPhotoAndDeleteFile = mutation({ args: { accountId: v.id("accounts") }, handler: async (ctx, { accountId }) => {
+  const account = await ctx.db.get(accountId);
+  if (!account?.avatarOwnedStorageId || account.avatarStorageId !== account.avatarOwnedStorageId) throw Error("Fixture photo not bound");
+  const reviewId = await ctx.db.insert("reviews", {
+    author: "Fixture renter", authorAccountId: accountId, authorImagePublic: true,
+    authorImageStorageId: account.avatarOwnedStorageId, source: "native", published: true,
+    rating: 5, text: "The public review should stay visible without its photo.", date: Date.now(),
+  });
+  await ctx.storage.delete(account.avatarOwnedStorageId);
+  return reviewId;
+} });

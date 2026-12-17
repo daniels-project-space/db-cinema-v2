@@ -1,14 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
+import { useMutation, usePaginatedQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { formatGbp } from "@/lib/pricing";
 import { SmartImage } from "@/components/SmartImage";
+import { equipmentChangeLineLabels, equipmentChangeLinesKey, type EquipmentChangeLine } from "./equipmentChangeLine";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 
 type ListingImages = { heroImage?: string | null; imageSources?: string[] };
 type Replacement = { id: string; title: string } & ListingImages;
-type RentalLine = { listingId: string; title: string; qty: number; start?: number; end?: number } & ListingImages;
+type RentalLine = EquipmentChangeLine & ListingImages;
 type ChangeAction = "replace" | "remove";
 type StagedChange = { lineIndex: number; action: ChangeAction; replacement?: Replacement };
 type ProposalChange =
@@ -16,6 +20,7 @@ type ProposalChange =
   | { lineIndex: number; action: "remove" };
 type LineRentalTotal = { lineIndex: number; action: ChangeAction; oldTitle: string; newTitle: string | null; oldTotalPence: number; newTotalPence: number };
 type Review = {
+  linesKey: string;
   snapshot: string;
   requestId: string;
   linkedChangeRequestId?: string;
@@ -76,7 +81,14 @@ function LineRentalTotals({ rows }: { rows?: LineRentalTotal[] }) {
 
 type ItemChangeQuoteRequest = { requestId: string; lineIndexes: number[]; requestedAlternative?: Replacement };
 export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest, onItemChangeQuoteSent }: { token: string; bookingId: string; items: RentalLine[]; itemChangeRequest?: ItemChangeQuoteRequest | null; onItemChangeQuoteSent?: () => void }) {
-  const ready = useQuery(api.rentalSwapState.readiness, { token });
+  const [readinessAttempt, refreshReadiness] = useState(0);
+  const [selectionAttempt, refreshSelection] = useState(0);
+  const [basketAttempt, refreshBasket] = useState(0);
+  const readiness = useOptionalConvexQuery(api.rentalSwapState.readiness, {
+    token, ...(readinessAttempt ? { readAttempt: readinessAttempt } : {}),
+  });
+  const ready = readiness.data;
+  const readinessTimedOut = useChatReadTimeout(ready === undefined && !readiness.failed ? String(readinessAttempt) : null);
   const [open, setOpen] = useState(false);
   const [requestedQuote, setRequestedQuote] = useState<ItemChangeQuoteRequest | null>(null);
   const [lineIndex, setLineIndex] = useState("");
@@ -87,11 +99,18 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  const sendInFlight = useRef(false);
+  const latestSend = useRef(0);
+  const currentReview = useRef<string | null>(null);
+  useEffect(() => () => { latestSend.current++; }, []);
   const itemChangeRequestId = itemChangeRequest?.requestId;
   const requestedLineKey = itemChangeRequest?.lineIndexes.join(",") ?? "";
   const suggestedId = itemChangeRequest?.requestedAlternative?.id;
   const suggestedTitle = itemChangeRequest?.requestedAlternative?.title;
-  const currentLinesKey = items.map(line => JSON.stringify([line.listingId, line.title, line.qty, line.start, line.end])).join("|");
+  const currentLinesKey = equipmentChangeLinesKey(items);
+  currentReview.current = review?.linesKey === currentLinesKey ? review.requestId : null;
+  const itemLabels = equipmentChangeLineLabels(items);
   const previousLinesKey = useRef(currentLinesKey);
   const invalidatedRequestId = useRef<string | null>(null);
 
@@ -107,6 +126,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
     setSearch("");
     setStaged([]);
     setReview(null);
+    setUnconfirmed(false);
     setMessage("The rental items changed. Review the current kit before sending a new quote.");
   }, [currentLinesKey, itemChangeRequestId, onItemChangeQuoteSent]);
 
@@ -132,6 +152,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
     setReplacement(suggested);
     setStaged([]);
     setReview(null);
+    setUnconfirmed(false);
     setSearch("");
     setMessage("");
   }, [itemChangeRequestId, requestedLineKey, currentLinesKey, suggestedId, suggestedTitle]);
@@ -149,35 +170,47 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
     ? action === "remove" ? [{ lineIndex: Number(lineIndex), action: "remove" }] : [{ lineIndex: Number(lineIndex), action: "replace", newListingId: replacement!.id }]
     : [];
   const candidateBasketEdits = [...basketEdits, ...selectedChangesForPreview];
-  const singlePreview = useQuery(
+  const single = useOptionalConvexQuery(
     api.rentalSwapState.previewForAdmin,
     ready && open && staged.length === 0 && action === "replace" && lineIndex !== "" && replacement
-      ? { token, bookingId: bookingId as never, lineIndex: Number(lineIndex), newListingId: replacement.id as never }
+      ? { token, bookingId: bookingId as never, lineIndex: Number(lineIndex), newListingId: replacement.id as never, ...(selectionAttempt ? { readAttempt: selectionAttempt } : {}) }
       : "skip",
   );
   const singleRemovalEdits: ProposalChange[] = lineIndex === "" ? [] : [{ lineIndex: Number(lineIndex), action: "remove" }];
-  const removalPreview = useQuery(
+  const removal = useOptionalConvexQuery(
     api.rentalSwapState.previewBasketForAdmin,
     ready && open && staged.length === 0 && action === "remove" && lineIndex !== ""
-      ? { token, bookingId: bookingId as never, changes: singleRemovalEdits as never }
+      ? { token, bookingId: bookingId as never, changes: singleRemovalEdits as never, ...(selectionAttempt ? { readAttempt: selectionAttempt } : {}) }
       : "skip",
   );
-  const candidateBasketPreview = useQuery(
+  const candidateBasket = useOptionalConvexQuery(
     api.rentalSwapState.previewBasketForAdmin,
     ready && open && staged.length > 0 && selectedLineForPreview && selectedChangesForPreview.length === 1
-      ? { token, bookingId: bookingId as never, changes: candidateBasketEdits as never }
+      ? { token, bookingId: bookingId as never, changes: candidateBasketEdits as never, ...(selectionAttempt ? { readAttempt: selectionAttempt } : {}) }
       : "skip",
   );
-  const basketPreview = useQuery(
+  const basket = useOptionalConvexQuery(
     api.rentalSwapState.previewBasketForAdmin,
     ready && open && staged.length > 0
-      ? { token, bookingId: bookingId as never, changes: basketEdits as never }
+      ? { token, bookingId: bookingId as never, changes: basketEdits as never, ...(basketAttempt ? { readAttempt: basketAttempt } : {}) }
       : "skip",
   );
   const propose = useMutation(api.rentalSwapState.propose);
   const proposeBasket = useMutation(api.rentalSwapState.proposeBasket);
+  const selection = staged.length > 0 ? candidateBasket : action === "remove" ? removal : single;
+  const selectionWaiting = !!ready && open && !review && selectedChangesForPreview.length > 0;
+  const selectionTimedOut = useChatReadTimeout(selectionWaiting && selection.data === undefined && !selection.failed
+    ? JSON.stringify([bookingId, candidateBasketEdits, selectionAttempt]) : null);
+  const basketTimedOut = useChatReadTimeout(ready && open && !review && staged.length > 0 && basket.data === undefined && !basket.failed
+    ? JSON.stringify([bookingId, basketEdits, basketAttempt]) : null);
+  const selectionUnavailable = selection.failed || selectionTimedOut || selection.data === null;
+  const basketUnavailable = basket.failed || basketTimedOut || basket.data === null;
 
-  if (ready === undefined) return null;
+  if (readiness.failed || readinessTimedOut) return <section aria-label="Equipment change status" data-testid="admin-equipment-change" tabIndex={-1} className="mt-3 rounded-xl border border-amber-200/20 p-3 text-xs">
+    <p role="status">Couldn’t load equipment change controls.</p>
+    <button type="button" className="min-h-11 text-amber-100" onClick={() => refreshReadiness(attempt => attempt + 1)}>Reload equipment controls</button>
+  </section>;
+  if (ready === undefined) return <p role="status" className="mt-3 text-xs text-white/55">Checking equipment changes…</p>;
   if (!ready) return <section aria-label="Equipment changes unavailable" className="mt-3 rounded-2xl border border-white/10 bg-white/[0.025] p-3 text-sm text-white/70">
     <p className="font-medium text-white/85">Changes paused</p>
     <p className="mt-1 text-xs leading-4 text-white/55">Stock checks aren’t ready. No proposal was sent.</p>
@@ -190,7 +223,10 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
   const selectedChanges: ProposalChange[] = selectedLine && (action === "remove" || replacement)
     ? action === "remove" ? [{ lineIndex: Number(lineIndex), action: "remove" }] : [{ lineIndex: Number(lineIndex), action: "replace", newListingId: replacement!.id }]
     : [];
-  const currentPreview = staged.length > 0 ? candidateBasketPreview : action === "remove" ? removalPreview : singlePreview;
+  const currentPreview = selectionUnavailable ? undefined : selection.data;
+  const singlePreview = currentPreview && "oldLine" in currentPreview ? currentPreview : null;
+  const removalPreview = currentPreview;
+  const basketPreview = basketUnavailable ? undefined : basket.data;
 
   const addCurrent = () => {
     const index = Number(lineIndex);
@@ -199,18 +235,61 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
     const nextRequestedIndex = requestedQuote?.lineIndexes.find(requestedIndex => requestedIndex !== index && !usedLines.has(requestedIndex) && Number.isSafeInteger(requestedIndex) && requestedIndex >= 0 && requestedIndex < items.length);
     setLineIndex(nextRequestedIndex === undefined ? "" : String(nextRequestedIndex)); setReplacement(null); setSearch(""); setAction("replace"); setReview(null); setMessage("");
   };
-  const startReview = (value: any, changes: ProposalChange[], rows: StagedChange[], singleReplacement = false) => setReview({
-    snapshot: value.quoteSnapshot,
-    requestId: crypto.randomUUID(),
-    ...(requestedQuote ? { linkedChangeRequestId: requestedQuote.requestId } : {}),
-    deltaPence: value.quote.deltaPence,
-    creditPence: value.quote.restore.reduce((sum: number, item: any) => sum + item.amountPence, 0),
-    lineRentalTotals: value.lineRentalTotals ?? [],
-    changes,
-    rows,
-    singleReplacement,
-  });
+  const startReview = (value: any, changes: ProposalChange[], rows: StagedChange[], singleReplacement = false) => {
+    setUnconfirmed(false);
+    setReview({
+      linesKey: currentLinesKey,
+      snapshot: value.quoteSnapshot,
+      requestId: crypto.randomUUID(),
+      ...(requestedQuote ? { linkedChangeRequestId: requestedQuote.requestId } : {}),
+      deltaPence: value.quote.deltaPence,
+      creditPence: value.quote.restore.reduce((sum: number, item: any) => sum + item.amountPence, 0),
+      lineRentalTotals: value.lineRentalTotals ?? [],
+      changes,
+      rows,
+      singleReplacement,
+    });
+  };
   const restoredCredit = (quote: any) => quote.restore.reduce((sum: number, item: any) => sum + item.amountPence, 0);
+
+  async function sendProposal(draft: Review) {
+    if (sendInFlight.current || currentReview.current !== draft.requestId) return;
+    sendInFlight.current = true;
+    const attempt = ++latestSend.current;
+    const stillCurrent = () => latestSend.current === attempt && currentReview.current === draft.requestId;
+    function showReceipt(id: unknown) {
+      if (!stillCurrent() || typeof id !== "string" || !id) return false;
+      setMessage("Equipment change sent to the renter's conversation.");
+      setUnconfirmed(false); setReview(null); setReplacement(null); setStaged([]);
+      setSearch(""); setLineIndex(""); setAction("replace"); setRequestedQuote(null);
+      onItemChangeQuoteSent?.();
+      return true;
+    }
+    setBusy(true); setMessage("");
+    try {
+      const request = draft.singleReplacement && draft.changes[0]?.action === "replace"
+        ? propose({ token, bookingId: bookingId as never, ...draft.changes[0], requestId: draft.requestId, linkedChangeRequestId: draft.linkedChangeRequestId, quoteSnapshot: draft.snapshot, confirmed: true } as never)
+        : proposeBasket({ token, bookingId: bookingId as never, changes: draft.changes as never, requestId: draft.requestId, linkedChangeRequestId: draft.linkedChangeRequestId, quoteSnapshot: draft.snapshot, confirmed: true } as never);
+      try {
+        const id = await withActionDeadline(request, "Equipment proposal timed out");
+        if (stillCurrent() && !showReceipt(id)) throw Error("Equipment proposal receipt unavailable");
+      } catch (failure) {
+        void request.then(showReceipt, () => {});
+        throw failure;
+      }
+    } catch (error) {
+      if (!stillCurrent()) return;
+      const detail = error instanceof Error ? error.message : "";
+      const uncertain = !detail || /receipt unavailable|failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(detail);
+      setUnconfirmed(uncertain);
+      setMessage(uncertain
+        ? "We couldn’t confirm whether the proposal was sent. Check the rental chat before retrying, and keep the same quote details."
+        : detail);
+    } finally {
+      sendInFlight.current = false;
+      setBusy(false);
+    }
+  }
 
   return <details data-testid="admin-equipment-change" tabIndex={-1} open={open} className="group mt-3 w-full max-w-[680px] overflow-hidden rounded-[18px] border border-white/[0.1] bg-[linear-gradient(145deg,rgba(52,43,32,.60),rgba(25,26,26,.96)_55%,rgba(18,19,19,.98))] text-sm shadow-[0_14px_35px_rgba(0,0,0,.24)] backdrop-blur-xl" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3 marker:hidden sm:p-3.5">
@@ -239,9 +318,10 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
         </select>
       </label>
       <label hidden={!!review} className="mt-3 block text-[10px] font-medium text-white/70">Item to change
-        <select aria-label="Item to change" value={lineIndex} disabled={busy || staged.length >= 16} onChange={event => { setLineIndex(event.target.value); setReplacement(null); setReview(null); setMessage(""); }} className="input mt-1.5 w-full rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-xs text-white">
-          <option value="">Select an item</option>{items.map((item, index) => <option key={`${item.listingId}:${index}`} value={index} disabled={usedLines.has(index)}>{item.qty} × {item.title}{item.start != null && item.end != null ? ` · ${new Date(item.start).toLocaleDateString("en-GB", { timeZone: "UTC" })}–${new Date(item.end).toLocaleDateString("en-GB", { timeZone: "UTC" })}` : ""}</option>)}
+        <select aria-label="Item to change" value={lineIndex} disabled={busy || staged.length >= 16} onChange={event => { setLineIndex(event.target.value); setReplacement(null); setReview(null); setMessage(""); }} className="input mt-1.5 min-w-0 w-full rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-xs text-white">
+          <option value="">Select an item</option>{items.map((item, index) => <option key={item.lineInstanceId ?? `${item.listingId}:${index}`} value={index} disabled={usedLines.has(index)}>{itemLabels[index]}</option>)}
         </select>
+        {selectedLine && <span className="mt-1 block text-[10px] leading-4 text-white/65 [overflow-wrap:anywhere]">{itemLabels[Number(lineIndex)]}</span>}
       </label>
 
       {action === "replace" && <label hidden={!!review} className="mt-3 block text-[10px] font-medium text-white/70">Find replacement
@@ -258,7 +338,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
       </div>}
 
       {selectedLine && !review && (action === "remove" || replacement) && <div className="mt-3 flex flex-wrap items-center gap-2">
-        {currentPreview === undefined ? <span role="status" className="text-[10px] text-white/50">Checking stock and price…</span> : currentPreview === null ? <span role="status" className="text-[10px] text-amber-100/75">Quote unavailable. Try again.</span> : currentPreview.ok ? <span role="status" className="text-[10px] text-emerald-200/80">Available to quote</span> : <span role="status" className="text-[10px] text-amber-100/80">{currentPreview.error}</span>}
+        {selectionUnavailable ? <><span role="status" className="text-[10px] text-amber-100">Couldn’t check stock and price.</span><button type="button" className="min-h-11 text-xs text-amber-100 underline" onClick={() => refreshSelection(attempt => attempt + 1)}>Retry item quote</button></> : currentPreview === undefined || currentPreview === null ? <span role="status" className="text-[10px] text-white/50">Checking stock and price…</span> : currentPreview.ok ? <span role="status" className="text-[10px] text-emerald-200/80">Available to quote</span> : <span role="status" className="text-[10px] text-amber-100/80">{currentPreview.error}</span>}
         <button type="button" disabled={busy || !currentPreview?.ok || usedLines.has(Number(lineIndex)) || staged.length >= 16} onClick={addCurrent} className="rounded-xl border border-white/15 bg-white/[0.035] px-3 py-2 text-[10px] font-medium text-white/75 hover:border-white/25 disabled:opacity-40">Add change to draft</button>
         {staged.length === 0 && <span className="text-[10px] text-white/40">or review this item alone</span>}
       </div>}
@@ -284,7 +364,7 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
       </div>}
 
       {staged.length > 0 && !review && <div className="mt-3 rounded-2xl border border-white/[0.08] bg-black/15 p-2.5">
-        {basketPreview === undefined ? <p className="text-[10px] text-white/55">Checking availability and price…</p> : basketPreview === null ? <p className="text-[10px] text-white/55">Unable to load this quote.</p> : !basketPreview.ok ? <p role="status" className="text-[10px] leading-4 text-amber-100">{basketPreview.error}</p> : <>
+        {basketUnavailable ? <><p role="status" className="text-[10px] text-amber-100">Couldn’t price the draft.</p><button type="button" className="min-h-11 text-xs text-amber-100 underline" onClick={() => refreshBasket(attempt => attempt + 1)}>Retry draft quote</button></> : basketPreview === undefined || basketPreview === null ? <p role="status" className="text-[10px] text-white/55">Checking availability and price…</p> : !basketPreview.ok ? <p role="status" className="text-[10px] leading-4 text-amber-100">{basketPreview.error}</p> : <>
           <AmountSummary deltaPence={basketPreview.quote.deltaPence} />
           <LineRentalTotals rows={basketPreview.lineRentalTotals} />
           {restoredCredit(basketPreview.quote) > 0 && <p className="mt-1.5 text-[10px] text-white/55">Credit to restore after settlement · {formatGbp(restoredCredit(basketPreview.quote) / 100)}</p>}
@@ -292,11 +372,14 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
         </>}
       </div>}
 
-      {review && <div role="region" aria-label="Confirm equipment change" data-testid="admin-equipment-change-confirm" className="mt-3 rounded-2xl border border-[#d8ae7a]/25 bg-[linear-gradient(145deg,rgba(48,39,29,.55),rgba(16,17,17,.82))] p-2.5 shadow-[0_10px_30px_rgba(0,0,0,.2)] sm:p-3">
+      {review?.linesKey === currentLinesKey && <div role="region" aria-label="Confirm equipment change" data-testid="admin-equipment-change-confirm" className="mt-3 rounded-2xl border border-[#d8ae7a]/25 bg-[linear-gradient(145deg,rgba(48,39,29,.55),rgba(16,17,17,.82))] p-2.5 shadow-[0_10px_30px_rgba(0,0,0,.2)] sm:p-3">
         <div className="flex items-center justify-between gap-2"><div><p className="text-[9px] font-semibold uppercase tracking-[0.15em] text-[#d8b28a]/65">Final check</p><h4 className="mt-0.5 text-xs font-semibold text-[#f7ebdc]">Send proposal to renter?</h4></div><span className="rounded-full border border-[#d8ae7a]/20 bg-[#d8ae7a]/[0.06] px-2 py-1 text-[9px] text-[#ebc89f]">Renter approval</span></div>
         <div className="mt-2.5 grid gap-2">{review.rows.map(row => {
           const current = items[row.lineIndex];
-          return current ? <ChangePair key={`${row.lineIndex}:${row.action}:${row.replacement?.id ?? "removed"}`} current={current} replacement={row.replacement} action={row.action} quantity={current.qty} /> : null;
+          return current ? <div key={`${row.lineIndex}:${row.action}:${row.replacement?.id ?? "removed"}`}>
+            <p className="mb-1 text-[10px] text-white/65 [overflow-wrap:anywhere]">{itemLabels[row.lineIndex]}</p>
+            <ChangePair current={current} replacement={row.replacement} action={row.action} quantity={current.qty} />
+          </div> : null;
         })}</div>
         <div className="mt-2.5"><AmountSummary deltaPence={review.deltaPence} /></div>
         <LineRentalTotals rows={review.lineRentalTotals} />
@@ -306,23 +389,8 @@ export function RentalSwapProposal({ token, bookingId, items, itemChangeRequest,
           <p className="mt-2 leading-4">The renter accepts first. Payment or refund and stock update follow the same settlement; refunds can require approval or take time.</p>
         </details>
         <div className="mt-3 flex flex-col-reverse gap-2 sm:flex-row sm:items-center">
-          <button type="button" disabled={busy} onClick={() => setReview(null)} className="min-h-9 rounded-xl border border-white/10 px-3 py-2 text-[10px] text-white/65 hover:bg-white/[0.04] disabled:opacity-40">Edit equipment change</button>
-          <button type="button" disabled={busy} onClick={async () => {
-            setBusy(true); setMessage("");
-            try {
-              if (review.singleReplacement && review.changes[0]?.action === "replace") {
-                await propose({ token, bookingId: bookingId as never, ...review.changes[0], requestId: review.requestId, linkedChangeRequestId: review.linkedChangeRequestId, quoteSnapshot: review.snapshot, confirmed: true } as never);
-              } else {
-                await proposeBasket({ token, bookingId: bookingId as never, changes: review.changes as never, requestId: review.requestId, linkedChangeRequestId: review.linkedChangeRequestId, quoteSnapshot: review.snapshot, confirmed: true } as never);
-              }
-              setMessage("Equipment change sent to the renter's conversation."); setReview(null); setReplacement(null); setStaged([]); setSearch(""); setLineIndex(""); setAction("replace"); setRequestedQuote(null); onItemChangeQuoteSent?.();
-            } catch (error) {
-              const detail = error instanceof Error ? error.message : "";
-              setMessage(!detail || /failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(detail)
-                ? "We couldn’t confirm whether the proposal was sent. Check the rental chat before retrying, and keep the same quote details."
-                : detail);
-            } finally { setBusy(false); }
-          }} className="min-h-9 flex-1 rounded-xl border border-[#e3c39e]/45 bg-[linear-gradient(130deg,#d9b084,#bd8a65)] px-3 py-2 text-[10px] font-semibold text-[#21180f] shadow-[0_7px_16px_rgba(169,119,78,.15)] hover:brightness-110 disabled:opacity-40">{busy ? "Sending…" : "Send proposal to renter"}</button>
+          <button type="button" disabled={busy || unconfirmed} onClick={() => setReview(null)} className="min-h-11 rounded-xl border border-white/10 px-3 py-2 text-[10px] text-white/65 hover:bg-white/[0.04] disabled:opacity-40">Edit equipment change</button>
+          <button type="button" disabled={busy} onClick={() => void sendProposal(review)} className="min-h-11 flex-1 rounded-xl border border-[#e3c39e]/45 bg-[linear-gradient(130deg,#d9b084,#bd8a65)] px-3 py-2 text-[10px] font-semibold text-[#21180f] shadow-[0_7px_16px_rgba(169,119,78,.15)] hover:brightness-110 disabled:opacity-40">{busy ? "Sending…" : unconfirmed ? "Retry same proposal" : "Send proposal to renter"}</button>
         </div>
       </div>}
       {message && <p role="status" className="mt-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2 text-[10px] leading-4 text-white/75">{message}</p>}

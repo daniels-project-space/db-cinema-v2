@@ -18,7 +18,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     build.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "js", contents:
       args.path === "convex/react" ? `export const useQuery=ref=>String(ref)==='settings.get'?({rentalCheckoutEnabled:true}):undefined;export const useQueries=()=>({});export const useMutation=ref=>async args=>window.fixtureMutation?window.fixtureMutation(String(ref),args):({});export const useAction=()=>async(args)=>window.fixtureQuote(args);export const useConvex=()=>({query:async()=>window.fixtureListings||[]});` :
       args.path === "./CheckoutStatus" ? `export const useCheckoutStatus=()=>({enabled:true});` :
-      args.path === "@cvx/_generated/api" ? `const node=(path='')=>new Proxy({}, {get:(_target,key)=>key===Symbol.toPrimitive?()=>path:node(path?path+'.'+key:key)});export const api=node();` :
+      args.path === "@cvx/_generated/api" ? `const node=(path='')=>new Proxy({}, {get:(_target,key)=>key===Symbol.toPrimitive?()=>path:key===Symbol.for('functionName')?path.replace(/\\.([^.]*)$/,':$1'):node(path?path+'.'+key:key)});export const api=node();` :
       args.path === "@/components/account/AccountProvider" ? `export const useAccount=()=>window.fixtureAccount||({token:null,me:null,loading:false});` :
       args.path === "@/lib/session" ? `export const getSessionId=()=>"fixture";` :
       `export const dayMs=v=>Date.parse(v+'T00:00:00Z');export const rentalDayMs=v=>Date.parse(String(v).slice(0,10)+'T00:00:00Z');export const daysInclusive=(a,b)=>Math.round((dayMs(b)-dayMs(a))/86400000)+1;` }));
@@ -45,11 +45,21 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert(port, `Headless Chrome did not publish DevToolsActivePort${chrome.exitCode !== null ? ` (exit ${chrome.exitCode})` : " within 30 seconds"}${chromeErrors.length ? `: ${chromeErrors.join("").slice(-1600)}` : ""}`);
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; browser = await connect();
     await browser.cmd("Page.enable"); await browser.cmd("Runtime.enable"); await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
-    for (let attempt = 0; attempt < 100 && !await browser.evaluate("!!window.cart"); attempt++) await wait(50);
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart?.hydrated"); attempt++) await wait(50);
+    assert.equal(await browser.evaluate("window.cart?.hydrated"),true,"The basket restores before the first timed replacement");
     const setup = `const item=(key,id)=>({key,listingId:id,slug:id,title:id,heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0});`;
     await browser.evaluate(`(()=>{${setup}const source={...item('source','unavailable'),end:'2030-11-06',days:1,pickupTime:'09:00',returnTime:'10:00'};const later={...item('later','replacement'),end:'2030-11-06',days:1,pickupTime:'14:00',returnTime:'16:00'};window.cart.replace([source,later]);window.cart.switchItem(source.key,{...source,listingId:'replacement',title:'replacement',slug:'replacement'});})()`);
     for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items.length===2&&window.cart.items.every(item=>item.listingId==='replacement')"); attempt++) await wait(30);
     assert.deepEqual(await browser.evaluate("window.cart.items.map(item=>[item.pickupTime,item.returnTime])"),[['09:00','10:00'],['14:00','16:00']],'Switching to the same listing preserves both different same-day periods');
+    await browser.evaluate(`(()=>{${setup}window.cart.replace([item('blocked-copy','unavailable'),item('held-copy','replacement')])})()`);
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items[0]?.key==='blocked-copy'"); attempt++) await wait(30);
+    const uncheckedCopy = await browser.evaluate(`(async()=>{${setup}try{await window.cart.switchItemAsync('blocked-copy',item('unused','replacement'));return null}catch(error){return error.message}})()`);
+    assert.match(uncheckedCopy,/already in your basket/,'An unchecked replacement cannot duplicate a matching rental');
+    await browser.evaluate(`(async()=>{${setup}await window.cart.switchItemAsync('blocked-copy',item('unused','replacement'),window.snapshot())})()`);
+    for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.cart.items[0]?.listingId==='replacement'"); attempt++) await wait(30);
+    const copyKeys = await browser.evaluate("window.cart.items.filter(item=>item.listingId==='replacement').map(item=>item.key)");
+    assert.equal(new Set(copyKeys).size,2,'A stock-checked individual switch keeps two separately identified copies');
+    assert.equal(copyKeys[1],'held-copy','The existing rental stays in place');
     await browser.evaluate(`(()=>{${setup}window.cart.replace([item('set-source','unavailable')]);window.cart.setMembership({tier:'studio',intro:'none',termsAccepted:true})})()`);
     for(let attempt=0;attempt<100&&!await browser.evaluate('!!window.cart.membership');attempt++)await wait(30);
     assert.equal(await browser.evaluate('!!window.cart.membership'),true,'The renter selected a membership before replacing the kit');

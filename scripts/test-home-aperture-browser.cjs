@@ -24,8 +24,25 @@ const widths = (process.env.DBC_APERTURE_WIDTHS || '320,360,390,430,1280').split
       assert(initial.button, `The aperture renders at ${width}px`);
       assert.equal(initial.copy, 'Your next shot starts here.', 'The accessible heading remains intact');
       assert(initial.width <= width, `The section does not overflow at ${width}px`);
+      const wrappedCopy = await client.evaluate(`(() => {
+        const copy = document.querySelector('[data-portal-copy]');
+        const section = copy.closest('section').getBoundingClientRect();
+        return [...copy.children].map(line => {
+          const letters = [...line.querySelectorAll('[data-portal-letter]')];
+          let offset = 0;
+          return line.textContent.split(' ').map(word => {
+            const rects = letters.slice(offset, offset + word.length).map(letter => letter.getBoundingClientRect());
+            offset += word.length;
+            return { word, rows: new Set(rects.map(rect => rect.top)).size,
+              inside: rects.every(rect => rect.left >= section.left && rect.right <= section.right) };
+          });
+        }).flat();
+      })()`);
+      assert(wrappedCopy.length > 0 && wrappedCopy.every(word => word.rows === 1 && word.inside),
+        `Animated copy wraps at word boundaries at ${width}px: ${JSON.stringify(wrappedCopy)}`);
       assert.equal(initial.blades, 8, 'The custom iris has eight aligned overlapping leaves');
       assert.equal(initial.gearFrames, 0, 'The home page does not embed a duplicate gear page');
+      if (process.env.DBC_APERTURE_LAYOUT_ONLY === '1') continue;
       await client.evaluate(`document.querySelector('[data-testid="home-aperture-button"]').scrollIntoView({block:'end',behavior:'instant'})`);
       await delay(1200);
       let hydrated = false;
@@ -34,7 +51,15 @@ const widths = (process.env.DBC_APERTURE_WIDTHS || '320,360,390,430,1280').split
         if (!hydrated) await delay(100);
       }
       assert(hydrated, 'The aperture interaction hydrates before hover');
-      const position = await client.evaluate(`(() => {const r=document.querySelector('[data-testid="home-aperture-iris"]').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()`);
+      const position = await client.evaluate(`(() => {
+        const button=document.querySelector('[data-testid="home-aperture-button"]');
+        button.scrollIntoView({block:'center',behavior:'instant'});
+        const r=button.querySelector('[data-testid="home-aperture-iris"]').getBoundingClientRect();
+        const x=r.left+r.width/2,y=r.top+r.height/2;
+        const hit=document.elementFromPoint(x,y);
+        return {x,y,hit:hit?.tagName,hitsIris:button.contains(hit)};
+      })()`);
+      assert(position.hitsIris, `The aperture can receive pointer input at ${width}px: ${JSON.stringify(position)}`);
 
       if (width === 320) {
         await client.cmd('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
@@ -157,7 +182,9 @@ const widths = (process.env.DBC_APERTURE_WIDTHS || '320,360,390,430,1280').split
       assert.equal(await client.evaluate('location.pathname'), '/gear', 'Clicking the iris opens gear without waiting for the hold');
       assert.equal(await client.evaluate(`document.querySelector('[data-testid="home-aperture-portal"]')?.getAttribute('data-transition-phase')`), 'revealing', 'The click shortcut still reveals the real page through the iris');
     }
-    console.log('PASS aligned iris, cancellable charge, letter suction, continuous vortex, single gear route, mobile/desktop reveal.');
+    console.log(process.env.DBC_APERTURE_LAYOUT_ONLY === '1'
+      ? 'PASS aperture copy wraps by word and fits the viewport.'
+      : 'PASS aligned iris, cancellable charge, letter suction, continuous vortex, single gear route, mobile/desktop reveal.');
   } finally {
     client.close();
     await fetch(`${process.env.DBC_CDP_URL || 'http://localhost:9224'}/json/close/${client.tabId}`);

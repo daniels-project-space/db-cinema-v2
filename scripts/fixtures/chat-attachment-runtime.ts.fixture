@@ -1,5 +1,7 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import { archiveCaseConversation } from "./lib/chatCaseArchive";
+import { internal } from "./_generated/api";
 
 export const seed = mutation({ args: {}, handler: async ctx => {
   const now = Date.now();
@@ -8,13 +10,50 @@ export const seed = mutation({ args: {}, handler: async ctx => {
   await ctx.db.insert("sessions", { accountId, token: "synthetic-owner", expiresAt: now + 3600000 });
   await ctx.db.insert("sessions", { accountId: otherId, token: "synthetic-other", expiresAt: now + 3600000 });
   const bookingId = await ctx.db.insert("bookings", { accountId, guestEmail: "attachment-owner@example.invalid", status: "confirmed", lineItems: [], fulfilment: "pickup", deliveryFee: 0, subtotal: 0, discount: 0, depositAmount: 0, total: 0, currency: "GBP" });
-  return { accountId, bookingId };
+  for (const [index, owner] of [accountId, accountId, otherId].entries()) {
+    const record = {
+      accountId: owner, bookingId, status: "closed" as const, itemKey: `fixture-${index}`, title: "Test-only evidence",
+      details: "Synthetic attachment archive", openedAt: now - 60_000 + index, closedAt: now - 1000,
+    };
+    const _id = await ctx.db.insert("rental_damage_cases", record);
+    await archiveCaseConversation(ctx, { ...record, _id });
+  }
+  return { accountId, otherId, bookingId };
 } });
 
 export const inspect = query({ args: { accountId: v.id("accounts") }, handler: async (ctx, { accountId }) => ({
   attempts: await ctx.db.query("chat_attachment_attempts").withIndex("by_account_created", q => q.eq("accountId", accountId)).collect(),
   messages: await ctx.db.query("messages").withIndex("by_account", q => q.eq("accountId", accountId)).collect(),
 }) });
+
+export const inspectArchives = query({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => ({
+  archives: await ctx.db.query("chat_case_archives").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect(),
+  threads: await ctx.db.query("chat_threads").withIndex("by_booking_updated", q => q.eq("bookingId", bookingId)).collect(),
+}) });
+
+export const seedRetentionRental = mutation({ args: { accountId: v.id("accounts") }, handler: async (ctx, { accountId }) => {
+  return ctx.db.insert("bookings", { accountId, guestEmail: "attachment-owner@example.invalid", status: "confirmed",
+    lineItems: [], fulfilment: "pickup", deliveryFee: 0, subtotal: 0, discount: 0, depositAmount: 0, total: 0, currency: "GBP" });
+} });
+
+export const transferArchivedRental = mutation({
+  args: { bookingId: v.id("bookings"), previousAccountId: v.id("accounts"), nextAccountId: v.id("accounts") },
+  handler: async (ctx, { bookingId, previousAccountId, nextAccountId }) => {
+    const now = Date.now();
+    const record = {
+      accountId: previousAccountId, bookingId, status: "closed" as const, itemKey: "transfer-case",
+      title: "Test-only evidence", details: "Synthetic attachment archive before transfer", openedAt: now - 60_000, closedAt: now,
+    };
+    const _id = await ctx.db.insert("rental_damage_cases", record);
+    await archiveCaseConversation(ctx, { ...record, _id });
+    await ctx.db.patch(bookingId, { accountId: nextAccountId, guestEmail: "attachment-other@example.invalid" });
+  },
+});
+
+export const expireRentalFiles = mutation({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  await ctx.db.patch(bookingId, { status: "returned", returnedAt: Date.now() - 91 * 86_400_000 });
+  await ctx.scheduler.runAfter(0, internal.chatAttachments.purgeExpired, {});
+} });
 
 export const expireSession = mutation({ args: {}, handler: async ctx => {
   const session = await ctx.db.query("sessions").withIndex("by_token", q => q.eq("token", "synthetic-owner")).unique();

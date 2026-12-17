@@ -21,6 +21,6 @@ const input={deliveryId:row._id,generation:1};
  await h.db.patch(link._id,{usedAt:undefined,bookingId:'bookings-other'});await worker.deliver.handler(ctx,input);assert.equal(sent,1,'another booking claim cannot be sent');
  await h.db.patch(link._id,{bookingId:booking._id,accountId:'accounts-other'});await worker.deliver.handler(ctx,input);assert.equal(sent,1,'another account claim cannot be sent');
  await h.db.patch(link._id,{accountId:account._id});row.generation=2;await worker.deliver.handler(ctx,input);assert.equal(sent,1,'stale worker generation cannot dispatch');row.generation=1;
- threadHook=async()=>{await h.db.patch(link._id,{usedAt:Date.now()})};await worker.deliver.handler(ctx,input);assert.equal(sent,1,'claim is rechecked after thread preparation');assert.equal(finish.at(-1),'uncertain');
+ threadHook=async()=>{await h.db.patch(link._id,{usedAt:Date.now()})};await worker.deliver.handler(ctx,input);assert.equal(sent,1,'claim is rechecked after thread preparation');assert.equal(finish.at(-1),'skipped','A stale first attempt caught before contacting the provider is definitively suppressed');
  console.log('PASS prepared verification claim expiry, use, ownership and stale-generation fencing');
 })().catch(error=>{console.error(error);process.exitCode=1;});

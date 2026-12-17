@@ -25,6 +25,13 @@ const replacement = amount => ({ listingId: "listings-new", start: 100, end: 200
  assert.deepEqual([downgrade.nextFunding.membershipCredit, downgrade.nextFunding.accountCredit, downgrade.nextFunding.card], [10, 5, 0]);
  const veryLow = await quoteSwapFunding(ctx, booking, 0, replacement(5));
  assert.equal(veryLow.restore.length, 2); assert.equal(veryLow.restore[1].membershipGrantId, grant._id); assert.equal(veryLow.restore[1].amountPence, 500);
+ const refundOnlyBooking = { creditApplied: 5, refundCreditApplied: 5, creditAllocations: [{ creditId: source._id, amount: 5, kind: "refund" }] };
+ const restoreRefund = [{ creditId: source._id, amountPence: 200, kind: "refund" }];
+ assert.deepEqual(adjustedSwapCreditBalances(refundOnlyBooking, restoreRefund), {
+   creditApplied: 3, membershipCreditApplied: 0, refundCreditApplied: 3, earnedCreditApplied: 0,
+   creditAllocations: [{ creditId: source._id, amount: 3, kind: "refund" }],
+ });
+ assert.throws(() => adjustedSwapCreditBalances({ ...refundOnlyBooking, creditApplied: 6 }, restoreRefund), /original credit balance does not reconcile/i);
  const adjusted = adjustedSwapCreditBalances(booking, downgrade.restore);
  assert.deepEqual(adjusted, { creditApplied: 15, membershipCreditApplied: 10, refundCreditApplied: 5, earnedCreditApplied: 0, creditAllocations: [{ creditId: source._id, amount: 5, kind: "refund" }] });
  const afterFirst = { ...booking, ...adjusted, lineItems: [replacement(15)], checkoutLineFunding: [downgrade.nextFunding], checkoutLineCreditSources: downgrade.nextCreditSources };

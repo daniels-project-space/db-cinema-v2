@@ -59,14 +59,38 @@ original(older, "may", may);
 refund(older, "older_refund", 1000, december);
 const olderDelivery = rental("older_delivery", 5000, may);
 original(olderDelivery, "older_delivery", may);
+const deliveryAccount = put("accounts", { email: olderDelivery.guestEmail });
+olderDelivery.accountId = deliveryAccount._id;
 const delivery = put("rental_delivery_quotes", {
-  bookingId: olderDelivery._id, status: "paid", amountPence: 1200, cardDuePence: 1200,
+  bookingId: olderDelivery._id, accountId: deliveryAccount._id, deliveryLegs: "one_way",
+  status: "paid", amountPence: 1200, cardDuePence: 1200,
   cardPaidPence: 1200, creditAppliedPence: 0,
   checkoutSessionId: "cs_new_delivery", paymentIntentId: "pi_new_delivery",
+});
+put("rental_delivery_receipts", {
+  bookingId: olderDelivery._id, accountId: deliveryAccount._id, quoteId: delivery._id,
+  issuedAt: december, deliveryLegs: delivery.deliveryLegs, amountPence: 1200,
+  cardPaidPence: 1200, creditAppliedPence: 0,
 });
 put("rental_operation_payment_receipts", {
   ...receipt("new_delivery", december, 1200), operation: "delivery", operationId: delivery._id,
   bookingId: olderDelivery._id, sessionId: delivery.checkoutSessionId, paymentIntentId: delivery.paymentIntentId,
+});
+const olderExtension = rental("older_extension", 10000, may);
+original(olderExtension, "older_extension", may);
+const extension = put("booking_change_requests", {
+  bookingId: olderExtension._id, type: "extend", status: "applied", priceDelta: 50,
+  cardDuePence: 4000, cardPaidPence: 4000, creditAppliedPence: 1000, settlementKind: "stripe",
+  stripePaymentLinkId: "cs_new_extension", paymentIntentId: "pi_new_extension",
+  paidAt: now,
+});
+put("rental_credit_reservations", {
+  bookingId: olderExtension._id, operationType: "extension", operationId: extension._id,
+  state: "consumed", amountPence: 1000,
+});
+put("rental_operation_payment_receipts", {
+  ...receipt("new_extension", december, 4000), operation: "extension", operationId: extension._id,
+  bookingId: olderExtension._id, sessionId: extension.stripePaymentLinkId, paymentIntentId: extension.paymentIntentId,
 });
 const summer = rental("london_boundary", 4000, juneLondonBoundary);
 original(summer, "london_boundary", juneLondonBoundary);
@@ -78,7 +102,7 @@ refund(summer, "after_report_cutoff", 100, now + 3_600_000);
   const before = JSON.stringify([...tables]);
   const report = await verifiedCashByMonth.handler(ctx, { token, now });
   const month = at => report.months.find(row => row.at === at);
-  assert.equal(report.checkedBookings, 5, "New refund and delivery receipts bring old bookings into the reporting window");
+  assert.equal(report.checkedBookings, 6, "New refund, delivery and extension receipts bring old bookings into the reporting window");
   assert.equal(report.incompleteBookings, 0);
   assert.equal(report.truncated, false);
   assert.deepEqual(report.undated, { count: 1, receivedPence: 3000, refundedPence: 0 });
@@ -87,7 +111,7 @@ refund(summer, "after_report_cutoff", 100, now + 3_600_000);
   }, "June 30 at 23:15 UTC is July in London");
   assert.equal(month(Date.UTC(2025, 10, 1)).cashPence, 10000);
   assert.deepEqual(month(Date.UTC(2025, 11, 1)), {
-    at: Date.UTC(2025, 11, 1), receivedPence: 1700, refundedPence: 2500, cashPence: -800, count: 4,
+    at: Date.UTC(2025, 11, 1), receivedPence: 5700, refundedPence: 2500, cashPence: 3200, count: 5,
   });
   assert(!JSON.stringify(report).includes("pi_") && !JSON.stringify(report).includes("fixture@example.invalid"));
   const projection = await forRmv2SyncBooking.handler(ctx, { token, bookingId: mixed._id });
@@ -101,8 +125,18 @@ refund(summer, "after_report_cutoff", 100, now + 3_600_000);
     undated: { receivedPence: 0, refundedPence: 0, count: 0 },
   });
   assert(!JSON.stringify(projection.rentalCashTiming).includes("pi_"));
+  const extended = await forRmv2SyncBooking.handler(ctx, { token, bookingId: olderExtension._id });
+  assert.deepEqual(extended.rentalRevenue, { version: 1, currency: "GBP", complete: true, cashPence: 14000, creditPence: 1000 });
+  assert.deepEqual(extended.rentalCashTiming, {
+    version: 1, currency: "GBP",
+    dated: [
+      { date: "2025-05-08", receivedPence: 10000, refundedPence: 0, count: 1 },
+      { date: "2025-12-01", receivedPence: 4000, refundedPence: 0, count: 1 },
+    ],
+    undated: { receivedPence: 0, refundedPence: 0, count: 0 },
+  });
   assert.equal(JSON.stringify([...tables]), before);
-  console.log("PASS verified monthly cash: London boundary, older rental refund and delivery, November/December add-on, undated cash, privacy and backward-compatible Manager projection.");
+  console.log("PASS verified monthly cash: London boundary, older refund, delivery and extension, November/December add-on, undated cash, privacy and Manager projection.");
 })().catch(error => {
   console.error(error);
   process.exitCode = 1;

@@ -2,3 +2,6 @@ graphify-out/
 .serena/
 docs/design/
 scripts/test-gaffer-*.cjs
+
+.open-next/
+.wrangler/

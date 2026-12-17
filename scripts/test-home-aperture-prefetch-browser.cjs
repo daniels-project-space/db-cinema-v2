@@ -13,7 +13,7 @@ const connect = new Function("require", helper.slice(0, helper.indexOf("const { 
 async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-aperture-prefetch-"));
   const entry = path.join(dir, "fixture.tsx");
-  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeApertureTransitionProvider,useHomeApertureTransition}from${JSON.stringify(path.join(root, "src/components/HomeApertureTransition.tsx"))};function Driver(){const{phase,begin,cancel}=useHomeApertureTransition();return <><button id="start" data-testid="start" onClick={event=>begin(event.currentTarget)}>Open catalogue</button><button data-testid="cancel" onClick={cancel}>Leave aperture</button><output data-testid="phase">{phase}</output></>}createRoot(document.getElementById("root")).render(<HomeApertureTransitionProvider><Driver/></HomeApertureTransitionProvider>);`);
+  fs.writeFileSync(entry, `import React from "react";import{createRoot}from"react-dom/client";import{HomeApertureTransitionProvider,useHomeApertureTransition}from${JSON.stringify(path.join(root, "src/components/HomeApertureTransition.tsx"))};function Driver(){const{phase,begin,cancel,openNow}=useHomeApertureTransition();const[path,setPath]=React.useState(location.pathname);const[ready,setReady]=React.useState(false);React.useEffect(()=>{window.__go=()=>{history.pushState(null,"","/gear");setPath("/gear")};window.__gearReady=()=>setReady(true)},[]);return <div id="main-content"><button id="start" data-testid="start" onClick={event=>begin(event.currentTarget)}>Open catalogue</button><button data-testid="cancel" onClick={cancel}>Leave aperture</button><button data-testid="shortcut" onClick={event=>openNow(event.currentTarget)}>Open now</button><output data-testid="phase">{phase}</output>{path==="/gear"&&<div id="gear-toolbar" data-catalogue-ready={ready ? "true" : undefined}>Gear catalogue</div>}</div>}createRoot(document.getElementById("root")).render(<HomeApertureTransitionProvider><Driver/></HomeApertureTransitionProvider>);`);
   const modules = {
     "convex/react": "export const useConvex=()=>window.__convex",
     "@cvx/_generated/api": "export const api={catalog:{categories:'catalog:categories',listListings:'catalog:listListings',bestSellers:'catalog:bestSellers'}}",
@@ -47,6 +47,11 @@ async function main() {
       plugins: [plugin],
       define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     });
+    const transitionCss = fs.readFileSync(path.join(root, "src/components/HomeApertureTransition.module.css"), "utf8");
+    const pageCss = fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8").split("\n").filter(line =>
+      line.startsWith('body[data-aperture-transition="navigating"] #main-content') ||
+      line.startsWith('body[data-aperture-transition="revealing"] #main-content') ||
+      line.startsWith('@keyframes aperture-page-')).join("\n");
     server = http.createServer((request, response) => {
       const pathname = new URL(request.url, "http://localhost").pathname;
       if (pathname === "/fixture.js") {
@@ -59,11 +64,11 @@ async function main() {
         return fs.createReadStream(path.join(root, "public/gear-loop-poster.jpg")).pipe(response);
       }
       response.setHeader("Content-Type", "text/html");
-      response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#090a0b;color:#f6f0e7;font:16px Arial}#root{min-height:100vh;display:grid;place-items:center}button{padding:14px 24px;border:1px solid #c08f62;border-radius:999px;background:#171513;color:#fff}</style></head><body><div id="root"></div><script>window.__prefetches=[];window.__prewarmed=[];window.__convex={prewarmQuery:input=>window.__prewarmed.push([input.query,input.args,input.extendSubscriptionFor])};window.__mockRouter={prefetch:path=>window.__prefetches.push(path),push:path=>window.__pushes=(window.__pushes||[]).concat(path)}</script><script src="/fixture.js"></script></body></html>`);
+      response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#090a0b;color:#f6f0e7;font:16px Arial}#root{min-height:100vh;display:grid;place-items:center}button{padding:14px 24px;border:1px solid #c08f62;border-radius:999px;background:#171513;color:#fff}#gear-toolbar{min-height:100vh;background:#335a51;padding:25vh 24px}${transitionCss}\n${pageCss}</style></head><body><div id="root"></div><script>window.__prefetches=[];window.__prewarmed=[];window.__convex={prewarmQuery:input=>window.__prewarmed.push([input.query,input.args,input.extendSubscriptionFor])};window.__mockRouter={prefetch:path=>window.__prefetches.push(path),push:path=>window.__pushes=(window.__pushes||[]).concat(path)}</script><script src="/fixture.js"></script></body></html>`);
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-aperture-prefetch-chrome-"));
-    chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore", detached: true });
+    chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore", detached: true });
     let port;
     for (let attempt = 0; attempt < 100 && !port; attempt++) {
       try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; }
@@ -116,7 +121,34 @@ async function main() {
     await browser.evaluate(`document.querySelector('[data-testid="start"]').click()`);
     assert.deepEqual(await browser.evaluate("window.__prewarmed"),warmRequests.concat(warmRequests),"A later intent can warm again after the bounded lease");
     assert.deepEqual(await browser.evaluate("window.__pushes ?? []"),[],"Repeating the preload never pushes the route before commitment");
-    console.log("PASS gear route, poster and catalogue queries prewarm before navigation with a bounded reusable window; poster response=200. Screenshot: /tmp/dbc-home-aperture-gear-prefetch.png");
+    for (const width of [1440,390]) {
+      await browser.cmd("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:width<600});
+      if (width < 600) {
+        await browser.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?mobile=1`});
+        for (let attempt=0;attempt<80&&!await browser.evaluate(`location.search==='?mobile=1'&&typeof window.__go==='function'`);attempt++) await wait(50);
+      }
+      await browser.evaluate(`document.querySelector('[data-testid="shortcut"]').click();window.__go()`);
+      for (let attempt=0;attempt<80&&!await browser.evaluate(`location.pathname==='/gear'&&!!document.querySelector('[data-testid="phase"]')`);attempt++) await wait(50);
+      await wait(350);
+      assert.equal(await browser.evaluate(`document.body.dataset.apertureTransition`),"navigating","The route shell alone must not start revealing an empty page");
+      assert.equal(await browser.evaluate(`!!document.querySelector('#gear-toolbar')`),true,"A mounted toolbar can still have pending catalogue data");
+      assert.equal(await browser.evaluate(`document.querySelector('#gear-toolbar').dataset.catalogueReady`),undefined);
+      await browser.evaluate(`window.__gearReady()`);
+      for (let attempt=0;attempt<80&&!await browser.evaluate(`document.body.dataset.apertureTransition==='revealing'`);attempt++) await wait(50);
+      assert.equal(await browser.evaluate(`document.body.dataset.apertureTransition`),"revealing","The real gear content starts the reveal");
+      assert.equal(await browser.evaluate(`document.querySelectorAll('#gear-toolbar').length`),1);
+      assert.deepEqual(await browser.evaluate("window.__pushes"),["/gear"],"The shortcut pushes exactly one route");
+      const firstRadius = await browser.evaluate(`parseFloat(getComputedStyle(document.getElementById('main-content')).clipPath.slice(7))`);
+      await wait(550);
+      const reveal = await browser.evaluate(`(() => {
+        const main=document.getElementById('main-content'), horizon=document.querySelector('[data-testid="home-aperture-horizon"]');
+        const style=getComputedStyle(main);
+        return { radius:parseFloat(style.clipPath.slice(7)), horizon:horizon.getBoundingClientRect().width*.28, opacity:Number(style.opacity) };
+      })()`);
+      assert(reveal.radius>firstRadius && reveal.radius<=reveal.horizon && reveal.opacity>0 && reveal.opacity<1, `The loaded page fades in inside the growing hole: ${JSON.stringify(reveal)}`);
+      fs.writeFileSync(`/tmp/dbc-gear-delayed-route-reveal-${width}.png`, Buffer.from((await browser.cmd("Page.captureScreenshot",{format:"png"})).data,"base64"));
+    }
+    console.log("PASS gear prewarm, single navigation and delayed catalogue reveal inside the expanding aperture at 390px and 1440px.");
   } finally {
     browser?.close();
     if (chrome?.exitCode === null) {

@@ -10,7 +10,7 @@ putFreshSharedStock();
 const extensions=load('convex/rentalExtensions.ts');
 require('./lib/extensionDecisionFixture.cjs')(load,db,[extensions.prepare]);
 const ctx={db,scheduler:{runAfter:async()=>{}},storage:{getUrl:async()=>null}};
-const account=put('accounts',{email:'late-weekend@example.invalid',membershipActive:true,membershipTier:'pro',firstCleanRentalCompletedAt:Date.now()-7*86400000});
+const account=put('accounts',{email:'late-weekend@example.invalid',membershipActive:true,membershipTier:'pro',membershipStatus:'active',membershipPaidThrough:Date.now()+86400000,stripeSubscriptionId:'sub_late_weekend_fixture',firstCleanRentalCompletedAt:Date.now()-7*86400000});
 put('sessions',{token:'late-weekend-renter',accountId:account._id,expiresAt:Date.now()+86400000});
 const unit=put('inventory_units',{name:'Late weekend lens',quantityOwned:1});
 const listing=put('listings',{active:true,title:'Late weekend lens',depositAmount:100,pricing:{daily:100},components:[{inventoryUnitId:unit._id,qty:1}]});

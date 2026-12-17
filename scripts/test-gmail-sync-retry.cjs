@@ -4,7 +4,7 @@ require("node:child_process").execFileSync(process.execPath, [require("node:path
 require("node:child_process").execFileSync(process.execPath, [require("node:path").join(__dirname, "test-gmail-dispatch-lease.cjs")], { stdio: "inherit" });
 const { load, db } = require("./lib/rentalTestHarness.cjs");
 const connection = load("convex/gmailConnection.ts");
-const { sync } = load("convex/gmailSync.ts");
+const { sync, gmailApiResourceUnavailableMessage } = load("convex/gmailSync.ts");
 const { encryptGmailRefreshToken } = load("shared/gmailOAuth.ts");
 const key = Buffer.alloc(32, 8).toString("base64");
 Object.assign(process.env, { GMAIL_INBOUND_ENABLED: "true", GOOGLE_OAUTH_CLIENT_ID: "client", GOOGLE_OAUTH_CLIENT_SECRET: "secret", GMAIL_TOKEN_ENCRYPTION_KEY: key, INBOUND_EMAIL_SECRET: "secret", APP_URL: "https://example.invalid" });
@@ -12,7 +12,7 @@ const ctx = {
   runMutation: async (ref, args) => connection[ref.split(".")[1]].handler({ db, scheduler: { runAfter: async () => {} } }, args),
   runQuery: async (ref, args) => connection[ref.split(".")[1]].handler({ db }, args),
 };
-let deliveries = 0, historyExpired = false, historyCalls = 0, attachmentOnly = false, inlineAttachment = false, htmlOnly = false, messageStatus = 200, externalText = false, externalStatus = 200;
+let deliveries = 0, historyExpired = false, historyCalls = 0, attachmentOnly = false, inlineAttachment = false, htmlOnly = false, messageStatus = 200, externalText = false, externalStatus = 200, attachmentMissingExpected = false, profileStatus = 200, messageListStatus = 200;
 let senderHeader = '=?UTF-8?Q?Jos=C3=A9?= <renter@example.invalid>';
 let expectedSender = 'renter@example.invalid';
 let oversizedMultipart = false;
@@ -21,6 +21,8 @@ let mixedAttachment = false, inlineImage = false, unnamedAttachment = false;
 global.fetch = async (url, options) => {
   const target = String(url);
   if (target === "https://oauth2.googleapis.com/token") return Response.json({ access_token: "token", token_type: "Bearer" });
+  if (target.endsWith("/profile")) return profileStatus === 200 ? Response.json({ historyId: "300" }) : new Response("", { status: profileStatus });
+  if (target.includes("/messages?")) return messageListStatus === 200 ? Response.json({ messages: [], nextPageToken: undefined }) : new Response("", { status: messageListStatus });
   if (target.includes("/history?")) { historyCalls++; return historyExpired ? new Response("", { status: 404 }) : Response.json({ history: [{ messagesAdded: [{ message: { id: "mail-1" } }] }], historyId: "200" }); }
   if (target.includes('/messages/mail-1/attachments/external-part')) return externalStatus !== 200 ? new Response('', { status: externalStatus }) : Response.json({ data: Buffer.from('External email body').toString('base64url'), size: 19 });
   if (target.includes('/messages/mail-1/attachments/part-')) { externalPartFetches++; return Response.json({ data: Buffer.from('hello '.repeat(10000)).toString('base64url') }); }
@@ -31,6 +33,10 @@ global.fetch = async (url, options) => {
   assert.equal(options.headers.authorization, "Bearer secret");
   if (options.body.length > 1_000_000) return new Response("payload too large", {status: 413});
   const message = JSON.parse(options.body).message;
+  if (attachmentMissingExpected) {
+    assert.match(message.text, /No readable message text.*Open Gmail/);
+    assert.equal(message.noAutoReply, true, "a missing body attachment is saved as incomplete and never auto-replied to");
+  }
   assert.equal(message.providerId, "gmail:mail-1");
   assert.equal(message.providerThreadId, "gmail-thread-1");
   assert.equal(message.from, expectedSender, "The actual mailbox, not an email in the display name, owns the conversation");
@@ -58,29 +64,52 @@ global.fetch = async (url, options) => {
   return new Response("", { status: deliveries === 1 ? 503 : 200 });
 };
 (async () => {
+  assert.equal(gmailApiResourceUnavailableMessage("profile"), "Gmail API resource unavailable (404: mailbox profile). Reconnect the business Gmail account and verify the info@ send-as alias.");
+  assert.equal(gmailApiResourceUnavailableMessage("messages?maxResults=100"), "Gmail API resource unavailable (404: message list). Reconnect the business Gmail account and verify the info@ send-as alias.");
   process.env.GMAIL_INBOUND_ENABLED = "false";
   assert.deepEqual(await sync.handler(ctx), { synced: 0, busy: true });
   assert.equal(deliveries, 0);
   process.env.GMAIL_INBOUND_ENABLED = "true";
-  await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "100" });
+  await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "100", senderAliasEmail: "info@dbcinemarentals.com", senderAliasVerifiedAt: Date.now() });
   await assert.rejects(() => sync.handler(ctx), /Gaffer did not complete/);
   const row = await connection.getForWorker.handler({ db });
   assert.equal(row.historyId, "100");
+  assert.equal(row.lastSyncAt, undefined, "A failed first attempt is not a successful sync");
+  assert.equal(row.lastCompletedInboundSyncAt, undefined);
   assert.deepEqual(row.syncPendingMessageIds, ["mail-1"]);
   await db.patch(row._id, { syncRetryAt: 0 });
   assert.equal((await sync.handler(ctx)).synced, 1);
   assert.equal(row.historyId, "200");
   assert.equal(deliveries, 2);
+  assert.ok(row.lastSyncAt > 0, "A successful retry records the sync time");
+  assert.equal(row.lastCompletedInboundSyncAt, row.lastSyncAt);
+  await db.patch(row._id, { lastSyncAt: 123, lastCompletedInboundSyncAt: 123 });
   externalText = true;
   attachmentOnly = true;
   externalStatus = 503;
   await assert.rejects(() => sync.handler(ctx), /Gmail API request failed \(503\)/, 'Transient body fetch failures must retain the message for retry');
+  assert.equal(row.lastSyncAt, 123, "A failed retry must preserve the previous success time");
+  assert.equal(row.lastCompletedInboundSyncAt, 123);
   assert.deepEqual(row.syncPendingMessageIds, ['mail-1']);
   await db.patch(row._id, { syncRetryAt: 0 });
   externalStatus = 200;
   assert.equal((await sync.handler(ctx)).synced, 1);
   assert.equal(deliveries, 3);
+  assert.ok(row.lastSyncAt > 123, "A complete retry advances the last successful sync time");
+  await db.patch(row._id, { lastSyncAt: 456, lastCompletedInboundSyncAt: 456 });
+  const lease = await connection.claimSync.handler({ db }, {});
+  assert.ok(lease);
+  assert.equal(await connection.finishSync.handler({ db }, { generation: lease.generation, keepPage: true }), true);
+  assert.equal(row.lastSyncAt, 456, "Finishing a partial page does not record a completed sync");
+  assert.equal(row.lastCompletedInboundSyncAt, 456);
   externalText = false;
+  externalStatus = 404;
+  attachmentMissingExpected = true;
+  assert.equal((await sync.handler(ctx)).synced, 1, "a deleted body attachment must not block later Gmail messages");
+  assert.equal(deliveries, 4);
+  attachmentMissingExpected = false;
+  deliveries--;
+  externalStatus = 200;
   attachmentOnly = false;
   inlineAttachment = true;
   assert.equal((await sync.handler(ctx)).synced, 1);
@@ -126,13 +155,59 @@ global.fetch = async (url, options) => {
   assert.equal(await connection.quarantineInboundMessage.handler({ db }, { generation: 99, messageId: "wrong-mail", historical: false, reason: "invalid_sender" }), false, "only the pending message can be quarantined");
   assert.equal((await db.query("gmail_inbound_quarantine").collect()).length, 1);
   process.env.ADMIN_TOKEN = "test-admin-token";
+  const adminArgs = { token: "test-admin-token" };
+  const goodSettings = await connection.status.handler({ db }, adminArgs);
+  assert.equal(goodSettings.lastCompletedInboundSyncAt, row.lastCompletedInboundSyncAt);
+  assert.equal((await connection.status.handler({ db }, { token: "bad" })).lastCompletedInboundSyncAt, undefined);
+  assert.equal(goodSettings.inboundSyncConfigured, true);
+  assert.equal(goodSettings.inboundWorkerConfigured, true);
+  const workerUrl = process.env.APP_URL;
+  delete process.env.APP_URL;
+  assert.equal((await connection.status.handler({ db }, adminArgs)).inboundWorkerConfigured, false, "Without a receiving URL the worker is unconfigured");
+  process.env.APP_URL = workerUrl;
+  await db.patch(row._id, { disconnectGeneration: 1 });
+  const disconnecting = await connection.status.handler({ db }, adminArgs);
+  assert.equal(disconnecting.connected, false);
+  assert.equal(disconnecting.inboundWorkerConfigured, false);
+  await db.patch(row._id, { disconnectGeneration: undefined });
+  process.env.GMAIL_INBOUND_ENABLED = "false";
+  assert.equal((await connection.status.handler({ db }, { token: "test-admin-token" })).inboundSyncConfigured, false, "admin status exposes a disabled inbound worker instead of implying the inbox is healthy");
+  process.env.GMAIL_INBOUND_ENABLED = "true";
   assert.deepEqual((await connection.inboundTriage.handler({ db }, { token: "bad" })).items, [], "unauthorized users cannot read quarantined email identifiers");
   const reviewList = await connection.inboundTriage.handler({ db }, { token: "test-admin-token" });
   assert.equal(reviewList.items.length, 1);
   assert.equal(reviewList.items[0].threadId, "gmail-thread-1");
   assert.equal("text" in reviewList.items[0], false);
-  await assert.rejects(() => connection.markInboundReviewed.handler({ db }, { token: "bad", messageId: "mail-1" }), /unauthorized/);
-  assert.equal(await connection.markInboundReviewed.handler({ db }, { token: "test-admin-token", messageId: "mail-1" }), true);
+  const reviewAlert = await db.query("admin_notifications").withIndex("by_event", q => q.eq("eventKey", "gmail-inbound-review:info@dbcinemarentals.com:mail-1")).first();
+  assert.equal(reviewAlert.read, false);
+  const otherAlert = await db.insert("admin_notifications", {
+    eventKey: "gmail-inbound-review:dbcinemarentals@gmail.com:mail-1", kind: "email_failure", title: "Other mailbox", body: "Other mailbox", createdAt: Date.now(), read: false,
+  });
+  const otherReview = await db.insert("gmail_inbound_quarantine", {
+    mailbox: "dbcinemarentals@gmail.com", messageId: "mail-1", reason: "missing_recipient", historical: false, createdAt: Date.now(),
+  });
+  await db.patch(row._id, { email: "dbcinemarentals@gmail.com" });
+  assert.equal(await connection.markInboundReviewed.handler({ db }, { token: "test-admin-token", mailbox: reviewList.mailbox, messageId: "mail-1" }), false,
+    "An old review action cannot mark the new mailbox's message");
+  assert.equal((await db.get(otherReview)).reviewedAt, undefined);
+  assert.equal((await db.get(otherAlert)).read, false);
+  await db.delete(otherReview);
+  await db.patch(row._id, { email: reviewList.mailbox });
+  await db.patch(row._id, { disconnectGeneration: 1 });
+  assert.equal(await connection.markInboundReviewed.handler({ db }, { token: "test-admin-token", mailbox: reviewList.mailbox, messageId: "mail-1" }), false);
+  assert.equal(reviewAlert.read, false, "The review cannot race a mailbox disconnect");
+  await db.patch(row._id, { disconnectGeneration: undefined });
+  await assert.rejects(() => connection.markInboundReviewed.handler({ db }, { token: "bad", mailbox: reviewList.mailbox, messageId: "mail-1" }), /unauthorized/);
+  assert.equal(reviewAlert.read, false);
+  assert.equal(await connection.markInboundReviewed.handler({ db }, { token: "test-admin-token", mailbox: reviewList.mailbox, messageId: "mail-1" }), true);
+  assert.equal(reviewAlert.read, true, "Reviewing the Gmail message clears its stale unread alert");
+  assert.equal((await db.get(otherAlert)).read, false, "The same provider message ID in a different mailbox stays untouched");
+  const reviewedEmail = await db.query("gmail_inbound_quarantine").withIndex("by_mailbox_message", q => q.eq("mailbox", "info@dbcinemarentals.com").eq("messageId", "mail-1")).unique();
+  await db.patch(reviewedEmail._id, { reviewedAt: 123 });
+  await db.patch(reviewAlert._id, { read: false });
+  assert.equal(await connection.markInboundReviewed.handler({ db }, { token: "test-admin-token", mailbox: reviewList.mailbox, messageId: "mail-1" }), true, "Retry succeeds for an already reviewed item");
+  assert.equal(reviewedEmail.reviewedAt, 123, "Retry preserves the original review time");
+  assert.equal(reviewAlert.read, true, "A reviewed legacy item can reconcile its old unread alert on retry");
   assert.equal((await connection.inboundTriage.handler({ db }, { token: "test-admin-token" })).items.length, 0);
   assert.equal((await db.query("gmail_inbound_quarantine").collect()).length, 1, "review preserves the durable record");
   await db.patch(row._id, { syncLeaseUntil: 0, syncPendingMessageIds: undefined, syncTargetHistoryId: undefined, syncStartHistoryId: undefined });
@@ -152,5 +227,13 @@ global.fetch = async (url, options) => {
   await db.patch(row._id, { syncRetryAt: 0 });
   assert.deepEqual(await sync.handler(ctx), { synced: 0, busy: true });
   assert.equal(historyCalls, callsAtFailure);
+  process.env.GMAIL_HISTORY_RECOVERY_ENABLED = "true";
+  profileStatus = 404;
+  await assert.rejects(() => sync.handler(ctx), /Gmail API resource unavailable \(404: mailbox profile\)/, "Profile 404s identify the mailbox resource instead of looking like a generic Gmail outage");
+  await db.patch(row._id, { syncRetryAt: 0 });
+  profileStatus = 200;
+  messageListStatus = 404;
+  await assert.rejects(() => sync.handler(ctx), /Gmail API resource unavailable \(404: message list\)/, "Backfill list 404s identify the unavailable resource");
+  assert.match(row.lastSyncError, /404: message list/);
   console.log("Gmail sync checkpoint retry tests passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

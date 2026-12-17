@@ -3,6 +3,7 @@
 import { crossesUnavailableDate } from "@/lib/dateSelection";
 
 import { IconChevronLeft, IconChevronRight } from "@/components/icons";
+import { useLondonRentalDay } from "@/components/cart/useLondonRentalDay";
 import { iso, addDaysIso, daysInclusive } from "@/lib/dates";
 
 export { iso, addDaysIso, daysInclusive };
@@ -19,21 +20,23 @@ type Props = {
   start: string | null;
   end: string | null;
   unavailable: Set<string>;
+  unconfirmed?: Set<string>;
   partial?:Set<string>;
+  rangeAvailabilityAlreadyChecked?: boolean;
   disabled?: boolean;
   allowUnavailable?: boolean;
+  showUnavailableRequestHint?: boolean;
   touchFriendly?: boolean;
   onPick: (isoDate: string) => void;
 };
 
-export function Calendar({ month, onMonthChange, start, end, unavailable, onPick, disabled: checking=false,allowUnavailable=false,touchFriendly=false,partial=new Set<string>() }: Props) {
+export function Calendar({ month, onMonthChange, start, end, unavailable, unconfirmed, onPick, disabled: checking=false,allowUnavailable=false,showUnavailableRequestHint=true,touchFriendly=false,partial=new Set<string>(),rangeAvailabilityAlreadyChecked=false }: Props) {
   const y = month.getFullYear();
   const m = month.getMonth();
   const startWeekday = (new Date(y, m, 1).getDay() + 6) % 7; // Mon=0
   const daysInMonth = new Date(y, m + 1, 0).getDate();
 
-  const t = new Date();
-  const todayIso = iso(t.getFullYear(), t.getMonth(), t.getDate());
+  const todayIso = useLondonRentalDay();
 
   const cells: (number | null)[] = [];
   for (let i = 0; i < startWeekday; i++) cells.push(null);
@@ -75,13 +78,16 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
           const dayIso = iso(y, m, d);
           const isPast = dayIso < todayIso;
           const isBlocked = unavailable.has(dayIso);
+          const needsStockCheck = unconfirmed?.has(dayIso) ?? false;
           const isToday = dayIso === todayIso;
           const isStart = dayIso === start;
           const isEnd = dayIso === end;
           const inRange = !!start && !!end && dayIso > start && dayIso < end;
           const rangeBlocked = (inRange || isStart || isEnd) && isBlocked;
-          const crossesBlocked = crossesUnavailableDate(start, end, dayIso, unavailable);
-          const disabled = isPast || (!allowUnavailable && (checking || isBlocked || crossesBlocked));
+          const crossesBlocked = !rangeAvailabilityAlreadyChecked && crossesUnavailableDate(start, end, dayIso, unavailable);
+          const crossesUnconfirmed = !rangeAvailabilityAlreadyChecked && !needsStockCheck && !!unconfirmed?.size &&
+            crossesUnavailableDate(start, end, dayIso, unconfirmed);
+          const disabled = isPast || (!allowUnavailable && (checking || isBlocked || crossesBlocked || needsStockCheck || crossesUnconfirmed));
 
           let cls =
             `relative ${touchFriendly ? "h-11 min-w-0 sm:h-9" : "h-9"} rounded-lg text-sm transition-all duration-200 flex items-center justify-center tabular-nums `;
@@ -94,6 +100,7 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
           else cls += "text-white/70 hover:bg-white/10 hover:scale-[1.06] cursor-pointer ";
           if (isToday && !isStart && !isEnd) cls += "ring-1 ring-inset ring-accent-400/40 ";
           if (allowUnavailable && (isBlocked || crossesBlocked)) cls += "ring-1 ring-inset ring-amber-400/30 ";
+          if ((needsStockCheck || crossesUnconfirmed) && !isBlocked && !crossesBlocked) cls += "ring-1 ring-inset ring-amber-400/50 ";
 
           return (
             <button
@@ -102,7 +109,7 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
               onClick={() => onPick(dayIso)}
               className={cls}
               data-testid={touchFriendly ? "calendar-day" : undefined}
-              title={allowUnavailable && (isBlocked || crossesBlocked) ? "Unavailable at the moment — select to add this as a request" : checking ? "Checking availability" : isBlocked ? "Unavailable" : crossesBlocked ? "This range includes an unavailable day" : partial.has(dayIso)?"Available at selected times only — choose pickup and return times":undefined}
+              title={allowUnavailable && (isBlocked || crossesBlocked) ? "Unavailable at the moment — select to add this as a request" : checking ? "Checking availability" : isBlocked ? "Unavailable" : crossesBlocked ? "This range includes an unavailable day" : needsStockCheck ? "Stock needs a fresh check" : crossesUnconfirmed ? "This range includes a day that needs a fresh stock check" : partial.has(dayIso)?"Available at selected times only — choose pickup and return times":undefined}
             >
               {d}
               {partial.has(dayIso)&&!disabled&&<span aria-hidden="true" className="absolute bottom-1 h-1 w-1 rounded-full bg-amber-300"/>}
@@ -112,7 +119,7 @@ export function Calendar({ month, onMonthChange, start, end, unavailable, onPick
       </div>
 
       {partial.size>0&&<p className="mt-2 text-center text-[11px] text-amber-200/80">{allowUnavailable?"Some dates have limited stock. You can still add a request; availability is checked again in your kit.":"Marked dates have limited times. Choose an available pickup and return."}</p>}
-      {allowUnavailable&&<p className="mt-2 text-center text-[11px] text-white/40">Unavailable dates can still be added as requests; your kit and checkout will recheck stock.</p>}
+      {allowUnavailable&&showUnavailableRequestHint&&<p className="mt-2 text-center text-[11px] text-white/40">Unavailable dates can still be added as requests; your kit and checkout will recheck stock.</p>}
       <div className="mt-3 text-center font-mono text-[11px] text-white/35">
         {!start
           ? "Tap your start date"

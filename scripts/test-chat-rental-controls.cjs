@@ -42,6 +42,7 @@ const change = {token:'renter',bookingId:b._id,requestId:'fixture-request-0001',
  await assert.rejects(requests.submit.handler(ctx,{...change,requestedAlternativeListingId:l2._id,requestedAlternativeMessageId:'messages-other'}), /different change/, 'a retry cannot add a different equipment alternative');
  await assert.rejects(requests.submit.handler(ctx,{...change,requestedAlternativeListingId:l2._id}), /different change/, 'a retry cannot change just the alternative listing');
  await assert.rejects(requests.submit.handler(ctx,{...change,requestedAlternativeMessageId:'messages-other'}), /different change/, 'a retry cannot change just the source message');
+ await assert.rejects(requests.submit.handler(ctx,{...change,requestId:'expired-alternative-0001',requestedAlternativeListingId:l2._id,requestedAlternativeMessageId:'messages-other'}), error=>error?.data?.code==='KIT_ALTERNATIVE_UNAVAILABLE','A withdrawn or out-of-scope alternative returns only the renter-safe recovery code');
  assert.equal(tables.get('rental_change_requests').length,1);
  assert.equal(tables.get('messages').length,1);
  const damagedLine={...lines[0],title:'Camera | tags: internal cinema',end:1e100};

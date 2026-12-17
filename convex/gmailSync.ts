@@ -6,6 +6,7 @@ import { internalAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { decryptGmailRefreshToken } from "../shared/gmailOAuth";
 import { emailHtmlToText } from "../shared/emailHtmlToText";
+import { gmailReplyContentDigest } from "../shared/gmailReplyContent";
 
 const parseMailAddresses: (value: string, options?: { flatten?: boolean }) => Array<{ address?: string }> = require("nodemailer/lib/addressparser");
 
@@ -13,6 +14,7 @@ type GmailHistory = {
   id?: string;
   messagesAdded?: Array<{ message?: { id?: string; threadId?: string } }>;
 };
+type GmailInboundQuarantineReason = "invalid_sender" | "missing_recipient" | "invalid_thread_headers" | "delivery_status_report";
 
 async function refreshAccessToken(refreshToken: string) {
   const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
@@ -30,7 +32,16 @@ async function refreshAccessToken(refreshToken: string) {
   return body.access_token;
 }
 
-async function gmailApi(token: string, path: string, options?: { missingMessageIsGone?: boolean }) {
+export function gmailApiResourceUnavailableMessage(path: string) {
+  const resource = path === "profile"
+    ? "mailbox profile"
+    : path.startsWith("messages?")
+      ? "message list"
+      : "mailbox data";
+  return `Gmail API resource unavailable (404: ${resource}). Reconnect the business Gmail account and verify the info@ send-as alias.`;
+}
+
+async function gmailApi(token: string, path: string, options?: { missingMessageIsGone?: boolean; missingBodyAttachmentIsUnavailable?: boolean }) {
   const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
     headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(25_000),
@@ -38,6 +49,8 @@ async function gmailApi(token: string, path: string, options?: { missingMessageI
   if (!response.ok) {
     if (response.status === 404 && path.startsWith("history?")) throw new Error("History checkpoint expired; historical recovery is required.");
     if (response.status === 404 && options?.missingMessageIsGone && /^messages\/[^/?]+\?format=full$/.test(path)) return null;
+    if (response.status === 404 && options?.missingBodyAttachmentIsUnavailable && /^messages\/[^/?]+\/attachments\/[^/?]+$/.test(path)) return null;
+    if (response.status === 404) throw new Error(gmailApiResourceUnavailableMessage(path));
     throw new Error(`Gmail API request failed (${response.status})`);
   }
   return response.json() as Promise<any>;
@@ -75,7 +88,15 @@ function address(value: string) {
   return addresses(value)[0] ?? "";
 }
 
-function displayName(value: string) {
+function messageSender(headers: Array<{ name?: string; value?: string }> | undefined) {
+  const from = (headers ?? []).filter(entry => entry.name?.toLowerCase() === "from");
+  if (from.length !== 1) return "";
+  const value = from[0].value?.trim() ?? "";
+  return parseMailAddresses(value, { flatten: true }).length === 1 ? address(value) : "";
+}
+
+function displayName(value?: string) {
+  if (!value) return undefined;
   const before = value.match(/^\s*"?([^"<]+?)"?\s*<[^>]+>/)?.[1]?.trim();
   return before ? decodeHeader(before) : undefined;
 }
@@ -99,9 +120,10 @@ async function bodyParts(token: string, messageId: string, payload: any, output:
     if (!data && typeof payload.body?.attachmentId === "string") {
       if (typeof payload.body.size === "number" && payload.body.size > 512_000) output.incomplete = true;
       else {
-        const attachment = await gmailApi(token, `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(payload.body.attachmentId)}`);
-        if (typeof attachment?.data !== "string") throw new Error("Gmail message body was unavailable");
-        data = attachment.data;
+        const attachment = await gmailApi(token, `messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(payload.body.attachmentId)}`, { missingBodyAttachmentIsUnavailable: true });
+        if (!attachment) output.incomplete = true;
+        else if (typeof attachment.data !== "string") throw new Error("Gmail message body was unavailable");
+        else data = attachment.data;
       }
     }
     if (typeof data === "string") {
@@ -129,7 +151,7 @@ async function loadNextHistoryPage(token: string, startHistoryId: string, pageTo
   return { ids, pageToken: result.nextPageToken, targetHistoryId: result.historyId ?? startHistoryId };
 }
 
-async function processMessage(token: string, messageId: string, generation: number, stageSent: (messageId: string, historical: boolean) => Promise<void>, recordMissing: (messageId: string, historical: boolean) => Promise<void>, quarantine: (messageId: string, historical: boolean, reason: "invalid_sender" | "missing_recipient", threadId?: string) => Promise<void>, historical = false) {
+async function processMessage(token: string, messageId: string, generation: number, stageSent: (messageId: string, historical: boolean) => Promise<void>, recordMissing: (messageId: string, historical: boolean) => Promise<void>, quarantine: (messageId: string, historical: boolean, reason: GmailInboundQuarantineReason, threadId?: string) => Promise<void>, historical = false) {
   const message = await gmailApi(token, `messages/${encodeURIComponent(messageId)}?format=full`, { missingMessageIsGone: true }) as any;
   if (!message) {
     await recordMissing(messageId, historical);
@@ -146,12 +168,21 @@ async function processMessage(token: string, messageId: string, generation: numb
   const headers = message.payload?.headers as Array<{ name?: string; value?: string }> | undefined;
   const autoSubmitted = header(headers, "auto-submitted").toLowerCase();
   const precedence = header(headers, "precedence").toLowerCase();
+  const contentType = header(headers, "content-type");
+  const isDeliveryReport = String(message.payload?.mimeType ?? "").toLowerCase() === "multipart/report" &&
+    (/;\s*report-type\s*=\s*"?(?:global-)?delivery-status(?:"|\s|;|$)/i.test(contentType) ||
+      Array.isArray(message.payload.parts) && message.payload.parts.slice(0, 256).some((part: { mimeType?: string } | null) =>
+        /^message\/(?:global-)?delivery-status$/i.test(part?.mimeType ?? "")));
+  if (isDeliveryReport) {
+    // Keep reports in the mailbox. Their MIME content is not verified evidence
+    // about the recipient or a particular sent message.
+    await quarantine(messageId, historical, "delivery_status_report", typeof message.threadId === "string" ? message.threadId : undefined);
+    return;
+  }
   if ((autoSubmitted && autoSubmitted !== "no") || /^(bulk|list|junk)$/.test(precedence)) return;
 
   const rawFrom = header(headers, "from");
-  const parsedSenders = parseMailAddresses(rawFrom, { flatten: true });
-  const senders = addresses(rawFrom);
-  const from = parsedSenders.length === 1 && senders.length === 1 ? senders[0] : "";
+  const from = messageSender(headers);
   const recipient = address(header(headers, "delivered-to")) || address(header(headers, "to"));
   if (!from || !recipient) {
     await quarantine(messageId, historical, !from ? "invalid_sender" : "missing_recipient", typeof message.threadId === "string" ? message.threadId : undefined);
@@ -159,6 +190,14 @@ async function processMessage(token: string, messageId: string, generation: numb
   }
   const recipients = (headers ?? []).filter(entry => /^(delivered-to|to|cc|x-original-to|envelope-to)$/i.test(entry.name ?? ""))
     .map(entry => entry.value?.slice(0, 4097)).filter((value): value is string => !!value).slice(0, 31);
+  const inReplyTo = header(headers, "in-reply-to") || undefined;
+  const references = (header(headers, "references").match(/<[^>]+>|[^\s,]+/g) ?? []).slice(-20);
+  const messageIdHeader = header(headers, "message-id") || undefined;
+  const invalidHeader = [inReplyTo, messageIdHeader, ...references].some(value => value && (value.length > 512 || /[\r\n]/.test(value)));
+  if (invalidHeader || (message.threadId !== undefined && (typeof message.threadId !== "string" || !/^[A-Za-z0-9_-]{1,255}$/.test(message.threadId)))) {
+    await quarantine(messageId, historical, "invalid_thread_headers", typeof message.threadId === "string" ? message.threadId : undefined);
+    return;
+  }
   const textParts = { plain: [] as string[], html: [] as string[], incomplete: false };
   await bodyParts(token, messageId, message.payload, textParts);
   const readableText = textParts.plain.join("\n\n").trim() || emailHtmlToText(textParts.html.join("\n"));
@@ -168,9 +207,6 @@ async function processMessage(token: string, messageId: string, generation: numb
     ? `${safeText.slice(0, 100_000)}${incomplete ? "\n\n[Message incomplete. Open Gmail to read the full message and any attachments.]" : ""}`
     : "No readable message text was available. Open Gmail to check the full message and any attachments.";
   const subject = redactAccountBearerLinks(decodeHeader(header(headers, "subject")).replace(/[\r\n\t]+/g, " ").trim().slice(0, 500) || "Customer rental enquiry");
-  const inReplyTo = header(headers, "in-reply-to") || undefined;
-  const references = (header(headers, "references").match(/<[^>]+>|[^\s,]+/g) ?? []).slice(-20);
-  const messageIdHeader = header(headers, "message-id") || undefined;
   const name = displayName(rawFrom);
   const providerReceivedAt = Number(message.internalDate);
   const inboundSecret = process.env.INBOUND_EMAIL_SECRET;
@@ -214,7 +250,7 @@ export const sync = internalAction({
     };
     const stageSent = async (messageId: string, historical: boolean) => mutate((internal as any).gmailConnection.stageSentMessage, { messageId, historical });
     const recordMissing = async (messageId: string, historical: boolean) => mutate((internal as any).gmailConnection.recordMissingGmailMessage, { messageId, historical });
-    const quarantine = async (messageId: string, historical: boolean, reason: "invalid_sender" | "missing_recipient", threadId?: string) => mutate((internal as any).gmailConnection.quarantineInboundMessage, { messageId, historical, reason, ...(threadId ? { threadId } : {}) });
+    const quarantine = async (messageId: string, historical: boolean, reason: GmailInboundQuarantineReason, threadId?: string) => mutate((internal as any).gmailConnection.quarantineInboundMessage, { messageId, historical, reason, ...(threadId ? { threadId } : {}) });
     let processed = 0;
     try {
       const connection = await ctx.runQuery((internal as any).gmailConnection.getForWorker, {});
@@ -228,19 +264,22 @@ export const sync = internalAction({
           if (message && (message.id !== staged.messageId || !Array.isArray(message.labelIds) || !message.labelIds.includes("SENT") || message.labelIds.includes("TRASH") || message.labelIds.includes("SPAM"))) {
             await ctx.runMutation((internal as any).gmailConnection.quarantineStagedSent, { generation: claim.generation, messageId: staged.messageId });
           } else {
-          const headers = message?.payload?.headers as Array<{ name?: string; value?: string }> | undefined;
-          const content = { plain: [] as string[], html: [] as string[], incomplete: false };
-          await bodyParts(token, staged.messageId, message?.payload, content);
-          const recipientHeaders = (headers ?? []).filter(entry => /^(to|cc|bcc)$/i.test(entry.name ?? ""));
-          const recipients = recipientHeaders.flatMap(entry => addresses(entry.value ?? ""));
-          const references = [...(header(headers, "references").match(/<[^>]+>/g) ?? []), ...(header(headers, "in-reply-to").match(/<[^>]+>/g) ?? [])].slice(-20);
-          await ctx.runMutation((internal as any).emailInbox.reconcileGmailSent, {
-            generation: claim.generation, mailbox: connection.email, gmailId: staged.messageId,
-            rfcId: header(headers, "message-id"), sender: address(header(headers, "from")), recipients,
-            subject: redactAccountBearerLinks(decodeHeader(header(headers, "subject")).slice(0, 500)), text: content.incomplete ? "" : redactAccountBearerLinks(content.plain.join("\n\n").trim() || emailHtmlToText(content.html.join("\n"))),
-            at: Number(message?.internalDate) || staged.stagedAt, references,
-            ...(typeof message?.threadId === "string" ? { providerThreadId: message.threadId } : {}),
-          });
+            const headers = message?.payload?.headers as Array<{ name?: string; value?: string }> | undefined;
+            const content = { plain: [] as string[], html: [] as string[], incomplete: false };
+            await bodyParts(token, staged.messageId, message?.payload, content);
+            const recipientHeaders = (headers ?? []).filter(entry => /^(to|cc|bcc)$/i.test(entry.name ?? ""));
+            const recipients = recipientHeaders.flatMap(entry => addresses(entry.value ?? ""));
+            const references = [...(header(headers, "references").match(/<[^>]+>/g) ?? []), ...(header(headers, "in-reply-to").match(/<[^>]+>/g) ?? [])].slice(-20);
+            const rfcId = header(headers, "message-id");
+            const text = content.incomplete ? "" : content.plain.join("\n\n").trim() || emailHtmlToText(content.html.join("\n"));
+            await ctx.runMutation((internal as any).emailInbox.reconcileGmailSent, {
+              generation: claim.generation, mailbox: connection.email, gmailId: staged.messageId,
+              rfcId, sender: messageSender(headers), recipients,
+              subject: redactAccountBearerLinks(decodeHeader(header(headers, "subject")).slice(0, 500)), text: redactAccountBearerLinks(text),
+              at: Number(message?.internalDate) || staged.stagedAt, references,
+              ...(text && /^<rental-[a-f0-9]{64}@dbcinemarentals\.com>$/i.test(rfcId) ? { contentDigest: await gmailReplyContentDigest(text) } : {}),
+              ...(typeof message?.threadId === "string" ? { providerThreadId: message.threadId } : {}),
+            });
           }
         }
       }

@@ -1,5 +1,10 @@
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
+const sandboxKey = process.env.DBC_COMPONENT_REPLACEMENT_STRIPE_SANDBOX === "1" ? process.env.STRIPE_TEST_SECRET_KEY : undefined;
+if (process.env.DBC_COMPONENT_REPLACEMENT_STRIPE_SANDBOX === "1" && !/^(sk|rk)_test_/.test(sandboxKey ?? "")) {
+  throw Error("Component replacement requires a Stripe sandbox key.");
+}
 process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED = "true";
 const { calculateRentalPrice } = load("convex/lib/rentalPrice.ts");
 const catalog = load("convex/catalog.ts"), preview = load("convex/componentReplacementPreview.ts");
@@ -22,12 +27,14 @@ const ctx = { runQuery: async (ref, args) => {
   if (ref === "componentReplacementPreview.resolveOption") return preview.resolveOption.handler({ db }, args);
   if (ref === "componentReplacementQuoteState.checkoutPricingContext") return quoteState.checkoutPricingContext.handler({ db }, args);
   if (ref === "bookings.availableCheckoutCredit") return 0;
+  if (ref === "settings.get") return { deliveryMarginPct: 10 };
+  if (ref === "delivery.specsFor") return delivery.specsFor.handler({ db }, args);
   throw Error(`Unexpected query ${ref}`);
 }, runAction: async (ref, args) => {
   if (ref === "componentReplacementQuote.issue") return quoteAction.issue.handler(ctx, args);
   if (ref === "componentReplacementQuote.acceptOffer") return quoteAction.acceptOffer.handler(ctx, args);
   assert.equal(ref, "delivery.quoteResolved");
-  return delivery.quoteResolved.handler({ runQuery: async (query, queryArgs) => query === "settings.get" ? { deliveryMarginPct: 10 } : Promise.all(queryArgs.ids.map(async id => { const item = await db.get(id); return { listingId: item._id, sizeScore: item.sizeScore, weightKg: item.weightKg, itemType: item.itemType }; })) }, args);
+  return delivery.quoteResolved.handler(ctx, args);
 }, runMutation: async (ref, args) => {
   if (ref === "componentReplacementClientLimit.check") return true;
   if (ref === "componentReplacementQuoteState.issue") return quoteState.issue.handler({ db }, args);
@@ -139,6 +146,8 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   await assert.rejects(createPending.handler({ db }, pending), /changed/i);
   await db.patch(listing._id, { pricing: { daily: 100 } });
   const originalFetch = global.fetch;
+  const replacementQuotesFlag = process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED;
+  process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = "true";
   global.fetch = async () => ({ ok: true, json: async () => ({ result: { latitude: 51.5095, longitude: -0.1281, region: "London" } }) });
   try {
     const delivered = await calculateRentalPrice(ctx, { ...input, fulfilment: "delivery", address: "1 Test Street London SW1A 1AA", deliveryPostcode: "SW1A 1AA" });
@@ -157,6 +166,19 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     assert.equal(mixed.items[0].resolvedPhysicalDemands, undefined);
     assert.deepEqual(mixed.items[1].resolvedComponentAllocation.components, priced.items[0].resolvedComponentAllocation.components);
     assert.equal(mixed.totalReduction, 15.5);
+    const previewItems = [
+      { listingId: other._id, start: futureDay + 4 * 3_600_000, end: futureDay + 8 * 3_600_000, pickupTime: "09:00", returnTime: "17:00" },
+      { listingId: listing._id, start: futureDay + 12 * 3_600_000, end: futureDay + 14 * 3_600_000, pickupTime: "09:00", returnTime: "17:00", componentReplacementOptionId: optionId },
+    ];
+    for (const deliveryLegs of ["one_way", "round_trip"]) {
+      const fare = await delivery.quoteReplacement.handler(ctx, { postcode: "SW1A 1AA", items: previewItems, deliveryLegs, deliveryPricingVersion: "timed-trips-v1" });
+      const checkout = await calculateRentalPrice(ctx, { ...mixedInput, deliveryLegs });
+      assert.equal(fare.ok, true, "The courier preview accepts legacy dates handled by the actual checkout");
+      assert.equal(fare.groups.length, 1, "The two legacy timestamps normalize to the same courier group");
+      assert.equal(fare.groups[0].start, futureDay);
+      assert.equal(fare.fee, checkout.quotedDeliveryFee, "Both real price handlers use the same substituted stock, date group and fare");
+      assert.equal(fare.load, checkout.deliveryGroups[0].load);
+    }
     assert.notEqual(mixed.componentReplacementPricingEvidence.fingerprint, delivered.componentReplacementPricingEvidence.fingerprint, "Changing any basket line invalidates the pricing evidence");
     const otherWindow = { ...mixedInput.items[0], start: input.items[0].start - 86400000, end: input.items[0].end - 86400000 };
     const sortedGroups = await calculateRentalPrice(ctx, { ...mixedInput, items: [input.items[0], otherWindow] });
@@ -178,7 +200,11 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     await db.patch(listing._id, { sizeScore: 2 });
     await db.patch(other._id, { pricing: { daily: 60 } });
     await assert.rejects(createPending.handler({ db }, { phone: "+44 7700 900123", lineItems: [], accountId: account._id, replacementQuoteProof: { quoteId: mixedQuote.quoteId, pricingDigest: mixedSaved.pricingDigest } }), /basket pricing changed/i);
-  } finally { global.fetch = originalFetch; }
+  } finally {
+    global.fetch = originalFetch;
+    if (replacementQuotesFlag === undefined) delete process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED;
+    else process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = replacementQuotesFlag;
+  }
   const original = unit('old', 1000);
   const mappedRule = { ...rule, originalMasterItemId: 'old', declaredMissingOriginal: undefined,
     weights: [...rule.weights, { masterItemId: 'old', weightGrams: 600 }] };
@@ -191,7 +217,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
   process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED = 'true';
   const stockState = (await db.query('rmv2_sync_state').withIndex('by_key', query => query.eq('key', 'shared-stock-v1')).unique());
   await db.patch(stockState._id, {cursor: JSON.stringify({version: 2, turnaroundBufferMinutes: 60, checkedAt: Date.now()})});
-  Object.assign(process.env, { COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT:'true', COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true', RENTAL_CHECKOUT_ENABLED:'true', DIDIT_API_KEY:'fixture', DIDIT_WORKFLOW_ID:'fixture', DIDIT_WEBHOOK_SECRET:'fixture', DIDIT_APPLICATION_ID:'fixture', DIDIT_ENVIRONMENT:'sandbox', STRIPE_SECRET_KEY:'sk_test_fixture', STRIPE_WEBHOOK_SECRET:'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture', INVOICE_SECRET:'fixture', APP_URL:'https://fixture.invalid', BUSINESS_LEGAL_NAME:'Fixture', BUSINESS_INVOICE_ADDRESS:'London', RESEND_API_KEY:'fixture', RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>' });
+  Object.assign(process.env, { COMPONENT_REPLACEMENT_BOOKING_EXPERIMENT:'true', COMPONENT_REPLACEMENT_CHECKOUT_EXPERIMENT:'true', RENTAL_CHECKOUT_ENABLED:'true', DIDIT_API_KEY:'fixture', DIDIT_WORKFLOW_ID:'fixture', DIDIT_WEBHOOK_SECRET:'fixture', DIDIT_APPLICATION_ID:'fixture', DIDIT_ENVIRONMENT:'sandbox', STRIPE_SECRET_KEY:'sk_test_fixture', STRIPE_WEBHOOK_SECRET:'fixture', STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID:'fixture', INVOICE_SECRET:'fixture', APP_URL:'https://fixture.invalid', BUSINESS_LEGAL_NAME:'Fixture', BUSINESS_INVOICE_ADDRESS:'London', RESEND_API_KEY:'fixture', RESEND_FROM:'DB Cinema Rentals <bookings@dbcinemarentals.com>', INBOUND_REPLY_ADDRESS:'rental-replies@dbcinemarentals.com' });
   let stripeSession, stripeParams, stripeCreates = 0, pendingArgs;
   class StripeFixture {
     static errors = { StripeInvalidRequestError: class extends Error {} };
@@ -202,7 +228,43 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     paymentMethodConfigurations = {retrieve: async () => ({active:true,card:{display_preference:{value:'on'}},apple_pay:{display_preference:{value:'off'}},google_pay:{display_preference:{value:'off'}},link:{display_preference:{value:'off'}}})};
     checkout = {sessions:{create:async params => {stripeParams=params; stripeCreates++; return stripeSession={id:`cs_fixture_${stripeCreates}`,url:'https://fixture.invalid/pay',status:'open',payment_status:'unpaid',payment_method_types:['card'],metadata:params.metadata};},retrieve:async()=>stripeSession}};
   }
-  setMock('stripe', {default:StripeFixture});
+  const stripe = sandboxKey ? new (require("stripe"))(sandboxKey) : undefined;
+  const fixtureRun = randomUUID();
+  if (stripe) {
+    const configurations = await stripe.paymentMethodConfigurations.list({limit:100});
+    const configuration = configurations.data.find(config => !config.livemode && config.active &&
+      config.card?.display_preference?.value === "on" &&
+      [config.apple_pay, config.google_pay, config.link].every(method => method?.display_preference?.value === "off"));
+    assert(configuration, "Sandbox must have an active card-only rental payment configuration");
+    process.env.STRIPE_SECRET_KEY = sandboxKey;
+    process.env.STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID = configuration.id;
+    process.env.STRIPE_WEBHOOK_SECRET = `whsec_${fixtureRun}`;
+  }
+  class StripeSandboxFixture {
+    constructor() {
+      return {
+        ...stripe,
+        webhooks: stripe.webhooks,
+        customers: {
+          retrieve: (...args) => stripe.customers.retrieve(...args),
+          update: (...args) => stripe.customers.update(...args),
+          create: (params, options) => stripe.customers.create(params, {...options,idempotencyKey:`${options?.idempotencyKey}-${fixtureRun}`}),
+        },
+        checkout: {sessions: {
+          retrieve: (...args) => stripe.checkout.sessions.retrieve(...args),
+          create: async (params, options) => {
+            stripeParams = params;
+            stripeCreates++;
+            stripeSession = await stripe.checkout.sessions.create(params, {...options,idempotencyKey:`${options?.idempotencyKey}-${fixtureRun}`});
+            assert.equal(stripeSession.livemode, false);
+            assert.deepEqual(stripeSession.payment_method_types, ["card"]);
+            return stripeSession;
+          },
+        }},
+      };
+    }
+  }
+  setMock('stripe', {default: stripe ? StripeSandboxFixture : StripeFixture});
   setMock('../shared/rentalAgreementRelease', {RENTAL_DRAFT_RELEASE_READY:true});
   setMock('./lib/rentalSwapAuthority', {checkoutStockAuthorityAvailable:()=>true,swapAuthorityAvailable:()=>true});
   const checkout = load('convex/checkout.ts'), bookings = load('convex/bookings.ts');
@@ -231,27 +293,50 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     if (ref==='savedCardState.failed') return load('convex/savedCardState.ts').failed.handler(fullCtx,args);
     return ctx.runMutation(ref,args);
   }};
-  for (const replacementIndex of [0, 1]) {
+  // The local path exercises one-way delivery with a deterministic postcode lookup.
+  if (!stripe) global.fetch = async url => {
+    assert.equal(new URL(url).hostname, 'api.postcodes.io');
+    return { ok: true, json: async () => ({ result: { latitude: 51.5095, longitude: -0.1281, region: 'London' } }) };
+  };
+  for (const replacementIndex of stripe ? [0] : [0, 1]) {
     const offset = replacementIndex * 2 * 86400000;
     const shiftedChanged = {...changed,start:changed.start+offset,end:changed.end+offset};
     const shiftedOrdinary = {...ordinary,start:ordinary.start+offset,end:ordinary.end+offset};
     const lines = replacementIndex === 0 ? [shiftedChanged, shiftedOrdinary] : [shiftedOrdinary, shiftedChanged];
-    const duplicatePrice = await calculateRentalPrice(ctx, { ...input, items: lines });
+    const fulfilment = replacementIndex === 0 ? { fulfilment: 'pickup' } : {
+      fulfilment: 'delivery', deliveryLegs: 'one_way', address: '1 Test Street London SW1A 1AA', deliveryPostcode: 'SW1A 1AA',
+      deliveryPricingVersion: load('shared/deliveryGroups.ts').TIMED_DELIVERY_PRICING_VERSION,
+    };
+    const pricedInput = { ...input, ...fulfilment, items: lines };
+    const duplicatePrice = await calculateRentalPrice(ctx, pricedInput);
     assert.equal(duplicatePrice.replacementSum, 9000, 'The actual resolver values the changed and unchanged duplicate separately');
     assert.equal(duplicatePrice.items[replacementIndex].resolvedComponentAllocation.replacementValuePence, 500000);
     assert.equal(duplicatePrice.items[1 - replacementIndex].resolvedComponentAllocation, undefined);
     assert.equal(duplicatePrice.subtotal, 205, 'One £5 adjustment is applied regardless of duplicate line order');
     const customerLines = lines.map(({ componentReplacement, ...line }) => componentReplacement ? { ...line, componentReplacementOptionId: mappedOptionId } : line);
     const requestId = `duplicate-real-stock-quote-000${replacementIndex}`;
-    const duplicateQuote = await quoteAction.issueForCustomer.handler(ctx, { input: { ...input, items: customerLines }, requestId });
+    const duplicateQuote = await quoteAction.issueForCustomer.handler(ctx, { input: { ...pricedInput, items: customerLines }, requestId });
     assert.equal(duplicateQuote.offer.replacementIndex, replacementIndex);
     assert.equal(duplicateQuote.offer.replacementValuePence, 900000);
     await quoteAction.acceptForCustomer.handler(ctx, { quoteId: duplicateQuote.quoteId, token: input.token, presentedOffer: duplicateQuote.offer, accepted: true });
     const checkoutLines = lines.map(({ componentReplacement, ...line }) => line);
-    const repriced = await quoteAction.checkoutPricing.handler(ctx, { quoteId: duplicateQuote.quoteId, token: input.token, requestId, input: { ...input, items: checkoutLines } });
+    const repriced = await quoteAction.checkoutPricing.handler(ctx, { quoteId: duplicateQuote.quoteId, token: input.token, requestId, input: { ...pricedInput, items: checkoutLines } });
     assert.equal(repriced.price.replacementSum, 9000, 'Accepted duplicate offer is repriced without losing line-specific security value');
     assert.equal(repriced.price.items[replacementIndex].resolvedComponentAllocation.replacementValuePence, 500000);
-    const checkoutInput = {items:checkoutLines,checkoutPhotoCapability:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},input.customer.email).capability,token:input.token,customer:input.customer,fulfilment:'pickup',deliveryFee:0,expectedTotalDue:repriced.price.combinedTotalDue,expectedSavedCardLimit:repriced.price.savedCardLimit,pickupTime:'09:00',returnTime:'17:00',agreement:{name:input.customer.name,requestId,securityHoldConsent:true,laterChargeConsent:true,documents:duplicateQuote.offer.documents},replacementQuote:{quoteId:duplicateQuote.quoteId,token:input.token}};
+    const checkoutInput = {items:checkoutLines,checkoutPhotoCapability:require('./lib/checkoutPhotoFixture.cjs').stagePhoto({put},input.customer.email).capability,token:input.token,customer:input.customer,...fulfilment,deliveryFee:repriced.price.deliveryFee,expectedTotalDue:repriced.price.combinedTotalDue,expectedSavedCardLimit:repriced.price.savedCardLimit,pickupTime:'09:00',returnTime:'17:00',agreement:{name:input.customer.name,requestId,securityHoldConsent:true,laterChargeConsent:true,documents:duplicateQuote.offer.documents},replacementQuote:{quoteId:duplicateQuote.quoteId,token:input.token}};
+    if (fulfilment.fulfilment === 'delivery') {
+      const expected = delivery.priceDeliveryLoad([
+        {sizeScore:2,weightKg:50,itemType:'camera-body'}, {sizeScore:2,weightKg:1.8,itemType:'camera-body'},
+      ], 0, 10);
+      assert.equal(duplicateQuote.offer.deliveryPence, Math.round(expected.oneWayFee * 100));
+      assert.equal(duplicateQuote.offer.totalDuePence, Math.round((205 - 20.5 + expected.oneWayFee) * 100));
+      assert(duplicateQuote.offer.documents.some(doc => doc.kind === 'delivery-disclaimer'));
+      await assert.rejects(checkout.start.handler(fullCtx, structuredClone(checkoutInput)), /CHECKOUT_TERMS_CHANGED|delivery.*(terms|arrangements)|accept.*delivery/i);
+      assert.equal(stripeCreates, replacementIndex, 'Authorizing the replacement does not accept its delivery terms');
+      checkoutInput.agreement.deliveryAccepted = true;
+      await assert.rejects(checkout.start.handler(fullCtx, {...structuredClone(checkoutInput), deliveryLegs:'round_trip'}), /changed|terms|arrangements/i);
+      assert.equal(stripeCreates, replacementIndex, 'The same quote cannot charge for a different delivery option');
+    }
     const newConflict = put('reservations', {inventoryUnitId:original._id,start:shiftedChanged.start,end:shiftedChanged.end,qty:2,status:'confirmed',source:'site'});
     await assert.rejects(checkout.start.handler(fullCtx, structuredClone(checkoutInput)), /stock changed/i,
       'A conflicting original component added after offer acceptance blocks checkout');
@@ -276,9 +361,19 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
       'A caller cannot choose a different booking to exclude from exposure');
     await db.patch(otherBooking._id,{status:'returned'});
     const amountTotal = stripeParams.line_items.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0);
-    stripeSession={...stripeSession,status:'complete',payment_status:'paid',payment_intent:`pi_fixture_${replacementIndex}`,customer:'cus_fixture',amount_total:amountTotal,currency:'gbp'};
+    assert.equal(amountTotal, duplicateQuote.offer.totalDuePence, 'Stripe receives the exact approved basket price');
+    assert.equal(Math.round(saved.deliveryFee * 100), duplicateQuote.offer.deliveryPence);
+    if (stripe) {
+      const {payTestCheckout} = require("./lib/stripeSandboxCheckout.cjs");
+      stripeSession = await payTestCheckout(stripeSession.url, stripe, stripeSession.id);
+      assert.equal(stripeSession.amount_total, amountTotal);
+      assert.equal(stripeSession.livemode, false);
+    } else {
+      stripeSession={...stripeSession,status:'complete',payment_status:'paid',payment_intent:`pi_fixture_${replacementIndex}`,customer:'cus_fixture',amount_total:amountTotal,currency:'gbp'};
+    }
     const event=JSON.stringify({id:`evt_fixture_${replacementIndex}`,type:'checkout.session.completed',data:{object:stripeSession}});
-    assert.equal(await checkout.stripeWebhook.handler(fullCtx,{body:event,sig:'fixture'}),true);
+    const sig = stripe ? stripe.webhooks.generateTestHeaderString({payload:event,secret:process.env.STRIPE_WEBHOOK_SECRET}) : "fixture";
+    assert.equal(await checkout.stripeWebhook.handler(fullCtx,{body:event,sig}),true);
     const paid=await db.get(saved._id);
     assert.equal(paid.status,'pending_verification');
     assert.equal(paid.checkoutLocalStockStatus,'allocated_local');
@@ -291,6 +386,15 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     const projectedRows=projection=>projection.physicalReservations.map(row=>[String(row.lineInstanceId),row.inventoryUnitId,row.qty,row.start,row.end]).sort();
     assert.deepEqual(projectedRows(pendingProjection),expectedRows,'The actual paid-pending Manager projection preserves each allocated physical unit, period and line identity');
     assert.deepEqual(projectedRows(await load('convex/rmv2_sync.ts').forRmv2SyncOne.handler(fullCtx,{bookingId:saved._id})),expectedRows,'The push query reads the same paid-pending allocation from persisted booking and reservation records');
+    const substitutedRow = paidHolds.find(row => row.inventoryUnitId === lens._id);
+    const originalLineInstanceId = substitutedRow.lineInstanceId;
+    await db.patch(substitutedRow._id, {lineInstanceId: paid.lineItems[1-replacementIndex].lineInstanceId});
+    const attributionMismatch = await load('convex/rmv2_sync.ts').forRmv2SyncOne.handler(fullCtx,{bookingId:saved._id});
+    assert.equal(attributionMismatch.stockReconciliation, 'needs_review', 'Exact stock totals cannot hide a substitute attributed to the ordinary kit line');
+    assert.match(attributionMismatch.stockReviewFingerprint, /^[a-f0-9]{64}$/);
+    await db.patch(substitutedRow._id, {lineInstanceId: originalLineInstanceId});
+    const repairedProjection = await load('convex/rmv2_sync.ts').forRmv2SyncOne.handler(fullCtx,{bookingId:saved._id});
+    assert.equal(repairedProjection.stockReconciliation, undefined, 'Repairing the physical row identity restores the normal feed');
     for(const row of pendingProjection.physicalReservations){
       const sourceLine=paid.lineItems.find(line=>line.lineInstanceId===row.lineInstanceId);
       assert(sourceLine,'Each projected physical unit belongs to its signed line');
@@ -299,7 +403,7 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     }
     assert.equal(pendingProjection.physicalReservations.filter(row=>row.rmv2ItemId===lens.rmv2ItemId).length,1,'The substitute is projected once');
     assert.equal(pendingProjection.physicalReservations.filter(row=>row.rmv2ItemId===original.rmv2ItemId).length,1,'Only the unchanged duplicate retains the original component');
-    assert.equal(await checkout.stripeWebhook.handler(fullCtx,{body:event,sig:'fixture'}),true);
+    assert.equal(await checkout.stripeWebhook.handler(fullCtx,{body:event,sig}),true);
     await db.patch(saved._id,{diditSessionId:`didit-fixture-${replacementIndex}`});
     const didit=load('convex/didit.ts'), timestamp=Math.floor(Date.now()/1000);
     const verificationEvent={event_id:`didit-replacement-fixture-${replacementIndex}`,webhook_type:'status.updated',timestamp,created_at:timestamp,application_id:'fixture',environment:'sandbox',workflow_id:'fixture',session_id:`didit-fixture-${replacementIndex}`,vendor_data:`dbc-booking-${saved._id}`,status:'Approved',decision:{status:'Approved',id_verifications:[{status:'Approved',full_name:'Example Renter',date_of_birth:'1990-01-01'}],liveness_checks:[{status:'Approved'}],face_matches:[{status:'Approved'}],poa_verifications:[{status:'Approved'}],decision_trace:{decided_at:new Date(timestamp*1000).toISOString()}}};
@@ -308,24 +412,27 @@ const input = { token: "fixture", customer: { email: account.email, name: "Examp
     const diditCtx={...fullCtx,runMutation:async(ref,args)=>ref==='bookings.setDiditResult'?bookings.setDiditResult.handler(fullCtx,args):fullCtx.runMutation(ref,args)};
     assert.equal(await didit.webhook.handler(diditCtx,{body:JSON.stringify(verificationEvent),signature,timestamp:String(timestamp)}),true);
     assert.equal((await db.get(saved._id)).idVerifyStatus,'verified');
-    assert.equal(await checkout.stripeWebhook.handler(fullCtx,{body:event,sig:'fixture'}),true);
+    await assert.rejects(checkout.stripeWebhook.handler(fullCtx,{body:event,sig}), /original replacement stock claim needs reconciliation/i,
+      'A card receipt and Didit approval cannot confirm a substitute without its executed Manager claim');
     const verified = await db.get(saved._id);
-    assert.equal(verified.status,'confirmed', JSON.stringify({notice:verified.identityRiskNotice,stock:verified.checkoutLocalStockStatus,card:verified.savedCardStatus,verification:verified.idVerifyStatus}));
-    const confirmed=await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',saved._id)).collect();
-    assert.equal(confirmed.length,4);
-    assert.ok(confirmed.every(hold=>hold.status==='confirmed'));
-    assert.deepEqual(projectedRows(load('convex/rmv2_sync.ts').mapBookingForSync(verified,new Map([[String(listing._id),listing]]),new Map([body,original,lens].map(unit=>[String(unit._id),unit])),new Map(),confirmed)),expectedRows,'Confirmation preserves the signed physical projection without stock duplication');
-    assert.deepEqual(projectedRows(await load('convex/rmv2_sync.ts').forRmv2SyncOne.handler(fullCtx,{bookingId:saved._id})),expectedRows,'The push query preserves the same allocation after verification and confirmation');
-    assert.equal(await checkout.stripeWebhook.handler(fullCtx,{body:event,sig:'fixture'}),true);
+    assert.equal(verified.status,'pending_verification');
+    assert.equal(verified.idVerifyStatus,'verified');
+    const pending=await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',saved._id)).collect();
+    assert.equal(pending.length,4);
+    assert.ok(pending.every(hold=>hold.status==='hold' && hold.holdExpiresAt===undefined));
+    assert.deepEqual(projectedRows(await load('convex/rmv2_sync.ts').forRmv2SyncOne.handler(fullCtx,{bookingId:saved._id})),expectedRows,'The push query preserves the paid physical allocation while Manager reconciliation is needed');
+    await assert.rejects(checkout.stripeWebhook.handler(fullCtx,{body:event,sig}), /original replacement stock claim needs reconciliation/i);
     assert.equal((await db.query('reservations').withIndex('by_booking',query=>query.eq('bookingId',saved._id)).collect()).length,4,'Webhook replay never duplicates inventory');
     const conflict = put('reservations', { inventoryUnitId: original._id, start: shiftedChanged.start, end: shiftedChanged.end, qty: 2, status: 'confirmed', source: 'site' });
-    await assert.rejects(calculateRentalPrice(ctx, { ...input, items: lines }), /basket stock changed/i, 'The original copy cannot borrow the replacement allocation');
+    await assert.rejects(calculateRentalPrice(ctx, pricedInput), /basket stock changed/i, 'The original copy cannot borrow the replacement allocation');
     await db.patch(conflict._id, { status: 'cancelled' });
   }
+  global.fetch = originalFetch;
   delete process.env.COMPONENT_REPLACEMENT_CUSTOMER_QUOTES_ENABLED;
   await db.patch(listing._id, { stockMappingStatus: 'incomplete', depositAmount: 9999,
     components: [{ inventoryUnitId: body._id, qty: 1 }], componentReplacementEvidence: { version: 1, checkoutAvailable: false, reviewedSubstitutions: [rule] } });
   await db.patch(lens._id, { replacementCost: 2100 });
   await assert.rejects(calculateRentalPrice(ctx, input), /inventory has changed/i);
   console.log("PASS internal replacement pricing: server quote, effective security value, Encore and stale-stock gate");
+  if (stripe) console.log("PASS actual hosted Stripe sandbox component replacement payment and local booking, verification and stock replay");
 })().catch(error => { console.error(error); process.exitCode = 1; });

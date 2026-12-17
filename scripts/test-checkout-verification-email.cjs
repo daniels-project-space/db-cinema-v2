@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const {load} = require('./lib/rentalTestHarness.cjs');
 const notify = load('convex/notify.ts'), invoice = load('convex/invoice.ts'), settings = load('convex/settings.ts');
 const {SECURITY_POLICY_VERSION} = load('shared/rentalSecurity.ts');
-const booking = {guestEmail:'fixture@example.invalid',status:'confirmed',paidConfirmedAt:Date.now(),total:100,subtotal:100,depositAmount:0,depositHoldAmount:0,securityPolicyVersion:SECURITY_POLICY_VERSION,savedCardLimit:250,verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[{title:'Cinema camera',start:Date.now()+86400000,end:Date.now()+172800000,pickupTime:'10:00',lineTotal:100}]};
+const booking = {guestEmail:'fixture@example.invalid',status:'confirmed',paidConfirmedAt:Date.now(),handoverEmailAllowed:true,total:100,subtotal:100,depositAmount:0,depositHoldAmount:0,securityPolicyVersion:SECURITY_POLICY_VERSION,savedCardLimit:250,verificationProvider:'didit',idVerifyStatus:'verified',idVerificationSource:'didit',idVerifiedAt:Date.now(),verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[{title:'Cinema camera',start:Date.now()+86400000,end:Date.now()+172800000,pickupTime:'10:00',lineTotal:100}]};
 const ctx = {runQuery:async ref=>ref==='bookings.receiptContext'?{...booking,invoiceSnapshot:{...booking}}:booking};
 delete process.env.INVOICE_SECRET;
 (async()=>{
@@ -44,6 +44,7 @@ delete process.env.INVOICE_SECRET;
 let address='The Grand Building\nMeet outside <Waterstones> & wait';
 const verifiedAt=Date.now()-86400000;
 const expectedExpiry=new Intl.DateTimeFormat('en-GB',{dateStyle:'long',timeZone:'Europe/London'}).format(new Date(verifiedAt+90*86400000));
+const expectedExpiryTime=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Europe/London'}).format(new Date(verifiedAt+90*86400000));
 const verificationCtx={runQuery:async ref=>ref==='settings.pickupAddress'?{businessAddress:address}:{...booking,fulfilment:'pickup',paidConfirmedAt:Date.now(),verificationProvider:'didit',idVerificationSource:'didit',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},idVerifiedAt:verifiedAt,idVerifyStatus:'verified'},
   runAction:async()=>({attachments:[{filename:'receipt.pdf',content:'fixture'}]})};
  const verification=await notify.verificationEmail.handler(verificationCtx,{bookingId:'owned-fixture',status:'verified',prepareOnly:true});
@@ -58,7 +59,7 @@ assert.match(verification.html,/Gaffer can use this rental’s details and equip
 assert.match(verification.html,/href="https:\/\/dbcinemarentals\.com\/account\?rental=owned-fixture#chat"/,'confirmation opens the exact rental chat without embedding access credentials');
 assert.match(verification.html,/Ask Gaffer about your rental/);
 assert.match(verification.html,/Payment and verification passed\./);
-assert(verification.html.includes(`Your verification approval is valid for 90 days from approval, until ${expectedExpiry}. Eligible future rentals on this account can reuse it if it is still valid at pickup.`),'the automated email states the 90-day window, expiry date and pickup validity requirement');
+assert(verification.html.includes(`Your verification approval is valid for 90 days from approval, until ${expectedExpiry} at ${expectedExpiryTime} London time. Eligible rentals on this account can reuse it if it is still valid at pickup.`),'the automated email states the exact London deadline and pickup validity requirement');
 assert.match(verification.html,/href="mailto:info@dbcinemarentals\.com"[^>]*>email DB Cinema<\/a>/,'every branded transaction email gives a clickable support email');
  assert.doesNotMatch(verification.html,/remaining document checks and approval before handover/);
  assert.match(verification.html,/The Grand Building, Trafalgar Square, London, WC2N 5EJ/);
@@ -90,7 +91,11 @@ assert.match(verification.html,/href="mailto:info@dbcinemarentals\.com"[^>]*>ema
  const exactPickup=await notify.verificationEmail.handler(verificationCtx,{bookingId:'owned-fixture',status:'verified',prepareOnly:true});
  assert.match(exactPickup.html,/Please meet us at the confirmed time outside the Waterstones bookstore at Trafalgar Square\./,'the approved pickup email includes the handover meeting instruction');
  assert.match(exactPickup.html,/Open pickup point in Google Maps/,'the exact approved pickup address adds the map link');
- const beforeVerification=await notify.verificationEmail.handler({runQuery:async()=>({...booking,status:'pending_verification',checkoutPaidAt:Date.now(),idVerifyStatus:'processing'}),runAction:async()=>({attachments:[]})},{bookingId:'owned-fixture',status:'processing',prepareOnly:true});
+ const processingBooking={...booking,status:'pending_verification',checkoutPaidAt:Date.now(),idVerifyStatus:'processing'};
+ const unflagged=await notify.verificationEmail.handler({runQuery:async()=>processingBooking,runAction:async()=>({attachments:[]})},{bookingId:'owned-fixture',status:'processing',prepareOnly:true});
+ assert.equal(unflagged,null,'An ordinary processing check does not send a document concern email');
+ const beforeVerification=await notify.verificationEmail.handler({runQuery:async()=>({...processingBooking,verificationChecks:{identity:'approved',selfie:'approved',address:'review'}}),runAction:async()=>({attachments:[]})},{bookingId:'owned-fixture',status:'processing',prepareOnly:true});
+ assert.match(beforeVerification.html,/No action is needed while the check continues/);
  assert.doesNotMatch(beforeVerification.html,/Ask Gaffer about your rental/,'pending verification keeps its verification action');
  assert.doesNotMatch(beforeVerification.html,/tel:\+447933019849|\+44 7933 019849/,'the Leo contact is hidden until verification and confirmation gates pass');
  const pending=await notify.verificationEmail.handler({runQuery:async()=>({...booking,idVerifyStatus:'requires_input'}),runAction:async()=>{throw Error('Invoice must not run');}},{bookingId:'owned-fixture',status:'verified',prepareOnly:true});

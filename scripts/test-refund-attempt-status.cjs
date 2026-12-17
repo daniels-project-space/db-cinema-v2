@@ -9,7 +9,7 @@ const requestId = "refund-attempt-0123456789";
 const args = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, requestId };
 
 (async () => {
-  assert.equal(await operations.refundAttemptStatus.handler({ db }, { ...args, token: "invalid" }), null);
+  assert.equal(await operations.refundAttemptStatus.handler({ db }, { ...args, token: "invalid", readAttempt: 1 }), null);
   assert.deepEqual(await operations.refundAttemptStatus.handler({ db }, args), { state: "unknown" }, "Absence is not proof that an in-flight attempt failed");
   const abandonedArgs = { ...args, requestId: "refund-abandoned-012345" };
   await assert.rejects(operations.abandonUnregisteredRefundAttempt.handler({ db }, { ...abandonedArgs, token: "invalid" }));
@@ -22,7 +22,7 @@ const args = { token: process.env.ADMIN_TOKEN, bookingId: booking._id, requestId
   assert.deepEqual(await operations.abandonUnregisteredRefundAttempt.handler({ db }, args), { state: "registered" }, "A registered attempt cannot be abandoned");
   await assert.rejects(operations.abandonUnregisteredRefundAttempt.handler({ db }, { ...args, bookingId: otherBooking._id }), /records conflict/, "An attempt belonging to another rental cannot be treated as registered here");
   assert.deepEqual(await operations.refundAttemptStatus.handler({ db }, args), { state: "found", status: "pending", amountPence: 1500 });
-  assert.deepEqual(await operations.refundAttemptStatus.handler({ db }, { ...args, bookingId: otherBooking._id }), { state: "unknown" }, "Another rental cannot disclose the attempt");
+  assert.deepEqual(await operations.refundAttemptStatus.handler({ db }, { ...args, bookingId: otherBooking._id, readAttempt: 1 }), { state: "unknown" }, "Another rental cannot disclose the attempt");
   refund.status = "succeeded";
   assert.deepEqual(await operations.refundAttemptStatus.handler({ db }, args), { state: "found", status: "succeeded", amountPence: 1500 });
   put("rental_refunds", { bookingId: booking._id, requestId, status: "succeeded", amountPence: 1500 });

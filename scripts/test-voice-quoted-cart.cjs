@@ -7,7 +7,7 @@ const input = { secret: 'fixture-secret', leadId: 'contact_messages:1', email: '
 (async () => {
   try {
     process.env.VOICE_WEBHOOK_SECRET = 'fixture-secret';
-    let lead = { routedTo: 'voice-inquiry', email: 'Renter@example.invalid' };
+    let lead = { routedTo: 'voice-inquiry', email: 'Renter@example.invalid', message: 'New rental enquiry\nLooking for a camera for next week.' };
     const writes = [];
     const ctx = { runQuery: async () => lead, runMutation: async (ref, args) => { writes.push({ ref, args }); } };
     await assert.rejects(() => prepareQuotedCart.handler(ctx, { ...input, secret: 'wrong' }), /Unauthorized/);
@@ -15,7 +15,7 @@ const input = { secret: 'fixture-secret', leadId: 'contact_messages:1', email: '
     lead = null;
     await assert.rejects(() => prepareQuotedCart.handler(ctx, input), /recipient/);
     assert.equal(writes.length, 0);
-    lead = { routedTo: 'voice-inquiry', email: 'Renter@example.invalid' };
+    lead = { routedTo: 'voice-inquiry', email: 'Renter@example.invalid', message: 'New rental enquiry\nLooking for a camera for next week.' };
     assert.deepEqual(await prepareQuotedCart.handler(ctx, input), { ok: true });
     assert.equal(writes[0].ref, 'checkoutCartData.create');
     assert.equal(writes[0].args.email, 'renter@example.invalid');

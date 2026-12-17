@@ -20,11 +20,13 @@ import { verificationCoversPickups } from "../shared/verificationProgress";
 import { storedBookingComponents } from "./lib/bookingComponentAllocation";
 import { assertFutureReschedulePickups } from "./lib/rescheduleValidation";
 import { extensionDecisionSnapshot } from "../shared/extensionDecisionSnapshot";
+import { renterExtensionReviewIsCurrent } from "./rentalExtensions";
 import { queueOwnerNotification } from "./lib/adminPush";
 import { rentalVerificationSourceAllowed } from "./lib/renterRentalActionGate";
 import { dateStockTransferRolloutConfigured, stageDateStockTransfer } from "./rentalOperations";
 import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
 import { rentalRefundBlocksNewOperation } from "./lib/rentalRefundFence";
+import { rentalItemDateFingerprint } from "./lib/rentalEmailQueue";
 
 const DAY = 86400000;
 const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -83,6 +85,10 @@ export const _changeAlert = internalAction({
       if (text.length > 3500) return;
       const claimed = await ctx.runMutation(internal.changes.createExtensionReview, { token: reviewToken, requestId, snapshot, botId, chatId: chat, text });
       if (!claimed) return;
+      if (!await ctx.runQuery(internal.changes.extensionReviewBeforeSend, { token: reviewToken })) {
+        await ctx.runMutation(internal.changes.cancelUnsentExtensionReview, { token: reviewToken });
+        return;
+      }
       const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ chat_id: chat, text, reply_markup: { inline_keyboard: [[
@@ -126,11 +132,31 @@ export const createExtensionReview = internalMutation({
     if (!/^[a-f0-9]{32}$/.test(args.token)) throw Error("Invalid review token.");
     const request = await ctx.db.get(args.requestId);
     if (!request || request.type !== "extend" || request.status !== "pending" || extensionDecisionSnapshot(request) !== args.snapshot) throw Error("Extension changed before the alert was sent.");
+    if (!await renterExtensionReviewIsCurrent(ctx, await ctx.db.get(request.bookingId), request)) return false;
     const existing = await ctx.db.query("telegram_extension_reviews").withIndex("by_request", q => q.eq("requestId", args.requestId)).take(100);
     if (existing.length >= 100 || existing.some(review => review.snapshot === args.snapshot)) return false;
     await ctx.db.insert("telegram_extension_reviews", { ...args, createdAt: Date.now() });
     await ctx.scheduler.runAfter(90000, internal.changes.checkExtensionAlert, { token: args.token });
     return true;
+  },
+});
+
+export const extensionReviewBeforeSend = internalQuery({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const review = await ctx.db.query("telegram_extension_reviews").withIndex("by_token", q => q.eq("token", token)).unique();
+    if (!review || review.messageId !== undefined) return false;
+    const request = await ctx.db.get(review.requestId);
+    return !!request && extensionDecisionSnapshot(request) === review.snapshot &&
+      await renterExtensionReviewIsCurrent(ctx, await ctx.db.get(request.bookingId), request);
+  },
+});
+
+export const cancelUnsentExtensionReview = internalMutation({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const review = await ctx.db.query("telegram_extension_reviews").withIndex("by_token", q => q.eq("token", token)).unique();
+    if (review && review.messageId === undefined) await ctx.db.delete(review._id);
   },
 });
 
@@ -141,6 +167,7 @@ export const checkExtensionAlert = internalMutation({
     if (!review || review.messageId !== undefined) return;
     const request = await ctx.db.get(review.requestId);
     if (!request || request.type !== "extend" || request.status !== "pending" || extensionDecisionSnapshot(request) !== review.snapshot) return;
+    if (!await renterExtensionReviewIsCurrent(ctx, await ctx.db.get(request.bookingId), request)) return;
     await queueOwnerNotification(ctx, { eventKey: `extension-telegram-unconfirmed:${review.requestId}`, kind: "extension_alert_failure", accountId: request.accountId, bookingId: request.bookingId, title: "Extension request needs review", body: "Telegram delivery could not be confirmed. Review the request in the rental conversation; the original return time still applies." });
   },
 });
@@ -150,6 +177,7 @@ export const checkExtensionRequestAlert = internalMutation({
   handler: async (ctx, { requestId }) => {
     const request = await ctx.db.get(requestId);
     if (!request || request.type !== "extend" || request.status !== "pending") return;
+    if (!await renterExtensionReviewIsCurrent(ctx, await ctx.db.get(request.bookingId), request)) return;
     const reviews = await ctx.db.query("telegram_extension_reviews").withIndex("by_request", q => q.eq("requestId", requestId)).take(100);
     if (reviews.some(review => review.snapshot === extensionDecisionSnapshot(request) && review.messageId !== undefined)) return;
     await queueOwnerNotification(ctx, { eventKey: `extension-telegram-unconfirmed:${requestId}`, kind: "extension_alert_failure", accountId: request.accountId, bookingId: request.bookingId, title: "Extension request needs review", body: "Telegram delivery could not be confirmed. Review the request in the rental conversation; the original return time still applies." });
@@ -171,6 +199,9 @@ export const extensionReview = internalQuery({
   handler: async (ctx, args) => {
     const review = await ctx.db.query("telegram_extension_reviews").withIndex("by_token", q => q.eq("token", args.token)).unique();
     if (!review || review.botId !== args.botId || review.chatId !== args.chatId || review.messageId !== args.messageId || review.text !== args.text || Date.now() - review.createdAt > 7 * DAY) return null;
+    const request = await ctx.db.get(review.requestId);
+    if (!request || extensionDecisionSnapshot(request) !== review.snapshot ||
+        !await renterExtensionReviewIsCurrent(ctx, await ctx.db.get(request.bookingId), request)) return null;
     return { requestId: review.requestId, snapshot: review.snapshot };
   },
 });
@@ -279,8 +310,14 @@ export const _applyReschedule = fencedInternalMutation({
     for(const res of reservations)if(["confirmed","active","hold"].includes(res.status))await ctx.db.patch(res._id,{status:"cancelled"});
     for(const li of lines){const listing=await ctx.db.get(li.listingId);const window=mode==="legacy"?{start:li.start,end:li.end}:stockWindow(li,mode==="precise");const components=await storedBookingComponents(ctx,li,r.bookingId)??listing!.components;for(const comp of components)await ctx.db.insert("reservations",{inventoryUnitId:comp.inventoryUnitId,listingId:li.listingId,...(li.lineInstanceId?{lineInstanceId:li.lineInstanceId}:{}),bookingId:r.bookingId,...window,qty:comp.qty*li.qty,source:"site",status:"confirmed"});}
     await ctx.db.patch(requestId, { status: "applied", resolvedAt: Date.now() });
-    await postRentalMessage(ctx, { accountId: r.accountId, bookingId: r.bookingId, sender: "system", text: `Done — your rental is rescheduled to ${iso(newStart)} → ${iso(newEnd)}. ✓`, });
-    await ctx.scheduler.runAfter(0, internal.notify.changeEmail, { bookingId: r.bookingId, kind: "rescheduled", detail: `${iso(newStart)} → ${iso(newEnd)}` });
+    const rescheduleDates = rentalItemDateFingerprint({ lineItems: lines });
+    const rescheduleMessageId = await postRentalMessage(ctx, { accountId: r.accountId, bookingId: r.bookingId, sender: "system",
+      text: `Done — your rental is rescheduled to ${iso(newStart)} → ${iso(newEnd)}. ✓`,
+      meta: { kind: "rental_dates_updated", dateFingerprint: rescheduleDates } });
+    await ctx.scheduler.runAfter(0, internal.notify.changeEmail, {
+      bookingId: r.bookingId, kind: "rescheduled", detail: `${iso(newStart)} → ${iso(newEnd)}`,
+      expectedAccountId: account._id, rescheduleDates, rescheduleMessageId,
+    });
     await queueRmv2Sync(ctx, r.bookingId);
     return { ok: true };
   },

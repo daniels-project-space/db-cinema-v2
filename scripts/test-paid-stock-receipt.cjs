@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { load, db, put, setMock, putFreshSharedStock } = require('./lib/rentalTestHarness.cjs');
+const { load, db, put, setMock, putFreshSharedStock, tables } = require('./lib/rentalTestHarness.cjs');
 
 let session;
 let stockChecks = 0;
@@ -35,6 +35,38 @@ const ctx = {
   await assert.rejects(checkout.finalize.handler(ctx, { sessionId: session.id }), /differs from the recorded receipt/);
   assert.equal(booking.stripePaymentIntentId, 'pi_fixture');
   assert.equal(stockChecks, previousChecks);
+  const recovering=put('bookings',{status:'pending_payment',stripeCheckoutSessionId:'cs_stock_recovery',lineItems:[{...booking.lineItems[0],start:start+5*86400000,end:end+5*86400000}],total:100,currency:'GBP'});
+  const receipt={bookingId:recovering._id,sessionId:'cs_stock_recovery',paymentIntentId:'pi_stock_recovery',amountTotalPence:10000,currency:'GBP',paymentStatus:'paid'};
+  await bookings.placeHolds.handler(ctx,{bookingId:recovering._id,ttlMs:60000});
+  await db.patch(listing._id,{unavailableDates:['invalid fixture catalogue date']});
+  assert.equal((await bookings.recordPaidCheckoutReceipt.handler(ctx,receipt)).localStockReview,true);
+  const incident = () => tables.get('admin_notifications').find(row=>row.eventKey===`checkout-local-stock-review:${recovering._id}`);
+  assert.equal(incident().read,false);
+  assert.equal(recovering.checkoutLocalStockStatus,'unknown');
+  const [recoveryLine]=recovering.lineItems;
+  const competingRental=put('bookings',{status:'confirmed',lineItems:[recoveryLine]});
+  const competingStock=put('reservations',{bookingId:competingRental._id,listingId:listing._id,inventoryUnitId:unit._id,status:'confirmed',source:'site',start:recoveryLine.start,end:recoveryLine.end,qty:1});
+  await db.patch(incident()._id,{read:true,createdAt:1});
+  await db.patch(listing._id,{unavailableDates:[]});
+  assert.equal((await bookings.recordPaidCheckoutReceipt.handler(ctx,receipt)).localStockReview,true);
+  assert.equal(recovering.checkoutLocalStockStatus,'capacity_conflict');
+  assert.equal(incident().read,false,'A confirmed stock conflict reopens acknowledged allocation uncertainty');
+  assert(incident().createdAt>1,'A confirmed conflict receives current inbox priority');
+  await db.delete(competingStock._id);
+  await bookings.recordPaidCheckoutReceipt.handler(ctx,receipt);
+  assert.equal(recovering.checkoutLocalStockStatus,'allocated_local','The same paid receipt recovers its stock without another payment');
+  assert.equal(incident().read,true,'Recovered stock clears the matching checkout alert from the unread queue');
+  await db.patch(incident()._id,{createdAt:1});
+  // Replacement receipts recheck their physical mapping on each replay.
+  await db.patch(recovering._id,{lineItems:[{...recovering.lineItems[0],physicalAllocation:{substitution:true}}]});
+  assert.equal((await bookings.recordPaidCheckoutReceipt.handler(ctx,receipt)).localStockReview,true);
+  assert.equal(incident().read,false,'A new verified stock problem reopens the existing notification');
+  assert(incident().createdAt>1,'Fresh stock failure must be ranked by recurrence time, so recent alerts do not obscure it');
+  await db.patch(incident()._id,{read:true});
+  const renewedAt=incident().createdAt;
+  assert.equal((await bookings.recordPaidCheckoutReceipt.handler(ctx,receipt)).localStockReview,true);
+  assert.equal(incident().read,true,'Repeating the already-reported problem does not create inbox spam');
+  assert.equal(incident().createdAt,renewedAt,'Receipt replays cannot bump the same incident');
   session = { ...session, id: 'cs_wrong', payment_intent: 'pi_fixture' };
   await assert.rejects(checkout.finalize.handler(ctx, { sessionId: session.id }), /does not match the booking/);
   session = { ...session, id: 'cs_fixture', payment_status: 'unpaid', status: 'open' };

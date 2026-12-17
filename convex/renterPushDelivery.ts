@@ -15,14 +15,21 @@ export const deliver = internalAction({
     const attempt = { deliveryId, claimId };
     const data = await ctx.runMutation(internal.renterNotifications.claim, attempt);
     if (!data) return;
-    const { subscription: s, notification: n, requestDecisionId, deliveryQuoteId } = data;
+    const { subscription: s, notification: n, requestDecisionId, deliveryQuoteId, refundId, additionId, extensionId, swapId, timedReminderKey } = data;
     const { publicKey, privateKey } = renterPushKeys();
     const subscription = { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } };
     const url = n.bookingId ? `/account?rental=${encodeURIComponent(n.bookingId)}#chat` : "/account?conversation=general#chat";
     const notice = n.notice ?? (n.kind === "messages" ? "chat_message" : "rental_update");
     const group = deliveryQuoteId ? `delivery-quote:${deliveryQuoteId}`
       : requestDecisionId ? `rental-request:${requestDecisionId}`
-      : notice === "chat_message" || notice === "support_reply" ? "chat"
+      : refundId ? `rental-refund:${refundId}`
+      : additionId ? `equipment-addition:${additionId}`
+      : extensionId ? `rental-extension:${extensionId}`
+      : swapId ? `equipment-swap:${swapId}`
+      : timedReminderKey ? `timed-reminder:${timedReminderKey}`
+      : notice === "return_statement_ready" || notice === "security_refund_confirmed" ? "return-statement"
+      : notice === "pickup_time_updated" || notice === "return_time_updated" || notice === "rental_dates_updated" ? notice
+      : ["chat_message", "team_reply", "gaffer_reply", "support_reply"].includes(notice) ? "chat"
       : notice.startsWith("verification_") ? "verification"
       : `event:${n._id}`;
     const topic = createHash("sha256").update(JSON.stringify([n.accountId, n.bookingId ?? null, group])).digest("base64url").slice(0, 32);

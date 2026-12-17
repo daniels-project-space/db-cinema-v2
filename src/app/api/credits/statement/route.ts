@@ -1,3 +1,4 @@
+import { publicRequestOrigin } from "@/lib/cloudflareIngressProof";
 import {NextRequest,NextResponse} from "next/server";
 import {ConvexHttpClient} from "convex/browser";
 import {renderToBuffer} from "@react-pdf/renderer";
@@ -5,7 +6,7 @@ import {api} from "@cvx/_generated/api";
 import {CreditStatementDocument} from "@/lib/invoice/CreditStatementDocument";
 export const runtime="nodejs";
 export async function POST(request:NextRequest){
- const origin=request.headers.get("origin");if(origin&&origin!==new URL(request.url).origin)return new NextResponse("Forbidden",{status:403});
+ const origin=request.headers.get("origin"),publicOrigin=publicRequestOrigin(request);if(!publicOrigin||(origin&&origin!==publicOrigin))return new NextResponse("Forbidden",{status:403});
  const token=request.headers.get("authorization")?.replace(/^Bearer /,"");if(!token)return new NextResponse("Unauthorized",{status:401});
  try{const body=await request.json();if(typeof body.creditId!=="string"||body.creditId.length>80)return new NextResponse("Invalid receipt",{status:400});
   const url=process.env.NEXT_PUBLIC_CONVEX_URL;if(!url)throw Error("Unavailable");

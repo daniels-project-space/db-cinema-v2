@@ -2,7 +2,7 @@
 
 import { AVC_MP4_VIDEO_TYPE, VP9_WEBM_VIDEO_TYPE } from "@/lib/filmMedia";
 
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import Link from "next/link";
 import { GafferCall } from "@/components/GafferCall";
 import { IconArrowRight, IconStar } from "@/components/icons";
@@ -10,18 +10,15 @@ import { HeroCategoryCounts, HERO_GEAR_CALLOUTS, heroCalloutLabelStyle, type Her
 
 type Rating = { ratingValue: number; reviewCountLabel: string };
 const STARTUP_PLAYBACK_TIMEOUT_MS = 8000;
-
-function unsupportedPlayback(error: unknown): boolean {
-  return !!error && typeof error === "object" && (
-    ("name" in error && error.name === "NotSupportedError") ||
-    ("code" in error && error.code === 4) // MEDIA_ERR_SRC_NOT_SUPPORTED
-  );
-}
+const SHOT_FADE_MS = 360;
+const NETWORK_RELOAD_DELAY_MS = 650;
 
 function FilmSources({ clip }: { clip: "intro" | "intro2" | "loop" }) {
   const renditions = [
-    { suffix: "", media: "(min-width: 769px)" },
-    { suffix: "-mobile-portrait", media: "(max-width: 768px) and (orientation: portrait)" },
+    // Keep phones and portrait devices on lightweight renditions. Wide
+    // landscape screens use the full-resolution master for a crisp hero.
+    { suffix: "", media: "(min-width: 1024px) and (orientation: landscape)" },
+    { suffix: "-mobile-portrait", media: "(orientation: portrait)" },
     { suffix: "-mobile" },
   ];
   return renditions.flatMap(({ suffix, media }) => {
@@ -39,25 +36,31 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
   const c1Ref = useRef<HTMLVideoElement>(null);
   const c2Ref = useRef<HTMLVideoElement>(null);
   const loopRef = useRef<HTMLVideoElement>(null);
+  const posterRef = useRef<HTMLImageElement>(null);
   const activeVideoRef = useRef<HTMLVideoElement | null>(null);
-  const userRequestedFilm = useRef(false);
   const startupWatchdogRef = useRef<number | null>(null);
   const stallWatchdogRef = useRef<number | null>(null);
   const playbackStartedRef = useRef(false);
   const [t, setT] = useState(0);
   const [phase, setPhase] = useState<"c1" | "c2" | "loop">("c1");
   const [reduce, setReduce] = useState(false);
-  const [playbackBlocked, setPlaybackBlocked] = useState(false);
+  const [buffering, setBuffering] = useState(false);
   const [firstShotReady, setFirstShotReady] = useState(false);
-  const [mobile, setMobile] = useState(false);
+  const [motionPreferenceReady, setMotionPreferenceReady] = useState(false);
+  const [portraitPosterFailed, setPortraitPosterFailed] = useState(false);
+  const [posterUnavailable, setPosterUnavailable] = useState(false);
 
-  useEffect(() => {
-    const media = window.matchMedia("(max-width: 768px)");
-    const update = () => setMobile(media.matches);
-    update();
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
+  const recoverPoster = useCallback(() => {
+    const poster = posterRef.current;
+    if (poster?.currentSrc.endsWith("/intro-mobile-portrait-poster.webp")) setPortraitPosterFailed(true);
+    else setPosterUnavailable(true);
   }, []);
+  useEffect(() => {
+    const poster = posterRef.current;
+    // The browser can finish an unsuccessful pre-hydration image request
+    // before React attaches the error handler.
+    if (poster?.complete && poster.naturalWidth === 0 && poster.currentSrc) recoverPoster();
+  }, [recoverPoster]);
 
   useEffect(() => {
     const c1 = c1Ref.current;
@@ -91,39 +94,40 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         if (!playbackStartedRef.current) failPlayback();
       }, STARTUP_PLAYBACK_TIMEOUT_MS);
     };
-    const failPlayback = (error?: unknown) => {
+    const failPlayback = () => {
       clearStartupWatchdog();
       clearStallWatchdog();
-      setPlaybackBlocked(!unsupportedPlayback(error));
+      c1.pause();
+      c2.pause();
+      loopV.pause();
+      setBuffering(false);
       setReduce(true);
     };
-    const playbackStarted = (event: Event) => {
-      if (event.currentTarget !== activeVideoRef.current) return;
+    const markPlaybackStarted = (video: HTMLVideoElement) => {
+      if (video !== activeVideoRef.current) return;
       playbackStartedRef.current = true;
       clearStartupWatchdog();
       clearStallWatchdog();
-      if (motion.matches && !userRequestedFilm.current) {
+      setBuffering(false);
+      if (motion.matches) {
         c1.pause();
         c2.pause();
         loopV.pause();
-        setPlaybackBlocked(true);
         setReduce(true);
         return;
       }
-      if (event.currentTarget === c1) setFirstShotReady(true);
-      setPhase(event.currentTarget === c1 ? "c1" : event.currentTarget === c2 ? "c2" : "loop");
-      setPlaybackBlocked(false);
+      if (video === c1) setFirstShotReady(true);
+      setPhase(video === c1 ? "c1" : video === c2 ? "c2" : "loop");
       setReduce(false);
     };
+    const playbackStarted = (event: Event) => markPlaybackStarted(event.currentTarget as HTMLVideoElement);
     const pauseForReducedMotion = () => {
       if (!motion.matches) return;
       clearStartupWatchdog();
       clearStallWatchdog();
-      userRequestedFilm.current = false;
       c1.pause();
       c2.pause();
       loopV.pause();
-      setPlaybackBlocked(true);
       setReduce(true);
     };
     const showBufferingFallback = (event: Event) => {
@@ -132,8 +136,9 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       stallWatchdogRef.current = window.setTimeout(() => {
         stallWatchdogRef.current = null;
         if (video !== activeVideoRef.current || video.paused || video.ended || video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return;
-        setPlaybackBlocked(true);
-        setReduce(true);
+        // Cover the last decoded frame without interrupting native buffering.
+        // The next playing event will uncover this same shot.
+        setBuffering(true);
       }, 2800);
     };
 
@@ -153,7 +158,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     };
     const toC2 = () => {
       if (activeVideoRef.current !== c1) return;
-      if (motion.matches && !userRequestedFilm.current) {
+      if (motion.matches) {
         pauseForReducedMotion();
         return;
       }
@@ -161,7 +166,7 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       // On a slow connection `play()` can wait for enough data to decode.
       armStartupWatchdog();
       activeVideoRef.current = c2;
-      void c2.play().catch(error => { if (activeVideoRef.current === c2) failPlayback(error); });
+      void c2.play().then(() => markPlaybackStarted(c2)).catch(error => handlePlayFailure(c2, error));
       if (!loopQueued) {
         loopQueued = true;
         loopV.preload = "auto";
@@ -170,14 +175,14 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     };
     const toLoop = () => {
       if (activeVideoRef.current !== c2) return;
-      if (motion.matches && !userRequestedFilm.current) {
+      if (motion.matches) {
         pauseForReducedMotion();
         return;
       }
       // The same buffer-safe handoff applies to the final looping shot.
       armStartupWatchdog();
       activeVideoRef.current = loopV;
-      void loopV.play().catch(error => { if (activeVideoRef.current === loopV) failPlayback(error); });
+      void loopV.play().then(() => markPlaybackStarted(loopV)).catch(error => handlePlayFailure(loopV, error));
     };
     c1.addEventListener("timeupdate", onTime);
     c1.addEventListener("ended", toC2);
@@ -187,7 +192,13 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     loopV.addEventListener("playing", playbackStarted);
     const onVideoError = (event: Event) => {
       const current = activeVideoRef.current;
-      if (current && event.currentTarget === current) failPlayback(current.error);
+      if (!current || event.currentTarget !== current) return;
+      if (current.error?.code === MediaError.MEDIA_ERR_NETWORK) recoverNetworkPlayback(current);
+      else {
+        if (networkFailure === current) networkFailure = null;
+        clearRetry();
+        failPlayback();
+      }
     };
     c1.addEventListener("error", onVideoError);
     c2.addEventListener("error", onVideoError);
@@ -198,14 +209,95 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
     c1.addEventListener("stalled", showBufferingFallback);
     c2.addEventListener("stalled", showBufferingFallback);
     loopV.addEventListener("stalled", showBufferingFallback);
-    motion.addEventListener("change", pauseForReducedMotion);
+    let retrying: HTMLVideoElement | null = null;
+    let retryTimer: number | null = null;
+    let retryCount = 0;
+    let networkFailure: HTMLVideoElement | null = null;
+    const networkReloaded = new WeakSet<HTMLVideoElement>();
+    const clearRetry = () => {
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = null;
+    };
+    const recoverNetworkPlayback = (video: HTMLVideoElement) => {
+      failPlayback();
+      if (networkReloaded.has(video) || networkFailure === video) return;
+      networkFailure = video;
+      clearRetry();
+      if (navigator.onLine && !document.hidden && !motion.matches)
+        retryTimer = window.setTimeout(resumeActivePlayback, NETWORK_RELOAD_DELAY_MS);
+    };
+    const handlePlayFailure = (video: HTMLVideoElement, error: unknown) => {
+      if (activeVideoRef.current !== video) return;
+      if (video.error) {
+        if (video.error.code === MediaError.MEDIA_ERR_NETWORK) recoverNetworkPlayback(video);
+        else failPlayback();
+        return;
+      }
+      failPlayback();
+      if (!(error instanceof DOMException && error.name === "NotSupportedError") && retryCount < 3) {
+        clearRetry();
+        retryTimer = window.setTimeout(resumeActivePlayback, [300, 900, 2000][retryCount++]);
+      }
+    };
+    const resumeActivePlayback = () => {
+      const video = activeVideoRef.current;
+      if (!video || document.hidden || motion.matches || retrying === video) return;
+      const needsReload = networkFailure === video && !networkReloaded.has(video);
+      if (needsReload && !navigator.onLine) return;
+      if (!needsReload && (!video.paused || video.ended || video.error)) return;
+      clearRetry();
+      retrying = video;
+      if (needsReload) {
+        // A terminal network error leaves no native buffer request to resume.
+        networkFailure = null;
+        networkReloaded.add(video);
+        armStartupWatchdog();
+        video.load();
+      }
+      video.muted = true;
+      video.playsInline = true;
+      video.setAttribute("webkit-playsinline", "true");
+      void video.play().then(() => {
+        retryCount = 0;
+        markPlaybackStarted(video);
+      }).catch((error: unknown) => handlePlayFailure(video, error))
+        .finally(() => { if (retrying === video) retrying = null; });
+    };
+    // Mobile browsers can pause a playing video when the tab is backgrounded.
+    // Retry the current shot once it is visible or its media becomes ready.
+    const onCanPlay = (event: Event) => {
+      if (event.currentTarget === activeVideoRef.current) resumeActivePlayback();
+    };
+    document.addEventListener("visibilitychange", resumeActivePlayback);
+    window.addEventListener("online", resumeActivePlayback);
+    c1.addEventListener("canplay", onCanPlay);
+    c2.addEventListener("canplay", onCanPlay);
+    loopV.addEventListener("canplay", onCanPlay);
+    const onMotionChange = () => {
+      if (motion.matches) {
+        pauseForReducedMotion();
+        return;
+      }
+      if (activeVideoRef.current === networkFailure) {
+        resumeActivePlayback();
+        return;
+      }
+      if (!activeVideoRef.current || !activeVideoRef.current.paused) return;
+      const video = activeVideoRef.current;
+      setReduce(false);
+      armStartupWatchdog();
+      void video.play().then(() => markPlaybackStarted(video)).catch(error => handlePlayFailure(video, error));
+    };
+    motion.addEventListener("change", onMotionChange);
+    setMotionPreferenceReady(true);
     // play from the top. on iOS, seeking a muted autoplay video while it is
     // still loading blacks it out a second in — so never set currentTime here.
     if (motion.matches) {
       pauseForReducedMotion();
     } else {
+      setReduce(false);
       armStartupWatchdog();
-      void c1.play().catch(error => { if (activeVideoRef.current === c1 && !playbackStartedRef.current) failPlayback(error); });
+      void c1.play().then(() => markPlaybackStarted(c1)).catch(error => handlePlayFailure(c1, error));
     }
     return () => {
       c1.removeEventListener("timeupdate", onTime);
@@ -223,90 +315,52 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       c1.removeEventListener("stalled", showBufferingFallback);
       c2.removeEventListener("stalled", showBufferingFallback);
       loopV.removeEventListener("stalled", showBufferingFallback);
-      motion.removeEventListener("change", pauseForReducedMotion);
+      document.removeEventListener("visibilitychange", resumeActivePlayback);
+      window.removeEventListener("online", resumeActivePlayback);
+      clearRetry();
+      c1.removeEventListener("canplay", onCanPlay);
+      c2.removeEventListener("canplay", onCanPlay);
+      loopV.removeEventListener("canplay", onCanPlay);
+      motion.removeEventListener("change", onMotionChange);
       clearStartupWatchdog();
       clearStallWatchdog();
       activeVideoRef.current = null;
     };
   }, []);
 
-  // `mobile` starts false during server rendering to avoid a hydration
-  // mismatch. Retry the first muted play after the client has identified a
-  // phone: Safari can reject the pre-hydration attempt before it is ready.
-  useEffect(() => {
-    if (!mobile || reduce || window.matchMedia("(prefers-reduced-motion: reduce)").matches || phase !== "c1") return;
-    const video = c1Ref.current;
-    if (!video || !video.paused) return;
-    video.muted = true;
-    video.playsInline = true;
-    video.autoplay = true;
-    video.setAttribute("webkit-playsinline", "true");
-    const retry = () => {
-      if (document.hidden || !video.paused) return;
-      void video.play().then(() => {
-        if (activeVideoRef.current !== video || window.matchMedia("(prefers-reduced-motion: reduce)").matches && !userRequestedFilm.current) return;
-        setPlaybackBlocked(false);
-        setReduce(false);
-      }).catch(error => {
-        if (activeVideoRef.current !== video || playbackStartedRef.current) return;
-        setPlaybackBlocked(!unsupportedPlayback(error));
-        setReduce(true);
-      });
-    };
-    video.addEventListener("canplay", retry, { once: true });
-    retry();
-    return () => {
-      video.removeEventListener("canplay", retry);
-    };
-  }, [mobile, phase, reduce]);
-
-  const playFilm = () => {
-    const video = activeVideoRef.current;
-    if (!video) return;
-    userRequestedFilm.current = true;
-    playbackStartedRef.current = false;
-    if (startupWatchdogRef.current !== null) window.clearTimeout(startupWatchdogRef.current);
-    startupWatchdogRef.current = null;
-    if (stallWatchdogRef.current !== null) window.clearTimeout(stallWatchdogRef.current);
-    stallWatchdogRef.current = null;
-    startupWatchdogRef.current = window.setTimeout(() => {
-      startupWatchdogRef.current = null;
-      if (!playbackStartedRef.current) {
-        setPlaybackBlocked(true);
-        setReduce(true);
-      }
-    }, STARTUP_PLAYBACK_TIMEOUT_MS);
-    video.muted = true;
-    video.playsInline = true;
-    if (video.ended && video.readyState >= 2) video.currentTime = 0;
-    // Keep the still on top until the active shot reports that it is playing.
-    setPlaybackBlocked(false);
-    void video.play().catch(error => {
-      if (activeVideoRef.current !== video || playbackStartedRef.current) return;
-      if (startupWatchdogRef.current !== null) window.clearTimeout(startupWatchdogRef.current);
-      startupWatchdogRef.current = null;
-      setReduce(true);
-      setPlaybackBlocked(!unsupportedPlayback(error));
-    });
-  };
-
-  const stillOnTop = reduce || !firstShotReady;
+  const stillOnTop = reduce || buffering || !firstShotReady;
   const gearVisible = !stillOnTop && phase === "c1" && t > 0.5 && t < 4.6;
+  const shotFade = reduce ? "none" : `opacity ${SHOT_FADE_MS}ms ease`;
+  // Later shots paint above earlier shots. Keep the outgoing frame opaque
+  // under the incoming fade so the opening still cannot show through both.
+  const holdOutgoingShot = reduce ? "none" : `opacity 0ms linear ${SHOT_FADE_MS}ms`;
 
   return (
     <>
       {/* Keep the native player eligible for autoplay without letting an
           unready video surface cover the still. Once playback starts the
           same still stays behind the crossfading clips. */}
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        src="/intro-poster.jpg"
-        fetchPriority="high"
-        alt=""
-        aria-hidden
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+      <div
+        data-testid="hero-poster-backdrop"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_42%,rgba(61,56,52,0.65)_0%,rgba(17,17,18,0.9)_54%,#050506_100%)]"
         style={{ zIndex: stillOnTop ? 1 : undefined }}
+        aria-hidden
       />
+      <picture>
+        {!portraitPosterFailed && <source media="(orientation: portrait)" srcSet="/intro-mobile-portrait-poster.webp" type="image/webp" />}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          ref={posterRef}
+          data-testid="hero-static-poster"
+          src="/intro-poster.jpg"
+          fetchPriority="high"
+          alt=""
+          aria-hidden
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-center${posterUnavailable ? " hidden" : ""}`}
+          style={{ zIndex: stillOnTop ? 2 : undefined }}
+          onError={recoverPoster}
+        />
+      </picture>
       {/* Keep the previous frame visible until each next clip can play. */}
       <video
         ref={c1Ref}
@@ -314,9 +368,9 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         // the clip1->clip2 anamorphic match is now baked into intro.mp4 itself
         // (scaleX 1.0325 scaleY 1.0125), so no CSS transform — alignment is in
         // the pixels and immune to window size / sub-pixel rendering.
-        style={{ opacity: reduce || phase === "c1" ? 1 : 0, transition: reduce ? "none" : "opacity 360ms ease" }}
-        poster="/intro-poster.jpg"
-        autoPlay={mobile && !reduce && phase === "c1"}
+        data-testid="hero-video-intro"
+        style={{ opacity: !reduce && firstShotReady && phase === "c1" ? 1 : 0, transition: phase === "c2" ? holdOutgoingShot : shotFade }}
+        autoPlay={motionPreferenceReady && !reduce && phase === "c1"}
         muted
         playsInline
         preload="auto"
@@ -328,9 +382,8 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       <video
         ref={c2Ref}
         className="absolute inset-0 h-full w-full object-cover object-center"
-        style={{ opacity: !reduce && phase === "c2" ? 1 : 0, transition: reduce ? "none" : "opacity 360ms ease" }}
-        poster="/intro2-poster.jpg"
-        autoPlay={mobile && !reduce && phase === "c2"}
+        style={{ opacity: !reduce && phase === "c2" ? 1 : 0, transition: phase === "loop" ? holdOutgoingShot : shotFade }}
+        autoPlay={motionPreferenceReady && !reduce && phase === "c2"}
         muted
         playsInline
         preload="none"
@@ -342,9 +395,8 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
       <video
         ref={loopRef}
         className="absolute inset-0 h-full w-full object-cover object-center"
-        style={{ opacity: !reduce && phase === "loop" ? 1 : 0, transition: reduce ? "none" : "opacity 360ms ease" }}
-        poster="/loop-poster.jpg"
-        autoPlay={mobile && !reduce && phase === "loop"}
+        style={{ opacity: !reduce && phase === "loop" ? 1 : 0, transition: shotFade }}
+        autoPlay={motionPreferenceReady && !reduce && phase === "loop"}
         muted
         loop
         playsInline
@@ -366,25 +418,10 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         aria-hidden
       />
 
-      {playbackBlocked && (
-        <div className="pointer-events-none absolute inset-x-0 top-1/2 z-30 flex -translate-y-1/2 justify-center px-4">
-          <button
-            type="button"
-            data-testid="hero-video-play"
-            onClick={playFilm}
-            className="pointer-events-auto inline-flex min-h-11 items-center gap-2 rounded-full border border-white/25 bg-black/60 px-5 py-2.5 text-sm font-medium text-white shadow-xl backdrop-blur-xl transition hover:border-accent-300/60 hover:bg-black/75 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-accent-300"
-            aria-label="Play the landing page film"
-          >
-            <span aria-hidden="true" className="text-accent-300">▶</span>
-            Play the film
-          </button>
-        </div>
-      )}
-
       {/* ── minimal gear callouts (desktop) ── */}
       <svg
         data-testid="hero-gear-callouts"
-        className="hero-gear-callouts pointer-events-none absolute inset-0 hidden h-full w-full transition-opacity duration-[900ms] min-[1024px]:block"
+        className="hero-gear-callouts pointer-events-none absolute inset-0 hidden h-full w-full transition-opacity duration-[900ms] min-[1280px]:block"
         viewBox="0 0 1600 900"
         preserveAspectRatio="xMidYMid slice"
         style={{
@@ -459,10 +496,10 @@ export function HeroCinematic({ categories = [], categoryCallouts, rating }: {
         Camera Hire in London — rent cinema cameras, lenses, lighting, audio and drones from Db Cinema Rentals
       </h1>
       <div
-        className="absolute inset-x-0 bottom-[4%] z-20 flex flex-col items-center px-3 text-center sm:bottom-[5%] sm:px-6"
+        className="hero-actions-stack absolute inset-x-0 bottom-[4%] z-20 flex flex-col items-center px-3 text-center sm:bottom-[5%] sm:px-6 md:bottom-[10%] lg:bottom-[9%]"
       >
         <p
-          className="serif-accent text-[clamp(1.05rem,5vw,1.5rem)] text-white/90 lg:text-5xl"
+          className="hero-tagline serif-accent text-[clamp(1.05rem,5vw,1.5rem)] text-white/90 lg:text-5xl"
         >
           the gear that <span className="gradient-text">makes the shot.</span>
         </p>

@@ -2,10 +2,12 @@
 import { useLiveRecommendations } from "@/components/useLiveRecommendations";
 
 import { pickRentalDates } from "@/lib/dateSelection";
+import { londonCalendarMonth } from "@/lib/dates";
 import { SmartImage } from "@/components/SmartImage";
 
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { liveWindow, stockLines } from "@/lib/liveRecommendations";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 import { IconSliders, IconBolt, IconCheck, IconX, IconChevronLeft, IconArrowRight } from "@/components/icons";
 import { BotAvatarBadge, type BotMood } from "@/components/chat/BotAvatar";
 import { Stream, TypingIndicator } from "@/components/chat/ChatKit";
@@ -53,7 +55,7 @@ export default function AssemblePage() {
   const [shootType, setShootType] = useState("Interview");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
-  const [month, setMonth] = useState(() => new Date());
+  const [month, setMonth] = useState(londonCalendarMonth);
   function pickDate(d: string) {
     const next = pickRentalDates(start, end, d);
     setStart(next.start);
@@ -68,8 +70,17 @@ export default function AssemblePage() {
   const endRef = useRef<HTMLDivElement>(null);
 
   const [loading, setLoading] = useState(false);
+  const buildRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => { buildRequest.current?.abort(); buildRequest.current = null; }, []);
   const [addingKit, setAddingKit] = useState(false);
   const addingKitRef = useRef(false);
+  const [checkingKitAdd, setCheckingKitAdd] = useState(false);
+  const [kitAddError, setKitAddError] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [data, setData] = useState<any>(null);
   const [stageIdx, setStageIdx] = useState(0);
   const [sel, setSel] = useState<Record<string, any>>({});
@@ -81,8 +92,9 @@ export default function AssemblePage() {
     basket:stockLines(cart.items),selectedIds:rawSelection.map(i=>i.listingId),
   } : null);
   const [lastLive, setLastLive] = useState<any>(null);
-  useEffect(() => { if (liveFresh) setLastLive(liveFresh); }, [liveFresh]);
-  const live = liveFresh ?? lastLive;
+  const liveStockFailed = liveFresh?.stockStatus === "refresh_required";
+  useEffect(() => { if (liveFresh && !liveStockFailed) setLastLive(liveFresh); }, [liveFresh, liveStockFailed]);
+  const live = liveStockFailed ? lastLive : liveFresh ?? lastLive;
   const selList = rawSelection.map(item=>({...item,...live?.groups[item.stageKey]?.selection?.find((current:any)=>current.listingId===item.listingId)}));
   const contextList = [...selList,...(live?.basket??[])];
   const cams = contextList.filter((x) => x.role === "camera");
@@ -172,26 +184,39 @@ export default function AssemblePage() {
   }, [intake, stageIdx, data]);
 
   async function build() {
+    if (buildRequest.current) return;
     if (!start || !end) {
       setErr("Choose your rental dates first.");
       return;
     }
     setErr(null);
     setLoading(true);
+    const controller = new AbortController();
+    buildRequest.current = controller;
     try {
-      const r = await fetch("/api/assemble", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ shootType, start, end, budget, cameras, size, note, categories: gearCats }),
-      });
-      const d = await r.json();
-      if (!r.ok) throw Error(d.error || "Could not build a kit for those dates.");
+      const readKit = async () => {
+        const response = await fetch("/api/assemble", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ shootType, start, end, budget, cameras, size, note, categories: gearCats }),
+          signal: controller.signal,
+        });
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error || "Could not build a kit for those dates.");
+        return result;
+      };
+      const d = await withActionDeadline(readKit(), "The kit preview timed out. Try building it again.");
+      if (buildRequest.current !== controller) return;
       setData(d);
       setStageIdx(0);
     } catch (error) {
-      setErr(error instanceof Error ? error.message : "Something went wrong — try again.");
+      if (buildRequest.current === controller) setErr(error instanceof Error ? error.message : "Something went wrong — try again.");
     } finally {
-      setLoading(false);
+      controller.abort();
+      if (buildRequest.current === controller) {
+        buildRequest.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -217,18 +242,29 @@ export default function AssemblePage() {
     if(!canAddSelection || addingKitRef.current)return;
     addingKitRef.current = true;
     setAddingKit(true);
-    try {
-    const added = await cart.addManyAsync(selList.map(c => ({
-        listingId: c.listingId, slug: c.slug, title: c.title, heroImage: c.image ?? null,
-        start: c.start, end: c.end, pickupTime: c.pickupTime ?? undefined, returnTime: c.returnTime ?? undefined, days: c.days, perDay: c.perDay, total: c.total, deposit: c.deposit ?? 0,
-      })));
-    if (!added) { setErr("Could not add this kit. Check your basket and try again."); return; }
-    router.push("/cart");
-    } catch {
-      setErr("Couldn’t confirm the update. Check your basket before trying again.");
-    } finally {
+    setKitAddError(null);
+    const snapshot = currentKitAdd.current;
+    let timedOut = false;
+    const request = Promise.resolve().then(() =>
+      cart.addManyAsync(addableKit, () => mounted.current && !timedOut && snapshot === currentKitAdd.current),
+    );
+    const result = request.then(added => {
+      if (!mounted.current) return;
+      if (added) router.push("/cart");
+      else setKitAddError("Could not add this kit. Check your basket and try again.");
+    }, () => {
+      if (mounted.current) setKitAddError("Couldn’t confirm the update. Check your basket before trying again.");
+    }).finally(() => {
       addingKitRef.current = false;
-      setAddingKit(false);
+      if (mounted.current) {
+        setAddingKit(false);
+        setCheckingKitAdd(false);
+      }
+    });
+    try { await withActionDeadline(result, "Basket update timed out."); }
+    catch {
+      timedOut = true;
+      if (mounted.current) setCheckingKitAdd(true);
     }
   }
 
@@ -278,11 +314,18 @@ export default function AssemblePage() {
     const current=liveFresh.groups?.[item.stageKey]?.selection?.find((option:any)=>option.listingId===item.listingId);
     return !!stage && current?.bookable === true && current.needsTimes === true && current.available === null && !incompatOf(current,stage);
   });
-  const canAddSelection = !!liveFresh && selList.length > 0 && (liveFresh.selectionOk === true || hasPendingCheckoutTime) && selList.every((item:any) => {
+  const canAddSelection = !!liveFresh && !liveStockFailed && selList.length > 0 && (liveFresh.selectionOk === true || hasPendingCheckoutTime) && selList.every((item:any) => {
     const stage=data?.stages?.find((candidate:any)=>candidate.key===item.stageKey);
     const current=liveFresh.groups?.[item.stageKey]?.selection?.find((option:any)=>option.listingId===item.listingId);
     return !!stage && current?.bookable === true && (current.available === true || hasPendingCheckoutTime && current.needsTimes === true && current.available === null) && !incompatOf(current,stage);
   });
+  const addableKit = selList.map(c => ({
+    listingId: c.listingId, slug: c.slug, title: c.title, heroImage: c.image ?? null,
+    start: c.start, end: c.end, pickupTime: c.pickupTime ?? undefined, returnTime: c.returnTime ?? undefined,
+    days: c.days, perDay: c.perDay, total: c.total, deposit: c.deposit ?? 0,
+  }));
+  const currentKitAdd = useRef("");
+  currentKitAdd.current = JSON.stringify([canAddSelection, stockLines(cart.items), addableKit]);
 
   // compatibility warnings for the review — the SAME shared engine the cart + bot use
   // (mount / sensor-coverage / filter-thread / battery / redundant / fixed-lens), so the
@@ -424,6 +467,10 @@ export default function AssemblePage() {
 
             <Ai mood="talking"><Stream text={data.reply || "Let's build your kit."} /></Ai>
             {!liveFresh&&<p role="status" className="pl-12 text-sm text-white/60">Refreshing choices for your basket and current inventory…</p>}
+            {liveStockFailed && <div className="ml-12 flex flex-wrap items-center gap-x-3 rounded-xl border border-amber-200/20 bg-amber-200/[.05] px-3 py-2 text-sm text-amber-100/85">
+              <p role="status">Couldn’t confirm current stock for this kit.</p>
+              <button type="button" className="min-h-11 underline underline-offset-4" onClick={liveFresh.retry}>Retry availability</button>
+            </div>}
 
             {flowStages.slice(0, onReview ? flowStages.length : stageIdx + 1).map((s: any, si: number) => {
               const recId = dynRec(s); // dynamic Pick, re-ranked from the current selection
@@ -435,12 +482,17 @@ export default function AssemblePage() {
               const isSkip = skipped(s);
               let stageNote = s.note;
               const cameraRequest = s.key === "camera" && (s.cameraConstraint?.model || s.cameraConstraint?.named || s.cameraConstraint?.strict || s.cameraConstraint?.requiresLens);
+              const requestedStockUnknown = opts.some((option: any) => option.availabilityStatus === "refresh_required" &&
+                (!cameraRequest || matchesAssemblyCamera(option, cameraConstraintFor(s))) &&
+                (!s.briefConstraint || matchesAssemblyBrief(option, s.briefConstraint)));
               if (live?.groups?.[s.key]?.ready === true && (cameraRequest || s.briefConstraint)) {
                 stageNote = recId
                   ? s.key === "lens" && cams.length === 0
                     ? "Your requested lens is available. Choose a compatible camera or verified adapter before pairing it."
                     : "A matching option is available for your selected dates and times."
-                  : "No matching option is currently verified for this kit and time. You can choose an alternative.";
+                  : requestedStockUnknown
+                    ? "We could not confirm stock for the requested equipment. Check again in a moment."
+                    : "No matching option is currently verified for this kit and time. You can choose an alternative.";
               }
               return (
                 <div key={s.key} className="stage-in space-y-2">
@@ -454,7 +506,7 @@ export default function AssemblePage() {
                       {stageNote && <p className="mt-1 text-sm leading-relaxed text-white/60"><Stream text={stageNote} /></p>}
                       {s.key === "lens" && camIncludesLens && !isSkip && <p className="mt-1 text-xs text-amber-300">Your camera already includes a lens — these are optional additional lenses.</p>}
                       {STAGE_TYPE[s.key] && STAGE_TYPE[s.key] !== "lens" && includedTypes.has(STAGE_TYPE[s.key]) && !isSkip && (
-                        <p className="mt-1 text-xs text-amber-300">Your set already includes a {s.label.toLowerCase()} — only add one if you need a spare; the set&apos;s unit is already booked.</p>
+                        <p className="mt-1 text-xs text-amber-300">This kit already includes a {s.label.toLowerCase()}. Add another only if you need a spare.</p>
                       )}
                     </div>
                   </div>
@@ -474,7 +526,7 @@ export default function AssemblePage() {
                           : s.key === "gimbal" && !automaticRecommendation(o, contextList.filter(i => i.listingId !== o.listingId), live?.compatibilityKits)
                             ? "Confirm payload, mounting and balance for your selected camera and lenses." : null;
                         return (
-                          <button key={o.listingId} onClick={() => toggle(o, s)} disabled={!liveFresh||!!bad||(!on&&(!o.bookable||!(o.available===true||o.needsTimes===true&&o.available===null)))} style={{ animationDelay: `${Math.min(i, 10) * 55}ms` }} className={`card-in lift relative w-40 shrink-0 overflow-hidden rounded-xl border text-left transition-all disabled:opacity-40 ${on ? "border-emerald-400 ring-2 ring-emerald-400/40" : bad ? "border-red-500/30 opacity-55 grayscale hover:opacity-80" : rec ? "border-amber-400/70 ring-2 ring-amber-400/30" : "border-white/10 hover:border-white/25"}`}>
+                          <button key={o.listingId} onClick={() => toggle(o, s)} disabled={!liveFresh||liveStockFailed||!!bad||(!on&&(!o.bookable||!(o.available===true||o.needsTimes===true&&o.available===null)))} style={{ animationDelay: `${Math.min(i, 10) * 55}ms` }} className={`card-in lift relative w-40 shrink-0 overflow-hidden rounded-xl border text-left transition-all disabled:opacity-40 ${on ? "border-emerald-400 ring-2 ring-emerald-400/40" : bad ? "border-red-500/30 opacity-55 grayscale hover:opacity-80" : rec ? "border-amber-400/70 ring-2 ring-amber-400/30" : "border-white/10 hover:border-white/25"}`}>
                             {rec && !on && !bad && <span className="absolute left-2 top-2 z-10 rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-black">Pick</span>}
                             {bad && <span className="absolute left-2 top-2 z-10 rounded-full bg-red-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Won't fit</span>}
                             {adapter && !bad && <span className="absolute left-2 top-2 z-10 rounded-full bg-sky-500/90 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Adapter</span>}
@@ -488,6 +540,7 @@ export default function AssemblePage() {
                                 <span>£{o.total} · {o.days}d</span>
                                 {o.needsTimes&&o.available===null&&<span className="rounded bg-sky-300/10 px-1.5 py-0.5 text-sky-200">Time check at checkout</span>}
                                 {!o.needsTimes&&o.available===false&&<span className="rounded bg-amber-300/10 px-1.5 py-0.5 text-amber-200">Unavailable for these dates</span>}
+                                {!o.needsTimes&&o.available===null&&o.availabilityStatus==="refresh_required"&&<span className="rounded bg-amber-300/10 px-1.5 py-0.5 text-amber-200">Stock needs a recheck</span>}
                                 {o.mount && o.mount !== "any" && o.mount !== "fixed" && (
                                   // non-E camera systems (Blackmagic EF/MFT, Canon RF…) get a blue "other-mount" tag
                                   s.key === "camera" && o.mount !== "E"
@@ -590,9 +643,11 @@ export default function AssemblePage() {
                   />
                 </div>
               </div>
-              {liveFresh && !canAddSelection && selList.length>0&&<p role="status" className="text-sm text-amber-200">Review or remove unavailable items before adding your kit to the basket.</p>}
+              {liveFresh && !liveStockFailed && !canAddSelection && selList.length>0&&<p role="status" className="text-sm text-amber-200">Review or remove unavailable items before adding your kit to the basket.</p>}
+              {checkingKitAdd && <p role="status" className="text-sm text-amber-200">Still checking the basket. Wait for this update before adding the kit again.</p>}
+              {kitAddError && <p role="alert" className="text-sm text-red-300">{kitAddError}</p>}
               <button onClick={addAll} disabled={selList.length === 0||!canAddSelection||addingKit} className="btn-primary shrink-0 px-3 py-3 sm:px-6">
-                {addingKit ? "Adding…" : `Add ${selList.length || ""} to basket`}
+                {checkingKitAdd ? "Checking basket…" : addingKit ? "Adding…" : `Add ${selList.length || ""} to basket`}
               </button>
             </div>
           </div>

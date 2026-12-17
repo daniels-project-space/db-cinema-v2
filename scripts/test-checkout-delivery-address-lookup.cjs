@@ -24,8 +24,9 @@ async function checkAddressLookup() {
   let upstream;
   global.fetch = async (url, options) => {
     providerCalls.push({ url, options });
-    if (upstream instanceof Error) throw upstream;
-    return upstream;
+    const result = typeof upstream === "function" ? upstream(url) : upstream;
+    if (result instanceof Error) throw result;
+    return result;
   };
   const lookup = (postcode) => GET(new Request(`https://checkout.fixture.invalid/api/checkout-delivery-addresses?postcode=${encodeURIComponent(postcode)}`));
   try {
@@ -81,10 +82,17 @@ async function checkAddressLookup() {
     assert.equal(options.headers.get("key"), "fixture-provider-key");
     assert.equal(options.headers.has("X-API-Key"), false);
     assert.equal(options.redirect, "error");
+    assert.equal(providerCalls.length, 1, "Successful primary lookup consumes no secondary quota");
 
     upstream = new Response(null, { status: 404 });
     assert.deepEqual(await (await lookup("SW1A 1AA")).json(), { addresses: [] });
-    for (const result of [new Response("not JSON"), new Response("x".repeat(513 * 1024)), new Response(null, { status: 403 }), new DOMException("Timeout", "TimeoutError")]) {
+    upstream = Response.json({ header: { totalresults: 0 } });
+    const empty = await lookup("SW1A 1AA");
+    assert.equal(empty.status, 200);
+    assert.deepEqual(await empty.json(), { addresses: [] });
+    assert.equal(providerCalls.length, 3, "Authoritative empty results consume no secondary quota");
+    delete process.env.DBC_ADDRESSCONNECT_API_KEY;
+    for (const result of [Response.json({}), Response.json({header:{totalresults:2}}), Response.json({results:null,header:{totalresults:0}}), new Response("not JSON"), new Response("x".repeat(513 * 1024)), new Response(null, { status: 403 }), new DOMException("Timeout", "TimeoutError")]) {
       upstream = result;
       const failed = await lookup("SW1A 1AA");
       assert.equal(failed.status, 503);
@@ -92,6 +100,7 @@ async function checkAddressLookup() {
     }
 
     delete process.env.DBC_OS_PLACES_API_KEY;
+    process.env.DBC_ADDRESSCONNECT_API_KEY = "fixture-addressconnect-key";
     const premise = { postcode: "SW1A 1AA", label: address, sub_building_name: "FLAT 2", uprn: 12345 };
     const namedPremise = { postcode: "sw1a1aa", label: "Fixture House, London, SW1A 1AA", building_name: "Fixture House" };
     const results = [
@@ -151,6 +160,28 @@ async function checkAddressLookup() {
     const fallback = await lookup("SW1A 1AA");
     assert.equal(fallback.status, 200);
     assert.deepEqual(await fallback.json(), { addresses: [openAddress], provider: "openstreetmap" });
+
+    process.env.DBC_OS_PLACES_API_KEY = "fixture-provider-key";
+    bundledShard = undefined;
+    const beforeFailover = providerCalls.length;
+    upstream = url => url.hostname === "api.os.uk"
+      ? new Response(null, { status: 429 })
+      : Response.json({ postcode: "SW1A1AA", results: [namedPremise] });
+    assert.deepEqual(await (await lookup("SW1A 1AA")).json(), {
+      addresses: [namedPremise.label], provider: "addressconnect",
+    });
+    assert.deepEqual(providerCalls.slice(beforeFailover).map(call => call.url.hostname), ["api.os.uk", "api.addressconnect.co.uk"]);
+    assert.equal(providerCalls.at(-1).options.headers.has("key"), false);
+    upstream = url => url.hostname === "api.os.uk"
+      ? new DOMException("Timeout", "TimeoutError")
+      : Response.json({ postcode: "SW1A1AA", results: [] });
+    const emptyFailover = await lookup("SW1A 1AA");
+    assert.equal(emptyFailover.status, 200);
+    assert.deepEqual(await emptyFailover.json(), { addresses: [], provider: "addressconnect" });
+    upstream = () => new Response(null, { status: 503 });
+    assert.equal((await lookup("SW1A 1AA")).status, 503);
+    bundledShard = JSON.stringify({ SW1A1AA: [openAddress] });
+    assert.deepEqual(await (await lookup("SW1A 1AA")).json(), { addresses: [openAddress], provider: "openstreetmap" });
     console.log("PASS checkout address lookup: open and licensed exact premises, bounds, quota fallback and manual fallback.");
   } finally {
     global.fetch = originalFetch;

@@ -3,10 +3,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 const { buildGafferRenterBookingFacts } = load("shared/gafferBookingContext.ts");
-const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS, LEO_SUPPORT_PHONE } = load("shared/pickupLocation.ts");
+const { TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS, LEO_SUPPORT_PHONE } = load("convex/lib/pickupLocation.ts");
 
 const adminInboxUi = fs.readFileSync(path.join(__dirname, "../src/components/admin/RentalInbox.tsx"), "utf8");
-assert.match(adminInboxUi, /replyConfigured\s*\?\s*"Configured · test needed"\s*:\s*"Needs setup"/, "admin status describes configuration, not verified delivery");
+assert.match(adminInboxUi, /replyConfigured\s*\?\s*"Per-thread reply routing is configured\. Live delivery still needs a test\."/,
+  "outbound reply status presents configuration independently of inbound sync");
 assert.match(adminInboxUi, /live delivery still needs a test/i, "admin status does not imply provider or forwarding delivery was tested");
 assert.doesNotMatch(adminInboxUi, /"Sending ready"/, "configured credentials are not presented as proof of live sending readiness");
 
@@ -15,7 +16,7 @@ const saved = Object.fromEntries(env.map(key => [key, process.env[key]]));
 process.env.ADMIN_TOKEN = "email-inbox-fixture";
 process.env.INBOUND_EMAIL_DOMAIN = "inbound.example.invalid";
 process.env.RESEND_API_KEY = "resend-test-only";
-process.env.RESEND_FROM = "DB Cinema Rentals <bookings@dbcinemarentals.com>";
+process.env.RESEND_FROM = "DB Cinema Rentals <info@dbcinemarentals.com>";
 process.env.INBOUND_REPLY_ADDRESS = "support@resend-inbox.example.invalid";
 process.env.INBOUND_EMAIL_SECRET = "email-inbox-secret-fixture";
 
@@ -38,9 +39,20 @@ const thread = put("email_threads", {
   const disconnected = await inbox.adminThread.handler(ctx, args);
   assert.equal(disconnected.replyConfigured, true, "A configured Resend business sender enables website replies without borrowing ChatGPT Gmail authorization");
   assert.equal(disconnected.replySetupStatus, "ready");
-  assert.equal(disconnected.outboundSenderAddress, "bookings@dbcinemarentals.com");
+  assert.equal(disconnected.outboundSenderAddress, "info@dbcinemarentals.com");
   assert.equal(disconnected.replyToAddress, "support@resend-inbox.example.invalid", "generic outbound replies use the central inbox route when configured");
   assert.equal(disconnected.inboundForwardingAddress, "support@resend-inbox.example.invalid", "the admin sees the same route customers reply to");
+  const inboxArgs = { token: process.env.ADMIN_TOKEN, limit: 10 };
+  assert.equal((await inbox.adminInbox.handler(ctx, inboxArgs)).outboundTransport, "resend");
+  try {
+    delete process.env.RESEND_API_KEY;
+    const incomplete = await inbox.adminInbox.handler(ctx, inboxArgs);
+    assert.equal(incomplete.replySetupStatus, "missing_business_sender");
+    assert.equal(incomplete.outboundTransport, null);
+    assert.equal(incomplete.outboundSenderAddress, null, "A configured From address alone is not an available sender");
+  } finally {
+    process.env.RESEND_API_KEY = "resend-test-only";
+  }
 
   delete process.env.INBOUND_REPLY_ADDRESS;
   const staleDomainOnly = await inbox.adminThread.handler(ctx, args);
@@ -189,12 +201,13 @@ const thread = put("email_threads", {
   assert.equal(claimedRental.rentalContext.booking.verificationExpiredForRental, false, "a previously approved active rental retains its approval even after the reusable badge expires");
   assert.deepEqual(claimedRental.rentalContext.booking.handoverDetails, {
     phone: LEO_SUPPORT_PHONE,
-    pickupAddress: TRAFALGAR_PICKUP_ADDRESS,
+    pickupAddress: null,
     returnAddress: TRAFALGAR_PICKUP_ADDRESS,
-    pickupInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS,
+    pickupInstructions: null,
+    returnInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS,
     fulfilment: "pickup",
-  }, "an approved active rental keeps its booking-authorized handover details after the reusable badge expires");
-  assert.equal(claimedRental.history[0].content, oldPickupMessage, "verified email history retains handover instructions for the same authorized active rental");
+  }, "an approved active rental retains return details while missing collection receipts keep further pickup gated");
+  assert.match(claimedRental.history[0].content, /handover details hidden until rental is ready/i, "older email text cannot bypass the later pickup gate");
   const expiredRentalFacts = buildGafferRenterBookingFacts([claimedRental.rentalContext.booking])[0];
   assert.match(expiredRentalFacts, /passed for this rental; re-verification is required for future rentals/);
   assert.match(expiredRentalFacts, /Recorded booking figure excluding refundable security: £100\.00.*not the original checkout total, an outstanding balance, or proof of payment/, "verified rental email uses its owned saved figure without presenting a deposit as rental charge or claiming settlement");

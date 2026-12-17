@@ -1,0 +1,12 @@
+# Large browser and email fixture scripts take excessive time to parse.
+# Their application code remains included in the graph.
+scripts/test-customer-workspace-browser.cjs
+scripts/test-renter-chat-mobile-audit-browser.cjs
+scripts/test-gaffer-email-quotes.cjs
+scripts/test-checkout-visual-browser.cjs
+
+# Generated build outputs are not source.
+.next/**
+.open-next/**
+.wrangler/**
+node_modules/**

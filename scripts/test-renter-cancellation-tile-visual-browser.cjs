@@ -13,7 +13,7 @@ const connect = new Function("require", helper.slice(0, helper.indexOf("const { 
 async function main() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-renter-cancellation-tile-"));
   const entry = path.join(directory, "fixture.tsx");
-  fs.writeFileSync(entry, `import React,{useState}from"react";import{createRoot}from"react-dom/client";import{RenterCancellationOptions}from${JSON.stringify(path.join(root,"src/components/rentals/RenterCancellationOptions.tsx"))};function Fixture(){const[choice,setChoice]=useState(null);const kind=new URLSearchParams(location.search).get("kind")||"full_refund";return <main style={{width:"min(calc(100vw - 32px),700px)",margin:"28px auto",padding:"12px",borderRadius:24,background:"rgba(255,255,255,.025)"}}><RenterCancellationOptions bookingId="tile-fixture" version="2026-11-v34" kind={kind} unpaid={false} timing={kind==="full_refund"?"More than 7 calendar days before first item starts":kind==="store_credit"?"Over 48 hours before pickup, and under 7 calendar days before first item starts":"48 hours or less before pickup"} choice={choice} onChoice={setChoice}/></main>}const rootNode=createRoot(document.getElementById("root"));window.renderTile=kind=>{history.replaceState(null,"","?kind="+encodeURIComponent(kind));rootNode.render(<Fixture/>)};rootNode.render(<Fixture/>);`);
+  fs.writeFileSync(entry, `import React,{useState}from"react";import{createRoot}from"react-dom/client";import{RenterCancellationOptions}from${JSON.stringify(path.join(root,"src/components/rentals/RenterCancellationOptions.tsx"))};function Fixture(){const[choice,setChoice]=useState(null);const params=new URLSearchParams(location.search);const kind=params.get("kind")||"full_refund";const version=params.get("version")||"2026-11-v34";return <main style={{width:"min(calc(100vw - 32px),700px)",margin:"28px auto",padding:"12px",borderRadius:24,background:"rgba(255,255,255,.025)"}}><RenterCancellationOptions bookingId="tile-fixture" version={version} kind={kind} unpaid={false} choice={choice} onChoice={setChoice}/></main>}const rootNode=createRoot(document.getElementById("root"));window.renderTile=(kind,version="2026-11-v34")=>{history.replaceState(null,"","?"+new URLSearchParams({kind,version}));rootNode.render(<Fixture/>)};rootNode.render(<Fixture/>);`);
 
   const moduleStyles = [];
   const bundle = await require("esbuild").build({
@@ -30,8 +30,6 @@ async function main() {
     tsconfig: path.join(root, "tsconfig.json"),
     define: { "process.env.NODE_ENV": '"production"', "process.env": "{}" },
     plugins: [{ name: "renter-cancellation-policy-fixture", setup(build) {
-      build.onResolve({ filter: /^@\/lib\/cancellationPolicy$/ }, args => ({ path: args.path, namespace: "fixture" }));
-      build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ loader: "js", contents: `export const isInclusiveSevenDayCancellationVersion=v=>v==="2026-11-v34";export const isLessThan48HoursCancellationVersion=v=>v==="2026-11-v28"||v==="2026-11-v29"||v==="2026-11-v33";export const isNoRefundWithin48HoursCancellationVersion=v=>String(v).startsWith("2026-11-v");` }));
       build.onResolve({ filter: /\.module\.css$/ }, args => ({ path: path.resolve(args.resolveDir, args.path), namespace: "fixture-css" }));
       build.onLoad({ filter: /.*/, namespace: "fixture-css" }, args => {
         const css = fs.readFileSync(args.path, "utf8");
@@ -69,37 +67,104 @@ async function main() {
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
 
-    for (const [width, height] of [[390, 844], [1280, 900]]) {
+    for (const [width, height] of [[320, 844], [390, 844], [768, 900], [1280, 900], [1440, 900]]) {
       await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: width < 768 });
       const base = `http://127.0.0.1:${server.address().port}/?kind=full_refund`;
       await browser.cmd("Page.navigate", { url: base });
       for (let attempt = 0; attempt < 100 && !await browser.evaluate(`!!document.querySelector('[data-testid="renter-cancellation-summary"] ol')`); attempt++) await wait(40);
-      const fullRefund = await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="renter-cancellation-summary"]'),current=card.querySelector('[class*="current"]'),line=card.querySelector('[data-testid="renter-cancellation-policy-line"]'),active=card.querySelector('ol li[aria-current="step"]'),activeOutcome=active?.querySelector('.window p'),choices=[...card.querySelectorAll('fieldset label')],glyph=card.querySelector('[class*="aperture"]')?.getBoundingClientRect(),labels=choices.map(label=>{const r=label.getBoundingClientRect();return{height:r.height,left:r.left,right:r.right}}),box=card.getBoundingClientRect();return{visible:box.width>0&&box.height>0,overflow:document.documentElement.scrollWidth>innerWidth||card.scrollWidth>card.clientWidth+1,cardWidth:box.width,policyLine:line?.textContent.trim(),policyHidden:getComputedStyle(current).position==='absolute'&&current.getAttribute('aria-hidden')==='true',activeOutcome:activeOutcome?.textContent.trim(),activeLabel:active?.textContent.includes('Your window'),visibleOutcomeCopies:[...card.querySelectorAll('.window p')].filter(p=>p.getClientRects().length&&p.textContent.trim()==='Full refund or 100% account credit').length,choices:labels,glyphWidth:glyph?.width}})()`);
+      const fullRefund = await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="renter-cancellation-summary"]'),current=card.querySelector('[class*="current"]'),line=card.querySelector('[data-testid="renter-cancellation-policy-line"]'),active=card.querySelector('ol li[aria-current="step"]'),activeOutcome=active?.querySelector('.window p'),choices=[...card.querySelectorAll('fieldset label')],glyph=card.querySelector('[class*="aperture"]')?.getBoundingClientRect(),labels=choices.map(label=>{const r=label.getBoundingClientRect();return{height:r.height,left:r.left,right:r.right}}),box=card.getBoundingClientRect(),timeline=card.querySelector('ol'),cards=[...card.querySelectorAll('ol .window')],columnCount=getComputedStyle(timeline).gridTemplateColumns.split(' ').length;return{visible:box.width>0&&box.height>0,overflow:document.documentElement.scrollWidth>innerWidth||card.scrollWidth>card.clientWidth+1||cards.some(item=>item.scrollWidth>item.clientWidth+1),cardWidth:box.width,policyLine:line?.textContent.trim(),policyHidden:getComputedStyle(current).position==='absolute'&&current.getAttribute('aria-hidden')==='true',activeOutcome:activeOutcome?.textContent.trim(),activeLabel:active?.textContent.includes('Your window'),visibleOutcomeCopies:[...card.querySelectorAll('.window p')].filter(p=>p.getClientRects().length&&p.textContent.trim()==='Full refund or 100% account credit').length,choices:labels,glyphWidth:glyph?.width,columnCount,windowMinHeight:getComputedStyle(cards[0]).minHeight,maxWindowHeight:Math.max(...cards.map(item=>item.getBoundingClientRect().height))}})()`);
       assert(fullRefund.visible && !fullRefund.overflow, `${width}px full-refund tile fits without clipping: ${JSON.stringify(fullRefund)}`);
+      assert.equal(await browser.evaluate(`(() => {
+        const card = document.querySelector('[data-testid="renter-cancellation-summary"]');
+        const timeline = card.querySelector('ol').getBoundingClientRect();
+        const booking = card.querySelector('[data-testid="renter-cancellation-booking-window"]');
+        const terms = card.querySelector('a');
+        return !card.querySelector('img') && booking.getBoundingClientRect().top >= timeline.bottom
+          && booking.textContent.includes('7 or more London calendar days') && terms.getBoundingClientRect().height >= 44
+          && terms.getAttribute('href') === '/legal/cancellation?version=2026-11-v34';
+      })()`), true, `${width}px the booking timing follows the timeline and signed terms stay reachable`);
       assert(fullRefund.policyHidden, `${width}px summary outcome is retained for logic but hidden because the selected timeline row already states it`);
       assert.equal(fullRefund.activeOutcome, "Full refund or 100% account credit", `${width}px the active window shows the exact available outcome`);
       assert(fullRefund.activeLabel && fullRefund.visibleOutcomeCopies === 1, `${width}px the active outcome appears once in the visible timeline`);
+      assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('ol li .number')].map(marker=>marker.textContent)`), ["1", "2", "3"], `${width}px all three timeline windows have visible sequence markers`);
+      assert.equal(await browser.evaluate(`(() => {
+        const current = document.querySelector('ol li[aria-current="step"]');
+        const inactive = document.querySelector('ol li:not([aria-current])');
+        return getComputedStyle(current.querySelector('.range')).backgroundImage.startsWith('linear-gradient')
+          && getComputedStyle(inactive.querySelector('.range')).backgroundImage === 'none';
+      })()`), true, `${width}px only the applicable cancellation window receives the gold heading band`);
+      assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('ol li[aria-current="step"] .number')).animationName`), "currentWindowGlow", `${width}px the current cancellation window has a restrained highlight`);
+      await browser.cmd("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      assert.equal(await browser.evaluate(`getComputedStyle(document.querySelector('ol li[aria-current="step"] .number')).animationName`), "none", `${width}px the active-window animation respects reduced motion`);
+      await browser.cmd("Emulation.setEmulatedMedia", { features: [] });
       assert.equal(fullRefund.choices.length, 2, `${width}px both eligible settlement options are visible`);
+      assert.deepEqual(await browser.evaluate(`[...document.querySelectorAll('fieldset label strong')].map(option=>option.textContent)`), ["Full refund", "100% account credit"], `${width}px both choices describe the outcome directly`);
       assert(fullRefund.choices.every(choice => choice.height >= 44 && choice.left >= 0 && choice.right <= width), `${width}px settlement choices remain touch-sized and inside the viewport`);
-      assert(fullRefund.glyphWidth <= (width < 768 ? 64 : 90), `${width}px the aperture glyph stays secondary to the policy content`);
+      assert(await browser.evaluate(`(() => {
+        const [refund, credit] = document.querySelectorAll('fieldset label');
+        const first = refund.getBoundingClientRect(), second = credit.getBoundingClientRect();
+        return refund.parentElement === credit.parentElement && Math.abs(first.bottom - second.top) < 1
+          && first.left === second.left && first.right === second.right
+          && [refund, credit].every(row => {
+            const glyph = row.querySelector('svg').getBoundingClientRect();
+            const name = row.querySelector('strong').getBoundingClientRect();
+            const radio = row.querySelector('input').getBoundingClientRect();
+            return glyph.right < name.left && name.right < radio.left;
+          });
+      })()`), `${width}px choice rows share one panel with clear glyph, label and radio columns`);
+      assert(fullRefund.glyphWidth >= 64 && fullRefund.glyphWidth <= 72, `${width}px the interactive choices use the centred aperture from the approved board`);
+      assert(await browser.evaluate(`(() => {
+        const card = document.querySelector('[data-testid="renter-cancellation-summary"]');
+        const heading = card.querySelector('h3').getBoundingClientRect();
+        const art = card.querySelector('[class*="aperture"]').getBoundingClientRect();
+        const choices = card.querySelector('fieldset').getBoundingClientRect();
+        const timeline = card.querySelector('ol').getBoundingClientRect();
+        return art.bottom <= heading.top && Math.abs(art.left + art.right - heading.left - heading.right) <= 1
+          && heading.bottom < choices.top && choices.bottom <= timeline.top;
+      })()`), `${width}px the centred header leads into the refund choices before the supporting timeline`);
+      assert.equal(fullRefund.columnCount, width >= 768 ? 3 : 1, `${width}px cancellation windows use equal desktop cards and a mobile stack`);
+      if (width < 400) assert.equal(fullRefund.windowMinHeight, "0px", `${width}px cancellation cards do not retain desktop height on phones`);
+      if (width < 400) assert(fullRefund.maxWindowHeight <= 170, `${width}px cancellation cards keep compact mobile spacing: ${fullRefund.maxWindowHeight}px`);
       const screenshot = `/tmp/dbc-renter-cancellation-tile-${width}.png`;
       const captured = await browser.cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
       fs.writeFileSync(screenshot, Buffer.from(captured.data, "base64"));
       console.log(`PASS ${width}px full-refund tile; screenshot ${screenshot}`);
+      await browser.cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      await browser.cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+      assert.equal(await browser.evaluate(`document.activeElement?.type`), "radio", `${width}px Tab reaches the refund choice`);
+      assert.equal(await browser.evaluate(`getComputedStyle(document.activeElement).outlineStyle`), "solid", `${width}px keyboard focus stays visible on refund choices`);
       await browser.evaluate(`document.querySelector('fieldset input[type="radio"]').click()`);
-      assert.equal(await browser.evaluate(`document.querySelector('fieldset input[type="radio"]').checked`), true, `${width}px renters can choose a payment method`);
+      assert.deepEqual(await browser.evaluate(`Array.from(document.querySelectorAll('fieldset input[type="radio"]'), input=>({checked:input.checked,indicator:getComputedStyle(input).backgroundImage.startsWith('radial-gradient')}))`), [{checked:true,indicator:true},{checked:false,indicator:false}], `${width}px only the selected refund choice has a filled indicator`);
 
       for (const [kind, expected] of [["store_credit", "100% account credit only"], ["no_refund", "No refund or account credit"]]) {
         await browser.evaluate(`window.renderTile(${JSON.stringify(kind)})`);
+        for (let attempt = 0; attempt < 50 && !await browser.evaluate(`document.querySelector('ol li[aria-current="step"]')?.dataset.window===${JSON.stringify(kind)}`); attempt++) await wait(20);
         const state = await browser.evaluate(`(()=>{const card=document.querySelector('[data-testid="renter-cancellation-summary"]'),active=card.querySelector('ol li[aria-current="step"]'),outcome=active?.querySelector('.window p')?.textContent.trim();return{radios:card.querySelectorAll('input[type="radio"]').length,outcome,marked:!!active}})()`);
         assert.equal(state.radios, 0, `${width}px ${kind} does not expose a refund/credit choice`);
         assert.equal(state.outcome, expected, `${width}px ${kind} shows the correct active-window outcome`);
         assert(state.marked, `${width}px ${kind} marks its current timeline window`);
       }
+      if (width === 390) {
+        for (const [version, expected] of [
+          ["2026-11-v21", "More than 7 London calendar days"],
+          ["2026-12-v36", "7 or more London calendar days"],
+        ]) {
+          await browser.evaluate(`window.renderTile("full_refund", ${JSON.stringify(version)})`);
+          for(let i=0;i<50&&!await browser.evaluate(`document.querySelector('[data-testid="renter-cancellation-booking-window"]')?.textContent.includes(${JSON.stringify(expected)})`);i++)await wait(20);
+          assert.match(await browser.evaluate(`document.querySelector('[data-testid="renter-cancellation-booking-window"]').textContent`),new RegExp(expected));
+          assert.equal(await browser.evaluate(`document.querySelector('a[href^="/legal/cancellation"]').getAttribute('href')`),`/legal/cancellation?version=${version}`);
+        }
+      }
     }
   } finally {
     browser?.close();
-    if (chrome.exitCode === null) { try { process.kill(-chrome.pid, "SIGTERM"); } catch { chrome.kill("SIGTERM"); } }
+    if (chrome.exitCode === null) {
+      const exited = new Promise(resolve => chrome.once("exit", resolve));
+      try { process.kill(-chrome.pid, "SIGTERM"); } catch { chrome.kill("SIGTERM"); }
+      await Promise.race([exited, wait(2000)]);
+      if (chrome.exitCode === null) { try { process.kill(-chrome.pid, "SIGKILL"); } catch { chrome.kill("SIGKILL"); } }
+      await Promise.race([exited, wait(1000)]);
+    }
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 30, retryDelay: 200 });

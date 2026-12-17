@@ -16,15 +16,15 @@ let server, chrome, browser;
 async function main() {
   const entry = `import React from 'react';import{createRoot}from'react-dom/client';import{OwnerNotificationBell}from'./src/components/admin/OwnerNotificationBell';createRoot(document.getElementById('root')).render(<main><h1>Admin workspace</h1><OwnerNotificationBell token="synthetic-admin"/></main>);`;
   const apiMock = `export const api={adminNotifications:{device:'device',subscribe:'subscribe',disable:'disable'}};`;
-  const convexMock = `export const useQuery=(key,args)=>args==='skip'?undefined:{configured:true,enabled:!!window.__deviceEnabled,publicKey:'AQ',matchesSubscription:!!window.__deviceEnabled&&!!args.browserSubscription&&JSON.stringify(args.browserSubscription)===JSON.stringify(window.__serverSubscription)};export const useMutation=key=>async args=>{window.__calls.push({key,args});if(key==='subscribe'){if(location.search.includes('fail=1'))throw Error('Unable to save alert settings');window.__deviceEnabled=true;window.__serverSubscription={endpoint:args.endpoint,p256dh:args.p256dh,auth:args.auth}}if(key==='disable')window.__deviceEnabled=false;};`;
+  const convexMock = `export const useQuery=(key,args)=>args==='skip'?undefined:{configured:true,enabled:!!window.__deviceEnabled,publicKey:'AQ',matchesSubscription:!!window.__deviceEnabled&&!!args.browserSubscription&&JSON.stringify(args.browserSubscription)===JSON.stringify(window.__serverSubscription)};export const useQueries=requests=>Object.fromEntries(Object.entries(requests).map(([id,{query,args}])=>[id,window.__failServerMatch&&args.browserSubscription?new Error('Server match unavailable'):window.__stallServerDevice&&!args.browserSubscription?undefined:useQuery(query,args)]));export const useMutation=key=>async args=>{window.__calls.push({key,args});if(key==='subscribe'){if(window.__stallSave)return new Promise(resolve=>{window.__finishStalledSave=resolve});if(window.__missingReceipt)return {};if(location.search.includes('fail=1'))throw Error('Unable to save alert settings');window.__deviceEnabled=true;window.__serverSubscription={endpoint:args.endpoint,p256dh:args.p256dh,auth:args.auth};return {enabled:true}}if(key==='disable'){if(window.__stallDisable)return new Promise(resolve=>{window.__finishStalledDisable=resolve});window.__deviceEnabled=false;}};`;
   const bundle = await esbuild.build({
     stdin: { contents: entry, resolveDir: root, loader: 'tsx' }, bundle: true, write: false,
     outdir: path.join(directory, 'out'), platform: 'browser', format: 'iife', jsx: 'automatic',
     loader: { '.css': 'local-css' }, define: { 'process.env.NODE_ENV': '"production"' },
     plugins: [{ name: 'notification-fixture', setup(build) {
-      build.onResolve({ filter: /^convex\/react$/ }, () => ({ path: 'convex/react', namespace: 'fixture' }));
+      build.onResolve({ filter: /^convex\/(react|server)$/ }, args => ({ path: args.path, namespace: 'fixture' }));
       build.onResolve({ filter: /^@cvx\/_generated\/api$/ }, () => ({ path: '@cvx/_generated/api', namespace: 'fixture' }));
-      build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? convexMock : apiMock }));
+      build.onLoad({ filter: /.*/, namespace: 'fixture' }, args => ({ loader: 'js', contents: args.path === 'convex/react' ? convexMock : args.path === 'convex/server' ? 'export const getFunctionName=ref=>ref;' : apiMock }));
     } }]
   });
   server = http.createServer((request, response) => {
@@ -47,7 +47,7 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = path.join(directory, 'chrome');
-  chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
+  chrome = spawn(process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {
     try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; break; }
@@ -60,18 +60,27 @@ async function main() {
   await browser.cmd('Runtime.enable');
   await browser.cmd('Page.addScriptToEvaluateOnNewDocument', { source: `
     const rotated=location.search.includes('rotated=1');
+    window.__stallRegistration=location.search.includes('stall-registration=1');
+    window.__stallSubscription=location.search.includes('stall-subscription=1');
+    window.__stallServerDevice=location.search.includes('stall-server-device=1');
+    window.__failServerMatch=location.search.includes('fail-server-match=1');
+    window.__stallPermission=location.search.includes('stall-permission=1');
+    if(window.__stallPermission){const original=window.setTimeout;window.setTimeout=(run,delay,...args)=>original(run,delay===45000?150:delay,...args);}
+    if (window.__stallRegistration || window.__stallSubscription || window.__stallServerDevice) {
+      const original=window.setTimeout;window.setTimeout=(run,delay,...args)=>original(run,delay===15000?150:delay,...args);
+    }
     window.__deviceEnabled=location.search.includes('mismatch=1')||rotated;window.__serverSubscription=window.__deviceEnabled?{endpoint:'https://fcm.googleapis.com/old',p256dh:'old',auth:'old'}:null;window.__calls=[];window.__events=[];window.__browserSubscription=null;
     if(window.__deviceEnabled)window.__browserSubscription={options:{applicationServerKey:new Uint8Array([rotated?2:1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/current',keys:{p256dh:'new-key',auth:'new-auth'}}),unsubscribe:async()=>{window.__events.push('unsubscribe');window.__browserSubscription=null;return true}};
-    Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>Object.assign(new EventTarget(),{active:{state:'activated'},installing:rotated?{state:'installing'}:null,pushManager:{
-      getSubscription:async()=>{if(window.__failSubscriptionRead){window.__failSubscriptionRead=false;throw Error('Temporary push subscription check failure');}return window.__browserSubscription;},
-      subscribe:async()=>{window.__events.push('subscribe');window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/fcm/send/synthetic',keys:{p256dh:'synthetic-key',auth:'synthetic-auth'}}),unsubscribe:async()=>{window.__browserSubscription=null;return true}};return window.__browserSubscription}
+    Object.defineProperty(navigator,'serviceWorker',{configurable:true,value:{register:async()=>window.__stallRegistration?new Promise(resolve=>{window.__finishStalledRegistration=resolve}):Object.assign(new EventTarget(),{active:{state:'activated'},installing:rotated?{state:'installing'}:null,pushManager:{
+      getSubscription:async()=>{if(window.__stallSubscription)return new Promise(resolve=>{window.__finishStalledSubscription=resolve});if(window.__failSubscriptionRead){window.__failSubscriptionRead=false;throw Error('Temporary push subscription check failure');}return window.__browserSubscription;},
+      subscribe:async()=>{window.__events.push('subscribe');window.__browserSubscription={options:{applicationServerKey:new Uint8Array([1]).buffer},toJSON:()=>({endpoint:'https://fcm.googleapis.com/fcm/send/synthetic',keys:{p256dh:'synthetic-key',auth:'synthetic-auth'}}),unsubscribe:async()=>{if(window.__stallUnsubscribe)return new Promise(resolve=>{window.__finishStalledUnsubscribe=resolve});window.__browserSubscription=null;return true}};return window.__browserSubscription}
     }})}});
     window.PushManager=function(){};window.Notification=function(){};
     window.__notificationPermissionStatus=new EventTarget();
     Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>window.__notificationPermissionStatus}});
     window.__permission=new URLSearchParams(location.search).has('granted')?'granted':'default';
     Object.defineProperty(window.Notification,'permission',{configurable:true,get:()=>window.__permission});
-    window.Notification.requestPermission=async()=>{window.__events.push('permission');window.__permission=location.search.includes('denied')?'denied':'granted';document.dispatchEvent(new Event('visibilitychange'));return window.__permission};
+    window.Notification.requestPermission=async()=>{window.__events.push('permission');if(window.__stallPermission)return new Promise(resolve=>{window.__finishStalledPermission=resolve});window.__permission=location.search.includes('denied')?'denied':'granted';document.dispatchEvent(new Event('visibilitychange'));return window.__permission};
   ` });
 
   async function open(width, query = '') {
@@ -85,7 +94,61 @@ async function main() {
     return layout;
   }
 
+  for (const [parameter, block, finish] of [["stall-registration", "__stallRegistration", "__finishStalledRegistration"],["stall-subscription", "__stallSubscription", "__finishStalledSubscription"]]) {
+    await open(390,`?${parameter}=1`);
+    assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').innerText`),'Retry alerts');
+    assert.match(await browser.evaluate(`document.querySelector('[role=alert]').innerText`),/Could not check this device/);
+    await browser.evaluate(`window[${JSON.stringify(block)}]=false;document.querySelector('button[aria-label*=alerts]').click()`);
+    for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('button[aria-label*=alerts]')?.innerText==='Phone alerts'`);attempt++)await sleep(50);
+    assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').innerText`),'Phone alerts');
+    await browser.evaluate(`window[${JSON.stringify(finish)}](null)`);
+    assert.equal(await browser.evaluate('window.__calls.length'),0,'A status retry does not change subscription settings');
+    assert.equal(await browser.evaluate('window.__events.length'),0,'A status retry does not request browser permission');
+  }
+  for (const [parameter, block] of [["stall-server-device", "__stallServerDevice"],["fail-server-match", "__failServerMatch"]]) {
+    await open(390,`?${parameter}=1&mismatch=1&granted=1`);
+    assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').innerText`),'Retry alerts');
+    await browser.evaluate(`window[${JSON.stringify(block)}]=false;document.querySelector('button[aria-label*=alerts]').click()`);
+    for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('button[aria-label*=alerts]')?.innerText==='Reconnect alerts'`);attempt++)await sleep(50);
+    assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').innerText`),'Reconnect alerts');
+    assert.equal(await browser.evaluate('window.__calls.length'),0,'Server status recovery is read-only');
+    assert.deepEqual(await browser.evaluate('window.__events'),[],'Server status recovery cannot prompt or change an existing device');
+  }
+  await open(390,'?stall-permission=1');
+  await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').click()`);
+  for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('[role=alert]')?.innerText.includes('permission prompt did not respond')`);attempt++)await sleep(50);
+  assert.match(await browser.evaluate(`document.querySelector('[role=alert]')?.innerText`),/permission prompt did not respond/);
+  await browser.evaluate(`window.__finishStalledPermission("granted")`);
+  assert.equal(await browser.evaluate('window.__calls.length'),0,'A late browser permission reply cannot subscribe');
+  await browser.evaluate(`window.__stallPermission=false;document.querySelector('button[aria-label*=alerts]').click()`);
+  for(let attempt=0;attempt<30&&!await browser.evaluate('window.__calls.length');attempt++)await sleep(50);
+  assert.deepEqual(await browser.evaluate('window.__events'),['permission','permission','subscribe'],'A fresh tap can enable alerts cleanly after timeout');
+  await open(390);
+  await browser.evaluate(`window.__stallSave=true;const original=window.setTimeout;window.restoreSaveTimer=()=>{window.setTimeout=original};window.setTimeout=(run,delay,...args)=>original(run,delay===45000?100:delay,...args);document.querySelector('button[aria-label*=alerts]').click()`);
+  for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('[role=alert]')?.innerText.includes('confirm phone alerts')`);attempt++)await sleep(50);
+  assert.match(await browser.evaluate(`document.querySelector('[role=alert]')?.innerText`),/Couldn’t confirm phone alerts/);
+  await browser.evaluate(`window.__finishStalledSave({enabled:true});window.__stallSave=false;window.__missingReceipt=true;document.querySelector('button[aria-label*=alerts]').click()`);await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','A late or missing receipt cannot show enabled phone alerts');
+  await browser.evaluate(`window.__missingReceipt=false;window.restoreSaveTimer();document.querySelector('button[aria-label*=alerts]').click()`);await sleep(50);
+  const savedDeviceCalls=await browser.evaluate('window.__calls');
+  assert.equal(savedDeviceCalls.length,3);
+  assert(savedDeviceCalls.every(call=>JSON.stringify(call)===JSON.stringify(savedDeviceCalls[0])),'Reconnect uses the same browser subscription and device');
+  assert.deepEqual(await browser.evaluate('window.__events'),['permission','subscribe']);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'true');
   await open(320);
+  const setOffline = offline => browser.evaluate(`Object.defineProperty(navigator,'onLine',{configurable:true,value:${!offline}});window.dispatchEvent(new Event('${offline?'offline':'online'}'))`);
+  const alertButton = 'document.querySelector("button[aria-label*=alerts]")';
+  await setOffline(true);
+  for(let attempt=0;attempt<30&&!await browser.evaluate(`${alertButton}.disabled`);attempt++)await sleep(30);
+  assert.equal(await browser.evaluate(`${alertButton}.disabled`),true);
+  assert.match(await browser.evaluate('document.body.innerText'),/Reconnect to change phone alerts/);
+  await browser.evaluate(`${alertButton}.dispatchEvent(new MouseEvent('click',{bubbles:true}))`);
+  assert.deepEqual(await browser.evaluate('window.__events'),[]);
+  assert.deepEqual(await browser.evaluate('window.__calls'),[]);
+  await setOffline(false);
+  for(let attempt=0;attempt<30&&await browser.evaluate(`${alertButton}.disabled`);attempt++)await sleep(30);
+  assert.equal(await browser.evaluate(`${alertButton}.disabled`),false);
+  assert.deepEqual(await browser.evaluate('window.__events'),[],'Reconnecting does not open the permission prompt');
   await browser.evaluate('document.querySelector("button[aria-label*=alerts]").click()');
   for (let attempt = 0; attempt < 100 && !await browser.evaluate("window.__calls.some(call=>call.key==='subscribe')"); attempt++) await sleep(50);
   assert.deepEqual(await browser.evaluate('window.__events'), ['permission', 'subscribe'], 'A first tap requests browser permission before creating the push subscription');
@@ -96,6 +159,19 @@ async function main() {
   assert.equal(await browser.evaluate('document.querySelector("button[aria-label*=alerts]")?.innerText'), 'Phone alerts on');
   assert.equal(await browser.evaluate('!!document.querySelector("[role=alert]")'), false, 'A valid VAPID subscription does not leave a stale error in the phone control');
   fs.writeFileSync('/tmp/dbc-owner-notification-permission-320.png', Buffer.from((await browser.cmd('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await browser.evaluate(`const original=window.setTimeout;window.restoreDisableTimer=()=>{window.setTimeout=original};window.setTimeout=(run,delay,...args)=>original(run,delay===45000?100:delay,...args);window.__stallDisable=true;document.querySelector('button[aria-label*=alerts]').click()`);
+  for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('[role=alert]')?.innerText.includes('were turned off')`);attempt++)await sleep(50);
+  assert.match(await browser.evaluate(`document.querySelector('[role=alert]')?.innerText`),/Couldn’t confirm that phone alerts were turned off/);
+  assert.equal(await browser.evaluate('!!window.__browserSubscription'),true,'A server timeout does not unsubscribe the active browser');
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'true');
+  await browser.evaluate(`window.__finishStalledDisable();window.__stallDisable=false;window.__stallUnsubscribe=true;document.querySelector('button[aria-label*=alerts]').click()`);
+  for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('[role=alert]')?.innerText.includes('browser subscription could not be removed')`);attempt++)await sleep(50);
+  assert.match(await browser.evaluate(`document.querySelector('[role=alert]')?.innerText`),/Phone alerts are off for this device/);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','A failed browser cleanup does not reverse the confirmed server disable');
+  await browser.evaluate(`window.__stallUnsubscribe=false;window.__finishStalledUnsubscribe(false);window.restoreDisableTimer();document.querySelector('button[aria-label*=alerts]').click()`);
+  for(let attempt=0;attempt<30&&!await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++)await sleep(50);
+  assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'true','A late cleanup reply does not affect a fresh enable');
+  assert.deepEqual(await browser.evaluate('window.__events'),['permission','subscribe'],'A fresh enable reuses the already permitted subscription');
   await browser.evaluate(`window.__failSubscriptionRead=true;document.dispatchEvent(new Event('visibilitychange'))`);
   for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
   const afterFailure=await browser.evaluate(`({label:document.querySelector('button[aria-label*=alerts]').innerText,warning:document.querySelector('[role=alert]')?.innerText??null})`);
@@ -123,7 +199,7 @@ async function main() {
   await browser.evaluate(`window.__permission='granted';window.__notificationPermissionStatus.dispatchEvent(new Event('change'))`);
   for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')!=='true'`);attempt++) await sleep(50);
   assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'true','Changing permission on a visible page restores the previously matched device');
-  assert.deepEqual(await browser.evaluate(`window.__calls.map(call=>call.key)`),['subscribe'],'Passive browser checks do not change any server setting');
+  assert.deepEqual(await browser.evaluate(`window.__calls.map(call=>call.key)`),['subscribe','disable','disable','subscribe'],'Passive browser checks do not change any server setting beyond the prior explicit actions');
   await browser.evaluate(`window.__retainedSubscription=window.__browserSubscription;window.__browserSubscription=null;document.dispatchEvent(new Event('visibilitychange'))`);
   for (let attempt=0;attempt<30&&await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')==='true'`);attempt++) await sleep(50);
   assert.equal(await browser.evaluate(`document.querySelector('button[aria-label*=alerts]').getAttribute('aria-pressed')`),'false','Returning to admin exposes a lost subscription even while permission remains granted');

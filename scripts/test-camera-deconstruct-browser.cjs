@@ -1,12 +1,23 @@
-const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http'), assert = require('node:assert/strict');
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http'), assert = require('node:assert/strict'), {spawn} = require('node:child_process');
 const root = path.resolve(__dirname, '..'), source = fs.readFileSync(root + '/scripts/test-membership-browser.cjs', 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-camera-'));
+  const chromeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-camera-chrome-'));
+  const cssPath = path.join(root, 'src/app/globals.css');
+  const css = await require('postcss')([require('@tailwindcss/postcss')({base:root})]).process(fs.readFileSync(cssPath, 'utf8'), {from:cssPath});
   await require('esbuild').build({entryPoints:[root + '/scripts/fixtures/camera-deconstruct.tsx'],outfile:dir + '/fixture.js',bundle:true,platform:'browser',format:'iife',jsx:'automatic',define:{'process.env.NODE_ENV':'"production"'}});
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"><link rel="stylesheet" href="/fonts.css"><style>html{scroll-behavior:auto}body{margin:0;background:#050507;color:white;--font-inter:Inter;--font-grotesk:"Space Grotesk";--font-anton:Anton;--font-instrument:"Instrument Serif";--font-jbmono:"JetBrains Mono"}header{position:sticky;top:0;z-index:40;height:93px;background:#050507;border-bottom:1px solid rgba(255,255,255,.1)}[data-deconstruct-track]>[data-deconstruct-stage]{position:sticky;top:93px;height:calc(100vh - 93px);overflow:hidden}video{width:100%;height:100%;object-fit:contain}</style></head><body><header></header><div id="root"></div><script src="/fixture.js"></script></body></html>';
   const server = http.createServer((req,res) => {
     if (req.url === '/fixture.js') { res.setHeader('Content-Type','text/javascript'); return res.end(fs.readFileSync(dir + '/fixture.js')); }
+    if (req.url === '/fixture.css') { res.setHeader('Content-Type','text/css'); return res.end(css.css); }
+    if (req.url === '/fonts.css') { res.setHeader('Content-Type','text/css'); return fs.createReadStream(root + '/src/app/fonts.css').pipe(res); }
+    if (req.url.startsWith('/fonts/')) {
+      const file = path.join(root, 'public', req.url.replace(/^\//, ''));
+      if (!file.startsWith(path.join(root, 'public/fonts') + path.sep) || !fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+      res.setHeader('Content-Type','font/woff2'); return fs.createReadStream(file).pipe(res);
+    }
     if (req.url === '/arri-deconstruct.mp4') {
       const file = root + '/public/arri-deconstruct.mp4', size = fs.statSync(file).size;
       const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
@@ -15,11 +26,18 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
       return fs.createReadStream(file,{start,end}).pipe(res);
     }
     if (req.url === '/arri-deconstruct-poster.jpg') { res.setHeader('Content-Type','image/jpeg'); return fs.createReadStream(root + '/public/arri-deconstruct-poster.jpg').pipe(res); }
-    res.setHeader('Content-Type','text/html'); res.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#050507;color:white}header{height:93px}[data-deconstruct-track]>[data-deconstruct-stage]{position:sticky;top:93px;height:calc(100vh - 93px);overflow:hidden}video{width:100%;height:100%;object-fit:contain}</style></head><body><header></header><div id="root"></div><script src="/fixture.js"></script></body></html>');
+    res.setHeader('Content-Type','text/html'); res.end(html);
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${chromeDir}`,'about:blank'], {stdio:'ignore'});
   let browser;
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
+  async function removeWithRetry(directory) {
+    for (let attempt=0;attempt<8;attempt++) {
+      try { fs.rmSync(directory,{recursive:true,force:true}); return; }
+      catch(error) { if (!['ENOTEMPTY','EBUSY','EPERM'].includes(error?.code)||attempt===7) throw error; await wait(150*(attempt+1)); }
+    }
+  }
   const navigateToFreshDocument = async url => {
     const previousTimeOrigin = await browser.evaluate('performance.timeOrigin');
     await browser.cmd('Page.navigate',{url});
@@ -62,6 +80,13 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     return browser.evaluate('(() => {const video=document.querySelector("video");return {readyState:video.readyState,seeking:video.seeking,currentTime:video.currentTime,paused:video.paused}})()');
   };
   try {
+    let port;
+    for (let attempt=0;attempt<100;attempt++) {
+      try { port=fs.readFileSync(path.join(chromeDir,'DevToolsActivePort'),'utf8').split('\n')[0]; break; }
+      catch { await wait(100); }
+    }
+    assert(port, 'Chrome starts for the local camera deconstruction fixture');
+    process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     browser = await connect('about:blank'); await browser.cmd('Page.enable'); await browser.cmd('Runtime.enable');
     for (const width of [390,768,1280]) {
       const touch = width <= 768;
@@ -100,6 +125,11 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
         const frame = await sampleFrame();
         assert(!frame.seeking && frame.readyState >= 2, `A decoded frame is available at progress ${progress} on ${width}px`);
         assert(frame.currentTime + 0.08 >= lastTime, `Video time does not restart or reverse while scrolling down at ${width}px`);
+        if (progress === 0.25 || progress === 0.5) {
+          const captionOpacity = await browser.evaluate('Number(getComputedStyle(document.querySelector("[data-deconstruct-track] [style*=opacity]")).opacity)');
+          if (progress === 0.25) assert(captionOpacity < 0.1, `The caption stays out of the way before the camera reveal at ${width}px: ${captionOpacity}`);
+          if (progress === 0.5) assert(captionOpacity > 0.85, `The caption reaches readable contrast during the reveal at ${width}px: ${captionOpacity}`);
+        }
         lastTime = frame.currentTime; hashes.push(frame.hash);
         if (frame.droppedFrames !== null) frameMetrics.push(frame.droppedFrames);
         if (progress === 0.5 || progress === 1) {
@@ -136,7 +166,9 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     const reducedShot=await browser.cmd('Page.captureScreenshot',{format:'png'}); fs.writeFileSync('/tmp/dbc-camera-deconstruct-reduced-390.png',Buffer.from(reducedShot.data,'base64'));
     console.log('PASS camera timeline at 390/768/1280px and reduced-motion poster behavior.');
   } finally {
-    if (browser) {browser.close();await fetch((process.env.DBC_CDP_URL || 'http://localhost:9224') + '/json/close/' + browser.tabId).catch(()=>{});}
+    browser?.close();
+    chrome.kill('SIGTERM');
     server.closeAllConnections(); await new Promise(resolve=>server.close(resolve)); fs.rmSync(dir,{recursive:true,force:true});
+    await removeWithRetry(chromeDir);
   }
 })().catch(error=>{console.error(error);process.exitCode=1});

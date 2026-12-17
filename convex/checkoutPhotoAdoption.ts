@@ -8,11 +8,12 @@ import { checkoutPhotoRetentionDeadline } from "./lib/checkoutPhotoRetention";
 
 async function eligiblePhotoForAccount(ctx: any, account: any, bookingId: any) {
   if (!account || account.blockedAt != null || !hasVerifiedRentalEmail(account)) return null;
+  const email = account.email.trim().toLowerCase();
   const booking = await ctx.db.get(bookingId);
-  if (!booking || !belongsToRentalAccount(booking, account) || !hasValidPaidCheckoutTimestamp(booking) || !booking.stripeCheckoutSessionId || !["paid", "no_payment_required"].includes(booking.checkoutPaymentStatus) || booking.paidCheckoutRecipientEmail !== account.email || booking.guestEmail?.trim().toLowerCase() !== account.email) return null;
+  if (!booking || !belongsToRentalAccount(booking, account) || !hasValidPaidCheckoutTimestamp(booking) || !booking.stripeCheckoutSessionId || !["paid", "no_payment_required"].includes(booking.checkoutPaymentStatus) || booking.paidCheckoutRecipientEmail !== email || booking.guestEmail?.trim().toLowerCase() !== email) return null;
   if (!Number.isSafeInteger(booking.checkoutExpectedAmountPence) || !Number.isSafeInteger(booking.checkoutPaymentAmountPence) || booking.checkoutExpectedAmountPence !== booking.checkoutPaymentAmountPence || booking.checkoutPaymentCurrency?.toUpperCase() !== (booking.currency ?? "GBP").toUpperCase() || (booking.checkoutPaymentStatus === "paid" && (!booking.stripePaymentIntentId || booking.checkoutPaymentAmountPence <= 0)) || (booking.checkoutPaymentStatus === "no_payment_required" && (booking.checkoutPaymentAmountPence !== 0 || booking.stripePaymentIntentId))) return null;
   const photo = await ctx.db.query("checkout_profile_photos").withIndex("by_booking", (query: any) => query.eq("bookingId", bookingId)).unique();
-  if (!photo || photo.email !== account.email || !photo.contentType || !photo.size) return null;
+  if (!photo || photo.email !== email || !photo.contentType || !photo.size) return null;
   const deadline = await checkoutPhotoRetentionDeadline(ctx, photo, booking);
   if (deadline !== undefined && deadline <= Date.now()) return null;
   const metadata = await ctx.db.system.get(photo.storageId);
@@ -31,7 +32,7 @@ async function hasExistingOwnedPhoto(ctx: any, account: any) {
 export async function adoptCheckoutPhotoAfterOwnership(ctx: any, accountId: any, bookingId: any) {
   const account = await ctx.db.get(accountId);
   const booking = await ctx.db.get(bookingId);
-  if (!booking || booking.checkoutPhotoAutoAdopt !== true) return false;
+  if (!booking || booking.checkoutPhotoAutoAdopt !== true || booking.checkoutPhotoProfileConsent !== true) return false;
   if (booking.checkoutPhotoExpectedAvatarRevision !== undefined && booking.checkoutPhotoExpectedAvatarRevision !== (account?.avatarUploadRevision ?? 0)) return false;
   const found = await eligiblePhotoForAccount(ctx, account, bookingId);
   if (!found || await hasExistingOwnedPhoto(ctx, account)) return false;

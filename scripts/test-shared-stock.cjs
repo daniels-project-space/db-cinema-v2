@@ -16,6 +16,20 @@ const apply=s=>sync.applySharedStock.handler(ctx,{snapshot:s}),cart=async(items=
  const freshSame={...s,checkedAt:stamp+(++tick)};assert.equal((await apply(freshSame)).alreadyApplied,true);assert.equal(JSON.stringify(tables.get('reservations')),rows,'Newer identical live receipt advances freshness without reservation churn');
  assert.equal(JSON.parse((await db.query('rmv2_sync_state').withIndex('by_key',q=>q.eq('key','shared-stock-v1')).first()).cursor).checkedAt,freshSame.checkedAt);
  await assert.rejects(apply({...s,checkedAt:s.checkedAt-1}),/Stale/);await assert.rejects(apply({...freshSame,units:s.units.map(u=>({...u,windows:[]}))}),/Conflicting/);assert.equal(JSON.stringify(tables.get('reservations')),rows,'Old/conflicting responses cannot free current occupancy');
+ const stockState=await db.query('rmv2_sync_state').withIndex('by_key',q=>q.eq('key','shared-stock-v1')).first();
+ const priorCursor=JSON.parse(stockState.cursor);
+ await db.patch(stockState._id,{cursor:JSON.stringify({...priorCursor,fingerprint:JSON.stringify({version:freshSame.version,turnaroundBufferMinutes:freshSame.turnaroundBufferMinutes,units:freshSame.units})})});
+ const reordered={...freshSame,units:[...freshSame.units].reverse()};
+ assert.equal((await apply(reordered)).alreadyApplied,true,'The same Manager receipt is idempotent even when physical pools arrive in another order');
+ const newerReordered={...reordered,checkedAt:stamp+(++tick)};
+ assert.equal((await apply(newerReordered)).alreadyApplied,true,'A newer receipt with reordered identical pools refreshes stock without writes to reservations');
+ assert.equal(JSON.stringify(tables.get('reservations')),rows);
+ const mirroredReservation=(await db.query('reservations').collect()).find(row=>row.source==='hygglo');
+ await db.patch(mirroredReservation._id,{bookingId:booking._id});
+ const repaired=await apply(newerReordered);
+ assert.equal(repaired.mirrored,1,'A matching Manager receipt repairs a mirror row incorrectly linked to a local booking');
+ const repairedReservation=(await db.query('reservations').collect()).find(row=>row.source==='hygglo');
+ assert.equal(repairedReservation.bookingId,undefined,'An external occupied window cannot be excluded as a website booking’s own stock');
  // Non-overlapping hires during one day use their peak, not their sum.
  await apply(snapshot([{start:start+3600000,end:start+7200000,qty:1},{start:start+10800000,end:start+14400000,qty:1}]));assert.equal((await availability.forListing.handler(ctx,{listingId:source._id,start,end:start})).available,1);assert.equal((await cart())[source._id].ok,true);assert.equal((await cart([{listingId:source._id,start,end:start},{listingId:source._id,start,end:start}]))[source._id].ok,false);
  // Midnight release and a buffer crossing midnight are distinct.
@@ -27,6 +41,20 @@ const apply=s=>sync.applySharedStock.handler(ctx,{snapshot:s}),cart=async(items=
 
  await apply(snapshot([],0));assert.equal((await cart())[source._id].ok,false);
  const waiting=snapshot([]);waiting.units.push({masterItemId:'later',active:true,quantityOwned:1,windows:[{start,end:start+day,qty:1}]});await apply(waiting);await sync.applyCatalog.handler(ctx,{items:[catalogue(20,'later-listing',99)]});const later=await db.query('listings').withIndex('by_slug',q=>q.eq('slug','later-listing')).first();const newUnit=await db.get(later.components[0].inventoryUnitId);assert.equal(newUnit.quantityOwned,0,'A new mapping awaits verified shared capacity');assert.equal(newUnit.active,false);await apply(waiting);assert.equal(newUnit.quantityOwned,1,'A cached receipt must populate a newly mapped physical pool');assert.equal((await availability.forListing.handler(ctx,{listingId:later._id,start:start+day,end:start+day})).available,1);assert.equal((await availability.forListing.handler(ctx,{listingId:later._id,start,end:start})).available,0,'Cached receipt repairs its exact occupancy as well');
+ const unmapped=put('inventory_units',{sku:'mi-discovered',name:'Legacy camera awaiting mapping',active:true,quantityOwned:7});
+ const beforeMapping=snapshot([]);beforeMapping.units.push({masterItemId:'discovered',active:true,quantityOwned:1,windows:[{start,end:start+day,qty:1}]});
+ await apply(beforeMapping);
+ const sourceCatalogue=catalogue(30,'mapped-legacy-camera',99);
+ sourceCatalogue.stockComponents[0].masterItemId='discovered';
+ await sync.applyCatalog.handler(ctx,{items:[sourceCatalogue]});
+ const mapped=await db.query('listings').withIndex('by_slug',q=>q.eq('slug','mapped-legacy-camera')).first();
+ assert.equal(mapped.components[0].inventoryUnitId,unmapped._id,'Matching legacy SKUs reuse their physical record');
+ assert.equal((await availability.forListing.handler(ctx,{listingId:mapped._id,start,end:start})).available,0,'A newly mapped legacy SKU cannot lend its unverified seven units before the Manager receipt is reconciled');
+ assert.equal(await sync.sharedStockSyncFreshness.handler(ctx,{maxAgeMs:300000}),null,'A new physical mapping must invalidate the cached shortcut so the next cart refresh actually reconciles it');
+ await apply(beforeMapping);
+ assert.equal((await availability.forListing.handler(ctx,{listingId:mapped._id,start,end:start})).available,0,'Reconciliation restores the bound one-unit capacity and its occupied dates');
+ assert.equal((await availability.forListing.handler(ctx,{listingId:mapped._id,start:start+day,end:start+day})).available,1);
+ assert(await sync.sharedStockSyncFreshness.handler(ctx,{maxAgeMs:300000}),'The receipt makes the newly mapped inventory reusable again');
  const before=JSON.stringify([...tables]);for(const mutate of [s=>({...s,version:0}),s=>({...s,checkedAt:NaN}),s=>({...s,units:[...s.units,s.units[0]]}),s=>({...s,units:[{...s.units[0],quantityOwned:-1}]}),s=>({...s,units:[{...s.units[0],active:false}]}),s=>({...s,units:[{...s.units[0],windows:[{start,end:start,qty:1}]}]}),s=>({...s,units:[{...s.units[0],windows:[{start,end:start+day,qty:1},{start,end:start+day,qty:1}]}]})])await assert.rejects(apply(mutate(snapshot([]))),/Invalid shared/);assert.equal(JSON.stringify([...tables]),before,'Bad batches do not partially free stock or alter capacity');
  put('inventory_units',{...body,_id:'duplicate-body-pool'});const duplicateBefore=JSON.stringify([...tables]);await assert.rejects(apply(snapshot([])),/not unique/);assert.equal(JSON.stringify([...tables]),duplicateBefore,'Ambiguous physical pools reject before releasing any source holds');
  console.log('PASS actual shared stock sync/cart/replacements/holds: atomic canonical capacity and occupancy, website-ledger preservation, exact replay and cached mapping repair, stale/conflicting receipt rejection, slower-catalogue capacity protection, disjoint peak, midnight/cross-midnight buffers, exact reductions/deleted masters/zero, ambiguous pools and whole-batch validation. Synthetic source/database; no provider writes.');

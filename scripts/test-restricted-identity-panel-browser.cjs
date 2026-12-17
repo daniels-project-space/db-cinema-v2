@@ -14,7 +14,7 @@ const fixture = `import React from 'react';import{createRoot}from'react-dom/clie
 const mocks = { name: "restricted-panel-fixture", setup(build) {
   build.onResolve({ filter: /^(convex\/react|@cvx\/_generated\/api)$/ }, args => ({ path: args.path, namespace: "fixture" }));
   build.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ contents: args.path === "convex/react"
-    ? `export function useQuery(name){return name==='attention'?[{id:'job-1',bookingId:'booking-12345678',attempts:1}]:[{id:'job-2',accountId:'account-98765432',attempts:3}]};export function useMutation(name){return async args=>{window.__calls.push({name,args});if(window.__reject)throw Error('fixture')}};`
+    ? `export function useQuery(name){return name==='attention'?[{id:'job-1',generation:7,bookingId:'booking-12345678',renterName:'Jordan Blake',attempts:1}]:[{id:'job-2',generation:8,accountId:'account-98765432',accountName:'Restricted renter',attempts:3}]};export function useMutation(name){return async args=>{window.__calls.push({name,args});if(window.__reject)throw Error('fixture');if(window.__stall)return new Promise(resolve=>{window.__finishRetry=resolve})}};`
     : `export const api={restrictedIdentityAlerts:{attention:'attention',recheckAttention:'recheckAttention',retry:'retry',retryRecheck:'retryRecheck'}};`, loader: "js" }));
 } };
 
@@ -31,16 +31,29 @@ const mocks = { name: "restricted-panel-fixture", setup(build) {
     let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(path.join(directory,"DevToolsActivePort"),"utf8").split("\n")[0];break;}catch{await wait(100);}}
     assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd("Page.enable");await client.cmd("Runtime.enable");
     await client.cmd("Emulation.setDeviceMetricsOverride",{width:1100,height:650,deviceScaleFactor:1,mobile:false});await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/`});
-    for(let attempt=0;attempt<50&&!await client.evaluate('!!document.querySelector("section[aria-label]")');attempt++)await wait(100);
-    assert.match(await client.evaluate('document.querySelector("section").innerText'),/2 pending/);
-    assert.match(await client.evaluate('document.querySelector("section").innerText'),/Verification was not stopped/);
+    for(let attempt=0;attempt<50&&!await client.evaluate('!!document.querySelector("details[aria-label=\\"Identity check delivery failures\\"]")');attempt++)await wait(100);
+    const summaryText = await client.evaluate('document.querySelector("details[aria-label=\\"Identity check delivery failures\\"] summary").innerText');
+    assert.match(summaryText,/Identity check/);assert.match(summaryText,/2/);assert.match(summaryText,/Scan did not complete/);
+    await client.evaluate('document.querySelector("details[aria-label=\\"Identity check delivery failures\\"] summary").click()');
+    assert.match(await client.evaluate('document.querySelector("details[aria-label=\\"Identity check delivery failures\\"]").innerText'),/Jordan Blake · DBC-12345678/);
+    assert.match(await client.evaluate('document.querySelector("details[aria-label=\\"Identity check delivery failures\\"]").innerText'),/Restricted renter · restricted account/);
+    assert.match(await client.evaluate('document.querySelector("details[aria-label=\\"Identity check delivery failures\\"]").innerText'),/Upcoming-rental scan could not complete after 3 attempts/);
     assert.equal(await client.evaluate('Array.from(document.querySelectorAll("button")).every(button=>button.type==="button" && button.textContent.trim())'),true);
     const shot=await client.cmd("Page.captureScreenshot",{format:"png"});fs.writeFileSync("/tmp/dbc-identity-alerts-desktop.png",Buffer.from(shot.data,"base64"));
     await client.evaluate('Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="Open rental").click()');
     assert.equal(await client.evaluate("window.__opened"),"booking-12345678");
-    await client.evaluate('window.__reject=true;Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="Retry check").click()');await wait(50);
+    await client.evaluate('window.__reject=true;Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="Retry identity scan").click()');await wait(50);
     assert.match(await client.evaluate('document.querySelector("[role=alert]")?.textContent'),/could not be retried/);
     assert.equal(await client.evaluate("window.__calls[0].name"),"retry");
+    assert.deepEqual(await client.evaluate("window.__calls[0].args"),{token:"fixture-admin",id:"job-1",generation:7});
+    await client.evaluate(`window.__reject=false;window.__stall=true;const original=window.setTimeout;window.setTimeout=(run,delay,...args)=>original(run,delay===45000?100:delay,...args);const button=[...document.querySelectorAll("button")].find(node=>node.textContent==="Retry account scan");button.click();button.click();`);
+    for(let attempt=0;attempt<30&&!await client.evaluate(`document.querySelector("[role=alert]")?.textContent.includes("Still waiting")`);attempt++)await wait(30);
+    assert.deepEqual(await client.evaluate("window.__calls[1]"),{name:"retryRecheck",args:{token:"fixture-admin",id:"job-2",generation:8}},"A double click sends one generation-bound request");
+    assert.equal(await client.evaluate("window.__calls.length"),2);
+    assert.match(await client.evaluate('document.querySelector("[role=alert]")?.textContent'),/Still waiting/);
+    await client.evaluate(`window.__stall=false;window.__finishRetry();[...document.querySelectorAll("button")].find(node=>node.textContent==="Retry account scan").click();`);
+    assert.deepEqual(await client.evaluate("window.__calls[2]"),{name:"retryRecheck",args:{token:"fixture-admin",id:"job-2",generation:8}},"Retry preserves the same incident generation");
+
     await client.cmd("Emulation.setDeviceMetricsOverride",{width:375,height:812,deviceScaleFactor:1,mobile:true});await wait(100);
     assert.equal(await client.evaluate('document.documentElement.scrollWidth<=innerWidth'),true,"The panel does not overflow on mobile");
     assert.equal(await client.evaluate('Array.from(document.querySelectorAll("button")).every(button=>{const box=button.getBoundingClientRect();return box.width>=44&&box.height>=44})'),true,"All actions have at least 44 × 44 pixel touch targets");

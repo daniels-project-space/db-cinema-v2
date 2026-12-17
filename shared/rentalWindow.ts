@@ -18,6 +18,13 @@ export const RENTAL_TIME_SLOTS = HOURS_WINDOWS.flatMap(({ opens, closes }) => {
   return out;
 });
 
+/** Keep an already-selected valid clock alongside the standard hourly choices. */
+export function rentalTimeOptions(selected?: string | null) {
+  return selected && isAllowedReturnTime(selected) && !RENTAL_TIME_SLOTS.includes(selected)
+    ? [...RENTAL_TIME_SLOTS, selected].sort()
+    : RENTAL_TIME_SLOTS;
+}
+
 const london = new Intl.DateTimeFormat("en-GB", {timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 function parts(at:number) {
  const p=Object.fromEntries(london.formatToParts(new Date(at)).map(x=>[x.type,Number(x.value)]));
@@ -37,6 +44,29 @@ export function londonRentalInstant(day:number,time:string):number {
  if(matches.length!==1)throw Error("This London time is ambiguous or does not exist. Choose another time.");
  return matches[0];
 }
+export type ScheduledReturnEstimate = { source: "scheduled_return"; scheduledAt: number };
+/**
+ * Return one auditable estimate only when every booked line has the same
+ * exact London return slot. A mixed or date-only schedule cannot safely be
+ * represented as one physical return time.
+ */
+export function scheduledReturnEstimateAt(booking: {
+  lineItems?: { end: number; returnTime?: string | null }[];
+  returnTime?: string | null;
+}): ScheduledReturnEstimate | null {
+  if (!Array.isArray(booking.lineItems) || booking.lineItems.length === 0) return null;
+  try {
+    const scheduled = booking.lineItems.map(line => {
+      const time = line.returnTime === undefined ? booking.returnTime : line.returnTime;
+      if (typeof time !== "string") throw Error("A precise return slot is not recorded for every item.");
+      return londonRentalInstant(line.end, time);
+    });
+    if (scheduled.some(at => at !== scheduled[0])) return null;
+    return { source: "scheduled_return", scheduledAt: scheduled[0] };
+  } catch {
+    return null;
+  }
+}
 export function verificationPickupInstants(booking: {lineItems?: {start:number;pickupTime?:string|null}[];pickupTime?:string|null}): number[] | null {
  if(!Array.isArray(booking.lineItems)||!booking.lineItems.length)return null;
  try{return booking.lineItems.map(line=>{
@@ -46,6 +76,16 @@ export function verificationPickupInstants(booking: {lineItems?: {start:number;p
  });}catch{return null;}
 }
 export type RentalWindowInput={start:number;end:number;pickupTime?:string|null;returnTime?:string|null};
+
+/** Date-only rentals may carry absent, null, or empty legacy time fields. */
+export function sameRentalSchedule<T extends number | string>(
+  first: { start: T; end: T; pickupTime?: string | null; returnTime?: string | null },
+  second: { start: T; end: T; pickupTime?: string | null; returnTime?: string | null },
+): boolean {
+  return first.start === second.start && first.end === second.end &&
+    (first.pickupTime || null) === (second.pickupTime || null) &&
+    (first.returnTime || null) === (second.returnTime || null);
+}
 export function rentalWindow(input:RentalWindowInput, precise=true, resolveInstant=londonRentalInstant):{start:number;end:number;endExclusive:true} {
  const first=dateLabel(input.start),last=dateLabel(input.end);
  if(last<first||last-first>365*STOCK_DAY)throw Error("Invalid rental date range");
@@ -60,4 +100,15 @@ export function rentalWindow(input:RentalWindowInput, precise=true, resolveInsta
 }
 export function bookingStockLines<T extends RentalWindowInput>(booking:{lineItems:T[];pickupTime?:string|null;returnTime?:string|null}):T[] {
  return booking.lineItems.map(line=>({...line,pickupTime:line.pickupTime===undefined?booking.pickupTime:line.pickupTime,returnTime:line.returnTime===undefined?booking.returnTime:line.returnTime}));
+}
+
+export function rentalReturnRecord(booking: {
+  status: string;
+  actualReturnedAt?: number | null;
+  returnDecision?: { actualReturnedAt?: number; returnTimeEstimate?: { scheduledAt: number } } | null;
+}, now = Date.now()) {
+  if (booking.status !== "returned") return null;
+  const at = booking.actualReturnedAt ?? booking.returnDecision?.actualReturnedAt;
+  if (typeof at !== "number" || !Number.isSafeInteger(at) || at <= 0 || at > now) return null;
+  return { at, estimated: booking.returnDecision?.returnTimeEstimate?.scheduledAt === at };
 }

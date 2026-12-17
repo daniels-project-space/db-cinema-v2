@@ -37,6 +37,41 @@ const messages=()=>tables.get('messages')??[];
   clock=original.dueAt;await reminders.deliver.handler(ctx,{reminderId:original._id});
   await reminders.deliver.handler(ctx,{reminderId:original._id});
   assert.equal(messages().filter(message=>message.bookingId===rental._id).length,1,'A→B→A sends the original occurrence exactly once');
+  const incomplete = put('bookings',{...base,_id:'incomplete-split-pickup',
+    pickupTime:'10:00',
+    lineItems:[
+      {...base.lineItems[0], pickupTime:undefined},
+      {...base.lineItems[0], listingId:'undated-lens', title:'Undated lens', pickupTime:null},
+    ]});
+  clock=pickup-7200000;
+  await reminders.scheduleRentalChatReminders(ctx,incomplete);
+  const incompletePickup=rows().find(row=>row.bookingId===incomplete._id&&row.kind==='pickup');
+  assert(incompletePickup,'the valid camera pickup is scheduled independently');
+  clock=incompletePickup.dueAt;
+  await reminders.deliver.handler(ctx,{reminderId:incompletePickup._id});
+  const scopedMessages=messages().filter(message=>message.bookingId===incomplete._id);
+  assert.equal(scopedMessages.length,1,'a separate item missing pickup details does not suppress the scheduled camera reminder');
+  assert.match(scopedMessages[0].text,/Private camera/);
+  assert.doesNotMatch(scopedMessages[0].text,/Undated lens/);
+  assert.equal((tables.get('admin_notifications')??[]).filter(row=>row.bookingId===incomplete._id&&row.kind==='reminder_failure').length,1,'the missing line still needs staff attention');
+  const missingReturn = put('bookings',{...base,_id:'missing-return-time',
+    lineItems:[{...base.lineItems[0],returnTime:null}]});
+  clock=pickup-7200000;
+  await reminders.scheduleRentalChatReminders(ctx,missingReturn);
+  const pickupOnly=rows().filter(row=>row.bookingId===missingReturn._id);
+  assert.deepEqual(pickupOnly.map(row=>row.kind),['pickup'],'a confirmed pickup still schedules when its return time is missing');
+  clock=pickupOnly[0].dueAt;
+  await reminders.deliver.handler(ctx,{reminderId:pickupOnly[0]._id});
+  assert.equal(pickupOnly[0].state,'sent');
+  assert.equal((tables.get('admin_notifications')??[]).filter(row=>row.bookingId===missingReturn._id&&row.kind==='reminder_failure').length,1);
+  await db.patch(missingReturn._id,{lineItems:base.lineItems});
+  await reminders.scheduleRentalChatReminders(ctx,missingReturn);
+  const completedSchedule=rows().filter(row=>row.bookingId===missingReturn._id);
+  assert(completedSchedule.some(row=>row.kind==='halfway')&&completedSchedule.some(row=>row.kind==='return'));
+  const revisedPickup=completedSchedule.find(row=>row.kind==='pickup'&&row._id!==pickupOnly[0]._id);
+  assert(revisedPickup,'adding a return time revises the pickup plan fingerprint');
+  await reminders.deliver.handler(ctx,{reminderId:revisedPickup._id});
+  assert.equal(messages().filter(message=>message.bookingId===missingReturn._id).length,1,'repairing return details does not repeat the pickup reminder');
   const gap=put('bookings',{...base,_id:'staggered-gap-rental',status:'active',pickedUpAt:pickup,
     lineItems:[{...base.lineItems[0],end:day,returnTime:'12:00'}, {...base.lineItems[0],listingId:'later-lens',title:'Later lens',start:day+2*86400000,end:day+2*86400000,returnTime:'12:00'}]});
   clock=pickup-7200000;await reminders.scheduleRentalChatReminders(ctx,gap);

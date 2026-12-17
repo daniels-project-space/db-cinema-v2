@@ -2,9 +2,25 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "convex/react";
 import { api } from "@cvx/_generated/api";
+import { withActionDeadline } from "@/lib/withActionDeadline";
 
 export const GUEST_CHAT_HANDOFF_KEY = "dbc_guest_chat_handoff_v1";
 type Handoff = { requestId: string; transcript: string };
+
+function readGuestHandoff(): Handoff | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(GUEST_CHAT_HANDOFF_KEY) || "null");
+    if (typeof saved?.requestId === "string" && /^guest_[a-zA-Z0-9_-]{16,80}$/.test(saved.requestId) &&
+      typeof saved.transcript === "string" && saved.transcript.trim() && saved.transcript.length <= 8000) {
+      return { requestId: saved.requestId, transcript: saved.transcript };
+    }
+  } catch {}
+  return null;
+}
+
+function sameGuestHandoff(first: Handoff | null, second: Handoff) {
+  return first?.requestId === second.requestId && first.transcript === second.transcript;
+}
 
 export function GuestChatHandoff({ token, email }: { token: string; email: string }) {
   return <GuestChatHandoffForAccount key={token} token={token} email={email} />;
@@ -14,33 +30,47 @@ function GuestChatHandoffForAccount({ token, email }: { token: string; email: st
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const currentToken = useRef(token);
+  const saving = useRef(false);
   const mounted = useRef(false);
-  currentToken.current = token;
   const transfer = useMutation(api.chat.importGuestHistory);
   useEffect(() => {
     mounted.current = true;
-    try {
-      const saved = JSON.parse(localStorage.getItem(GUEST_CHAT_HANDOFF_KEY) || "null");
-      if (saved && /^guest_[a-zA-Z0-9_-]{16,80}$/.test(saved.requestId) && typeof saved.transcript === "string" && saved.transcript.length <= 8000) setHandoff(saved);
-    } catch {}
-    return () => { mounted.current = false; };
+    setHandoff(readGuestHandoff());
+    function syncHandoff(event: StorageEvent) {
+      if (event.storageArea !== localStorage || (event.key !== GUEST_CHAT_HANDOFF_KEY && event.key !== null)) return;
+      setHandoff(readGuestHandoff());
+      setError("");
+    }
+    window.addEventListener("storage", syncHandoff);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("storage", syncHandoff);
+    };
   }, [token]);
   if (!handoff) return null;
   async function save() {
-    if (!handoff || busy) return;
-    const requestedToken = token;
+    if (!handoff || saving.current) return;
+    saving.current = true;
     setBusy(true); setError("");
     try {
-      await transfer({ token: requestedToken, ...handoff });
-      if (!mounted.current || currentToken.current !== requestedToken) return;
-      const current = JSON.parse(localStorage.getItem(GUEST_CHAT_HANDOFF_KEY) || "null");
-      if (current?.requestId === handoff.requestId && current?.transcript === handoff.transcript) localStorage.removeItem(GUEST_CHAT_HANDOFF_KEY);
+      await withActionDeadline(transfer({ token, ...handoff }), "Guest conversation save timed out");
+      if (!mounted.current) return;
+      const current = readGuestHandoff();
+      if (current && !sameGuestHandoff(current, handoff)) {
+        setHandoff(current);
+        return;
+      }
+      if (current) localStorage.removeItem(GUEST_CHAT_HANDOFF_KEY);
       setHandoff(null);
       window.dispatchEvent(new Event("dbc:open-renter-notifications"));
     } catch {
-      if (mounted.current && currentToken.current === requestedToken) setError("We couldn’t confirm whether the conversation was saved. You can try again safely.");
-    } finally { if (mounted.current && currentToken.current === requestedToken) setBusy(false); }
+      if (mounted.current && sameGuestHandoff(readGuestHandoff(), handoff)) {
+        setError("We couldn’t confirm whether the conversation was saved. You can try again safely.");
+      }
+    } finally {
+      saving.current = false;
+      if (mounted.current) setBusy(false);
+    }
   }
   return <section aria-label="Save guest conversation" className="fixed bottom-4 right-4 z-[100] max-h-[calc(100dvh-2rem)] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto rounded-[24px] border border-amber-100/20 bg-[radial-gradient(ellipse_at_100%_100%,rgba(169,111,49,.18),transparent_50%),linear-gradient(145deg,rgba(43,43,46,.98),rgba(20,21,24,.99))] p-4 text-sm text-white/80 shadow-[inset_0_1px_rgba(255,255,255,.1),0_18px_48px_rgba(0,0,0,.4)] backdrop-blur-xl sm:p-5">
     <div className="flex items-start gap-3"><span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-amber-100/20 bg-amber-100/[.07] text-amber-100"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4 3v-3.3A2.5 2.5 0 0 1 4 13.5z"/><path d="M8 8h8M8 11h5"/></svg></span><div className="min-w-0"><p className="text-[10px] font-semibold uppercase tracking-[.16em] text-amber-100/55">Your conversation</p><strong className="mt-1 block text-base text-white">Save your guest chat?</strong></div></div>

@@ -1,15 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import { useAction, useQuery } from "convex/react";
+import { useEffect, useRef, useState } from "react";
+import { useAction } from "convex/react";
 import { api } from "@cvx/_generated/api";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
+import { useChatReadTimeout } from "@/lib/useChatReadTimeout";
+import { formatGbp } from "@/lib/pricing";
 
 function recoveryError(error: unknown, fallback: string) {
   const detail = error instanceof Error ? error.message : "";
   return !detail || /failed to fetch|network\s*(?:error|request failed)|connection (?:was )?lost|timed?\s*out|load failed/i.test(detail)
     ? fallback : detail;
 }
-import { formatGbp } from "@/lib/pricing";
 
 function Icon({ name, className = "" }: { name: "alert" | "arrow" | "check"; className?: string }) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={className}>
@@ -25,7 +27,13 @@ export function RentalSwapRecovery({ token, bookingId }: { token: string; bookin
 }
 
 function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; bookingId: string }) {
-  const rows = useQuery(api.rentalSwapState.list, { token, bookingId: bookingId as any, admin: true });
+  const [readAttempt, setReadAttempt] = useState(0);
+  const { data: rows, failed: readFailed } = useOptionalConvexQuery(api.rentalSwapState.list, {
+    token, bookingId: bookingId as any, admin: true, ...(readAttempt ? { readAttempt } : {}),
+  });
+  const readTimedOut = useChatReadTimeout(rows === undefined && !readFailed
+    ? JSON.stringify([token, bookingId, readAttempt])
+    : null);
   const resume = useAction(api.rentalSwapPayments.resumeReview);
   const closeUnpaid = useAction(api.rentalSwapPayments.closeAcceptedWithoutPayment);
   const checkRefundApproval = useAction(api.rentalSwapPayments.checkRefundApproval);
@@ -42,16 +50,46 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [refundDashboardUrl, setRefundDashboardUrl] = useState<string | null>(null);
+  const actionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [delayedAction, setDelayedAction] = useState<string | null>(null);
+  useEffect(() => () => {
+    if (actionTimer.current !== null) clearTimeout(actionTimer.current);
+  }, []);
   const reviews = rows?.filter(row => row.status === "review" || row.status === "refund_compensating" || Boolean(row.approvalUrl)) ?? [];
   type SwapId = (typeof reviews)[number]["id"];
 
-  if (!reviews.length) {
+  const readUnavailable = readFailed || readTimedOut;
+  if (readUnavailable || (readAttempt > 0 && rows === undefined)) {
+    return <section aria-label="Equipment changes needing review" data-testid="admin-equipment-change-review" tabIndex={-1}
+      className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.04] p-3 text-xs text-amber-100">
+      <p role="status">{readUnavailable ? "Couldn’t load equipment change reviews." : "Checking equipment change reviews…"}</p>
+      <button type="button" aria-disabled={!readUnavailable} className={quietAction} onClick={() => {
+        if (readUnavailable) setReadAttempt(attempt => attempt + 1);
+      }}>{readUnavailable ? "Retry loading reviews" : "Checking…"}</button>
+    </section>;
+  }
+
+  if (!reviews.length && !delayedAction) {
     return message ? <p role="status" className="mt-3 rounded-xl border border-[#927554]/25 bg-[#ae8050]/10 p-3 text-xs leading-5 text-[#f1d2ad]">{message}</p> : null;
   }
 
-  async function resumeChange(id: SwapId) {
+  function startRecovery(action: string) {
+    if (busy || actionTimer.current !== null) return false;
     setBusy(true);
     setMessage("");
+    actionTimer.current = setTimeout(() => setDelayedAction(action), 45_000);
+    return true;
+  }
+
+  function finishRecovery() {
+    if (actionTimer.current !== null) clearTimeout(actionTimer.current);
+    actionTimer.current = null;
+    setDelayedAction(null);
+    setBusy(false);
+  }
+
+  async function resumeChange(id: SwapId) {
+    if (!startRecovery("the equipment change result")) return;
     try {
       const result = await resume({ token, id, confirmed: true });
       setMessage(result.status === "awaiting_acceptance"
@@ -69,13 +107,12 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     } catch (error) {
       setMessage(recoveryError(error, "Could not confirm the equipment change outcome. Check the rental and Stripe before retrying."));
     } finally {
-      setBusy(false);
+      finishRecovery();
     }
   }
 
   async function closeUnpaidChange(id: SwapId) {
-    setBusy(true);
-    setMessage("");
+    if (!startRecovery("confirmation that the unpaid change closed")) return;
     try {
       const result = await closeUnpaid({ token, id, confirmed: true });
       setMessage(result.stockReleasePending
@@ -84,13 +121,12 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The unpaid change could not be closed safely.");
     } finally {
-      setBusy(false);
+      finishRecovery();
     }
   }
 
   async function checkApproval(id: SwapId) {
-    setBusy(true);
-    setMessage("");
+    if (!startRecovery("the Stripe approval status")) return;
     try {
       const result = await checkRefundApproval({ token, id });
       setMessage(result.status === "awaiting_review"
@@ -105,13 +141,12 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not check the Stripe approval.");
     } finally {
-      setBusy(false);
+      finishRecovery();
     }
   }
 
   async function reviewRefund(id: SwapId) {
-    setBusy(true);
-    setMessage("");
+    if (!startRecovery("the refund result")) return;
     try {
       const result = await refund({ token, id, confirmed: true, reason: reason.trim() });
       setMessage(result.refunded
@@ -122,13 +157,12 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     } catch (error) {
       setMessage(recoveryError(error, "Could not confirm the refund outcome. Check the rental and Stripe before retrying."));
     } finally {
-      setBusy(false);
+      finishRecovery();
     }
   }
 
   async function syncRefund(id: SwapId) {
-    setBusy(true);
-    setMessage("");
+    if (!startRecovery("the refund status")) return;
     setRefundDashboardUrl(null);
     try {
       const result = await syncFailedRefund({ token, id });
@@ -153,12 +187,13 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not check refund status.");
     } finally {
-      setBusy(false);
+      finishRecovery();
     }
   }
 
   async function resolveAmbiguity(id: SwapId) {
-    setBusy(true);setMessage("");setRefundDashboardUrl(null);
+    if (!startRecovery("the Stripe receipt check")) return;
+    setRefundDashboardUrl(null);
     try {
       const result = await resolveRefundAmbiguity({token,id,reason:reason.trim(),confirmed:true});
       setMessage(result.applied || result.status === "applied"
@@ -169,12 +204,11 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
       setAmbiguitySelected(null);setAmbiguityReady(null);setReason("");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "The Stripe receipts could not be resolved.");
-    } finally {setBusy(false);}
+    } finally {finishRecovery();}
   }
 
   async function retryRefund(id: SwapId) {
-    setBusy(true);
-    setMessage("");
+    if (!startRecovery("the refund result")) return;
     setRefundDashboardUrl(null);
     try {
       const result = await retryFailedRefund({ token, id, requestId: crypto.randomUUID(), reason: reason.trim(), confirmed: true });
@@ -190,11 +224,11 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     } catch (error) {
       setMessage(recoveryError(error, "Could not confirm the refund retry outcome. Check the rental and Stripe before retrying."));
     } finally {
-      setBusy(false);
+      finishRecovery();
     }
   }
 
-  return <section aria-label="Equipment changes needing review" className="relative isolate mt-3 overflow-hidden rounded-2xl border border-[#c69b6d]/30 bg-gradient-to-br from-[#24211c] via-[#171918] to-[#121414] text-sm text-[#f3eee7] shadow-[0_20px_48px_rgba(0,0,0,.32)] backdrop-blur-2xl">
+  return <section aria-label="Equipment changes needing review" data-testid="admin-equipment-change-review" tabIndex={-1} className="relative isolate mt-3 overflow-hidden rounded-2xl border border-[#c69b6d]/30 bg-gradient-to-br from-[#24211c] via-[#171918] to-[#121414] text-sm text-[#f3eee7] shadow-[0_20px_48px_rgba(0,0,0,.32)] backdrop-blur-2xl">
     <span aria-hidden="true" className="pointer-events-none absolute -right-12 -top-16 -z-10 h-44 w-44 rounded-full bg-[#e4b982]/10 blur-3xl" />
     <header className="flex items-center justify-between gap-3 border-b border-white/[.08] px-4 py-3.5 sm:px-5">
       <div className="flex min-w-0 items-center gap-3">
@@ -212,6 +246,10 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
     </header>
 
     <div className="space-y-3 p-3 sm:p-4">
+      {delayedAction && <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-100/20 bg-amber-100/[.04] p-3 text-xs text-amber-100">
+        <p>Still waiting for {delayedAction}. Check the current review before taking another action.</p>
+        <button type="button" className={quietAction} onClick={() => setReadAttempt(attempt => attempt + 1)}>Refresh review status</button>
+      </div>}
       {reviews.map(row => <article key={row.id} className="min-w-0 overflow-hidden rounded-2xl border border-white/[.09] bg-white/[.035] shadow-[inset_0_1px_0_rgba(255,255,255,.035)] backdrop-blur-xl">
         <div className="space-y-3 p-3.5 sm:p-4">
           <div className="flex min-w-0 items-center justify-between gap-3">
@@ -263,7 +301,7 @@ function ScopedRentalSwapRecovery({ token, bookingId }: { token: string; booking
           {selected !== row.id && refundSelected !== row.id && retrySelected !== row.id && ambiguitySelected !== row.id && <div className="flex flex-wrap gap-2">
             {row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => void syncRefund(row.id)} className={quietAction}>{busy ? "Checking…" : "Check refund attempts in Stripe"}</button>}
             {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => void syncRefund(row.id)} className={quietAction}>{busy ? "Checking…" : "Check refund in Stripe"}</button>}
-            {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setRetrySelected(row.id); setSelected(null); setRefundSelected(null); setReason(""); setMessage(""); }} className={quietAction}>Review retrying the failed refund</button>}
+            {row.failedRefund && !row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setRetrySelected(row.id); setSelected(null); setRefundSelected(null); setReason(""); setMessage(""); }} className={quietAction}>Review failed refund</button>}
             {!row.refundAmbiguity && <button type="button" disabled={busy} onClick={() => { setSelected(row.id); setRefundSelected(null); setMessage(""); setRefundDashboardUrl(null); }} className={primaryAction}>Review payment and equipment change <Icon name="arrow" className="h-4 w-4" /></button>}
             {row.refundAmbiguity && ambiguityReady === row.id && <button type="button" disabled={busy} onClick={() => { setAmbiguitySelected(row.id);setReason("");setMessage(""); }} className={primaryAction}>Review conflicting refunds <Icon name="arrow" className="h-4 w-4" /></button>}
             {row.paidStockReview && <button type="button" disabled={busy} onClick={() => { setRefundSelected(row.id); setSelected(null); setReason(""); setMessage(""); setRefundDashboardUrl(null); }} className={quietAction}>Review extra payment refund</button>}

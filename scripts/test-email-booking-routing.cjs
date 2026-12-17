@@ -23,7 +23,7 @@ setMock("./lib/rentalChat", {
 process.env.INBOUND_EMAIL_SECRET = "fixture-inbound-secret";
 
 const inbox = load("convex/emailInbox.ts");
-const { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS } = load("shared/pickupLocation.ts");
+const { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS } = load("convex/lib/pickupLocation.ts");
 function emailInput(from, providerId, extra = {}) {
   return {
     secret: "fixture-inbound-secret",
@@ -430,6 +430,30 @@ function storedThread(email, subject, extra = {}) {
   });
   assert.equal(standaloneClaim.rentalContext, null, "RFC continuation cannot reveal private rental data to Gaffer");
 
+  const firstGeneral = await inbox.ingest.handler({ db }, emailInput("additional-details@example.com", "first-inbound-before-reply", {
+    messageId: "<first-inbound-before-reply@example.com>",
+    text: "Can I rent an FX3 next week?",
+  }));
+  const additionalDetails = await inbox.ingest.handler({ db }, emailInput("additional-details@example.com", "details-before-owner-reply", {
+    inReplyTo: "<first-inbound-before-reply@example.com>", references: ["<first-inbound-before-reply@example.com>"],
+    text: "Monday to Wednesday, please.",
+  }));
+  assert.equal(additionalDetails.threadId, firstGeneral.threadId, "A renter's follow-up before anyone replies keeps the original unlinked conversation");
+  assert.equal(additionalDetails.accountId, null);
+  assert.equal(additionalDetails.bookingId, null);
+  assert.equal(docs.get(additionalDetails.inboundId).replyCapabilityVerified, undefined);
+  const updatedClaim = await inbox.claimInbound.handler({ db }, {
+    secret: "fixture-inbound-secret", inboundId: additionalDetails.inboundId, humanRequested: false,
+  });
+  assert(updatedClaim.history.some(message => message.content === "Can I rent an FX3 next week?"), "Gaffer retains the earlier kit request when the dates arrive separately");
+  assert.equal((await inbox.claimInbound.handler({ db }, {
+    secret: "fixture-inbound-secret", inboundId: firstGeneral.inboundId, humanRequested: false,
+  })).state, "superseded", "The first draft cannot reply separately after the same renter supplies dates");
+  const spoofedDetails = await inbox.ingest.handler({ db }, emailInput("different-author@example.com", "spoofed-details-before-reply", {
+    inReplyTo: "<first-inbound-before-reply@example.com>", text: "A foreign sender claims the same email.",
+  }));
+  assert.notEqual(spoofedDetails.threadId, firstGeneral.threadId);
+
   const otherSupportThread = storedThread(account.email, "Another support conversation");
   const otherSupportAnchor = put("email_messages", { threadId: otherSupportThread._id, direction: "out", recipient: account.email, subject: otherSupportThread.subject, text: "Other reply", at: 37, providerId: "out:other-general", messageId: "<other-general@example.com>", state: "sent" });
   const mixedHeaders = await inbox.ingest.handler({ db }, emailInput(account.email, "mixed-support-references", { inReplyTo: standaloneSupportAnchor.messageId, references: [otherSupportAnchor.messageId, standaloneSupportAnchor.messageId] }));
@@ -513,11 +537,15 @@ function storedThread(email, subject, extra = {}) {
   Date.now = clock;
   lateOffer.accountId = "accounts-other";
   const mismatchedOffer = await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: privateReply.inboundId, humanRequested: false });
-  assert.equal(mismatchedOffer.rentalContext, null, "a mismatched offer owner cannot leak into email context");
+  assert.equal(mismatchedOffer.rentalContext?.booking?._id, booking._id, "independently verified rental context remains available");
+  assert.equal(mismatchedOffer.rentalContext.booking.extensionNeedsReview, true);
+  assert.equal(mismatchedOffer.rentalContext.booking.pendingLateOffer, null, "a mismatched offer owner cannot leak into email context");
   lateOffer.accountId = account._id;
   const conflictingOffer = put("booking_change_requests", { bookingId: booking._id, accountId: account._id, type: "extend", status: "awaiting_payment" });
   const conflictInbound = await inbox.ingest.handler({ db }, emailInput(account.email, "late-offer-conflict", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "Can I extend?" }));
-  assert.equal((await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: conflictInbound.inboundId, humanRequested: false })).rentalContext, null, "multiple open changes fail closed");
+  const ambiguousOffer = await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: conflictInbound.inboundId, humanRequested: false });
+  assert.equal(ambiguousOffer.rentalContext?.booking?.extensionNeedsReview, true, "multiple open changes require review");
+  assert.equal(ambiguousOffer.rentalContext.booking.pendingLateOffer, null, "ambiguous extension details fail closed");
   await db.delete(conflictingOffer._id);
   const expiryInbound = await inbox.ingest.handler({ db }, emailInput(account.email, "late-offer-expiry-dispatch", { replyThreadId: privateThread._id, replyCapabilityKey: capabilityKey, subject: "Re: Renter email thread", text: "Can I extend?" }));
   await inbox.claimInbound.handler({ db }, { secret: "fixture-inbound-secret", inboundId: expiryInbound.inboundId, humanRequested: false });

@@ -1,4 +1,4 @@
-import { isExcludedAnalyticsEvent } from "../../shared/analyticsTraffic";
+import { isAnalyticsTextSearch, isExcludedAnalyticsEvent, isSensitiveAnalyticsSearchTerm } from "../../shared/analyticsTraffic";
 import { ANALYTICS_CONSENT_EVENT, GA_CONSENT_KEY } from "./analytics";
 import { getSessionId } from "./session";
 
@@ -20,6 +20,7 @@ export function firstPartySessionId(path?: string) {
 
 /** Gate at dispatch time, including events triggered by delayed user actions. */
 export async function trackFirstPartyEvent(track: Track, event: FirstPartyEvent): Promise<boolean> {
+  if (isAnalyticsTextSearch(event.type) && isSensitiveAnalyticsSearchTerm(event.path ?? "")) return false;
   const sessionId = firstPartySessionId(event.path);
   if (!sessionId) return false;
   await track({ ...event, sessionId: event.sessionId ?? sessionId });

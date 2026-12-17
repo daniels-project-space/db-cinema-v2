@@ -10,6 +10,8 @@ const styles = StyleSheet.create({
 const money = (pence: number) => `£${(pence / 100).toFixed(2)}`;
 
 export function DeliveryAdjustmentDocument({ data }: { data: any }) {
+  const serviceLabel = data.deliveryLegs === "one_way" ? "One-way delivery"
+    : data.deliveryLegs === "collection_only" ? "Return collection" : "Delivery and collection";
   return <Document title={`Delivery supplementary invoice ${data.documentNumber}`}><Page size="A4" style={styles.page}>
     <Text style={styles.brand}>DB CINEMA RENTALS LTD</Text>
     <Text style={styles.title}>DELIVERY SUPPLEMENTARY INVOICE</Text>
@@ -18,7 +20,7 @@ export function DeliveryAdjustmentDocument({ data }: { data: any }) {
     <Text>Issued: {new Date(data.issuedAt).toLocaleDateString("en-GB", { timeZone: "Europe/London" })}</Text>
     {data.customerName ? <Text style={styles.section}>Billed to: {data.customerName}</Text> : null}
     <View style={styles.section}>
-      <View style={styles.line}><Text>{data.deliveryLegs === "one_way" ? "One-way delivery" : "Delivery and collection"}</Text><Text>{money(data.amountPence)}</Text></View>
+      <View style={styles.line}><Text>{serviceLabel}</Text><Text>{money(data.amountPence)}</Text></View>
       <View style={styles.line}><Text>Paid by card</Text><Text>{money(data.cardPaidPence)}</Text></View>
       <View style={styles.line}><Text>Account credit applied</Text><Text>{money(data.creditAppliedPence)}</Text></View>
     </View>

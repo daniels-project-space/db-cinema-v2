@@ -1,9 +1,141 @@
-import { action, mutation, query } from "./_generated/server";
+import { action, internalMutation, mutation, query } from "./_generated/server";
 import { v } from "convex/values";
 import { sendSharedStockRequest } from "./lib/sharedStockTransport";
 import { internal } from "./_generated/api";
 import { stockWindow } from "./lib/stockWindows";
-import { queueRmv2Sync } from "./lib/rmv2SyncQueue";
+import { queueRmv2Sync, rmv2SyncIncidentNotifications } from "./lib/rmv2SyncQueue";
+import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
+import { stockAllocationFingerprint } from "../shared/stockAllocationFingerprint";
+import { extensionDecisionSnapshot } from "../shared/extensionDecisionSnapshot";
+import { SETUP_INTENT_SECURITY_POLICY_VERSION } from "../shared/rentalSecurity";
+
+export const seedAdditionRentalPolicy = mutation({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => ctx.db.patch(bookingId, {
+    securityPolicyVersion: SETUP_INTENT_SECURITY_POLICY_VERSION, pickupTime: "09:00", returnTime: "18:00",
+  }),
+});
+
+export const inspectAddition = query({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => {
+    const booking = await ctx.db.get(bookingId);
+    if (!booking) throw Error("Synthetic rental missing.");
+    const addition = await ctx.db.query("rental_additions").withIndex("by_booking", q => q.eq("bookingId", bookingId)).unique();
+    const messages = await ctx.db.query("messages").withIndex("by_booking_at", q => q.eq("bookingId", bookingId)).collect();
+    const creditReservation = addition?.creditReservationId ? await ctx.db.get(addition.creditReservationId) : null;
+    const creditId = creditReservation?.allocations[0]?.creditId;
+    const credit = creditId ? await ctx.db.get(creditId) : null;
+    return { addition, lineCount: booking.lineItems.length, reservationRevision: booking.rmv2Revision,
+      creditState: creditReservation?.state ?? null, creditBalance: credit?.remaining ?? null,
+      confirmations: messages.filter(row => row.text.startsWith("Added to your rental")).length,
+      links: messages.filter(row => row.meta?.kind === "paylink").length };
+  },
+});
+
+export const finalizeAddition = action({
+  args: { id: v.id("rental_additions"), sessionId: v.string() },
+  handler: async (ctx, args) => ctx.runAction(internal.rentalAdditions.finalizePaid, args),
+});
+export const reconcileExpiredAddition = action({
+  args: { id: v.id("rental_additions"), sessionId: v.string() },
+  handler: async (ctx, args) => ctx.runAction(internal.rentalAdditions.reconcileExpiredCheckout, args),
+});
+
+export const finalizeExtension = action({
+  args: { sessionId: v.string() },
+  handler: async (ctx, args) => ctx.runAction(internal.rentalExtensionPayments.finalize, args),
+});
+
+export const queueExtensionFixtureMirror = mutation({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => queueRmv2Sync(ctx, bookingId, false),
+});
+
+export const reconcileExtensionFixture = action({
+  args: { status: v.optional(v.union(v.literal("awaiting_payment"), v.literal("refund_pending"))) },
+  handler: async (ctx, { status }) => ctx.runAction(internal.rentalExtensionPayments.reconcile, { status: status ?? "awaiting_payment" }),
+});
+
+export const expireExtensionFixtureApproval = mutation({
+  args: { requestId: v.id("booking_change_requests") },
+  handler: async (ctx, { requestId }) => ctx.db.patch(requestId, { expiresAt: Date.now() - 1 }),
+});
+
+export const seedExtensionWallet = mutation({
+  args: { bookingId: v.id("bookings"), amount: v.number() },
+  handler: async (ctx, { bookingId, amount }) => {
+    const booking = await ctx.db.get(bookingId);
+    if (!booking?.accountId) throw Error("Synthetic rental account missing.");
+    const createdAt = Date.now();
+    return ctx.db.insert("credits", {
+      accountId: booking.accountId, kind: "refund", currency: "GBP", amount, remaining: amount,
+      reason: "Synthetic historical rental refund", createdAt, expiresAt: createdAt + 7 * 86400000, status: "active",
+    });
+  },
+});
+
+export const inspectExtension = query({
+  args: { requestId: v.id("booking_change_requests") },
+  handler: async (ctx, { requestId }) => {
+    const request = await ctx.db.get(requestId);
+    if (!request) throw Error("Synthetic extension missing.");
+    const booking = await ctx.db.get(request.bookingId);
+    if (!booking?.lineItems[0]) throw Error("Synthetic rental missing.");
+    const messages = await ctx.db.query("messages").withIndex("by_booking_at", q => q.eq("bookingId", booking._id)).collect();
+    const reservations = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", booking._id)).collect();
+    const creditReservation = request.creditReservationId ? await ctx.db.get(request.creditReservationId) : null;
+    const credit = creditReservation?.allocations[0] ? await ctx.db.get(creditReservation.allocations[0].creditId) : null;
+    return {
+      request, decisionSnapshot: extensionDecisionSnapshot(request), end: booking.lineItems[0].end,
+      total: booking.total, confirmations: messages.filter(row => row.text.startsWith("Extension confirmed")).length,
+      holds: reservations.filter(row => row.extensionRequestId === requestId && row.status === "hold").length,
+      expiryMessages: messages.filter(row => row.text.startsWith("The extension approval expired")).length,
+      refundMessages: messages.filter(row => row.text.startsWith("The extension couldn't be applied. Its payment has been refunded")).length,
+      creditState: creditReservation?.state ?? null, creditBalance: credit?.remaining ?? null,
+    };
+  },
+});
+
+export const seedNoHandover = mutation({ args: { managerItemId: v.string() }, handler: async (ctx, { managerItemId }) => {
+  const date = Math.floor(Date.now() / 86400000) * 86400000 - 3 * 86400000;
+  const unit = await ctx.db.insert("inventory_units", { sku: "synthetic-no-show", name: "Fixture Camera", quantityOwned: 1, replacementCost: 100, active: true, rmv2ItemId: managerItemId });
+  const listingId = await ctx.db.insert("listings", { slug: "synthetic-no-show", title: "Fixture Camera", category: "camera", pricing: { daily: 20 }, depositAmount: 0, active: true, components: [{ inventoryUnitId: unit, qty: 1 }] });
+  const line = { listingId, title: "Fixture Camera", start: date, end: date, pickupTime: "10:00", returnTime: "17:00", qty: 1, lineTotal: 20 };
+  const bookingId = await ctx.db.insert("bookings", { status: "pending_verification", verificationProvider: "didit", idVerifyStatus: "rejected",
+    diditSessionId: "synthetic-no-handover-session", guestEmail: "no-show@example.invalid", guestName: "Fixture Renter", fulfilment: "pickup",
+    currency: "GBP", total: 20, subtotal: 20, depositAmount: 0, deliveryFee: 0, discount: 0, stripePaymentIntentId: "pi_no_show", stripeCheckoutSessionId: "cs_no_show",
+    checkoutPaidAt: date - 60_000, checkoutPaymentAmountPence: 2000, checkoutPaymentCurrency: "gbp", checkoutPaymentStatus: "paid", lineItems: [line],
+  });
+  await ctx.db.insert("rental_checkout_payment_receipts", { bookingId, sessionId: "cs_no_show", paymentIntentId: "pi_no_show",
+    eventId: "evt_no_show", succeededAt: date - 60_000, amountPence: 2000, currency: "GBP", livemode: false });
+  await ctx.db.insert("reservations", { bookingId, listingId, inventoryUnitId: unit, source: "site", status: "hold", ...stockWindow(line, true), qty: 1 });
+  await queueRmv2Sync(ctx, bookingId, false);
+  const revision = (await ctx.db.get(bookingId))!.rmv2Revision!;
+  const observedAt = Date.now() - 60000;
+  await ctx.db.insert("rental_no_handover_evidence", { bookingId, bookingRevision: revision, requestId: "synthetic-no-handover-observation", observedAt,
+    recordedAt: observedAt, ingestedAt: Date.now(), reason: "Fixture operator confirmed no equipment was collected." });
+  return { bookingId, item: { listingId, start: line.start, end: line.end, pickupTime: line.pickupTime, returnTime: line.returnTime, qty: line.qty } };
+} });
+
+export const checkNoHandover = action({ args: { token: v.string(), bookingId: v.id("bookings") },
+  handler: async (ctx, args) => ctx.runAction(internal.didit.inspectNoHandoverClosure, args) });
+
+export const inspectNoHandoverEffects = query({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  const booking = await ctx.db.get(bookingId);
+  const refunds = await ctx.db.query("rental_refunds").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect();
+  const emails = await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q => q.eq("bookingId", bookingId)).collect();
+  const handovers = await ctx.db.query("rental_handover_receipts").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect();
+  return { paidAt: booking?.checkoutPaidAt, pickedUpAt: booking?.pickedUpAt ?? null, returnedAt: booking?.returnedAt ?? null,
+    cancellation: booking?.cancellationDecision ?? null, return: booking?.returnDecision ?? null, refunds: refunds.length, emailKinds: emails.map(email => email.kind), handovers: handovers.length };
+} });
+
+export const dropNoHandoverLedgerEvidence = mutation({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  const booking = await ctx.db.get(bookingId);
+  if (booking?.status !== "no_handover_closed" || booking.stripePaymentIntentId !== "pi_no_show")
+    throw Error("Expected the closed synthetic rental.");
+  await ctx.db.patch(bookingId, { checkoutPaymentStatus: undefined, checkoutPaymentAmountPence: undefined, checkoutPaymentCurrency: undefined });
+} });
 
 export const seedFirstImport = mutation({args:{managerItemId:v.string(),start:v.number(),end:v.number()},handler:async(ctx,args)=>{
   const now=Date.now(),unit=await ctx.db.insert("inventory_units",{sku:"first-import",name:"Synthetic",quantityOwned:1,replacementCost:100,active:true,rmv2ItemId:args.managerItemId} as any);
@@ -18,12 +150,32 @@ export const seedFirstImport = mutation({args:{managerItemId:v.string(),start:v.
 }});
 export const reserveFirstImport = action({args:{managerEpoch:v.number()},handler:async(ctx,args)=>ctx.runAction((internal as any).stockRecoveryPreflight.reserveFirstImport,args)});
 export const inspectFirstImport = query({args:{booking:v.id("bookings")},handler:async(ctx,args)=>({receipt:await ctx.db.query("shared_stock_recovery_receipts").withIndex("by_booking",q=>q.eq("bookingId",args.booking)).collect(),booking:await ctx.db.get(args.booking),generation:await ctx.db.query("shared_stock_quarantine_generation").withIndex("by_key",q=>q.eq("key","shared-stock")).unique()})});
-export const approveFirstImport = mutation({args:{booking:v.id("bookings")},handler:async(ctx,args)=>{
-  const now=Date.now(), rows=await ctx.db.query("reservations").withIndex("by_booking",q=>q.eq("bookingId",args.booking)).collect();
-  if(rows.length!==1||rows[0].status!=="hold")throw Error("Synthetic allocation changed.");
-  await ctx.db.patch(args.booking,{status:"active",rmv2Revision:4,paidConfirmedAt:now,idVerifyStatus:"verified",idVerificationSource:"didit",idVerifiedAt:now-1,verificationChecks:{identity:"approved",selfie:"approved",address:"approved"}});
-  await ctx.db.patch(rows[0]._id,{status:"active"});
-}});
+export const approveFirstImport = action({
+  args: { booking: v.id("bookings") },
+  handler: async (ctx, { booking }) => {
+    const file = await ctx.storage.store(new Blob(["Synthetic first-import archive"], { type: "application/pdf" }));
+    await ctx.runMutation(internal.cross_stock_fixture.recordFirstImportApproval, { booking, file });
+  },
+});
+export const recordFirstImportApproval = internalMutation({
+  args: { booking: v.id("bookings"), file: v.id("_storage") },
+  handler: async (ctx, { booking, file }) => {
+    const now = Date.now(), email = "synthetic-first-import@example.invalid";
+    const rows = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", booking)).collect();
+    const metadata = await ctx.db.system.get(file);
+    if (rows.length !== 1 || rows[0].status !== "hold" || !metadata?.contentType)
+      throw Error("Synthetic allocation or archive changed.");
+    const accountId = await ctx.db.insert("accounts", { email, createdAt: now, emailVerifiedAt: now });
+    const sessionId = `synthetic-first-import-${booking}`;
+    await ctx.db.patch(booking, {
+      accountId, guestEmail: email, diditSessionId: sessionId, status: "active", rmv2Revision: 4, paidConfirmedAt: now,
+      idVerifyStatus: "verified", idVerificationSource: "didit", idVerifiedAt: now - 1,
+      verificationChecks: { identity: "approved", selfie: "approved", address: "approved" },
+    });
+    await insertSyntheticArchive(ctx, { bookingId: booking, accountId, sessionId, email, now, file, metadata });
+    await ctx.db.patch(rows[0]._id, { status: "active" });
+  },
+});
 export const projectFirstImport = query({args:{booking:v.id("bookings")},handler:async(ctx,args)=>ctx.runQuery((internal as any).rmv2_sync.forRmv2SyncOne,{bookingId:args.booking})});
 export const prepareFirstImportRelease = action({args:{managerEpoch:v.number()},handler:async(ctx,args)=>ctx.runAction((internal as any).stockRecoveryPreflight.prepareFinalRelease,args)});
 
@@ -37,8 +189,8 @@ export const send = action({ args: { request: v.any(), site: v.string(), loseRes
   } });
 } });
 
-export const seedSwap = mutation({ args: { oldManagerId: v.string(), newManagerId: v.string(), newPrice: v.optional(v.number()), paymentIntentId: v.optional(v.string()), renterToken: v.optional(v.string()) }, handler: async (ctx, args) => {
-  const now = Date.now(), date = Math.floor(now / 86400000) * 86400000 + 14 * 86400000;
+export const seedSwap = mutation({ args: { oldManagerId: v.string(), newManagerId: v.string(), newPrice: v.optional(v.number()), paymentIntentId: v.optional(v.string()), renterToken: v.optional(v.string()), nearPickup: v.optional(v.boolean()), bookBoth: v.optional(v.boolean()), creditCancellation: v.optional(v.boolean()), overdue: v.optional(v.boolean()), mixedHandover: v.optional(v.boolean()) }, handler: async (ctx, args) => {
+  const now = Date.now(), date = Math.floor(now / 86400000) * 86400000 + (args.overdue ? -3 : args.nearPickup ? 1 : args.creditCancellation ? 4 : 14) * 86400000;
   const syncStates = await ctx.db.query("rmv2_sync_state").withIndex("by_key", q => q.eq("key", "shared-stock-v1")).take(2);
   if (syncStates.length > 1) throw Error("Duplicate synthetic sync state.");
   const syncState = { status: "ok" as const, lastSyncedAt: now, cursor: JSON.stringify({ version: 2, turnaroundBufferMinutes: 60, checkedAt: now }) };
@@ -50,24 +202,384 @@ export const seedSwap = mutation({ args: { oldManagerId: v.string(), newManagerI
   const newUnit = await ctx.db.insert("inventory_units", { sku: "synthetic-new", name: "Replacement", quantityOwned: 1, replacementCost: 100, active: true, rmv2ItemId: args.newManagerId });
   const oldId = await ctx.db.insert("listings", { slug: "synthetic-old", title: "Original", category: "camera", pricing: { daily: 10 }, depositAmount: 100, components: [{ inventoryUnitId: oldUnit, qty: 1 }], active: true });
   const newId = await ctx.db.insert("listings", { slug: "synthetic-new", title: "Replacement", category: "camera", pricing: { daily: args.newPrice ?? 10 }, depositAmount: 100, components: [{ inventoryUnitId: newUnit, qty: 1 }], active: true });
-  const oldLine = { listingId: oldId, title: "Original", start: date, end: date, pickupTime: "09:00", returnTime: "18:00", qty: 1, lineTotal: 10 };
+  const oldLine = { listingId: oldId, title: "Original", start: date, end: date, pickupTime: "09:00", returnTime: "18:00", qty: 1, lineTotal: 10, ...(args.overdue ? { dailyRate: 10 } : {}) };
   const bookingId = await ctx.db.insert("bookings", { accountId, guestEmail: "synthetic@example.invalid", status: "confirmed", paidConfirmedAt: now, fulfilment: "pickup", deliveryFee: 0, subtotal: 10, discount: 0, total: 10, currency: "GBP", depositAmount: 0, idVerifyStatus: "verified", idVerifiedAt: now, verificationProvider: "didit", idVerificationSource: "didit", verificationChecks: { identity: "approved", selfie: "approved", address: "approved" }, ...(args.paymentIntentId ? { stripePaymentIntentId: args.paymentIntentId } : {}), pricingVersion: "single-benefit-v1", benefitKind: "none", creditAllocations: [], checkoutLineCreditSources: [], checkoutLineFunding: [{ listingId: oldId, start: date, end: date, qty: 1, gross: 10, discount: 0, membershipCredit: 0, accountCredit: 0, card: 10 }], lineItems: [oldLine], replacementValues: [{ listingId: oldId, unitPence: 10000 }] });
+  if (args.nearPickup || args.creditCancellation) await ctx.db.patch(bookingId, { agreementDocs: [{ kind: "cancellation", version: "2026-11-v34" }] });
+  if (args.nearPickup || args.creditCancellation) await ctx.db.patch(bookingId, {
+    checkoutPaidAt: now, checkoutPaymentStatus: "paid", checkoutPaymentCurrency: "gbp",
+    checkoutPaymentAmountPence: 1000, checkoutExpectedAmountPence: 1000,
+  });
   await ctx.db.insert("reservations", { bookingId, listingId: oldId, inventoryUnitId: oldUnit, ...stockWindow(oldLine, true), qty: 1, source: "site", status: "confirmed" });
+  if (args.bookBoth) {
+    const booking = (await ctx.db.get(bookingId))!;
+    const price = args.newPrice ?? 10, extra = { ...oldLine, listingId: newId, title: "Replacement", lineTotal: price, ...(args.overdue ? { dailyRate: price } : {}),
+      ...(args.mixedHandover ? { start: date + 86400000, end: date + 2 * 86400000, pickupTime: "11:30", returnTime: "16:30" } : {}) };
+    await ctx.db.patch(bookingId, {
+      lineItems: [...booking.lineItems, extra], subtotal: booking.subtotal + price, total: booking.total + price,
+      checkoutLineFunding: [...(booking.checkoutLineFunding ?? []), { listingId: newId, start: extra.start, end: extra.end, qty: 1, gross: price, discount: 0, membershipCredit: 0, accountCredit: 0, card: price }],
+      replacementValues: [...(booking.replacementValues ?? []), { listingId: newId, unitPence: 10000 }],
+    });
+    await ctx.db.insert("reservations", { bookingId, listingId: newId, inventoryUnitId: newUnit, ...stockWindow(extra, true), qty: 1, source: "site", status: "confirmed" });
+  }
   const window = stockWindow(oldLine, true);
-  return { bookingId, newId, start: window.start, returnAt: window.end - 3600000 };
+  return { bookingId, newId, start: window.start, returnAt: window.end - 3600000, item: { listingId: oldId, start: date, end: date, pickupTime: oldLine.pickupTime, returnTime: oldLine.returnTime } };
 } });
 export const applySwap = action({ args: { swapId: v.id("rental_item_swaps") }, handler: async (ctx, args) => ctx.runMutation(internal.rentalSwapState.apply, { id: args.swapId }) });
+export const seedSwapVerificationSource = action({ args: { bookingId: v.id("bookings"), collectedAt: v.optional(v.number()) }, handler: async (ctx, { bookingId, collectedAt }) => {
+  const file = await ctx.storage.store(new Blob(["Synthetic swap archive fixture"], { type: "application/pdf" }));
+  await ctx.runMutation((internal as any).cross_stock_fixture.recordSwapVerificationSource, { bookingId, file, collectedAt });
+} });
+export const recordSwapVerificationSource = internalMutation({ args: { bookingId: v.id("bookings"), file: v.id("_storage"), collectedAt: v.optional(v.number()) }, handler: async (ctx, { bookingId, file, collectedAt }) => {
+  const booking = await ctx.db.get(bookingId), metadata = await ctx.db.system.get(file);
+  if (!booking?.accountId || booking.status !== "confirmed" || !metadata?.contentType) throw Error("Synthetic swap evidence missing.");
+  const now = Date.now(), sessionId = `synthetic-swap-verification-${bookingId}`, email = "synthetic@example.invalid";
+  await ctx.db.patch(booking.accountId, { emailVerifiedAt: now });
+  await ctx.db.patch(bookingId, { diditSessionId: sessionId, ...(collectedAt === undefined ? {} : { status: "active", paidConfirmedAt: collectedAt - 86400000, pickedUpAt: collectedAt }) });
+  await insertSyntheticArchive(ctx, { bookingId, accountId: booking.accountId, sessionId, email, now, file, metadata });
+} });
+export const seedDateTransferSource = action({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  const file = await ctx.storage.store(new Blob(["Synthetic archive fixture"], { type: "application/pdf" }));
+  return ctx.runMutation((internal as any).cross_stock_fixture.recordDateTransferSource, { bookingId, file });
+} });
+export const recordDateTransferSource = internalMutation({ args: { bookingId: v.id("bookings"), file: v.id("_storage") }, handler: async (ctx, { bookingId, file }) => {
+  const booking = await ctx.db.get(bookingId);
+  const metadata = await ctx.db.system.get(file);
+  if (!booking?.accountId || booking.status !== "confirmed" || !metadata?.contentType) throw Error("Synthetic source booking or archive missing.");
+  const now = Date.now(), sessionId = `synthetic-date-verification-${bookingId}`, email = "synthetic@example.invalid";
+  await ctx.db.patch(booking.accountId, { emailVerifiedAt: now });
+  await ctx.db.patch(bookingId, { diditSessionId: sessionId, rmv2Revision: 7, rmv2DeliveredRevision: 7, rmv2SyncStatus: "delivered" });
+  await insertSyntheticArchive(ctx, { bookingId, accountId: booking.accountId, sessionId, email, now, file, metadata });
+  return rentalControlsSnapshot((await ctx.db.get(bookingId))!, []);
+} });
+async function insertSyntheticArchive(ctx, { bookingId, accountId, sessionId, email, now, file, metadata }) {
+  const archiveId = await ctx.db.insert("verification_archives", {
+    bookingId, accountId, sessionId, email, source: "didit", status: "complete", attempts: 0, dueAt: now,
+    createdAt: now, completedAt: now, readProofVersion: 2, readVerifiedAt: now, supplementalStatus: "complete",
+  });
+  const sha256 = /^[a-f0-9]{64}$/.test(metadata.sha256) ? metadata.sha256 : Array.from(atob(metadata.sha256), byte => byte.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+  for (const kind of ["identity-0", "address-0"]) await ctx.db.insert("verification_documents", {
+    bookingId, archiveId, accountId, sessionId, kind, storageId: file,
+    sha256, size: metadata.size, contentType: metadata.contentType, savedAt: now,
+  });
+}
+export const inspectDateTransfer = query({ args: { bookingId: v.id("bookings"), operationId: v.string() }, handler: async (ctx, { bookingId, operationId }) => ({
+  booking: await ctx.db.get(bookingId),
+  transfer: await ctx.db.query("rental_date_stock_transfers").withIndex("by_operation_id", q => q.eq("operationId", operationId)).unique(),
+  reservations: await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect(),
+}) });
+export const processDateTransfer = action({ args: { transferId: v.id("rental_date_stock_transfers") }, handler: async (ctx, args) => ctx.runAction(internal.rentalOperations.processDateStockTransfer, args) });
+export const seedPaidDateTransferSource = mutation({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  const booking = await ctx.db.get(bookingId);
+  if (!booking?.accountId || booking.status !== "confirmed") throw Error("Synthetic paid date source missing.");
+  const [reservation] = await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect();
+  const now = Date.now(), pickupDate = (Math.floor(now / 86400000) - 1) * 86400000;
+  const lines = booking.lineItems.map(line => ({ ...line, start: pickupDate, end: pickupDate }));
+  const window = stockWindow(lines[0], true);
+  await ctx.db.patch(reservation._id, { ...window, endExclusive: true, stockWindowVersion: 2, status: "hold" });
+  await ctx.db.patch(bookingId, { status: "pending_verification", lineItems: lines, paidConfirmedAt: undefined, diditDecisionAt: now,
+    checkoutPaidAt: now - 86400000, stripeCheckoutSessionId: "cs_synthetic_pending_date", stripePaymentIntentId: "pi_synthetic_pending_date",
+    checkoutPaymentAmountPence: 1000, checkoutPaymentCurrency: "GBP", checkoutPaymentStatus: "paid", verificationConfirmationIssue: "rental_window_expired",
+    stockHoldFingerprint: stockAllocationFingerprint({ ...booking, lineItems: lines }, [{ ...reservation, ...window, endExclusive: true }]),
+    rmv2Revision: 7, rmv2DeliveredRevision: 7, rmv2SyncStatus: "delivered" });
+  return { expectedSnapshot: rentalControlsSnapshot((await ctx.db.get(bookingId))!, []), pickupDate, start: window.start, returnAt: window.end - 3600000 };
+} });
 export const finalizeSwap = action({ args: { sessionId: v.string() }, handler: async (ctx, args) => ctx.runAction(internal.rentalSwapPayments.finalize, args) });
+export const finalizeDelivery = action({ args: { id: v.id("rental_delivery_quotes"), sessionId: v.string() }, handler: async (ctx, args) => ctx.runAction(internal.rentalDelivery.finalizePaid, args) });
+export const inspectDeliveryFunding = query({
+  args: { id: v.id("rental_delivery_quotes") },
+  handler: async (ctx, { id }) => {
+    const quote = await ctx.db.get(id);
+    if (!quote) throw Error("Synthetic delivery quote missing.");
+    const credit = quote.creditReservationId ? await ctx.db.get(quote.creditReservationId) : null;
+    const receipts = await ctx.db.query("rental_delivery_receipts").withIndex("by_quote", q => q.eq("quoteId", id)).collect();
+    return {
+      status: quote.status, sessionId: quote.checkoutSessionId ?? null,
+      receiptCount: receipts.length, creditState: credit?.state ?? null,
+      amountPence: receipts[0]?.amountPence ?? null,
+      cardPaidPence: receipts[0]?.cardPaidPence ?? null,
+      creditAppliedPence: receipts[0]?.creditAppliedPence ?? null,
+    };
+  },
+});
+export const inspectDeliveryInvoice = query({
+  args: { id: v.id("rental_delivery_quotes") },
+  handler: async (ctx, { id }) => {
+    const receipt = await ctx.db.query("rental_delivery_receipts").withIndex("by_quote", q => q.eq("quoteId", id)).unique();
+    return receipt?._id ?? null;
+  },
+});
 export const deliver = action({ args: { bookingId: v.id("bookings") }, handler: async (ctx, args) => ctx.runAction(internal.rmv2_webhook.push, args) });
+export const prepareActiveReturn = internalMutation({
+  args: { managerItems: v.array(v.string()), exactCustody: v.optional(v.boolean()), qualifyRenterReceipt: v.optional(v.boolean()) },
+  handler: async (ctx, { managerItems, exactCustody, qualifyRenterReceipt }) => {
+    const now = Date.now(), today = Math.floor(now / 86400000) * 86400000;
+    await ctx.runMutation(internal.sync.applySharedStock, {
+      snapshot: { version: 2, turnaroundBufferMinutes: 60, checkedAt: now, units: managerItems.map((masterItemId, index) => ({
+        masterItemId, active: true, quantityOwned: exactCustody && index === 0 ? 2 : 1, windows: [],
+      })) },
+    });
+    const lines = [];
+    const inspection = [];
+    for (const [index, rmv2ItemId] of managerItems.entries()) {
+      const title = index === 0 ? "Synthetic camera kit with cage" : "Synthetic lens kit with filter";
+      const name = index === 0 ? "Synthetic camera body" : "Synthetic lens";
+      const slug = `active-return-kit-${index}`;
+      const quantity = exactCustody && index === 0 ? 2 : 1;
+      const unit = await ctx.db.insert("inventory_units", { sku: slug, name, quantityOwned: quantity, replacementCost: 100, active: true, rmv2ItemId });
+      const listingId = await ctx.db.insert("listings", {
+        slug, title, category: "camera", pricing: { daily: 20 }, depositAmount: 0, active: true,
+        components: [{ inventoryUnitId: unit, qty: 1 }], reviewedImageUrls: [`/synthetic/${slug}.jpg`],
+        sourceImages: ["https://synthetic.invalid/old-import.jpg"],
+      });
+      lines.push({ inventoryUnitId: unit, listingId, title, ...(exactCustody ? { lineInstanceId: crypto.randomUUID() } : {}), start: today - 86400000, end: today + 86400000, pickupTime: "10:00", returnTime: "17:00", qty: quantity, lineTotal: 20 * quantity });
+      inspection.push({ key: `${unit}:0`, condition: "good" as const, details: "", openCase: false });
+    }
+    const subtotal = lines.reduce((total, line) => total + line.lineTotal, 0);
+    const email = `active-return-${crypto.randomUUID()}@example.invalid`;
+    const accountId = exactCustody || qualifyRenterReceipt ? await ctx.db.insert("accounts", {
+      email, createdAt: now, ...(qualifyRenterReceipt ? { normalizedEmail: email, emailVerifiedAt: now } : {}),
+    }) : undefined;
+    let renterToken: string | undefined, unrelatedToken: string | undefined;
+    if (qualifyRenterReceipt && accountId) {
+      renterToken = crypto.randomUUID();
+      unrelatedToken = crypto.randomUUID();
+      const unrelatedEmail = `unrelated-${crypto.randomUUID()}@example.invalid`;
+      const unrelatedAccount = await ctx.db.insert("accounts", { email: unrelatedEmail, normalizedEmail: unrelatedEmail, createdAt: now, emailVerifiedAt: now });
+      await ctx.db.insert("sessions", { accountId, token: renterToken, expiresAt: now + 3600000, createdAt: now });
+      await ctx.db.insert("sessions", { accountId: unrelatedAccount, token: unrelatedToken, expiresAt: now + 3600000, createdAt: now });
+    }
+    const bookingId = await ctx.db.insert("bookings", {
+      ...(accountId ? { accountId, guestEmail: email, replacementValues: lines.map(line => ({ listingId: line.listingId, unitPence: 10000 })) } : {}),
+      status: "active", ...(exactCustody ? { pickupTime: "10:00", returnTime: "17:00" } : {}), paidConfirmedAt: now - 86400000, pickedUpAt: now - 43200000, fulfilment: "pickup", deliveryFee: 0,
+      subtotal, discount: 0, depositAmount: 0, total: subtotal, currency: "GBP",
+      lineItems: lines.map(({ inventoryUnitId, ...line }) => line),
+    });
+    for (const line of lines) {
+      await ctx.db.insert("reservations", {
+        bookingId, listingId: line.listingId, inventoryUnitId: line.inventoryUnitId, ...(line.lineInstanceId ? { lineInstanceId: line.lineInstanceId } : {}),
+        source: "site", status: "active", ...stockWindow(line, true), ...(exactCustody ? { stockWindowVersion: 2 } : {}), qty: line.qty,
+      });
+    }
+    if (exactCustody) {
+      await ctx.db.insert("rental_handover_receipts", { bookingId, requestId: "paired-return-custody", actor: "synthetic owner",
+        createdAt: now - 43200000, items: [{ lineInstanceId: lines[0].lineInstanceId!, quantity: lines[0].qty }] });
+      await ctx.db.patch(bookingId, { rmv2Revision: 7, rmv2DeliveredRevision: 7, rmv2SyncStatus: "delivered" });
+    } else await queueRmv2Sync(ctx, bookingId);
+    return {
+      bookingId, inspection, ...(renterToken && unrelatedToken ? { renterReceipt: { renterToken, unrelatedToken, email } } : {}),
+      demand: lines.map(line => ({
+        listingId: line.listingId, start: line.end, end: line.end, pickupTime: "12:00", returnTime: "16:00", qty: line.qty,
+      })),
+    };
+  },
+});
+export const seedActiveReturn = action({
+  args: { managerItems: v.array(v.string()), exactCustody: v.optional(v.boolean()), qualifyRenterReceipt: v.optional(v.boolean()) },
+  handler: async (ctx, args) => ctx.runMutation(internal.cross_stock_fixture.prepareActiveReturn, args),
+});
+export const freezeCleanReturn = action({
+  args: { bookingId: v.id("bookings"), actualReturnedAt: v.number(), inspection: v.array(v.object({ key: v.string(), condition: v.literal("good"), details: v.string(), openCase: v.literal(false) })) },
+  handler: async (ctx, args) => ctx.runMutation(internal.bookings.beginReturnDecision, { ...args, damageKept: 0, chargeLate: false, sendReviewRequest: false }),
+});
+export const recoverCleanReturn = action({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, args) => ctx.runAction(internal.checkout.recoverDepositReturn, { ...args, attempt: 0 }),
+});
+export const seedPaidPendingCancellation = action({
+  args: { managerItemId: v.string(), approvalCase: v.optional(v.boolean()), substituted: v.optional(v.boolean()), accountCredit: v.optional(v.boolean()), refundRenter: v.optional(v.boolean()), lateApproval: v.optional(v.boolean()) },
+  handler: async (ctx, args) => {
+    const rental = await ctx.runMutation(internal.cross_stock_fixture.preparePaidPendingCancellation, args);
+    await ctx.runMutation(internal.bookings.placeHolds, { bookingId: rental.bookingId, ttlMs: 30 * 60_000 });
+    const receipt = {
+      bookingId: rental.bookingId, sessionId: rental.sessionId,
+      ...(rental.paymentIntentId ? { paymentIntentId: rental.paymentIntentId } : {}),
+      amountTotalPence: args.accountCredit ? 0 : 2000, currency: "gbp",
+      paymentStatus: args.accountCredit ? "no_payment_required" as const : "paid" as const,
+    };
+    if (args.accountCredit) {
+      try {
+        await ctx.runMutation(internal.bookings.recordPaidCheckoutReceipt, { ...receipt, paymentIntentId: "pi_unexpected_credit_funded" });
+        throw Error("Synthetic credit-only receipt accepted a PaymentIntent.");
+      } catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("zero-payment checkout")) throw error;
+      }
+    }
+    await ctx.runMutation(internal.bookings.recordPaidCheckoutReceipt, receipt);
+    if (args.accountCredit) await ctx.runMutation(internal.bookings.recordPaidCheckoutReceipt, receipt);
+    return rental;
+  },
+});
+export const preparePaidPendingCancellation = internalMutation({
+  args: { managerItemId: v.string(), approvalCase: v.optional(v.boolean()), substituted: v.optional(v.boolean()), accountCredit: v.optional(v.boolean()), refundRenter: v.optional(v.boolean()), lateApproval: v.optional(v.boolean()) },
+  handler: async (ctx, { managerItemId, approvalCase, substituted, accountCredit, refundRenter, lateApproval }) => {
+    const now = Date.now(), date = Math.floor(now / 86400000) * 86400000 + (lateApproval ? -2 : 45) * 86400000;
+    const label = lateApproval ? "pending-late-approval" : accountCredit ? "pending-credit" : approvalCase ? "pending-approval" : refundRenter ? "pending-renter-refund" : "pending-cancellation";
+    const sessionId = `cs_synthetic_${label.replaceAll("-", "_")}`;
+    await ctx.runMutation(internal.sync.applySharedStock, { snapshot: { version: 2, turnaroundBufferMinutes: 60, checkedAt: now, units: [
+      { masterItemId: managerItemId, active: true, quantityOwned: 1, windows: [] },
+    ] } });
+    const unit = await ctx.db.insert("inventory_units", { sku: label, name: "Synthetic camera", quantityOwned: 1, replacementCost: 100, active: true, rmv2ItemId: managerItemId });
+    const listingId = await ctx.db.insert("listings", { slug: label, title: "Synthetic camera", category: "camera", pricing: { daily: 20 }, depositAmount: 0, reviewedImageUrls: ["/synthetic/paid-pending-camera.jpg"], components: [{ inventoryUnitId: unit, qty: 1 }], active: true });
+    const line = { listingId, title: "Synthetic camera", start: date, end: lateApproval ? date + 4 * 86400000 : date, pickupTime: "10:00", returnTime: "17:00", qty: 1, lineTotal: 20,
+      ...(substituted ? {lineInstanceId: 'cbf790ae-1e7a-48a7-b58f-7c91652af02f',physicalAllocation:{
+        version:'component-allocation-v1' as const,id:'synthetic-component-quote',components:[{inventoryUnitId:unit,qty:1}],replacementValuePence:10000,
+        substitution:{originalName:'Original lens',replacementName:'Equivalent synthetic lens',priceAdjustmentPence:0,weightGrams:800},
+      }} : {}),
+    };
+    const email = `${label}@example.invalid`;
+    const accountId = approvalCase || accountCredit || refundRenter || lateApproval ? await ctx.db.insert("accounts", { email, createdAt: now, emailVerifiedAt: now }) : undefined;
+    const renterToken = (refundRenter || lateApproval) && accountId ? crypto.randomUUID() : undefined;
+    if (renterToken && accountId) await ctx.db.insert("sessions", { token: renterToken, accountId, expiresAt: now + 3600000 });
+    const creditId = accountCredit && accountId ? await ctx.db.insert("credits", {
+      accountId, amount: 25, remaining: 25, currency: "GBP", kind: "refund", reason: "Synthetic previous rental credit",
+      status: "active", createdAt: now - 1000, expiresAt: now + 86400000,
+    }) : undefined;
+    const bookingId = await ctx.db.insert("bookings", { ...(accountId ? { accountId, guestEmail: email } : {}), status: "pending_payment", fulfilment: "pickup", deliveryFee: 0, subtotal: 20, discount: 0, depositAmount: 0, total: accountCredit ? 0 : 20, currency: "GBP", verificationProvider: "didit", idVerifyStatus: "required", diditSessionId: lateApproval ? "didit_synthetic_late_approval" : approvalCase ? "didit_synthetic_pending_approval" : "didit_synthetic_pending_cancellation", stripeCheckoutSessionId: sessionId, checkoutExpectedAmountPence: accountCredit ? 0 : 2000, lineItems: [line],
+      ...(creditId ? { creditApplied: 20, checkoutCreditState: "unspent", creditAllocations: [{ creditId, amount: 20, kind: "refund" as const }] } : {}),
+      ...(substituted ? { agreementSnapshot: JSON.stringify({format:1,version:'synthetic',signer:'Fixture',acceptedAt:now,
+        documents:[{kind:'rental-agreement',version:'synthetic',text:{sections:[]}}],
+        replacementAcceptance:{quoteId:'synthetic-component-quote',acceptedAt:now,offer:{replacementIndex:0,originalComponentName:'Original lens',replacementComponentName:'Equivalent synthetic lens',priceAdjustmentPence:0,items:[{listingId,title:line.title,start:line.start,end:line.end,quantity:1,totalPence:2000}]}},
+        particulars:{timeZone:'Europe/London',lineItems:[line]},
+      }) } : {}),
+    });
+    const window = stockWindow(line, true);
+    return {
+      bookingId, sessionId, ...(renterToken ? { renterToken } : {}), ...(accountCredit ? { creditId } : { paymentIntentId: `pi_synthetic_${label}` }),
+      item: { listingId, start: line.start, end: line.end, pickupTime: line.pickupTime, returnTime: line.returnTime, qty: line.qty },
+      start: window.start, returnAt: window.end - 3600000, checkedAt: now,
+    };
+  },
+});
+export const recordLatePendingApproval = action({
+  args: { bookingId: v.id("bookings"), eventAt: v.number(), eventId: v.string() },
+  handler: async (ctx, { bookingId, eventAt, eventId }) => ctx.runMutation(internal.bookings.setDiditResult, {
+    bookingId, sessionId: "didit_synthetic_late_approval", eventId, eventAt, decisionAt: eventAt,
+    status: "verified", providerStatus: "Approved", poaPostcodes: [],
+    checks: { identity: "approved", selfie: "approved", address: "approved" },
+  }),
+});
+export const finalizePaidPendingCancellation = action({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, args) => ctx.runMutation(internal.bookings._finalizeCancellation, { ...args, mode: "no_refund", refundAmount: 0, creditAmount: 0, currency: "GBP" }),
+});
+export const declinePaidPendingVerification = action({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const eventAt = Date.now();
+    return ctx.runMutation(internal.bookings.setDiditResult, {
+      ...args, sessionId: "didit_synthetic_pending_cancellation", eventId: "didit_synthetic_decline",
+      status: "rejected", providerStatus: "Declined", decisionAt: eventAt, eventAt, poaPostcodes: [],
+      checks: { identity: "approved", selfie: "approved", address: "rejected" },
+    });
+  },
+});
+export const referPaidPendingVerification = action({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, args) => ctx.runMutation(internal.bookings.setDiditResult, {
+    ...args, sessionId: "didit_synthetic_pending_cancellation", eventId: "didit_synthetic_review",
+    status: "manual_review", providerStatus: "In Review", eventAt: Date.now(), poaPostcodes: [],
+    checks: { identity: "approved", selfie: "approved", address: "review" },
+  }),
+});
+export const approvePaidPendingVerification = action({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, args) => {
+    const eventAt = Date.now();
+    return ctx.runMutation(internal.bookings.setDiditResult, {
+      ...args, sessionId: "didit_synthetic_pending_approval", eventId: "didit_synthetic_approval",
+      status: "verified", providerStatus: "Approved", decisionAt: eventAt, eventAt, poaPostcodes: [],
+      checks: { identity: "approved", selfie: "approved", address: "approved" },
+    });
+  },
+});
+export const progressPendingStockConfirmation = action({
+  args: { bookingId: v.id("bookings"), sessionId: v.string(), paymentIntentId: v.optional(v.string()), checkedAt: v.number(), advanceRevisionAfterCheck: v.optional(v.boolean()) },
+  handler: async (ctx, { checkedAt, advanceRevisionAfterCheck, ...args }) => {
+    const claim = await ctx.runMutation(internal.bookingStockClaims.prepare, args);
+    if (!claim.ready || !claim.id) return { phase: "unready" };
+    const execution = await ctx.runAction(internal.bookingStockClaims.advance, { id: claim.id });
+    if (!["executed", "applied"].includes(execution.status)) return { phase: execution.status };
+    if (advanceRevisionAfterCheck)
+      await ctx.runMutation(internal.cross_stock_fixture.advanceRevision, { bookingId: args.bookingId });
+    const result = await ctx.runMutation(internal.bookings.confirm, { bookingId: args.bookingId, paymentIntentId: args.paymentIntentId, rentalManagerCheckedAt: checkedAt, executionCheck: execution.executionCheck });
+    return { phase: "confirmation", result };
+  },
+});
+export const inspectPendingCredit = query({
+  args: { creditId: v.id("credits") },
+  handler: async (ctx, { creditId }) => ctx.db.get(creditId),
+});
+export const inspectPendingStockConfirmation = query({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => ({
+    booking: await ctx.db.get(bookingId),
+    localClaim: await ctx.db.query("booking_stock_claims").withIndex("by_booking", q => q.eq("bookingId", bookingId)).unique(),
+    reservations: await ctx.db.query("reservations").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect(),
+    confirmationEmails: await ctx.db.query("rental_email_deliveries").withIndex("by_booking_kind", q => q.eq("bookingId", bookingId).eq("kind", "verification")).collect(),
+    verificationAlerts: await ctx.db.query("admin_notifications").withIndex("by_booking_kind_read_created", q => q.eq("bookingId", bookingId).eq("kind", "verification_failure")).collect(),
+  }),
+});
+export const seedPendingVerificationArchive = action({
+  args: { bookingId: v.id("bookings") },
+  handler: async (ctx, { bookingId }) => {
+    const file = await ctx.storage.store(new Blob(["Synthetic archive fixture"], { type: "application/pdf" }));
+    await ctx.runMutation(internal.cross_stock_fixture.recordPendingVerificationArchive, { bookingId, file });
+  },
+});
+export const recordPendingVerificationArchive = internalMutation({
+  args: { bookingId: v.id("bookings"), file: v.id("_storage") },
+  handler: async (ctx, { bookingId, file }) => {
+    const booking = await ctx.db.get(bookingId);
+    const metadata = await ctx.db.system.get(file);
+    if (!booking?.accountId || !booking.guestEmail || !booking.diditSessionId || booking.idVerifyStatus !== "verified" || !metadata?.contentType)
+      throw Error("Synthetic booking or verification archive evidence missing.");
+    const pending = await ctx.db.query("verification_archives").withIndex("by_booking", q => q.eq("bookingId", bookingId)).collect();
+    for (const archive of pending) {
+      if (archive.status === "complete") throw Error("Unexpected completed synthetic archive.");
+      await ctx.db.delete(archive._id);
+    }
+    await insertSyntheticArchive(ctx, { bookingId, accountId: booking.accountId, sessionId: booking.diditSessionId, email: booking.guestEmail, now: Date.now(), file, metadata });
+    await queueRmv2Sync(ctx, bookingId);
+  },
+});
 export const expedite = mutation({ args: { bookingId: v.id("bookings") }, handler: async (ctx, args) => {
   const booking = await ctx.db.get(args.bookingId);
   if (!booking || booking.rmv2SyncStatus !== "pending" || (booking.rmv2SyncLeaseUntil ?? 0) > Date.now()) throw Error("Synthetic delivery is not available for retry.");
   await ctx.db.patch(args.bookingId, { rmv2SyncDueAt: Date.now() });
 } });
 export const advanceRevision = mutation({ args: { bookingId: v.id("bookings") }, handler: async (ctx, args) => queueRmv2Sync(ctx, args.bookingId) });
+export const seedMixedBookingFunding = mutation({
+  args: { bookingId: v.id("bookings"), credit: v.number() },
+  handler: async (ctx, { bookingId, credit }) => {
+    const booking = await ctx.db.get(bookingId);
+    if (!booking?.accountId || booking.lineItems.length !== 1 || !booking.stripePaymentIntentId || !booking.checkoutLineFunding?.[0])
+      throw Error("Synthetic mixed funding needs an owned one-item booking.");
+    const now = Date.now(), card = booking.total - credit;
+    const creditId = await ctx.db.insert("credits", {
+      accountId: booking.accountId, amount: credit, remaining: 0, currency: "GBP", kind: "refund",
+      reason: "Synthetic previous rental credit spent at checkout", status: "spent", createdAt: now - 1000, expiresAt: now + 86400000,
+    });
+    await ctx.db.patch(bookingId, {
+      total: card, creditApplied: credit, refundCreditApplied: credit, checkoutCreditState: "spent",
+      stripeCheckoutSessionId: "cs_test_synthetic_mixed_swap_original",
+      checkoutPaidAt: now, checkoutPaymentAmountPence: Math.round(card * 100), checkoutExpectedAmountPence: Math.round(card * 100),
+      checkoutPaymentCurrency: "gbp", checkoutPaymentStatus: "paid",
+      creditAllocations: [{ creditId, amount: credit, kind: "refund" }],
+      checkoutLineCreditSources: [{ lineIndex: 0, creditId, amount: credit, kind: "refund" }],
+      checkoutLineFunding: [{ ...booking.checkoutLineFunding[0], accountCredit: credit, card }],
+    });
+    return creditId;
+  },
+});
+
 export const inspectSwap = query({ args: { bookingId: v.id("bookings"), swapId: v.id("rental_item_swaps") }, handler: async (ctx, args) => ({ booking: await ctx.db.get(args.bookingId), swap: await ctx.db.get(args.swapId), receipt: await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap", q => q.eq("swapId", args.swapId)).unique(), operations: await ctx.db.query("swap_stock_operations").withIndex("by_swap_operation",q=>q.eq("swapId",args.swapId)).collect(), messages:await ctx.db.query("messages").withIndex("by_booking_at",q=>q.eq("bookingId",args.bookingId)).collect() }) });
 export const getSyncBooking = query({ args: { bookingId: v.id("bookings") }, handler: async (ctx, args) => ctx.runQuery(internal.rmv2_sync.forRmv2SyncOne, { bookingId: args.bookingId }) });
-export const inspectRisk = query({ args: { bookingId: v.id("bookings"), revision: v.number() }, handler: async (ctx, args) => ctx.db.query("admin_notifications").withIndex("by_event", q => q.eq("eventKey", `stock-sync-risk:${args.bookingId}:${args.revision}`)).first() });
+export const inspectRisk = query({ args: { bookingId: v.id("bookings") }, handler: async (ctx, { bookingId }) => {
+  const booking = await ctx.db.get(bookingId);
+  if (!booking?.rmv2SyncIncidentGeneration) return null;
+  const alert = (await rmv2SyncIncidentNotifications(ctx, bookingId, booking.rmv2SyncIncidentGeneration, "initial")).canonical;
+  return alert ? { title: alert.title, body: alert.body, read: alert.read } : null;
+} });
 export const inspectConvertedRisk = query({ args: { swapId: v.id("rental_item_swaps") }, handler: async (ctx, args) => ctx.db.query("admin_notifications").withIndex("by_event", q => q.eq("eventKey", `swap-converted-stock-risk:${args.swapId}`)).first() });
 export const inspectCompensatedRelease = query({ args: { swapId: v.id("rental_item_swaps") }, handler: async (ctx, args) => ctx.db.query("swap_stock_operations").withIndex("by_swap_operation", q => q.eq("swapId", args.swapId).eq("operation", "releaseCompensated")).unique() });
 export const recoverCompensatedRelease = action({ args: { id: v.id("swap_stock_operations") }, handler: async (ctx, args) => ctx.runAction(internal.swapStockOperations.recover, args) });
@@ -95,3 +607,22 @@ export const inspectAckReview = query({ args: { swapId:v.id("rental_item_swaps")
 export const seedAuditBackfill = mutation({ args: { swapId: v.id("rental_item_swaps") }, handler: async (ctx,args) => { const original=await ctx.db.query("swap_stock_applied_receipts").withIndex("by_swap",q=>q.eq("swapId",args.swapId)).unique(); if(!original)throw Error("Missing synthetic receipt."); const {_id,_creationTime,auditDueAt,auditInitializedAt,auditLeaseToken,auditLeaseUntil,auditAttempts,...base}=original; const ids=[]; for(let index=0;index<52;index++)ids.push(await ctx.db.insert("swap_stock_applied_receipts",base)); const settled=await ctx.db.insert("swap_stock_applied_receipts",{...base,auditInitializedAt:1}); return {ids,settled}; } });
 export const runAuditBackfill = action({ args: {}, handler: async ctx => ctx.runMutation(internal.swapStockAudit.backfill,{}) });
 export const inspectAuditBackfill = query({ args: { ids:v.array(v.id("swap_stock_applied_receipts")),settled:v.id("swap_stock_applied_receipts") }, handler: async (ctx,args) => ({state:await ctx.db.query("swap_stock_audit_backfill").withIndex("by_key",q=>q.eq("key","acknowledged-v1")).unique(),rows:await Promise.all(args.ids.map(id=>ctx.db.get(id))),settled:await ctx.db.get(args.settled)}) });
+
+export const importCatalogue = action({
+  args: {},
+  handler: async (ctx) => ctx.runAction(internal.sync.syncFromRmv2, {}),
+});
+export const forceManagerStockRefresh = action({
+  args: {},
+  handler: async ctx => ctx.runAction(internal.sync.syncHyggloReservations,{force:true}),
+});
+
+export const inspectCatalogue = query({
+  args: { productIds: v.array(v.number()), replacementIds: v.array(v.string()) },
+  handler: async (ctx, { productIds, replacementIds }) => ({
+    listings: await Promise.all(productIds.map(hyggloProductId =>
+      ctx.db.query("listings").withIndex("by_hyggloProductId", q => q.eq("hyggloProductId", hyggloProductId)).unique())),
+    pools: await Promise.all(replacementIds.map(rmv2ItemId =>
+      ctx.db.query("inventory_units").withIndex("by_rmv2ItemId", q => q.eq("rmv2ItemId", rmv2ItemId)).unique())),
+  }),
+});

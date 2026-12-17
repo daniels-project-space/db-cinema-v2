@@ -1,6 +1,6 @@
 import { verificationDeadlinePassed, hasValidVerificationLateOverride } from "../../shared/verificationProgress";
 import { dateLabel, londonRentalInstant } from "../../shared/rentalWindow";
-import { hasCheckoutPaymentProof, checkoutCreditFullyCoversDue, expectedCheckoutPaymentPence } from "./cleanCompletedRental";
+import { hasCheckoutPaymentProof, hasLegacyConfirmedCardPaymentProof, checkoutCreditFullyCoversDue, expectedCheckoutPaymentPence } from "./cleanCompletedRental";
 import { hasBookingDiditApproval } from "./renterRentalActionGate";
 import { hasCashDepositPolicy } from "../../shared/rentalSecurity";
 import { cashDepositSettlementConfirmed } from "../../shared/depositRefundStatus";
@@ -11,7 +11,7 @@ function reviewPaymentConfirmed(b: any): boolean {
   if (!Number.isSafeInteger(expectedPaidPence) || expectedPaidPence < 0) return false;
   if (["checkoutPaidAt", "checkoutPaymentAmountPence", "checkoutPaymentCurrency", "checkoutPaymentStatus"]
     .some(key => b[key] !== undefined)) return hasCheckoutPaymentProof(b, expectedPaidPence);
-  if (expectedPaidPence > 0) return typeof b.stripePaymentIntentId === "string" && b.stripePaymentIntentId.trim().length > 0;
+  if (expectedPaidPence > 0) return hasLegacyConfirmedCardPaymentProof(b, expectedPaidPence);
   return b.checkoutCreditState === "spent" && checkoutCreditFullyCoversDue(b);
 }
 
@@ -60,6 +60,10 @@ export function customerReviewGate(b: any): string | null {
   if (!reviewPaymentConfirmed(b)) return "payment_unconfirmed";
   if (b.accountRestricted) return "account_restricted";
   if (b.hasOpenExtensionRequest) return "extension_request_open";
+  if (b.hasUnsettledRentalRefund) return "rental_refund_pending";
+  if (b.hasOpenReturnCase) return "return_case_open";
+  if (b.hasUnsettledReturnClaim) return "return_claim_pending";
+  if (b.hasCollectedReturnClaim) return "deposit_retained";
   if ((b.depositKept ?? 0) > 0 || (b.depositHoldCapturedForDamage ?? 0) > 0 ||
       (b.returnDecision?.damageKept ?? 0) > 0 || (b.lateFeePaidFromHold ?? 0) > 0)
     return "deposit_retained";
@@ -80,7 +84,10 @@ export function reviewSettlementFingerprint(b: any): string {
   return JSON.stringify([reviewFingerprint(b), b.hasOpenExtensionRequest === true, returnSchedule,
     [...(b.paymentSources ?? [])].sort((a, c) => a.paymentIntentId.localeCompare(c.paymentIntentId)),
     [...(b.unappliedSecurityPayments ?? [])].sort(), [...(b.rentalRefundIds ?? [])].sort(),
-    ...(b.verificationSourceAllowed === undefined ? [] : [[b.verificationSourceAllowed,b.verificationSourceEvidence]])]);
+    ...(b.verificationSourceAllowed === undefined ? [] : [[b.verificationSourceAllowed,b.verificationSourceEvidence]]),
+    ...(b.hasUnsettledRentalRefund ? [["rental_refund_pending"]] : []),
+    ...(b.hasOpenReturnCase || b.hasUnsettledReturnClaim || b.hasCollectedReturnClaim
+      ? [[b.hasOpenReturnCase, b.hasUnsettledReturnClaim, b.hasCollectedReturnClaim]] : [])]);
 }
 export function reviewFingerprint(b: any): string {
   return JSON.stringify([b.status,b.verificationProvider,b.idVerifyStatus,b.idVerificationSource,b.verificationChecks,b.idVerifiedAt,b.verificationExpiresAt,

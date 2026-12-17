@@ -22,7 +22,7 @@ const aliases = new Map([
   ["next/navigation", `export function usePathname(){return window.location.pathname}`],
   ["@/lib/analytics", `export function applyConsent(){}export function isAdminPath(){return false}export function readConsent(){return null}export function trackPageView(){}`],
   ["@/components/cart/CartProvider", `export function useCart(){return{count:0,items:[],hydrated:true,open(){}}}`],
-  ["@/components/account/AccountProvider", `export function useAccount(){return{me:null,token:null,loading:false,signOut(){}}}`],
+  ["@/components/account/AccountProvider", `export function useAccount(){const signedIn=new URLSearchParams(location.search).has('fixture-account');return{me:signedIn?{_id:'fixture-account',name:'Fixture Renter',email:'renter@example.invalid'}:null,token:signedIn?'fixture-token':null,loading:false,signOut(){}}}`],
   ["@/components/icons", `export const IconArrowRight=()=> <span aria-hidden="true">→</span>;export const IconCart=()=> <span aria-hidden="true">▢</span>;export const IconMenu=()=> <span aria-hidden="true">☰</span>;export const IconUser=()=> <span aria-hidden="true">○</span>;export const IconX=()=> <span aria-hidden="true">×</span>;`],
   ["@/components/SignatureProductionsOverlay", `export function SignatureProductionsOverlay(){return null}`],
   ["@/components/FormSevenBadge", `export function FormSevenCoin(){return <span aria-hidden="true">7</span>}export function FormSevenMobileTrigger({onOpen}){return <button type="button" data-testid="form-seven-mobile" onClick={onOpen} className="min-h-11 rounded-xl border border-white/10 px-4 text-white/70">FORM / SEVEN</button>}export function useSpinAndShine(){return{spinning:false,shining:false}}`],
@@ -74,7 +74,7 @@ const plugin = {
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-mobile-site-menu-chrome-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
   let browser;
   try {
     let port;
@@ -243,6 +243,30 @@ const plugin = {
       await browser.evaluate(`document.querySelector('[data-mobile-menu-close]').click()`);
       await until(`document.querySelector('[aria-label="Open menu"]').getAttribute('aria-expanded')==='false'`, `menu closes at ${width}×${height}`);
     }
+
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
+    const accountButton = `[...document.querySelectorAll('button[aria-label="Account"]')].find(button=>button.getClientRects().length)`;
+    const signInLink = `[...document.querySelectorAll('header a')].find(link=>link.textContent.trim()==='Sign in')`;
+    await browser.evaluate(`(${accountButton}).focus();(${accountButton}).click()`);
+    await until(`!!(${signInLink})`, "the desktop account menu opens");
+    await browser.evaluate(`(${signInLink}).focus();document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+    await until(`!(${signInLink}) && document.activeElement===${accountButton}`, "Escape dismisses the account menu and returns focus");
+    await browser.evaluate(`(${accountButton}).click()`);
+    await until(`!!(${signInLink})`, "account menu reopens");
+    await browser.evaluate(`document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`);
+    await until(`!(${signInLink})`, "pressing outside dismisses the account menu");
+    const oldPage = await browser.evaluate('performance.timeOrigin');
+    await browser.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/?fixture-account` });
+    await until(`performance.timeOrigin!==${oldPage}&&!!(${accountButton})`, "the signed-in fixture loads");
+    const signOutButton = `[...document.querySelectorAll('header button')].find(button=>button.textContent.trim()==='Sign out')`;
+    await browser.evaluate(`(${accountButton}).click()`);
+    await until(`!!(${signOutButton}) && (${accountButton}).getAttribute('aria-expanded')==='true'`, "signed-in account actions open");
+    await browser.evaluate(`(${signOutButton}).focus();document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
+    await until(`!(${signOutButton}) && document.activeElement===${accountButton}`, "signed-in Escape restores the trigger");
+    await browser.evaluate(`(${accountButton}).click()`);
+    await until(`!!(${signOutButton})`, "signed-in account menu reopens");
+    await browser.evaluate(`document.body.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`);
+    await until(`!(${signOutButton})`, "outside press dismisses the signed-in menu");
 
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await browser.evaluate(`window.dispatchEvent(new Event('dbc:open-cookie-settings'))`);

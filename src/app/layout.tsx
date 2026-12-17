@@ -24,6 +24,7 @@ import { BotBubble } from "@/components/BotBubble";
 import { FormSevenPrewarm } from "@/components/FormSevenPrewarm";
 import { HomeApertureTransitionProvider } from "@/components/HomeApertureTransition";
 import { CONTACT_EMAIL, SITE_URL } from "@/lib/site";
+import { rootRobotsMetadata } from "@/lib/rootRobotsMetadata";
 import { HolidayHoursBanner } from "@/components/HolidayHours";
 
 // Flip NEXT_PUBLIC_SITE_LIVE=true on Vercel at launch → site becomes indexable.
@@ -108,9 +109,7 @@ export const metadata: Metadata = {
     title: "Camera Hire London — Db Cinema Rentals",
     description: "Cinema camera, lens, lighting & drone hire across London. Daily rates, delivered.",
   },
-  robots: LIVE
-    ? { index: true, follow: true }
-    : { index: false, follow: false },
+  ...rootRobotsMetadata(LIVE),
 };
 
 export default function RootLayout({

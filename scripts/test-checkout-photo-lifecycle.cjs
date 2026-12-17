@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { load, db, put } = require("./lib/rentalTestHarness.cjs");
 
 const { claimCheckoutPhoto } = load("convex/lib/checkoutPhoto.ts");
-const { canReuseCheckoutPhotoStage } = load("src/lib/checkoutPhotoStage.ts");
+const { canReuseCheckoutPhotoStage, checkoutPhotoStageExpiry } = load("src/lib/checkoutPhotoStage.ts");
 const now = 2_000_000;
 const files = new Set(["photo-valid", "photo-expired", "photo-missing-booking", "photo-spoof", "photo-missing", "photo-paid", "photo-new-attempt"]);
 db.system.get = async id => files.has(id) ? { _id: id } : null;
@@ -46,11 +46,16 @@ const args = (capabilityHash, bookingId = booking._id, email = "renter@example.i
   await assert.rejects(() => claimCheckoutPhoto(ctx, args(valid.capabilityHash, otherBooking._id)), "The same photo cannot be rebound to another booking");
   assert.equal(valid.bookingId, booking._id, "Cross-booking attempts cannot change the original binding");
   const selectedPhoto = {};
-  const cache = { photo: selectedPhoto, email: "renter@example.invalid", attempt: "old-attempt", capability: "old-capability" };
-  assert.equal(canReuseCheckoutPhotoStage(cache, selectedPhoto, cache.email, "old-attempt"), true, "Retrying an unchanged attempt preserves its idempotent capability");
+  const cache = { photo: selectedPhoto, email: "renter@example.invalid", attempt: "old-attempt", capability: "old-capability", expiresAt: now + 60_000 };
+  assert.equal(canReuseCheckoutPhotoStage(cache, selectedPhoto, cache.email, "old-attempt", now), true, "Retrying an unchanged attempt preserves its unexpired idempotent capability");
   assert.equal(canReuseCheckoutPhotoStage(cache, selectedPhoto, cache.email, "new-attempt"), false, "Fresh acceptance reuploads the photo instead of trying to bind the old booking's stage");
   assert.equal(canReuseCheckoutPhotoStage(cache, selectedPhoto, "other@example.invalid", "old-attempt"), false, "A changed email cannot reuse the stage");
   assert.equal(canReuseCheckoutPhotoStage(cache, {}, cache.email, "old-attempt"), false, "A changed file cannot reuse the stage");
+  assert.equal(canReuseCheckoutPhotoStage(cache, selectedPhoto, cache.email, "old-attempt", cache.expiresAt), false, "A selected photo is uploaded again instead of reusing an expired server capability");
+  assert.equal(canReuseCheckoutPhotoStage({ ...cache, expiresAt: now + 2_000 }, selectedPhoto, cache.email, "old-attempt", now), false, "A capability inside the clock-skew safety margin is refreshed early");
+  assert.equal(checkoutPhotoStageExpiry(now + 20_000, now), now + 20_000, "An exact server expiry is preserved");
+  assert.equal(checkoutPhotoStageExpiry(undefined, now), now + 23 * 60 * 60_000, "Older servers get a conservative reuse window shorter than the 24-hour stage TTL");
+  assert.equal(checkoutPhotoStageExpiry(now - 1, now), now, "An explicitly expired capability is rejected instead of extending its lifetime");
   const fresh = stage("0", "photo-new-attempt");
   assert.equal(await claimCheckoutPhoto(ctx, args(fresh.capabilityHash, otherBooking._id)), fresh._id, "A newly staged copy can be claimed by the fresh booking");
   assert.equal(fresh.bookingId, otherBooking._id);

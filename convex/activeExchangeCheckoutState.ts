@@ -37,6 +37,21 @@ export const mark=internalMutation({args:{...args,attemptId:v.id("active_exchang
 }});
 
 export const paymentContext=internalQuery({args:{id:v.id("active_exchange_checkout_attempts")},handler:async(ctx,{id})=>await ctx.db.get(id)});
+export const receiptStatus=internalQuery({
+ args:{id:v.id("active_exchange_checkout_attempts")},
+ handler:async(ctx,{id})=>{
+  const attempt=await ctx.db.get(id);
+  if(!attempt||attempt.state!=="paid")return "exchange_pending" as const;
+  if(attempt.settlementDecision==="compensate"){
+   return attempt.compensationRefund?.status==="succeeded"?"refunded" as const:"refund_pending" as const;
+  }
+  const settlement=await ctx.db.query("active_exchange_settlement_operations").withIndex("by_proposal",q=>q.eq("proposalId",attempt.proposalId)).unique();
+  return settlement?.state==="applied"&&settlement.bookingId===attempt.bookingId&&settlement.checkoutAttemptId===id&&
+   settlement.paymentSessionId===attempt.sessionId&&settlement.paymentIntentId===attempt.paymentIntentId
+   ?"applied" as const:"exchange_pending" as const;
+ },
+});
+
 
 export const fenceCompensation=internalMutation({args:{id:v.id("active_exchange_checkout_attempts"),receipt:v.optional(v.any())},handler:async(ctx,{id,receipt})=>{
   if(process.env.ACTIVE_EXCHANGE_COMPENSATION_FENCE_ENABLED!=="enabled")throw Error("Equipment change compensation is unavailable.");
@@ -99,8 +114,8 @@ export const recordTerminal=internalMutation({args:{id:v.id("active_exchange_che
 export const bind=internalMutation({args:{...args,attemptId:v.id("active_exchange_checkout_attempts"),sessionId:v.string(),url:v.string()},handler:async(ctx,input)=>{
   if(!enabled())throw Error("Equipment change payment is unavailable.");
   const attempt=await ctx.db.get(input.attemptId),value=await current(ctx,input);
-  const url=approvedStripeCheckoutUrl(input.url);
-  if(!attempt||!value||attempt.proposalId!==input.id||attempt.bookingId!==input.bookingId||attempt.accountId!==value.account._id||attempt.quoteSnapshot!==value.proposal.quoteSnapshot||attempt.amountPence!==value.deltaPence||!/^cs_(?:test|live)_[A-Za-z0-9]+$/.test(input.sessionId)||!url||new URL(url).pathname!==`/c/pay/${input.sessionId}`)throw Error("The original payment link needs review.");
+  const url=approvedStripeCheckoutUrl(input.url, input.sessionId);
+  if(!attempt||!value||attempt.proposalId!==input.id||attempt.bookingId!==input.bookingId||attempt.accountId!==value.account._id||attempt.quoteSnapshot!==value.proposal.quoteSnapshot||attempt.amountPence!==value.deltaPence||!/^cs_(?:test|live)_[A-Za-z0-9]+$/.test(input.sessionId)||!url)throw Error("The original payment link needs review.");
   const manager=await ctx.db.query("active_exchange_manager_operations").withIndex("by_proposal",q=>q.eq("proposalId",input.id)).unique();
   if(!manager||manager.state!=="confirmed"||manager.handoverState||manager.fingerprint!==attempt.managerFingerprint)throw Error("The original payment link needs review.");
   if(attempt.state==="created"){if(attempt.sessionId!==input.sessionId||attempt.url!==input.url)throw Error("The original payment link needs review.");return;}

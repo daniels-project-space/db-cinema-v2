@@ -124,11 +124,56 @@
 .archiveItemImage { width:26px; height:23px; border-radius:4px; }
 .archiveItemTitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; line-height:1.25; }
 .archiveItemQuantity { color:#aaa9a1; font-size:9px; white-space:nowrap; }
-.overlapLabel { display:block; margin-bottom:4px; color:#e7c39e; font-size:10px; line-height:1.4; }
+.relatedReference {
+  margin-bottom: 6px;
+  color: #dec1a4;
+  font-size: .75rem;
+  font-weight: 600;
+  letter-spacing: .015em;
+}
+.overlapLabel {
+  display: block;
+  margin-bottom: 6px;
+  color: #efd1ac;
+  font-size: .6875rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.overlapLabel > span { color: #c4b8aa; font-weight: 450; }
+.archiveActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 5px;
+}
+.archiveReference {
+  flex: 0 0 100%;
+  margin-top: 3px;
+  color: #d3b79a;
+  font-size: .625rem;
+  font-weight: 600;
+}
+tr[data-overlap-rental] .archiveActions > :is(button, a), .archiveAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding-inline: 5px;
+  border: 1px solid #d5ab7c33;
+  border-radius: 6px;
+  background: #d5ab7c0c;
+  line-height: 1.2;
+}
+.rentalArchive td:last-child .archiveAction { text-align:center; }
+.rentalArchive .archiveAction { color: #e2be9b; text-decoration: none; }
+.archiveActions > button:hover, .rentalArchive .archiveAction:hover { text-decoration: underline; }
 .rentalArchive tr[data-overlap-rental] > td:first-child { border-left:2px solid #bc9067; padding-left:8px; }
+.rentalArchive tr[data-overlap-rental] .archiveCoverage { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.rentalArchive tr[data-overlap-rental] .archiveItemTitle { white-space: normal; overflow-wrap: anywhere; display: block; }
 @media (max-width:900px) {
   .rentalArchive tr[data-overlap-rental] { border-left:2px solid #bc9067; }
   .rentalArchive tr[data-overlap-rental] > td:first-child { border-left:0; padding-left:0; }
+  tr[data-overlap-rental] .archiveActions > :is(button, a), .archiveAction { min-width: 44px; min-height: 44px; }
 }
 .archivePhoto { flex:none; width:40px; height:36px; border-radius:3px; }
 .archiveStatus { display:inline-block; border:1px solid #a7824d66; background:#765a2933; color:#f0cc95; padding:2px 4px; border-radius:3px; font-size:9px; }

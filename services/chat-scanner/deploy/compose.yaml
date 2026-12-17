@@ -1,0 +1,92 @@
+name: dbc-chat-scanner
+
+services:
+  clamav:
+    image: clamav/clamav:1.5.5@sha256:46eb6eaa5c37f92e472b9347090a5bb09f6d2ed57a0fce36af0843ddea98eddd
+    restart: unless-stopped
+    environment:
+      CLAMAV_NO_MILTERD: "true"
+      FRESHCLAM_CHECKS: "4"
+    volumes:
+      - clamd-run:/run/clamav
+      - clamav-db:/var/lib/clamav
+      - ../clamd.conf:/etc/clamav/clamd.conf:ro
+    healthcheck:
+      test: [CMD, clamdscan, --config-file=/etc/clamav/clamd.conf, --ping=1]
+      interval: 30s
+      timeout: 5s
+      start_period: 30m
+      retries: 3
+    networks:
+      - scanner-backplane
+      - clamav-egress
+    stop_grace_period: 30s
+
+  scanner:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    group_add: ["101"]
+    environment:
+      CHAT_SCANNER_BIND_HOST: 0.0.0.0
+      CHAT_SCANNER_TMPDIR: /run/scanner-tmp
+      CLAMD_SOCKET: /run/clamav/clamd.sock
+      PORT: "8787"
+    secrets:
+      - chat_scanner_token
+    volumes:
+      - clamd-run:/run/clamav:ro
+    tmpfs:
+      - /run/scanner-tmp:uid=1000,gid=101,mode=0700,size=32m
+    networks:
+      - scanner-backplane
+    depends_on:
+      clamav:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+  ingress:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    restart: unless-stopped
+    environment:
+      SCANNER_DOMAIN: ${SCANNER_DOMAIN:?Set SCANNER_DOMAIN in deploy/.env}
+    ports:
+      - "80:80"
+      - "443:443"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:mode=1777,size=32m
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - scanner-backplane
+      - ingress-egress
+    depends_on:
+      scanner:
+        condition: service_healthy
+    stop_grace_period: 30s
+
+secrets:
+  chat_scanner_token:
+    file: ${CHAT_SCANNER_TOKEN_FILE:?Set CHAT_SCANNER_TOKEN_FILE to a root-owned secret file}
+
+volumes:
+  clamd-run:
+  clamav-db:
+  caddy-data:
+  caddy-config:
+
+networks:
+  scanner-backplane:
+    internal: true
+  clamav-egress:
+  ingress-egress:

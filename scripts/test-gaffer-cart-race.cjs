@@ -5,9 +5,21 @@ const refs = [];
 let cursor = 0, delayed = false, resolveStock, routes = [], emails = [], challenges = [], failNextCartEmailResponse = false;
 let catalogMatches = [], categoryRows = [], availabilityResults = { camera: { ok: true } }, addedItems = [];
 let cart = { items: [{ key: 'camera', listingId: 'camera', title: 'Camera', start: '2026-11-20', end: '2026-11-21', pickupTime: '10:00', returnTime: '17:00', days: 2, perDay: 30, total: 60, deposit: 50 }], count: 1, subtotal: 60, depositTotal: 50, has: id => cart.items.some(item => item.listingId === id), add: item => addedItems.push(item), close() {}, open() {} };
+let lineResults, removedKeys, lastReplacementArgs, lastCandidateArgs;
 const convex = {
-  query: async (name) => {
-    if (name === 'availability.forCart') return delayed ? new Promise(resolve => { resolveStock = resolve; }) : availabilityResults;
+  query: async (name, args) => {
+    if (name === 'availability.forCartLines') {
+      const result = lineResults ?? args.items.map(item => availabilityResults[item.listingId]);
+      return delayed ? new Promise(resolve => { resolveStock = grouped => resolve({lines: args.items.map(item => grouped[item.listingId])}); }) : {lines: result};
+    }
+    if (name === 'availability.forCart') {
+      lastCandidateArgs = args;
+      return delayed ? new Promise(resolve => { resolveStock = resolve; }) : availabilityResults;
+    }
+    if (name === 'cartReplacements.forCart') {
+      lastReplacementArgs = args;
+      return {status:'ready',lineStatusByKey:{earlier:'available',later:'unavailable'},results:{later:[{title:'Matching cinema kit',total:125}]}};
+    }
     if (name === 'voiceCatalog.search') return { matches: catalogMatches };
     if (name === 'voiceCatalog.byCategory') return categoryRows;
     throw Error(`Unexpected query: ${name}`);
@@ -53,6 +65,19 @@ function render() { cursor = 0; return useGafferTools().clientTools; }
   assert.equal(routes.at(-1), '/cart');
   assert.match(await tools.go_to_checkout(), /taking them to checkout/i);
   assert.equal(routes.at(-1), '/checkout');
+  const savedCart = cart;
+  const earlier = {...cart.items[0], key:'good-camera', start:'2035-11-20', end:'2035-11-21'};
+  const later = {...cart.items[0], key:'short-camera', start:'2035-11-27', end:'2035-11-28'};
+  cart = {...cart, items:[earlier,later], count:2, removeManyAsync:async keys=>{removedKeys=keys;}};
+  availabilityResults = {camera:{ok:false}};
+  lineResults = [{ok:true},{ok:false}];
+  tools = render();
+  await tools.remove_unavailable();
+  assert.deepEqual(removedKeys,['short-camera'],'Voice basket removal preserves the same listing rented on an available date');
+  cart = savedCart;
+  availabilityResults = {camera:{ok:true}};
+  lineResults = undefined;
+  tools = render();
   failNextCartEmailResponse = true;
   assert.match(await tools.email_checkout_cart({ email: 'renter@example.invalid' }), /response was lost/);
   const firstShareKey = emails[0].shareKey;
@@ -100,5 +125,19 @@ function render() { cursor = 0; return useGafferTools().clientTools; }
   tools = render();
   const confirmedAlternative = await tools.suggest_alternatives({ item: requested.title, start: '2035-11-20', end: '2035-11-21' });
   assert.match(confirmedAlternative, /Alternative camera at £25 a day/);
+  const saved = {...requested, listingId:requested.id, total:40, days:1, start:'2035-11-20', end:'2035-11-20'};
+  cart = {...cart, items:[{...saved,key:'earlier'},{...saved,key:'later',start:'2035-11-22',end:'2035-11-22'}],count:2};
+  tools = render();
+  assert.match(await tools.suggest_alternatives({item:requested.title}),/which.*dates/i,'A repeated title requires the rental window');
+  assert.equal(lastReplacementArgs,undefined,'An ambiguous request must not query an arbitrary date');
+  const laterSuggestion=await tools.suggest_alternatives({item:requested.title,start:'2035-11-22',end:'2035-11-22'});
+  assert.match(laterSuggestion,/Matching cinema kit/,'An exact rental window chooses its own stock result');
+  const otherSuggestion=await tools.suggest_alternatives({item:requested.title,start:'2035-11-24',end:'2035-11-24'});
+  assert.match(otherSuggestion,/Alternative camera/,'A new rental period uses a separate stock check');
+  assert.equal(lastCandidateArgs.items.at(-1).start,Date.UTC(2035,10,24),'Gaffer checks the new date rather than reusing a saved date');
+  cart = {...cart, items:[cart.items[1],{...cart.items[1],key:'later-copy'}],count:2};
+  tools = render();
+  const groupedSuggestion=await tools.suggest_alternatives({item:requested.title,start:'2035-11-22',end:'2035-11-22'});
+  assert.match(groupedSuggestion,/2 copies.*replacement set/i,'A single substitute is not advertised as covering a two-copy rental');
   console.log('PASS Gaffer preserves unknown availability, distinguishes confirmed empty alternatives, rejects stale checkout checks and keeps account links current.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

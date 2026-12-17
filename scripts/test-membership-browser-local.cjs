@@ -8,7 +8,7 @@ const { makeFunctionReference } = require('convex/server');
 const fixturePostcodeLookup = require('./lib/fixturePostcodeLookup.cjs');
 
 if (process.env.DBC_LOCAL_NETWORK_ISOLATED !== '1') {
-  const isolated = spawn('unshare', ['-n', 'sh', '-c', 'ip link set lo up && exec "$@"', 'sh', process.execPath, __filename], {env:{...process.env,DBC_LOCAL_NETWORK_ISOLATED:'1'},stdio:'inherit'});
+  const isolated = spawn('unshare', ['-n', 'sh', '-c', 'ip link set lo up && exec "$@"', 'sh', process.execPath, __filename, ...process.argv.slice(2)], {env:{...process.env,DBC_LOCAL_NETWORK_ISOLATED:'1'},stdio:'inherit'});
   isolated.once('exit', code => { process.exitCode = code ?? 1; });
   return;
 }
@@ -31,13 +31,19 @@ async function main() {
   const offlineGuard=path.join(workspace,'offline-guard.cjs');
   fs.writeFileSync(offlineGuard,`const originalFetch=global.fetch;global.fetch=(input,init)=>{const url=new URL(input instanceof URL?input.href:typeof input==='string'?input:input.url);if(url.href==='https://version.convex.dev/v1/local_backend_version')return Promise.resolve(new Response(JSON.stringify({version:${JSON.stringify(cachedBackends.at(-1))}}),{status:200,headers:{'content-type':'application/json'}}));if(!['127.0.0.1','localhost','::1'].includes(url.hostname))throw Error('External requests are blocked in this fixture');return originalFetch(input,init)};`);
   env.NODE_OPTIONS=`--require=${offlineGuard}`;
-  backend = spawn(path.join(root, 'node_modules/.bin/convex'), ['dev', '--typecheck', 'disable', '--codegen', 'disable', '--tail-logs', 'disable','--local-backend-version',cachedBackends.at(-1)], { cwd: workspace, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const backendEnv = { ...env, DATABASE_UDF_USER_TIMEOUT_SECONDS: '5' };
+  backend = spawn(path.join(root, 'node_modules/.bin/convex'), ['dev', '--typecheck', 'disable', '--codegen', 'disable', '--tail-logs', 'disable','--local-backend-version',cachedBackends.at(-1)], { cwd: workspace, env: backendEnv, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   backend.stdout.on('data', data => { output += data; });
   backend.stderr.on('data', data => { output += data; });
-  for (let attempt = 0; attempt < 180 && !output.includes('Convex functions ready!') && backend.exitCode === null; attempt++) await sleep(1000);
+  const readyDeadline = Date.now() + 5 * 60_000;
+  while (Date.now() < readyDeadline && !output.includes('Convex functions ready!') &&
+         !output.includes('✘ [ERROR]') && backend.exitCode === null && backend.signalCode === null) {
+    await sleep(1000);
+  }
   const match = output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
-  if (!match || !output.includes('[Local]') || !output.includes('Convex functions ready!')) throw Error(`Anonymous backend did not start: ${output.slice(-1200)}`);
+  if (!match || !output.includes('[Local]') || !output.includes('Convex functions ready!')) throw Error(`Anonymous backend did not start: ${output.slice(-3000)}`);
+  console.log('Anonymous Convex is ready; seeding checkout fixtures.');
   const config = fs.readFileSync(path.join(workspace, '.env.local'), 'utf8');
   assert(config.includes(match[0]) && /CONVEX_DEPLOYMENT=anonymous:/.test(config), 'Only a disposable loopback backend is allowed');
   const client = new ConvexHttpClient(match[0]);
@@ -50,7 +56,7 @@ async function main() {
   const stock = await client.action(makeFunctionReference('sync:refreshCartStock'), { items });
   assert.equal(stock.lines[0].ok, true, 'The real stock handler checks the cached synthetic inventory');
   const cli = path.join(root, 'node_modules/.bin/convex');
-  for (const [key, value] of Object.entries({RENTAL_CHECKOUT_ENABLED:'true',SETUP_INTENT_SECURITY_POLICY_ENABLED:'true',INVOICE_SECRET:'fixture-invoice-secret-12345678901234567890',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture.convex.site/dbcinema/booking-sync'}))
+  for (const [key, value] of Object.entries({RENTAL_CHECKOUT_ENABLED:'true',SETUP_INTENT_SECURITY_POLICY_ENABLED:'true',INVOICE_SECRET:'fixture-invoice-secret-12345678901234567890',INBOUND_REPLY_ADDRESS:'gaffer@example.invalid',SHARED_STOCK_CHECKOUT_AUTHORITY_READY:'enabled',SHARED_STOCK_BRIDGE_EXPERIMENTAL:'true',SHARED_STOCK_WEBSITE_SECRET:'fixture-stock-authority-secret-12345678901234567890',RMV2_WEBHOOK_URL:'https://fixture.convex.site/dbcinema/booking-sync'}))
     execFileSync(cli, ['env', 'set', key, value], { cwd:workspace, env, stdio:'pipe' });
   assert.equal((await client.query(makeFunctionReference('settings:get'), {})).rentalCheckoutEnabled,true,'The fixture must exercise the enabled checkout branch');
   const quote = await client.action(makeFunctionReference('checkout:priceQuote'), { items, customerEmail: '', fulfilment: 'pickup', protection: 'verify' });
@@ -75,6 +81,21 @@ async function main() {
     try { if ((await fetch(`http://127.0.0.1:${sitePort}/cart`)).ok && (await fetch(`http://127.0.0.1:${chromePort}/json/version`)).ok) break; } catch {}
     if (attempt===119) throw Error('Isolated website and browser did not become ready');
     await sleep(1000);
+  }
+  // Use the same isolated site for targeted draft retesting. CI runs all suites by default.
+  if (process.argv.includes('--draft-only')) {
+    const draft = spawn(process.execPath, [path.join(root, 'scripts/test-checkout-draft-browser.cjs')], {
+      cwd: root,
+      env: {
+        ...siteEnv,
+        DBC_CHECKOUT_ROOT: `http://127.0.0.1:${sitePort}`,
+        DBC_CDP_URL: `http://127.0.0.1:${chromePort}`,
+        DBC_CHECKOUT_SCREENSHOTS: path.join(workspace, 'draft'),
+      },
+      stdio: 'inherit',
+    });
+    assert.equal(await new Promise(resolve => draft.once('exit', resolve)), 0, 'Checkout draft browser regression passes on the isolated backend');
+    return;
   }
   const test = spawn(process.execPath,[path.join(root,'scripts/test-membership-browser.cjs')],{cwd:root,env:{...siteEnv,DBC_BROWSER_ROOT:`http://127.0.0.1:${sitePort}`,DBC_CDP_URL:`http://127.0.0.1:${chromePort}`},stdio:'inherit'});
   assert.equal(await new Promise(resolve=>test.once('exit',resolve)),0,'Full membership browser regression passes on the isolated backend');

@@ -6,6 +6,8 @@ const identityChecks = new Set();
 harness.setMock('./lib/restrictedIdentityMatch', { sameAccountApprovedDiditSource: async () => null, notifyRestrictedIdentityMatch: async (_ctx, booking) => { identityChecks.add(String(booking._id)); return false; } });
 const bookings = harness.load('convex/bookings.ts');
 const notify = harness.load('convex/notify.ts');
+const rentalEmailDelivery = harness.load('convex/rentalEmailDelivery.ts');
+const adminNotifications = harness.load('convex/adminNotifications.ts');
 const presentation = harness.load('shared/adminNotificationPresentation.ts');
 const scheduled = [];
 harness.put('normalized_account_email_migrations',{key:'accounts-v1',cursor:null,complete:true,updatedAt:Date.now()});
@@ -19,18 +21,50 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   const retryAccount = harness.put('accounts', { email:'retry-chat@example.invalid', name:'Retry renter' });
   const ongoing=harness.put('bookings',{accountId:retryAccount._id,guestEmail:retryAccount.email,status:'confirmed',verificationProvider:'didit',diditSessionId:'ongoing-review-session',idVerifyStatus:'processing',verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[]});
   const ongoingEvent=(eventId,eventAt,status,providerStatus)=>bookings.setDiditResult.handler(ctx,{bookingId:ongoing._id,sessionId:ongoing.diditSessionId,eventId,eventAt,status,providerStatus,checks:{identity:'approved',selfie:'approved',address:'review'},poaPostcodes:[]});
-  await ongoingEvent('ongoing-review',80,'manual_review','In Review');
+  await ongoingEvent('ongoing-review',800,'manual_review','In Review');
   const ongoingAlerts=()=> (harness.tables.get('admin_notifications')??[]).filter(row=>row.bookingId===ongoing._id);
   const oldReview=ongoingAlerts().find(row=>row.title==='Didit review needed');
   assert(oldReview&&!oldReview.read,'the provider review creates an open team alert');
-  await ongoingEvent('ongoing-processing',81,'processing','In Progress');
+  const { diditAddressMismatchNotes } = harness.load('shared/diditFailureReason.ts');
+  const reviewEvidence = () => ({
+    emails:(harness.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===ongoing._id&&row.verificationStatus==='manual_review'),
+    messages:(harness.tables.get('messages')??[]).filter(row=>row.bookingId===ongoing._id&&row.meta?.status==='manual_review'),
+  });
+  const reviewResult = (eventId,eventAt,note)=>bookings.setDiditResult.handler(ctx,{bookingId:ongoing._id,sessionId:ongoing.diditSessionId,eventId,eventAt,
+    status:'manual_review',providerStatus:'In Review',checks:{identity:'approved',selfie:'approved',address:'review'},note,poaPostcodes:[]});
+  await reviewResult('review-mismatch',801,diditAddressMismatchNotes.manual_review);
+  assert.equal(reviewEvidence().emails.length,2,'A first customer-safe mismatch finding replaces an earlier generic review email');
+  assert.equal(reviewEvidence().messages.length,2,'The same new finding refreshes the renter chat');
+  assert.match(reviewEvidence().messages[1].text,/mismatch on your proof of address/i);
+  await reviewResult('review-same-mismatch',802,diditAddressMismatchNotes.manual_review);
+  assert.equal(reviewEvidence().emails.length,2,'Equivalent same-status findings do not duplicate notices');
+  assert.equal(reviewEvidence().messages.length,2);
+  await reviewResult('review-mismatch-removed',803,'Unrecognized provider review note');
+  assert.equal(reviewEvidence().emails.length,3,'Removing the reason replaces a queued mismatch email');
+  assert.equal(reviewEvidence().messages.length,3);
+  assert.doesNotMatch(reviewEvidence().messages[2].text,/mismatch|Unrecognized provider review note/);
+  await ongoingEvent('ongoing-processing',804,'processing','In Progress');
   assert.equal(oldReview.read,true,'the old manual-review alert closes when Didit leaves that state');
   const concern=ongoingAlerts().find(row=>row.title==='Didit check needs attention'&&!row.read);
   assert(concern,'the unresolved document concern remains visible after the review state changes');
   assert.match(concern.body,/proof of address \(under review\)/i);
+  assert(await adminNotifications.currentAdminNotification(ctx,concern),'Same-session document review alert is actionable');
+  assert.equal((await adminNotifications.currentAdminNotification(ctx,concern)).body,'Proof of address is under review. Open Verification for the next step.');
+  await harness.db.patch(ongoing._id,{verificationChecks:{identity:'rejected',selfie:'approved',address:'approved'}});
+  assert.equal((await adminNotifications.currentAdminNotification(ctx,concern)).body,'Photo ID was not approved. Open Verification for the next step.','The admin queue displays the current documents rather than the stored alert body');
+  await harness.db.patch(ongoing._id,{verificationNoticeBlocked:true});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,concern),null,'A closed verification path cannot leave a document action alert');
+  await harness.db.patch(ongoing._id,{verificationNoticeBlocked:undefined,verificationChecks:{identity:'approved',selfie:'approved',address:'review'}});
+  const unrelatedDocumentOwner=harness.put('accounts',{email:'unrelated-document-owner@example.invalid'});
+  await harness.db.patch(ongoing._id,{accountId:unrelatedDocumentOwner._id});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,concern),null,'The previous owner’s document concern cannot reach the replacement account context');
+  await harness.db.patch(ongoing._id,{accountId:retryAccount._id});
+  await harness.db.patch(ongoing._id,{diditSessionId:'replacement-session'});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,concern),null,'A new Didit session supersedes the earlier document concern even if its unread flag remains');
+  await harness.db.patch(ongoing._id,{diditSessionId:'ongoing-review-session'});
   const issueEmails=()=> (harness.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===ongoing._id&&row.kind==='verification'&&row.verificationStatus==='processing');
   assert.equal(issueEmails().length,1,'a newly flagged document queues one renter email with the verification link');
-  await ongoingEvent('ongoing-processing-repeat',82,'processing','In Progress');
+  await ongoingEvent('ongoing-processing-repeat',805,'processing','In Progress');
   assert.equal(ongoingAlerts().filter(row=>row.title==='Didit check needs attention').length,1,'repeated unchanged concerns do not duplicate alerts');
   assert.equal(issueEmails().length,1,'repeated unchanged concerns do not duplicate renter emails');
   const mixed=harness.put('bookings',{accountId:retryAccount._id,guestEmail:retryAccount.email,status:'confirmed',verificationProvider:'didit',diditSessionId:'mixed-feature-session',idVerifyStatus:'processing',verificationChecks:{identity:'processing',selfie:'approved',address:'processing'},lineItems:[]});
@@ -67,6 +101,24 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   await retryUpdate('retry-address',90,['address']);
   assert.equal(retryMessages().length,1);
   const safeMessage = harness.load('convex/lib/renterMessageDisclosure.ts').renterSafeMessage;
+  const { DIDIT_ADDRESS_DETAILS, DIDIT_RETRY_UNAVAILABLE } = harness.load('shared/diditFailureReason.ts');
+  const corrected = harness.put('bookings', { accountId:retryAccount._id, guestEmail:retryAccount.email, status:'confirmed', verificationProvider:'didit', diditSessionId:'corrected-guidance', idVerifyStatus:'processing', lineItems:[] });
+  const decline = (eventId,eventAt,note) => bookings.setDiditResult.handler(ctx,{bookingId:corrected._id,sessionId:corrected.diditSessionId,eventId,eventAt,status:'rejected',providerStatus:'Declined',note,checks:{identity:'approved',selfie:'approved',address:'rejected'},poaPostcodes:[]});
+  const correctedMessages = () => (harness.tables.get('messages') ?? []).filter(row => row.bookingId===corrected._id && row.meta?.kind==='verification_update');
+  const correctedEmails = () => (harness.tables.get('rental_email_deliveries') ?? []).filter(row => row.bookingId===corrected._id && row.verificationStatus==='rejected');
+  await decline('automatic-decline', 90, DIDIT_ADDRESS_DETAILS);
+  assert.equal(correctedMessages()[0].meta.failureNote, DIDIT_ADDRESS_DETAILS);
+  await decline('reviewed-decline', 92, DIDIT_RETRY_UNAVAILABLE);
+  assert.equal(correctedMessages().length, 2, 'changed safe guidance on the same rejection status replaces the current chat card');
+  assert.equal(correctedMessages()[1].meta.failureNote, DIDIT_RETRY_UNAVAILABLE);
+  assert.equal(safeMessage(correctedMessages()[0],corrected,false).verificationSuperseded,true);
+  assert.deepEqual(correctedEmails().map(row=>row.state), ['skipped', 'pending'], 'the correction replaces the queued renter email');
+  await decline('older-automatic-view', 91, DIDIT_ADDRESS_DETAILS);
+  await decline('equivalent-reviewed-decline', 93, DIDIT_RETRY_UNAVAILABLE);
+  assert.equal(correctedMessages().length, 2, 'older and equivalent decisions do not create new guidance');
+  assert.equal(corrected.verificationNote,DIDIT_RETRY_UNAVAILABLE);
+  assert.equal(!!safeMessage(correctedMessages()[1],corrected,false).verificationSuperseded,false);
+  assert.equal(correctedEmails().length, 2, 'older and equivalent decisions do not create another renter email');
   assert.equal(retryMessages()[0].meta.verificationRevision,retryBooking.verificationEvidenceRevision,'the posted update records the booking evidence revision');
   assert.equal(!!safeMessage(retryMessages()[0],retryBooking,false).verificationSuperseded,false,'the current resubmission remains actionable');
   assert.match(retryMessages()[0].text,/proof of address/i,'the renter sees which document needs attention');
@@ -89,6 +141,26 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(retryMessages().length,3,'A new exact scope supersedes the older multi-document prompt');
   assert.match(retryMessages()[2].text,/photo ID/i);
   assert.doesNotMatch(retryMessages()[2].text,/proof of address/i);
+  const pendingInput=harness.put('bookings',{accountId:retryAccount._id,guestEmail:retryAccount.email,
+    status:'pending_verification',checkoutPaidAt:Date.now()-1000,verificationProvider:'didit',diditSessionId:'changed-input-reason',
+    idVerifyStatus:'required',lineItems:[{start:Date.now()+86400000,end:Date.now()+2*86400000,pickupTime:'10:00'}]});
+  const updateInputReason=(eventId,eventAt,note)=>bookings.setDiditResult.handler(ctx,{bookingId:pendingInput._id,
+    sessionId:pendingInput.diditSessionId,eventId,eventAt,status:'requires_input',providerStatus:'Resubmitted',note,
+    checks:{identity:'approved',selfie:'approved',address:'requires_input'},poaPostcodes:[]});
+  const inputUpdates=()=> ({
+    emails:(harness.tables.get('rental_email_deliveries')??[]).filter(row=>row.bookingId===pendingInput._id),
+    messages:(harness.tables.get('messages')??[]).filter(row=>row.bookingId===pendingInput._id&&row.meta?.kind==='verification_update'),
+  });
+  await updateInputReason('first-input-reason',100,'Please complete the requested verification step.');
+  await updateInputReason('specific-input-reason',101,diditAddressMismatchNotes.requires_input);
+  assert.deepEqual(inputUpdates().emails.map(row=>row.state),['skipped','pending'],'More specific upload guidance replaces the previous generic email');
+  assert.equal(inputUpdates().messages[1]?.meta.failureNote,diditAddressMismatchNotes.requires_input);
+  assert.match(inputUpdates().messages[1].text,/address on your document did not match/i);
+  await updateInputReason('unchanged-input-reason',102,diditAddressMismatchNotes.requires_input);
+  assert.equal(inputUpdates().messages.length,2,'Repeating the exact reason does not duplicate renter updates');
+  await updateInputReason('changed-to-private-input-reason',103,'private provider reason');
+  assert.equal(inputUpdates().messages.length,3);
+  assert.doesNotMatch(inputUpdates().messages[2].text,/private provider reason|did not match/i);
   const awaitingBooking = harness.put('bookings', { accountId:retryAccount._id, guestEmail:retryAccount.email, status:'pending_verification', verificationProvider:'didit', diditSessionId:'awaiting-chat-session', idVerifyStatus:'requires_input', verificationChecks:{identity:'approved',selfie:'approved',address:'requires_input'}, lineItems:[] });
   const awaitingUpdate = (eventId,eventAt,checks) => bookings.setDiditResult.handler(ctx, { bookingId:awaitingBooking._id,sessionId:'awaiting-chat-session',eventId,eventAt,status:'requires_input',providerStatus:'Awaiting User',checks,poaPostcodes:[] });
   const awaitingMessages = () => (harness.tables.get('messages') ?? []).filter(row => row.bookingId===awaitingBooking._id && row.meta?.kind==='verification_update');
@@ -100,16 +172,28 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   await awaitingUpdate('awaiting-repeat',94,additionalCheck);
   assert.equal(awaitingMessages().length,1,'unchanged awaiting-user checks do not spam chat');
   assert.equal(!!safeMessage(awaitingMessages()[0],awaitingBooking,false).verificationSuperseded,false,'repeated awaiting-user events do not hide the current instructions');
+  const expiredNote = harness.load('shared/diditFailureReason.ts').diditSessionRestartNote('Expired');
+  const expire = (eventId,eventAt) => bookings.setDiditResult.handler(ctx,{bookingId:awaitingBooking._id,sessionId:'awaiting-chat-session',eventId,eventAt,status:'requires_input',providerStatus:'Expired',note:expiredNote,checks:additionalCheck,poaPostcodes:[]});
+  const restartMailCount = () => (harness.tables.get('rental_email_deliveries') ?? []).filter(row => row.bookingId === awaitingBooking._id && row.verificationStatus === 'requires_input').length;
+  const previousMailCount = restartMailCount();
+  await expire('awaiting-expired',95);
+  assert.equal(awaitingMessages().length,2,'a previously actionable document session now needs a restart');
+  assert.equal(awaitingMessages()[1].meta.failureNote,expiredNote);
+  assert.equal(awaitingMessages()[1].text,expiredNote);
+  assert.equal(restartMailCount(),previousMailCount + 1,'expiry queues restart email even when the booking already needs input');
+  await expire('awaiting-expired-repeat',96);
+  assert.equal(awaitingMessages().length,2,'an equivalent Expired event never posts a second restart');
+  assert.equal(restartMailCount(),previousMailCount + 1,'a repeated expiry never queues a second renter email');
   for (const [label, source, incomingStatus, providerStatus, checks] of [
     ['processing after approval','didit','processing','In Progress',undefined],
     ['manual approval refresh','manual','manual_review','Approved',{identity:'approved',selfie:'review',address:'approved'}],
   ]) {
-    const fixture=harness.put('bookings',{accountId:retryAccount._id,guestEmail:retryAccount.email,status:'confirmed',verificationProvider:'didit',diditSessionId:`early-${label}`,idVerifyStatus:'verified',idVerificationSource:source,verificationEvidenceRevision:1,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[]});
+    const fixture=harness.put('bookings',{accountId:retryAccount._id,guestEmail:retryAccount.email,status:'confirmed',verificationProvider:'didit',diditSessionId:`early-${label}`,idVerifyStatus:'verified',idVerificationSource:source,idVerifiedAt:Date.now()-1000,verificationEvidenceRevision:1,verificationChecks:{identity:'approved',selfie:'approved',address:'approved'},lineItems:[{start:Date.now()+86400000,end:Date.now()+2*86400000,pickupTime:'10:00'}]});
     await harness.load('convex/lib/verificationReuse.ts').verificationUpdateMessage(ctx,fixture._id,'processing','verified');
     const message=(harness.tables.get('messages')??[]).find(row=>row.bookingId===fixture._id&&row.meta?.kind==='verification_update');
     assert(message,`${label}: a current approval message exists`);
     await bookings.setDiditResult.handler(ctx,{bookingId:fixture._id,sessionId:fixture.diditSessionId,eventId:`early-event-${label}`,eventAt:95,status:incomingStatus,providerStatus,...(checks?{checks}:{}),poaPostcodes:[]});
-    assert.equal(!!safeMessage(message,fixture,false).verificationSuperseded,false,`${label}: an unchanged effective decision keeps the current message`);
+    assert.equal(!!safeMessage(message,fixture,false).verificationSuperseded,source !== 'didit',`${label}: only a dated, attested Didit approval keeps the current message`);
   }
   await update('approved-1', 100, 'verified', { providerStatus: 'Approved', personKey: 'fixture-person' });
   assert.equal(notices().length, 1); assert.equal(notices()[0].kind, 'verification_update'); assert.match(notices()[0].title, /approved/);
@@ -121,6 +205,21 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(notices().length, 1, 'Repeated or stale provider events do not create duplicate alerts');
   const pending = harness.put('bookings', { status:'pending_verification',verificationProvider:'didit',diditSessionId:'pending-session',idVerifyStatus:'processing',guestEmail:'pending@example.invalid',lineItems:[] });
   await bookings.setDiditResult.handler(ctx,{bookingId:pending._id,sessionId:'pending-session',eventId:'pending-approved',eventAt:101,decisionAt:100,status:'verified',providerStatus:'Approved',personKey:'d'.repeat(64),checks:{identity:'approved',selfie:'approved',address:'approved'},poaPostcodes:[]});
+  const pendingApprovalAlert=(harness.tables.get('admin_notifications')??[]).find(row=>row.eventKey===`didit-status:${pending._id}:pending-session:pending-approved`);
+  assert.ok(pendingApprovalAlert,'The exact provider approval creates an admin update');
+  assert.match((await adminNotifications.currentAdminNotification(ctx,pendingApprovalAlert)).body,/still awaiting confirmation/i);
+  const telegram=harness.load('convex/ownerTelegram.ts');
+  await harness.db.patch(pendingApprovalAlert._id,{telegramStatus:'sending',telegramGeneration:1});
+  const pendingApprovalClaim={notificationId:pendingApprovalAlert._id,generation:1};
+  assert.ok(await telegram.beforeDelivery.handler(ctx,pendingApprovalClaim),'The pending approval can tell staff to check confirmation');
+  const newApprovalOwner=harness.put('accounts',{email:'approval-new-owner@fixture.invalid'});
+  await harness.db.patch(pending._id,{accountId:newApprovalOwner._id});
+  assert.equal(await telegram.beforeDelivery.handler(ctx,pendingApprovalClaim),null,'A new rental owner invalidates the previously claimed approval alert');
+  await harness.db.patch(pending._id,{accountId:undefined,cancellationDecision:{operationId:'fixture-cancellation'}});
+  assert.equal(await telegram.beforeDelivery.handler(ctx,pendingApprovalClaim),null,'Starting cancellation suppresses approval before the booking status updates');
+  await harness.db.patch(pending._id,{cancellationDecision:undefined,status:'returned'});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,pendingApprovalAlert),null,'A returned rental cannot display the old approval as an operational alert');
+  await harness.db.patch(pending._id,{status:'pending_verification'});
   assert(identityChecks.has(String(pending._id)),'An approved, fully checked identity is compared with restricted accounts immediately');
   assert(confirmationOrder.some(entry=>entry.bookingId===String(pending._id)&&entry.identityChecked),'The advisory lookup is queued before paid booking confirmation');
   assert.equal(pending.idVerifyStatus,'verified','The identity check does not add a manual approval gate');
@@ -137,7 +236,12 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.match(renterRetryEmail.subject,/verification/i);
   assert.match(renterRetryEmail.html,new RegExp(`/account/verification/${booking._id}`),'the message button returns the renter to this rental’s secure verification page');
   assert.match(renterRetryEmail.html,/Open the verification page and follow its request/,'the email gives a clear next step to reconcile the document');
-  const changedRequest = harness.put('bookings', { status:'confirmed', verificationProvider:'didit', diditSessionId:'changed-request-session', idVerifyStatus:'processing', guestEmail:'changed-request@example.invalid', lineItems:[] });
+  const futurePickup=Math.ceil(Date.now()/86400000)*86400000+86400000;
+  const changedRequest = harness.put('bookings', {
+    status:'pending_verification', checkoutPaidAt:Date.now()-1_000,
+    verificationProvider:'didit', diditSessionId:'changed-request-session', idVerifyStatus:'processing',
+    guestEmail:'changed-request@example.invalid', lineItems:[{start:futurePickup,end:futurePickup+86400000,pickupTime:'10:00'}],
+  });
   const firstRequestedChecks={identity:'approved',selfie:'approved',address:'requires_input'};
   const secondRequestedChecks={identity:'requires_input',selfie:'approved',address:'approved'};
   await bookings.setDiditResult.handler(ctx,{bookingId:changedRequest._id,sessionId:changedRequest.diditSessionId,eventId:'change-input-1',eventAt:201,status:'requires_input',providerStatus:'Resubmitted',checks:firstRequestedChecks,poaPostcodes:[]});
@@ -147,6 +251,14 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(changedEmails()[0].state,'skipped','The obsolete queued notice is superseded');
   await bookings.setDiditResult.handler(ctx,{bookingId:changedRequest._id,sessionId:changedRequest.diditSessionId,eventId:'change-input-repeat',eventAt:203,status:'requires_input',providerStatus:'Resubmitted',checks:secondRequestedChecks,poaPostcodes:[]});
   assert.equal(changedEmails().length,2,'A repeated identical required step does not send a duplicate email');
+  const pendingRequestEmail = changedEmails()[1];
+  await harness.db.patch(pendingRequestEmail._id,{
+    state:'sending',attempts:1,generation:1,dueAt:Date.now()-1,
+  });
+  assert.equal(await rentalEmailDelivery.dispatchOne.handler(ctx,{deliveryId:pendingRequestEmail._id}),false);
+  assert.equal(changedEmails().at(-1).state,'pending',
+    'a worker lost before preparation must hand off the still-required document notice after an equivalent provider event');
+  assert.equal(changedEmails().at(-1).verificationRevision,changedRequest.verificationEvidenceRevision);
   const approvedPreviousStep=harness.put('bookings',{status:'confirmed',verificationProvider:'didit',diditSessionId:'approved-before-next-step',idVerifyStatus:'requires_input',diditProviderStatus:'Resubmitted',verificationChecks:{identity:'requires_input',selfie:'approved',address:'waiting'},guestEmail:'next-step@example.invalid',lineItems:[]});
   const providerRequest=(eventId,eventAt,projection)=>bookings.setDiditResult.handler(ctx,{bookingId:approvedPreviousStep._id,sessionId:approvedPreviousStep.diditSessionId,eventId,eventAt,status:'requires_input',providerStatus:'Resubmitted',poaPostcodes:[],...projection});
   const exactAddressNote='Please resubmit your proof of address. Upload a recent utility bill.';
@@ -168,6 +280,14 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(evidence().note,'Didit needs to review your photo ID.','A genuinely changed provider status replaces the previous guidance');
   await update('rejected-1', 103, 'rejected', { providerStatus: 'Kyc Expired', note: 'Sensitive provider details' });
   assert.equal(notices().at(-1).title, 'Didit verification not approved');
+  const resolvedRejection = notices().at(-1);
+  assert(await adminNotifications.currentAdminNotification(ctx,resolvedRejection),'A current rejection is actionable before the rental closes');
+  const priorBookingStatus = booking.status;
+  for (const status of ['cancelled', 'returned', 'declined', 'expired']) {
+    await harness.db.patch(booking._id, { status });
+    assert.equal(await adminNotifications.currentAdminNotification(ctx,resolvedRejection),null,`A rejection no longer needs operational attention after the rental is ${status}`);
+  }
+  await harness.db.patch(booking._id, {status:priorBookingStatus});
   assert(!JSON.stringify(presentation.adminPushPresentation(notices().at(-1))).includes('Sensitive'));
   const before = notices().length;
   await bookings.setDiditResult.handler(ctx, { bookingId: booking._id, sessionId: 'wrong-session', eventId: 'foreign', eventAt: 104, status: 'requires_input', poaPostcodes: [] });
@@ -177,18 +297,20 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   const riskAlerts = (harness.tables.get('admin_notifications') ?? []).filter(row => row.bookingId === risk._id);
   assert.equal(riskAlerts.length,1,'An identity-risk warning is not accompanied by a second success alert');assert.equal(riskAlerts[0].title,'Booking identity or allocation notice');
   assert.equal((harness.tables.get('restricted_identity_alert_jobs')??[]).filter(row=>row.bookingId===risk._id).length,0,'A missing provider identity key uses its existing warning instead of queuing a futile retry and duplicate alert');
-  const missing = harness.put('bookings', { status:'confirmed',verificationProvider:'didit',diditSessionId:'missing-session',idVerifyStatus:'processing',guestEmail:'missing@example.invalid',lineItems:[] });
-  const mismatchedApproval = await bookings.setDiditResult.handler(ctx, { bookingId:missing._id,sessionId:'missing-session',eventId:'missing-address',eventAt:106,status:'manual_review',providerStatus:'Approved',checks:{identity:'approved',selfie:'approved',address:'waiting'},poaPostcodes:[] });
+  const missing = harness.put('bookings', { status:'pending_verification',checkoutPaidAt:Date.now(),verificationProvider:'didit',diditSessionId:'missing-session',idVerifyStatus:'processing',guestEmail:'missing@example.invalid',lineItems:[] });
+  const mismatchedApproval = await bookings.setDiditResult.handler(ctx, { bookingId:missing._id,sessionId:'missing-session',eventId:'missing-address',eventAt:106,decisionAt:100,status:'manual_review',providerStatus:'Approved',personKey:'d'.repeat(64),checks:{identity:'approved',selfie:'approved',address:'waiting'},poaPostcodes:[] });
   const missingAlerts = (harness.tables.get('admin_notifications') ?? []).filter(row => row.bookingId === missing._id);
-  assert.equal(mismatchedApproval,true,'an overall approval with a missing required check is recorded for review');
-  assert.equal(missing.idVerifyStatus,'manual_review','missing address evidence cannot be presented as approved');
-  assert.equal(missing.diditProviderStatus,'Approved','the provider decision is retained separately from incomplete site evidence');
-  assert.equal(missing.status,'pending_verification','incomplete verification cannot leave the rental confirmed');
-  assert.deepEqual(missing.verificationChecks,{identity:'approved',selfie:'approved',address:'waiting'});
-  assert(missingAlerts.some(row=>row.kind==='verification_failure'),'the owner is alerted to the incomplete checks');
-  assert(missingAlerts.some(row=>row.title==='Verification needs review' && /approval.*missing/i.test(row.body)),'incomplete evidence is distinguished from a review requested by Didit');
-  assert(!missingAlerts.some(row=>row.title==='Didit review needed'),'missing website evidence must not be labelled a Didit human-review decision');
-  assert(!scheduled.some(([,ref,args])=>String(ref).includes('verificationReviewAlert')&&args.bookingId===missing._id),'an incomplete approval must not trigger an inaccurate Didit human-review email');
+  assert.equal(mismatchedApproval,true,'a provider-approved session is reconciled even if the website had stale feature rows');
+  assert.equal(missing.idVerifyStatus,'verified','Didit’s final approval clears the stale website-only review state');
+  assert.equal(missing.diditProviderStatus,'Approved','the final provider decision is retained');
+  assert.equal(missing.status,'pending_verification','the paid rental stays pending until the normal confirmation checks finish');
+  assert.deepEqual(missing.verificationChecks,{identity:'approved',selfie:'approved',address:'approved'},'the final Didit decision controls required-check status');
+  assert.deepEqual(missing.diditProviderCheckDiscrepancies,[{feature:'address',state:'waiting'}],'stale feature rows remain available as audit diagnostics');
+  assert(!missingAlerts.some(row=>row.title==='Verification needs review' || row.title==='Didit review needed'),'a provider approval is not presented as a manual-review task');
+  assert(!scheduled.some(([,ref,args])=>String(ref).includes('verificationReviewAlert')&&args.bookingId===missing._id),'an approved provider result does not trigger a human-review email');
+  assert(scheduled.some(([,ref,args])=>String(ref).includes('confirmAfterVerification')&&args.bookingId===missing._id),'Didit approval queues the existing paid-booking confirmation path');
+  const staleApprovalReviewAlert = harness.put('admin_notifications',{eventKey:`didit-review:${missing._id}:stale-review-event`,kind:'verification_failure',bookingId:missing._id,title:'Verification needs review',body:'Stale status',createdAt:Date.now(),read:false});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,staleApprovalReviewAlert),null,'a stale local review alert is hidden once Didit’s latest result is Approved');
   await bookings.setDiditResult.handler(ctx,{bookingId:missing._id,sessionId:'missing-session',eventId:'provider-review-after-missing',eventAt:107,status:'manual_review',providerStatus:'In Review',poaPostcodes:[]});
   assert((harness.tables.get('admin_notifications')??[]).some(row=>row.bookingId===missing._id&&row.title==='Didit review needed'),'a real provider review must alert even if the website was already reviewing missing evidence');
   assert(scheduled.some(([,ref,args])=>String(ref).includes('verificationReviewAlert')&&args.bookingId===missing._id),'the real review queues the provider-review email');
@@ -197,7 +319,9 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(missing.idVerifyStatus,'manual_review','a forged verified label cannot change rental state');
   assert.equal(missing.diditEventId,'provider-review-after-missing','a rejected transition does not advance the provider replay fence');
   const normalizedApproval = await bookings.setDiditResult.handler(ctx, { bookingId:missing._id,sessionId:'missing-session',eventId:'provider-approved',eventAt:109,status:'verified',providerStatus:'Approved',checks:{identity:'approved',selfie:'processing',address:'waiting'},poaPostcodes:[] });
-  assert.equal(normalizedApproval,false,'the persistence boundary rejects incomplete checks instead of inventing a review or approval');
+  assert.equal(normalizedApproval,true,'a final Didit approval overrides stale per-document rows at the persistence boundary');
+  assert.equal(missing.idVerifyStatus,'verified','the website adopts Didit’s authoritative final approval');
+  assert.deepEqual(missing.verificationChecks,{identity:'approved',selfie:'approved',address:'approved'},'stale website check rows no longer keep the renter in manual review');
   await bookings.flagDiditWebhookRejection.handler(ctx,{reason:'booking_binding',bookingId:booking._id,sessionRef:'0123456789ab',eventRef:'abcdef012345',providerStatus:'Approved'});
   const bindingAlerts=(harness.tables.get('admin_notifications')??[]).filter(row=>row.title==='Didit webhook rejected');
   assert.equal(bindingAlerts.length,1,'A signed callback rejected by the booking/session guard raises an admin alert');
@@ -208,6 +332,26 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.match(bindingAlerts[0].body,/reconciled from Didit automatically/);
   await bookings.flagDiditWebhookRejection.handler(ctx,{reason:'booking_binding',bookingId:booking._id,sessionRef:'fedcba987654',eventRef:'123456789abc',providerStatus:'Approved'});
   assert.equal((harness.tables.get('admin_notifications')??[]).filter(row=>row.title==='Didit webhook rejected').length,1,'Repeated binding rejects are deduplicated within the hour');
+  const bindingAlert=bindingAlerts[0];
+  const pendingVerification=harness.put('bookings',{status:'pending_verification',verificationProvider:'didit',diditSessionId:'recovery-session',idVerifyStatus:'processing',lineItems:[]});
+  await bookings.flagDiditWebhookRejection.handler(ctx,{reason:'booking_binding',bookingId:pendingVerification._id});
+  const pendingAlert=harness.tables.get('admin_notifications').find(row=>row.bookingId===pendingVerification._id&&row.title==='Didit webhook rejected');
+  assert(await adminNotifications.currentAdminNotification(ctx,pendingAlert),'A recent affected rental can be opened from the bell');
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,{...pendingAlert,bookingId:booking._id}),null,'A rejected webhook alert cannot be redirected to another rental');
+  const now=Date.now;
+  try {
+    Date.now=()=>pendingAlert.createdAt+1000;
+    await bookings.setDiditResult.handler(ctx,{bookingId:pendingVerification._id,sessionId:'recovery-session',eventId:'recovered-approval',eventAt:Date.now(),status:'verified',providerStatus:'Approved',poaPostcodes:[]});
+    assert.equal(pendingVerification.idVerifyStatus,'verified');
+    assert.equal(await adminNotifications.currentAdminNotification(ctx,pendingAlert),null,'A subsequent Didit approval clears the rental warning');
+    await bookings.flagDiditWebhookRejection.handler(ctx,{reason:'configuration'});
+    const globalAlert=harness.tables.get('admin_notifications').find(row=>row.eventKey.startsWith('didit-webhook-rejected:configuration:global:'));
+    assert(await adminNotifications.currentAdminNotification(ctx,globalAlert));
+    Date.now=()=>globalAlert.createdAt+60*60_000;
+    assert.equal(await adminNotifications.currentAdminNotification(ctx,globalAlert),null,'Old system callback warnings expire without assuming the integration recovered');
+    assert.equal(await adminNotifications.currentAdminNotification(ctx,bindingAlert),null);
+    assert(await harness.db.get(globalAlert._id),'Expiry leaves the webhook audit record');
+  } finally { Date.now=now; }
   const reviewAccount = harness.put('accounts', { email:'review@example.invalid',name:'Review renter',renterPersonKey:'e'.repeat(64),emailVerifiedAt:100 });
   const review = harness.put('bookings', { accountId:reviewAccount._id,status:'confirmed',verificationProvider:'didit',diditSessionId:'review-session',idVerifyStatus:'processing',guestEmail:'review@example.invalid',lineItems:[] });
   await bookings.setDiditResult.handler(ctx, { bookingId:review._id,sessionId:'review-session',eventId:'manual-review',eventAt:107,status:'manual_review',providerStatus:'In Review',poaPostcodes:[] });
@@ -219,11 +363,23 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(scheduled.filter(([, reference,args]) => String(reference).includes('verificationReviewAlert')&&args?.bookingId===review._id).length,1,'The same unresolved Didit review does not queue a duplicate owner email');
   assert.equal(review.verificationNote,'Updated provider guidance','The latest Didit note remains available in the booking details');
   assert.equal(presentation.adminPushPresentation(reviewAlert).notice,'verification_action');assert.match(reviewAlert.body,/Didit paused verification/);assert(!reviewAlert.body.includes('Didit requested a manual review'));
+  assert.equal(reviewAlert.eventKey,`didit-review:${review._id}:manual-review`,'The original delivery identity stays stable across note refreshes');
+  assert.equal(reviewAlert.diditReviewEventId,'manual-review-note-refresh','The same delivery follows the updated provider event');
+  assert.equal((await adminNotifications.currentAdminNotification(ctx,reviewAlert))?.body,'Updated provider guidance','A note-only refresh keeps the review visible with current guidance');
+  await bookings.setDiditResult.handler(ctx,{bookingId:review._id,sessionId:'review-session',eventId:'review-second-note',eventAt:109,status:'manual_review',providerStatus:'In Review',note:'Current provider guidance',poaPostcodes:[]});
+  assert.equal((await adminNotifications.currentAdminNotification(ctx,reviewAlert))?.body,'Current provider guidance');
+  assert.deepEqual(await adminNotifications.diditReviewEmailNotice.handler(ctx,{bookingId:review._id,eventId:'manual-review'}),{body:'Current provider guidance'},'The original scheduled owner email checks the current review and latest note');
+  assert.equal((harness.tables.get('admin_notifications')??[]).filter(row=>row.bookingId===review._id&&row.title==='Didit review needed').length,1);
+  const otherOwner=harness.put('accounts',{email:'unrelated-review-owner@example.invalid'});
+  await harness.db.patch(review._id,{accountId:otherOwner._id});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,reviewAlert),null,'A review for a transferred rental cannot expose the previous case');
+  await harness.db.patch(review._id,{accountId:reviewAccount._id});
   const unrelatedReviewFailure=harness.put('admin_notifications',{eventKey:`didit-declined:${review._id}`,kind:'verification_failure',accountId:reviewAccount._id,bookingId:review._id,title:'Didit verification not approved',body:'Separate final decision',createdAt:109,read:false});
   const legacyReviewAlert=harness.put('admin_notifications',{eventKey:`legacy-review:${review._id}`,kind:'verification_failure',accountId:reviewAccount._id,bookingId:review._id,title:'Verification needs review',body:'Legacy Didit review alert',createdAt:109,read:false});
   const otherBookingAlert=harness.put('admin_notifications',{eventKey:'other-booking-review',kind:'verification_failure',accountId:reviewAccount._id,bookingId:'bookings-other',title:'Didit review needed',body:'Different rental',createdAt:109,read:false});
   await bookings.setDiditResult.handler(ctx,{bookingId:review._id,sessionId:'review-session',eventId:'review-approved',eventAt:110,status:'verified',providerStatus:'Approved',personKey:'f'.repeat(64),checks:{identity:'approved',selfie:'approved',address:'approved'},poaPostcodes:[]});
   assert.equal(reviewAlert.read,true,'A final Didit approval resolves the unread review-needed alert for this rental');
+  assert.equal(await adminNotifications.diditReviewEmailNotice.handler(ctx,{bookingId:review._id,eventId:'manual-review'}),null,'A delayed review email cannot send after approval');
   assert.equal(legacyReviewAlert.read,true,'A final Didit approval also resolves the legacy review alert shown in production');
   assert.equal(unrelatedReviewFailure.read,false,'Resolving a review does not clear a distinct Didit decline alert');
   assert.equal(otherBookingAlert.read,false,'Resolving a review does not clear alerts for another rental');
@@ -297,6 +453,16 @@ const update = (eventId, eventAt, status, extra = {}) => bookings.setDiditResult
   assert.equal(replay.identityRiskNotice,undefined,'An enriched replay of the same Approved Didit event reconciles the stored account key');
   assert.equal(replayRisk.read,true);assert.equal(replayFailure.read,true);
   assert.equal(replayJob.state,'pending');assert.equal(replayJob.generation,5);assert.equal(replayJob.attempts,0);
+  const identityNotice='Didit approved the identity, but cross-account identity matching is unavailable.';
+  const currentIdentityIssue=harness.put('bookings',{status:'pending_verification',verificationProvider:'didit',diditProviderStatus:'Approved',diditSessionId:'identity-issue-session',diditEventId:'identity-issue-event',idVerifyStatus:'verified',idVerificationSource:'didit',identityRiskNotice:identityNotice,verificationExpiresAt:Date.now()+89*86400000,lineItems:[]});
+  const openIdentityAlert=harness.put('admin_notifications',{eventKey:`allocation-review:${currentIdentityIssue._id}:identity-issue-event`,kind:'verification_failure',bookingId:currentIdentityIssue._id,title:'Booking identity or allocation notice',body:identityNotice,createdAt:Date.now(),read:false});
+  assert(await adminNotifications.currentAdminNotification(ctx,openIdentityAlert),'A current identity-link failure stays actionable even while Didit approval is valid');
+  const resolvedIdentityIssue=harness.put('bookings',{...currentIdentityIssue,_id:undefined,diditSessionId:'resolved-identity-session',diditEventId:'resolved-identity-event',identityRiskNotice:undefined});
+  const resolvedIdentityAlert=harness.put('admin_notifications',{eventKey:`allocation-review:${resolvedIdentityIssue._id}:resolved-identity-event`,kind:'verification_failure',bookingId:resolvedIdentityIssue._id,title:'Booking identity or allocation notice',body:identityNotice,createdAt:Date.now()-1,read:false});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,resolvedIdentityAlert),null,'A resolved identity-link alert is hidden even if its unread row remains');
+  const refreshedIdentityIssue=harness.put('bookings',{...currentIdentityIssue,_id:undefined,diditSessionId:'refreshed-identity-session',diditEventId:'newer-approved-event',identityRiskNotice:undefined});
+  const staleIdentityAlert=harness.put('admin_notifications',{eventKey:`allocation-review:${refreshedIdentityIssue._id}:old-approved-event`,kind:'verification_failure',bookingId:refreshedIdentityIssue._id,title:'Booking identity or allocation notice',body:identityNotice,createdAt:Date.now()-2,read:false});
+  assert.equal(await adminNotifications.currentAdminNotification(ctx,staleIdentityAlert),null,'A stale identity alert cannot resurface after a newer approval and valid 90-day badge');
   const firstApproval=harness.put('bookings',{status:'confirmed',verificationProvider:'didit',diditSessionId:'first-approval-session',idVerifyStatus:'processing',guestEmail:'first@example.invalid',lineItems:[]});
   await bookings.setDiditResult.handler(ctx,{bookingId:firstApproval._id,sessionId:'first-approval-session',eventId:'first-approval-no-id-fields',eventAt:110,status:'verified',providerStatus:'Approved',checks:{identity:'approved',selfie:'approved',address:'approved'},poaPostcodes:[]});
   assert.match(firstApproval.identityRiskNotice,/cross-account identity matching is unavailable/,'A first approval without an identity key remains visible for review');

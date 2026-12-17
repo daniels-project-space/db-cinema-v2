@@ -3,9 +3,18 @@ import { v } from "convex/values";
 import { assertAdmin, checkAdminToken } from "./adminAuth";
 import { isCancellationProtectionEnabled } from "../shared/gafferPublicKnowledge";
 import { deliveryPricingSettings } from "./lib/deliverySettings";
-import { rentalCheckoutReady } from "./lib/rentalCheckoutReadiness";
-import { isProtectedPickupPhone, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../shared/pickupLocation";
+import {
+  checkoutMailTransportReadiness,
+  rentalCheckoutReady,
+  rentalMailConfiguration,
+  rentalPaymentConfiguration,
+  rentalReceiptConfigured,
+  rentalVerificationConfigured,
+} from "./lib/rentalCheckoutReadiness";
+import { canUseGmailTransactional } from "./gmailConnection";
+import { isProtectedPickupPhone, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./lib/pickupLocation";
 import { checkoutProfilePhotoRequired } from "./lib/checkoutPhotoPolicy";
+import { ASSESSMENT_SECURITY_POLICY_VERSION, CARD_HOLD_SECURITY_POLICY_VERSION, currentRentalSecurityPolicy, isSetupIntentSecurityPolicy, REFUNDABLE_DEPOSIT_POLICY_VERSION } from "../shared/rentalSecurity";
 
 const DEFAULTS = {
   deliveryMarginPct: 10,
@@ -19,17 +28,19 @@ const DEFAULTS = {
 
 function configFrom(d: any) {
   const delivery = deliveryPricingSettings(d);
+  const securityPolicyVersion = currentRentalSecurityPolicy(process.env);
+  const assessmentSecurityEnabled=securityPolicyVersion===ASSESSMENT_SECURITY_POLICY_VERSION;
   return {
     deliveryMarginPct: delivery.marginPct,
     deliveryMaxKm: delivery.maxKm,
     deliveryTimedTripPricing: true,
     openingHours: d?.openingHours ?? DEFAULTS.openingHours,
     acceptingOrders: d?.acceptingOrders ?? DEFAULTS.acceptingOrders,
-    refundableDepositEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true"||process.env.REFUNDABLE_DEPOSIT_POLICY_ENABLED==="true",
-    cardHoldSecurityEnabled:process.env.CARD_HOLD_SECURITY_POLICY_ENABLED==="true",
-    setupIntentSecurityEnabled:process.env.SETUP_INTENT_SECURITY_POLICY_ENABLED==="true",
-    cancellationProtectionEnabled:isCancellationProtectionEnabled({cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true",assessmentSecurityEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true"}),
-    assessmentSecurityEnabled:process.env.ASSESSMENT_SECURITY_POLICY_ENABLED==="true",
+    refundableDepositEnabled:assessmentSecurityEnabled||securityPolicyVersion===REFUNDABLE_DEPOSIT_POLICY_VERSION,
+    cardHoldSecurityEnabled:securityPolicyVersion===CARD_HOLD_SECURITY_POLICY_VERSION,
+    setupIntentSecurityEnabled:isSetupIntentSecurityPolicy(securityPolicyVersion),
+    cancellationProtectionEnabled:isCancellationProtectionEnabled({cancellationProtectionEnabled:process.env.CANCELLATION_PROTECTION_POLICY_ENABLED==="true",assessmentSecurityEnabled}),
+    assessmentSecurityEnabled,
     checkoutProfilePhotoRequired: checkoutProfilePhotoRequired(),
     checkoutEnabled: process.env.RENTAL_CHECKOUT_ENABLED === "true" && (d?.acceptingOrders ?? DEFAULTS.acceptingOrders),
     rentalCheckoutEnabled: rentalCheckoutReady(d?.acceptingOrders ?? DEFAULTS.acceptingOrders),
@@ -41,12 +52,20 @@ function configFrom(d: any) {
 
 /** Public config read (used by delivery, checkout, UI). Falls back to defaults. */
 export const get = query({
-  args: {},
+  args: { readAttempt: v.optional(v.number()) },
   handler: async (ctx) => {
     const d = await ctx.db.query("settings").first();
     const { businessAddress: _businessAddress, businessPhone, ...publicConfig } = configFrom(d);
     const phone = typeof businessPhone === "string" ? businessPhone.trim() : "";
-    return { ...publicConfig, businessPhone: isProtectedPickupPhone(phone) ? "" : phone };
+    // Keep quoting available when the payment or confirmation configuration is incomplete.
+    const rentalPaymentConfigured = publicConfig.rentalCheckoutEnabled && rentalVerificationConfigured() &&
+      !!rentalPaymentConfiguration() && rentalReceiptConfigured();
+    const mail = rentalMailConfiguration();
+    const gmailReady = rentalPaymentConfigured && (!mail.resendReady || mail.privateVerificationEnabled) &&
+      canUseGmailTransactional(await ctx.db.query("gmail_connections").first());
+    const mailReadiness = checkoutMailTransportReadiness({ ...mail, gmailReady });
+    const rentalPaymentReady = rentalPaymentConfigured && mailReadiness.confirmation && mailReadiness.paidVerification;
+    return { ...publicConfig, rentalPaymentReady, businessPhone: isProtectedPickupPhone(phone) ? "" : phone };
   },
 });
 

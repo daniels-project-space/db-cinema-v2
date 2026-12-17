@@ -3,3 +3,6 @@ export function additionCreditChoiceAvailable(createdAt: number, now: number, re
   const cardDuePence = rentalPence + securityPence - Math.min(rentalPence, availableCreditPence);
   return now < createdAt + (cardDuePence === 0 ? 24 : 23.5) * 3600000;
 }
+export function additionCheckoutExpiresAt(createdAt: number): number {
+  return Math.floor(createdAt / 1000) * 1000 + 24 * 3600000;
+}

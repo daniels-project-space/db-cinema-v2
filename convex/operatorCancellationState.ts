@@ -1,3 +1,4 @@
+import { rentalControlsSnapshot } from "./lib/rentalControlsSnapshot";
 import {internalMutation,internalQuery,query,mutation} from "./_generated/server";
 import { internalMutation as fencedInternalMutation } from "./fencedMutations";
 import {rentalRefundBlocksNewOperation} from "./lib/rentalRefundFence";
@@ -8,15 +9,16 @@ import {v,ConvexError} from "convex/values";
 import {accountForRental} from "./lib/rentalAccount";
 import {postRentalMessage} from "./lib/rentalChat";
 import {verificationPickupInstants} from "../shared/rentalWindow";
-import {OPERATOR_CANCEL_GRACE_MS,operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
+import {OPERATOR_CANCEL_EMAIL_REVIEW_REASON,OPERATOR_CANCEL_GRACE_MS,operatorCancellationCreditAllowed,operatorCancellationOptions} from "../shared/operatorCancellationCredit";
 import {queueRentalEmail} from "./lib/rentalEmailQueue";
 import {queueRmv2Sync} from "./lib/rmv2SyncQueue";
+import {resolveCheckoutStockReviewAlert,resolveVerificationStockReviewAlert} from "./lib/checkoutStockReviewAlert";
 import {queueOwnerNotification} from "./lib/adminPush";
 import {assertAdmin,checkAdminToken} from "./adminAuth";
 import { bumpVerificationRetentionRevision } from "./lib/verificationRetentionRevision";
 import { checkoutCreditSpentPence, creditKind, isGbpCredit } from "./lib/checkoutCredit";
 const money=v.object({cashRemainingPence:v.number(),securityRemainingPence:v.number(),spentCreditPence:v.number()});
-export const ownerStatus=query({args:{token:v.string(),bookingId:v.id("bookings")},handler:async(ctx,a)=>{
+export const ownerStatus=query({args:{token:v.string(),bookingId:v.id("bookings"),readAttempt:v.optional(v.number())},handler:async(ctx,a)=>{
  if(!checkAdminToken(a.token))throw Error("Unauthorized");
  const row=await ctx.db.query("operator_cancellation_offers").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).unique();
  return row?{id:row._id,state:row.state,decisionAfter:row.decisionAfter,choiceDeadline:row.choiceDeadline??null,choice:row.choice??null}:null;
@@ -35,7 +37,12 @@ export const resumeAdmin=mutation({args:{token:v.string(),offerId:v.id("operator
  else await ctx.db.patch(row._id,{state:"waiting",recipientEmail:account.email,choiceDeadline:undefined,emailDeliveryId:undefined,cashRemainingPence:undefined,securityRemainingPence:undefined,spentCreditPence:undefined,dueAt:Math.max(now,row.decisionAfter),leaseUntil:0,attempts:0,lastError:undefined,updatedAt:now});
  return {state:choice?"chosen":"waiting",...(creditInvalidated?{choice:"refund" as const}:{})};
 }});
-export const begin=fencedInternalMutation({args:{bookingId:v.id("bookings"),reason:v.string()},handler:async(ctx,a)=>{
+export const begin=fencedInternalMutation({args:{bookingId:v.id("bookings"),reason:v.string(),expectedSnapshot:v.optional(v.string())},handler:async(ctx,a)=>{
+ if(a.expectedSnapshot!==undefined){
+  const current=await ctx.db.get(a.bookingId);
+  const refunds=await ctx.db.query("rental_refunds").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).take(101);
+  if(!current||refunds.length>100||rentalControlsSnapshot(current,refunds)!==a.expectedSnapshot)throw Error("The rental changed. Review cancellation again before starting it.");
+ }
  const prior=await ctx.db.query("operator_cancellation_offers").withIndex("by_booking",q=>q.eq("bookingId",a.bookingId)).unique();if(prior)return prior;
  if(process.env.CANCELLATION_PROTECTION_POLICY_ENABLED!=="true")throw Error("Cancellation protection is not enabled.");
  const b=await ctx.db.get(a.bookingId),account=await accountForRental(ctx,b),now=Date.now();
@@ -73,6 +80,8 @@ export const begin=fencedInternalMutation({args:{bookingId:v.id("bookings"),reas
  await bumpVerificationRetentionRevision(ctx,{...b,accountId:account._id});
  if(expiredProposal)await postRentalMessage(ctx,{accountId:account._id,bookingId:b._id,sender:"system",text:"The pending equipment-change offer closed when the rental was cancelled. Your original confirmed items and price were unchanged."});
  for(const r of reservations){if(r.extensionRequestId!==undefined||r.externalRef!==undefined)continue;if(r.status==="hold")await ctx.db.delete(r._id);else if(r.status!=="cancelled")await ctx.db.patch(r._id,{status:"cancelled"});}
+ await resolveCheckoutStockReviewAlert(ctx,b._id);
+ await resolveVerificationStockReviewAlert(ctx,b._id);
  await queueOwnerNotification(ctx,{eventKey:`operator-cancel-start:${id}`,kind:"booking_cancelled",accountId:account._id,bookingId:b._id,title:"Rental cancelled · settlement waiting",body:"The one-hour account decision window has started. No refund or account credit has been issued."});
  await queueRmv2Sync(ctx,b._id);
  return ctx.db.get(id);
@@ -109,8 +118,8 @@ export const advance=internalMutation({args:{offerId:v.id("operator_cancellation
   if(now>=(row.choiceDeadline??Infinity))await ctx.db.patch(row._id,{state:"chosen",choice:"refund",choiceAt:now,dueAt:now,leaseUntil:0,updatedAt:now});
   else await ctx.db.patch(row._id,{state:"offered",dueAt:row.choiceDeadline,attempts:0,leaseUntil:0,updatedAt:now});
  }else if(!email||["failed","skipped","uncertain"].includes(email.state)||email.state==="sent"){
-  await ctx.db.patch(row._id,{state:"review",dueAt:undefined,leaseUntil:0,lastError:"Choice email delivery is failed, uncertain, or cannot be verified. Review before settlement.",updatedAt:now});
-  await queueOwnerNotification(ctx,{eventKey:`operator-cancel-email-review:${row._id}`,kind:"email_failure",accountId:row.accountId,bookingId:row.bookingId,title:"Cancellation choice needs attention",body:"The cancellation email failed or its delivery is uncertain. Check the email thread before retrying. No automatic refund or credit has been issued."});
+  await ctx.db.patch(row._id,{state:"review",dueAt:undefined,leaseUntil:0,lastError:OPERATOR_CANCEL_EMAIL_REVIEW_REASON,updatedAt:now});
+  await queueOwnerNotification(ctx,{eventKey:`operator-cancel-email-review:${row._id}:${a.generation}`,kind:"email_failure",accountId:row.accountId,bookingId:row.bookingId,title:"Cancellation email needs review",body:"Check the cancellation email before retrying. The renter’s refund or credit is still pending."});
  }else await ctx.db.patch(row._id,{dueAt:now+60000,leaseUntil:0,updatedAt:now});
  return ctx.db.get(row._id);
 }});

@@ -1,4 +1,4 @@
-import { callerProvidedContactContext, voicePublicContext } from "./voiceDisclosure";
+import { callerProvidedContactContext, requestedCallerContactFields, voicePublicContext } from "./voiceDisclosure";
 
 /** In-memory only: transport reconnects retain the call, a deliberate end clears it. */
 export function createCallMemory() {
@@ -8,10 +8,13 @@ export function createCallMemory() {
   let recentSize = 0;
   let earlyClosed = false;
   let omitted = false;
+  let pendingContactExpectation: { deliveryPostcode?: boolean; customerPhone?: boolean } = {};
   return {
     add(role: "user" | "ai" | "tool", message: string) {
-      const contact = role === "user" ? callerProvidedContactContext(message) : [];
+      const contact = role === "user" ? callerProvidedContactContext(message, pendingContactExpectation) : [];
       const safeMessage = [String(voicePublicContext(message)), ...contact].join("\n");
+      if (role === "user") pendingContactExpectation = {};
+      else if (role === "ai") pendingContactExpectation = requestedCallerContactFields(message);
       const clipped = safeMessage.length > 8_000;
       const entry = JSON.stringify({ role, message: clipped ? `${safeMessage.slice(0, 8_000)} [Message truncated]` : safeMessage });
       const size = entry.length + 1;
@@ -36,6 +39,7 @@ export function createCallMemory() {
       recentSize = 0;
       earlyClosed = false;
       omitted = false;
+      pendingContactExpectation = {};
     },
     context() {
       if (!early.length && !recent.length) return "";

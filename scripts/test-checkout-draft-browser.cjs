@@ -22,11 +22,27 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  async function selectDeliveryPostcode(query,postcode){await fill('co-delivery-postcode',query);await until(`[...document.querySelectorAll('[role="option"] button')].some(e=>e.innerText===${JSON.stringify(postcode)})`,'Postcode suggestions render');await c.evaluate(`[...document.querySelectorAll('[role="option"] button')].find(e=>e.innerText===${JSON.stringify(postcode)}).click()`);await until(`document.getElementById('co-delivery-postcode')?.value===${JSON.stringify(postcode)}`,'Suggested delivery postcode is selected');}
  async function ready(){await until(`!!document.getElementById('co-sig')&&!document.getElementById('co-sig').disabled`,'Fresh quote must enable signature');await until(`document.querySelector('[data-testid="checkout-calculation"]')?.dataset.quoteCurrent==='true'`,'The displayed security state must belong to the current quote');await delay(350);await until(`document.querySelector('[data-testid="checkout-calculation"]')?.dataset.quoteCurrent==='true'`,'The current quote must remain settled before consent');}
  async function assertSecurityQuoteState(){
-  const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="checkout-calculation"]');return {quoteCurrent:e?.dataset.quoteCurrent==='true',securityRow:!!e?.querySelector('[data-testid="refundable-security"]'),consent:document.querySelector('[data-testid="saved-card-consent-text"]')?.textContent??'',claimDetails:!!document.querySelector('[data-testid="claim-consent-details"]')}})()`);
+  const state=await c.evaluate(`(()=>{
+    const calculation=document.querySelector('[data-testid="checkout-calculation"]');
+    const agreement=document.querySelector('[data-testid="rental-consent"] a[data-agreement-group="equipment"]');
+    return {
+      quoteCurrent:calculation?.dataset.quoteCurrent==='true',
+      securityRow:!!calculation?.querySelector('[data-testid="refundable-security"]'),
+      consent:document.querySelector('[data-testid="saved-card-consent-text"]')?.textContent??'',
+      equipmentAgreement:agreement?.href??null,
+    };
+  })()`);
   assert.equal(state.quoteCurrent,true,'Security terms must belong to the current quote');
   assert.equal(state.securityRow,false,'Saved-card consent stays out of the charge breakdown');
-  assert.match(state.consent,/No funds are held upfront/i);
-  assert.equal(state.claimDetails,true,'The renter can inspect the claim terms for the current quote');
+  assert.match(state.consent,/^I agree to all terms and conditions above\. I have read them\.(?: I also agree to use my uploaded photo on my profile and in chat after email verification\.)?$/);
+  assert(state.equipmentAgreement,'The renter can inspect detailed saved-card terms through the linked agreement');
+  const agreement = new URL(state.equipmentAgreement);
+  assert.equal(agreement.origin,new URL(base).origin);
+  assert.equal(agreement.pathname,'/legal/checkout');
+  assert.equal(agreement.searchParams.get('group'),'equipment');
+  assert.match(agreement.searchParams.get('documents')??'',/(?:^|,)deposit-agreement@[\w.-]+(?:,|$)/);
+  const terms = await c.evaluate(`fetch(${JSON.stringify(agreement.href)}).then(async response=>({ok:response.ok,text:await response.text()}))`);
+  assert(terms.ok&&/saved card|saved-card/i.test(terms.text),'The versioned bundle route serves the saved-card terms');
  }
  async function assertPendingSecurityQuoteState(){
   const state=await c.evaluate(`(()=>{const e=document.querySelector('[data-testid="checkout-calculation"]');return {quoteCurrent:e?.dataset.quoteCurrent==='true',text:e?.textContent??'',status:e?.querySelector('[role="status"][data-testid="checkout-security-quote-status"]')?.textContent??'',payDisabled:document.querySelector('[data-testid="checkout-pay-button"]')?.disabled,consentDisabled:document.querySelector('[data-testid="rental-agreement-checkbox"]')?.disabled}})()`);
@@ -65,12 +81,18 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await until(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]').length>=2`,'Rental time controls render');
  }
  async function timePickerId(index){return c.evaluate(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]')[${index}]?.id??null`);}
- async function timePickerText(index){return c.evaluate(`document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]')[${index}]?.querySelector('[id$="-value"]')?.textContent?.trim()??''`);}
- async function chooseTime(index,time){
-  const id=await timePickerId(index);assert(id,`Rental time picker ${index+1} must render`);
-  await until(`document.getElementById(${JSON.stringify(id)})&&!document.getElementById(${JSON.stringify(id)}).disabled`,'Time availability settles');
-  await c.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+ async function openTimePicker(index){
+  await until(`(()=>{
+    const picker=document.querySelectorAll('[role="combobox"][aria-haspopup="listbox"]')[${index}];
+    if(picker&&!picker.disabled){picker.click();return true;}
+    const row=document.querySelector('[data-checkout-item-times]>button[aria-expanded="false"]');
+    if(row)row.click();
+    return false;
+  })()`,'Time availability settles and the current picker opens');
   await until(`!!document.querySelector('[role=listbox]')`,'Custom time options must open');
+ }
+ async function chooseTime(index,time){
+  await openTimePicker(index);
   await c.evaluate(`([...document.querySelectorAll('[role=option]')].find(e=>e.innerText===${JSON.stringify(time)})??(()=>{throw Error('Missing time option')})()).click()`);
   const field=index===0?'pickupTime':'returnTime';
   await until(`JSON.parse(localStorage.getItem('dbc_cart_v1'))?.some(item=>item.${field}===${JSON.stringify(time)})`,'Selected rental time saves to the basket');
@@ -97,15 +119,15 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await fill('co-email','draft-review@example.invalid');await fill('co-name','Draft Review Renter');await fill('co-phone','07000000000');await fill('co-billing-address','123 Fixture Street, London SW1A 1AA');await fill('co-billing-postcode','SW1A 1AA');await ready();
   await ensureTimePickers();
   for(const [index,time] of [[0,'10:00'],[1,'18:00']]){
-   const id=await timePickerId(index);assert(id,`Rental time picker ${index+1} must have a stable DOM id`);
-   await until(`document.getElementById(${JSON.stringify(id)})&&!document.getElementById(${JSON.stringify(id)}).disabled`,'Time availability settles');
-   await c.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
-   await until(`!!document.querySelector('[role=listbox]')`,'Custom time options must open');
+   await openTimePicker(index);
    await c.evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.innerText===${JSON.stringify(time)}).click()`);
   }
   await ready();
-  await until(`document.getElementById('co-delivery-postcode')?.value==='SW1A 1AA'`,'Billing postcode prefills the optional delivery estimate');
+  await until(`!!document.querySelector('[data-testid="checkout-delivery-auto-preview"]')`,'Details postcode prices both optional delivery choices before delivery is selected');
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]')?.getAttribute('aria-pressed')`),'true','Showing delivery estimates keeps pickup selected');
   await c.evaluate(`document.querySelector('[data-testid=fulfilment-delivery]').click()`);
+  await until(`document.querySelector('[data-testid="checkout-delivery-postcode-source"]')?.textContent.includes('SW1A 1AA')`,'Delivery uses the postcode from Details');
+  await c.evaluate(`[...document.querySelectorAll('[data-testid="checkout-delivery-postcode-source"] button')].find(button=>button.textContent.trim()==='Change postcode').click()`);
   await selectDeliveryPostcode('SW','SW1A 1AA');
   assert.equal(await c.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','Delivery postcode selection does not replace billing postcode');
   await fill('co-delivery-address','12 Fixture Road, London W1A 1AA');
@@ -150,10 +172,14 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await until(`JSON.parse(localStorage.getItem('dbc_cart_v1'))?.[0]?.end===${JSON.stringify(extendedEnd)}&&!JSON.parse(localStorage.getItem('dbc_cart_v1'))?.[0]?.pickupTime&&!JSON.parse(localStorage.getItem('dbc_cart_v1'))?.[0]?.returnTime`,'Changing dates clears the now-unverified time selections');
   await navigate('/checkout');await ensureTimePickers();
   assert.deepEqual(await c.evaluate(`['co-email','co-name','co-phone','co-billing-address','co-sig'].map(id=>document.getElementById(id).value)`),['draft-review@example.invalid','Draft Review Renter','07111111111','123 Fixture Street, London SW1A 1AA','']);
+  assert.equal(await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]')?.getAttribute('aria-pressed')`),'true','The saved pickup choice is restored');
+  await c.evaluate(`document.querySelector('[data-testid=fulfilment-delivery]').click()`);
+  await until(`!!document.getElementById('co-delivery-postcode')`,'The restored override opens the delivery postcode editor');
   assert.equal(await c.evaluate(`document.getElementById('co-delivery-postcode').value`),'W1A 1AA','A split delivery postcode draft restores independently');
   assert.equal(await c.evaluate(`document.getElementById('co-billing-postcode').value`),'SW1A 1AA','The billing postcode draft remains independent on restore');
+  await c.evaluate(`document.querySelector('[data-testid=fulfilment-pickup]').click()`);
   const dates=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'});
-  const expectedRange=dates.formatRange(new Date(cart[0].start+'T12:00:00Z'),new Date(extendedEnd+'T12:00:00Z'));
+  const expectedRange=[cart[0].start,extendedEnd].map(day=>dates.format(new Date(day+'T12:00:00Z'))).join(' – ');
   const updatedSummary=await c.evaluate(`document.querySelector('[data-testid=checkout-summary-item]')?.innerText??''`);
   // Node and Chromium can use different spacing around the ICU range dash.
   const normalizeRange = value => value.replace(/\s+/g, '');
@@ -161,8 +187,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),false,'Consent for the previous quote is not reused after a basket change');
   assert.equal(await c.evaluate(`document.querySelector('[data-checkout-item-times]').innerText.includes('Times needed')`),true,'Changing rental dates requires fresh pickup and return times');
   await chooseTime(0,'10:00');await chooseTime(1,'18:00');
-  assert.equal(await timePickerText(0),'10:00');
-  assert.equal(await timePickerText(1),'18:00');
+  await until(`document.querySelector('[data-checkout-item-times] > button')?.textContent.includes('10:00 → 18:00')`,'The saved pickup and return appear in the collapsed rental row');
   await until(`document.querySelector('[data-testid=rental-agreement-checkbox]')?.disabled===false`,'Updated quote consent context');
   assert.equal(await c.evaluate(`document.querySelector('[data-testid=rental-agreement-checkbox]').checked`),false,'Changing pickup or return times requires fresh quote consent');
   await openStep('03');
@@ -183,8 +208,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await until(`!document.getElementById(${JSON.stringify(pickupId)}).disabled&&document.querySelector('[data-testid=checkout-calculation]')?.dataset.stockReady==='true'`,'Focus-triggered stock refresh settles');
   await c.evaluate(`document.getElementById(${JSON.stringify(pickupId)}).scrollIntoView({block:'center',behavior:'instant'});document.getElementById(${JSON.stringify(pickupId)}).focus()`);
   await until(`document.activeElement?.id===${JSON.stringify(pickupId)}&&!document.getElementById(${JSON.stringify(pickupId)}).disabled`,'Time trigger has keyboard focus');
-  for(const key of ['ArrowDown','End','Enter']){await c.cmd('Input.dispatchKeyEvent',{type:'keyDown',key});await c.cmd('Input.dispatchKeyEvent',{type:'keyUp',key});if(key==='ArrowDown')await until(`!!document.querySelector('[role=listbox]')`,'Keyboard opens time choices');if(key==='End')await until(`document.getElementById(${JSON.stringify(pickupId)}).getAttribute('aria-activedescendant')?.endsWith('-13')`,'Keyboard selects final available time');if(key==='Enter')await until(`document.getElementById(${JSON.stringify(pickupId)}).innerText==='22:00'`,'Keyboard choice is saved');}
-  assert.equal(await c.evaluate(`document.getElementById(${JSON.stringify(pickupId)}).innerText`),'22:00','Keyboard selection must work');
+  for(const key of ['ArrowDown','End','Enter']){await c.cmd('Input.dispatchKeyEvent',{type:'keyDown',key});await c.cmd('Input.dispatchKeyEvent',{type:'keyUp',key});if(key==='ArrowDown')await until(`!!document.querySelector('[role=listbox]')`,'Keyboard opens time choices');if(key==='End')await until(`document.getElementById(${JSON.stringify(pickupId)}).getAttribute('aria-activedescendant')?.endsWith('-13')`,'Keyboard selects final available time');}
+  await until(`(()=>{const row=document.querySelector('[data-checkout-item-times] > button');return row?.getAttribute('aria-expanded')==='false'&&row.textContent.includes('22:00 → 18:00')})()`,'Keyboard choice is saved in the collapsed rental row');
   for(const width of [1440,390]){
    await c.cmd('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:width<600});
    await ensureTimePickers();pickupId=await timePickerId(0);

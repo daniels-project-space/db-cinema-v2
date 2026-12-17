@@ -3,7 +3,7 @@ import { isSavedCardRental } from "./savedCardSecurity";
 import { dateLabel, londonRentalInstant, verificationPickupInstants } from "./rentalWindow";
 import { hasBookingDiditApproval, hasValidPaidCheckoutTimestamp, hasValidPaidConfirmationTimestamp } from "./renterRentalActionGate";
 import { verificationCoversPickups, verificationValidUntil } from "./verificationPickupValidity";
-import { projectDiditAddressMismatchNote } from "./diditFailureReason";
+import { customerDiditFailureNote, customerDiditRetryAvailable, DIDIT_DOCUMENT_EXPIRED, DIDIT_GENERIC_RESUBMISSION_NOTE, diditAddressMismatchNotes, needsDiditSessionRestart, projectDiditAddressMismatchNote } from "./diditFailureReason";
 export { verificationCoversPickups, verificationValidUntil } from "./verificationPickupValidity";
 export const VERIFICATION_FEATURES = ["identity", "selfie", "address"] as const;
 export function validDiditEventTimestamp(value: unknown, now = Date.now()): value is number {
@@ -92,6 +92,33 @@ export function verificationWindowClosed(booking: {
   return verificationDeadlinePassed(booking, now);
 }
 
+type PaidVerificationNoticeBooking = Parameters<typeof verificationWindowClosed>[0] & {
+  checkoutPaidAt?: number | null;
+  cancellationDecision?: unknown;
+  returnDecision?: unknown;
+  returnedAt?: number | null;
+  noHandoverClosureFence?: unknown;
+  verificationNoticeBlocked?: boolean;
+};
+
+export function verificationNoticeBlocked(booking: Pick<PaidVerificationNoticeBooking, "cancellationDecision" | "returnDecision" | "returnedAt" | "noHandoverClosureFence" | "verificationNoticeBlocked">) {
+  return booking.verificationNoticeBlocked === true || !!booking.cancellationDecision || !!booking.returnDecision ||
+    booking.returnedAt != null || booking.noHandoverClosureFence != null;
+}
+
+/** Payment is recorded, and the renter can still take the verification path. */
+export function paidVerificationNoticeOpen(booking: PaidVerificationNoticeBooking | null | undefined, now = Date.now()) {
+  return !!booking && booking.status === "pending_verification" &&
+    hasValidPaidCheckoutTimestamp(booking, now) && !verificationNoticeBlocked(booking) && !verificationWindowClosed(booking, now);
+}
+
+export function verificationUploadNoticeClosed(booking: Parameters<typeof verificationWindowClosed>[0] & { verificationNote?: string | null }, status?: string) {
+  const asksForUpload = status === "requires_input" || status === "canceled" ||
+    status === "rejected" && customerDiditRetryAvailable(status, booking.verificationNote) ||
+    status === "processing" && VERIFICATION_FEATURES.some(feature => booking.verificationChecks?.[feature] === "requires_input");
+  return asksForUpload && verificationWindowClosed(booking);
+}
+
 export function verificationChecks(decision: any): VerificationChecks {
   function check(fields: string[]): VerificationCheck {
     const rows = fields.flatMap(field => Array.isArray(decision?.[field]) ? decision[field] : []);
@@ -115,10 +142,29 @@ export function verificationBookingOpen(status:string) {
 export function diditAdminRecoveryGuidance(booking: {diditCreationUnknown?:boolean;diditProviderStatus?:string|null;idVerifyStatus?:string|null;verificationWindowClosed?:boolean|null}): string | null {
   if (booking.diditCreationUnknown) return "A Didit link may have been created. The case is on hold for reconciliation; do not start another session.";
   if (booking.verificationWindowClosed) return null;
-  if (booking.idVerifyStatus !== "requires_input") return null;
-  if (["Expired", "Abandoned"].includes(booking.diditProviderStatus ?? "")) return "The link is no longer usable. Ask the renter to open verification again to request a new session.";
-  if (booking.diditProviderStatus === "Resubmitted") return "Ask the renter to reopen verification and complete the requested steps.";
-  return "Ask the renter to reopen verification and follow Didit’s instructions.";
+  const providerStatus = booking.diditProviderStatus ?? "";
+  if (booking.idVerifyStatus === "manual_review") {
+    if (providerStatus === "In Review") return null;
+    if (providerStatus === "Approved") return "Didit reports approval, but this rental still shows review needed. Refresh Didit status to sync it; do not make a manual decision.";
+    if (providerStatus === "Declined") return "Didit reports a decline, but this rental still shows review needed. Refresh the case before taking action.";
+    if (["Expired", "Abandoned"].includes(providerStatus)) return "The Didit session has ended. Refresh the case, then request a new verification only if the renter still needs one.";
+    if (["Kyc Expired", "Resubmitted", "Awaiting User"].includes(providerStatus)) return "Didit is waiting for the renter to update or complete a step. Ask them to reopen verification and follow the current instructions.";
+    if (["In Progress", "Not Started"].includes(providerStatus)) return "Didit is not in human review. Refresh the case before asking the renter to do anything.";
+    return "Didit’s current status is not confirmed. Refresh the case; manual decisions are available only when Didit shows In Review.";
+  }
+  if (booking.idVerifyStatus === "requires_input") {
+    if (["Expired", "Abandoned"].includes(providerStatus)) return "The verification link has expired. Ask the renter to reopen the secure page to request a fresh session.";
+    if (providerStatus === "Kyc Expired") return "Didit needs a current document. Ask the renter to reopen verification and replace the expired document.";
+    if (["Resubmitted", "Awaiting User"].includes(providerStatus)) return "Didit requested an update. Ask the renter to reopen verification and complete the requested steps.";
+    if (providerStatus === "In Review") return "Didit is reviewing the submitted information. Wait for its result; the renter does not need to upload again now.";
+    if (providerStatus === "Approved") return "Didit reports approval, but the rental still requests information. Refresh the case to reconcile the latest result.";
+    if (providerStatus === "Declined") return "Didit declined this attempt. Refresh the case; the renter can retry only if Didit offers another attempt.";
+    if (["In Progress", "Not Started"].includes(providerStatus)) return "Ask the renter to reopen the secure verification page and continue the current check.";
+    return "Ask the renter to reopen verification and follow Didit’s latest instructions.";
+  }
+  if (booking.idVerifyStatus === "rejected" && providerStatus === "Declined") return "Didit declined this attempt. A fresh verification can be requested only after the current decision is confirmed.";
+  if (booking.idVerifyStatus === "rejected" && providerStatus === "Approved") return "Didit reports approval, but the rental still shows a decline. Refresh the case to sync the provider’s latest result.";
+  return null;
 }
 export const DIDIT_CLOSED_RECONCILIATION_WINDOW_MS = 90 * 86400000;
 export function diditSessionRefreshAllowed(booking: { status: string; returnedAt?: number | null }, now = Date.now()) {
@@ -181,9 +227,15 @@ export function bookingVerificationExpired(booking: {
     (booking.idVerificationSource === "manual" || checksComplete);
   return !approvedRental && verificationExpired(booking, now);
 }
-export function hasCurrentDiditRestartIntent(booking: {status:string;diditSessionId?:string|null;diditEventId?:string|null;diditEventAt?:number|null;idVerifyStatus?:string|null;diditRestartIntent?:{sessionId:string;eventId:string|null;eventAt:number|null;reason:string;requestedAt:number}|null}) {
+export function canRequestFreshDiditSession(booking: { status: string; idVerifyStatus?: string | null; diditProviderStatus?: string | null }) {
+  return booking.status === "pending_verification" &&
+    ["manual_review", "rejected", "requires_input"].includes(booking.idVerifyStatus ?? "") &&
+    ["Expired", "Abandoned"].includes(booking.diditProviderStatus ?? "");
+}
+
+export function hasCurrentDiditRestartIntent(booking: Parameters<typeof canRequestFreshDiditSession>[0] & {diditSessionId?:string|null;diditEventId?:string|null;diditEventAt?:number|null;diditRestartIntent?:{sessionId:string;eventId:string|null;eventAt:number|null;reason:string;requestedAt:number}|null}) {
   const intent=booking.diditRestartIntent;
-  return booking.status === "pending_verification" && ["manual_review","rejected"].includes(booking.idVerifyStatus ?? "") && !!intent && intent.sessionId === booking.diditSessionId && intent.eventId === (booking.diditEventId ?? null) && intent.eventAt === (booking.diditEventAt ?? null) && intent.reason.trim().length >= 5 && Number.isSafeInteger(intent.requestedAt) && intent.requestedAt > 0;
+  return canRequestFreshDiditSession(booking) && !!intent && intent.sessionId === booking.diditSessionId && intent.eventId === (booking.diditEventId ?? null) && intent.eventAt === (booking.diditEventAt ?? null) && intent.reason.trim().length >= 5 && Number.isSafeInteger(intent.requestedAt) && intent.requestedAt > 0;
 }
 /** Bind a Didit creation request to the contact and session snapshot that was authorized. */
 export async function diditCreationSnapshot(booking: {
@@ -199,7 +251,7 @@ export async function diditCreationSnapshot(booking: {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export function verificationSessionCanOpen(booking: Parameters<typeof verificationCanStart>[0] & { paidConfirmedAt?: number | null; verificationRenewalProposal?: {start:number;snapshot:string;createdAt:number} | null; idVerifyStatus?: string | null; idVerificationSource?: string | null; verificationChecks?: Record<string, string> | null; verificationExpiresAt?: number | null; idVerifiedAt?: number | null; documentExpiresAt?: number | null; diditSessionId?:string|null;diditEventId?:string|null;diditEventAt?:number|null;diditRestartIntent?:{sessionId:string;eventId:string|null;eventAt:number|null;reason:string;requestedAt:number}|null }, now = Date.now()) {
+export function verificationSessionCanOpen(booking: Parameters<typeof verificationCanStart>[0] & { paidConfirmedAt?: number | null; verificationRenewalProposal?: {start:number;snapshot:string;createdAt:number} | null; idVerifyStatus?: string | null; idVerificationSource?: string | null; verificationChecks?: Record<string, string> | null; verificationExpiresAt?: number | null; idVerifiedAt?: number | null; documentExpiresAt?: number | null; diditSessionId?:string|null;diditProviderStatus?:string|null;diditEventId?:string|null;diditEventAt?:number|null;diditRestartIntent?:{sessionId:string;eventId:string|null;eventAt:number|null;reason:string;requestedAt:number}|null }, now = Date.now()) {
   if (booking.idVerifyStatus === "verified" && booking.idVerificationSource === "didit" &&
       verificationChecksApproved(booking.verificationChecks) && booking.idVerifiedAt == null) return false;
   const pickups = verificationPickupInstants(booking);
@@ -213,10 +265,39 @@ export function verificationSessionCanOpen(booking: Parameters<typeof verificati
     (booking.idVerifyStatus === "verified" && (!hasBookingDiditApproval(booking, now) || bookingVerificationExpired(booking, now) || canRefreshForPickup || canRefreshForDelayedPickup)));
 }
 
+export function hasVerificationDocumentConcern(checks?: { identity?: string; selfie?: string; address?: string } | null) {
+  return !!checks && [checks.identity, checks.selfie, checks.address].some(status =>
+    status === "requires_input" || status === "review" || status === "rejected",
+  );
+}
+
+export const VERIFICATION_FRESH_CHECK_NOTE = "A new check is required before handover. Open verification to continue.";
+export const VERIFICATION_APPROVAL_EXPIRED_NOTE = "Your verification expired. Complete a new check before handover.";
+
 /** Internal allocation policies stay private, including notes saved before this release. */
 export function renterVerificationNote(note?: string | null, status?: string | null) {
   if (!note) return null;
   if (/^Didit requested a team review(?:\s*[:(])/i.test(note)) return "Didit has referred your verification to the team for review.";
-  return /£(?:12|15),?000|per-person (?:equipment )?limit|equipment allocation|renterPersonKey/i.test(note)
-    ? "Your rental needs a team review before handover. Message us for an update." : projectDiditAddressMismatchNote(note, status);
+  if (/£(?:12|15),?000|per-person (?:equipment )?limit|equipment allocation|renterPersonKey/i.test(note))
+    return "Your rental needs a team review before handover. Message us for an update.";
+  if (Object.values(diditAddressMismatchNotes).includes(note as typeof diditAddressMismatchNotes[keyof typeof diditAddressMismatchNotes]))
+    return projectDiditAddressMismatchNote(note, status);
+  if (customerDiditFailureNote(note)) return status == null || status === "rejected" || status === "requires_input" && note === DIDIT_DOCUMENT_EXPIRED ? note : null;
+  if (needsDiditSessionRestart(note)) return status == null || status === "requires_input" ? note : null;
+  if ([DIDIT_GENERIC_RESUBMISSION_NOTE,
+    "Your previous verification changed. Please complete a new check before handover.",
+    "Your account details changed. Complete a new identity and address check before handover.",
+    VERIFICATION_APPROVAL_EXPIRED_NOTE,
+    "The other rental’s verification was not approved. You can complete verification separately for this rental.",
+    "Your recent approved identity and address verification was reused for this rental."].includes(note)) return note;
+  if (status !== "verified" && (note === VERIFICATION_FRESH_CHECK_NOTE || note.startsWith("A new check is required before handover:"))) return VERIFICATION_FRESH_CHECK_NOTE;
+  const review = note.match(/^Didit requested a team review of the (.+)\.$/);
+  const reviewLabels = new Set(["photo ID", "selfie check", "face match", "proof of address", "screening"]);
+  if (review && (status == null || status === "manual_review") && review[1].split(" and ").every(label => reviewLabels.has(label))) return note;
+  const resubmission = note.match(/^Please resubmit your (.+?)\.(?:\s+(.+))?$/);
+  const labels = new Set(["photo ID", "selfie", "proof of address", "phone check", "email check", "questionnaire"]);
+  const guidance = new Set(["Make sure the entire photo ID is clear and well lit.", "Make sure the entire proof of address is clear and well lit.", "Upload a recent utility bill or other accepted proof of address."]);
+  if (resubmission && (status == null || status === "requires_input") && resubmission[1].split(", ").every(label => labels.has(label)) &&
+      (!resubmission[2] || resubmission[2].split(/(?<=\.)\s+/).every(sentence => guidance.has(sentence)))) return note;
+  return null;
 }

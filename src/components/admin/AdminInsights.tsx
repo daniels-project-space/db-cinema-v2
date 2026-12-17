@@ -6,9 +6,11 @@ import {SmartImage} from "@/components/SmartImage";
 import {rentalTitle} from "@/lib/rentalPresentation";
 import {SearchConsoleInsights} from "./SearchConsoleInsights";
 import {analyticsExportCoverage} from "@/lib/analyticsExportCoverage";
+import type {CheckoutPaymentFriction} from "../../../shared/checkoutDemand";
 import styles from "./AdminInsights.module.css";
 
 const utcChartDate = new Intl.DateTimeFormat("en-GB", {month:"short",day:"numeric",timeZone:"UTC"});
+const formatGbpPence = (pence:number) => new Intl.NumberFormat("en-GB",{style:"currency",currency:"GBP"}).format(pence/100);
 
 function DailyLine({values, left, bottom, width, height, max, color = "currentColor"}:{
  values: (number | null)[]; left: number; bottom: number; width: number; height: number; max: number; color?: string;
@@ -38,31 +40,78 @@ function checkoutOutcomeRows(report: { paymentHandoffs: number; inactiveBeforePa
  return rows.filter((row): row is [string, number] => typeof row[1] === "number");
 }
 
+function paymentFrictionRows(report: CheckoutPaymentFriction): [string, number][] {
+ return [
+  ["Reached payment or recovered an existing payment", report.reachedPayment],
+  ["Still recent without a handoff", report.recent],
+  ["Inactive before handoff", report.inactive],
+ ];
+}
+
+type EquipmentActivityRow = {
+ listingId:string|null;
+ title:string;
+ adds:number|null;
+ opens:number|null;
+ units?:number;
+ browserActivity?: { opened: number; addedAfterOpen: number } | null;
+ marketingOnly:boolean|null;
+ heroImage:string|null;
+ imageSources:string[];
+};
+
 export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>void}){
- const [days,setDays]=useState(30),[now,setNow]=useState(()=>Date.now()),[allEquipment,setAllEquipment]=useState(false),[allSearches,setAllSearches]=useState(false);
+ const [days,setDays]=useState(30),[now,setNow]=useState(()=>Date.now()),[allEquipment,setAllEquipment]=useState(false),[allSearches,setAllSearches]=useState(false),[equipmentView,setEquipmentView]=useState<"cart"|"opens">("cart");
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),60000);return()=>clearInterval(timer)},[]);
  const data=useQuery(api.analytics.insights,{token,days,now});
  const demand=useQuery(api.analytics.cartDemand,{token,days,now});
+ const receipts=useQuery(api.analytics.dashboardPanels,{token,now});
  if(!data)return <p className={styles.state} aria-busy="true">Loading website insights…</p>;
  if(!data.authorized)return <p className={styles.state} role="alert">Unlock the admin panel to view insights.</p>;
+ const searchActivityCount=Number(data.terms.length>0)+Number(data.tags.length>0)+Number(data.pages.length>0);
+ const hasSearchActivity=searchActivityCount>0;
  const journey=data.journey;
+ const hasUnmetDemand=!!journey&&(journey.unavailable.length>0||journey.replacements.length>0);
  const checkoutAttempts=journey?.observedAttempts;
+ const paymentFriction=journey?.paymentFriction;
  const legacyCheckouts=journey?.legacySessions ?? journey;
  const trafficDays = data.series.map(day => ({...day, coverage: day.coverage ?? (data.eventsPartial ? "unavailable" : "complete")}));
+ const datedReceiptTotals=receipts?.authorized ? receipts.months.reduce((totals,month)=>({cashPence:totals.cashPence+month.cashPence,creditPence:totals.creditPence+month.creditPence}),{cashPence:0,creditPence:0}) : null;
  const observedTraffic = trafficDays.filter(day => day.coverage === "complete");
- const trafficValues = (field: "visitors"|"adds") => trafficDays.map(day => day.coverage === "complete" ? day[field] : null);
- const maxAdds=Math.max(1,...data.top.map(row=>row.adds)),maxChart=Math.max(1,...observedTraffic.flatMap(row=>[row.visitors,row.adds]));
+ const trafficValues = (field: "visitors"|"adds"|"clicks") => trafficDays.map(day => day.coverage === "complete" ? (day[field]??0) : null);
+ const equipmentRows:EquipmentActivityRow[]=equipmentView==="cart"
+  ? data.top
+  : data.topOpened ?? [];
+ const equipmentMax=Math.max(1,...equipmentRows.map(row=>(equipmentView==="cart"?row.adds:row.opens)??0));
+ const maxChart=Math.max(1,...observedTraffic.flatMap(row=>[row.visitors,row.adds,row.clicks??0]));
  const exportReport=()=>{
    const checkoutRows = ([["Checkout attempts", checkoutAttempts], ["Earlier browser-based checkout estimates", legacyCheckouts]] as const).flatMap(([label, report]) => report ? [
      [label,"Opened",report.checkoutSessions,""],
      ...checkoutOutcomeRows(report).map(([outcome,count])=>[label,outcome,count,""]),
+     ...report.stageReach.map(([stage,count])=>[label,`Reached: ${stage}`,count,""]),
      ...report.exitStages.map(([stage,count])=>[label,stage,count,""]),
    ] : []);
+   if (paymentFriction && checkoutAttempts?.checkoutSessions) {
+     checkoutRows.push(
+       ["Payment start issues","Attempts affected",paymentFriction.affected,""],
+       ...paymentFrictionRows(paymentFriction).map(([label,count])=>["Payment start issues",label,count,""]),
+     );
+   }
    const dailyRows = trafficDays.flatMap(day => day.coverage === "complete" ? [
-     ["Daily visitors",day.date,day.visitors,""], ["Daily cart additions",day.date,day.adds,""],
+     ["Daily opted-in browsers",day.date,day.visitors,""], ["Daily listing opens",day.date,day.clicks,""], ["Daily cart additions",day.date,day.adds,""],
    ] : [["Daily coverage",day.date,day.coverage === "partial" ? "Partial day" : "No daily data",""]]);
-   const rows=[['Section','Name','Count','Units'],['Summary','Unique browsers',data.uniqueVisitors,''],['Summary','Page views',data.pageViews,''],['Summary','Equipment searches',data.searchCount,''],['Summary','Cart additions',data.cartAdds,''],['Summary','Paid bookings',data.purchases,''],['Summary','Connected Gaffer calls',data.gaffer,''],['Summary','Active memberships',data.membership.active,''],...data.top.map(row=>['Cart additions',row.title,row.adds,row.units]),...data.searches.map(([name,count])=>['Searches',name,count,'']),...data.misses.map(([name,count])=>['No-result searches',name,count,'']),...data.pages.map(([name,count])=>['Page visitors',name,count,'']),...dailyRows,...(journey?.unavailable ?? []).map(row=>['Unavailable requests',row.title,row.requests,row.units]),...(journey?.replacements ?? []).map(row=>['Accepted replacements',row.title+' → '+row.replacementTitle,row.count,row.units]),...checkoutRows];
+   const rows=[['Section','Name','Count','Units'],['Summary','Opted-in browsers',data.uniqueVisitors,''],['Summary','Page views',data.pageViews,''],['Summary','Listing opens',data.listingOpens??0,''],['Summary','Equipment searches',data.searchCount,''],['Summary','Cart additions',data.cartAdds,''],['Summary','Paid bookings',data.purchases,''],['Summary','Connected Gaffer calls',data.gaffer,''],['Summary','Payment requests (events)',data.checkouts,''],['Summary','Active memberships',data.membership.active,''],...(data.topOpened??[]).map(row=>['Listing opens',row.title,row.opens,'']),...data.top.map(row=>['Cart additions',row.title,row.adds,row.units]),...data.searches.map(([name,count])=>['Searches',name,count,'']),...data.misses.map(([name,count])=>['No-result searches',name,count,'']),...data.pages.map(([name,count])=>['Page visitors',name,count,'']),...dailyRows,...(journey?.unavailable ?? []).map(row=>['Unavailable requests',row.title,row.requests,row.units]),...(journey?.replacements ?? []).map(row=>['Accepted replacements',row.title+' → '+row.replacementTitle,row.count,row.units]),...checkoutRows];
    rows.splice(1,0,...analyticsExportCoverage(data.eventsPartial,data.purchasesPartial));
+   if (!data.eventsPartial) for (const row of data.topOpened ?? []) {
+     if (!row.browserActivity) continue;
+     rows.push(["Listing open to basket", row.title, row.browserActivity.addedAfterOpen, `${row.browserActivity.opened} browsers opened`]);
+   }
+   if (data.searchOutcomes?.completed) {
+     rows.push(
+       ["Recorded search outcomes","Completed searches",data.searchOutcomes.completed,""],
+       ["Recorded search outcomes","Searches with no results",data.searchOutcomes.noResults,""],
+     );
+   }
    // Quote every field and neutralise spreadsheet formulas in customer search text.
    const csv=rows.map(row=>row.map(cell=>'"'+String(cell).replace(/^[=+@-]/,"'").replaceAll('"','""')+'"').join(',')).join('\r\n');
    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),link=document.createElement('a');link.href=url;link.download=`db-cinema-insights-${days}days.csv`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -70,19 +119,35 @@ export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>
  const rankings=(rows:[string,number][],empty:string)=>{const max=Math.max(1,...rows.map(row=>row[1]));return rows.length?<ol className={styles.rankings}>{rows.map(([name,count],i)=><li key={`${i}:${name}`}><span>{i+1}</span><strong title={name}>{name}</strong><i><b style={{width:`${count*100/max}%`}}/></i><em>{count}</em></li>)}</ol>:<p className={styles.empty}>{empty}</p>};
  return <section className={styles.insights} aria-label="Website insights">
   <header className={styles.heading}><div><h1>Insights &amp; Demand</h1><p>Understand what customers want and where bookings begin.</p></div><div className={styles.actions}><label><span className={styles.sr}>Reporting period</span><select value={days} onChange={event=>setDays(Number(event.target.value))}><option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option></select></label><button onClick={exportReport}>↓ &nbsp; Export report</button></div></header>
-  <p className={styles.scope}>First-party activity · unique visitors are anonymous browser IDs, not individual people · known automation and marked admin browsers are filtered, but undetected bots may remain · daily chart in UTC</p>
+  <div className={styles.dataContext}>
+   <p className={styles.scope}>Anonymous site activity · consent required · known bots filtered</p>
+   <details className={styles.dataNotes}><summary>About these numbers</summary><p>On-site counts include only browsers that accepted analytics consent. Browser IDs are anonymous, not people. Known automation and marked admin browsers are removed; undetected bots may remain. Open-to-basket counts browsers that opened a listing and later added it within the selected period. Daily charts use UTC.</p></details>
+  </div>
   {data.eventsPartial && <p role="status" className={styles.scope}>Traffic: latest 20,000 events in this period; counts may be incomplete.</p>}
   {data.purchasesPartial && <p role="status" className={styles.scope}>Paid bookings: latest 10,000 payment records checked; count may be incomplete.</p>}
   <SearchConsoleInsights token={token} days={days}/>
-  <div className={styles.metrics}>{[{label:"Page views",value:data.pageViews,note:"Customer page loads and navigation"},{label:"Equipment searches",value:data.searchCount,note:"Completed text searches"},{label:"Unique visitors",value:data.uniqueVisitors,note:"Distinct anonymous browsers",trend:"visitors"},{label:"Cart additions",value:data.cartAdds,note:"Includes marketing-only equipment",trend:"adds"},{label:"Paid bookings",value:data.purchases,note:"Recorded card or account credit checkouts"},{label:"Active members",value:data.membership.active,note:"Current account entitlements"},{label:"Gaffer conversations",value:data.gaffer,note:"Connected website voice calls"},{label:"No-result searches",value:data.noResults,note:"Recorded unmet equipment searches"}].map(metric=><div key={metric.label}><span>{metric.label}</span><strong>{metric.value.toLocaleString("en-GB")}</strong><small>{metric.note}</small>{metric.trend&&<Trend values={trafficValues(metric.trend as "adds"|"visitors")}/>}</div>)}</div>
-  <div className={styles.central}><section className={`${styles.panel} ${styles.equipment}`}><header><h2>Most added to cart</h2><span>Adds <b>Units</b></span></header><div className={styles.equipmentRows}>{(allEquipment?data.top:data.top.slice(0,5)).map(row=><article key={row.listingId??row.title}><SmartImage fit="contain" className={styles.equipmentPhoto} src={row.heroImage} fallbackSources={row.imageSources} alt={row.title}/><div><h3 title={row.title}>{rentalTitle(row.title)}</h3><small data-marketing={row.marketingOnly===true}><i/>{row.marketingOnly===true?"Marketing only":row.marketingOnly===false?"Rental listing":"Listing status unknown"}</small></div><div className={styles.bar}><i style={{width:`${row.adds*100/maxAdds}%`}}/></div><strong>{row.adds}</strong><span>{row.units}</span></article>)}</div>{!data.top.length&&<p className={styles.empty}>No cart additions recorded in this period.</p>}<button className={styles.link} onClick={()=>setAllEquipment(value=>!value)}>{allEquipment?"Show fewer items":"View all recorded equipment"} &nbsp; →</button></section>
+  <div className={styles.metrics}>{[{label:"Page views",value:data.pageViews,note:"Customer page loads and navigation"},{label:"Listing opens",value:data.listingOpens??0,note:"Gear cards opened after consent",trend:"clicks"},{label:"Equipment searches",value:data.searchCount,note:"Completed text searches"},{label:"Consented browsers",value:data.uniqueVisitors,note:"Anonymous browser IDs · opted in",trend:"visitors"},{label:"Cart additions",value:data.cartAdds,note:"Includes marketing-only equipment",trend:"adds"},{label:"Paid bookings",value:data.purchases,note:"Payment proof recorded · card or account credit"},{label:"Active members",value:data.membership.active,note:"Current account entitlements"},{label:"Gaffer conversations",value:data.gaffer,note:"Connected website voice calls"}].map(metric=><div key={metric.label}><span>{metric.label}</span><strong>{metric.value.toLocaleString("en-GB")}</strong><small>{metric.note}</small>{metric.trend&&<Trend values={trafficValues(metric.trend as "adds"|"visitors"|"clicks")}/>}</div>)}</div>
+  <section className={`${styles.panel} ${styles.receipts}`} aria-label="Rental payment accounting">
+   <header><h2>Paid rental receipts</h2><span>Last 6 months</span></header>
+   {!receipts ? <p className={styles.state} aria-busy="true">Loading verified receipt totals…</p> : !receipts.authorized ?
+    <p className={styles.state} role="status">Financial totals are unavailable.</p> : !receipts.receiptsAvailable ?
+    <p className={styles.state} role="status">{receipts.receiptUnavailableReason ?? "Some receipts need reconciliation before totals can be shown."}</p> : <>
+     <div className={styles.receiptTotals}>
+      <div><span>Rental cash after refunds</span><strong>{formatGbpPence(datedReceiptTotals?.cashPence ?? 0)}</strong></div>
+      <div><span>Account credit applied · not cash</span><strong>{formatGbpPence(datedReceiptTotals?.creditPence ?? 0)}</strong></div>
+     </div>
+     <p className={styles.subtitle}>Assigned to the booking’s first paid month. Refundable security is excluded{receipts.unassignedVerifiedReceiptCount ? `; ${receipts.unassignedVerifiedReceiptCount} receipt${receipts.unassignedVerifiedReceiptCount===1?"":"s"} without a verified month are excluded` : ""}.</p>
+    </>}
+  </section>
+  <div className={styles.central}><section className={`${styles.panel} ${styles.equipment}`}><header><h2>{equipmentView==="cart"?"Equipment added to cart":"Most opened listings"}</h2><div className={styles.legend} role="group" aria-label="Equipment activity"><button type="button" aria-pressed={equipmentView==="cart"} onClick={()=>{setEquipmentView("cart");setAllEquipment(false)}}>Added</button><button type="button" aria-pressed={equipmentView==="opens"} onClick={()=>{setEquipmentView("opens");setAllEquipment(false)}}>Opened</button></div></header><div className={styles.equipmentRows}>{(allEquipment?equipmentRows:equipmentRows.slice(0,5)).map(row=>{const amount=(equipmentView==="cart"?row.adds:row.opens)??0;const relatedCount=equipmentView==="cart"?row.opens:row.adds;return <article key={row.listingId??row.title}>{row.heroImage||row.imageSources?.length?<SmartImage fit="contain" className={styles.equipmentPhoto} src={row.heroImage} fallbackSources={row.imageSources} alt={row.title}/>:<div className={styles.equipmentPhotoPlaceholder} aria-label={`No photo for ${row.title}`}>No photo</div>}<div><h3 title={row.title}>{rentalTitle(row.title)}</h3><small data-marketing={row.marketingOnly===true}><i/>{row.marketingOnly===true?"Marketing only":row.marketingOnly===false?"Rental listing":"Listing status unknown"}</small>{row.listingId && Number.isSafeInteger(relatedCount) && <small className="block" data-testid="equipment-related-count">{relatedCount} {equipmentView==="cart"?"opens":"basket adds"}</small>}{equipmentView==="opens" && !data.eventsPartial && row.browserActivity && <small className={styles.browserSequence} data-testid="equipment-browser-sequence"><strong>{row.browserActivity.addedAfterOpen} of {row.browserActivity.opened}</strong> browsers added after opening</small>}</div><div className={styles.bar}><i style={{width:`${amount*100/equipmentMax}%`}}/></div><strong>{amount}</strong><span>{equipmentView==="cart"?row.units:"clicks"}</span></article>})}</div>{!equipmentRows.length&&<p className={styles.empty}>{equipmentView==="cart"?"No cart additions recorded in this period.":"No listing opens recorded in this period."}</p>}{equipmentRows.length>5 && <button className={styles.link} aria-expanded={allEquipment} onClick={()=>setAllEquipment(value=>!value)}>{allEquipment?"Show fewer items":"Show more equipment"} &nbsp; →</button>}</section>
    <div className={styles.right}>
-    <section className={`${styles.panel} ${styles.chart}`} aria-label="Daily website traffic">
-     <header><h2>Visitors &amp; cart activity</h2><div className={styles.legend}><span><i/>Unique visitors</span><span><i/>Cart additions</span></div></header>
-     {observedTraffic.length ? <svg viewBox="0 0 560 185" role="img" aria-label="Daily unique browsers and cart additions">
+    <section className={`${styles.panel} ${styles.chart}`} aria-label="Daily opted-in browsing and cart activity">
+      <header><h2>Opted-in browsing &amp; cart activity</h2><div className={styles.legend}><span data-series="visitors"><i/>Browsers</span><span data-series="clicks"><i/>Listing opens</span><span data-series="adds"><i/>Cart adds</span></div></header>
+     {observedTraffic.length ? <svg viewBox="0 0 560 185" role="img" aria-label="Daily opted-in browser IDs, listing opens, and cart additions">
       <title>Daily activity over the last {days} days</title>
       {[0,1,2,3].map(i=><g key={i}><line x1="30" x2="550" y1={20+i*45} y2={20+i*45} stroke="#ffffff12"/><text x="1" y={24+i*45} fill="#b2b0a8" fontSize="10">{Math.round(maxChart*(3-i)/3)}</text></g>)}
       <DailyLine values={trafficValues("visitors")} left={30} bottom={155} width={520} height={135} max={maxChart} color="#8fcea0"/>
+      <DailyLine values={trafficValues("clicks")} left={30} bottom={155} width={520} height={135} max={maxChart} color="#e4c078"/>
       <DailyLine values={trafficValues("adds")} left={30} bottom={155} width={520} height={135} max={maxChart} color="#c99978"/>
       {trafficDays.map((day,index)=>{
        const last = trafficDays.length - 1;
@@ -97,29 +162,56 @@ export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>
      {!!trafficDays.length && <details className={styles.dailyCoverage}>
       <summary>Daily counts</summary>
       <table>
-       <thead><tr><th scope="col">Date (UTC)</th><th scope="col">Visitors</th><th scope="col">Cart additions</th></tr></thead>
+       <thead><tr><th scope="col">Date (UTC)</th><th scope="col">Browsers</th><th scope="col">Listing opens</th><th scope="col">Cart additions</th></tr></thead>
        <tbody>{trafficDays.map(day=><tr key={day.date}><th scope="row">{day.date}</th>
-        {day.coverage === "complete" ? <><td>{day.visitors}</td><td>{day.adds}</td></> :
-          <td colSpan={2}>{day.coverage === "partial" ? "Partial day" : "No daily data"}</td>}
+        {day.coverage === "complete" ? <><td>{day.visitors}</td><td>{day.clicks}</td><td>{day.adds}</td></> :
+          <td colSpan={3}>{day.coverage === "partial" ? "Partial day" : "No daily data"}</td>}
        </tr>)}</tbody>
       </table>
      </details>}
     </section>
    <section className={`${styles.panel} ${styles.memberships}`}><h2>Memberships</h2><div className={styles.memberGrid}><div className={styles.memberNumbers}><div><strong>{data.membership.active}</strong><span>Active<br/>members</span></div><div><strong>{data.membership.new}</strong><span>New in<br/>period</span></div><div><strong>{data.membership.scheduledCancellations}</strong><span>Scheduled<br/>cancellations</span></div></div><div className={styles.tiers}>{data.membership.tiers.map(([tier,count])=><div key={tier}><span>{tier}</span><i><b style={{width:`${count*100/Math.max(1,data.membership.active)}%`}}/></i><strong>{count}</strong></div>)}{!data.membership.tiers.length&&<p className={styles.empty}>No active memberships.</p>}</div></div></section></div>
   </div>
-  <div className={styles.bottom}><section className={styles.panel}><h2>Popular searches &amp; tags</h2>{rankings(allSearches?data.searches:data.searches.slice(0,5),"No search terms recorded yet.")}<button className={styles.link} onClick={()=>setAllSearches(value=>!value)}>{allSearches?"Show fewer searches":"View recorded searches"} →</button></section><section className={styles.panel}><h2>Unmet demand</h2><p className={styles.subtitle}>Searches that returned no results</p>{rankings(data.misses.slice(0,5),"No unsuccessful searches recorded.")}<button className={styles.link} onClick={onInventory}>Review inventory &amp; demand →</button></section><section className={styles.panel}><h2>Gaffer &amp; website activity</h2><div className={styles.activity}>{[["Connected Gaffer calls",data.gaffer],["Website checkout starts",data.checkouts],["Interest registrations",data.interest]].map(([label,count])=><div key={label}><strong>{count}</strong><div><span>{label}</span><i><b style={{width:`${Number(count)*100/Math.max(1,data.gaffer,data.checkouts,data.interest)}%`}}/></i></div></div>)}</div><p className={styles.subtitle}>Checkout and interest totals cover the website; they are not attributed to Gaffer.</p></section></div>
-  {journey && <section className={styles.panel} aria-label="Unmet demand and checkout journey"><header><h2>Demand &amp; checkout outcomes</h2><span>Real basket actions</span></header><div className={styles.outcomes}>
-    <section><h3>Unavailable equipment requested</h3><p>One request per equipment, dates and quantity per browser day.</p>{rankings(journey.unavailable.map(row=>[row.title,row.requests]),"No unavailable requests recorded yet.")}<button className={styles.link} onClick={onInventory}>Review inventory →</button></section>
-    <section><h3>Accepted alternatives</h3><p>Recorded after a successful basket switch or separate addition.</p>{rankings(journey.replacements.map(row=>[row.title+' → '+row.replacementTitle,row.count]),"No accepted alternatives recorded yet.")}</section>
-    <section><h3>Checkout drop-off</h3>
+  <div className={styles.bottom}><section className={styles.panel}><h2>Popular searches &amp; tags</h2>{rankings(allSearches?data.searches:data.searches.slice(0,5),"No search terms recorded yet.")}<button className={styles.link} onClick={()=>setAllSearches(value=>!value)}>{allSearches?"Show fewer searches":"View recorded searches"} →</button></section><section className={styles.panel} aria-labelledby="insights-search-demand">
+    <h2 id="insights-search-demand">Unmet demand</h2>
+    <div className={styles.demandSummary}><strong>{data.noResults.toLocaleString("en-GB")}</strong><span>Recorded searches with no results</span></div>
+    <p className={styles.subtitle} data-testid="search-outcome-rate">{data.searchOutcomes?.completed ? `${Math.round(data.searchOutcomes.noResults/data.searchOutcomes.completed*100)}% of ${data.searchOutcomes.completed.toLocaleString("en-GB")} searches with a recorded outcome found no listings` : "Search outcome rate unavailable for this period"}</p>
+    {rankings(data.misses.slice(0,5),"No unsuccessful searches recorded.")}
+    <button className={styles.link} onClick={onInventory}>Review inventory &amp; demand →</button>
+   </section><section className={styles.panel}><h2>Gaffer &amp; website activity</h2><div className={styles.activity}>{[["Connected Gaffer calls",data.gaffer],["Payment requests",data.checkouts],["Interest registrations",data.interest]].map(([label,count])=><div key={label}><strong>{count}</strong><div><span>{label}</span><i><b style={{width:`${Number(count)*100/Math.max(1,data.gaffer,data.checkouts,data.interest)}%`}}/></i></div></div>)}</div><p className={styles.subtitle}>Payment requests count clicks to continue to payment, including retries. See checkout outcomes for counts by attempt.</p></section></div>
+  {journey && <section className={styles.panel} aria-label="Unmet demand and checkout journey"><header><h2>Demand &amp; checkout outcomes</h2><span>Recorded site activity</span></header><div className={hasUnmetDemand?styles.outcomes:`${styles.outcomes} ${styles.outcomesNoDemand}`}>
+    <section className={styles.checkoutOutcome}><h3>Checkout drop-off</h3>
       {checkoutAttempts && <div className={styles.journeyTotals}><div><strong>{checkoutAttempts.checkoutSessions}</strong><span>Checkout attempts</span></div>{checkoutOutcomeRows(checkoutAttempts).map(([label,count])=><div key={label}><strong>{count}</strong><span>{label}</span></div>)}</div>}
+      {!!checkoutAttempts?.checkoutSessions && <div className={styles.checkoutDiagnostics}>
+      {checkoutAttempts.stageReach?.length > 0 && <div className={styles.stageReach} aria-label="Checkout progress checkpoints">
+        <h4>Checkout progress</h4>
+        {checkoutAttempts.stageReach.map(([stage,count])=><div className={styles.stageReachRow} key={stage}>
+          <div><span>{stage}</span><strong>{count.toLocaleString("en-GB")} <small>{Math.round(count * 100 / checkoutAttempts.checkoutSessions)}%</small></strong></div>
+          <i aria-hidden="true"><b style={{width:`${Math.min(100,count*100/checkoutAttempts.checkoutSessions)}%`}}/></i>
+        </div>)}
+        <p>Percent of observed checkout attempts reaching each step.</p>
+      </div>}
+      {paymentFriction && <section className={styles.paymentFriction} aria-label="Payment start issues">
+        <header><h4>Payment start issues</h4><strong>{paymentFriction.affected.toLocaleString("en-GB")} of {checkoutAttempts.checkoutSessions.toLocaleString("en-GB")}</strong></header>
+        <p>{paymentFriction.affected ? "Attempts where payment could not start at least once." : "No recorded payment start failures."}{data.eventsPartial ? " Counts cover the sampled events." : ""}</p>
+        {paymentFriction.affected > 0 && <dl>
+          {paymentFrictionRows(paymentFriction).map(([label,count])=><div key={label}>
+            <dt>{label}</dt><dd>{count.toLocaleString("en-GB")}</dd>
+          </div>)}
+        </dl>}
+      </section>}
+      </div>}
       {checkoutAttempts && rankings(checkoutAttempts.exitStages,"No attempts inactive before handoff.")}
-      <p>After 30 minutes, attempts without a payment outcome are grouped by their last recorded step. Use Paid bookings above for completed payments.</p>
+      <p>Attempts use anonymous checkout IDs. No payment handoff after 30 minutes counts as inactive. Paid bookings are verified receipts and are not joined to these attempts.</p>
       {!!legacyCheckouts?.checkoutSessions && <details className={styles.legacyCheckouts}>
         <summary>Earlier browser-based estimates</summary>
         <p>{legacyCheckouts.checkoutSessions.toLocaleString("en-GB")} checkouts · {checkoutOutcomeRows(legacyCheckouts).map(([label,count])=>`${count.toLocaleString("en-GB")} ${label.toLowerCase()}`).join(" · ")}</p>
       </details>}
     </section>
+    {(journey.unavailable.length>0 || journey.replacements.length>0) ? <div className={styles.outcomesDemand}>
+      {journey.unavailable.length>0 && <section><h3>Unavailable equipment requested</h3><p>Unique equipment, dates and quantity per browser day.</p>{rankings(journey.unavailable.map(row=>[row.title,row.requests]),"No unavailable requests recorded yet.")}<button className={styles.link} onClick={onInventory}>Review inventory →</button></section>}
+      {journey.replacements.length>0 && <section><h3>Accepted alternatives</h3><p>Successful basket switches or separate additions.</p>{rankings(journey.replacements.map(row=>[row.title+' → '+row.replacementTitle,row.count]),"No accepted alternatives recorded yet.")}</section>}
+    </div> : <p className={styles.outcomesEmpty}>No unavailable requests or accepted alternatives in this period.</p>}
   </div></section>}
   {demand?.authorized && <section className={styles.panel} aria-label="Detailed equipment demand">
    <h2>Cart additions &amp; interest demand</h2>
@@ -140,7 +232,12 @@ export function AdminInsights({token,onInventory}:{token:string;onInventory:()=>
    </table></div>
    {!demand.top.length&&<p className={styles.empty}>No demand recorded in this period.</p>}
   </section>}
-  <section className={styles.panel}><h2>Search terms</h2>{rankings(data.terms,"No text searches recorded.")}</section><section className={styles.panel}><h2>Category tags</h2>{rankings(data.tags,"No category selections recorded.")}</section>
-  <section className={`${styles.panel} ${styles.pages}`}><h2>Most visited pages</h2>{rankings(data.pages,"No identifiable page sessions recorded.")}</section>
+  <details className={styles.activityReports} aria-label="Search and page activity" open={hasSearchActivity}>
+   <summary><span>Search &amp; page activity</span><em>{hasSearchActivity?`${searchActivityCount} report${searchActivityCount===1?"":"s"}`:"No activity this period"}</em></summary>
+   {hasSearchActivity?<div className={styles.activityGrid}>
+    <section className={`${styles.panel} ${data.terms.length?"":styles.emptyPanel}`}><h2>Search terms</h2>{rankings(data.terms,"No text searches recorded.")}</section><section className={`${styles.panel} ${data.tags.length?"":styles.emptyPanel}`}><h2>Category tags</h2>{rankings(data.tags,"No category selections recorded.")}</section>
+    <section className={`${styles.panel} ${styles.pages} ${data.pages.length?"":styles.emptyPanel}`}><h2>Pages by unique browsers</h2>{rankings(data.pages,"No identifiable page sessions recorded.")}</section>
+   </div>:<p className={styles.activityEmpty}>Search terms, category picks and identifiable page visits will appear here when recorded.</p>}
+  </details>
  </section>;
 }

@@ -1,8 +1,7 @@
 import { readStockQuarantine, stockQuarantineEnabled } from "./sharedStockQuarantine";
+import { CART_STOCK_SYNC_MAX_AGE_MS } from "../../shared/cartStockFreshness";
 
-// Cart availability is a preview. Checkout bypasses this cache and reads the
-// current Rental Manager snapshot before price validation and payment.
-export const CART_STOCK_SYNC_MAX_AGE_MS = 5 * 60 * 1000;
+export { CART_STOCK_SYNC_MAX_AGE_MS } from "../../shared/cartStockFreshness";
 
 export async function readSharedStockState(ctx: any): Promise<any | null> {
   const rows = await ctx.db.query("rmv2_sync_state").withIndex("by_key", (index: any) => index.eq("key", "shared-stock-v1")).take(2);
@@ -47,15 +46,25 @@ export function isSharedStockSyncFresh(
   return ageMs >= 0 && ageMs < maxAgeMs;
 }
 
+export function sharedStockGenerationEnabled() {
+  return process.env.SHARED_STOCK_SNAPSHOT_GENERATION_EXPERIMENTAL === "true";
+}
+
+export function hasCurrentStockGeneration(cursor: { stockGeneration?: number } | null | undefined) {
+  const generation = cursor?.stockGeneration;
+  return !sharedStockGenerationEnabled() || typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 1;
+}
+
 export async function hasFreshSharedStock(ctx: any, nowMs = Date.now()): Promise<boolean> {
   const quarantine = stockQuarantineEnabled() ? await readStockQuarantine(ctx) : null;
   if (quarantine?.blocked) return false;
   const state = await readSharedStockState(ctx);
-  let sourceCheckedAt: number | undefined, stockReviewEpoch: number | undefined, quarantineGeneration: number | undefined;
-  try { const cursor = JSON.parse(state?.cursor ?? "null"); sourceCheckedAt = cursor?.checkedAt; stockReviewEpoch = cursor?.stockReviewEpoch; quarantineGeneration = cursor?.quarantineGeneration; } catch { sourceCheckedAt = undefined; }
-  return !!state && state.status === "ok" &&
-    (!quarantine || Number.isSafeInteger(stockReviewEpoch) && stockReviewEpoch! >= (quarantine.minimumManagerEpoch ?? 0) && quarantineGeneration === quarantine.generation) &&
-    isSharedStockSnapshotFresh(sourceCheckedAt, nowMs, CART_STOCK_SYNC_MAX_AGE_MS) &&
+  let cursor;
+  try { cursor = JSON.parse(state?.cursor ?? "null"); } catch { return false; }
+  const stockReviewEpoch = cursor?.stockReviewEpoch;
+  return !!state && state.status === "ok" && hasCurrentStockGeneration(cursor) &&
+    (!quarantine || Number.isSafeInteger(stockReviewEpoch) && stockReviewEpoch >= (quarantine.minimumManagerEpoch ?? 0) && cursor.quarantineGeneration === quarantine.generation) &&
+    isSharedStockSnapshotFresh(cursor?.checkedAt, nowMs, CART_STOCK_SYNC_MAX_AGE_MS) &&
     isSharedStockSyncFresh(state.lastSyncedAt, nowMs, CART_STOCK_SYNC_MAX_AGE_MS);
 }
 

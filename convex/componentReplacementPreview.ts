@@ -6,8 +6,10 @@ import { quote } from "./lib/pricing";
 import { assertMinimumRentalDays, rentalPricingDays } from "../shared/rentalDuration";
 import { buildEffectiveComponentAllocation } from "../shared/componentReplacement";
 import { assertPhysicalRentalInventory, assertRentalInventory, rentalInventoryDemands, RentalInventoryUnavailableError } from "./lib/rentalInventory";
-import { blockedSet, dayRange } from "./availability";
+import { blockedSet, bookableBasketStockWindow, createAvailabilityReadCache, dayRange, hasFuturePickup, retainedStockWithoutImpossibleQuantities } from "./availability";
 import { stockRequest, stockRequestFields } from "./lib/stockRequest";
+import { sameRentalSchedule } from "../shared/rentalWindow";
+import { ReservationEvidenceError } from "./lib/reservationOccupancy";
 import { isMarketingOnly } from "./lib/marketingInventory";
 import { validNewRentalDateRange } from "../shared/newRentalDates";
 import { hasUnknownBasketInventory, isPubliclyBookable } from "./lib/bookability";
@@ -41,6 +43,9 @@ export const resolveOption = internalQuery({
 export async function resolveReplacementStock(ctx: any, args: any) {
     if (!validNewRentalDateRange(args.start, args.end))
       throw Error("Invalid rental dates.");
+    const now = Date.now();
+    if (!hasFuturePickup(args.start, args.end, now, args.pickupTime, args.returnTime))
+      throw Error("The pickup time has passed. Choose a future date or time.");
     if (!await hasFreshSharedStock(ctx)) throw Error("Rental Manager stock needs a fresh check.");
     const listing = await ctx.db.get(args.listingId);
     const evidence = listing?.componentReplacementEvidence;
@@ -82,6 +87,7 @@ export async function resolveReplacementStock(ctx: any, args: any) {
     const replacementName = sourceUnits.find(({ weight }: any) => weight.masterItemId === rule.replacementMasterItemId)?.unit.name;
     if (typeof originalName !== "string" || !originalName.trim() || typeof replacementName !== "string" || !replacementName.trim()) throw Error("The component names need review.");
     const blocked = blockedSet(listing.unavailableDates ?? []);
+    if (blocked.unknown) throw new ReservationEvidenceError(`${listing.title} availability is unconfirmed and needs reconciliation before booking`);
     let kitStockAvailable = !dayRange(args.start, args.end).some(day => blocked.has(day));
     let basketStockAvailable = kitStockAvailable;
     const demands = allocation.components.map(component => ({ inventoryUnitId: byMaster.get(component.unitId), start: args.start, end: args.end, ...(args.pickupTime ? { pickupTime: args.pickupTime } : {}), ...(args.returnTime ? { returnTime: args.returnTime } : {}), qty: component.quantity }));
@@ -95,10 +101,17 @@ export async function resolveReplacementStock(ctx: any, args: any) {
     }
     basketStockAvailable = kitStockAvailable;
     if (kitStockAvailable && args.otherItems) {
-      try { await assertPhysicalRentalInventory(ctx, [...demands, ...await rentalInventoryDemands(ctx, args.otherItems.map((item: any) => ({ ...item, qty: item.qty ?? 1 })))]); }
-      catch (error) {
-        if (error instanceof RentalInventoryUnavailableError) basketStockAvailable = false;
-        else throw error;
+      const retained = args.otherItems.map((item: any) => ({ ...item, qty: item.qty ?? 1 }));
+      basketStockAvailable = retained.every((item: any) =>
+        validNewRentalDateRange(item.start, item.end) &&
+        Number.isSafeInteger(item.qty) && item.qty >= 1 && item.qty <= 100 &&
+        hasFuturePickup(item.start, item.end, now, item.pickupTime, item.returnTime));
+      if (basketStockAvailable) {
+        try { await assertPhysicalRentalInventory(ctx, [...demands, ...await rentalInventoryDemands(ctx, retained)]); }
+        catch (error) {
+          if (error instanceof RentalInventoryUnavailableError) basketStockAvailable = false;
+          else throw error;
+        }
       }
     }
     const deliverySpec = Number.isSafeInteger(listing.sizeScore) && listing.sizeScore >= 1 && listing.sizeScore <= 5 &&
@@ -127,7 +140,10 @@ export const basketPreview = query({
     if (items.length < 1 || items.length > 100 || new Set(items.map(item => item.key)).size !== items.length) throw Error("The basket needs a fresh check.");
     const source = items.find(item => item.key === sourceKey);
     if (!source || !validNewRentalDateRange(source.start, source.end) || !Number.isSafeInteger(source.qty ?? 1) || (source.qty ?? 1) < 1 || (source.qty ?? 1) > 100) throw Error("The basket needs a fresh check.");
-    const grouped = items.filter(item => item.listingId === source.listingId && item.start === source.start && item.end === source.end && item.pickupTime === source.pickupTime && item.returnTime === source.returnTime);
+    const now = Date.now();
+    if (!hasFuturePickup(source.start, source.end, now, source.pickupTime, source.returnTime))
+      return { status: "ready" as const, options: [] };
+    const grouped = items.filter(item => item.listingId === source.listingId && sameRentalSchedule(item, source));
     const groupQuantity = grouped.reduce((sum, item) => sum + (item.qty ?? 1), 0);
     if (grouped.some(item => !Number.isSafeInteger(item.qty ?? 1) || (item.qty ?? 1) < 1) || !Number.isSafeInteger(groupQuantity) || groupQuantity > 100 || (scope === "single" && (source.qty ?? 1) !== 1)) throw Error("The basket needs a fresh check.");
     const quantity = scope === "single" ? 1 : groupQuantity;
@@ -137,14 +153,21 @@ export const basketPreview = query({
     const listing = await ctx.db.get(source.listingId);
     if (!listing || !listing.active || listing.suppressed || isMarketingOnly(listing) || listing.componentReplacementEvidence?.checkoutAvailable !== false) return { status: "ready" as const, options: [] };
     if (!await hasFreshSharedStock(ctx)) return { status: "refresh_required" as const, options: [] };
-    const retained = await Promise.all(otherItems.map(async item => ({ item, listing: await ctx.db.get(item.listingId) })));
+    const retained = await Promise.all(otherItems
+      .filter(item => hasFuturePickup(item.start, item.end, now, item.pickupTime, item.returnTime))
+      .map(async item => ({ item, listing: await ctx.db.get(item.listingId) })));
     const precise = retained.length > 0 && await stockTimePrecision(ctx);
     const overlappingRetained = retained.filter(entry => mayShareStockWindow(source, entry.item, precise));
     if (overlappingRetained.some(entry => hasUnknownBasketInventory(entry.listing))) return { status: "refresh_required" as const, reason: "retained_mapping" as const, options: [] };
-    const bookableRetained = overlappingRetained.flatMap(({ item, listing }) => isPubliclyBookable(listing) ? [{ item, components: listing.components }] : []);
+    const retainedUnconfirmedUnits = new Set(overlappingRetained.flatMap(({ listing }) =>
+      isPubliclyBookable(listing) && blockedSet(listing.unavailableDates ?? []).unknown
+        ? listing.components.map(component => String(component.inventoryUnitId)) : []));
+    const bookableRetained = await retainedStockWithoutImpossibleQuantities(ctx, overlappingRetained.flatMap(({ item, listing }) =>
+      isPubliclyBookable(listing) && bookableBasketStockWindow(listing, item, precise) ? [{ item, listing, quantity: item.qty ?? 1 }] : []),
+      createAvailabilityReadCache());
     try {
       const units = new Set(listing.components.map(component => String(component.inventoryUnitId)));
-      const relevant = bookableRetained.filter(entry => entry.components.some(component => units.has(String(component.inventoryUnitId))));
+      const relevant = bookableRetained.filter(entry => entry.listing.components.some(component => units.has(String(component.inventoryUnitId))));
       await assertRentalInventory(ctx, [{ ...source, qty: quantity }, ...relevant.map(entry => entry.item)].map(item => ({ ...item, qty: item.qty ?? 1 })));
       return { status: "ready" as const, options: [] };
     } catch (error) {
@@ -159,7 +182,11 @@ export const basketPreview = query({
         const selection = { listingId: source.listingId, originalMasterItemId: rule.originalMasterItemId, replacementMasterItemId: rule.replacementMasterItemId, start: source.start, end: source.end, quantity, ...(source.pickupTime ? { pickupTime: source.pickupTime } : {}), ...(source.returnTime ? { returnTime: source.returnTime } : {}) };
         const candidate = await resolveReplacementStock(ctx, selection);
         const candidateUnits = new Set(candidate.physicalDemands.map((demand: any) => String(demand.inventoryUnitId)));
-        const related = bookableRetained.filter(entry => entry.components.some(component => candidateUnits.has(String(component.inventoryUnitId))));
+        if ([...candidateUnits].some(unit => retainedUnconfirmedUnits.has(unit))) {
+          failedCheck = true;
+          continue;
+        }
+        const related = bookableRetained.filter(entry => entry.listing.components.some(component => candidateUnits.has(String(component.inventoryUnitId))));
         const result = await resolveReplacementStock(ctx, { ...selection, otherItems: related.map(({ item: { key: _key, ...item } }) => item) });
         const equipmentPricePence = result.basePricePence + result.allocation.priceAdjustmentPence;
         if (result.kitStockAvailable && result.providedBasketStockAvailable && Number.isSafeInteger(equipmentPricePence) && equipmentPricePence >= 0)

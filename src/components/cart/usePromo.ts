@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useQuery } from "convex/react";
 import { api } from "@cvx/_generated/api";
 import { useCart } from "./CartProvider";
 import { useAccount } from "@/components/account/AccountProvider";
+import { useOptionalConvexQuery } from "@/lib/useOptionalConvexQuery";
 
 export function usePromo(eligibleSubtotal: number) {
   const { promo, setPromoAsync, subtotal } = useCart();
@@ -14,7 +14,7 @@ export function usePromo(eligibleSubtotal: number) {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { setDraft(promo ?? ""); }, [promo]);
 
-  const res = useQuery(
+  const { data: res, failed: previewFailed } = useOptionalConvexQuery(
     api.promo.validate,
     promo
       ? {
@@ -35,6 +35,7 @@ export function usePromo(eligibleSubtotal: number) {
     setDraft,
     applied: promo,
     status: res,
+    previewFailed,
     discount,
     pending,
     error,

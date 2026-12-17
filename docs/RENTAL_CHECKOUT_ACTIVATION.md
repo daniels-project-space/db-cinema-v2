@@ -1,8 +1,38 @@
 # Rental checkout activation
 
-> **Superseded — historical notes only. Do not use this file to configure or activate checkout.** It records September/October 2026 deployments and the old 50%-refundable-payment plus full-card-hold policy. The current agreement, payment setup, and production deployment have changed. In particular, do not copy provider IDs or settings from below.
+Use [the deployment path](./DEPLOYMENT_PATH.md) for website and Convex publishing. The checklist below is for qualifying the current saved-card release. The dated historical sections record older security policies and deployments.
 
-## Current release audit — 17 November 2026
+## Current release checklist
+
+| Check | Evidence to record |
+| --- | --- |
+| Source | Record the website and Rental Manager commit SHAs. If either tree is dirty, record the exact input snapshots used for the tests. Re-run the checks against the merged release candidates. |
+| Local checkout gates | Run `node scripts/test-checkout-release-readiness.cjs`. Verify the website checkout, signed agreement, coordinated stock, Didit, Stripe, PDF and inbox routes for the target environment. Use the environment's HTTPS origin for `APP_URL`. The isolated Didit sandbox can use an explicit loopback origin. A page response or a calculation alone cannot verify payment readiness. |
+| Card and accepted terms | In the Stripe sandbox, compare the charged amount and the saved-card permission against the basket and signed record. Verify a paid order saves the card for future payments, and a zero-balance order records a successful SetupIntent. Check the rental payment configuration against the allowed methods. The current saved-card path reserves no deposit funds and stores the accepted collection allowance. |
+| Stock through verification | Confirm a paid booking awaiting verification reserves the same gear in both systems. Record the exact booking revision and Manager acknowledgement. Check approval, decline and release, including a retry of the original acknowledgement. Unpaid baskets remain available. |
+| Confirmation and email | Confirm the paid-and-verified transition triggers the correct receipt and pickup or delivery details once. Test the actual business mail transport and the inbound reply alias in the target environment. Record acceptance, any bounce or delivery evidence, and receipt in the controlled test inbox as separate events. |
+| Security at return | Close a clean return and verify stock release and the return statement. Record an explicit test claim separately if exercising saved-card collection. Preserve receipts and settlement rules for rentals signed under earlier cash-deposit or hold policies. |
+| Production readback | Compare the production Vercel alias, latest successful main CI and protected Convex deployment marker with the intended commits. Confirm the paired Manager deployment and its runtime acknowledgement separately. A local or preview success does not prove a live transaction. |
+
+### Current candidate, 16 December 2026
+
+The website checkout is based on `a6a8a7d` with local edits. The paired Rental Manager worktree is based on `6e8fc8b` with local edits. The offline paired calendar run included the collected-equipment return estimate and exact release acknowledgement. Use the [goal audit](./GOAL_ITEM_AUDIT_2026-11-24.md) for the corresponding test evidence. Neither dirty tree is a committed paired release.
+
+## Verification checkpoint — 15 December 2026
+
+- The December public route and quote checks showed a checkout page responding successfully and a catalog quote returning a numeric total. Neither check exercised payment, verification, reservation acknowledgement or email delivery.
+- The local release readiness fixture passed for missing stock authority, verification, payment and mail prerequisites. The isolated production build and membership/boundary checks have independent test results. Consult the [goal audit](./GOAL_ITEM_AUDIT_2026-11-24.md) for the latest draft browser and paired Rental Manager results.
+- Checkout also requires a valid `INBOUND_REPLY_ADDRESS` in its Convex environment. Use the actual inbound routing address for that environment. The rental mail worker derives each conversation’s `gaffer+…` reply alias from its domain. Confirm that the domain accepts those aliases before enabling rental checkout.
+- Production acceptance still needs evidence from the deployed payment and verification path, a matched Rental Manager acknowledgement, receipt and email delivery, and the agreed operational review. The date-stamped accounts below describe earlier source and deployments.
+
+### Rental Manager stock compatibility
+
+- Production returned a v2 snapshot with 108 stock units and a 60-minute turnaround buffer. The isolated goal checkout still uses a v1 projector. Its HTTP endpoint now preserves the authoritative buffer when a v2 producer provides one.
+- Reconcile the candidate on the production-aligned Manager source. Review `3c3e30b` for confirmed schedules and turnaround, `f97faf3` for external returns, `4927e82` for checkout hold mirroring, and `c279ceb` for accepted pickup corrections together with the candidate's exact website swap claim exclusion and no-pickup closure.
+- Verify the resulting snapshot with confirmed and estimated clocks, the London daylight-saving boundary, the 60-minute turnaround, paid holds and swap claims. Verify an exact claim is counted once when its website reservation is also visible. Record the website and Manager source revisions and the observed snapshot fields in the release evidence.
+- The separately gated stock incident workflow also needs Manager support for `checkRecoveryFenceSet`, `stageRecoveryFirstImport`, `reserveRecoveryFirstImport`, `ackRecoveryReservation` and `prepareRecoveryRelease`. The current Manager base `6e8fc8b` does not provide those operations. The 15 December first-import proof used a different local Manager lineage. Re-run first import, replay, capacity and stale-write checks against the same candidate as the ordinary calendar and return checks before enabling `SHARED_STOCK_RECOVERY_EXPERIMENTAL`. Check the generated Manager stock implementation digest on that candidate.
+
+## Historical release audit — 17 November 2026
 
 - Protected configuration reads on 17 November contradict the earlier “gates disabled” note: production Convex `zany-wolf-18` has `RENTAL_CHECKOUT_ENABLED=true`, a configured production Resend key, invoice settings, and Didit live mode; `RMV2_OUTBOUND_ENABLED` and the shared-stock authority flags are absent. Preview Convex `deafening-stoat-340` has checkout and RM outbound disabled, Stripe test with Didit sandbox, invoice settings, but no Resend key. Stripe/Didit modes match in each environment. Production `APP_URL` is `dbcinemarentals.com`; Preview `APP_URL` is a branch alias that currently resolves to its READY deployment at `d49b92bff1ea29cfb0453f7c8603ae55bca1b93d`, not to the unpushed local edits. No secret values were displayed. Key presence and mode are not proof of a successful payment, verification, invoice, or email.
 - Production Vercel aliases still point to main commit `641ad3ea6be9d8baa3f848e4eb0cd461e477536f`; the current local feature branch is `45aed16e5c725f2142041a52a496033f359f9dcb`. Its latest available Preview (`d49b92bff1ea29cfb0453f7c8603ae55bca1b93d`) is not built from the local head. The branch is behind/conflicting with current `origin/main`; no local edits have been pushed in this work session.

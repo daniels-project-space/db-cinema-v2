@@ -3,19 +3,11 @@ import { acknowledgeOwnerNotificationPage, queueOwnerNotification } from "./admi
 import { rentalOwnedByAccount } from "./rentalAccount";
 import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
-import { bookingHasCaseArchive } from "./chatCaseArchive";
+import { bindPendingCaseArchives, chatCaseArchiveStatus } from "./chatCaseArchive";
 import { reopenThreadAttachmentRetention } from "./supportAttachmentRetention";
+import { RENTAL_CHANGE_REQUEST_LABELS, RENTAL_REQUEST_ALERT_PREFIX } from "../../shared/adminNotificationPresentation";
 
 export const GAFFER_AUTO_RESUME_MS = 4 * 60 * 60 * 1000;
-const rentalChangeRequestLabels = {
-  dates: "Date change",
-  items: "Kit change",
-  extension: "Extension",
-  cancel: "Cancellation",
-  handover: "Time change",
-  refund: "Refund review",
-  delivery: "Delivery quote",
-} as const;
 /** Shared boundaries for customer and owner rental conversations. */
 export async function accountForToken(ctx: any, token: string, requireExpiry = false) {
   const s = await ctx.db
@@ -54,6 +46,14 @@ export function activeChatNotificationPrompt(thread?: Pick<Doc<"chat_threads">, 
   return anchor === thread?.gafferProviderFailureFirstMessageId ? undefined : anchor;
 }
 
+export function clearedGafferProviderFailure(thread: Pick<Doc<"chat_threads">, "notificationPromptMessageId" | "gafferProviderFailureFirstMessageId">) {
+  return {
+    gafferProviderFailureFirstMessageId: undefined,
+    gafferProviderFailureAlerted: undefined,
+    ...(thread.notificationPromptMessageId && !activeChatNotificationPrompt(thread) ? { notificationPromptMessageId: undefined } : {}),
+  };
+}
+
 export async function scheduleGafferAutoResume(ctx: any, accountId: any, bookingId?: any) {
   let thread = await rentalThread(ctx, accountId, bookingId);
   if (!thread?.escalated) return;
@@ -65,7 +65,12 @@ export async function scheduleGafferAutoResume(ctx: any, accountId: any, booking
     await ctx.db.patch(thread._id, { escalatedAt: anchor });
     thread = { ...thread, escalatedAt: anchor };
   }
-  await ctx.db.patch(thread._id, { gafferResumeRecoveryAt: Math.max(Date.now(), anchor + GAFFER_AUTO_RESUME_MS) + 60_000, gafferResumeRecoveryAttempts: 0 });
+  await ctx.db.patch(thread._id, {
+    ...clearedGafferProviderFailure(thread),
+    gafferResumeRecoveryAt: Math.max(Date.now(), anchor + GAFFER_AUTO_RESUME_MS) + 60_000,
+    gafferResumeRecoveryAttempts: 0,
+    gafferResumeSuspendedGeneration: undefined,
+  });
   await ctx.scheduler.runAfter(Math.max(0, anchor + GAFFER_AUTO_RESUME_MS - Date.now()), internal.chat.autoResumeGaffer, {
     accountId,
     bookingId,
@@ -104,7 +109,8 @@ export async function postRentalMessage(
         .order("asc")
         .first()
     : null;
-  const caseArchived = thread?.caseArchivedAt ? true : a.bookingId ? await bookingHasCaseArchive(ctx, a.bookingId) : false;
+  const caseStatus = a.bookingId ? await chatCaseArchiveStatus(ctx, a.bookingId, a.accountId) : "none";
+  const caseArchived = caseStatus === "archived";
   const { deferOwnerAlert, ownerAlertSource, ...message } = a;
   const id = await ctx.db.insert("messages", {
     ...message,
@@ -128,7 +134,7 @@ export async function postRentalMessage(
     ...(a.sender === "renter" && !thread?.firstRenterMessageId ? { firstRenterMessageId: firstExistingRenterMessage?._id ?? id } : {}),
     ...(a.sender === "owner" && thread?.firstRenterMessageId && !activeChatNotificationPrompt(thread) ? { notificationPromptMessageId: id } : {}),
     ...reopenThreadAttachmentRetention(thread, clock),
-    caseArchivedAt: thread?.caseArchivedAt ?? (caseArchived ? now : undefined),
+    caseArchivedAt: caseArchived ? thread?.caseArchivedAt ?? now : undefined,
     updatedAt: now,
     lastMessage: a.text.slice(0, 160),
     lastSender: a.sender,
@@ -146,9 +152,9 @@ export async function postRentalMessage(
       ...patch,
     });
   }
-  if(caseArchived&&a.bookingId){
-    const archive=await ctx.db.query("chat_case_archives").withIndex("by_booking",(q:any)=>q.eq("bookingId",a.bookingId)).first();
-    if(archive&&!archive.threadId&&threadId)await ctx.db.patch(archive._id,{threadId});
+  if (caseArchived && a.bookingId && threadId) {
+    const currentThread = await ctx.db.get(threadId);
+    if (currentThread) await bindPendingCaseArchives(ctx, currentThread, true);
   }
   if (thread?.escalated && a.sender === "owner") await scheduleGafferAutoResume(ctx, a.accountId, a.bookingId);
   if (a.bookingId)
@@ -158,13 +164,13 @@ export async function postRentalMessage(
       chatUnreadRenter: patch.unreadRenter,
     });
   if (a.sender === "renter" && ownerAlertSource !== "email_inbox" && (!deferOwnerAlert || thread?.escalated)) {
-    const requestKind = a.meta?.kind === "equipment_addition_enquiry" ? "Equipment enquiry" : a.meta?.kind === "extension_request" ? "Extension" : a.meta?.kind === "active_exchange_interest" ? "Equipment estimate" : a.meta?.type === "rental_change_request" && typeof a.meta.kind === "string" &&
-      Object.prototype.hasOwnProperty.call(rentalChangeRequestLabels, a.meta.kind)
-      ? rentalChangeRequestLabels[a.meta.kind as keyof typeof rentalChangeRequestLabels]
+    const requestKind = a.meta?.kind === "active_replacement_enquiry" ? "Equipment replacement" : a.meta?.kind === "equipment_addition_enquiry" ? "Equipment enquiry" : a.meta?.kind === "extension_request" ? "Extension" : a.meta?.kind === "active_exchange_interest" ? "Equipment estimate" : a.meta?.type === "rental_change_request" && typeof a.meta.kind === "string" &&
+      Object.prototype.hasOwnProperty.call(RENTAL_CHANGE_REQUEST_LABELS, a.meta.kind)
+      ? RENTAL_CHANGE_REQUEST_LABELS[a.meta.kind as keyof typeof RENTAL_CHANGE_REQUEST_LABELS]
       : undefined;
     await queueOwnerNotification(ctx, {
       eventKey: `renter-message:${id}`, kind: "renter_message", accountId: a.accountId, bookingId: a.bookingId,
-      title: requestKind ? `Rental request · ${requestKind}` : a.bookingId ? "New rental message" : "New support message",
+      title: requestKind ? RENTAL_REQUEST_ALERT_PREFIX + requestKind : a.bookingId ? "New rental message" : "New support message",
       body: requestKind ? "Review the renter’s request in the rental chat." : a.bookingId ? "A renter replied in a rental conversation. Tap to open it." : "A renter sent a general enquiry. Tap to open it.",
     });
   }

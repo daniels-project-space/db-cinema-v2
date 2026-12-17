@@ -24,6 +24,9 @@ const base64 = value => Buffer.from(JSON.stringify(value)).toString("base64url")
 
 async function main() {
   for (const name of ["convex", "shared", "src/lib"]) fs.cpSync(path.join(root, name), path.join(workspace, name), { recursive: true });
+  const adminComponentFixture = path.join(workspace, "src/components/admin");
+  fs.mkdirSync(adminComponentFixture, { recursive: true });
+  fs.copyFileSync(path.join(root, "src/components/admin/accountControlSearch.ts"), path.join(adminComponentFixture, "accountControlSearch.ts"));
   for (const name of ["package.json", "tsconfig.json"]) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, "node_modules"), path.join(workspace, "node_modules"), "dir");
   fs.copyFileSync(path.join(__dirname, "fixtures/admin-auth-runtime.ts.fixture"), path.join(workspace, "convex/admin_auth_qualify.ts"));
@@ -54,7 +57,7 @@ async function main() {
   const tokenIdentifier = await client.query(identityQuery, {});
   assert.equal(typeof tokenIdentifier, "string");
   const secret = "17".repeat(32);
-  const fullScopes = ["customers:read", "customers:write", "verification:read", "payments:read", "payments:write", "settings:read", "settings:write"];
+  const fullScopes = ["customers:read", "customers:write", "rentals:read", "verification:read", "payments:read", "payments:write", "settings:read", "settings:write"];
   execFileSync(cli, ["env", "set", "ADMIN_SESSION_SCOPES_V2", JSON.stringify({ [tokenIdentifier]: fullScopes })], { cwd: workspace, env, stdio: "pipe" });
   execFileSync(cli, ["env", "set", "ADMIN_SESSION_GATEWAY_HMAC_V2", secret], { cwd: workspace, env, stdio: "pipe" });
   execFileSync(cli, ["env", "set", "ADMIN_SESSION_VERIFICATION_V2", "enabled"], { cwd: workspace, env, stdio: "pipe" });

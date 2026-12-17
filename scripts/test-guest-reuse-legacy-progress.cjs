@@ -97,9 +97,9 @@ const refresh = booking => bookings.setDiditResult.handler(ctx, { bookingId: boo
   await bookings.setDiditResult.handler(ctx, { bookingId: concern._id, sessionId: concern.diditSessionId, eventId: 'concern', eventAt: now, status: 'processing', providerStatus: 'In Progress', poaPostcodes: [], checks: { ...checks, address: 'review' } });
   assert.equal(concern.idVerifyStatus, 'processing', 'a real provider concern is never hidden by reuse');
   await harness.db.delete(concern._id);
-  delete process.env.GUEST_VERIFICATION_REUSE_ENABLED;
+  process.env.GUEST_VERIFICATION_REUSE_ENABLED = 'false';
   const disabled = make('disabled');
   await refresh(disabled);
-  assert.equal(disabled.idVerifyStatus, 'processing', 'guest rollout remains disabled by default');
-  console.log('PASS guest legacy progress recovery: attestation, paid, fresh-check, provider concern and rollout gates');
+  assert.equal(disabled.idVerifyStatus, 'processing', 'an explicit false rollout setting pauses guest approval reuse');
+  console.log('PASS guest legacy progress recovery: attestation, paid, fresh-check, provider concern and opt-out gate');
 })().catch(error => { console.error(error); process.exitCode = 1; });

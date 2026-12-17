@@ -1,5 +1,5 @@
 import { laterPickupBlocked, returnHandoverAddress, type LaterPickupStatus } from "../../shared/rentalHandover";
-import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "../../shared/pickupLocation";
+import { LEO_SUPPORT_PHONE, TRAFALGAR_PICKUP_ADDRESS, TRAFALGAR_PICKUP_INSTRUCTIONS } from "./pickupLocation";
 import { handoverReceiptTotals } from "../../shared/handoverReceipts";
 import { verificationPickupInstants } from "../../shared/rentalWindow";
 import { verificationValidUntil } from "../../shared/verificationPickupValidity";
@@ -38,13 +38,17 @@ export function renterHandoverDetails(
   if (!authorized) return null;
   const deliveryAddress = typeof booking.address === "string" ? booking.address : null;
   const pickupBlocked = laterPickupBlocked(laterPickupStatus);
-  const usesMeetingPoint = booking.fulfilment === "pickup" || booking.deliveryLegs === "one_way";
+  const inPersonPickup = booking.fulfilment === "pickup";
+  const inPersonReturn = inPersonPickup || booking.deliveryLegs === "one_way";
+  const deliveryLegs: "one_way" | "round_trip" | undefined = booking.fulfilment === "delivery" &&
+    (booking.deliveryLegs === "one_way" || booking.deliveryLegs === "round_trip") ? booking.deliveryLegs : undefined;
   return {
     phone: LEO_SUPPORT_PHONE,
     pickupAddress: pickupBlocked ? null : booking.fulfilment === "delivery" ? deliveryAddress : TRAFALGAR_PICKUP_ADDRESS,
     returnAddress: returnHandoverAddress(booking.fulfilment, booking.deliveryLegs, deliveryAddress, TRAFALGAR_PICKUP_ADDRESS),
-    pickupInstructions: !pickupBlocked && usesMeetingPoint ? TRAFALGAR_PICKUP_INSTRUCTIONS : null,
-    ...(pickupBlocked && usesMeetingPoint ? { returnInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS } : {}),
+    pickupInstructions: !pickupBlocked && inPersonPickup ? TRAFALGAR_PICKUP_INSTRUCTIONS : null,
+    ...(inPersonReturn ? { returnInstructions: TRAFALGAR_PICKUP_INSTRUCTIONS } : {}),
     fulfilment: booking.fulfilment,
+    ...(deliveryLegs ? { deliveryLegs } : {}),
   };
 }

@@ -2,13 +2,13 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { PICKUP_SLOTS } from "@/lib/site";
+import { isAllowedReturnTime, rentalTimeOptions } from "../../../shared/rentalWindow";
 import styles from "./TimeSlotPicker.module.css";
 
 export function TimeSlotPicker({ id, label, value, onChange, disabled=false, allowedSlots }: {
   id: string; label: string; value: string; onChange: (time: string) => void; disabled?: boolean; allowedSlots?: string[];
 }) {
-  const slots=PICKUP_SLOTS;
+  const slots=[...new Set([...rentalTimeOptions(value), ...(allowedSlots ?? []).filter(isAllowedReturnTime)])].sort();
   const allowed=(time:string)=>!allowedSlots||allowedSlots.includes(time);
   const available=slots.map((time,index)=>allowed(time)?index:-1).filter(index=>index>=0);
   const menuId = useId();
@@ -19,7 +19,13 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
   const activeOption = available.includes(active) ? active : available[0];
   useEffect(()=>{if(disabled||!available.length)setOpen(false);},[disabled,available.length]);
   const [position, setPosition] = useState({ top: 0, left: 0, width: 260, maxHeight: 320 });
-  function show() { if(disabled||!available.length)return; setActive(allowed(value)?Math.max(0,slots.indexOf(value)):available[0]); setOpen(true); }
+  function show(edge?: "first" | "last") {
+    if (disabled || !available.length) return;
+    const selected = slots.indexOf(value);
+    setActive(edge === "last" ? available.at(-1)! : edge === "first" ? available[0] :
+      available.includes(selected) ? selected : available[0]);
+    setOpen(true);
+  }
   function choose(index: number) { if(disabled||!available.length||!allowed(slots[index]))return; onChange(slots[index]); setOpen(false); trigger.current?.focus(); }
   useLayoutEffect(() => {
     if (!open) return;
@@ -65,8 +71,12 @@ export function TimeSlotPicker({ id, label, value, onChange, disabled=false, all
       onKeyDown={event => {
         if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
           event.preventDefault();
-          if (!open) show();
-          else if(available.length)setActive(event.key==="Home"?available[0]:event.key==="End"?available.at(-1)!:available[(available.indexOf(activeOption)+(event.key==="ArrowDown"?1:-1)+available.length)%available.length]);
+          const edge = event.key === "Home" ? "first" : event.key === "End" ? "last" : undefined;
+          if (!open || edge) show(edge);
+          else if (available.length) {
+            const direction = event.key === "ArrowDown" ? 1 : -1;
+            setActive(available[(available.indexOf(activeOption) + direction + available.length) % available.length]);
+          }
         } else if (open && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); if(activeOption !== undefined) choose(activeOption); }
         else if (event.key === "Escape") { event.preventDefault(); setOpen(false); }
         else if (event.key === "Tab") setOpen(false);

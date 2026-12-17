@@ -1,8 +1,9 @@
+import { publicRequestOrigin } from "@/lib/cloudflareIngressProof";
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { ConvexHttpClient } from "convex/browser";
 import { api } from "@cvx/_generated/api";
-import { BUSINESS_GMAIL_ADDRESS, decryptGmailRefreshToken, encryptGmailRefreshToken } from "../../../../../../shared/gmailOAuth";
+import { BUSINESS_GMAIL_ADDRESS, hasVerifiedBusinessGmailSenderAlias, isBusinessGmailAccountEmail, decryptGmailRefreshToken, encryptGmailRefreshToken } from "../../../../../../shared/gmailOAuth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,10 +11,12 @@ export const dynamic = "force-dynamic";
 const STATE_COOKIE = "dbc_gmail_oauth_state";
 
 function resultRedirect(req: NextRequest, result: string) {
-  const url = new URL("/admin", req.nextUrl.origin);
+  const origin = publicRequestOrigin(req);
+  if (!origin) return new NextResponse("Untrusted request", { status: 403 });
+  const url = new URL("/admin", origin);
   url.searchParams.set("gmail", result);
   const response = NextResponse.redirect(url);
-  response.cookies.set(STATE_COOKIE, "", { httpOnly: true, secure: req.nextUrl.protocol === "https:", sameSite: "lax", path: "/api/admin/gmail/callback", maxAge: 0 });
+  response.cookies.set(STATE_COOKIE, "", { httpOnly: true, secure: new URL(origin).protocol === "https:", sameSite: "lax", path: "/api/admin/gmail/callback", maxAge: 0 });
   return response;
 }
 
@@ -24,6 +27,7 @@ function constantTimeEqual(a: string, b: string) {
 }
 
 export async function GET(req: NextRequest) {
+  if (!publicRequestOrigin(req)) return new NextResponse("Untrusted request", { status: 403 });
   const state = req.nextUrl.searchParams.get("state") ?? "";
   const cookieState = req.cookies.get(STATE_COOKIE)?.value ?? "";
   let saved: { state?: string; verifier?: string; token?: string; issuedAt?: number };
@@ -62,7 +66,7 @@ export async function GET(req: NextRequest) {
     if (!identityResponse.ok) return resultRedirect(req, "identity-error");
     const identity = await identityResponse.json() as { email?: unknown; verified_email?: unknown };
     const email = typeof identity.email === "string" ? identity.email.trim().toLowerCase() : "";
-    if (email !== BUSINESS_GMAIL_ADDRESS || identity.verified_email !== true) return resultRedirect(req, "wrong-account");
+    if (!isBusinessGmailAccountEmail(email) || identity.verified_email !== true) return resultRedirect(req, "wrong-account");
 
     const profileResponse = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/profile", {
       headers: { authorization: `Bearer ${tokens.access_token}` },
@@ -70,7 +74,17 @@ export async function GET(req: NextRequest) {
     });
     if (!profileResponse.ok) return resultRedirect(req, "gmail-profile-error");
     const profile = await profileResponse.json() as { historyId?: unknown; emailAddress?: unknown };
-    if (typeof profile.historyId !== "string" || String(profile.emailAddress ?? "").toLowerCase() !== BUSINESS_GMAIL_ADDRESS) return resultRedirect(req, "gmail-profile-error");
+    if (typeof profile.historyId !== "string" || !isBusinessGmailAccountEmail(String(profile.emailAddress ?? ""))) return resultRedirect(req, "gmail-profile-error");
+
+    const aliasesResponse = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs", {
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!aliasesResponse.ok) return resultRedirect(req, "gmail-sender-alias-check-error");
+    const aliases = await aliasesResponse.json() as { sendAs?: unknown };
+    const senderAlias = Array.isArray(aliases.sendAs) ? aliases.sendAs.find(hasVerifiedBusinessGmailSenderAlias) : null;
+    if (!senderAlias || typeof (senderAlias as { sendAsEmail?: unknown }).sendAsEmail !== "string")
+      return resultRedirect(req, "sender-alias-missing");
 
     const encryptedRefreshToken = encryptGmailRefreshToken(tokens.refresh_token, encryptionKey);
     await new ConvexHttpClient(convexUrl).mutation((api as any).gmailConnection.completeOAuth, {
@@ -78,6 +92,8 @@ export async function GET(req: NextRequest) {
       email,
       encryptedRefreshToken,
       historyId: profile.historyId,
+      senderAliasEmail: BUSINESS_GMAIL_ADDRESS,
+      senderAliasVerifiedAt: Date.now(),
     });
     return resultRedirect(req, "connected");
   } catch (error) {

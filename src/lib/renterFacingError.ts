@@ -19,3 +19,8 @@ export function renterFacingError(error: unknown, fallback: string): string {
   if (!message || message.length > 220 || /[\r\n\u0000-\u001f]/.test(message) || technicalError.test(message)) return fallback;
   return message;
 }
+
+export function renterFacingChatSendError(error: unknown, fallback: string): string {
+  const reason = renterFacingError(error, fallback);
+  return reason === fallback ? fallback : `${reason} Check the conversation before trying again.`;
+}

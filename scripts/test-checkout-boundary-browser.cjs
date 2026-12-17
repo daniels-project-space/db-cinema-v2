@@ -80,7 +80,17 @@ const backend=resolveConvexTestTarget(process.env),base=process.env.DBC_CHECKOUT
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').click()`);assert.equal(await c.evaluate(`document.querySelector('[data-testid="fulfilment-delivery"]').getAttribute('aria-pressed')`),'true','Delivery remains selectable');
   await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').click()`);assert.equal(await c.evaluate(`document.querySelector('[data-testid="fulfilment-pickup"]').getAttribute('aria-pressed')`),'true','Pickup remains independently selectable');
   const picker=n=>`document.querySelectorAll('[data-checkout-item-times] [role=combobox]')[${n}]`;
-  async function ready(){await until(`!!document.querySelector('[data-checkout-item-times] > button[aria-controls]')`,'Item time row loads');await c.evaluate(`(()=>{const row=document.querySelector('[data-checkout-item-times] > button[aria-controls]');if(row?.getAttribute('aria-expanded')!=='true')row?.click()})()`);await until(`${picker(0)}&&!${picker(0)}.disabled`,'Item time controls settle')}
+  async function ready(){
+   await until(`!!document.querySelector('[data-checkout-item-times] > button[aria-controls]')`,'Item time row loads');
+   // The row may open itself after hydration. Re-check its current state before
+   // opening it, since a single early click can race the initial expansion.
+   for(let attempt=0;attempt<200;attempt++){
+    const state=await c.evaluate(`(()=>{const row=document.querySelector('[data-checkout-item-times] > button[aria-controls]');const picker=${picker(0)};if(picker&&!picker.disabled)return 'ready';if(row?.getAttribute('aria-expanded')==='false'){row.click();return 'opened'}return 'waiting'})()`);
+    if(state==='ready')return;
+    await delay(200);
+   }
+   throw Error('Item time controls did not become ready after opening the row');
+  }
   async function select(n,time){await ready();await c.evaluate(`${picker(n)}.click()`);await until(`!!document.querySelector('[role=listbox]')`,'Time choices open');assert.equal(await c.evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent===${JSON.stringify(time)})?.getAttribute('aria-disabled')`),'false',`${time} is stock-free independently of clock ordering`);await c.evaluate(`[...document.querySelectorAll('[role=option]')].find(e=>e.textContent===${JSON.stringify(time)}).click()`)}
   await ready();console.log('Boundary checkout loaded');
   await select(0,'21:00');await until(`JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].pickupTime==='21:00'&&JSON.parse(localStorage.getItem('dbc_cart_v1'))[0].returnTime==='22:00'`,'Return auto-adjusts after changed pickup');assert(await c.evaluate(`document.body.innerText.includes('Return moved to 22:00')`),'Adjustment is visibly announced');

@@ -25,7 +25,7 @@ global.fetch = async url => {
   throw new Error("Sent messages must not enter inbound conversation processing");
 };
 (async () => {
-  await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "100" });
+  await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "100", senderAliasEmail: "info@dbcinemarentals.com", senderAliasVerifiedAt: Date.now() });
   await assert.rejects(() => sync.handler(ctx), /staging unavailable/);
   const row = await connection.getForWorker.handler({ db });
   assert.equal(row.historyId, "100");
@@ -68,7 +68,7 @@ global.fetch = async url => {
   assert.equal(await connection.clearDisconnect.handler({ db }, { generation: fence - 1 }), false);
   assert.equal(await connection.clearDisconnect.handler({ db }, { generation: fence }), true, "a known failed revocation releases the fence");
   await connection.removeConnection.handler({ db }, {});
-  await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "400" });
+  await connection.completeOAuth.handler({ db }, { secret: "secret", email: "info@dbcinemarentals.com", encryptedRefreshToken: encryptGmailRefreshToken("test-refresh-token-123456789", key), historyId: "400", senderAliasEmail: "info@dbcinemarentals.com", senderAliasVerifiedAt: Date.now() });
   const reconnected = await connection.getForWorker.handler({ db });
   assert.equal(reconnected.syncGeneration, fence);
   assert.equal(reconnected.sentDeferredStart, "300", "disconnect preserves replay debt for the mailbox on reconnect");

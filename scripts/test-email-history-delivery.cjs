@@ -20,7 +20,15 @@ const inbound = add('in', 'received', 'What is the price?', 6);
 add('in', 'received', 'Actually, I need a different camera.', 6);
 const ambiguous = add('in', 'received', 'Later message with identical timestamps.', 6);
 ambiguous._creationTime = inbound._creationTime;
-for (let index = 7; index < 70; index += 1) add('in', 'received', `Later follow-up ${index}`, index);
+// Non-replyable imported messages stay in stored history but cannot supersede
+// this synthetic processing attempt. A separate live inbound test covers the
+// newer-message supersession guard.
+for (const later of h.tables.get('email_messages').filter(row => row.threadId === thread._id && row.direction === 'in' && row._id !== inbound._id)) {
+  later.noAutoReply = true;
+}
+for (let index = 7; index < 70; index += 1) {
+  add('in', 'received', `Later follow-up ${index}`, index).noAutoReply = true;
+}
 
 const longThread = h.put('email_threads', { email: 'long-renter@example.invalid', status: 'open' });
 const addLong = (direction, state, text, at) => h.put('email_messages', {

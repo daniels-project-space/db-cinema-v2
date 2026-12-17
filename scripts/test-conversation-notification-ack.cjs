@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { load, db, put } = require('./lib/rentalTestHarness.cjs');
 const { acknowledgeOwnerNotifications } = load('convex/lib/adminPush.ts');
-const { acknowledgeConversationBatch } = load('convex/adminNotifications.ts');
+const { acknowledge, acknowledgeConversationBatch } = load('convex/adminNotifications.ts');
 
 const scheduled = [];
 const ctx = { db, scheduler: { runAfter: async (...args) => scheduled.push(args) } };
@@ -14,6 +14,17 @@ const add = (kind, createdAt, accountId = account._id, bookingId = booking._id) 
 });
 
 (async () => {
+  process.env.ADMIN_TOKEN = 'notification-test-admin';
+  const groupedPrimary = add('checkout_failure', 1);
+  const groupedRelated = add('checkout_failure', 2);
+  const unrelated = add('checkout_failure', 3);
+  await acknowledge.handler(ctx, { token: process.env.ADMIN_TOKEN, id: groupedPrimary._id, relatedIds: [groupedRelated._id, groupedRelated._id] });
+  assert.equal(groupedPrimary.read, true);
+  assert.equal(groupedRelated.read, true, 'One acknowledgement marks all explicitly displayed alert IDs read');
+  assert.equal(unrelated.read, false, 'An unrelated alert remains unread');
+  await acknowledge.handler(ctx, { token: process.env.ADMIN_TOKEN, id: groupedPrimary._id, relatedIds: [groupedRelated._id] });
+  await assert.rejects(acknowledge.handler(ctx, { token: process.env.ADMIN_TOKEN, id: unrelated._id, relatedIds: Array(301).fill(groupedRelated._id) }), /Too many notifications/);
+  assert.equal(unrelated.read, false, 'An oversized acknowledgement does not change the primary alert');
   const messages = Array.from({ length: 125 }, (_, index) => add('renter_message', index));
   const human = add('human_request', 25);
   const resumed = add('gaffer_resumed', 26);

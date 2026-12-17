@@ -84,6 +84,21 @@ const actionCtx = {
   const lateQuote = await state.preview.handler(ctx, { ...base, bookingId: longRental._id, enquiryMessageId: lateMessage._id, qty: 1, start: latePickup, end: latePickup });
   assert.equal(lateQuote.ok, false);
   assert.match(lateQuote.reason, /verification must cover the requested pickup/i);
+  const { enquiryMessageId: _enquiry, ...direct } = base;
+  const lateDirect = { ...direct, bookingId: longRental._id, qty: 1, start: latePickup, end: latePickup };
+  const directQuote = await state.preview.handler(ctx, lateDirect);
+  assert.equal(directQuote.ok, false, "A direct staff addition must also have Didit coverage at its pickup");
+  assert.match(directQuote.reason, /verification must cover the requested pickup/i);
+  await assert.rejects(() => state.prepare.handler(ctx, { ...lateDirect, requestId: "direct-uncovered-pickup" }), /verification must cover the requested pickup/i);
+  const { londonRentalInstant } = load("shared/rentalWindow.ts");
+  longRental.status = "active";
+  const activePickup = start + 5 * 86400000;
+  const exactExpiry = londonRentalInstant(activePickup, longRental.pickupTime);
+  longRental.idVerifiedAt = exactExpiry - 90 * 86400000;
+  const activeAddition = { ...lateDirect, start: activePickup, end: activePickup };
+  assert.equal((await state.preview.handler(ctx, activeAddition)).ok, false, "Pickup exactly at 90 days must not be offered");
+  longRental.idVerifiedAt++;
+  assert.equal((await state.preview.handler(ctx, activeAddition)).ok, true, "A new pickup in an active rental remains eligible when it is covered");
 
   assert.equal((await state.preview.handler(ctx, { ...base, qty: 1 })).ok, false, "Cannot silently reduce the requested quantity");
   assert.equal((await state.preview.handler(ctx, { ...base, end: end + 86400000 })).ok, false, "Cannot change the requested return date");
@@ -104,7 +119,9 @@ const actionCtx = {
   assert.equal(first.awaitingAcceptance, true);
   assert.equal(first.url, "");
   assert.equal(booking.lineItems.length, 1);
-  assert.equal(tables.get("messages").filter(row => row.meta?.kind === "equipment_enquiry_quote").length, 1);
+  const quoteMessages = tables.get("messages").filter(row => row.meta?.kind === "equipment_enquiry_quote");
+  assert.equal(quoteMessages.length, 1);
+  assert.equal(tables.get("renter_notifications").find(row => row.messageId === quoteMessages[0]._id).notice, "equipment_quote_ready");
   assert.equal(tables.get("reservations").filter(row => row.externalRef === `addition:${first.id}`).length, 1);
   assert.equal(calls.filter(ref => ref === "rentalAdditionState.prepare").length, 3, "Pending and stale attempts were rejected; replay did not call prepare again");
   const duplicate = await state.enquiryDraft.handler(ctx, review);

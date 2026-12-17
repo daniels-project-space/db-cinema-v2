@@ -146,6 +146,55 @@
   font-size: 14px;
   line-height: 1.6;
 }
+.signInRecovery {
+  width: calc(100% - 24px);
+  max-width: 39rem;
+  margin: clamp(16px, 5vw, 48px) auto;
+  padding: clamp(20px, 4vw, 32px);
+  border: 1px solid rgb(214 179 145 / 24%);
+  border-radius: 20px;
+  background: linear-gradient(150deg, rgb(214 179 145 / 10%), transparent 58%), #191b1a;
+}
+.signInRecovery h2 {
+  font-size: clamp(23px, 4vw, 30px);
+}
+.signInAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 16px;
+  padding-inline: 16px;
+  border: 1px solid #e6b783;
+  border-radius: 12px;
+  background: linear-gradient(125deg, #f8d4a0, #c58f60);
+  color: #28170e;
+  font-weight: 650;
+  text-align: center;
+}
+.signInAction:hover:not(:disabled) {
+  background: linear-gradient(125deg, #ffe2b7, #d6a475);
+}
+.signInAction:disabled {
+  opacity: .7;
+}
+.signInAction:focus-visible {
+  outline: 2px solid #ffe0ad;
+  outline-offset: 3px;
+}
+.signInActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.signInActions .signInAction { margin-top: 0; }
+.switchAccountAction {
+  border-color: rgb(230 183 131 / 34%);
+  background: rgb(230 183 131 / 7%);
+  color: #ffe0ad;
+}
+.switchAccountAction:hover:not(:disabled) { background: rgb(230 183 131 / 15%); }
 .checks {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -202,10 +251,29 @@
   margin-top: 15px;
 }
 .refresh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border: 1px solid rgb(214 179 145 / 22%);
+  border-radius: 12px;
+  background: rgb(214 179 145 / 7%);
   font-size: 12px;
   line-height: 1.6;
   color: #d7b391;
 }
+.refreshButton {
+  min-height: 44px;
+  padding-inline: 8px;
+  color: #ffe0ad;
+  font-weight: 650;
+  text-underline-offset: 3px;
+}
+.refreshButton:hover { text-decoration: underline; }
+.refreshButton:focus-visible { outline: 2px solid #ffe0ad; outline-offset: 2px; }
+.refreshButton:disabled, .refreshButton[aria-disabled="true"] { opacity: .7; }
 .timestamp {
   color: #898d87;
   font-size: 11px;
@@ -291,6 +359,7 @@
   font-weight: 500;
   line-height: 1.45;
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .kit p {
   font-size: 11px;

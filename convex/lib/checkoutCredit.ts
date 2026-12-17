@@ -10,6 +10,7 @@ async function reservedOperationAmounts(ctx:any,accountId:any,operations:any[],k
   const reserved=new Map<string,number>(),sources=new Map<string,any>(known.map((credit:any)=>[String(credit._id),credit]));
   for(const operation of operations){
     assertRentalCreditReservationIntegrity(operation);
+    if(await isFoldedDraftCreditReservation(ctx,operation,accountId))continue;
     for(const allocation of operation.allocations){
       const id=String(allocation.creditId),amount=(reserved.get(id)??0)+allocation.amountPence;
       if(!Number.isSafeInteger(amount))throw Error("Account-credit reservation needs reconciliation.");
@@ -21,6 +22,27 @@ async function reservedOperationAmounts(ctx:any,accountId:any,operations:any[],k
     }
   }
   return reserved;
+}
+
+/** A draft-addition reservation is folded into the booking's checkout allocations after payment.
+ * Validate that link before excluding it from operation-level reservation totals; malformed
+ * records fail closed and cannot be counted twice or silently freed for another checkout. */
+export async function isFoldedDraftCreditReservation(ctx:any,operation:any,accountId?:any){
+  if(!operation?.checkoutFundingBookingId)return false;
+  assertRentalCreditReservationIntegrity(operation);
+  const booking=await ctx.db.get(operation.checkoutFundingBookingId),marker=booking?.draftCreditSettlement;
+  const additionId=ctx.db.normalizeId("rental_additions",operation.operationId),addition=additionId?await ctx.db.get(additionId):null;
+  if(!booking||!marker||marker.version!==1||marker.state!=="reserved"||String(marker.reservationId)!==String(operation._id)||String(marker.additionId)!==String(addition?._id)||String(operation.checkoutFundingBookingId)!==String(booking._id)||operation.operationType!=="addition"||String(operation.bookingId)!==String(booking._id)||String(operation.accountId)!==String(booking.accountId)||accountId!==undefined&&String(operation.accountId)!==String(accountId)||operation.state!=="reserved"||!addition?.draftReplacement||addition.status!=="applied_draft"||String(addition.bookingId)!==String(booking._id)||String(addition.creditReservationId)!==String(operation._id)||addition.creditOptIn!==true||addition.creditAppliedPence!==operation.amountPence||marker.creditAppliedPence!==operation.amountPence||marker.sessionId!==addition.sessionId||marker.sessionId!==booking.stripeCheckoutSessionId||marker.paymentIntentId!==addition.paymentIntentId||marker.amountTotalPence!==addition.draftPaymentReceipt?.amountTotalPence||addition.draftPaymentReceipt?.sessionId!==marker.sessionId||addition.draftPaymentReceipt?.paymentIntentId!==marker.paymentIntentId||booking.checkoutCreditState==="spent"||booking.paidConfirmedAt!=null||!(booking.status==="pending_payment"||booking.status==="pending_verification")||!Array.isArray(booking.lineItems)||!Array.isArray(booking.checkoutLineFunding)||booking.lineItems.length!==booking.checkoutLineFunding.length||!booking.lineItems.length)
+    throw Error("Folded checkout credit needs reconciliation.");
+  const lineIndex=booking.lineItems.length-1,line=booking.lineItems[lineIndex],funding=booking.checkoutLineFunding[lineIndex];
+  if(String(line.listingId)!==String(addition.listingId)||line.start!==addition.start||line.end!==addition.end||line.qty!==addition.qty||String(funding.listingId)!==String(addition.listingId)||funding.start!==addition.start||funding.end!==addition.end||funding.qty!==addition.qty||Math.round((funding.accountCredit??0)*100)!==operation.amountPence)
+    throw Error("Folded checkout line funding needs reconciliation.");
+  const lineSources=(booking.checkoutLineCreditSources??[]).filter((row:any)=>row.lineIndex===lineIndex),sourceTotals=new Map<string,number>();
+  for(const row of lineSources){const key=`${String(row.creditId)}:${row.kind}`,amount=Math.round(row.amount*100);if(!Number.isSafeInteger(amount)||amount<=0)throw Error("Folded checkout credit sources need reconciliation.");sourceTotals.set(key,(sourceTotals.get(key)??0)+amount);}
+  const reservationTotals=new Map<string,number>();
+  for(const row of operation.allocations){const key=`${String(row.creditId)}:${row.kind}`;reservationTotals.set(key,(reservationTotals.get(key)??0)+row.amountPence);}
+  if(JSON.stringify([...sourceTotals].sort(([a],[b])=>a.localeCompare(b)))!==JSON.stringify([...reservationTotals].sort(([a],[b])=>a.localeCompare(b))))throw Error("Folded checkout credit sources need reconciliation.");
+  return true;
 }
 async function addCheckoutReservations(ctx:any,accountId:any,bookings:any[],reserved:Map<string,number>){
   let legacy=0;

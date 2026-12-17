@@ -7,6 +7,7 @@ const documents = load('shared/legalDocuments.ts');
 const versioning = load('shared/legalVersioning.ts');
 const security = load('shared/rentalSecurity.ts');
 const agreement = load('shared/rentalAgreement.ts');
+const bookingSource = fs.readFileSync('convex/bookings.ts', 'utf8');
 const checkoutSource = fs.readFileSync('convex/checkout.ts', 'utf8');
 const legalPageSource = fs.readFileSync('src/app/legal/[slug]/page.tsx', 'utf8');
 
@@ -16,10 +17,21 @@ assert.match(checkoutSource, /currentRentalSecurityPolicy\(process\.env\)/,
   'checkout uses the shared security policy selector');
 assert.equal(security.currentRentalSecurityPolicy({SETUP_INTENT_SECURITY_POLICY_ENABLED:'true'}), checkoutPolicy,
   'the setup-intent selector uses the immediate-claim policy');
-assert.equal(versioning.legalVersionForPolicy({ setupIntentSecurityEnabled: true }), '2026-11-v34');
-assert.equal(legal.IMMEDIATE_CLAIM_LEGAL_VERSION, '2026-11-v34');
-assert.equal(checkoutDocuments.find(doc => doc.kind === 'rental-agreement').version, '2026-11-v34');
-assert.equal(checkoutDocuments.find(doc => doc.kind === 'terms').version, '2026-11-v34');
+assert.equal(security.currentRentalSecurityPolicy({}), checkoutPolicy,
+  'an unset rollout flag selects the current scaled policy for new rentals');
+assert.equal(security.currentRentalSecurityPolicy({SETUP_INTENT_SECURITY_POLICY_ENABLED:'false'}), security.SECURITY_POLICY_VERSION,
+  'an explicit false keeps the original saved-card policy available as a rollback');
+assert.equal(security.currentRentalSecurityPolicy({CARD_HOLD_SECURITY_POLICY_ENABLED:'true'}), security.CARD_HOLD_SECURITY_POLICY_VERSION,
+  'explicit legacy card-hold selection remains available');
+assert.match(bookingSource, /a\.securityPolicyVersion !== activeSecurityPolicy/,
+  'new bookings must use the exact policy selected by the shared current-policy source');
+assert.equal(versioning.legalVersionForPolicy({ setupIntentSecurityEnabled: true }), '2026-12-v35');
+assert.equal(legal.IMMEDIATE_CLAIM_LEGAL_VERSION, '2026-12-v35');
+assert.equal(checkoutDocuments.find(doc => doc.kind === 'rental-agreement').version, '2026-12-v35');
+assert.equal(checkoutDocuments.find(doc => doc.kind === 'terms').version, '2026-12-v35');
+const expectedDocumentKinds = ['cancellation','credit-funding','deposit-agreement','insurance','privacy','referrals','rental-agreement','rental-terms','terms'];
+assert.deepEqual(checkoutDocuments.map(doc => doc.kind).sort(), expectedDocumentKinds,
+  'grouping links does not remove any binding accepted-document IDs');
 assert.equal(legal.agreementsForSecurityPolicy(undefined).find(doc => doc.kind === 'rental-agreement').version, legal.LEGAL_VERSION,
   'the unrelated default legal path is unchanged');
 
@@ -28,21 +40,24 @@ const v31 = documents.LEGAL_ARCHIVE['2026-11-v31'];
 const v32 = documents.LEGAL_ARCHIVE['2026-11-v32'];
 const v33 = documents.LEGAL_ARCHIVE['2026-11-v33'];
 const v34 = documents.LEGAL_ARCHIVE['2026-11-v34'];
-assert(v30 && v31 && v32 && v33 && v34, 'prior signed versions and the current successor remain addressable');
+const v35 = documents.LEGAL_ARCHIVE['2026-12-v35'];
+assert(v30 && v31 && v32 && v33 && v34 && v35, 'prior signed versions and the current successor remain addressable');
 for (const kind of ['terms', 'rental-terms', 'rental-agreement']) {
   assert.equal(v30[kind].sections.some(section => section.h === 'Verification timing'), false,
     'v30 signed copies are unchanged');
   const previousClause = v31[kind].sections.find(section => section.h === 'Verification timing')?.p;
   const cutoffClause = v32[kind].sections.find(section => section.h === 'Verification timing')?.p;
-  const currentClause = v34[kind].sections.find(section => section.h === 'Verification timing')?.p;
-  assert(previousClause && cutoffClause && currentClause, `${kind} retains all verification timing clauses`);
+  const archivedClause = v34[kind].sections.find(section => section.h === 'Verification timing')?.p;
+  const currentClause = v35[kind].sections.find(section => section.h === 'Verification timing')?.p;
+  assert(previousClause && cutoffClause && archivedClause && currentClause, `${kind} retains all verification timing clauses`);
   assert.match(previousClause, /Didit must approve the required checks strictly before the two-hour cutoff after the earliest scheduled London pickup time/,
     'v31 remains an immutable copy for renters who accepted it');
   assert.match(cutoffClause, /Didit must complete and approve the required checks before the two-hour cutoff after the earliest scheduled London pickup time/);
   assert.match(cutoffClause, /Approval completed exactly at the cutoff or later does not meet this deadline/,
     'v32 makes the exact cutoff outcome explicit without rewriting v31');
-  assert.equal(currentClause, cutoffClause, 'v34 changes cancellation wording only and preserves the accepted v32 verification cutoff');
-  for (const clause of [previousClause, cutoffClause, currentClause]) {
+  assert.equal(archivedClause, cutoffClause, 'the v34 archive preserves the accepted v32 verification cutoff');
+  assert.equal(currentClause, cutoffClause, 'v35 changes agreement presentation only and preserves the accepted v32 verification cutoff');
+  for (const clause of [previousClause, cutoffClause, archivedClause, currentClause]) {
     assert.match(clause, /authorised manual override/);
     assert.match(clause, /does not itself cancel the rental or decide any refund or account credit/);
     assert.match(clause, /applicable statutory rights/);
@@ -81,11 +96,13 @@ const snapshot = JSON.parse(agreement.snapshotAgreement({
   depositHoldAmount: 0,
   currency: 'GBP',
 }, Date.UTC(2030, 4, 1), 100, 0));
-assert.equal(snapshot.version, '2026-11-v34');
+assert.equal(snapshot.version, '2026-12-v35');
+assert.deepEqual(snapshot.documents.map(document => document.kind).sort(), expectedDocumentKinds,
+  'the signed checkout snapshot retains all binding document IDs');
 for (const kind of ['terms', 'rental-terms', 'rental-agreement']) {
   const saved = snapshot.documents.find(doc => doc.kind === kind);
-  assert.equal(saved.version, '2026-11-v34');
-  assert.deepEqual(saved.text, v34[kind], 'new acceptance stores the complete current rendered copy');
+  assert.equal(saved.version, '2026-12-v35');
+  assert.deepEqual(saved.text, v35[kind], 'new acceptance stores the complete current rendered copy');
   assert(saved.text.sections.some(section => section.h === 'Verification timing'));
 }
 const v31SnapshotData = JSON.parse(JSON.stringify(snapshot));
@@ -108,4 +125,4 @@ assert.match(legalPageSource, /LEGAL_ARCHIVE\[version\]\?\.\[slug\]/,
 assert.equal(documents.RENTAL_DRAFT_RELEASE_READY, true,
   'the operator-approved release no longer blocks otherwise valid agreements');
 
-console.log('PASS late-verification terms: checkout selects v34, retains exact v33/v32/v31/v30 snapshots, preserves the cutoff clause, and leaves default policy and release gate unchanged.');
+console.log('PASS late-verification terms: checkout selects v35, retains exact v34/v33/v32/v31/v30 snapshots, preserves the cutoff clause, and leaves default policy and release gate unchanged.');

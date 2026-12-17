@@ -1,4 +1,4 @@
-import { bookingStockLines, dateLabel, type RentalWindowInput } from "./rentalWindow";
+import { bookingStockLines, dateLabel, londonRentalInstant, rentalWindow, type RentalWindowInput } from "./rentalWindow";
 
 export type LaterPickupStatus = "ready" | "needs_verification" | "unknown" | null;
 
@@ -24,11 +24,23 @@ export function rentalClockLabel(time?: string | null) {
 export function rentalHandoverLabel(booking: {lineItems:RentalWindowInput[];pickupTime?:string|null;returnTime?:string|null}, kind:"pickup"|"return", includeSingleDate = false) {
   const groups = new Map<string, {day:number;time:string}>();
   for (const line of bookingStockLines(booking)) {
-    let startDay:number, endDay:number;
-    try { startDay=dateLabel(line.start); endDay=dateLabel(line.end); }
-    catch { return "Dates need review"; }
+    let startDay: number, endDay: number;
+    try {
+      startDay = dateLabel(line.start);
+      endDay = dateLabel(line.end);
+      rentalWindow({ start: startDay, end: endDay });
+    } catch { return "Dates need review"; }
     const day = kind === "pickup" ? startDay : endDay;
-    const time = rentalClockLabel(kind === "pickup" ? line.pickupTime : line.returnTime);
+    const pickup = rentalClockLabel(line.pickupTime);
+    const returned = rentalClockLabel(line.returnTime);
+    let time = kind === "pickup" ? pickup : returned;
+    if (time !== "Time to confirm") {
+      try {
+        londonRentalInstant(day, time);
+        if (pickup !== "Time to confirm" && returned !== "Time to confirm" && startDay === endDay && returned <= pickup)
+          time = "Time to confirm";
+      } catch { time = "Time to confirm"; }
+    }
     groups.set(JSON.stringify([day,time]), {day,time});
   }
   if (!groups.size) return "Dates need review";

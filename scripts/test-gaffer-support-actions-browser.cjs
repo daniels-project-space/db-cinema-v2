@@ -1,5 +1,5 @@
 /** Browser regression for Contact Us Gaffer entry and renter-chat escalation actions; no messages or emails are sent. */
-const fs = require("node:fs"), path = require("node:path"), http = require("node:http"), os = require("node:os"), assert = require("node:assert/strict"), { spawn } = require("node:child_process");
+const fs = require("node:fs"), path = require("node:path"), http = require("node:http"), os = require("node:os"), assert = require("node:assert/strict"), { spawn } = require("node:child_process"), postcss = require("postcss");
 const root = path.resolve(__dirname, ".."), entry = root + "/scripts/fixtures/gaffer-support-actions.tsx", work = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gaffer-actions-"));
 const membershipSource = fs.readFileSync(root + "/scripts/test-membership-browser.cjs", "utf8"), connect = new Function("require", membershipSource.slice(0, membershipSource.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -10,9 +10,11 @@ let server, chrome, browser;
     build.onResolve({ filter: /^@\/lib\/site$/ }, () => ({ path: "site", namespace: "support-fixture" }));
     build.onLoad({ filter: /.*/, namespace: "support-fixture" }, () => ({ contents: site, loader: "js" }));
   }}] });
+  const css = (await postcss([require("@tailwindcss/postcss")()]).process(fs.readFileSync(path.join(root, "src/app/globals.css"), "utf8"), { from: path.join(root, "src/app/globals.css") })).css;
   server = http.createServer((request, response) => {
     if (request.url === "/fixture.js") { response.setHeader("content-type", "application/javascript"); response.end(fs.readFileSync(work + "/fixture.js")); return; }
-    response.setHeader("content-type", "text/html"); response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');
+    if (request.url === "/fixture.css") { response.setHeader("content-type", "text/css"); response.end(css); return; }
+    response.setHeader("content-type", "text/html"); response.end('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script src="/fixture.js"></script></body></html>');
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = work + "/chrome-profile", executable = process.env.DBC_CHROMIUM_PATH || "/snap/bin/chromium", port = process.env.DBC_SUPPORT_CDP_PORT || "9239";
@@ -40,9 +42,32 @@ let server, chrome, browser;
   const rentalAction = await browser.evaluate("(()=>{const root=document.querySelector('[data-testid=rental-chat-contact-answer]'),link=root.querySelector('a');return {text:root.innerText,href:link?.href,label:link?.innerText,className:link?.className,rawUrlVisible:root.innerText.includes('dbcinemarentals.com/contact')}})()");
   const rentalTarget = new URL(rentalAction.href);
   assert.equal(rentalTarget.pathname.replace(/\/$/, ""), "/contact", "Rental-chat escalation reaches the site's contact form"); assert.equal(rentalAction.label, "Open contact form", "Rental chat renders the same labelled contact action"); assert.match(rentalAction.className, /inline-flex/, "Rental-chat contact action is visibly clickable"); assert.equal(rentalAction.rawUrlVisible, false, "Rental chat never leaves a pasted bare URL");
+  for (const [surface, width, height, mobile] of [["mobile-320", 320, 1000, true], ["mobile-390", 390, 1000, true], ["tablet-768", 768, 1000, true], ["desktop-1280", 1280, 1000, false], ["desktop-1440", 1440, 1000, false]]) {
+    await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+    const layout = await browser.evaluate("(()=>{const card=document.querySelector('[data-testid=human-handoff-offer]'),button=card?.querySelector('button'),rect=card?.getBoundingClientRect(),buttonRect=button?.getBoundingClientRect();return {viewport:innerWidth,scrollWidth:document.documentElement.scrollWidth,actions:['unresolved-contact-answer','rental-chat-contact-answer'].map(id=>{const root=document.querySelector('[data-testid='+id+']'),link=root.querySelector('a'),rect=link.getBoundingClientRect();return {text:link.innerText,visible:rect.width>0&&rect.height>0,className:link.className,left:rect.left,right:rect.right}}),handoff:{visible:!!card&&rect.width>0&&rect.height>0,left:rect?.left,right:rect?.right,buttonWidth:buttonRect?.width,buttonText:button?.innerText,text:card?.innerText}}})()");
+    assert(layout.scrollWidth <= layout.viewport, `${surface} chat has horizontal overflow: ${JSON.stringify(layout)}`);
+    assert.equal(layout.handoff.visible, true, `${surface} human handoff card is visible`);
+    assert(layout.handoff.left >= 0 && layout.handoff.right <= layout.viewport, `${surface} human handoff stays in the viewport: ${JSON.stringify(layout.handoff)}`);
+    assert(layout.handoff.buttonWidth >= 44, `${surface} handoff action meets the minimum touch size`);
+    assert.match(layout.handoff.text, /ask the team to reply/i, `${surface} card explains the next step plainly`);
+    assert.match(layout.handoff.text, /Gaffer pauses.*may return after four hours without a team reply/i, `${surface} card explains the four-hour fallback`);
+    for (const action of layout.actions) {
+      assert.equal(action.visible, true, `${surface} ${action.text} action is visible`);
+      assert.match(action.className, /inline-flex/, `${surface} ${action.text} is rendered as a button-style action`);
+      assert.match(action.className, /min-h-(?:11|12)/, `${surface} ${action.text} has a comfortable action height`);
+      assert.match(action.className, /rounded-xl.*border.*bg-gradient-to-r/, `${surface} ${action.text} has a distinct button surface`);
+      assert(action.left >= 0 && action.right <= layout.viewport, `${surface} ${action.text} stays in the viewport: ${JSON.stringify(layout)}`);
+    }
+    await browser.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)");
+    await wait(100);
+    const handoffViewport = await browser.evaluate("(()=>{const rect=document.querySelector('[data-testid=human-handoff-offer]').getBoundingClientRect();return {top:rect.top,bottom:rect.bottom,height:innerHeight}})()");
+    assert(handoffViewport.top >= 0 && handoffViewport.bottom <= handoffViewport.height, `${surface} handoff card is not clipped vertically: ${JSON.stringify(handoffViewport)}`);
+    const screenshot = await browser.cmd("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(`/tmp/dbc-gaffer-human-handoff-${width}.png`, Buffer.from(screenshot.data, "base64"));
+  }
   const handoff = await browser.evaluate("document.querySelector('[data-testid=human-handoff-offer]')?.innerText"); assert.match(handoff, /Ask the team/, "A rental-specific escalation is offered inside the current rental chat");
   assert.match(handoff, /Ask the team to reply/, "The escalation action explains what it requests");
   await browser.evaluate("(()=>{const button=document.querySelector('[data-testid=human-handoff-offer] button');button.click();button.click()})()"); await until("window.fixture.handoffCount===1&&document.querySelector('[data-testid=human-handoff-offer]').innerText.includes('Request sent. The team can reply here.')", "Rental escalation remains in the existing conversation and duplicate clicks are ignored");
   assert.deepEqual(errors, [], "Contact and rental-chat actions render without browser errors");
-  console.log(JSON.stringify({ result: "PASS", surfaces: ["Contact Us", "Gaffer message", "rental conversation"], resolvedAnswerHasNoUnsolicitedCTA: true, actionButtons: ["/contact", "current rental chat"], messagesSent: 0, emailsSent: 0 }));
+  console.log(JSON.stringify({ result: "PASS", surfaces: ["Contact Us", "Gaffer message", "rental conversation"], responsiveWidths: [320, 390, 768, 1280, 1440], resolvedAnswerHasNoUnsolicitedCTA: true, actionButtons: ["/contact", "current rental chat"], messagesSent: 0, emailsSent: 0 }));
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => { browser?.close(); chrome?.kill("SIGTERM"); if (server) await new Promise(resolve => server.close(resolve)); fs.rmSync(work, { recursive: true, force: true }); });

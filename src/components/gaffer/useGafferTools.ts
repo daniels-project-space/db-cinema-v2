@@ -136,6 +136,7 @@ function wasReplacementProposalPresented(message: string, proposal: { choice: { 
 }
 
 const BASKET_REQUEST_CHANGED = "Your request changed before the basket could be updated.";
+const BASKET_DETAILS_CHANGED = "Your basket changed while I checked it. Please review it and ask me to check again.";
 
 export function useGafferTools() {
   const checkoutSettings = useQuery(api.settings.get, {});
@@ -284,6 +285,9 @@ export function useGafferTools() {
   };
   const currentReviewContext = useRef(reviewContext);
   currentReviewContext.current = reviewContext;
+  const basketReviewChanged = useCallback((signature: string) =>
+    voiceCartReviewSignature(currentCart.current, currentReviewContext.current) !== signature, []);
+  const basketReviewSignature = voiceCartReviewSignature(cart, reviewContext);
 
   /** Resolve a spoken item name to a real listing via the same matcher the phone line uses. */
   const findOne = useCallback(
@@ -442,11 +446,12 @@ export function useGafferTools() {
   const basketProblems = useCallback(async () => {
     if (!cart.items.length) return null;
     try {
-      const res: any = await convex.query(api.availability.forCart, {
+      const res = await convex.query(api.availability.forCartLines, {
         items: cart.items.map((i) => ({ listingId: i.listingId as any, start: dayMs(i.start), end: dayMs(i.end),pickupTime:i.pickupTime,returnTime:i.returnTime })),
       });
-      if (!res || cart.items.some(item => typeof res[item.listingId]?.ok !== "boolean")) return null;
-      return cart.items.filter((i) => !res[i.listingId].ok);
+      if (!res || res.lines.length !== cart.items.length ||
+        res.lines.some(line => typeof line?.ok !== "boolean" || line.stockStatus === "refresh_required")) return null;
+      return cart.items.filter((_, index) => !res.lines[index].ok);
     } catch {
       return null;
     }
@@ -898,15 +903,26 @@ export function useGafferTools() {
 
       /** Same-category substitutes that are genuinely free for those dates. */
       suggest_alternatives: async ({ item, start, end }: { item: string; start?: string; end?: string }) => {
-        const basketItem = cart.items.find(line => line.title.toLowerCase() === String(item).trim().toLowerCase());
+        const { startIso, endIso } = resolveWindow(start, end);
+        const explicitDates = !!(start?.trim() || end?.trim());
+        if (explicitDates && (!startIso || !endIso || endIso < startIso)) {
+          return `What hire dates should I check for ${item}? I haven't checked availability yet.`;
+        }
+        const namedLines = cart.items.filter(line => line.title.toLowerCase() === String(item).trim().toLowerCase());
+        const matchingLines = explicitDates ? namedLines.filter(line => line.start === startIso && line.end === endIso) : namedLines;
+        const windows = new Set(matchingLines.map(line => JSON.stringify([line.listingId, line.start, line.end, line.pickupTime, line.returnTime])));
+        if (windows.size > 1) return `Which rental dates and pickup time should I check for ${item}? It appears in more than one basket window.`;
+        const basketItem = matchingLines[0];
         if (basketItem) {
-          const rows = await convex.query(api.cartReplacements.forCart, { items: replacementLines(cart.items), limit: 10 });
-          if (rows.status !== "ready") return "Rental Manager stock is refreshing, so I cannot confirm this item's availability. Keep the original item and return time unchanged for now.";
+          const rows = await convex.query(api.cartReplacements.forCart, { items: replacementLines(cart.items), limit: 10 }).catch(() => undefined);
+          if (rows?.status !== "ready") return "Rental Manager stock could not be checked. Keep the original item and return time for now.";
+          if (matchingLines.length > 1 && matchingLines.some(line => rows.lineStatusByKey?.[line.key] !== "available")) {
+            return `This window contains ${matchingLines.length} copies of ${item}. The basket’s Alternatives panel can check a replacement set for all copies together.`;
+          }
           return replacementSummary(basketItem, rows);
         }
         const hit = await findOne(item);
         if (!hit) return `Couldn't find ${item} to match against.`;
-        const { startIso, endIso } = resolveWindow(start, end);
         if (!startIso || !endIso) return `What hire dates should I check for ${hit.title}? I haven't checked availability yet.`;
         const alternatives = await alternativesFor(hit, startIso, endIso);
         if (!alternatives.items.length) return alternatives.unknown
@@ -1188,7 +1204,9 @@ export function useGafferTools() {
         if (!cart.count) return catalogOnlyLines.current.length
           ? `The dated basket is empty. Proposed kit: ${catalogOnlyLines.current.map(item => item.title).join(", ")}. Dates, prices and availability are not set; email_checkout_cart can send a private link to complete those details.`
           : "Basket is empty.";
-        return `Basket: ${cart.items.map((i) => i.title).join(", ")}. Rental total ${await rentalSummary()}.`;
+        const summary = await rentalSummary();
+        if (basketReviewChanged(basketReviewSignature)) return BASKET_DETAILS_CHANGED;
+        return `Basket: ${cart.items.map((i) => i.title).join(", ")}. Rental total ${summary}.`;
       },
 
       /**
@@ -1203,14 +1221,17 @@ export function useGafferTools() {
         instant();
         cart.close();
         router.push("/cart");
-        const [bad, compat] = await Promise.all([basketProblems(), compatWarnings()]);
+        const [bad, compat, rental] = await Promise.all([basketProblems(), compatWarnings(), rentalSummary()]);
+        if (basketReviewChanged(basketReviewSignature)) return BASKET_DETAILS_CHANGED;
+        const replacements = bad?.length ? await replacementBrief(bad) : null;
+        if (basketReviewChanged(basketReviewSignature)) return BASKET_DETAILS_CHANGED;
         const summary =
           `Basket breakdown is on screen: ${cart.items.length} line${cart.items.length > 1 ? "s" : ""}, ` +
-          `${await rentalSummary()}. ${securitySummary()}` +
+          `${rental}. ${securitySummary()}` +
           speakCompat(compat);
         if (!bad) return summary + " Availability could not be confirmed just now. Please try again before checkout.";
-        return bad.length
-          ? `${summary} ${await replacementBrief()}`
+        return replacements
+          ? `${summary} ${replacements}`
           : `${summary} Availability looks clear for the selected dates. Exact pickup and return times are selected at checkout, where stock is checked again. Happy to go through to checkout?`;
       },
 
@@ -1220,12 +1241,14 @@ export function useGafferTools() {
           ? "The proposed kit has no dates, so I can't check availability or quote a total yet. Use email_checkout_cart to send a private link for date selection."
           : "Basket is empty.";
         const bad = await basketProblems();
+        if (basketReviewChanged(basketReviewSignature)) return BASKET_DETAILS_CHANGED;
         if (!bad) return "Availability could not be confirmed just now. Please try again; nothing has been marked unavailable.";
         if (!bad.length) return `All ${cart.items.length} line${cart.items.length > 1 ? "s look" : " looks"} available for the selected dates. Exact times are selected at checkout and stock is rechecked before payment.`;
         // replacementBrief already names each affected line and date range.
         // Repeating a second basket-level status sentence here made the same
         // unavailable item and dates appear twice in Gaffer's reply.
-        return replacementBrief(bad);
+        const replacements = await replacementBrief(bad);
+        return basketReviewChanged(basketReviewSignature) ? BASKET_DETAILS_CHANGED : replacements;
       },
 
       /**
@@ -1320,15 +1343,18 @@ export function useGafferTools() {
         if (!cart.count) return catalogOnlyLines.current.length
           ? "These items are a proposed kit, not in the dated basket. I haven't checked price or availability; send the private date-entry link with email_checkout_cart before checkout."
           : "Basket is empty — nothing to check out yet.";
-        const signature = voiceCartReviewSignature(cart, reviewContext);
+        const signature = basketReviewSignature;
         const bad = await basketProblems();
-        if (voiceCartReviewSignature(currentCart.current, currentReviewContext.current) !== signature) return "Your basket changed while I checked it. Please review it and ask me to check again.";
-        if (bad?.length)
+        if (basketReviewChanged(signature)) return BASKET_DETAILS_CHANGED;
+        if (bad?.length) {
+          const replacements = await replacementBrief(bad);
+          if (basketReviewChanged(signature)) return BASKET_DETAILS_CHANGED;
           return (
             `Can't check out yet — ${bad.map((b) => b.title).join(" and ")} ` +
             `${bad.length > 1 ? "aren't" : "isn't"} available for those dates. ` +
-            await replacementBrief()
+            replacements
           );
+        }
 
         /**
          * First ask shows the breakdown; only a second one goes to checkout.
@@ -1350,7 +1376,7 @@ export function useGafferTools() {
             .map((i) => `${i.title}, ${i.start} to ${i.end}, £${i.total}`)
             .join("; ");
           const summary = await rentalSummary();
-          if (voiceCartReviewSignature(currentCart.current, currentReviewContext.current) !== signature) { reviewed.current = null; return "Your basket changed while I prepared the breakdown. Please review it and ask me to check again."; }
+          if (basketReviewChanged(signature)) { reviewed.current = null; return "Your basket changed while I prepared the breakdown. Please review it and ask me to check again."; }
           reviewed.current = signature;
           return (
             `Full breakdown is on screen.${bad?.length === 0 ? " Availability looks clear for the selected dates." : " I couldn't confirm date availability just now."}${speakCompat(compat)} ${lines}. ` +
@@ -1361,14 +1387,14 @@ export function useGafferTools() {
         }
 
         const summary = await rentalSummary();
-        if (voiceCartReviewSignature(currentCart.current, currentReviewContext.current) !== signature) { reviewed.current = null; return "Your basket changed while I prepared checkout. Please review it and ask me to check again."; }
+        if (basketReviewChanged(signature)) { reviewed.current = null; return "Your basket changed while I prepared checkout. Please review it and ask me to check again."; }
         instant();
         cart.close();
         router.push("/checkout");
         return `Taking them to checkout, ${summary}. ${securitySummary()} Choose exact pickup and return times there; stock and the final price are rechecked before payment.`;
       },
     }),
-    [router, cart, account, convex, basketActionGuard, findOne, findMany, focus, availabilityFor, resolveWindow, alternativesFor, basketProblems, lensMismatch, suggest, rentalSummary, replacementBrief, securitySummary, catalogOnlyLinesView],
+    [router, cart, account, convex, basketActionGuard, basketReviewChanged, basketReviewSignature, findOne, findMany, focus, availabilityFor, resolveWindow, alternativesFor, basketProblems, lensMismatch, suggest, rentalSummary, replacementBrief, securitySummary, catalogOnlyLinesView],
   );
 
   /**

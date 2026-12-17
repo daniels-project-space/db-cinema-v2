@@ -1,9 +1,12 @@
 const assert = require("node:assert/strict");
 const { load, db, put, setMock, tables } = require("./lib/rentalTestHarness.cjs");
+put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
+const putAccount = account => put("accounts", { ...account, normalizedEmail: account.normalizedEmail ?? account.email.trim().toLowerCase() });
 const routes = [];
 setMock("convex/server", { ...require("convex/server"), httpRouter: () => ({ route: route => routes.push(route) }) });
 load("convex/http.ts");
 const accounts = load("convex/accounts.ts");
+const reviews = load("convex/reviews.ts");
 const googleAuth = load("convex/googleAuth.ts");
 const { legalVersionForPolicy, CURRENT_PRIVACY_NOTICE_VERSION } = load("shared/legalVersioning.ts");
 const acceptedAt = Date.now();
@@ -18,9 +21,9 @@ const upsertGoogle = (args, acceptance = legalAcceptance) => googleAuth._upsertG
   { ...inner, scheduler: { runAfter: async () => {} } }, { ...args, ...acceptance },
 );
 const upload = routes.find(route => route.path === "/renter-avatar" && route.method === "POST").handler;
-const account = put("accounts", { email: "fixture@example.invalid", hash: "fixture-password-hash", salt: "fixture-password-salt", avatarStorageId: "foreign-private", googleAvatarUrl: "https://example.invalid/photo" });
+const account = putAccount({ email: "fixture@example.invalid", hash: "fixture-password-hash", salt: "fixture-password-salt", avatarStorageId: "foreign-private", googleAvatarUrl: "https://example.invalid/photo" });
 put("sessions", { token: "owner", accountId: account._id, expiresAt: Date.now() + 60000 });
-const other = put("accounts", { email: "other@example.invalid", hash: "fixture-password-hash", salt: "fixture-password-salt" });
+const other = putAccount({ email: "other@example.invalid", hash: "fixture-password-hash", salt: "fixture-password-salt" });
 put("sessions", { token: "other", accountId: other._id, expiresAt: Date.now() + 60000 });
 const files = new Map();
 let serial = 0, failBinding = false;
@@ -58,7 +61,7 @@ const request = (token = "owner", body = jpeg, type = "image/jpeg", origin = "ht
   assert.equal((tables.get("sessions") ?? []).length, sessionsBeforeMismatch, "mismatched Google identity cannot mint a session");
   await upsertGoogle({ email: other.email, googleId: "google-profile-fixture", token: "matching-google-session" });
   assert.equal((tables.get("sessions") ?? []).length, sessionsBeforeMismatch + 1, "the already linked Google subject can still sign in");
-  const staleGoogle = put("accounts", { email: "stale-google@example.invalid", googleId: "stale-google-subject", hash: "old-hash", salt: "old-salt", emailVerificationRequired: true, emailVerifiedAt: Date.now() - 10000 });
+  const staleGoogle = putAccount({ email: "stale-google@example.invalid", googleId: "stale-google-subject", hash: "old-hash", salt: "old-salt", emailVerificationRequired: true, emailVerifiedAt: Date.now() - 10000 });
   put("sessions", { accountId: staleGoogle._id, token: "stale-google-old-session", expiresAt: Date.now() + 10000 });
   await upsertGoogle({ email: staleGoogle.email, googleId: "stale-google-subject", token: "stale-google-new-session" });
   assert.equal(staleGoogle.emailVerificationRequired, false, "verified Google proof clears the pending flag");
@@ -78,7 +81,7 @@ const request = (token = "owner", body = jpeg, type = "image/jpeg", origin = "ht
     "changed Google email cannot mint a second account session");
   assert.equal(await db.query("accounts").withIndex("by_email", q => q.eq("email", "changed-google-email@example.invalid")).first(), null,
     "changed Google email does not create a duplicate account row");
-  const emailOnly = put("accounts", { email: "email-link-only@example.invalid" });
+  const emailOnly = putAccount({ email: "email-link-only@example.invalid" });
   const emailOnlyBefore = await db.get(emailOnly._id);
   const sessionsBeforeEmailOnly = (tables.get("sessions") ?? []).length;
   await assert.rejects(
@@ -135,6 +138,41 @@ const request = (token = "owner", body = jpeg, type = "image/jpeg", origin = "ht
   await accounts.setAvatar.handler(inner, { token: "owner" });
   await assert.rejects(() => accounts.bindAvatarUpload.handler(inner, { token: "owner", accountId: account._id, revision: stale.revision, storageId: "stale-photo" }));
   assert(!files.has(saved.avatarStorageId), "proven owned avatar is deleted on removal");
+
+  const missingPhotoAccount = putAccount({ email: "missing-photo@example.invalid", avatarStorageId: "already-missing", avatarOwnedStorageId: "already-missing" });
+  put("sessions", { token: "missing-photo-owner", accountId: missingPhotoAccount._id, expiresAt: Date.now() + 60_000 });
+  const publicReview = put("reviews", {
+    author: "Missing photo renter", authorAccountId: missingPhotoAccount._id, authorImagePublic: true,
+    authorImageStorageId: "already-missing", source: "native", published: true, rating: 5,
+    text: "The public review stays available when my profile photo is removed.",
+  });
+  const strictStorage = {
+    ...storage,
+    delete: async id => { if (!files.delete(id)) throw Error("Storage object not found"); },
+    getUrl: async id => files.has(id) ? `https://storage.example.invalid/${id}` : null,
+  };
+  const strict = { ...inner, storage: strictStorage };
+  await accounts.setAvatar.handler(strict, { token: "missing-photo-owner" });
+  assert.equal((await db.get(missingPhotoAccount._id)).avatarOwnedStorageId, undefined, "a missing storage object does not leave a dangling profile photo");
+  assert.equal((await reviews.listNativePublished.handler(strict, {})).find(row => row._id === publicReview._id)?.text, publicReview.text);
+  assert.equal((await reviews.listNativePublished.handler(strict, {})).find(row => row._id === publicReview._id)?.authorImage, null);
+
+  await db.patch(missingPhotoAccount._id, { avatarStorageId: "already-missing", avatarOwnedStorageId: "already-missing" });
+  const replacement = await accounts.reserveAvatarUpload.handler(strict, { token: "missing-photo-owner" });
+  const replacementPhoto = "replacement-for-missing-photo";
+  files.set(replacementPhoto, new Blob([jpeg], { type: "image/jpeg" }));
+  const replacementArgs = { token: "missing-photo-owner", ...replacement, storageId: replacementPhoto, uploadKey: "00000000-0000-0000-0000-000000000000" };
+  await accounts.recordAvatarUpload.handler(strict, replacementArgs);
+  await accounts.bindAvatarUpload.handler(strict, replacementArgs);
+  assert.equal((await db.get(missingPhotoAccount._id)).avatarOwnedStorageId, replacementPhoto, "a renter can replace a missing legacy photo");
+  assert.equal((await reviews.listNativePublished.handler(strict, {})).find(row => row._id === publicReview._id)?.authorImage, null,
+    "replacing the profile photo never publishes a different upload on the old review");
+  await assert.rejects(() => accounts.setAvatar.handler({
+    ...strict,
+    db: { ...db, system: { get: async id => id === replacementPhoto ? { _id: id } : null } },
+    storage: { ...strictStorage, delete: async () => { throw Error("Storage unavailable"); } },
+  }, { token: "missing-photo-owner" }), /Storage unavailable/);
+  assert.equal((await db.get(missingPhotoAccount._id)).avatarOwnedStorageId, replacementPhoto, "a storage failure with live metadata does not claim successful removal");
 
   // Reject unbounded public OAuth credentials before JWT decoding, provider
   // certificate fetch, email lookup, or account/session mutations.
