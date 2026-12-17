@@ -1,5 +1,6 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
+import { siteRequest } from "./siteHttp";
 import { api, internal } from "./_generated/api";
 import { droneDocumentType, DRONE_DOCUMENT_LIMIT } from "./lib/droneDocument";
 import { chatAttachmentsReady, chatAttachmentScannerHealth, scanChatAttachment, ChatAttachmentRejectedError, ChatAttachmentScannerUnavailableError } from "./lib/chatAttachmentScanner";
@@ -10,6 +11,10 @@ import { RETURN_EVIDENCE_DOWNLOAD_TTL_MS, returnEvidenceRecipientHash, signRetur
 import { readDiditWebhookBody } from "./lib/diditWebhookBody";
 
 const http = httpRouter();
+
+for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const) {
+  http.route({ pathPrefix: "/api/", method, handler: siteRequest });
+}
 
 function returnEvidenceHtmlEscape(value: unknown) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);

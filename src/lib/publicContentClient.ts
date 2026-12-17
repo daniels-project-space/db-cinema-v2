@@ -13,7 +13,11 @@ export async function publicContentQuery<Query extends FunctionReference<"query"
   if (!url) throw new Error("Public content backend is unavailable");
   const controller = new AbortController();
   const client = new ConvexHttpClient(url, {
-    fetch: (input, init) => fetch(input, { ...init, signal: controller.signal }),
+    fetch: (input, init) => fetch(input, {
+      ...init,
+      signal: controller.signal,
+      ...(process.env.NEXT_PHASE === "phase-production-build" ? { cache: "force-cache" } : {}),
+    }),
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {

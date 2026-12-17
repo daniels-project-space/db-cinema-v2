@@ -99,7 +99,9 @@ try {
     "the new price policy is idempotent on later catalogue syncs",
   );
   const gearCard = fs.readFileSync("src/components/GearCard.tsx", "utf8");
-  assert.match(gearCard, /formatRate\(quote\(pricing,\s*7\)\.total\)/, "the catalogue seven-day teaser uses the exact authoritative weekly total");
+  const livePrice = fs.readFileSync("src/components/LivePriceAmount.tsx", "utf8");
+  assert.match(gearCard, /<LivePriceAmount[^]*withWeekly/, "the catalogue card shows the seven-day teaser only from the live price");
+  assert.match(livePrice, /quote\(price,\s*7\)\.total/, "the catalogue seven-day teaser uses the exact authoritative weekly total");
   const backendGaffer = fs.readFileSync("convex/gaffer.ts", "utf8");
   const frontendGaffer = fs.readFileSync("src/lib/gaffer.ts", "utf8");
   const extensions = fs.readFileSync("convex/rentalExtensions.ts", "utf8");
