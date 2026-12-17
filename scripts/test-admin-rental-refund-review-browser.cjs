@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const postcss = require('postcss');
 const root = path.resolve(__dirname, '..');
@@ -24,11 +24,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-admin-refund-review-'));
-  const chrome = spawn(process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome' })).chrome;
   let client;
   try {
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(profile + '/DevToolsActivePort', 'utf8').split('\n')[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, 'headless browser launched');
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect();

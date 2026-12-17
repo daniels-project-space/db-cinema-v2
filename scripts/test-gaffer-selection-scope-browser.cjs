@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
@@ -21,12 +21,12 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     response.setHeader('content-type', 'text/html'); response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script>window.pending=[]</script><script src="/bundle.js"></script>');
   });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-gaffer-scope-'));
-  const chrome = spawn(process.env.CHROME_BIN || '/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${directory}`], { stdio: 'ignore' });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: directory, binary: process.env.CHROME_BIN || '/opt/google/chrome/chrome' })).chrome;
   let client;
   try {
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     let port;
-    for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(directory, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch { await wait(100); } }
+    for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; } catch { await wait(100); } }
     assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect();
     await client.cmd('Page.enable'); await client.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="gaffer-selection-summary"]')`); attempt++) await wait(50);

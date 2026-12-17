@@ -1,4 +1,5 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),{spawn}=require('node:child_process');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http');
 const esbuild=require('esbuild'),postcss=require('postcss');
 const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
@@ -10,10 +11,10 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   const server=http.createServer((request,response)=>{if(request.url==='/style.css'){response.setHeader('content-type','text/css');return response.end(css.css)}if(request.url==='/bundle.js'){response.setHeader('content-type','text/javascript');return response.end(bundle.outputFiles[0].text)}if(request.url==='/fixture-camera.jpg'||request.url==='/fixture-lens.jpg'){response.setHeader('content-type','image/jpeg');return response.end(fs.readFileSync(path.join(root,'public',request.url==='/fixture-camera.jpg'?'arri-deconstruct-poster.jpg':'gear-loop-poster.jpg')))}response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="background:#111;color:white"><div id="root" style="width:min(100%,760px);margin:12px auto"></div><script>window.calls=[];window.actions=[]</script><script src="/bundle.js"></script>')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-admin-late-'));
-  const attached=!!process.env.DBC_CDP_URL,chrome=attached?null:spawn(process.env.CHROME_BIN||'/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+  const attached=!!process.env.DBC_CDP_URL,chrome=attached?null:(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN||'/opt/google/chrome/chrome' })).chrome;
   let client;
   try{
-    let port=attached?new URL(process.env.DBC_CDP_URL).port:null;for(let attempt=0;!port&&attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0]}catch{await wait(100)}}assert(port);if(!attached)process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
+    let port=attached?new URL(process.env.DBC_CDP_URL).port:null;for(let attempt=0;!port&&attempt<100;attempt++){try{port=global.__dbcLaunch0.port}catch{await wait(100)}}assert(port);if(!attached)process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     client=await connect();await client.cmd('Page.enable');await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:780,deviceScaleFactor:1,mobile:true});await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('button')`);attempt++)await wait(50);
     await client.evaluate(`document.querySelector('button').click()`);await wait(100);

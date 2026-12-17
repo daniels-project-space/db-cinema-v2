@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const harness = require('./lib/rentalTestHarness.cjs');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
@@ -72,11 +72,11 @@ harness.put('checkout_carts', { shareKey: undated, accountId: account._id, email
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-cart-handoff-'));
-  const chrome = spawn(process.env.CHROME_BIN || '/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || '/opt/google/chrome/chrome' })).chrome;
   let client;
   try {
     for (let index = 0; index < 100 && !fs.existsSync(path.join(profile, 'DevToolsActivePort')); index++) await wait(50);
-    process.env.DBC_CDP_URL = `http://127.0.0.1:${fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]}`;
+    process.env.DBC_CDP_URL = `http://127.0.0.1:${global.__dbcLaunch0.port}`;
     client = await connect(); await client.cmd('Page.enable');
     const base = `http://127.0.0.1:${server.address().port}`;
     async function open(shareKey) {

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
+const { launchHeadlessChrome } = require('./lib/headlessChrome.cjs');
 const { ConvexHttpClient } = require('convex/browser');
 const { makeFunctionReference } = require('convex/server');
 
@@ -65,13 +66,10 @@ async function ready(processChild, predicate, label) {
     const warmup = await fetch('http://127.0.0.1:34567/account', { signal: AbortSignal.timeout(120000) });
     assert.equal(warmup.status, 200, 'The isolated account route must compile successfully before browser navigation');
     const profile = path.join(workspace, 'chrome');
-    browser = child('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-background-networking', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { cwd: app, env });
-    const portFile = path.join(profile, 'DevToolsActivePort');
-    let port = '';
-    for (let attempt=0;attempt<100&&!/^\d{1,5}$/.test(port);attempt++) {
-      try { port=fs.readFileSync(portFile, 'utf8').split('\n')[0].trim(); } catch {}
-      if (!/^\d{1,5}$/.test(port)) await wait(100);
-    }
+    const launched = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome', env });
+    browser = launched.chrome;
+    children.push(browser);
+    const port = launched.port;
     assert(/^\d{1,5}$/.test(port) && Number(port)>0 && Number(port)<=65535, 'Chrome did not publish a valid debugging port');
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     const client = await connect('about:blank'); await client.cmd('Page.enable'); await client.cmd('Network.enable'); await client.cmd('Runtime.enable');

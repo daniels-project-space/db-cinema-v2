@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
@@ -532,11 +532,11 @@ window.__pages=(ref,args)=>ref==='rentalChat.minePage'?{results:new URLSearchPar
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-renter-chat-audit-"));
   const attached = !!process.env.DBC_CDP_URL;
-  const chrome = attached ? null : spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${process.env.CHROME_DEBUG_PORT || "0"}`, `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = attached ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: process.env.CHROME_DEBUG_PORT || "0" })).chrome;
   let client;
   try {
     let port = process.env.CHROME_DEBUG_PORT || (attached ? new URL(process.env.DBC_CDP_URL).port : undefined);
-    for (let i=0; !port && i<100; i++) { try { port=fs.readFileSync(`${profile}/DevToolsActivePort`,"utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let i=0; !port && i<100; i++) { try { port=global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Headless Chrome starts for the isolated renter fixture");
     if (!attached) process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     client=await connect(); await client.cmd("Page.enable");

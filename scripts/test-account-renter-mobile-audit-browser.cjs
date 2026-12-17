@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
@@ -271,13 +271,13 @@ const plugin = {
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),"dbc-account-renter-mobile-"));
-  const chrome=spawn("/opt/google/chrome/chrome",["--headless=new","--no-sandbox","--disable-gpu","--remote-debugging-port=0",`--user-data-dir=${profile}`],{stdio:"ignore"});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
   let browser;
   try{
     let port;
     for (let attempt = 0; attempt < 100; attempt++) {
       try {
-        const reported = Number(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").match(/^(\d+)\r?\n/)?.[1]);
+        const reported = Number(global.__dbcLaunch0.port);
         if (Number.isInteger(reported) && reported > 0 && reported <= 65535) {
           port = reported;
           break;

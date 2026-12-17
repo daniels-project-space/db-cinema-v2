@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const postcss = require('postcss');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
@@ -20,11 +20,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const server = http.createServer((request,response)=>{if(request.url==='/bundle.js'){response.setHeader('content-type','text/javascript');return response.end(bundle.outputFiles[0].text)}if(request.url==='/style.css'){response.setHeader('content-type','text/css');return response.end(css)}response.setHeader('content-type','text/html; charset=utf-8');response.end(`<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><div id="root"></div><script>window.pending=[];window.fetch=(_url,options)=>{const args=JSON.parse(options.body);if(!args.conversationId)return Promise.resolve({ok:true,json:async()=>({calls:['A','B'].map(id=>({id,title:'Call '+id,summary:'Summary',startedAt:0,durationSecs:1,messageCount:1,channel:'web',source:'web',callSuccessful:'unknown'})),metrics:{total:2,connected:2,last24h:2,last7d:2,last30d:2,web:2,phone:0,totalSecs:2,avgSecs:1,successful:0,failed:0,truncated:false}})});return new Promise((resolve,reject)=>window.pending.push({args,resolve:value=>resolve({ok:true,json:async()=>value}),reject}));};</script><script src="/bundle.js"></script>`)});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-call-race-'));
-  const chrome=spawn(process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome' })).chrome;
   const chromeClosed=new Promise(resolve=>chrome.once('close',resolve));
   let client;
   try {
-    let port; for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}} assert(port);
+    let port; for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}} assert(port);
     process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Runtime.enable');await client.cmd('Page.enable');await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.body && document.body.textContent.includes('Call A')`);attempt++)await wait(30);
     await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:844,deviceScaleFactor:1,mobile:true});

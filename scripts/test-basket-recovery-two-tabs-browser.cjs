@@ -1,4 +1,5 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process'),esbuild=require('esbuild');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),esbuild=require('esbuild');
 const h=require('./lib/rentalTestHarness.cjs');
 const recovery=h.load('convex/checkoutRecovery.ts'),ctx={db:h.db};
 const account=h.put('accounts',{email:'two-tabs@example.invalid'});
@@ -24,9 +25,9 @@ const connect=new Function('require',source.slice(0,source.indexOf('const { Conv
    `export const dayMs=v=>Date.parse(v+'T00:00:00Z');export const rentalDayMs=v=>Date.parse(String(v).slice(0,10)+'T00:00:00Z');export const daysInclusive=(a,b)=>Math.round((dayMs(b)-dayMs(a))/86400000)+1;`}));
  }}]});
  const server=http.createServer(async(req,res)=>{try{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}if(req.url==='/state'){res.setHeader('content-type','application/json');return res.end(JSON.stringify(await recovery.mine.handler(ctx,{token:'fixture'})))}if(req.url==='/sync'){let body='';for await(const chunk of req)body+=chunk;const value=await recovery.sync.handler(ctx,JSON.parse(body));res.setHeader('content-type','application/json');return res.end(JSON.stringify({value}))}res.end('<div id="root"></div><script>window.addEventListener("error",event=>window.fixtureError=event.message)</script><script src="/bundle.js"></script>')}catch(error){res.statusCode=400;res.setHeader('content-type','application/json');res.end(JSON.stringify({error:String(error.message)}))}});
- const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-recovery-tabs-')),chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let first,second;
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-recovery-tabs-')),chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;let first,second;
  try{
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
   first=await connect();second=await connect();for(const tab of [first,second]){await tab.cmd('Page.enable');await tab.cmd('Runtime.enable');}
   const url=`http://127.0.0.1:${server.address().port}/`;await first.cmd('Page.navigate',{url});
   const item={key:'one',listingId:listing._id,slug:'camera',title:'Camera',heroImage:null,start:startDate,end:endDate,pickupTime:'10:00',returnTime:'12:00',days:3,perDay:50,total:150,deposit:0};

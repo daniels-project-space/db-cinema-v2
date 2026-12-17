@@ -1,4 +1,5 @@
-const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process');
+const { launchHeadlessChrome } = require("./headlessChrome.cjs");
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const browserSource=fs.readFileSync(path.join(__dirname,'../test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',browserSource.slice(0,browserSource.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -9,9 +10,9 @@ async function payTestCheckout(url,stripe,sessionId){
   throw Error('Refusing to enter test card details outside an open Stripe sandbox checkout.');
  }
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-stripe-test-checkout-'));
- const browser=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore',detached:true});let client;
+ const browser=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;let client;
  try{
-  let port;for(let i=0;i<150;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break}catch{await wait(100)}}if(!port)throw Error('Test browser did not start');
+  let port;for(let i=0;i<150;i++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}if(!port)throw Error('Test browser did not start');
   process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Page.navigate',{url});
   let cardClient;
   let cardChooserClicked = false;

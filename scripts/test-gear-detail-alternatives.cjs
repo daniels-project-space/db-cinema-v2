@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const harness = require("./lib/rentalTestHarness.cjs");
@@ -156,12 +156,12 @@ const connect = new Function("require", connectSource.slice(0, connectSource.ind
     response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;background:#101112;color:white;font:14px Arial}</style><body><div id="root"></div><script>window.__source=${JSON.stringify({ _id: String(source._id), title: source.title, bookable: false })};if(location.search.startsWith('?replace-partial'))window.__source._id=${JSON.stringify(String(incompleteSource._id))};window.__initialCart=location.search.startsWith('?replace')?[{key:'source-in-cart',listingId:window.__source._id,title:window.__source.title,start:'2030-02-01',end:'2030-02-03',days:3,total:120}]:[];if(location.search==='?replace-two')window.__initialCart.push({...window.__initialCart[0],key:'source-two'});if(location.search==='?replace-timed'||location.search==='?replace-mixed')Object.assign(window.__initialCart[0],{pickupTime:'10:00',returnTime:'16:00'});if(location.search==='?replace-mixed')window.__initialCart.push({...window.__initialCart[0],key:'source-two',returnTime:'17:00'});window.__replacementQueryIndex=0;const ready=${JSON.stringify(result)},empty={status:'ready',requested:1,options:[],singles:[],searchLimited:false};if(location.search==='?replace-two')ready.options[0]={...ready.options[0],items:[ready.options[0].items[0],ready.options[0].items[0]],total:ready.options[0].total*2};const partial=${JSON.stringify(partialResult)};window.__replacementResponses=location.search==='?replace-partial'?[partial,partial,partial]:location.search==='?empty'?[empty,empty,empty]:location.search==='?race'||location.search.startsWith('?replace')?[ready,ready,ready,ready,ready]:[ready,ready,{status:'refresh_required'},ready,ready];</script><script src="/bundle.js"></script></body>`);
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gear-detail-alternatives-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
   let browser;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Chromium exposes a local inspection port");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect();

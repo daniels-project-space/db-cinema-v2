@@ -3,15 +3,18 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 
 const browserSource = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
 const connect = new Function("require", browserSource.slice(0, browserSource.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
 async function until(page, expression, description) {
-  for (let attempt = 0; attempt < 75; attempt++) {
+  // A background tab can delay the storage event and the React update that follows it.
+  try { await page.cmd("Page.bringToFront"); } catch { /* The poll still observes the page. */ }
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
     if (await page.evaluate(expression)) return;
     await wait(50);
   }
@@ -96,19 +99,11 @@ async function until(page, expression, description) {
     response.end('<!doctype html><div id="root"></div><script src="/fixture.js"></script>');
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const chromePath = process.env.DBC_CHROME_PATH ||
-    (fs.existsSync("/opt/google/chrome/chrome") ? "/opt/google/chrome/chrome" : "google-chrome");
-  const chrome = spawn(chromePath, [
-    "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0",
-    `--user-data-dir=${directory}/chrome`,
-  ], { stdio: "ignore" });
+  let browser;
   const pages = [];
   try {
-    let port;
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try { port = fs.readFileSync(`${directory}/chrome/DevToolsActivePort`, "utf8").split("\n")[0]; break; }
-      catch { await wait(50); }
-    }
+    browser = await launchHeadlessChrome({ directory });
+    const port = browser.port;
     assert.ok(port, "Local Chrome starts");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     const url = `http://127.0.0.1:${server.address().port}/`;
@@ -216,11 +211,7 @@ async function until(page, expression, description) {
     console.log("PASS renter account session sync, delayed sign-out fencing, and chat-scope reset in two Chrome tabs.");
   } finally {
     for (const page of pages) page.close();
-    if (chrome.exitCode === null) {
-      const exited = new Promise(resolve => chrome.once("close", resolve));
-      chrome.kill();
-      await exited;
-    }
+    if (browser) await browser.close();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

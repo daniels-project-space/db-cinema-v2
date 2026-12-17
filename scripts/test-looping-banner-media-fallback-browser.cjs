@@ -1,5 +1,6 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
-const { spawn, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -33,10 +34,7 @@ async function getJson(url) {
 }
 
 async function startBrowser(url) {
-  const process = spawn(chrome, [
-    "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--autoplay-policy=no-user-gesture-required",
-    "--remote-debugging-port=0", "--user-data-dir=" + path.join(tempDir, "chrome-profile"), "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  const process = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: path.join(tempDir, "chrome-profile"), binary: chrome, extraFlags: ["--autoplay-policy=no-user-gesture-required"] })).chrome;
   browserProcess = process;
   let stderr = "";
   let port;

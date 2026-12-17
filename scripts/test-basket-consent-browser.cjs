@@ -1,4 +1,5 @@
-const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),{spawn}=require('node:child_process'),{createHash}=require('node:crypto'),esbuild=require('esbuild');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path'),{createHash}=require('node:crypto'),esbuild=require('esbuild');
 const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient'))+';return connect;')(require);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -65,11 +66,11 @@ const {RENTAL_DRAFT_RELEASE_READY}=require('./lib/rentalTestHarness.cjs').load('
   }
   res.setHeader('content-type','text/html');res.end('<div id="root"></div><script src="/bundle.js"></script>');
  });
- const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-consent-ui-')),chrome=spawn(process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||'/usr/bin/google-chrome',['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let browser;
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-consent-ui-')),chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH||process.env.CHROME_BIN||'/usr/bin/google-chrome' })).chrome;let browser;
  let chromeError;chrome.on('error',error=>{chromeError=error});
  const chromeClosed=new Promise(resolve=>chrome.once('close',resolve));
  try{
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){if(chromeError||chrome.exitCode!==null||chrome.signalCode!==null)break;try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}if(chromeError)throw chromeError;assert(port,'The isolated browser starts');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){if(chromeError||chrome.exitCode!==null||chrome.signalCode!==null)break;try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}if(chromeError)throw chromeError;assert(port,'The isolated browser starts');process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
   for(let attempt=0;attempt<100&&!await browser.evaluate('!!window.cart');attempt++)await wait(50);
   await browser.evaluate(`window.cart.replace([{key:'one',listingId:'listing',slug:'one',title:'Camera',heroImage:null,start:'2030-11-06',end:'2030-11-08',days:3,perDay:100,total:300,deposit:0}])`);
   await wait(200);assert.equal(await browser.evaluate(`!!document.querySelector('[data-testid="basket-reminder-consent"]')`),false,'The toggle waits for server consent state');

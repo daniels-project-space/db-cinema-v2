@@ -1,5 +1,5 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http'),assert=require('node:assert/strict'),esbuild=require('esbuild');
-const {spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'..'),source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -18,7 +18,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const server=http.createServer((request,response)=>{if(request.url==='/fixture.js'){response.setHeader('Content-Type','application/javascript');response.end(fs.readFileSync(path.join(directory,'fixture.js')))}else if(request.url==='/fixture.css'){response.setHeader('Content-Type','text/css');response.end(fs.readFileSync(path.join(directory,'fixture.css')))}else if(request.url==='/images/film-fund/crew-on-set.webp'){response.setHeader('Content-Type','image/webp');response.end(fs.readFileSync(path.join(root,'public/images/film-fund/crew-on-set.webp')))}else {response.setHeader('Content-Type','text/html');response.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;background:#11140f;color:white;font-family:Arial}main{max-width:1200px;margin:auto;padding:32px 20px}.fund-section-heading{margin-bottom:30px}.fund-hero-grid{display:grid;grid-template-columns:1fr 1fr;gap:36px;max-width:1200px;margin:auto}.fund-photo-wrap{position:relative;aspect-ratio:1.2;overflow:hidden}.fund-crew-image{object-fit:cover}.fund-prizes{margin-top:48px}@media(max-width:767px){.fund-hero-grid{grid-template-columns:1fr}.fund-photo-wrap{aspect-ratio:1.3}}</style><link rel="stylesheet" href="/fixture.css"><div id="root"></div><script src="/fixture.js"></script>')}});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const port=19358;process.env.DBC_CDP_URL=`http://localhost:${port}`;
- const chrome=spawn('/usr/bin/google-chrome',['--headless=new','--no-sandbox',`--remote-debugging-port=${port}`,`--user-data-dir=${directory}/chrome`,'about:blank'],{stdio:'ignore'});
+ const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: `${directory}/chrome`, binary: '/usr/bin/google-chrome', debuggingPort: port })).chrome;
  let client;try{
   for(let attempt=0;attempt<100;attempt++){try{await fetch(`${process.env.DBC_CDP_URL}/json/version`);break}catch{await wait(100)}}
   client=await connect('about:blank');await client.cmd('Page.enable');await client.cmd('Runtime.enable');

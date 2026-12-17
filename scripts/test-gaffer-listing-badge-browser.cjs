@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -5,7 +6,7 @@ const path = require("node:path");
 const http = require("node:http");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
-const { spawn, execFileSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 const source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
@@ -67,11 +68,11 @@ createRoot(document.getElementById("root")).render(<GafferFocusProvider><Control
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-gaffer-listing-badge-"));
   const attachedBrowser = !!process.env.DBC_CDP_URL;
-  const chrome = attachedBrowser ? null : spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${process.env.CHROME_DEBUG_PORT || "0"}`, `--user-data-dir=${profile}`], { stdio: "ignore", detached: process.platform !== "win32" });
+  const chrome = attachedBrowser ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: process.env.CHROME_DEBUG_PORT || "0" })).chrome;
   let client;
   try {
     let port = process.env.CHROME_DEBUG_PORT || (attachedBrowser ? new URL(process.env.DBC_CDP_URL).port : undefined);
-    for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "headless browser starts");
     if (!attachedBrowser) process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect();

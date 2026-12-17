@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const helper = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
@@ -122,11 +122,11 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const profile = path.join(directory,'chrome');
-  const chrome = spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;
   let browser;
   try {
     for(let attempt=0;attempt<100&&!fs.existsSync(path.join(profile,'DevToolsActivePort'));attempt++) await wait(100);
-    process.env.DBC_CDP_URL='http://127.0.0.1:'+fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];
+    process.env.DBC_CDP_URL='http://127.0.0.1:'+global.__dbcLaunch0.port;
     browser=await connect(); await browser.cmd('Page.enable'); await browser.cmd('Runtime.enable');
     async function until(expression){for(let attempt=0;attempt<100;attempt++){if(await browser.evaluate(expression))return;await wait(50)}throw Error('Timed out: '+expression+'; error: '+await browser.evaluate('window.fixtureError || document.body.innerText')+'; pickers: '+JSON.stringify(await browser.evaluate(`[...document.querySelectorAll('[role=combobox]')].map(button=>({id:button.id,disabled:button.disabled,expanded:button.getAttribute('aria-expanded')}))`)))}
     async function select(index,time){await browser.evaluate(`(()=>{const picker=document.querySelectorAll('[role=combobox]')[${index}];if(!picker)throw new Error('No time picker at index ${index}; visible pickers: '+document.querySelectorAll('[role=combobox]').length);picker.click()})()`);await until(`!!document.querySelector('[role=listbox]')`);await browser.evaluate(`(()=>{const option=[...document.querySelectorAll('[role=option]')].find(node=>node.textContent==='${time}');if(!option)throw new Error('No time option ${time}; available: '+[...document.querySelectorAll('[role=option]')].map(node=>node.textContent).join(','));option.click()})()`)}
