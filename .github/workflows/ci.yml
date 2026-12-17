@@ -137,6 +137,10 @@ jobs:
           npm run test:revenue-reconciliation
       - name: Verify admin message notification grouping
         run: node scripts/test-admin-notification-grouping.cjs
+      - name: Install PDF test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Verify return settlement outcome messaging
         run: |
           node scripts/test-return-outcome-summary.cjs
