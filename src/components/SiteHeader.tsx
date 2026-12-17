@@ -224,7 +224,7 @@ export function SiteHeader({ checkoutProgress }: { checkoutProgress?: ReactNode 
   // visually clear on both desktop and mobile.
   if (pathname === "/checkout") {
     return (
-      <header data-testid="checkout-site-header" className="contents lg:sticky lg:top-0 lg:z-40 lg:block lg:bg-[#060608]">
+      <header data-testid="checkout-site-header" className="contents bg-[#060608] lg:sticky lg:top-0 lg:z-40 lg:block">
         <div className="contents lg:mx-auto lg:block lg:w-[90%] lg:max-w-[94rem] lg:px-6">
           <div className="sticky top-0 z-40 flex min-h-11 items-center justify-center border-b border-white/[.08] bg-[#060608] sm:min-h-12 lg:static lg:justify-between lg:bg-transparent">
             <Link href="/" aria-label="DB Cinema Rentals home" data-testid="checkout-brand" className="inline-flex min-h-11 items-center gap-2.5 rounded-lg px-2 text-[#f0c797] transition-colors hover:text-[#ffe0bb] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-100">
