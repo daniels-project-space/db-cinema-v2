@@ -66,10 +66,10 @@ async function main() {
   const siteRoot=path.join(workspace,'site');
   fs.cpSync(root,siteRoot,{recursive:true,filter:source=>!['node_modules','.next','.git','graphify-out'].includes(path.basename(source))});
   fs.symlinkSync(path.join(root,'node_modules'),path.join(siteRoot,'node_modules'),'dir');
-  const nextConfig=path.join(siteRoot,'next.config.ts'),originalConfig=fs.readFileSync(nextConfig,'utf8');
-  const localConfig=originalConfig.replace("connect-src 'self' https: wss:",`connect-src 'self' https: wss: ${match[0]} ws://127.0.0.1:${match[1]}`);
-  assert.notEqual(localConfig,originalConfig,'Only the disposable site copy permits the local test backend');
-  fs.writeFileSync(nextConfig,localConfig);
+  const headersPath=path.join(siteRoot,'shared/securityHeaders.cjs'),originalHeaders=fs.readFileSync(headersPath,'utf8');
+  const localHeaders=originalHeaders.replace("connect-src 'self' https: wss:",`connect-src 'self' https: wss: ${match[0]} ws://127.0.0.1:${match[1]}`);
+  assert.notEqual(localHeaders,originalHeaders,'Only the disposable site copy permits the local test backend');
+  fs.writeFileSync(headersPath,localHeaders);
   const build = spawn(path.join(root,'node_modules/.bin/next'), ['build','--webpack'], {cwd:siteRoot,env:siteEnv,stdio:'inherit'});
   const buildCode = await new Promise(resolve => build.once('exit',resolve));
   assert.equal(buildCode,0,'The production app builds against the anonymous local backend');

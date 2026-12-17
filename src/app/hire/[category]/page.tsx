@@ -48,7 +48,7 @@ export default async function HireCategory({ params }: Props) {
         tips={c.tips}
         guide={c.guide}
         retryHref={retry}
-        initialRows={firstPage?.page ?? []}
+        initialRows={(firstPage?.page ?? []).map((row) => ({ slug: row.slug, title: row.title, category: row.category, image: null }))}
         cinemaCollection={<Suspense fallback={null}><CameraHireCinemaCollection /></Suspense>}
       />
     );
