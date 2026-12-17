@@ -51,49 +51,75 @@ function syncState(booking) {
     rmv2DeliveredRevision: 2,
   });
 
+  const providerResult = {
+    bookingId: booking._id,
+    sessionId: booking.diditSessionId,
+    status: "verified",
+    providerStatus: "Approved",
+    decisionAt: approvedAt,
+    poaPostcodes: [],
+    checks,
+    reconciliation: true,
+    requireApplied: true,
+    sweepGeneration: 7,
+    expectedManualDecisionAt: null,
+    expectedLateBlockedEventId: null,
+    expectedLateBlockedEventAt: null,
+  };
+  const withoutStamp = () => {
+    const copy = structuredClone(booking);
+    delete copy.diditReconciledAt;
+    return copy;
+  };
   async function reconcile(eventId, eventAt) {
-    const snapshot = diditFailureState(booking);
-    const saved = await bookings.setDiditResult.handler(ctx, {
-      bookingId: booking._id,
-      sessionId: booking.diditSessionId,
+    return bookings.setDiditResult.handler(ctx, {
+      ...providerResult,
       eventId,
       eventAt,
-      status: "verified",
-      providerStatus: "Approved",
-      decisionAt: approvedAt,
-      poaPostcodes: [],
-      checks,
-      reconciliation: true,
-      requireApplied: true,
-      sweepGeneration: 7,
       expectedEventId: booking.diditEventId,
       expectedEventAt: booking.diditEventAt,
-      expectedManualDecisionAt: null,
-      expectedLateBlockedEventId: null,
-      expectedLateBlockedEventAt: null,
     });
-    assert.equal(saved, true, "an unchanged hourly Didit read still records the provider fence");
-    assert.equal(await bookings.markDiditReconciled.handler(ctx, {
-      bookingId: booking._id,
-      sessionId: booking.diditSessionId,
-      attemptedAt: eventAt,
-      sweepGeneration: 7,
-      eventId,
-      eventAt,
-      readGeneration: booking.diditReadGeneration,
-      email: booking.guestEmail,
-      ownerAccountId: null,
-      manualDecisionAt: null,
-      stateSnapshot: snapshot,
-    }), true, "the sweep can advance after an unchanged provider read");
   }
 
   clock = now;
-  await reconcile("reconcile-hour-1", now);
+  const reads = [];
+  const originalQuery = db.query.bind(db);
+  db.query = (table) => { reads.push(table); return originalQuery(table); };
+  try {
+    const before = withoutStamp();
+    assert.equal(await reconcile("reconcile-hour-1", now), true, "an unchanged hourly Didit read still counts as applied");
+    assert.deepEqual(withoutStamp(), before, "an unchanged provider result leaves booking fields identical apart from the reconciled stamp");
+    assert.equal(booking.diditReconciledAt, now);
+  } finally { db.query = originalQuery; }
+  assert.equal(reads.includes("verification_archives"), false, "an unchanged sweep does not read the verification archive");
+  assert.equal(reads.includes("verification_documents"), false);
+  assert.equal(reads.includes("bookings"), false, "an unchanged sweep does not scan renter bookings");
+  assert.equal(reads.includes("admin_notifications"), false);
+  const stamped = booking.diditReconciledAt;
+  assert.equal(await bookings.setDiditResult.handler(ctx, {
+    ...providerResult, eventId: booking.diditEventId, eventAt: booking.diditEventAt,
+    expectedEventId: booking.diditEventId, expectedEventAt: booking.diditEventAt,
+  }), false, "replaying the stored event stays idempotent");
+  assert.equal(booking.diditReconciledAt, stamped, "same-event idempotency does not move the reconcile clock");
+  assert.equal(await bookings.setDiditResult.handler(ctx, {
+    ...providerResult, eventId: "stale-sweep", eventAt: now, sweepGeneration: 1,
+    expectedEventId: booking.diditEventId, expectedEventAt: booking.diditEventAt,
+  }), false, "a stale sweep cannot stamp a newer run");
+  assert.equal(booking.diditReconciledAt, stamped);
+  const snapshot = diditFailureState(booking);
+  assert.equal(await bookings.markDiditReconciled.handler(ctx, {
+    bookingId: booking._id, sessionId: booking.diditSessionId, attemptedAt: now, sweepGeneration: 7,
+    eventId: "reconcile-hour-1", eventAt: now, readGeneration: booking.diditReadGeneration, email: booking.guestEmail,
+    ownerAccountId: null, manualDecisionAt: null, stateSnapshot: snapshot,
+  }), false, "the reconcile fence still requires the provider event that was actually stored");
+  assert.equal(booking.diditReconciledAt, stamped);
   clock = now + 60 * 60 * 1000;
-  await reconcile("reconcile-hour-2", clock);
-  assert.equal(booking.diditEventId, "reconcile-hour-2", "the Didit event fence still moves forward");
-  assert.equal(booking.verificationEvidenceRevision, 6, "each applied read keeps its evidence fence");
+  const beforeSecond = withoutStamp();
+  assert.equal(await reconcile("reconcile-hour-2", clock), true);
+  assert.deepEqual(withoutStamp(), beforeSecond);
+  assert.equal(booking.diditReconciledAt, clock);
+  assert.equal(booking.diditEventId, "webhook-approval", "an unchanged provider result does not move the event fence");
+  assert.equal(booking.verificationEvidenceRevision, 4, "an unchanged provider result does not move the evidence fence");
   assert.equal(booking.idVerifyStatus, "verified");
   assert.equal(booking.verificationUpdatedAt, approvedAt, "an unchanged provider read does not refresh the verification timestamp");
   assert.deepEqual(syncState(booking), { status: "delivered", revision: 2, dueAt: null }, "an unchanged hourly reconcile does not queue Rental Manager");
@@ -122,6 +148,24 @@ function syncState(booking) {
   assert.equal(booking.verificationUpdatedAt, declinedAt, "a real verification change records when it changed");
   assert.equal(booking.rmv2SyncStatus, "pending", "a real verification change still queues Rental Manager immediately");
   assert.equal(booking.rmv2Revision, 3);
+  assert.equal(booking.diditEventId, "provider-declined");
+  assert.equal(booking.verificationEvidenceRevision, 5, "a changed provider result still advances the evidence fence");
+  const declinedSnapshot = diditFailureState({ ...booking, verificationEvidenceRevision: 4 });
+  assert.equal(await bookings.markDiditReconciled.handler(ctx, {
+    bookingId: booking._id, sessionId: booking.diditSessionId, attemptedAt: declinedAt, sweepGeneration: 7,
+    eventId: "provider-declined", eventAt: declinedAt, readGeneration: booking.diditReadGeneration, email: booking.guestEmail,
+    ownerAccountId: null, manualDecisionAt: null, stateSnapshot: declinedSnapshot,
+  }), true, "the reconcile fence still advances after a result that was fully applied");
+  const revisionAfterDecline = booking.verificationEvidenceRevision;
+  assert.equal(await bookings.setDiditResult.handler(ctx, {
+    bookingId: booking._id, sessionId: booking.diditSessionId, eventId: "provider-declined", eventAt: declinedAt,
+    status: "rejected", providerStatus: "Declined", poaPostcodes: [],
+    checks: { identity: "rejected", selfie: "approved", address: "approved" },
+    reconciliation: true, requireApplied: true, sweepGeneration: 7,
+    expectedEventId: "provider-declined", expectedEventAt: declinedAt, expectedManualDecisionAt: null,
+    expectedLateBlockedEventId: null, expectedLateBlockedEventAt: null,
+  }), false, "replaying the applied event stays idempotent");
+  assert.equal(booking.verificationEvidenceRevision, revisionAfterDecline);
 
   const current = put("bookings", {
     status: "pending_verification",

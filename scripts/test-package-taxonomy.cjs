@@ -83,7 +83,7 @@ async function verifyExistingListingSync() {
   };
   try {
     const ctx = { db: h.db };
-    await syncFromRmv2.handler({ runMutation: async (_, { items }) => applyCatalog.handler(ctx, {
+    await syncFromRmv2.handler({ runQuery: async () => null, runMutation: async (_, { items }) => applyCatalog.handler(ctx, {
       fingerprint: 'fixture-before-taxonomy-fix',
       items: items.map((item) => ({ ...item, category: 'Packages', itemType: 'camera-body', specs: {} })),
     }) }, {});
@@ -95,7 +95,7 @@ async function verifyExistingListingSync() {
     const before = h.tables.get('listings').find((listing) => listing.hyggloProductId === source.productId);
     assert.equal(before.category, 'Packages');
     const identity = structuredClone({ id: before._id, slug: before.slug, title: before.title, components: before.components, pricing: before.pricing });
-    await syncFromRmv2.handler({ runMutation: async (_, args) => applyCatalog.handler(ctx, args) }, {});
+    await syncFromRmv2.handler({ runQuery: async () => null, runMutation: async (_, args) => applyCatalog.handler(ctx, args) }, {});
     const after = await h.db.get(identity.id);
     const afterShowcase = await bestSellers.handler(ctx, { homeShowcase: true, limit: 3 });
     assert.deepEqual(afterShowcase.map(listing => listing.title), ["Sony VENICE 6K", "Atlas Orion Anamorphic Set", "RED KOMODO-X 6K"]);
