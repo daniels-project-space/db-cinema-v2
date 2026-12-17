@@ -49,8 +49,9 @@ const evidence = { bookingId: booking._id, paymentIntentId: 'pi_original', sessi
   assert.equal(rev(), 5);
   assert.equal(jobs.filter(([, ref]) => ref === 'rmv2_webhook.push').length, 5);
   const stockLocked = put('bookings', { status: 'confirmed', activeDateStockTransferId: 'stock-transfer' });
-  const { queueRevenueEvidenceSync } = h.load('convex/lib/rentalRevenueSync.ts');
-  await queueRevenueEvidenceSync(ctx, stockLocked._id);
+  const { queueChangedRentalRevenue } = h.load('convex/lib/rentalRevenueSync.ts');
+  const outstandingRefund = put('rental_refunds', { bookingId: stockLocked._id, status: 'succeeded', amountPence: 2000 });
+  await queueChangedRentalRevenue(ctx, stockLocked._id, outstandingRefund._id, undefined);
   assert.equal(stockLocked.rmv2Revision, undefined);
   assert.equal(stockLocked.rmv2RevenueEvidencePending, true, 'An active stock transfer remains immutable');
   console.log('PASS payment and refund evidence updates queue one replay-safe sync across checkout, addition, delivery and refund paths');
