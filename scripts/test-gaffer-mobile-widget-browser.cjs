@@ -1212,7 +1212,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
         assert.equal(snapshot.id,'current-dates');
         assert.equal(snapshot.count,1);
         assert.equal(snapshot.href,'/account?rental=rentalA#chat');
-        assert.match(snapshot.text,/Booking confirmation is still pending[\s\S]*Sony FX3[\s\S]*2[–-]4 Jan 2030/);
+        assert.match(snapshot.text,/Booking confirmation is still pending[\s\S]*Sony FX3[\s\S]*2\s*[–-]\s*4 Jan 2030/);
         assert.match(snapshot.text,/Delivery\s+2 Jan · 11:00\s+Courier collection\s+4 Jan · Time to confirm/);
         assert.match(snapshot.history,/Past rental date update/);
         assert.doesNotMatch(snapshot.history,/Obsolete date copy/);

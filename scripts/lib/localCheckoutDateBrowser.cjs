@@ -24,6 +24,7 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
     await browser.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 });
     const layout = await browser.evaluate(`(async () => {
       await document.fonts.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const label = document.querySelector(${JSON.stringify(label)});
       const heading = document.querySelector(${JSON.stringify(anchor)});
       const amount = document.querySelector('[data-testid="checkout-due"]');
@@ -31,7 +32,8 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
       const checkoutContent = amount?.closest("main");
       const checkoutHeader = document.querySelector('[data-testid="checkout-site-header"]');
       const brandRow = checkoutHeader?.querySelector('[data-testid="checkout-brand"]')?.parentElement;
-      const header = [checkoutHeader, brandRow].find(element => element && getComputedStyle(element).position === "sticky");
+      const header = [checkoutHeader, brandRow].find(element => element?.getClientRects().length && getComputedStyle(element).position === "sticky");
+      const headerStyle = header && getComputedStyle(header);
       const selectors = ${JSON.stringify(controls)};
       const bounds = Object.fromEntries(selectors.map(selector => {
         const element = document.querySelector(selector);
@@ -48,8 +50,8 @@ async function checkLayout(browser, { origin, name, anchor, controls, label, wid
         amountFont: amount && getComputedStyle(amount).fontFamily,
         amountNumerals: amount && getComputedStyle(amount).fontVariantNumeric,
         cookiePanelFollowsCheckout: cookies && checkoutContent && cookies.getBoundingClientRect().top >= checkoutContent.getBoundingClientRect().bottom,
-        headerBackground: header && getComputedStyle(header).backgroundColor,
-        headerTop: header && getComputedStyle(header).top,
+        headerBackground: headerStyle?.backgroundColor,
+        headerTop: headerStyle?.top,
         fonts: Array.from(document.fonts).filter(face => face.status === "loaded").map(face => face.family),
       };
     })()`);
