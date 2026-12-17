@@ -384,7 +384,8 @@ const actionContext = {
   assert.equal(oldRecovery.reservation.state, "reserved", "duplicate or incomplete provider results never release credit");
   function recoveryEvidence(fixture, suffix, paymentStatus, status = "complete") {
     const metadata = { rentalDeliveryQuoteId: fixture.quote._id, bookingId: fixture.booking._id, purpose: "rental_delivery", cardDuePence: String(fixture.quote.cardDuePence), creditAppliedPence: String(fixture.quote.creditAppliedPence) };
-    return { id: `cs_test_admin_${suffix}`, mode: "payment", currency: "gbp", amount_total: fixture.quote.cardDuePence, status, payment_status: paymentStatus, payment_intent: `pi_admin_${suffix}`, metadata };
+    const stripeSuffix = suffix.replace(/-/g, "_");
+    return { id: `cs_test_admin_${stripeSuffix}`, mode: "payment", currency: "gbp", amount_total: fixture.quote.cardDuePence, status, payment_status: paymentStatus, payment_intent: `pi_admin_${stripeSuffix}`, metadata };
   }
   const openRecovery = makePendingQuote("open-unbound-response");
   openRecovery.quote.status = "creating_checkout"; openRecovery.quote.checkoutSessionId = undefined; openRecovery.quote.paymentUrl = undefined; openRecovery.quote.checkoutExpiresAt = Date.now() + 20 * 60 * 1000;
