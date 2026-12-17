@@ -62,23 +62,32 @@ try {
   const newListingPrice = websitePricing.applyWebsitePriceFactors(sourcePrice, newListingFactors);
   assert.equal(newListingPrice.daily, 49, "new listings begin 10% below the established renter-visible daily price, rounded up to whole pounds");
   assert.equal(sharedQuote(newListingPrice, 3).total, Math.ceil(sharedQuote(currentV9VisiblePrice, 3).total * 0.9), "new listings begin 10% below the established renter-visible 3-day total");
-  assert.equal(sharedQuote(newListingPrice, 7).total, Math.ceil(sharedQuote(currentV9VisiblePrice, 7).total * 0.7), "new listings begin 30% below the established renter-visible 7-day total");
-  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).total), [49, 130, 186, 446, 882], "daily, exact 3-day and exact 7-day reductions preserve existing 14/30-day tiers with whole-pound upward rounding");
-  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).perDay), [49, 43.33, 26.57, 31.86, 29.4], "per-day averages derive from the final rounded duration totals");
+  assert.equal(sharedQuote(newListingPrice, 7).total, sharedQuote({ daily: newListingPrice.daily }, 7).total, "the weekly total follows the single 30% duration discount on the updated daily price");
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).total), [49, 130, 241, 446, 882], "daily and 3-day reductions do not compound an extra weekly discount");
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(newListingPrice, days).perDay), [49, 43.33, 34.43, 31.86, 29.4], "per-day averages derive from the final rounded duration totals");
   const migrationFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, websitePricing.websitePriceFactors(sourcePrice), 9, currentV9VisiblePrice);
   const migratedPrice = websitePricing.applyWebsitePriceFactors(sourcePrice, migrationFactors);
-  assert.deepEqual(migratedPrice, { daily: 49, day3: 45, day3Total: 130, day7: 35, day7Total: 186, day14: 32, day30: 30 }, "a policy migration lowers the current daily price 10%, exact 3-day total 10%, and exact 7-day total 30%");
+  assert.deepEqual(migratedPrice, { daily: 49, day3: 45, day3Total: 130, day7: 35, day7Total: 241, day14: 32, day30: 30 }, "a policy migration lowers daily and exact 3-day prices while keeping the single weekly discount");
   assert.equal(sharedQuote(migratedPrice, 3).total, 130, "the migrated 3-day checkout total is 10% below the current visible 3-day total, rounded upward");
-  assert.equal(sharedQuote(migratedPrice, 7).total, 186, "the migrated 7-day checkout total is 30% below the current visible 7-day total, rounded upward");
-  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(migratedPrice, days).total), [49, 130, 186, 446, 882], "migration applies the approved reductions and preserves 14/30-day tiers");
+  assert.equal(sharedQuote(migratedPrice, 7).total, 241, "the migrated 7-day total applies the weekly discount once to the updated daily price");
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(migratedPrice, days).total), [49, 130, 241, 446, 882], "migration applies the requested prices and preserves 14/30-day tiers");
   assert.equal(sharedQuote(migratedPrice, 1).next.total, 130, "the daily quote's 3-day upsell uses the independently migrated total");
   assert.equal(sharedQuote(migratedPrice, 3).next.total, sharedQuote(migratedPrice, 7).total, "the 3-day quote's weekly upsell uses the exact migrated 7-day total");
+  const currentV10VisiblePrice = { daily: 49, day3: 45, day3Total: 130, day7: 35, day7Total: 186, day14: 32, day30: 30 };
+  const v10Factors = websitePricing.websitePriceFactorsForPolicy(
+    sourcePrice,
+    migrationFactors,
+    10,
+    currentV10VisiblePrice,
+  );
+  const repairedV10Price = websitePricing.applyWebsitePriceFactors(sourcePrice, v10Factors);
+  assert.deepEqual([1, 3, 7, 14, 30].map(days => sharedQuote(repairedV10Price, days).total), [49, 130, 241, 446, 882], "the v10 repair fixes only the compounded weekly total and does not reduce daily or 3-day prices again");
   const savedIndependent3DayFactors = { daily: 1.25, day3Total: 1.5 };
   const migratedWithoutVisibleBaseline = websitePricing.applyWebsitePriceFactors(
     { daily: 40 },
     websitePricing.websitePriceFactorsForPolicy({ daily: 40 }, savedIndependent3DayFactors, 9),
   );
-  assert.deepEqual(migratedWithoutVisibleBaseline, { daily: 45, day3: 41, day3Total: 146, day7: 32, day7Total: 172, day14: 30, day30: 27 }, "migration without stored visible prices preserves saved independent 3-day and 7-day totals before applying their reductions");
+  assert.deepEqual(migratedWithoutVisibleBaseline, { daily: 45, day3: 41, day3Total: 146, day7: 32, day7Total: 221, day14: 30, day30: 27 }, "migration without stored visible prices preserves the 3-day quote and derives one weekly discount from the migrated daily rate");
   const stableFactors = websitePricing.websitePriceFactorsForPolicy(sourcePrice, migrationFactors, websitePricing.WEBSITE_PRICE_POLICY_VERSION, migratedPrice);
   assert.deepEqual(websitePricing.applyWebsitePriceFactors(sourcePrice, stableFactors), migratedPrice, "subsequent catalogue syncs do not compound the approved price reductions");
   const gearCard = fs.readFileSync("src/components/GearCard.tsx", "utf8");

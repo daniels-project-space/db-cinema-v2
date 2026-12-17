@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const harness = require('./lib/rentalTestHarness.cjs');
 let delivered = true;
-harness.setMock('./lib/mailer', { sendMail: async () => delivered });
+harness.setMock('./lib/mailer', { sendMail: async () => delivered, OWNER_EMAIL: () => 'owner@example.invalid', sendBusinessMailTracked: async () => ({ sent: false, ambiguous: false }) });
 process.env.TELEGRAM_BOT_TOKEN = 'fixture-token';
 process.env.TELEGRAM_ADMIN_CHAT_ID = 'fixture-chat';
 const messages = [];
@@ -9,7 +9,7 @@ global.fetch = async (_url, options) => { messages.push(JSON.parse(options.body)
 const notify = harness.load('convex/notify.ts');
 const { rentalReminderDates } = harness.load('shared/rentalReminderDates.ts');
 const body = 'Can I rent <camera> & lens?';
-const ctx = { runMutation: async () => {} };
+const ctx = { runMutation: async () => {}, runAction: async () => ({ status: 'accepted', providerMessageId: 'gmail-fixture' }) };
 
 (async () => {
   await notify.contactAlert.handler(ctx, { name: 'A & B', email: 'renter@example.invalid', message: body });
