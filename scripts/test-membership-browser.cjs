@@ -665,7 +665,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let transitionItems=transitionGear.map((g,n)=>({...bigWeekdayItem,key:'tier-transition-'+n,listingId:g._id,title:g.title,slug:g.slug,heroImage:g.heroImage,deposit:g.depositAmount,end:new Date(weekdayEnd).toISOString().slice(0,10),days:1,total:100,perDay:100}));
   await c.evaluate(`localStorage.setItem('dbc_cart_v1',${JSON.stringify(JSON.stringify(transitionItems))});localStorage.removeItem('dbc_membership_selection_v1');true`);
   await navigate(root+'/cart');
-  await until(`document.querySelector('[data-testid="membership-upsell"]')?.textContent.includes('Studio MEMBERSHIP')&&!!document.querySelector('[data-testid="potential-membership-savings"]')`);
+  const tierKicker = '[data-testid="membership-upsell"] .membership-tier-kicker';
+  await until(`document.querySelector(${JSON.stringify(tierKicker)})?.textContent.trim()==='Studio membership'&&!!document.querySelector('[data-testid="potential-membership-savings"]')`);
   for(const expectedTier of ['pro','plus']){
     const previousHeight=await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').getBoundingClientRect().height`);
     // Observe the pending render before clicking: polling after a fast real
@@ -681,7 +682,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const offer=transitionQuote.recommendations.find(r=>r.netSaving>0);
     assert.equal(offer.tier,expectedTier);
     await until(`document.querySelector('[data-testid="potential-membership-savings"]')?.innerText===${JSON.stringify('£'+offer.netSaving.toFixed(2))}`);
-    assert.equal(await c.evaluate(`document.querySelector('[data-testid="membership-upsell"]').textContent.includes(${JSON.stringify(offer.name+' MEMBERSHIP')})`),true,'The lower plan and savings update together from the new quote');
+    const expectedKicker = offer.tier === 'plus' ? offer.name : offer.name + ' membership';
+    assert.equal(await c.evaluate(`document.querySelector(${JSON.stringify(tierKicker)}).textContent.trim()`),expectedKicker,'The lower plan and savings update together from the new quote');
   }
   // Compact checkout enrolment includes explicit recurring terms in the checkbox.
   // Below £100 there must be no unsolicited subscription offer.
