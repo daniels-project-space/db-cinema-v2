@@ -1180,8 +1180,9 @@ export const prepare = fencedInternalMutation({
     if (!r.adminLateTerms && extensionCardDuePence(r) === 0 && returnTime !== r.requestedReturnTime) throw Error("This return time needs the renter's agreement. Decline and ask for a new request.");
     if (reason.trim().length < 5 || reason.length > 500) throw Error("Record an approval reason.");
     const b = await ctx.db.get(r.bookingId);
+    if (!b) throw Error("Rental not found.");
     await mutableRental(ctx, b);
-    if (b?.depositHoldAmount && ((b.depositHoldExpiresAt ?? 0) <= Date.now() + 25 * 3600000 || ["starting", "requires_action", "failed"].includes(b.depositHoldRenewalStatus ?? ""))) throw Error("Renew or resolve the existing security hold before approving an extension.");
+    if (b.depositHoldAmount && ((b.depositHoldExpiresAt ?? 0) <= Date.now() + 25 * 3600000 || ["starting", "requires_action", "failed"].includes(b.depositHoldRenewalStatus ?? ""))) throw Error("Renew or resolve the existing security hold before approving an extension.");
     if (!r.baseLines || r.baseLines !== baseLines(b)) throw Error("The rental changed. Decline this request and ask for a new quote.");
     let q: { items: any[] };
     if (r.adminLateTerms) {

@@ -121,6 +121,7 @@ async function checkOwnerAlertLifecycle() {
   const now = Date.now();
   const jobs = [];
   const ctx = { db, scheduler: { runAfter: async (delay, reference, args) => jobs.push({ delay, reference, args }) } };
+  put("normalized_account_email_migrations", { key: "accounts-v1", complete: true });
   const ordinaryDevice = put("admin_push_subscriptions", { enabled: true, updatedAt: now });
   const handoffOnlyDevice = put("admin_push_subscriptions", { enabled: true, updatedAt: now, renterMessages: false });
   const alertsFor = thread => (tables.get("admin_notifications") ?? []).filter(row => row.emailThreadId === thread._id);
@@ -130,7 +131,8 @@ async function checkOwnerAlertLifecycle() {
 
   async function linkedEmail(text) {
     number++;
-    const account = put("accounts", { email: `linked-${number}@example.invalid`, emailVerifiedAt: now - 1000 });
+    const email = `linked-${number}@example.invalid`;
+    const account = put("accounts", { email, normalizedEmail: email, emailVerifiedAt: now - 1000 });
     const thread = put("email_threads", { accountId: account._id, email: account.email, verifiedRenterEmail: account.email, replyKey: number.toString(16).padStart(24, "0"), subject: "Rental support", status: "open", unreadOwner: 0 });
     const args = { secret, providerId: `fixture-email-${number}`, references: [], from: account.email, to: "support@example.invalid", subject: "Rental support", text, replyThreadId: thread._id, replyCapabilityKey: thread.replyKey };
     const inbound = await inbox.ingest.handler(ctx, args);
