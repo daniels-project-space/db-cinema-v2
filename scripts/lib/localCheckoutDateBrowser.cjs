@@ -570,6 +570,12 @@ globalThis.fetch = async (input, init) => {
             let target;
             const readTarget = scroll => browser.evaluate(`(async () => {
                 await document.fonts.ready;
+                const openList = document.querySelector('[role="listbox"]');
+                if (openList) {
+                  document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+                  const pay = document.querySelector('[data-testid="checkout-pay-button"]');
+                  return { dismissedOpenList: true, fullyVisible: false, unobstructed: false, width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, buttonEnabled: pay?.disabled === false, hit: 'open-listbox', itemCount: document.querySelectorAll('[data-testid="checkout-summary-item"]').length };
+                }
                 const element = document.querySelector('[data-testid="${testId}"]');
                 if (${scroll}) {
                   element.scrollIntoView({ block: "center", behavior: "instant" });
