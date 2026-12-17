@@ -30,7 +30,7 @@ No production partial marketing/financial activation before corresponding wiring
 
 ## Staging evidence · 1 October 2026, 15:40 UTC
 
-- Convex functions verified on `deafening-stoat-340`, the isolated rental checkout development deployment. Public backend/alias unchanged.
+- Convex functions verified on `honorable-pika-911`, the isolated rental checkout development deployment. Public backend/alias unchanged.
 - Real Stripe sandbox hosted checkout collected £72 in GBP in one subscription checkout: £53 rental + £19 Starter fee; upfront security charge £0, separate £50 manual card hold held. Adaptive currency conversion disabled to prevent an unexpected FX uplift.
 - Account received exactly £44.70 (£24.70 monthly grant + £20 one-time bonus), active Starter entitlement and paid-through date. Repeating finalize left credit unchanged.
 - Owner cancellation refunded £53 only. Separate membership credit note refunded £19; reconciliation revoked the £44.70 credit. Test subscription cancelled, £50 hold cancelled without capture. Original staging checkout flag restored.

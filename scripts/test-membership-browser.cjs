@@ -64,7 +64,7 @@ const {RENTAL_DRAFT_RELEASE_READY}=require("./lib/rentalTestHarness.cjs").load("
 // Shared staging still reports the previous v2 cap. Checkout must refuse it
 // until the scaled v3 backend and its reviewed agreement ship together.
 const STAGED_UNRELEASED_POLICY="2026-11-immediate-claim-v2";
-const isStagedUnreleasedPolicy=version=>version===STAGED_UNRELEASED_POLICY && (process.env.DBC_CONVEX_URL||'').includes('deafening-stoat-340.convex.cloud');
+const isStagedUnreleasedPolicy=version=>version===STAGED_UNRELEASED_POLICY && (process.env.DBC_CONVEX_URL||'').includes('honorable-pika-911.convex.cloud');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
   const convexUrl = resolveConvexTestTarget(process.env);
