@@ -1,6 +1,6 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path'), esbuild = require('esbuild'), postcss = require('postcss');
-const { spawn } = require('node:child_process');
 const root = path.resolve(__dirname, '..'), directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-guest-handoff-'));
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
@@ -13,8 +13,8 @@ async function main() {
   const css=await postcss([require('@tailwindcss/postcss')()]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
   server = http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css)}res.setHeader('content-type','text/html');res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;background:#101113;color:white;font:14px Arial"><div id="root"></div><script>window.calls=[];window.addEventListener("dbc:open-renter-notifications",()=>window.opened=true)</script><script src="/bundle.js"></script>')});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const profile=path.join(directory,'chrome');chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
-  let port;for(let i=0;i<100;i++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0];break}catch{await sleep(100)}}
+  const profile=path.join(directory,'chrome');chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;
+  let port;for(let i=0;i<100;i++){try{port=global.__dbcLaunch0.port;break}catch{await sleep(100)}}
   assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');
   await browser.cmd('Page.addScriptToEvaluateOnNewDocument',{source:`localStorage.setItem('dbc_guest_chat_handoff_v1',JSON.stringify({requestId:'guest_1234567890123456',transcript:'Guest: My question\\n'+Array.from({length:30},(_,index)=>'Message '+index).join('\\n')}))`});
   await browser.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:640,deviceScaleFactor:1,mobile:true});

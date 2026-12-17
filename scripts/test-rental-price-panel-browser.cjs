@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 const esbuild = require('esbuild');
 const postcss = require('postcss');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
@@ -19,11 +19,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const css=await postcss([require('@tailwindcss/postcss')()]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
   const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css)}res.setHeader('content-type','text/html');res.end(`<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:8px;background:#101113;color:white;font:14px Arial"><div id="root"></div><script>window.update=()=>{};window.calls=[];window.allowConfirm=false;window.confirm=(message)=>{window.confirmText=message;return window.allowConfirm};window.historyData={results:[{id:'refund-1',status:'refund_review',delta:10,createdAt:1000},{id:'refund-2',status:'refund_pending',delta:20,createdAt:2000},{id:'payment-review',status:'payment_review',delta:40,createdAt:4000}],status:'CanLoadMore'};window.older=[{id:'refund-old',status:'refund_review',delta:30,createdAt:3000}];window.rows=[{id:'proposal-1',status:'awaiting_acceptance',currentTotal:100,newTotal:125,delta:25}]</script><script src="/bundle.js"></script>`)});
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-price-panel-'));
-  const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;
   let client;
   try{
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;
-    for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}
+    for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}
     assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:true});await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('[aria-label="Rental price"]')`);attempt++)await wait(50);
     const layout=await client.evaluate(`(()=>{const panel=document.querySelector('[aria-label="Rental price"]'),button=panel.querySelector('button');return{width:document.documentElement.scrollWidth,card:panel.getBoundingClientRect().toJSON(),buttonHeight:button.getBoundingClientRect().height,text:panel.innerText}})()`);

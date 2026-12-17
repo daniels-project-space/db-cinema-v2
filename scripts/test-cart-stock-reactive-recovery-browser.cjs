@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient')) + ';return connect;')(require);
@@ -19,7 +19,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   }}]});
   const server=http.createServer((request,response)=>{if(request.url==='/bundle.js'){response.setHeader('content-type','text/javascript');return response.end(result.outputFiles[0].text)}response.end(`<!doctype html><div id="root"></div><script>const row=ok=>({ok,available:ok?1:0,demanded:1});window.live={grouped:{item:row(false)},lines:[row(false)]};window.calls=[];window.refresh=args=>new Promise((resolve,reject)=>window.calls.push({args,resolve,reject}));window.resolve=(index,ok)=>window.calls[index].resolve({checkedAt:Date.now(),availability:{item:row(ok)},lines:[row(ok)]});window.update=ok=>window.setLive({grouped:{item:row(ok)},lines:[row(ok)]});window.markRefreshRequired=()=>window.setLive({grouped:{item:{...row(true),stockStatus:'refresh_required'}},lines:[{...row(true),stockStatus:'refresh_required'}]});</script><script src="/bundle.js"></script>`)});
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-stock-recovery-'));
-  const chrome=spawn(process.env.DBC_CHROME_BIN || '/usr/bin/google-chrome',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_BIN || '/usr/bin/google-chrome' })).chrome;
   const exited = new Promise(resolve => {
     chrome.once('exit', resolve);
     chrome.once('error', resolve);
@@ -27,7 +27,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   let browser;
   try {
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}assert(port);
+    let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}assert(port);
     process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     const until=async expression=>{for(let attempt=0;attempt<100;attempt++){if(await browser.evaluate(expression))return;await wait(50)}throw Error(`Timed out: ${expression}`)};
     await until('window.calls?.length===1');await browser.evaluate('window.resolve(0,false)');await until('window.stock?.ready && window.stock.lineAvailability?.[0]?.ok===false');

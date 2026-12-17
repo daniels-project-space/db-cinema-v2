@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), http = require('node:http'), esbuild = require('esbuild'), postcss = require('postcss');
 const { spawn, execFileSync } = require('node:child_process');
@@ -77,8 +78,8 @@ async function main() {
   const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
   const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
   const profile = path.join(workspace, 'browser-profile');
-  chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
-  let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; break; } catch { await sleep(100); } }
+  chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;
+  let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await sleep(100); } }
   assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; browser = await connect();
   await browser.cmd('Page.enable'); await browser.cmd('Runtime.enable'); await browser.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
   async function until(expression) { for (let attempt = 0; attempt < 160; attempt++) { if (await browser.evaluate(expression)) return; await sleep(100); } throw Error(`Browser timed out: ${expression}`); }

@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 /** Synthetic browser and local Convex authorization regression for renter/admin account separation. */
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -115,8 +116,8 @@ async function browserRoleCheck() {
       response.setHeader("content-type", "text/html"); response.end('<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + chatStyles + '<main id="root"></main><script>window.__mutationCalls=[];window.__actionCalls=[];window.__starCalls=[];window.__errors=[];window.__attachmentRequests=[];window.__attachmentResponses=[];window.__renterRequestOpen=null;window.addEventListener("dbc:open-renter-request",event=>window.__renterRequestOpen=event.detail);const nativeFetch=window.fetch.bind(window);window.fetch=async(url,options)=>{if(String(url).includes("/chat-attachment?")){window.__attachmentRequests.push(String(url));if(window.__holdAttachmentResponse){window.__attachmentRequested=true;await new Promise(resolve=>window.__releaseAttachmentResponse=resolve);window.__holdAttachmentResponse=false}const result=window.__attachmentResponses.shift()??200;if(result===200)return Response.json({ok:true});if(typeof result==="number")return new Response("Attachment unavailable.",{status:result});return Response.json(result.body,{status:result.status})}return nativeFetch(url,options)};window.addEventListener("error",e=>window.__errors.push(String(e.error||e.message)))</script><script src="/fixture.js"></script>');
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-    const profile = path.join(directory, "chrome"); browser = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
-    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    const profile = path.join(directory, "chrome"); browser = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
+    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Synthetic headless browser starts"); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     const helper = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
     const connect = new Function("require", helper.slice(0, helper.indexOf("const { ConvexHttpClient }")) + ";return connect;")(require);

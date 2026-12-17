@@ -1,10 +1,10 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
@@ -113,7 +113,7 @@ async function screenshot(browser, name) {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const cdpPort = await availablePort();
-  const chrome = spawn("/usr/bin/google-chrome", ["--headless=new", "--no-sandbox", `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${path.join(directory, "chrome")}`, "about:blank"], { stdio: "ignore", detached: true });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: path.join(directory, "chrome"), binary: "/usr/bin/google-chrome", debuggingPort: cdpPort })).chrome;
   process.env.DBC_CDP_URL = `http://localhost:${cdpPort}`;
   let browser;
   try {

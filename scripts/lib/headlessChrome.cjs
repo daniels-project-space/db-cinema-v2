@@ -6,8 +6,8 @@ const { spawn } = require("node:child_process");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function chromeBinary() {
-  const candidates = [process.env.DBC_CHROME_PATH, process.env.CHROME_BIN, process.env.DBC_CHROMIUM_PATH, "/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"].filter(Boolean);
-  return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+  const candidates = [process.env.DBC_CHROME_PATH, process.env.CHROME_BIN, process.env.DBC_CHROME_BIN, process.env.DBC_CHROMIUM_PATH, "/opt/google/chrome/chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"].filter(Boolean);
+  return candidates.find((candidate) => candidate !== "chromium" && fs.existsSync(candidate)) || candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
 }
 
 function launchErrorText(error) {
@@ -17,7 +17,7 @@ function launchErrorText(error) {
 async function stopChrome(chrome) {
   if (!chrome || chrome.exitCode !== null || chrome.signalCode) return;
   const exited = new Promise((resolve) => chrome.once("exit", resolve));
-  chrome.kill("SIGKILL");
+  try { process.kill(-chrome.pid, "SIGKILL"); } catch { chrome.kill("SIGKILL"); }
   await Promise.race([exited, wait(2000)]);
 }
 
@@ -46,15 +46,33 @@ async function readDevToolsPort(chrome, profile, deadlineMs) {
  * Each attempt gets its own profile. A slow or wedged start is killed and
  * retried once; a missing binary is not retried.
  */
-async function launchHeadlessChrome({ directory, binary, deadlineMs = 30000 } = {}) {
-  const ownedDirectory = !directory;
-  const root = directory || fs.mkdtempSync(path.join(os.tmpdir(), "dbc-chrome-"));
+async function launchHeadlessChrome({ directory, userDataDir, binary, deadlineMs = 30000, env, extraFlags = [], debuggingPort = 0 } = {}) {
+  const ownedDirectory = !directory && !userDataDir;
+  const root = directory || (!userDataDir ? fs.mkdtempSync(path.join(os.tmpdir(), "dbc-chrome-")) : null);
   const executable = binary || chromeBinary();
+  const debugFlag = debuggingPort === 0 || debuggingPort === "0" || debuggingPort == null
+    ? "--remote-debugging-port=0"
+    : `--remote-debugging-port=${debuggingPort}`;
+  const created = [];
   let last = { stderr: "", exitCode: null, signal: null };
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
+  function profileFor(attempt) {
+    if (attempt === 0 && userDataDir) {
+      fs.mkdirSync(userDataDir, { recursive: true });
+      return userDataDir;
+    }
+    if (root) {
       const profile = path.join(root, `profile-${attempt}`);
       fs.mkdirSync(profile, { recursive: true });
+      created.push(profile);
+      return profile;
+    }
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-chrome-retry-"));
+    created.push(profile);
+    return profile;
+  }
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const profile = profileFor(attempt);
       const chrome = spawn(executable, [
         "--headless=new",
         "--no-sandbox",
@@ -64,10 +82,11 @@ async function launchHeadlessChrome({ directory, binary, deadlineMs = 30000 } = 
         "--disable-extensions",
         "--no-first-run",
         "--no-default-browser-check",
-        "--remote-debugging-port=0",
+        debugFlag,
         `--user-data-dir=${profile}`,
+        ...extraFlags,
         "about:blank",
-      ], { stdio: ["ignore", "ignore", "pipe"] });
+      ], { detached: true, env, stdio: ["ignore", "ignore", "pipe"] });
       const ready = await readDevToolsPort(chrome, profile, deadlineMs);
       if (ready.spawnError && ready.spawnError.code === "ENOENT") {
         await stopChrome(chrome);
@@ -78,13 +97,13 @@ async function launchHeadlessChrome({ directory, binary, deadlineMs = 30000 } = 
           chrome,
           port: ready.port,
           profile,
-          directory: root,
+          directory: root || profile,
           async close() { await stopChrome(chrome); },
         };
       }
       last = ready;
       await stopChrome(chrome);
-      await fs.promises.rm(profile, { recursive: true, force: true });
+      if (created.includes(profile)) await fs.promises.rm(profile, { recursive: true, force: true });
     }
   } catch (error) {
     if (ownedDirectory) await fs.promises.rm(root, { recursive: true, force: true });

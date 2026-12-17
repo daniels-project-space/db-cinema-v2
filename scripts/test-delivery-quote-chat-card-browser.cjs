@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const source = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");
@@ -40,12 +40,12 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     response.end(`<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:8px;background:#141616;color:#eee;font:14px Arial"><div id="root"></div><script>window.actions=[];const params=new URLSearchParams(location.search),checkout=params.has('checkout'),expireSoon=params.has('expire'),deliveryLegs=params.has('collection')?'collection_only':params.has('roundtrip')?'round_trip':'one_way';window.quote={id:'fixture-quote',status:checkout?'checkout_open':'awaiting_acceptance',expiresAt:Date.now()+60000,checkoutExpiresAt:checkout?Date.now()+(expireSoon?250:60000):undefined,hasPaymentSession:checkout,useAccountCredit:params.has('credit'),deliveryLegs,amountPence:2500,deliveryAddress:'Trafalgar Square, London',discountPence:500,isStudioBenefit:false,termsText:deliveryLegs==='one_way'?'Return outside Waterstones bookstore in Trafalgar Square.':deliveryLegs==='collection_only'?'Courier collection from your existing delivery address at the agreed return time.':'Courier collection at the agreed return time.',items:[{title:'Sony FX3 camera',qty:1,start:Date.parse('2030-01-02T12:00:00Z'),end:Date.parse('2030-01-04T12:00:00Z'),imageSources:['/fixture-camera.jpg']},{title:'Sony 24–70mm lens',qty:2,start:Date.parse('2030-01-03T12:00:00Z'),end:Date.parse('2030-01-05T12:00:00Z'),imageSources:['/fixture-lens.jpg']}]}</script><script src="/bundle.js"></script>`);
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-delivery-quote-card-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Headless Chrome exposes its local inspection port");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect();

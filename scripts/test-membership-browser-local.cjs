@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -76,7 +77,7 @@ async function main() {
   await client.mutation(makeFunctionReference('membership_browser_fixture:refresh'), {});
   website = spawn(path.join(root,'node_modules/.bin/next'),['start','--hostname','127.0.0.1','--port',String(sitePort)],{cwd:siteRoot,env:siteEnv,stdio:'ignore'});
   const profile=path.join(workspace,'chrome');
-  chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1',`--remote-debugging-port=${chromePort}`,`--user-data-dir=${profile}`,'about:blank'],{stdio:'ignore'});
+  chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome', debuggingPort: chromePort, extraFlags: ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1'] })).chrome;
   for (let attempt=0;attempt<120;attempt++) {
     try { if ((await fetch(`http://127.0.0.1:${sitePort}/cart`)).ok && (await fetch(`http://127.0.0.1:${chromePort}/json/version`)).ok) break; } catch {}
     if (attempt===119) throw Error('Isolated website and browser did not become ready');

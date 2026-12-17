@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -180,15 +181,7 @@ globalThis.fetch = async (input, init) => {
   // Keep the browser independent of the preceding sudo-run fixture on CI.
   const chromeHome = path.join(workspace, "checkout-chrome-home");
   fs.mkdirSync(chromeHome, { recursive: true, mode: 0o700 });
-  const chrome = spawn(chromeExe, [
-    "--headless=new", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
-    "--disable-breakpad", "--disable-background-networking", "--remote-debugging-port=0",
-    "--user-data-dir=" + profile, "about:blank",
-  ], {
-    detached: true,
-    env: { ...process.env, HOME: chromeHome, XDG_CONFIG_HOME: chromeHome, XDG_CACHE_HOME: chromeHome },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: chromeExe, extraFlags: ["--disable-breakpad"], env: { ...process.env, HOME: chromeHome, XDG_CONFIG_HOME: chromeHome, XDG_CACHE_HOME: chromeHome } })).chrome;
   let chromeOutput = "";
   let chromeError;
   chrome.stderr.on("data", chunk => { chromeOutput = (chromeOutput + chunk).slice(-6000); });
@@ -216,7 +209,7 @@ globalThis.fetch = async (input, init) => {
       assertChromeRunning();
       return fs.existsSync(portFile);
     }, "Chromium did not create its DevTools listener");
-    process.env.DBC_CDP_URL = "http://127.0.0.1:" + fs.readFileSync(portFile, "utf8").split("\n")[0];
+    process.env.DBC_CDP_URL = "http://127.0.0.1:" + global.__dbcLaunch0.port;
     const origin = new URL(base).origin;
     await prepareBrowser(origin);
     const day = value => new Date(value).toISOString().slice(0, 10);

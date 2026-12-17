@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 
 const root = path.resolve(__dirname, "..");
 const inboxPath = path.join(root, "src/components/admin/RentalInbox.tsx");
@@ -44,11 +44,11 @@ const overlay=document.querySelector('#reviewOverlay'),dialog=document.querySele
   const server = http.createServer((_request, response) => { response.writeHead(200, { "Content-Type": "text/html" }); response.end(html); });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-inbox-runtime-shape-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Headless browser did not start");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     const membershipTest = fs.readFileSync(path.join(__dirname, "test-membership-browser.cjs"), "utf8");

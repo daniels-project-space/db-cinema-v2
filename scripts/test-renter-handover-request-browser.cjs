@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 
@@ -82,11 +82,11 @@ const entry = `
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const profile = fs.mkdtempSync(path.join(temp, "chrome-"));
   const attached = !!process.env.DBC_CDP_URL;
-  const chrome = attached ? null : spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  const chrome = attached ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     let port = attached ? new URL(process.env.DBC_CDP_URL).port : undefined;
-    for (let i=0; !port && i<100; i++) { try { port=fs.readFileSync(path.join(profile,"DevToolsActivePort"),"utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let i=0; !port && i<100; i++) { try { port=global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port,"Headless Chrome starts for the isolated renter fixture");
     if(!attached)process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;
     client=await connect(); await client.cmd("Page.enable");

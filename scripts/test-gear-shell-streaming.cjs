@@ -1,3 +1,4 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { existsSync, mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
@@ -74,10 +75,7 @@ async function run() {
   try {
     await until(() => serverOutput.includes("Ready in"), 10000, "The production server must start");
     const profile = join(fixture, "chrome");
-    chrome = spawn("/opt/google/chrome/chrome", [
-      "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0",
-      `--user-data-dir=${profile}`, "about:blank",
-    ], { stdio: "ignore" });
+    chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
     const devtools = join(profile, "DevToolsActivePort");
     await until(() => existsSync(devtools), 10000, "Chrome must start");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${readFileSync(devtools, "utf8").split("\n")[0]}`;

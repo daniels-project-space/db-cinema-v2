@@ -1,10 +1,10 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const esbuild = require('esbuild');
-const { spawn } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-admin-notification-visual-'));
@@ -77,10 +77,10 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const profile = path.join(directory, 'chrome');
-  chrome = spawn(process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${profile}`], { stdio: 'ignore' });
+  chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome' })).chrome;
   let port;
   for (let attempt = 0; attempt < 100; attempt++) {
-    try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; break; }
+    try { port = global.__dbcLaunch0.port; break; }
     catch { await sleep(100); }
   }
   assert(port, 'Headless Chrome starts for the local UI fixture');

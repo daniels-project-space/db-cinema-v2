@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 
@@ -72,7 +72,7 @@ async function removeWithRetry(directory) {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const chromeDir = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-home-hero-chrome-"));
-  const chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${chromeDir}`, "about:blank"], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: chromeDir, binary: process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome" })).chrome;
   let browser;
   const navigateToFreshDocument = async url => {
     const previousTimeOrigin = await browser.evaluate("performance.timeOrigin");
@@ -87,7 +87,7 @@ async function removeWithRetry(directory) {
   try {
     let port;
     for (let attempt = 0; attempt < 100; attempt++) {
-      try { port = fs.readFileSync(path.join(chromeDir, "DevToolsActivePort"), "utf8").split("\n")[0]; break; }
+      try { port = global.__dbcLaunch0.port; break; }
       catch { await delay(100); }
     }
     assert(port, "Chrome starts for the local home hero layout fixture");

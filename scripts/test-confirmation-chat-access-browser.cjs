@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const esbuild = require('esbuild');
 const h = require('./lib/rentalTestHarness.cjs');
@@ -116,12 +116,12 @@ context.runQuery = (ref, args) => {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-confirm-chat-'));
   const chromePath = process.env.CHROME_BIN || (fs.existsSync('/opt/google/chrome/chrome') ? '/opt/google/chrome/chrome' : 'google-chrome');
-  const chrome = spawn(chromePath, ['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${directory}`], {stdio:'ignore'});
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: directory, binary: chromePath })).chrome;
   let client;
   try {
     let port;
     for (let attempt = 0; attempt < 100; attempt++) {
-      try { port = fs.readFileSync(path.join(directory, 'DevToolsActivePort'), 'utf8').split('\n')[0]; break; }
+      try { port = global.__dbcLaunch0.port; break; }
       catch { await wait(100); }
     }
     assert(port);

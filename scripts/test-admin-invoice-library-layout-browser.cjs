@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
@@ -74,13 +74,13 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:12px;background:#101113;color:#eee;font:14px Arial"><main id="host"><div id="root"></div></main><script src="/fixture.js"></script>');
   });
   const chromePath = process.env.DBC_CHROME_PATH || (fs.existsSync("/opt/google/chrome/chrome") ? "/opt/google/chrome/chrome" : "google-chrome");
-  const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${directory}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: directory, binary: chromePath })).chrome;
   let client;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let cdpPort;
     for (let attempt = 0; attempt < 100 && !cdpPort; attempt++) {
-      try { cdpPort = fs.readFileSync(path.join(directory, "DevToolsActivePort"), "utf8").split("\n")[0]; }
+      try { cdpPort = global.__dbcLaunch0.port; }
       catch { await wait(100); }
     }
     assert(cdpPort, "Headless Chrome started");

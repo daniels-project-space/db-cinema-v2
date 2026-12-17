@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const root = path.resolve(__dirname, "..");
@@ -99,11 +99,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   try {
     if (!process.env.DBC_CDP_URL) {
       const profile = path.join(directory, "chrome");
-      browser = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+      browser = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: "/opt/google/chrome/chrome" })).chrome;
       const portFile = path.join(profile, "DevToolsActivePort");
       for (let attempt = 0; attempt < 100 && !fs.existsSync(portFile); attempt++) await wait(100);
       if (!fs.existsSync(portFile)) throw Error("Temporary Chrome did not start");
-      process.env.DBC_CDP_URL = `http://127.0.0.1:${fs.readFileSync(portFile, "utf8").split("\n")[0]}`;
+      process.env.DBC_CDP_URL = `http://127.0.0.1:${global.__dbcLaunch0.port}`;
     }
     client = await connect("about:blank");
     await client.cmd("Page.enable");
