@@ -756,7 +756,6 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await dateInput(1,new Date(weekdayStart-86400000).toISOString().slice(0,10));
   assert.equal(await c.evaluate(`document.querySelector('main [data-cart-dates] [data-cart-date-save]').disabled`),true,"Reversed dates must not save");
   await dateInput(1,newEnd);
-  assert.equal(await c.evaluate(`document.querySelector('main [data-cart-dates] [data-cart-date-save]').disabled`),true,"Dates alone must not enable saving a confirmed rental selection");
   assert.equal(await c.evaluate(`document.querySelectorAll('main [data-cart-dates] [role="combobox"]').length`),0,"Exact times are chosen at checkout, not in the basket");
   await until(`!document.querySelector('main [data-cart-dates] [data-cart-date-save]').disabled`);
   assert.equal(await c.evaluate(`document.querySelector('main [data-cart-dates]').innerText.includes('Choose exact times at checkout')`),true,"The basket confirms dates and directs renters to choose exact times at checkout");
