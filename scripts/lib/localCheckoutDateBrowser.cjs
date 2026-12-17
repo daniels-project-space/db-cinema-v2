@@ -563,11 +563,17 @@ globalThis.fetch = async (input, init) => {
             let target;
             const readTarget = scroll => browser.evaluate(`(async () => {
                 await document.fonts.ready;
+                const pay = document.querySelector('[data-testid="checkout-pay-button"]');
+                const sample = (extra) => ({ ...extra, fullyVisible: false, unobstructed: false, width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, buttonEnabled: pay?.disabled === false, itemCount: document.querySelectorAll('[data-testid="checkout-summary-item"]').length });
                 const openList = document.querySelector('[role="listbox"]');
                 if (openList) {
                   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-                  const pay = document.querySelector('[data-testid="checkout-pay-button"]');
-                  return { dismissedOpenList: true, fullyVisible: false, unobstructed: false, width: innerWidth, height: innerHeight, scrollWidth: document.documentElement.scrollWidth, buttonEnabled: pay?.disabled === false, hit: 'open-listbox', itemCount: document.querySelectorAll('[data-testid="checkout-summary-item"]').length };
+                  return sample({ dismissedOpenList: true, hit: 'open-listbox' });
+                }
+                const openDrawer = document.querySelector('aside[aria-hidden="false"]');
+                if (openDrawer?.querySelector('h2')?.textContent?.includes('Your kit')) {
+                  openDrawer.querySelector('button[aria-label="Close"]')?.click();
+                  return sample({ dismissedDrawer: true, hit: 'open-drawer' });
                 }
                 const element = document.querySelector('[data-testid="${testId}"]');
                 if (${scroll}) {
@@ -578,6 +584,11 @@ globalThis.fetch = async (input, init) => {
                 const x = bounds.left + bounds.width / 2;
                 const y = bounds.top + bounds.height / 2;
                 const hit = document.elementFromPoint(x, y);
+                const dialog = hit?.closest('[role="dialog"], [aria-modal="true"]');
+                if (dialog && !element.contains(dialog)) {
+                  (dialog.querySelector('button[aria-label="Close"], button[aria-label="Cancel"], button') ?? dialog).click();
+                  return sample({ dismissedDialog: dialog.getAttribute('aria-label') || dialog.id || dialog.getAttribute('role'), hit: 'open-dialog' });
+                }
                 return {
                   x, y,
                   width: innerWidth,
@@ -585,8 +596,9 @@ globalThis.fetch = async (input, init) => {
                   scrollWidth: document.documentElement.scrollWidth,
                   buttonEnabled: document.querySelector('[data-testid="checkout-pay-button"]').disabled === false,
                   fullyVisible: bounds.width > 0 && bounds.height > 0 && bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.top >= 0 && bounds.bottom <= innerHeight,
-                  unobstructed: element.contains(hit),
+                  unobstructed: !!hit && element.contains(hit),
                   hit: hit?.closest('[data-testid]')?.dataset.testid ?? hit?.tagName,
+                  hitClass: typeof hit?.className === 'string' ? hit.className.slice(0, 180) : '',
                   bounds: bounds.toJSON(),
                   itemCount: document.querySelectorAll('[data-testid="checkout-summary-item"]').length,
                   visualViewport: visualViewport && { left: visualViewport.offsetLeft, top: visualViewport.offsetTop, scale: visualViewport.scale },
