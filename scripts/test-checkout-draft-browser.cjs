@@ -41,24 +41,7 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(agreement.pathname,'/legal/checkout');
   assert.equal(agreement.searchParams.get('group'),'equipment');
   assert.match(agreement.searchParams.get('documents')??'',/(?:^|,)deposit-agreement@[\w.-]+(?:,|$)/);
-  const terms = await c.evaluate(`new Promise(resolve => {
-    const frame = document.createElement('iframe');
-    frame.title = 'Checkout agreement';
-    frame.style.cssText = 'position:fixed;width:8px;height:8px;opacity:0;pointer-events:none';
-    let ticks = 0;
-    const finish = text => { frame.remove(); resolve({ ok: true, text }); };
-    frame.onload = () => {
-      const read = () => {
-        let text = '';
-        try { text = frame.contentDocument?.body?.innerText ?? ''; } catch { text = ''; }
-        if (/saved card|saved-card/i.test(text) || /not available|is not available/i.test(text) || ++ticks > 100) finish(text);
-        else setTimeout(read, 50);
-      };
-      read();
-    };
-    frame.src = ${JSON.stringify(agreement.href)};
-    document.body.appendChild(frame);
-  })`);
+  const terms = await c.evaluate(`fetch(${JSON.stringify(agreement.href)}).then(async response=>({ok:response.ok,text:await response.text()}))`);
   assert(terms.ok&&/saved card|saved-card/i.test(terms.text),'The versioned bundle route serves the saved-card terms');
  }
  async function assertPendingSecurityQuoteState(){

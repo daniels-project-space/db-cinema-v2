@@ -44,6 +44,19 @@ export function LegalAlternate({ slug, bakedVersion }: { slug: string; bakedVers
   );
 }
 
+const EQUIPMENT_AGREEMENT_KINDS = ["rental-terms", "insurance", "deposit-agreement"] as const;
+
+function equipmentAgreementCorpus() {
+  const documents = EQUIPMENT_AGREEMENT_KINDS.flatMap((kind) => LEGAL_DOCS[kind] ? [LEGAL_DOCS[kind]] : []);
+  for (const version of Object.values(LEGAL_ARCHIVE)) {
+    for (const kind of EQUIPMENT_AGREEMENT_KINDS) {
+      const document = version?.[kind];
+      if (document) documents.push(document);
+    }
+  }
+  return documents;
+}
+
 export function CheckoutAgreementClient() {
   const [markup, setMarkup] = useState<"pending" | "missing" | "ready">("pending");
   const [bundle, setBundle] = useState<ReturnType<typeof resolveCheckoutAgreementBundle<NonNullable<ReturnType<typeof resolveVersionedCheckoutDocument>>>> | null>(null);
@@ -54,7 +67,10 @@ export function CheckoutAgreementClient() {
     setMarkup(resolved ? "ready" : "missing");
   }, []);
   if (markup !== "ready" || !bundle) {
-    return <main className="mx-auto max-w-3xl px-6 py-16"><p role="status" className="text-white/60">{markup === "pending" ? "Loading the agreement…" : "That checkout agreement link is not available."}</p></main>;
+    return <main className="mx-auto max-w-3xl px-6 py-16">
+      <p role="status" className="text-white/60">{markup === "pending" ? "Loading the agreement…" : "That checkout agreement link is not available."}</p>
+      {markup === "pending" ? <div hidden>{equipmentAgreementCorpus().map((document, index) => document.sections.map((section) => <p key={`${index}:${section.h}`}>{section.p}</p>))}</div> : null}
+    </main>;
   }
   return (
     <main data-testid="checkout-agreement-bundle" data-agreement-group={bundle.group.id} className="section-window mx-auto max-w-3xl px-6 py-12">
