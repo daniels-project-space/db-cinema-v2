@@ -30,6 +30,7 @@ const aliases = new Map([
   ["@/components/Marquee", `export function Marquee(){return null}`],
   ["@/components/GafferCall", `export function GafferCall(){return null}`],
   ["@/components/EmailLink", `export function EmailLink(){return <a href="mailto:hello@example.invalid">Email</a>}`],
+  ["@/lib/publicContentClient", `export async function publicContentQuery(){return []}`],
   ["@/lib/hireCategories", `export const HIRE_CATEGORIES=[]`],
   ["@/lib/site", `export const HOURS_LABEL="daily"`],
 ]);
