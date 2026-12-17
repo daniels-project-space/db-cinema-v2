@@ -1,6 +1,7 @@
 // Synthetic browser exercise of the actual account page; no mail or real login.
-const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path');
-const {spawn}=require('node:child_process'),esbuild=require('esbuild');
+const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),path=require('node:path');
+const esbuild=require('esbuild');
+const {launchHeadlessChrome}=require('./lib/headlessChrome.cjs');
 const source=fs.readFileSync('scripts/test-membership-browser.cjs','utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+'\nreturn connect;')(require);
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -26,8 +27,8 @@ const delay=ms=>new Promise(r=>setTimeout(r,ms));
  const setupBundle=await esbuild.build({stdin:{contents:setupEntry,resolveDir:process.cwd(),loader:'jsx'},bundle:true,write:false,platform:'browser',format:'iife',plugins:[mocks]});
  let verificationVisits=0,accessVisits=0;
  const server=http.createServer((req,res)=>{if(req.url==='/setup-bundle.js'){res.setHeader('Content-Type','text/javascript');return res.end(setupBundle.outputFiles[0].text)}if(req.url.startsWith('/account/setup'))return res.end('<div id="root"></div><script>globalThis.fixtureSetup=true</script><script src="/setup-bundle.js"></script>');if(req.url==='/access-bundle.js'){res.setHeader('Content-Type','text/javascript');return res.end(accessBundle.outputFiles[0].text)}if(req.url.startsWith('/account/access')){accessVisits++;return res.end('<div id="root"></div><script src="/access-bundle.js"></script>')}if(req.url==='/bundle.js'){res.setHeader('Content-Type','text/javascript');return res.end(bundle.outputFiles[0].text)}if(req.url.startsWith('/account/verification/')){verificationVisits++;res.setHeader('Content-Type','text/html');return res.end('<p>Verification destination reached</p>')}res.end('<div id="root"></div><script src="/bundle.js"></script>')});await new Promise(r=>server.listen(0,'127.0.0.1',r));
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-signin-return-'));const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${dir}`,'about:blank'],{stdio:'ignore'});let client;
- try{let port;for(let n=0;n<100;n++){try{port=fs.readFileSync(path.join(dir,'DevToolsActivePort'),'utf8').split('\n')[0];break}catch{await delay(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');
+ const browser=await launchHeadlessChrome();const chrome=browser.chrome,dir=browser.directory;let client;
+ try{assert(browser.port,'Headless Chrome starts for the verification sign-in fixture');process.env.DBC_CDP_URL=`http://127.0.0.1:${browser.port}`;client=await connect();await client.cmd('Page.enable');
  const start=`http://127.0.0.1:${server.address().port}/account?rental=synthetic-booking&next=verification`;
  await client.cmd('Page.navigate',{url:start});await delay(1200);
  assert.equal(await client.evaluate(`document.querySelector('a[href^="/account/setup"]').getAttribute('href')`),'/account/setup?purpose=reset&next=verification&rental=synthetic-booking');

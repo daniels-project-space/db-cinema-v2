@@ -334,6 +334,7 @@ jobs:
               DBC_SUBSCRIBE_VISUAL_ONLY=1 node scripts/test-checkout-visual-browser.cjs
               ;;
             catalogue)
+              node scripts/test-headless-chrome-launcher.cjs
               node scripts/test-fx3-hire-browser.cjs
               node scripts/test-assembly-showcase-browser.cjs
               node scripts/test-catalog-revision-browser.cjs
