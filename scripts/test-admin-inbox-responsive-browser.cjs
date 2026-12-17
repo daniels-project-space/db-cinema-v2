@@ -253,6 +253,13 @@ const mocks = {
     client = await connect();
     await client.cmd("Page.enable");
     await client.cmd("Runtime.enable");
+    const reviewDialog = 'dialog[data-testid="admin-review-queue-dialog"]:modal';
+    const reviewDialogOpen = `!!document.querySelector(${JSON.stringify(reviewDialog)})`;
+    const pressReviewEscape = async () => {
+      await client.cmd("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await client.cmd("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      for (let attempt = 0; attempt < 30 && await client.evaluate(reviewDialogOpen); attempt++) await wait(30);
+    };
     const keyboardOnly = process.env.DBC_ADMIN_INBOX_KEYBOARD_ONLY === "1";
     if (keyboardOnly) await client.cmd("Page.addScriptToEvaluateOnNewDocument",{source:`
       const viewport=new EventTarget();
@@ -409,8 +416,8 @@ const mocks = {
         assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref==="adminNotifications.acknowledge").length`),0,'Opening the unresolved stock review does not dismiss the alert');
       }
       await client.cmd("Page.navigate",{url:`http://127.0.0.1:${server.address().port}/?review=1`});
-      for (let attempt=0;attempt<80&&!await client.evaluate('!!document.querySelector("[data-testid=admin-review-queue-dialog]")');attempt++) await wait(50);
-      assert.equal(await client.evaluate('document.activeElement?.dataset.testid'),"admin-review-queue-dialog","A dashboard-opened queue focuses its dialog");
+      for (let attempt=0;attempt<80&&!await client.evaluate(reviewDialogOpen);attempt++) await wait(50);
+      assert.equal(await client.evaluate(`document.activeElement?.closest(${JSON.stringify(reviewDialog)})?.dataset.testid`),"admin-review-queue-dialog","A dashboard-opened queue focuses inside its dialog");
       await client.evaluate(`document.querySelector('[aria-label="Close review queue"]').click()`);
       assert.equal(await client.evaluate('document.activeElement?.getAttribute("aria-haspopup")'),"dialog","Closing a dashboard-opened queue focuses the inbox trigger");
       console.log("PASS guest linking, Didit, return refunds and Manager sync alerts open exact controls at 320, 390, 768 and 1280px.");
@@ -646,12 +653,16 @@ const mocks = {
 
       await client.evaluate('document.querySelector("[aria-haspopup=dialog]").focus()');
       await client.evaluate('document.querySelector("[aria-haspopup=dialog]").click()');
-      for (let attempt = 0; attempt < 30 && !await client.evaluate('!!document.querySelector("[data-testid=admin-review-queue-dialog]")'); attempt++) await wait(30);
+      for (let attempt = 0; attempt < 30 && !await client.evaluate(reviewDialogOpen); attempt++) await wait(30);
       assert(await client.evaluate(`(() => {
         const nav = document.querySelector('[aria-label="Rental inbox navigation"]');
         const thread = document.querySelector('[data-testid="admin-email-thread-row"]');
-        thread?.focus();
-        return !!nav?.closest('[inert]') && document.activeElement !== thread;
+        const dialog = document.querySelector(${JSON.stringify(reviewDialog)});
+        const outside = [nav?.querySelector('button'), thread, document.querySelector('[aria-haspopup=dialog]')].filter(Boolean);
+        return !!dialog && outside.length > 0 && outside.every(control => {
+          control.focus();
+          return dialog.contains(document.activeElement);
+        });
       })()`), 'The review queue makes the underlying threads and controls inert');
       const queue = await client.evaluate(`(()=>{const dialog=document.querySelector('[data-testid="admin-review-queue-dialog"]'),box=dialog?.getBoundingClientRect();return {exists:!!dialog,text:dialog?.innerText||'',box:box&&{left:box.left,right:box.right,top:box.top,bottom:box.bottom},docWidth:document.documentElement.scrollWidth,expanded:document.querySelector('[aria-haspopup="dialog"]')?.getAttribute('aria-expanded')}})()`);
       assert(queue.exists, `${width}px review queue dialog opens`);
@@ -659,19 +670,19 @@ const mocks = {
       assert(queue.box.left >= 0 && queue.box.right <= width + 1 && queue.box.top >= 0 && queue.box.bottom <= height + 1, `${width}px review queue stays fully within the viewport`);
       assert.match(queue.text, /No current items need review/, `${width}px empty review queue reflects live empty state without old alert cards`);
       assert.equal(queue.expanded, "true");
-      assert.equal(await client.evaluate('document.activeElement?.getAttribute("data-testid")'), "admin-review-queue-dialog", `${width}px opening the queue moves keyboard focus into the dialog`);
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",modifiers:8,windowsVirtualKeyCode:9});
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",modifiers:8,windowsVirtualKeyCode:9});
-      assert.equal(await client.evaluate('document.activeElement?.getAttribute("aria-label")'), "Close review queue", `${width}px Shift+Tab from the dialog itself keeps focus inside`);
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-      assert.equal(await client.evaluate('document.activeElement?.getAttribute("aria-label")'), "Close review queue", `${width}px keyboard navigation reaches the queue close control`);
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-      assert.equal(await client.evaluate('document.activeElement?.getAttribute("aria-label")'), "Close review queue", `${width}px keyboard focus stays inside the single-action empty queue`);
+      assert.equal(await client.evaluate(`document.activeElement?.closest(${JSON.stringify(reviewDialog)})?.dataset.testid`), "admin-review-queue-dialog", `${width}px opening the queue moves keyboard focus into the dialog`);
+      // Native dialogs may cycle through browser chrome. No underlying page control can receive focus.
+      for (const modifiers of [8, 0, 0]) {
+        await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",modifiers,windowsVirtualKeyCode:9});
+        await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",modifiers,windowsVirtualKeyCode:9});
+        assert(await client.evaluate(`document.activeElement === document.body ||
+          document.querySelector(${JSON.stringify(reviewDialog)})?.contains(document.activeElement)`),
+        `${width}px modal keeps underlying page controls out of the keyboard focus order`);
+      }
+      await client.evaluate(`document.querySelector(${JSON.stringify(reviewDialog)}).querySelector('[aria-label="Close review queue"]').focus()`);
       const reviewScreenshot = await client.cmd("Page.captureScreenshot", { format: "png" });
       fs.writeFileSync(`/tmp/dbc-admin-inbox-react-${width}-review-queue.png`, Buffer.from(reviewScreenshot.data, "base64"));
-      await client.evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+      await pressReviewEscape();
       await wait(30);
       assert.equal(await client.evaluate('!!document.querySelector("[data-testid=admin-review-queue-dialog]")'), false, `${width}px Escape closes the review queue`);
       assert.equal(await client.evaluate('document.querySelector("[aria-haspopup=dialog]").getAttribute("aria-expanded")'), "false", `${width}px review queue restores its trigger state`);
@@ -681,14 +692,16 @@ const mocks = {
         const summary = await client.evaluate(`document.querySelector('[data-testid="admin-inbox-attention-summary"]')?.innerText || ""`);
         assert.match(summary, /Can I collect the kit at 10\?/,"Resolved Gaffer alerts include the renter’s question");
         assert.match(summary, /Yes\. Collection is scheduled for 10:00\./,"Resolved Gaffer alerts include the answer without opening the chat");
-        await client.evaluate(`window.__showResolvedAlert=false;document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`);
+        await client.evaluate(`window.__showResolvedAlert=false`);
+        await pressReviewEscape();
       }
       if (width === 390) {
         await client.evaluate(`window.__showRefundAlert=true;window.__mutationCalls=[];document.querySelector('[aria-haspopup="dialog"]').click()`);
         await client.evaluate(`document.querySelector('[aria-label="Open alert and mark as read: Unmatched Stripe refund"]').click()`);
         assert.match(await client.evaluate(`document.querySelector('[data-testid="admin-review-queue-dialog"] [data-testid="mock-refund-destination"]')?.innerText || ""`),/re_fixture pi_fixture/,"Opening an unmatched refund takes the admin to its references inside the queue");
         assert.equal(await client.evaluate(`window.__mutationCalls.filter(call=>call.ref==="adminNotifications.acknowledge"&&call.args.id==="fixture-refund-alert").length`),1,"Only the selected refund alert is marked read");
-        await client.evaluate(`window.__showRefundAlert=false;document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`);
+        await client.evaluate(`window.__showRefundAlert=false`);
+        await pressReviewEscape();
         await client.evaluate(`window.__showResolvedAlert=true;window.__groupAlert=true;window.__stallAlertAck="fixture-gaffer-resolved";const originalTimeout=window.setTimeout;window.__restoreAlertTimer=()=>{window.setTimeout=originalTimeout};window.setTimeout=(run,delay,...args)=>originalTimeout(run,delay===45000?100:delay,...args);document.querySelector('[aria-haspopup="dialog"]').click()`);
         await client.evaluate(`document.querySelector('[aria-label="Open alert and mark as read: Gaffer answered for Jordan"]').click()`);
         const notice = '[data-testid="admin-inbox-conversation-pane"] [data-testid="alert-open-status"]';
@@ -806,7 +819,8 @@ const mocks = {
         assert.equal(await client.evaluate('document.querySelectorAll("[data-testid=admin-email-thread-row]").length'),1,"The email directory remains mounted while triage is unavailable");
         await client.evaluate('window.__failInboundTriage=false;[...document.querySelectorAll("[data-testid=admin-review-queue-dialog] button")].find(button=>button.innerText==="Retry").click()');
         assert.match(await client.evaluate('document.querySelector("[data-testid=admin-review-queue-dialog]").innerText'),/Incoming emails to review/,"Retry restores the incoming review queue");
-        await client.evaluate(`window.__emptyTriagePage=true;document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`);
+        await client.evaluate(`window.__emptyTriagePage=true`);
+        await pressReviewEscape();
         await client.evaluate(`document.querySelector('[aria-haspopup="dialog"]').click()`);
         assert.match(await client.evaluate('document.querySelector("[data-testid=admin-review-queue-dialog]").innerText'), /Incoming emails to review/, "An empty page with a continuation remains reachable");
         await client.evaluate(`(()=>{const panel=[...document.querySelectorAll('details')].find(node=>node.querySelector('summary')?.innerText.includes('Incoming emails to review'));panel.open=true;window.__failLaterTriage=true;[...panel.querySelectorAll('button')].find(button=>button.innerText==="Next").click()})()`);
@@ -820,8 +834,8 @@ const mocks = {
           window.__stallSentTriage=true;
           window.__triageReadAttempts=[];
           window.__mutationCalls=[];
-          document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
         }`);
+        await pressReviewEscape();
         assert.equal(await client.evaluate('!!document.querySelector("[data-testid=admin-review-queue-dialog]")'),false);
         await client.evaluate(`{
           document.querySelector('[aria-haspopup="dialog"]').click();
@@ -844,17 +858,17 @@ const mocks = {
         assert.deepEqual(await client.evaluate(`[...new Set(window.__triageReadAttempts.map(read=>read.cursor))]`),['fixture-older']);
         assert.equal(await client.evaluate('window.__mutationCalls.length'),0,'No review, matching or email write occurs during recovery');
         await client.evaluate(`window.__restoreTriageTimer();window.__stallLaterTriage=0;window.__stallSentTriage=false`);
-        await client.evaluate(`window.__emptyTriagePage=false;window.__showGmailTriage=false;document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))`);
+        await client.evaluate(`window.__emptyTriagePage=false;window.__showGmailTriage=false`);
+        await pressReviewEscape();
         await client.evaluate(`document.querySelector('[aria-haspopup="dialog"]').click()`);
       }
       await client.evaluate(`document.querySelector('[aria-label="Close review queue"]').focus()`);
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",modifiers:8,windowsVirtualKeyCode:9});
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",modifiers:8,windowsVirtualKeyCode:9});
-      const lastControl = await client.evaluate("document.activeElement?.tagName");
-      assert.equal(lastControl, "SUMMARY", `${width}px reverse tabbing can reach the last collapsed panel`);
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-      await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
-      assert.equal(await client.evaluate('document.activeElement?.getAttribute("aria-label")'), "Close review queue", `${width}px tabbing forward from the last panel wraps to the first control`);
+      const emailSettingsFocused = `document.activeElement?.matches('details[aria-label="Email routing status"] > summary')`;
+      for (let attempt = 0; attempt < 30 && !await client.evaluate(emailSettingsFocused); attempt++) {
+        await client.cmd("Input.dispatchKeyEvent", {type:"keyDown",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+        await client.cmd("Input.dispatchKeyEvent", {type:"keyUp",key:"Tab",code:"Tab",windowsVirtualKeyCode:9});
+      }
+      assert(await client.evaluate(emailSettingsFocused), `${width}px the collapsed email settings are reachable by keyboard`);
       await client.evaluate(`document.querySelector('details[aria-label="Email routing status"] > summary').click()`);
       const reconnectPanel = await client.evaluate(`(()=>{const dialog=document.querySelector('[data-testid="admin-review-queue-dialog"]'),button=dialog.querySelector('[data-testid="gmail-reconnect-button"]');return {buttons:[...dialog.querySelectorAll('button')].map(button=>button.innerText.trim()).filter(text=>text.includes('Reconnect Gmail')),disabled:button?.disabled,notice:dialog.innerText.includes('Use the reconnect action above.')}})()`);
       assert.equal(reconnectPanel.buttons.length, 1, `${width}px sync recovery has one reconnect control, not a duplicate: ${JSON.stringify(reconnectPanel)}`);
@@ -865,7 +879,7 @@ const mocks = {
         const screenshot = await client.cmd("Page.captureScreenshot", { format: "png" });
         fs.writeFileSync(`/tmp/dbc-admin-inbox-react-${width}-sync-recovery.png`, Buffer.from(screenshot.data, "base64"));
       }
-      await client.evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+      await pressReviewEscape();
       await wait(30);
       if (width >= 1024) assert(emailRows.box.width > width * 0.4, `${width}px email reader keeps the main workspace dominant`);
 
@@ -900,7 +914,8 @@ const mocks = {
         };
         const resetSettings = async (browserState, receiver) => {
           gmailReceiverFixture = receiver;
-          await client.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));${browserState};document.querySelector('[aria-label="Message channels"] button:nth-child(2)').click()`);
+          await pressReviewEscape();
+          await client.evaluate(`${browserState};document.querySelector('[aria-label="Message channels"] button:nth-child(2)').click()`);
           await wait(35);
           await client.evaluate(`document.querySelector('[aria-label="Message channels"] button:last-child').click()`);
           await openSettings();
@@ -972,7 +987,7 @@ const mocks = {
         await resetSettings('window.__gmailInboundDisabled=false', false);
         await resetSettings('window.__gmailSyncError="Gmail API resource unavailable (404: mailbox profile). fixture-provider-detail"', false);
       }
-      await client.evaluate('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}))');
+      await pressReviewEscape();
       await wait(30);
       if (width === 390 || width === 1024 || width === 1280) {
         const screenshot = await client.cmd("Page.captureScreenshot", { format: "png" });

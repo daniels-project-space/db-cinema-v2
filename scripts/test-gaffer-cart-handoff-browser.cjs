@@ -79,7 +79,16 @@ harness.put('checkout_carts', { shareKey: undated, accountId: account._id, email
     process.env.DBC_CDP_URL = `http://127.0.0.1:${fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]}`;
     client = await connect(); await client.cmd('Page.enable');
     const base = `http://127.0.0.1:${server.address().port}`;
-    async function open(shareKey) { await client.cmd('Page.navigate', { url: `${base}/cart/quote/${shareKey}` }); for (let index = 0; index < 100 && !await client.evaluate(`!!document.body && document.body.innerText.includes('Your rental kit') && !document.body.innerText.includes('Checking your kit')`); index++) await wait(50); }
+    async function open(shareKey) {
+      const path = `/cart/quote/${shareKey}`;
+      const previousDocument = await client.evaluate('performance.timeOrigin');
+      await client.cmd('Page.navigate', { url: base + path });
+      for (let index = 0; index < 120; index++) {
+        if (await client.evaluate(`performance.timeOrigin !== ${previousDocument} && location.pathname === ${JSON.stringify(path)} && document.body?.innerText.includes('Your rental kit') && !document.body?.innerText.includes('Checking your kit')`)) return;
+        await wait(50);
+      }
+      assert.fail('The requested kit did not finish loading');
+    }
     if(process.env.DBC_EMAILED_QUOTE_BASKET_ONLY==='1'){
       await open(key);
       await client.cmd('Emulation.setDeviceMetricsOverride',{width:390,height:900,deviceScaleFactor:1,mobile:true});
