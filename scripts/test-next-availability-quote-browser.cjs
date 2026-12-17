@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
 const esbuild = require('esbuild');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient')) + ';return connect;')(require);
@@ -29,11 +29,11 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     response.setHeader('content-type','text/html');response.end(`<!doctype html><div id="root"></div><script>window.cart=[{key:'camera',listingId:'listing-camera',title:'Camera',start:'2030-11-04',end:'2030-11-05',pickupTime:'09:00',returnTime:'09:00',total:50,deposit:0},{key:'lens',listingId:'listing-lens',title:'Lens',start:'2030-11-04',end:'2030-11-05',pickupTime:'09:00',returnTime:'09:00',total:20,deposit:0}];window.stockFails=${JSON.stringify(request.url==='/error')};window.results=[${JSON.stringify(result)}]</script><script src="/bundle.js"></script>`);
   });
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-next-quote-'));
-  const chrome=spawn(process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH || '/opt/google/chrome/chrome' })).chrome;
   let browser;
   try {
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break;}catch{await wait(100);}}
+    let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break;}catch{await wait(100);}}
     assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;browser=await connect();await browser.cmd('Page.enable');await browser.cmd('Runtime.enable');
     await browser.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await browser.evaluate('!!document.querySelector("button")');attempt++)await wait(50);

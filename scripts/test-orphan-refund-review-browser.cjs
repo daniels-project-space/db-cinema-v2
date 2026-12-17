@@ -1,5 +1,6 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert=require('node:assert/strict'),fs=require('node:fs'),http=require('node:http'),os=require('node:os'),path=require('node:path');
-const {spawn}=require('node:child_process'),esbuild=require('esbuild'),postcss=require('postcss');
+const esbuild=require('esbuild'),postcss=require('postcss');
 const source=fs.readFileSync(path.join(__dirname,'test-membership-browser.cjs'),'utf8');
 const connect=new Function('require',source.slice(0,source.indexOf('const { ConvexHttpClient }'))+';return connect;')(require);
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -11,9 +12,9 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  }}]});
  const css=await postcss([require('@tailwindcss/postcss')()]).process(fs.readFileSync(path.join(root,'src/app/globals.css'),'utf8'),{from:path.join(root,'src/app/globals.css')});
  const server=http.createServer((req,res)=>{if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text)}if(req.url==='/style.css'){res.setHeader('content-type','text/css');return res.end(css.css)}res.setHeader('content-type','text/html');res.end('<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:8px;background:#101113;color:white;font:14px Arial"><div id="root"></div><script>window.calls=[];window.loads=[];window.queries=[];window.loading=true;window.confirm=()=>true</script><script src="/bundle.js"></script>')});
- const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-orphan-refund-')),chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let client;
+ const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-orphan-refund-')),chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;let client;
  try{
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){try{port=fs.readFileSync(`${profile}/DevToolsActivePort`,'utf8').split('\n')[0];break}catch{await wait(100)}}assert(port);
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));let port;for(let attempt=0;attempt<100;attempt++){try{port=global.__dbcLaunch0.port;break}catch{await wait(100)}}assert(port);
   process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Emulation.setDeviceMetricsOverride',{width:320,height:700,deviceScaleFactor:1,mobile:true});await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
   for(let attempt=0;attempt<100&&!await client.evaluate(`!!document.querySelector('summary')`);attempt++)await wait(50);
   assert.deepEqual(await client.evaluate('window.queries'),[],'Collapsed queue must not subscribe to sensitive refund records');

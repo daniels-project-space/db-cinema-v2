@@ -1,4 +1,5 @@
-const assert = require('node:assert/strict'), fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path'), { spawn } = require('node:child_process');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const assert = require('node:assert/strict'), fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path');
 const esbuild = require('esbuild');
 const source = fs.readFileSync('scripts/test-membership-browser.cjs', 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + '\nreturn connect;')(require);
@@ -13,10 +14,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const server = http.createServer((request, response) => { if (request.url === '/style.css') { response.setHeader('content-type', 'text/css'); return response.end(styles.css); } if (request.url === '/bundle.js') { response.setHeader('content-type', 'text/javascript'); return response.end(bundle.outputFiles[0].text); } response.end('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><style>body{margin:0;padding:12px;background:#101012}#root{max-width:560px;margin:auto}</style><div id="root"></div><script>window.calls=[]</script><script src="/bundle.js"></script>'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-replacement-review-'));
-  const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${temporary}`], { stdio:'ignore', detached:true });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: temporary, binary: '/opt/google/chrome/chrome' })).chrome;
   let client;
   try {
-    let port; for (let attempt=0;attempt<100;attempt++) { try { port=fs.readFileSync(`${temporary}/DevToolsActivePort`,'utf8').split('\n')[0]; break; } catch { await wait(100); } }
+    let port; for (let attempt=0;attempt<100;attempt++) { try { port=global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port); process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`; client=await connect(); await client.cmd('Page.enable'); await client.cmd('Runtime.enable');
     await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});
     for(let attempt=0;attempt<100&&!await client.evaluate(`document.body?.textContent.includes('Get a quote')`);attempt++) await wait(50);

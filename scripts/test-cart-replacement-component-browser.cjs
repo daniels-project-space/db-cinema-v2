@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const rentalHarness = require("./lib/rentalTestHarness.cjs");
@@ -165,12 +165,12 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     response.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/style.css"><body style="margin:0;padding:12px;background:#141616;color:#eee;font:14px Arial"><div id="root"></div><script>window.__initialItems=${JSON.stringify(initialItems)};if(location.search==='?duplicate')window.__initialItems.push({...window.__initialItems[0],key:'duplicate-body'});const multi=${JSON.stringify(initialData)};multi.options[0].items.push({...multi.options[0].items[0]});multi.options[0].total*=2;const partial={...multi,options:[],singles:[multi.options[0].items[0]],coverage:'partial'};const mixedWindowData=${JSON.stringify(mixedWindowData)};window.__fixtureQuery=(ref,args)=>{window.__queryArgs={ref,args};if(ref==='cartReplacements.sets'&&location.search==='?source-recovered-refresh'&&window.__stockRecovered)return {...${JSON.stringify(initialData)},sourceAvailable:true,options:[]};return ref==='componentReplacementPreview.basketPreview'?${JSON.stringify(unknownRetained?.component ?? componentData)}:mixedWindowData??(location.search==='?kit-check'?{status:'ready',results:{},coverageByKey:{[window.__initialItems[0].key]:'review_required'}}:location.search==='?partial'?partial:location.search==='?missing'?null:['?single','?single-stale','?single-stalled','?single-error'].includes(location.search)?${JSON.stringify(initialSingleData)}:location.search==='?multi'?multi:${JSON.stringify(unknownRetained?.sets ?? initialData)})};window.__freshFixtureQuery=(ref,args)=>{window.__freshQueryArgs={ref,args};if(ref==='componentReplacementPreview.basketPreview'){const result=${JSON.stringify(componentData)};if(location.search==='?component-price-changed'){result.options[0].equipmentPricePence+=100;result.options[0].priceAdjustmentPence+=100;}return result}return mixedWindowData??(['?single','?single-stale','?single-stalled','?single-error'].includes(location.search)?${JSON.stringify(freshSingleData)}:location.search==='?multi'?multi:${JSON.stringify(freshData)})};</script><script src="/bundle.js"></script>`);
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-cart-replacement-browser-"));
-  const chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--remote-debugging-port=0", `--user-data-dir=${profile}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome" })).chrome;
   let browser;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "Temporary Chromium exposes a local inspection port");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect();

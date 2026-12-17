@@ -1,5 +1,6 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -92,15 +93,13 @@ createRoot(document.getElementById("root")).render(<ConvexProvider client={conve
     response.end('<!doctype html><meta charset="utf-8"><div id="root"></div><script src="/bundle.js"></script>');
   });
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-optional-query-"));
-  const chrome = spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", [
-    "--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`,
-  ], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     let port;
     for (let attempt = 0; attempt < 100 && !port; attempt++) {
-      try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; }
+      try { port = global.__dbcLaunch0.port; }
       catch { await wait(50); }
     }
     assert(port, "Isolated Chromium starts");

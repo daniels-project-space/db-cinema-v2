@@ -1,10 +1,10 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 
 const root = path.resolve(__dirname, "..");
@@ -252,13 +252,10 @@ let siteServer;
 
   const profile = path.join(downloadDir, "chrome-profile");
   const debuggingPort = "0";
-  chrome = spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", [
-    "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--disable-component-update",
-    `--remote-debugging-port=${debuggingPort}`, `--user-data-dir=${profile}`, "about:blank",
-  ], { stdio: "ignore" });
+  chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: debuggingPort, extraFlags: ["--disable-component-update"] })).chrome;
   let port;
   for (let attempt = 0; !port && attempt < 100; attempt++) {
-    try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; }
+    try { port = global.__dbcLaunch0.port; }
     catch { await wait(100); }
   }
   assert(port, "A dedicated local headless Chrome instance starts");

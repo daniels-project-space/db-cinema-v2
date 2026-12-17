@@ -1,4 +1,5 @@
-const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http'), assert = require('node:assert/strict'), {spawn} = require('node:child_process');
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const fs = require('node:fs'), path = require('node:path'), os = require('node:os'), http = require('node:http'), assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..'), source = fs.readFileSync(root + '/scripts/test-membership-browser.cjs', 'utf8');
 const connect = new Function('require', source.slice(0, source.indexOf('const { ConvexHttpClient }')) + ';return connect;')(require);
 
@@ -29,7 +30,7 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
     res.setHeader('Content-Type','text/html'); res.end(html);
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
-  const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${chromeDir}`,'about:blank'], {stdio:'ignore'});
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: chromeDir, binary: '/opt/google/chrome/chrome' })).chrome;
   let browser;
   const wait = ms => new Promise(resolve => setTimeout(resolve,ms));
   async function removeWithRetry(directory) {
@@ -82,7 +83,7 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
   try {
     let port;
     for (let attempt=0;attempt<100;attempt++) {
-      try { port=fs.readFileSync(path.join(chromeDir,'DevToolsActivePort'),'utf8').split('\n')[0]; break; }
+      try { port=global.__dbcLaunch0.port; break; }
       catch { await wait(100); }
     }
     assert(port, 'Chrome starts for the local camera deconstruction fixture');

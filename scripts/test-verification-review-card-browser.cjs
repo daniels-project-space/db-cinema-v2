@@ -1,4 +1,5 @@
-const assert = require("node:assert/strict"), fs = require("node:fs"), http = require("node:http"), os = require("node:os"), path = require("node:path"), { spawn } = require("node:child_process");
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
+const assert = require("node:assert/strict"), fs = require("node:fs"), http = require("node:http"), os = require("node:os"), path = require("node:path");
 const esbuild = require("esbuild"), postcss = require("postcss");
 const source = fs.readFileSync("scripts/test-membership-browser.cjs", "utf8");
 const connect = new Function("require", source.slice(0, source.indexOf("const { ConvexHttpClient }")) + "\nreturn connect;")(require);
@@ -17,10 +18,10 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "dbc-verification-review-"));
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${temporary}`], { stdio: "ignore" });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: temporary, binary: "/opt/google/chrome/chrome" })).chrome;
   let client;
   try {
-    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(`${temporary}/DevToolsActivePort`, "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`; client = await connect(); await client.cmd("Page.enable");
     let navigationId = 0;
     const navigate = async ({ url }) => {

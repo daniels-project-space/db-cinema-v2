@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 
@@ -62,12 +62,11 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     response.setHeader("content-type", "text/html"); response.end(html);
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const profile = path.join(directory, "chrome");
-  const chrome = spawn(process.env.DBC_CHROME_PATH || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  let browser;
   let client;
   try {
-    let port;
-    for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    browser = await launchHeadlessChrome({ directory });
+    const port = browser.port;
     assert(port, "temporary Chrome did not start");
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect();
@@ -904,7 +903,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     console.log("PASS rejected Didit rentals expose only the protected cancellation path; renter-request blockers keep overlapping admin edits hidden, and approved changes expose recovery. Synthetic admin rental only.");
   } finally {
     if (client) client.close();
-    if (chrome.exitCode === null) { const done = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await done; }
+    if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
     await wait(200);
     await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

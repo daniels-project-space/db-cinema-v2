@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const postcss = require('postcss');
 
@@ -22,10 +22,10 @@ const connect = new Function('require', source.slice(0, source.indexOf('const { 
   const server = http.createServer((request, response) => { const files = { '/': ['text/html', html], '/style.css': ['text/css', css.css], '/bundle.js': ['text/javascript', bundle.outputFiles[0].text] }; const item = files[request.url]; response.writeHead(item ? 200 : 404, { 'Content-Type': item?.[0] ?? 'text/plain' }); response.end(item?.[1] ?? 'Not found'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'dbc-review-browser-'));
-  const chrome = spawn('/opt/google/chrome/chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${temporary}`, 'about:blank'], { stdio: 'ignore' });
+  const chrome = (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: temporary, binary: '/opt/google/chrome/chrome' })).chrome;
   let client;
   try {
-    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(temporary, 'DevToolsActivePort'), 'utf8').split('\n')[0]; break; } catch { await delay(100); } }
+    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await delay(100); } }
     assert(port, 'Chrome must start'); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect(); await client.cmd('Page.enable'); await client.cmd('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     for (let attempt = 0; attempt < 100 && !await client.evaluate('typeof setFixture === "function"'); attempt++) await delay(100);

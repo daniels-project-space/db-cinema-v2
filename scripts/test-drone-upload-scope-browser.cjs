@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
 const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(__dirname, 'test-membership-browser.cjs'), 'utf8');
@@ -16,9 +16,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const server = http.createServer((request,response)=>{if(request.url==='/bundle.js'){response.setHeader('content-type','text/javascript');return response.end(bundle.outputFiles[0].text);}response.setHeader('content-type','text/html');response.end('<meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div><script>window.requests=[];window.fetch=(url,options)=>{window.requests.push({url,authorization:options.headers.Authorization,session:options.headers["X-Checkout-Session"]});return new Promise(resolve=>window.resolveUpload=resolve)}</script><script src="/bundle.js"></script>');});
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'dbc-drone-scope-'));
-  const chrome=spawn('/opt/google/chrome/chrome',['--headless=new','--no-sandbox','--disable-gpu','--remote-debugging-port=0',`--user-data-dir=${profile}`],{stdio:'ignore'});let client;
+  const chrome=(global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: '/opt/google/chrome/chrome' })).chrome;let client;
   try {
-    let port;for(let attempt=0;attempt<100&&!port;attempt++){try{port=fs.readFileSync(path.join(profile,'DevToolsActivePort'),'utf8').split('\n')[0]}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});await wait(300);
+    let port;for(let attempt=0;attempt<100&&!port;attempt++){try{port=global.__dbcLaunch0.port}catch{await wait(100)}}assert(port);process.env.DBC_CDP_URL=`http://127.0.0.1:${port}`;client=await connect();await client.cmd('Page.enable');await client.cmd('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/`});await wait(300);
     await client.evaluate(`(()=>{const input=document.querySelector('input[type=file]'),transfer=new DataTransfer();transfer.items.add(new File(['synthetic'],'licence.png',{type:'image/png'}));input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);await wait(80);
     assert.equal(await client.evaluate('document.querySelector("input").disabled'),true,'The first upload is pending');
     assert.deepEqual(await client.evaluate('window.requests[0]'),{url:'https://fixture.convex.site/renter-drone-document?bookingId=booking-one',authorization:'Bearer token-one',session:'session-one'});

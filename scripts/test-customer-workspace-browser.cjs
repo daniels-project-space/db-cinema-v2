@@ -1,9 +1,9 @@
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
 const postcss = require("postcss");
 const { CHAT_ATTACHMENT_ACCEPT, CHAT_ATTACHMENT_HELP } = require("../shared/chatAttachmentPolicy.ts");
@@ -684,10 +684,10 @@ const mocks = {
   const profile = path.join(directory, "chrome-profile");
   const debuggingPort = process.env.CHROME_DEBUG_PORT || "0";
   const attachedBrowser = !!process.env.DBC_CDP_URL;
-  const chrome = attachedBrowser ? null : spawn(process.env.CHROME_BIN || "/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", `--remote-debugging-port=${debuggingPort}`, `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  const chrome = attachedBrowser ? null : (global.__dbcLaunch0 = await launchHeadlessChrome({ userDataDir: profile, binary: process.env.CHROME_BIN || "/opt/google/chrome/chrome", debuggingPort: debuggingPort })).chrome;
   let client;
   try {
-    let port = process.env.CHROME_DEBUG_PORT || (attachedBrowser ? new URL(process.env.DBC_CDP_URL).port : undefined); for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    let port = process.env.CHROME_DEBUG_PORT || (attachedBrowser ? new URL(process.env.DBC_CDP_URL).port : undefined); for (let attempt = 0; !port && attempt < 100; attempt++) { try { port = global.__dbcLaunch0.port; break; } catch { await wait(100); } }
     assert(port, "A headless Chrome endpoint is available for the isolated UI fixture"); if (!attachedBrowser) process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect(); await client.cmd("Page.enable"); await client.cmd("Runtime.enable");
     const verifyProfileDrawerKeyboard = async (width, capture = false) => {

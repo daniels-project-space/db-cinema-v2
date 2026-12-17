@@ -1,5 +1,5 @@
 const fs = require("node:fs"), os = require("node:os"), path = require("node:path"), http = require("node:http"), assert = require("node:assert/strict"), esbuild = require("esbuild");
-const { spawn } = require("node:child_process");
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const { load, db, put, setMock } = require("./lib/rentalTestHarness.cjs");
 setMock("./lib/accountVerificationReady", { accountVerificationReady: async () => true });
 setMock("./verificationArchive", { archiveRetention: async () => ({ viewable: true }), documentCopyAvailable: async () => true });
@@ -54,12 +54,12 @@ const portraitErrors = new Map([[1, 503]]);
     } catch { response.writeHead(400); response.end(); }
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const profile = path.join(directory, "chrome-profile");
-  const chrome = spawn("/opt/google/chrome/chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore", detached: true });
+  let browser;
   let client;
   async function until(expression) { for (let attempt = 0; attempt < 100; attempt++) { if (await client.evaluate(expression)) return; await wait(50); } throw Error(`Timed out: ${expression}`); }
   try {
-    let port; for (let attempt = 0; attempt < 100; attempt++) { try { port = fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]; break; } catch { await wait(100); } }
+    browser = await launchHeadlessChrome({ directory });
+    const port = browser.port;
     assert(port, "Headless Chrome starts for the isolated fixture"); process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     client = await connect("about:blank"); await client.cmd("Page.enable"); await client.cmd("Runtime.enable");
     await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` }); await wait(400);
@@ -101,14 +101,7 @@ const portraitErrors = new Map([[1, 503]]);
     console.log("PASS private portrait browser: consent, temporary fetch recovery, private display, account switch, withdrawal and retry cancellation; local synthetic fixtures only");
   } finally {
     if (client) { client.close(); await fetch(`${process.env.DBC_CDP_URL || 'http://localhost:9224'}/json/close/${client.tabId}`); }
-    if (chrome.pid) try { process.kill(-chrome.pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
-    if (chrome.exitCode === null && chrome.signalCode === null) {
-      await new Promise(resolve => {
-        const timer = setTimeout(resolve, 2000);
-        chrome.once("exit", () => { clearTimeout(timer); resolve(); });
-      });
-    }
-    if (chrome.pid) try { process.kill(-chrome.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+    if (browser) await browser.close();
     server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
     fs.rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }

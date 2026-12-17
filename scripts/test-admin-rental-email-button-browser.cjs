@@ -3,8 +3,8 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
 const esbuild = require("esbuild");
+const { launchHeadlessChrome } = require("./lib/headlessChrome.cjs");
 const postcss = require("postcss");
 const ts = require("typescript");
 
@@ -213,15 +213,12 @@ ${process.env.DBC_ADMIN_RENTAL_KEYBOARD_ONLY === "1" ? 'import{useChatVisualView
     response.end(file?.[1] ?? "Not found");
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const profile = path.join(directory, "chrome");
-  const chromePath = process.env.DBC_CHROME_PATH || (fs.existsSync("/opt/google/chrome/chrome") ? "/opt/google/chrome/chrome" : "google-chrome");
-  const chrome = spawn(chromePath, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-background-networking", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: "ignore" });
+  let launched;
   let browser;
   try {
-    const portFile = path.join(profile, "DevToolsActivePort");
-    for (let attempt = 0; attempt < 100 && !fs.existsSync(portFile); attempt++) await wait(100);
-    assert(fs.existsSync(portFile), "temporary browser starts for the synthetic UI regression");
-    process.env.DBC_CDP_URL = `http://127.0.0.1:${fs.readFileSync(portFile, "utf8").split("\n")[0]}`;
+    launched = await launchHeadlessChrome({ directory });
+    assert(launched.port, "temporary browser starts for the synthetic UI regression");
+    process.env.DBC_CDP_URL = `http://127.0.0.1:${launched.port}`;
     browser = await connect();
     await browser.cmd("Page.enable");
     await browser.cmd("Runtime.enable");
@@ -508,7 +505,7 @@ ${process.env.DBC_ADMIN_RENTAL_KEYBOARD_ONLY === "1" ? 'import{useChatVisualView
     console.log("Screenshots: /tmp/dbc-admin-rental-send-email-eligible.png, /tmp/dbc-admin-rental-send-email-mobile.png, /tmp/dbc-admin-rental-send-email-uncertain-desktop.png, /tmp/dbc-admin-rental-email-uncertain-mobile.png, /tmp/dbc-admin-rental-send-email-browser.png");
   } finally {
     if (browser) { browser.close(); await fetch(`${process.env.DBC_CDP_URL}/json/close/${browser.tabId}`).catch(() => {}); }
-    if (chrome.exitCode === null) { const exited = new Promise(resolve => chrome.once("exit", resolve)); chrome.kill(); await exited; }
+    if (launched) await launched.close();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     await wait(300);
