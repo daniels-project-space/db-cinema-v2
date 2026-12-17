@@ -4157,6 +4157,81 @@ export const continueDiditReviewAlertCleanup = internalMutation({
   handler: async (ctx, { bookingId, through, expectedRevision }) => resolveDiditReviewAlerts(ctx, bookingId, through, expectedRevision),
 });
 
+function diditDiscrepancyKey(rows: { feature: string; state: string }[] | undefined) {
+  return JSON.stringify([...(rows ?? [])].map(row => [row.feature, row.state]).sort());
+}
+
+/** Provider result fields, without the sweep's fresh event id or reconcile clock. */
+function diditProviderResultFingerprint(parts: {
+  status: string;
+  providerStatus: string | null;
+  checks: { identity?: string; selfie?: string; address?: string } | null;
+  discrepancies: { feature: string; state: string }[] | undefined;
+  note: string | null;
+  documentExpiresAt: number | null;
+  decisionAt: number | null;
+  verifiedAt: number | null;
+  expiresAt: number | null;
+  approvedAt: number | null;
+  personKey: string | null;
+  manualApproval: boolean;
+}) {
+  const checks = parts.checks
+    ? { identity: parts.checks.identity ?? null, selfie: parts.checks.selfie ?? null, address: parts.checks.address ?? null }
+    : null;
+  return JSON.stringify({
+    status: parts.status, providerStatus: parts.providerStatus, checks,
+    discrepancies: diditDiscrepancyKey(parts.discrepancies), note: parts.note,
+    documentExpiresAt: parts.documentExpiresAt, decisionAt: parts.decisionAt, verifiedAt: parts.verifiedAt,
+    expiresAt: parts.expiresAt, approvedAt: parts.approvedAt, personKey: parts.personKey, manualApproval: parts.manualApproval,
+  });
+}
+
+/**
+ * Hourly sweeps re-read Didit with a new event id. When nothing in the provider
+ * result changed, setDiditResult was still loading the archive and every
+ * overlapping rental. Those two scans dominate the bytes: archive retention
+ * walks verification archives, their documents, linked bookings and damage
+ * cases, and attach/exposure reads full booking documents across the renter's
+ * email, account and person indexes. The owner fence remains one account lookup.
+ * Webhooks and renter or admin applies do not use this sweep shortcut.
+ */
+function unchangedDiditSweepResult(booking: any, sessionId: string, incoming: {
+  status: string; providerStatus?: string; checks?: { identity?: string; selfie?: string; address?: string };
+  discrepancies?: { feature: string; state: string }[]; note?: string; documentExpiresAt?: number;
+  decisionAt: number | null; personKey?: string; manualApproval: boolean;
+}) {
+  if (booking.idVerificationSource !== "didit" || booking.identityRiskNotice || booking.diditProviderPendingRevision != null || booking.diditReviewClaim?.outcomeUnknown || booking.diditConfirmedUndatedApproval) return false;
+  if (incoming.status !== "processing" && [booking.verificationLateBlockedEventId, booking.verificationLateBlockedAt, booking.verificationLateBlockedEventAt, booking.verificationLateBlockedDecisionAt, booking.verificationLateBlockedProviderStatus].some(value => value != null)) return false;
+  if (incoming.status === "verified" && booking.status === "pending_verification") return false;
+  if (incoming.status === "verified" && ["confirmed", "active"].includes(booking.status) && !booking.chatConfirmationMessageId && Array.isArray(booking.lineItems) && booking.lineItems.length > 0) return false;
+  const concern = (["identity", "selfie", "address"] as const).some(key => ["requires_input", "review", "rejected"].includes(incoming.checks?.[key] ?? ""));
+  if (booking.verificationReusedFrom && (["manual_review", "requires_input", "rejected"].includes(incoming.status) || concern)) return false;
+  if (incoming.status !== "verified" && [booking.idVerifiedAt, booking.diditDecisionAt, booking.verificationExpiresAt, booking.diditSessionApprovedAt].some(value => value != null)) return false;
+  const persistedDiscrepancies = incoming.providerStatus === "Approved" ? (incoming.discrepancies ?? []) : [];
+  if (booking.diditProviderCheckDiscrepancies === undefined && persistedDiscrepancies.length === 0) return false;
+  const verified = incoming.status === "verified";
+  const decisionAt = verified ? incoming.decisionAt : null;
+  const recoveredPersonKey = incoming.personKey
+    ?? (verified && booking.diditPersonKeySessionId === sessionId && /^[a-f0-9]{64}$/.test(booking.renterPersonKey ?? "") ? booking.renterPersonKey : undefined);
+  const storedManual = booking.diditManualApprovalSessionId === sessionId && typeof booking.diditManualApprovalAt === "number";
+  const stored = diditProviderResultFingerprint({
+    status: booking.idVerifyStatus, providerStatus: booking.diditProviderStatus ?? null, checks: booking.verificationChecks ?? null,
+    discrepancies: booking.diditProviderCheckDiscrepancies, note: booking.verificationNote ?? null, documentExpiresAt: booking.documentExpiresAt ?? null,
+    decisionAt: verified ? (booking.diditDecisionAt ?? null) : null, verifiedAt: verified ? (booking.idVerifiedAt ?? null) : null,
+    expiresAt: verified ? (booking.verificationExpiresAt ?? null) : null, approvedAt: verified ? (booking.diditSessionApprovedAt ?? null) : null,
+    personKey: booking.diditPersonKeySessionId === sessionId ? (booking.renterPersonKey ?? null) : null, manualApproval: storedManual,
+  });
+  const next = diditProviderResultFingerprint({
+    status: incoming.status, providerStatus: incoming.providerStatus ?? null, checks: incoming.checks ?? null,
+    discrepancies: persistedDiscrepancies, note: incoming.note?.slice(0, 400) ?? null, documentExpiresAt: incoming.documentExpiresAt ?? null,
+    decisionAt, verifiedAt: decisionAt, expiresAt: decisionAt != null ? decisionAt + VERIFICATION_REUSE_DAYS * 86400000 : null, approvedAt: decisionAt,
+    personKey: recoveredPersonKey ?? null, manualApproval: incoming.manualApproval,
+  });
+  if (verified && (booking.diditSessionApprovalSeen !== true || booking.diditSessionApprovedAtTrusted !== true)) return false;
+  return stored === next;
+}
+
 /** Didit webhooks are signed in the node action. Never accept browser results. */
 export const setDiditResult = fencedInternalMutation({
   args: {
@@ -4404,6 +4479,15 @@ export const setDiditResult = fencedInternalMutation({
       if (Object.keys(progressWrite.changed).length) await ctx.db.patch(bookingId, progressWrite.changed);
       await verificationUpdateMessage(ctx, bookingId, "verified", "verified", undefined, previousRevision);
       if (progressWrite.feedsRmv2) await queueRmv2Sync(ctx, bookingId);
+      return true;
+    }
+    if (reconciliation && sweepGeneration !== undefined && !archiveRefresh && !shadowFence && !adminReviewSessionToken && !changesConfirmedStockState && !repeatApprovedIdentityRecovery &&
+        unchangedDiditSweepResult(b, sessionId, {
+          status, providerStatus, checks: verificationChecks, discrepancies: providerCheckDiscrepancies, note, documentExpiresAt,
+          decisionAt: providerDecisionAt ?? null, personKey, manualApproval: manualApprovalOverride === true,
+        })) {
+      const reconciledAt = Math.max(b.diditReconciledAt ?? 0, Date.now());
+      if (b.diditReconciledAt !== reconciledAt) await ctx.db.patch(bookingId, { diditReconciledAt: reconciledAt });
       return true;
     }
     if (!repeatApprovedIdentityRecovery && (archiveRefresh || status!=="processing" || providerStatus==="In Progress" || Object.values(checks??{}).some(check=>check!=="waiting"))) {

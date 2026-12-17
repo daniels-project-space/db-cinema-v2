@@ -64,7 +64,11 @@ function camModel(s: string): string | null {
  * Sync owns sourceImages; accepted R2 imagery remains untouched. */
 const ACCOUNT = "dbcinema";
 
-async function rmv2Query(path: string, args: Record<string, unknown>) {
+const CATALOG_FINGERPRINT_KEY = "catalog-payload-v12-exact-duration-pricing";
+
+async function rmv2Query(path: string, args: Record<string, unknown>): Promise<any[]>;
+async function rmv2Query(path: string, args: Record<string, unknown>, fingerprint: string | undefined): Promise<any[] | { unchanged: true }>;
+async function rmv2Query(path: string, args: Record<string, unknown>, fingerprint?: string): Promise<any[] | { unchanged: true }> {
   const configured = process.env.RMV2_WEBHOOK_URL;
   const secret = process.env.RMV2_WEBHOOK_SECRET;
   if (!configured || !secret) throw Error("Rental Manager inventory connection is not configured");
@@ -76,10 +80,15 @@ async function rmv2Query(path: string, args: Record<string, unknown>) {
   const res = await fetch(new URL("/dbcinema/storefront-read", base).href, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(20000),
     headers: { "content-type": "application/json", "x-dbcinema-sync-token": secret },
-    body: JSON.stringify({ path, args }),
+    body: JSON.stringify(fingerprint ? { path, args, fingerprint } : { path, args }),
   });
   if (!res.ok) throw Error(`Rental Manager inventory read rejected (HTTP ${res.status})`);
   const json = await res.json();
+  if (fingerprint && json?.unchanged === true) {
+    if ((json.protocolVersion !== undefined && json.protocolVersion !== 1) || (json.path !== undefined && json.path !== path) || (json.status !== undefined && json.status !== "success"))
+      throw Error("Invalid Rental Manager inventory receipt");
+    return { unchanged: true };
+  }
   if (json.protocolVersion !== 1 || json.status !== "success" || json.path !== path || !Array.isArray(json.value))
     throw Error("Invalid Rental Manager inventory receipt");
   return json.value;
@@ -129,12 +138,24 @@ type RawProduct = {
   componentReplacementEvidence?: unknown;
 };
 
+export const storefrontFingerprint = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const state = await ctx.db.query("rmv2_sync_state").withIndex("by_key", (q) => q.eq("key", CATALOG_FINGERPRINT_KEY)).first();
+    return typeof state?.cursor === "string" ? state.cursor : null;
+  },
+});
+
 export const syncFromRmv2 = internalAction({
   args: {},
   handler: async (ctx): Promise<{ listings: number; units: number }> => {
-    const products: RawProduct[] = await rmv2Query("hygglo_products:catalogueForStorefront", {
+    const storedFingerprint = await ctx.runQuery(internal.sync.storefrontFingerprint, {});
+    const previousFingerprint = typeof storedFingerprint === "string" ? storedFingerprint : undefined;
+    const receipt = await rmv2Query("hygglo_products:catalogueForStorefront", {
       accountSlug: ACCOUNT,
-    });
+    }, previousFingerprint);
+    if (!Array.isArray(receipt)) return { listings: 0, units: 0 };
+    const products: RawProduct[] = receipt;
     // Keep priced offerings browsable, including marketing-only demand items.
     // Physical quantities come exclusively from valid, active owned master
     // records; listing titles and manual marketing exemptions create no stock.
@@ -251,7 +272,7 @@ export const applyCatalog = fencedInternalMutation({
     ),
   },
   handler: async (ctx, { items, fingerprint }) => {
-    const stateKey = "catalog-payload-v12-exact-duration-pricing";
+    const stateKey = CATALOG_FINGERPRINT_KEY;
     const state = fingerprint
       ? await ctx.db
           .query("rmv2_sync_state")
@@ -958,6 +979,17 @@ export const applySharedStock = fencedInternalMutation({
       }),
       ...(quarantine ? { quarantineGeneration: quarantine.generation } : {}),
     });
+    // The snapshot fingerprint does not include stockGeneration. When both
+    // already match the stored receipt, local pools and occupancy are the
+    // receipt we wrote last time. Skip those rows. A newer checkedAt still
+    // advances only this state row. stockMappingRefreshRequired stays on the
+    // full path so a newly mapped pool is still filled from the cached receipt.
+    const generationMatches = !generationContract || prior?.stockGeneration === snapshot.stockGeneration;
+    if (prior && sameStock && generationMatches && state?.status === "ok" && !state.stockMappingRefreshRequired && prior.stockReviewEpoch === snapshot.stockReviewEpoch) {
+      const needsCursorWrite = prior.fingerprint !== fingerprint || snapshot.checkedAt !== prior.checkedAt || checkSequence !== undefined || (quarantine && prior.quarantineGeneration !== quarantine.generation);
+      if (needsCursorWrite) await ctx.db.patch(state!._id, { lastSyncedAt: Date.now(), status: "ok", cursor, stockMappingRefreshRequired: undefined, ...(checkSequence === undefined ? {} : { stockCheckSuccessSequence: Math.max(checkSequence, state!.stockCheckSuccessSequence ?? 0) }) });
+      return { mirrored: 0, rows: snapshot.units.length, alreadyApplied: true };
+    }
     // Collect inventory once. The previous path did one indexed document read
     // per shared pool and then read the whole table again to find removed
     // pools, duplicating every matched unit on every stock receipt.
