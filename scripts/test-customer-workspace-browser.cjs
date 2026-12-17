@@ -1280,9 +1280,9 @@ const mocks = {
       };
       for (const width of [320, 1280]) {
         await selectBooking(width, "&authorized-handover=1");
-        const controls = await client.evaluate(`(()=>{const a=document.querySelector(${JSON.stringify(action)}),panel=document.querySelector(${JSON.stringify(handover)}),card=a?.closest('[data-testid="rental-delivery-quote-card"]'),scroll=card?.closest('[aria-label="Rental conversation"]');return {active:!!a,paid:!document.querySelector('[data-testid="delivery-quote-payment-link"]'),target:a?.getBoundingClientRect().toJSON(),cardWidth:card?.clientWidth,chatWidth:scroll?.clientWidth,collapsed:panel?.querySelector('button').getAttribute('aria-expanded'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
+        const controls = await client.evaluate(`(()=>{const a=document.querySelector(${JSON.stringify(action)}),panel=document.querySelector(${JSON.stringify(handover)}),card=a?.closest('[data-testid="rental-delivery-quote-card"]'),scroll=card?.closest('[aria-label="Rental conversation"]');return {active:!!a,paid:!document.querySelector('[data-testid="delivery-quote-payment-link"]'),target:a?.getBoundingClientRect().toJSON(),targetHeight:a?.offsetHeight,cardWidth:card?.clientWidth,chatWidth:scroll?.clientWidth,collapsed:panel?.querySelector('button').getAttribute('aria-expanded'),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
         assert(controls.active && controls.paid && controls.collapsed === "false" && !controls.overflow, JSON.stringify(controls));
-        assert(controls.target.height >= 44 && controls.target.right <= width, `Handover control fits at ${width}px`);
+        assert(controls.targetHeight >= 44 && controls.target.right <= width, `Handover control fits at ${width}px: ${JSON.stringify(controls)}`);
         assert(controls.cardWidth >= controls.chatWidth * .75, `Delivery card uses the chat width at ${width}px: ${JSON.stringify(controls)}`);
         await client.evaluate(`(()=>{const el=document.querySelector(${JSON.stringify(action)});el.scrollIntoView({block:'center'});el.focus()})()`);
         fs.writeFileSync(`/tmp/dbc-paid-delivery-card-${width}.png`, Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));

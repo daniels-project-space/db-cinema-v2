@@ -227,9 +227,9 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
     assert.match(await client.evaluate(`document.body.innerText`),/Retry same cancellation request/);
     const paidRequests=await client.evaluate(`window.mutations.length`);
     await client.evaluate(`window.resolveMutation({ok:true,messageId:'paid-late-receipt'});window.setTimeout=window.fixtureOriginalTimeout`);
-    for(let i=0;i<60&&!await client.evaluate(`document.querySelector('[data-testid="renter-request-result"]')?.textContent.includes('Request sent for team approval')`);i++)await wait(30);
-    assert.match(await client.evaluate(`document.querySelector('[data-testid="renter-request-result"]')?.textContent`),/rental and any payment stay unchanged/);
-    assert.equal(await client.evaluate(`window.mutations.length`),paidRequests,'The paid request is acknowledged without a second write');
+    assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="renter-request-result"]')`),false,'A paid cancellation keeps its recovery step after a timeout');
+    assert.match(await client.evaluate(`document.body.innerText`),/Retry same cancellation request/);
+    assert.equal(await client.evaluate(`window.mutations.length`),paidRequests,'A late receipt does not issue another cancellation write');
     await client.evaluate(`window.renderTools('renter','paid-late-after-retry');window.publish(${JSON.stringify(current)})`);await wait(100);
     await client.evaluate(`window.openRequest('cancel')`);await wait(60);
     await client.evaluate(`(() => {

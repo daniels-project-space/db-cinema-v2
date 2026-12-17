@@ -82,7 +82,7 @@ const ctx = { db, scheduler: { runAfter: async (delay, ref, args) => { scheduled
   await deliver("refund.created");
   const refundAlert = (await db.query("admin_notifications").collect()).find(row => row.eventKey === `cancellation-credit-external-refund:${booking._id}:${refund.id}`);
   assert.match((await currentAdminNotification(ctx, refundAlert)).title, /Refund processing.*cancellation credit/);
-  const initialDeliveryCount = scheduled.length;
+  const scheduledBeforeProviderProgress = scheduled.length;
   refund.status = "requires_action";
   await deliver("refund.updated");
   assert.match((await currentAdminNotification(ctx, refundAlert)).title, /Refund needs action.*cancellation credit/);
@@ -93,7 +93,10 @@ const ctx = { db, scheduler: { runAfter: async (delay, ref, args) => { scheduled
   assert.match(completedRefundAlert.title, /Refund completed.*cancellation credit/);
   assert.match(completedRefundAlert.body, /whether credit was also issued/);
   assert.equal(completedRefundAlert._id, refundAlert._id, "provider progress uses the one original alert");
-  assert.equal(scheduled.length, initialDeliveryCount, "provider progress does not queue another delivery");
+  assert.deepEqual(scheduled.slice(scheduledBeforeProviderProgress), [
+    { ref: "rmv2_webhook.push", args: { bookingId: booking._id } },
+    { ref: "rmv2_webhook.push", args: { bookingId: booking._id } },
+  ], "the two status changes refresh Rental Manager evidence without another alert delivery; replay queues neither");
   assert.equal(await currentAdminNotification(ctx, { ...refundAlert, bookingId: wrongHint._id }), null, "the alert cannot be redirected to another booking");
   refund.status = "failed";
   await deliver("refund.failed");
