@@ -23,6 +23,7 @@ async function main() {
   for (const name of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(root, name), path.join(workspace, name));
   fs.symlinkSync(path.join(root, 'node_modules'), path.join(workspace, 'node_modules'), 'dir');
   fs.rmSync(path.join(workspace, 'convex/crons.ts'), { force: true });
+  fs.writeFileSync(path.join(workspace, 'convex/siteHttp.ts'), 'import { httpAction } from "./_generated/server";\nexport const siteRequest = httpAction(async () => new Response(null, { status: 404 }));\n');
   fixturePostcodeLookup(workspace, ['SW1A1AA', 'W1A1AA']);
   fs.copyFileSync(path.join(root, 'scripts/fixtures/membership-browser-local.ts.fixture'), path.join(workspace, 'convex/membership_browser_fixture.ts'));
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, CONVEX_AGENT_MODE: 'anonymous', XDG_CONFIG_HOME: path.join(workspace, 'config') };

@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { api } from "@cvx/_generated/api";
 import { HIRE_CATEGORIES } from "@/lib/hireCategories";
-import { discoveryListings, publicCatalogRevision } from "@/lib/discovery";
+import { discoveryCameraPage, discoveryListings, publicCatalogRevision } from "@/lib/discovery";
 import { CatalogRevisionGuard } from "@/components/CatalogRevisionGuard";
 import { discoveryOfferSlugs } from "@/lib/discoveryOfferSelection";
 import { SITE_URL } from "@/lib/site";
@@ -38,13 +38,17 @@ export default async function HireCategory({ params }: Props) {
   if (!c) notFound();
   const retry = `/hire/${c.slug}`;
   if (c.category === "Cameras") {
-    const revision = await publicCatalogRevision().catch(() => null);
+    const [revision, firstPage] = await Promise.all([
+      publicCatalogRevision().catch(() => null),
+      discoveryCameraPage().catch(() => null),
+    ]);
     const page = (
       <HireCamerasLive
         description={c.description}
         tips={c.tips}
         guide={c.guide}
         retryHref={retry}
+        initialRows={firstPage?.page ?? []}
         cinemaCollection={<Suspense fallback={null}><CameraHireCinemaCollection /></Suspense>}
       />
     );
