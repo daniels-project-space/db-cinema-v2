@@ -374,6 +374,8 @@ import type * as securityChargeState from "../securityChargeState.js";
 import type * as securityCharges from "../securityCharges.js";
 import type * as settings from "../settings.js";
 import type * as sharedStockBridge from "../sharedStockBridge.js";
+import type * as siteHttp from "../siteHttp.js";
+import type * as siteHttpNode from "../siteHttpNode.js";
 import type * as stockRecoveryEvidence from "../stockRecoveryEvidence.js";
 import type * as stockRecoveryPreflight from "../stockRecoveryPreflight.js";
 import type * as stripeDisputes from "../stripeDisputes.js";
@@ -763,6 +765,8 @@ declare const fullApi: ApiFromModules<{
   securityCharges: typeof securityCharges;
   settings: typeof settings;
   sharedStockBridge: typeof sharedStockBridge;
+  siteHttp: typeof siteHttp;
+  siteHttpNode: typeof siteHttpNode;
   stockRecoveryEvidence: typeof stockRecoveryEvidence;
   stockRecoveryPreflight: typeof stockRecoveryPreflight;
   stripeDisputes: typeof stripeDisputes;

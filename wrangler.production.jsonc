@@ -20,6 +20,12 @@
       "new_sqlite_classes": [
         "DOQueueHandler"
       ]
+    },
+    {
+      "tag": "v2",
+      "deleted_classes": [
+        "DOQueueHandler"
+      ]
     }
   ],
   "vars": {

@@ -25,6 +25,8 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
+      - name: Verify Convex isolate bundle rejects node builtins
+        run: node scripts/test-convex-isolate-bundle.cjs
       - name: Typecheck (script if defined, else tsc --noEmit)
         run: |
           if node -e "process.exit(require('./package.json').scripts?.typecheck?0:1)"; then
@@ -611,3 +613,16 @@ jobs:
       - name: Exercise checkout and address selection on isolated Convex
         timeout-minutes: 10
         run: node scripts/test-checkout-convex-runtime.cjs --browser
+  cloudflare-static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build static assets and verify every worker shell
+        run: npm run build:cloudflare

@@ -16,6 +16,7 @@ function write(file, contents) {
 }
 
 write(path.join(appDir, "index.html"), "<html><body>home</body></html>");
+write(path.join(appDir, "cf-shell", "gear.html"), "<html><head><meta name=\"robots\" content=\"noindex, nofollow\"></head><body>shell</body></html>");
 write(path.join(appDir, "gear.html"), "<html><body>gear</body></html>");
 write(path.join(appDir, "gear", "sony-fx3.html"), "<html><body>fx3</body></html>");
 write(path.join(appDir, "robots.txt.body"), "User-agent: *\nAllow: /\n");
@@ -30,6 +31,7 @@ main();
 
 assert.equal(fs.readFileSync(path.join(assetsDir, "index.html"), "utf8"), "<html><body>home</body></html>");
 assert.ok(fs.existsSync(path.join(assetsDir, "gear.html")));
+assert.match(fs.readFileSync(path.join(assetsDir, "cf-shell", "gear.html"), "utf8"), /noindex/);
 assert.ok(fs.readdirSync(path.join(assetsDir, "gear")).some((name) => name.endsWith(".html")));
 assert.equal(fs.readFileSync(path.join(assetsDir, "robots.txt"), "utf8").includes("User-agent"), true);
 assert.ok(fs.existsSync(path.join(assetsDir, "sitemap.xml")));

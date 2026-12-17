@@ -28,6 +28,11 @@ import { recoveryConsentVersion } from "../shared/recoveryConsentVersion";
 import { recoveryBasketFingerprint, recoveryBasketSnapshot, recoveryBasketVersion } from "../shared/recoveryBasketVersion";
 import { checkoutRecoveryGuestToken, checkoutRecoveryLinkSecret, equalRecoveryTokens } from "../shared/checkoutRecoveryGuestToken";
 import { CHECKOUT_RECOVERY_MAX_LINES, verifyCheckoutRecoveryIngress, type CheckoutRecoveryIngressProof } from "../shared/checkoutRecoveryIngress";
+function checkoutRecoveryIngressTrusted() {
+  const mode = process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS;
+  return mode === "cloudflare-worker-v1" || mode === "vercel-direct";
+}
+
 const DAY_MS = 86400000;
 const WEEK_MS = 7 * DAY_MS;
 const ACTIVITY_WRITE_INTERVAL_MS = 5 * 60000;
@@ -290,7 +295,7 @@ export const syncGuest = mutation({
     if (args.consentVersion !== recoveryConsentVersion(current)) return retry;
     if (!checkoutRecoveryLinkSecret() || process.env.CHECKOUT_RECOVERY_ENABLED!=="true" ||
         !rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders !== false) ||
-        process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS!=="vercel-direct") return accepted;
+        !checkoutRecoveryIngressTrusted()) return accepted;
     if (refresh && (!current?.guestEmail || current.expiresAt<=now || current.followupStage==="complete" ||
         (current.state!=="pending_confirmation" && (current.state!=="waiting" || !current.emailFollowupConsentAt)))) return accepted;
     const email = refresh ? current?.guestEmail : args.email.trim().toLowerCase();
@@ -487,7 +492,7 @@ export const _guestConfirmationsDue = internalQuery({
   args: {},
   handler: async (ctx) => {
     if (process.env.CHECKOUT_RECOVERY_ENABLED !== "true" ||
-        process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS !== "vercel-direct" || !checkoutRecoveryLinkSecret() ||
+        !checkoutRecoveryIngressTrusted() || !checkoutRecoveryLinkSecret() ||
         !process.env.CHECKOUT_RECOVERY_INGRESS_SECRET || !rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders !== false)) return [];
     return (await ctx.db.query("checkout_recoveries")
       .withIndex("by_guest_confirmation_due", q=>q.eq("state","pending_confirmation").gte("guestConfirmationDueAt",0).lte("guestConfirmationDueAt",Date.now()))
@@ -510,7 +515,7 @@ export const _claimGuestConfirmation = internalMutation({
   handler: async (ctx, { id, preferredTransport }) => {
     const row = await ctx.db.get(id), now = Date.now();
     if (!row || row.state !== "pending_confirmation" || row.accountId || !row.guestEmail || !row.guestSessionId || row.guestConfirmationSentAt || row.guestConfirmationAmbiguousAt || (row.guestConfirmationLeaseUntil ?? 0) > now) return null;
-    if (process.env.CHECKOUT_RECOVERY_ENABLED !== "true" || process.env.RENTAL_CHECKOUT_ENABLED !== "true" || process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS !== "vercel-direct" || !checkoutRecoveryLinkSecret() || !process.env.CHECKOUT_RECOVERY_INGRESS_SECRET) return null;
+    if (process.env.CHECKOUT_RECOVERY_ENABLED !== "true" || process.env.RENTAL_CHECKOUT_ENABLED !== "true" || !checkoutRecoveryIngressTrusted() || !checkoutRecoveryLinkSecret() || !process.env.CHECKOUT_RECOVERY_INGRESS_SECRET) return null;
     if (row.expiresAt <= now || recoveryWindowElapsed(row.lines, now) || (row.guestConfirmationAttempts ?? 0) >= 3) { await stopGuestRecovery(ctx, row, now); return null; }
     if ((row.guestConfirmationAttempts ?? 0) > 0 && (!row.guestConfirmationStartedAt || row.guestConfirmationStartedAt > now || now - row.guestConfirmationStartedAt >= EMAIL_RETRY_WINDOW_MS)) {
       await ctx.db.patch(id, { guestConfirmationAmbiguousAt: now, guestConfirmationLeaseUntil: undefined, guestConfirmationDueAt: undefined });
@@ -542,7 +547,7 @@ export const _readyGuestConfirmation = internalQuery({
   args: { id: v.id("checkout_recoveries"), email: v.string(), leaseUntil: v.number(), consentAt: v.number() },
   handler: async (ctx, args) => {
     const row = await ctx.db.get(args.id);
-    if (!row || row.state !== "pending_confirmation" || row.accountId || row.guestEmail !== args.email || row.consentAt !== args.consentAt || row.guestConfirmationLeaseUntil !== args.leaseUntil || args.leaseUntil <= Date.now() || row.guestConfirmationSentAt || row.guestConfirmationAmbiguousAt || process.env.CHECKOUT_RECOVERY_ENABLED !== "true" || process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS !== "vercel-direct" || !rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders !== false)) return false;
+    if (!row || row.state !== "pending_confirmation" || row.accountId || row.guestEmail !== args.email || row.consentAt !== args.consentAt || row.guestConfirmationLeaseUntil !== args.leaseUntil || args.leaseUntil <= Date.now() || row.guestConfirmationSentAt || row.guestConfirmationAmbiguousAt || process.env.CHECKOUT_RECOVERY_ENABLED !== "true" || !checkoutRecoveryIngressTrusted() || !rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders !== false)) return false;
     if (await ctx.db.query("accounts").withIndex("by_email", (q) => q.eq("email", args.email)).first()) return false;
     return (await relatedGuestRecoveryBookings(ctx, row)).every((booking: any) => recoveryBookingState(booking) === "recoverable");
   },
@@ -633,7 +638,7 @@ export const _claim = internalMutation({
       await stopGuestRecovery(ctx, r, now);
       return null;
     }
-    if (!account && process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS !== "vercel-direct") {
+    if (!account && !checkoutRecoveryIngressTrusted()) {
       // Move paused rows out of the bounded due batch without taking a send attempt.
       await ctx.db.patch(id, { dueAt: now + RECOVERY_RECHECK_DELAY_MS });
       return null;
@@ -732,7 +737,7 @@ async function recoveryDeliveryReady(ctx: QueryCtx | MutationCtx, a: ObjectType<
  if(!r||r.state!=="waiting"||r.leaseUntil!==a.leaseUntil||r.followupStage!==a.stage||r.updatedAt!==a.updatedAt||r.emailFollowupConsentAt!==a.emailFollowupConsentAt||a.transport!==undefined&&r.deliveryTransport!==a.transport||a.leaseUntil<=now||r.expiresAt<=now||recoveryWindowElapsed(r.lines,now)||!r.emailFollowupConsentAt||process.env.CHECKOUT_RECOVERY_ENABLED!=="true"||!rentalCheckoutReady((await ctx.db.query("settings").first())?.acceptingOrders!==false))return false;
  if(a.stage==="week_one" && a.codeAvailable !== await recoveryCodeUnused(ctx,a.email))return false;
  if(account)return account.email===a.email&&account.blockedAt==null&&!(account.emailVerificationRequired&&!account.emailVerifiedAt)&&(await relatedRecoveryBookings(ctx,r,account)).every((booking:any)=>recoveryBookingState(booking)==="recoverable");
- if(r.guestEmail!==a.email||!r.guestSessionId||process.env.CHECKOUT_RECOVERY_TRUSTED_INGRESS!=="vercel-direct"||await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",a.email)).first())return false;
+ if(r.guestEmail!==a.email||!r.guestSessionId||!checkoutRecoveryIngressTrusted()||await ctx.db.query("accounts").withIndex("by_email",q=>q.eq("email",a.email)).first())return false;
  return (await relatedGuestRecoveryBookings(ctx,r)).every((booking:any)=>recoveryBookingState(booking)==="recoverable");
 }
 export const _ready=internalQuery({args:recoveryDispatchArgs,handler:async(ctx,a)=>recoveryDeliveryReady(ctx,a)});

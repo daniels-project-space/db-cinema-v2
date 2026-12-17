@@ -14,8 +14,10 @@ esbuild.buildSync({
   platform: "node",
   format: "cjs",
 });
-const worker = require(entry).default;
-const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS: { fetch: async () => new Response("<html>shell</html>", { status: 200 }) } };
+const bundled = require(entry);
+const worker = bundled.default;
+let shellRequest;
+const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS: { fetch: async (request) => { shellRequest = request; return new Response("<html>shell</html>", { status: 200 }); } } };
 
 (async () => {
   const body = Buffer.from("signed-webhook-bytes");
@@ -45,6 +47,8 @@ const env = { NEXT_PUBLIC_CONVEX_SITE_URL: "https://example.convex.site", ASSETS
   const shell = await worker.fetch(new Request("https://dbcinemarentals.com/gear/not-built-yet"), env);
   assert.equal(shell.headers.get("X-DBC-Hosting"), "cloudflare-static");
   assert.equal(await shell.text(), "<html>shell</html>");
+  assert.equal(new URL(shellRequest.url).pathname, "/cf-shell/gear");
+  assert.equal(bundled.DOQueueHandler, undefined);
 
   global.fetch = async () => ({ status: 101, headers: new Headers(), body: null });
   const switching = await worker.fetch(new Request("https://dbcinemarentals.com/api/socket"), env);

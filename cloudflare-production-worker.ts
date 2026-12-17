@@ -6,12 +6,6 @@
  */
 import { isIP } from "node:net";
 import { cloudflareIngressHeader, cloudflareIngressMode, cloudflarePublicHostHeader, makeCloudflareIngressProof } from "./src/lib/cloudflareIngressProof";
-export class DOQueueHandler {
-  constructor(_state: unknown, _env: unknown) {}
-  fetch() {
-    return new Response("Not found", { status: 404 });
-  }
-}
 
 interface ProductionEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -22,12 +16,12 @@ interface ProductionEnv {
 }
 
 const SHELLS: Array<{ pattern: RegExp; shell: string }> = [
-  { pattern: /^\/gear\/[^/]+\/?$/, shell: "/_shell/gear" },
-  { pattern: /^\/kit\/[^/]+\/?$/, shell: "/_shell/kit" },
-  { pattern: /^\/cart\/quote\/[^/]+\/?$/, shell: "/_shell/cart-quote" },
-  { pattern: /^\/admin(?:\/.*)?$/, shell: "/_shell/admin" },
-  { pattern: /^\/account\/(?:access|setup|verification-claim|verification(?:\/[^/]+)?)\/?$/, shell: "/_shell/account" },
-  { pattern: /^\/verify(?:\/.*)?$/, shell: "/_shell/verify" },
+  { pattern: /^\/gear\/[^/]+\/?$/, shell: "/cf-shell/gear" },
+  { pattern: /^\/kit\/[^/]+\/?$/, shell: "/cf-shell/kit" },
+  { pattern: /^\/cart\/quote\/[^/]+\/?$/, shell: "/cf-shell/cart-quote" },
+  { pattern: /^\/admin(?:\/.*)?$/, shell: "/cf-shell/admin" },
+  { pattern: /^\/account\/(?:access|setup|verification-claim|verification(?:\/[^/]+)?)\/?$/, shell: "/cf-shell/account" },
+  { pattern: /^\/verify(?:\/.*)?$/, shell: "/cf-shell/verify" },
 ];
 
 function convexSite(env: ProductionEnv) {
