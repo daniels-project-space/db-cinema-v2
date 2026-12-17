@@ -811,8 +811,10 @@ const mocks = {
     if (process.env.DBC_CUSTOMER_PROFILE_KEYBOARD_ONLY === "1") {
       for (const width of [320, 768, 1100, 1101, 1280, 1350, 1351, 1439]) {
         await client.cmd("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: width === 320 });
-        await client.cmd("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
-        await waitForBrowserState(() => client.evaluate(`!!document.querySelector('[data-testid="admin-account-row"]')`), Boolean, "customer directory");
+        const visit = `http://127.0.0.1:${server.address().port}/?profile-keyboard-width=${width}`;
+        await client.cmd("Page.navigate", { url: visit });
+        await client.cmd("Page.bringToFront");
+        await waitForBrowserState(() => client.evaluate(`({ url:location.href, row:!!document.querySelector('[data-testid="admin-account-row"]') })`), state => state.url === visit && state.row, "fresh customer directory");
         await client.evaluate(`document.querySelector('[data-testid="admin-account-row"]').click()`);
         await waitForBrowserState(() => client.evaluate(`!!document.querySelector('[data-testid="admin-customer-profile-toggle"]')?.getClientRects().length&&!!document.querySelector('[data-conversation-scope]')`), Boolean, "account drawer opener");
         if (width <= 768) {
@@ -2136,7 +2138,7 @@ const mocks = {
         assert.equal(view.addressCopies,1,'Delivery address occurs once in the workspace');
         assert.match(view.text,/SW1A 1AA/);
         for(const clock of ['10:00','12:30','17:00','18:00'])assert(view.text.includes(clock),`Renter-selected time ${clock} remains visible`);
-        assert.equal(view.returnHeading,legs==='round_trip'?'return collection':'return',`The plan groups items under the correct return leg for ${legs}`);
+        assert.equal(view.returnHeading,legs==='round_trip'?'return collection':'in-person return',`The plan groups items under the correct return leg for ${legs}`);
         assert.equal(view.settings,legs==='one_way','Only an in-person leg reads the admin collection settings');
         assert.equal(view.text.includes('Synthetic collection depot'),false,'The business address cannot be shown as the pickup location');
         assert.equal(view.text.includes('The Grand Building'),legs==='one_way','One-way return uses the approved pickup point');
@@ -4177,19 +4179,20 @@ const mocks = {
     assert(await client.evaluate(`(()=>[...document.querySelectorAll('[data-testid="admin-account-row"]')].every(row=>{const bounds=row.getBoundingClientRect();return [...row.querySelectorAll('strong,small,small span')].every(child=>{const box=child.getBoundingClientRect();return box.left>=bounds.left-1&&box.right<=bounds.right+1})}))()`), 'Customer names and previews remain within their rows');
     assert.equal(await client.evaluate('document.querySelectorAll("[data-testid=admin-customer-directory] input[type=search]").length'), 1, "Only one customer/chat directory search is present");
     assert.match(await client.evaluate('document.querySelector("[data-testid=admin-customer-directory]").textContent'), /Can you confirm the camera kit\?/, "Directory rows show a bounded latest-chat preview");
-    await client.evaluate(`(()=>{const input=document.querySelector('input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'older needle');input.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(350);
-    assert.equal(await client.evaluate('window.__lastSearchArgs?.search'), 'older needle', 'Chat phrase search reaches the paginated admin query');
+    await client.evaluate(`(()=>{const input=document.querySelector('[data-testid="account-email-search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'older needle');input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+    await waitForBrowserState(() => client.evaluate(`window.__lastSearchArgs?.search ?? null`), search => search === 'older needle', 'chat phrase search reaches the paginated admin query');
     assert.equal(await client.evaluate(`document.querySelectorAll('[data-testid="admin-account-row"]').length`), 1, 'The first matching chat page shows its account');
     assert.match(await client.evaluate(`document.querySelector('[data-testid="admin-account-row"]')?.textContent ?? ''`), /Latest message contains older needle/);
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="load-older-chat-matches"]')`), true, 'The admin can request older indexed chat matches');
     assert.doesNotMatch(await client.evaluate(`document.querySelector('[data-testid="admin-customer-directory"]').textContent`), /limited; use a more specific search/i, 'The former truncation warning is gone');
-    await client.evaluate(`document.querySelector('[data-testid="load-older-chat-matches"]').click()`); await wait(100);
+    await client.evaluate(`document.querySelector('[data-testid="load-older-chat-matches"]').click()`);
+    await waitForBrowserState(() => client.evaluate(`document.querySelectorAll('[data-testid="admin-account-row"]').length`), count => count === 2, 'older chat matches');
     assert.equal(await client.evaluate(`document.querySelectorAll('[data-testid="admin-account-row"]').length`), 2, 'Loading the next cursor reveals an account with an older message match');
     assert.match(await client.evaluate(`document.querySelectorAll('[data-testid="admin-account-row"]')[0]?.textContent ?? ''`), /Latest message contains older needle/, 'Older matches must not replace the first matching preview for the same customer');
     assert.match(await client.evaluate(`document.querySelectorAll('[data-testid="admin-account-row"]')[1]?.textContent ?? ''`), /Older message contains older needle/);
     assert.equal(await client.evaluate(`!!document.querySelector('[data-testid="load-older-chat-matches"]')`), false, 'The load control disappears once the indexed search is exhausted');
     assert.match(await client.evaluate(`document.querySelector('[data-testid="admin-customer-directory"]').textContent`), /All matching chat messages searched/);
-    await client.evaluate(`(()=>{const input=document.querySelector('input[type=search]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Jordan');input.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(350);
+    await client.evaluate(`(()=>{const input=document.querySelector('[data-testid="account-email-search"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'Jordan');input.dispatchEvent(new Event('input',{bubbles:true}));})()`); await wait(350);
     await client.evaluate(`(()=>{const rail=document.querySelector('[data-testid="admin-account-action-rail"]'),toggle=document.querySelector('[data-testid="admin-customer-profile-toggle"]');if(rail&&toggle&&rail.getBoundingClientRect().width>0)toggle.click()})()`); await wait(60);
     const desktop = await client.evaluate(`(()=>{const box=el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:r.width}};return{directory:box(document.querySelector('[data-testid="admin-customer-directory"]')),conversation:box(document.querySelector('[data-testid="admin-customer-conversation-pane"]')),rail:box(document.querySelector('[data-testid="admin-account-action-rail"]')),overflow:document.documentElement.scrollWidth>innerWidth}})()`);
     assert(desktop.directory.right <= desktop.conversation.left + 1, "The 1500px workspace keeps the directory before the chat");
