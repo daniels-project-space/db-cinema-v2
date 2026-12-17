@@ -69,7 +69,7 @@ const connect = new Function('require', helper.slice(0, helper.indexOf('const { 
           '@/lib/hireCategories': 'export const HIRE_CATEGORIES = [{slug:"camera-hire-london", category:"Cameras", name:"Camera hire", description:"Camera hire in London"}];',
           '@/lib/publicContentClient': 'export async function publicContentQuery() { return []; }',
           '@/lib/discovery': 'export async function publicCatalogRevision() { throw Error("fixture unavailable"); } export const discoveryCameraPage = publicCatalogRevision; export const discoveryListings = publicCatalogRevision; export const discoveryOffers = publicCatalogRevision;',
-        })[path] ?? 'export const SiteHeader=()=>null, CameraHirePage=()=>null, CinemaCollection=()=>null, HireOfferGrid=()=>null, CatalogRevisionGuard=()=>null, discoveryOfferSlugs=()=>[], SITE_URL="https://example.invalid", api={}, ConvexHttpClient=null;',
+        })[path] ?? 'export const SiteHeader=()=>null, CameraHirePage=()=>null, CinemaCollection=()=>null, HireOfferGrid=()=>null, HireCamerasLive=()=>null, LiveOfferGrid=()=>null, CatalogRevisionGuard=()=>null, discoveryOfferSlugs=()=>[], SITE_URL="https://example.invalid", api={}, ConvexHttpClient=null;',
         loader: 'tsx', resolveDir: root,
       }));
     }}],
@@ -78,8 +78,10 @@ const connect = new Function('require', helper.slice(0, helper.indexOf('const { 
   new Function('require', 'module', 'exports', outputFiles[0].text)(require, routeModule, routeModule.exports);
   const cursor = 'camera-one';
   const routeProps = {params:Promise.resolve({category:'camera-hire-london'}), searchParams:Promise.resolve({after:cursor})};
-  assert.equal((await routeModule.exports.generateMetadata(routeProps)).alternates.canonical, '/hire/camera-hire-london?after=camera-one');
+  assert.equal((await routeModule.exports.generateMetadata(routeProps)).alternates.canonical, '/hire/camera-hire-london');
   const fallbackMarkup = require('react-dom/server').renderToStaticMarkup(await routeModule.exports.default(routeProps));
+  assert(!fallbackMarkup.includes('after=camera-one'), 'the static camera document does not bake a continuation cursor');
+  assert(fallbackMarkup.includes('CollectionPage'), 'the static camera document keeps the collection identity');
   const fontCSS = fs.readFileSync(root + '/src/app/fonts.css', 'utf8');
   const fontClass = fs.readFileSync(root + '/src/lib/siteFonts.ts', 'utf8').match(/siteFontClassName = "([^"]+)"/)[1];
   const route = '/hire/camera-hire-london';
@@ -106,10 +108,6 @@ const connect = new Function('require', helper.slice(0, helper.indexOf('const { 
     process.env.DBC_CDP_URL = `http://127.0.0.1:${port}`;
     browser = await connect('about:blank');
     await browser.cmd('Page.enable'); await browser.cmd('Runtime.enable');
-    await browser.cmd('Page.navigate', {url:`http://127.0.0.1:${server.address().port}${route}?after=${cursor}`});
-    for (let attempt = 0; attempt < 30 && !await browser.evaluate('!!document.querySelector("#hire-catalogue-unavailable")'); attempt++) await new Promise(resolve => setTimeout(resolve, 50));
-    assert(await browser.evaluate(`document.querySelector('a[href="${route}?after=${cursor}"]')?.textContent === 'Retry catalogue'
-      && document.querySelector('a[href="/contact"]')?.textContent === 'Contact the team'`), 'the server-rendered outage view retains the cursor and provides a contact link');
     for (const width of [320, 390, 768, 900, 1280, 1440]) {
       await browser.cmd('Emulation.setDeviceMetricsOverride', {width, height: 900, deviceScaleFactor: 1, mobile: width < 600});
       const target = `http://127.0.0.1:${server.address().port}${route}`;

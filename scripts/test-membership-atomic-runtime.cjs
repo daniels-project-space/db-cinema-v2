@@ -12,6 +12,9 @@ async function main(){
  for(const name of ['package.json','tsconfig.json'])fs.copyFileSync(path.join(root,name),path.join(workspace,name));
  fs.symlinkSync(path.join(root,'node_modules'),path.join(workspace,'node_modules'),'dir');
  fs.rmSync(path.join(workspace,'convex/crons.ts'),{force:true});
+ // The isolated membership backend does not serve the public Next routes. Stub the
+ // Node action so Convex does not bundle src/app into this fixture.
+ fs.writeFileSync(path.join(workspace,'convex/siteHttp.ts'), 'import { httpAction } from "./_generated/server";\nexport const siteRequest = httpAction(async () => new Response(null, { status: 404 }));\n');
  fs.copyFileSync(path.join(__dirname,'fixtures/membership-atomic-runtime.ts.fixture'),path.join(workspace,'convex/membership_atomic.ts'));
  const env={PATH:process.env.PATH,HOME:process.env.HOME,CONVEX_AGENT_MODE:'anonymous',XDG_CONFIG_HOME:path.join(workspace,'config')};
  child=spawn(path.join(root,'node_modules/.bin/convex'),['dev','--typecheck','disable','--codegen','disable','--tail-logs','disable'],{cwd:workspace,env,detached:true,stdio:['ignore','pipe','pipe']});

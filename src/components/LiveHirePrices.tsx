@@ -70,11 +70,13 @@ export function HireCamerasLive({
     if (page.data === undefined && !page.failed) {
       return <div data-testid="hire-page-pending" className="mx-auto max-w-6xl px-6 py-16"><div className="h-40 animate-pulse rounded-3xl bg-white/5" aria-hidden="true" /></div>;
     }
-    return <main className="mx-auto max-w-3xl px-6 py-16"><h1 className="font-display text-3xl text-white">Camera hire London</h1><HirePriceRetry href={retryHref} /></main>;
+    const liveRetry = after ? `${retryHref}?after=${encodeURIComponent(after)}` : retryHref;
+    return <main className="mx-auto max-w-3xl px-6 py-16"><h1 className="font-display text-3xl text-white">Camera hire London</h1><HirePriceRetry href={liveRetry} /></main>;
   }
   const priced: DiscoveryOffer[] = offers.data
     ? offers.data.filter((offer) => offer.category === "Cameras")
     : rows.map((row) => ({ slug: row.slug, title: row.title, category: "Cameras", image: null, daily: null, minimumRentalDays: 1 }));
+  const liveRetry = after ? `${retryHref}?after=${encodeURIComponent(after)}` : retryHref;
   return (
     <CameraHirePage
       description={description}
@@ -82,7 +84,7 @@ export function HireCamerasLive({
       guide={guide}
       rows={rows}
       offers={priced}
-      priceRetryHref={offers.failed ? retryHref : undefined}
+      priceRetryHref={offers.failed ? liveRetry : undefined}
       cinemaCollection={after ? null : cinemaCollection}
       nextAfter={page.data.nextAfter}
       atEnd={!!after && rows.length === 0 && !page.data.nextAfter}
