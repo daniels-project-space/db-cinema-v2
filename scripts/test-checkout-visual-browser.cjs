@@ -1100,7 +1100,7 @@ window.__action=ref=>async args=>{if(ref==='checkout.priceQuote'&&location.searc
               && price.bottom > orb.top && price.top < orb.bottom;
             if (priceOverlapsOrb || amount.left < orb.left || amount.right > orb.right || Math.abs((amount.left + amount.right) - (orb.left + orb.right)) > 2) return false;
             if (card.dataset.membershipPlacement === 'checkout') {
-              if (amount.width > orb.width * .74) return false;
+              if (amount.left - orb.left < 10 || orb.right - amount.right < 10) return false;
               const monthlyCaption = card.querySelector('.membership-offer-title > span').getBoundingClientRect();
               if (price.right >= monthlyCaption.left || monthlyCaption.top >= price.bottom) return false;
               const content = card.querySelector('.membership-offer-main').getBoundingClientRect();
