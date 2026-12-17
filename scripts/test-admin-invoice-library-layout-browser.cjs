@@ -377,7 +377,13 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     await client.evaluate(`document.querySelector('[data-testid="invoice-document-row"] .document').click()`);
     for (let attempt = 0; attempt < 100 && !await client.evaluate(`!!document.querySelector('[data-testid="invoice-detail"]')`); attempt++) await wait(25);
     compactState = await metrics();
-    assert(await client.evaluate(`(()=>{const host=document.querySelector('#host'),panel=document.querySelector('[data-testid="invoice-detail"]');return host.scrollTop>0&&panel.getBoundingClientRect().top<host.getBoundingClientRect().bottom-40})()`),"Selecting a receipt brings its details into the narrow rail viewport on desktop");
+    const receiptInRail = `(()=>{const host=document.querySelector('#host'),panel=document.querySelector('[data-testid="invoice-detail"]');return !!host&&!!panel&&host.scrollTop>0&&panel.getBoundingClientRect().top<host.getBoundingClientRect().bottom-40})()`;
+    let receiptVisible = false;
+    for (let attempt = 0; attempt < 80 && !receiptVisible; attempt++) {
+      receiptVisible = await client.evaluate(receiptInRail);
+      if (!receiptVisible) await wait(25);
+    }
+    assert(receiptVisible, "Selecting a receipt brings its details into the narrow rail viewport on desktop");
     assert(!compactState.libraryOverflow && !compactState.listOverflow, "Compact invoice detail stays inside its profile panel");
     assert(compactState.detailBounds.width <= compactState.libraryWidth + 1, "Compact detail does not escape its account panel");
     fs.writeFileSync("/tmp/dbc-admin-invoice-compact-360.png", Buffer.from((await client.cmd("Page.captureScreenshot", { format: "png" })).data, "base64"));
