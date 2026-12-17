@@ -393,15 +393,19 @@ globalThis.fetch = (input, ...args) => {
     await assert.rejects(pay(payment), error => error?.data?.code === "VERIFICATION_UNAVAILABLE" &&
       /automatic identity and address verification is being configured/i.test(error.data.message));
     assert.deepEqual(await client.query(fixtureRef("effects"), {}), { bookings: 0, reservations: 0, accounts: 0, stagedPhotos: 0 });
-    if (offline && !process.argv.includes("--browser")) {
+    const configureSyntheticPayment = async () => {
       for (const [name, value] of Object.entries({
         DIDIT_API_KEY: "synthetic", DIDIT_WORKFLOW_ID: "synthetic", DIDIT_WEBHOOK_SECRET: "synthetic",
         DIDIT_APPLICATION_ID: "synthetic", DIDIT_ENVIRONMENT: "sandbox",
         STRIPE_SECRET_KEY: "sk_test_synthetic", STRIPE_RENTAL_PAYMENT_METHOD_CONFIGURATION_ID: "pmc_synthetic",
         STRIPE_WEBHOOK_SECRET: "whsec_synthetic", BUSINESS_LEGAL_NAME: "Synthetic Supplier",
         BUSINESS_INVOICE_ADDRESS: "Synthetic Address", RESEND_API_KEY: "synthetic",
-        RESEND_FROM: "DB Cinema Rentals <info@dbcinemarentals.com>", APP_URL: "https://checkout.fixture.invalid/wrong/base",
+        RESEND_FROM: "DB Cinema Rentals <info@dbcinemarentals.com>",
       })) await set(name, value);
+    };
+    if (offline && !process.argv.includes("--browser")) {
+      await configureSyntheticPayment();
+      await set("APP_URL", "https://checkout.fixture.invalid/wrong/base");
       assert.equal((await settings()).rentalCheckoutEnabled, true, "Invalid receipt origin leaves pricing available");
       assert.equal((await settings()).rentalPaymentReady, false, "Invalid receipt origin disables payment readiness");
       await assert.rejects(pay(payment), error => error?.data?.code === "RENTAL_CONFIRMATION_UNAVAILABLE");
@@ -582,8 +586,14 @@ globalThis.fetch = (input, ...args) => {
         await require(path.join(workspace, "scripts/lib/localCheckoutDateBrowser.cjs"))({
           root: workspace, workspace, endpoint, site, listingId, start, expectedTotal: extendedQuote.combinedTotalDue,
           signedIn: addressFallbackOnly ? undefined : signedIn,
+          setPaymentReady: async ready => {
+            await set("DIDIT_API_KEY", ready ? "synthetic" : "");
+            assert.equal((await settings()).rentalPaymentReady, ready);
+          },
           prepareBrowser: async origin => {
             await set("APP_URL", origin);
+            await configureSyntheticPayment();
+            assert.equal((await settings()).rentalPaymentReady, true, "The browser starts with synthetic provider configuration");
             await client.mutation(fixtureRef("seedStockSnapshot"), {});
             const fit = await client.query(makeFunctionReference("availability:forCartLines"), {
               items: [{ listingId, start, end: start + 2 * dayMs }],
@@ -592,7 +602,7 @@ globalThis.fetch = (input, ...args) => {
           },
         });
         assert.deepEqual(await client.query(fixtureRef("effects"), {}), {
-          bookings: 0, reservations: 0, accounts: 1, stagedPhotos: addressFallbackOnly ? 1 : 2,
+          bookings: 0, reservations: 0, accounts: 1, stagedPhotos: 0,
         });
       }
     }
